@@ -11,10 +11,11 @@
 //! so that the generator can emit it in one place, at its `Call`.
 
 use phera_bytecode::{
-    CallResult, ConstId, Function, Instruction as I, IterId, MethodSiteId, PathBase, PathId, Reg,
-    Target, WordFunction, WordOpcode as W,
+    BinaryOp, BuiltinUnary, CallResult, CastKind, ConstId, Function, Instruction as I, IterId,
+    MethodSiteId, PathBase, PathId, Reg, Target, WordFunction, WordOpcode as W,
 };
 use phera_compiler::register_operands;
+use std::collections::BTreeSet;
 
 use super::lower::SkipReason;
 
@@ -47,8 +48,12 @@ pub(super) enum Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Step {
-    /// The original instruction index, which is what an exit reports.
+    /// Where the step starts in the function, which is what a jump to it
+    /// names. That can be the guard of a built-in's name.
     pub pc: u32,
+    /// Its own instruction, behind such a guard. This is what an exit
+    /// reports: the call that waits, and where a refused step is repeated.
+    pub at: u32,
     pub kind: Kind,
     /// The step that follows, or the function's step count.
     pub next: usize,
@@ -151,6 +156,8 @@ impl Liveness {
 pub(super) struct Flow {
     pub steps: Vec<Step>,
     pub plans: Vec<Plan>,
+    /// The ones the interpreter makes as a whole ([`Kind::Bridge`]).
+    pub bridged: Vec<Plan>,
     pub references: Vec<Reference>,
     /// Block starts, ascending. A landing follows for every handler.
     pub starts: Vec<usize>,
@@ -162,6 +169,10 @@ pub(super) struct Flow {
     pub first_iterator: usize,
     /// The first slot of a call under construction.
     pub first_pending: usize,
+    /// The locals that can be PHP references, ascending. Behind the pending
+    /// slots each has one for the reference itself; see `lower::cells`.
+    pub cells: Vec<usize>,
+    pub first_cell: usize,
     /// The word operations the steps came from.
     pub words: usize,
     step_at: Vec<u32>,
@@ -170,11 +181,13 @@ pub(super) struct Flow {
 const NOWHERE: u32 = u32::MAX;
 
 impl Flow {
-    /// `foreign` says which calls this generator has no code for.
+    /// `foreign` says which calls this generator has no code for, and `cells`
+    /// are locals something makes a reference of.
     pub fn new(
         f: &Function,
         word: &WordFunction<'_>,
-        foreign: impl Fn(&Plan, &[Step]) -> bool,
+        cells: Option<BTreeSet<usize>>,
+        foreign: impl Fn(&Plan, &[Step], &[usize]) -> bool,
     ) -> Result<Self, SkipReason> {
         let mut steps = read_steps(word)?;
         let mut step_at = vec![NOWHERE; f.instructions.len() + 1];
@@ -201,17 +214,23 @@ impl Flow {
         let mut flow = Self {
             steps,
             plans: Vec::new(),
+            bridged: Vec::new(),
             references: Vec::new(),
             starts: Vec::new(),
             live: Liveness::default(),
             slots: usize::from(f.registers) + usize::from(f.iterators),
             first_iterator: usize::from(f.registers),
             first_pending: usize::from(f.registers) + usize::from(f.iterators),
+            cells: Vec::new(),
+            first_cell: 0,
             words: word.ops.len(),
             step_at,
         };
         flow.plan_calls()?;
         flow.find_references(f);
+        if let Some(cells) = cells {
+            flow.find_cells(f, cells);
+        }
         flow.bridge_calls(f, foreign);
         flow.settle_arguments(f);
         flow.find_blocks(f);
@@ -259,15 +278,9 @@ impl Flow {
             .filter(move |plan| plan.init < step && step <= plan.call)
     }
 
-    /// The instruction that does the lookup of a call. A word also covers the
-    /// guards before it that the closed world made superfluous.
-    pub fn init_pc(&self, f: &Function, plan: &Plan) -> usize {
-        let start = self.steps[plan.init].pc as usize;
-        let guards = f.instructions[start..]
-            .iter()
-            .take_while(|op| matches!(op, I::GuardBuiltin { .. } | I::Nop))
-            .count();
-        start + guards
+    /// The instruction that does the lookup of a call.
+    pub fn init_pc(&self, plan: &Plan) -> usize {
+        self.steps[plan.init].at as usize
     }
 
     fn plan_calls(&mut self) -> Result<(), SkipReason> {
@@ -383,14 +396,17 @@ impl Flow {
             _ => false,
         };
         let changes = |step: &Step, from: Reg| match step.kind {
-            Kind::Bridge { last } => f.instructions[step.pc as usize..=steps[last].pc as usize]
+            Kind::Bridge { last } => f.instructions[step.at as usize..=steps[last].at as usize]
                 .iter()
                 .any(|&op| sends(op, from) || writes(f, Kind::Op(op), from)),
             kind => writes(f, kind, from),
         };
+        let cells = &self.cells;
         for plan in &mut self.plans {
             let settle = |arg: &mut Arg, sent: usize| {
                 if let Arg::Slot { from, take, .. } = *arg
+                    // Whatever is called could write it.
+                    && !cells.contains(&from.index())
                     && !steps[sent + 1..plan.call]
                         .iter()
                         .any(|step| changes(step, from))
@@ -415,7 +431,7 @@ impl Flow {
 
     /// Makes one step of every call, or closure with captures, that is left
     /// to the interpreter as a whole.
-    fn bridge_calls(&mut self, f: &Function, foreign: impl Fn(&Plan, &[Step]) -> bool) {
+    fn bridge_calls(&mut self, f: &Function, foreign: impl Fn(&Plan, &[Step], &[usize]) -> bool) {
         let mut jumps: Vec<usize> = self
             .steps
             .iter()
@@ -442,7 +458,7 @@ impl Flow {
         let mut end = 0;
         for index in 0..self.plans.len() {
             let plan = &self.plans[index];
-            if plan.init < end || !foreign(plan, &self.steps) {
+            if plan.init < end || !foreign(plan, &self.steps, &self.cells) {
                 continue;
             }
             let (first, last) = (plan.init, plan.call);
@@ -462,11 +478,12 @@ impl Flow {
                 .take_while(|step| matches!(step.kind, Kind::Op(I::Capture { .. })))
                 .count();
             let first = last - captures;
-            let by_value = self.steps[first..last].iter().all(|step| {
-                !matches!(step.kind, Kind::Op(I::Capture { kind, .. })
-                    if kind == phera_bytecode::CaptureKind::Reference)
+            let known = self.steps[first..last].iter().all(|step| {
+                !matches!(step.kind, Kind::Op(I::Capture { kind, src })
+                    if kind == phera_bytecode::CaptureKind::Reference
+                        && !self.cells.contains(&src.index()))
             });
-            if captures > 0 && by_value && passes(&self.steps, first, last) {
+            if captures > 0 && known && passes(&self.steps, first, last) {
                 self.steps[first].kind = Kind::Bridge { last };
                 self.steps[first].next = last + 1;
             }
@@ -477,7 +494,8 @@ impl Flow {
                 |(first, step)| matches!(step.kind, Kind::Bridge { last } if first <= at && at <= last),
             )
         };
-        self.plans.retain(|plan| !inside(plan.init));
+        let plans = std::mem::take(&mut self.plans).into_iter();
+        (self.bridged, self.plans) = plans.partition(|plan| inside(plan.init));
         self.references.retain(|bound| !inside(bound.make));
     }
 
@@ -510,6 +528,28 @@ impl Flow {
                 });
             }
         }
+    }
+
+    /// Notes the locals that need a slot for a reference: `cells`, and what a
+    /// `&` names that is not just lent to a native function.
+    fn find_cells(&mut self, f: &Function, mut cells: BTreeSet<usize>) {
+        for (index, step) in self.steps.iter().enumerate() {
+            let Kind::Op(I::MakeReference { path, .. }) = step.kind else {
+                continue;
+            };
+            if let Some(path) = f.paths.get(path.index())
+                && let (PathBase::Register(local), []) = (path.base, path.steps.as_slice())
+                && !self.references.iter().any(|bound| bound.make == index)
+            {
+                cells.insert(local.index());
+            }
+        }
+        cells.retain(|&local| local < f.locals.len());
+        self.references
+            .retain(|bound| !cells.contains(&bound.local));
+        self.first_cell = self.slots;
+        self.slots += cells.len();
+        self.cells = cells.into_iter().collect();
     }
 
     fn find_blocks(&mut self, f: &Function) {
@@ -607,6 +647,20 @@ impl Flow {
     }
 
     pub fn reads(&self, f: &Function, index: usize, row: &mut [u64]) {
+        self.operands_of(f, index, row);
+        // A trace shows the parameters of every running function.
+        // `compact()` and `get_defined_vars()` show every variable.
+        let shown = match f.dynamic_scope {
+            true => f.locals.len(),
+            false => f.parameters.len(),
+        };
+        for local in (0..shown).chain(self.first_cell..self.first_cell + self.cells.len()) {
+            set(row, local);
+        }
+    }
+
+    /// The registers the step itself reads.
+    pub fn operands_of(&self, f: &Function, index: usize, row: &mut [u64]) {
         let step = self.steps[index];
         match step.kind {
             Kind::Op(I::Call { .. }) => {
@@ -658,7 +712,7 @@ impl Flow {
                 }
             }
             Kind::Bridge { last } => {
-                let range = step.pc as usize..=self.steps[last].pc as usize;
+                let range = step.at as usize..=self.steps[last].at as usize;
                 for &op in f.instructions.get(range).unwrap_or_default() {
                     if !operands(f, op, |reg| set(row, reg.index()), |_| {}) {
                         return row.fill(u64::MAX);
@@ -666,15 +720,6 @@ impl Flow {
                 }
             }
             Kind::Opaque => row.fill(u64::MAX),
-        }
-        // A trace shows the parameters of every running function.
-        // `compact()` and `get_defined_vars()` show every variable.
-        let shown = match f.dynamic_scope {
-            true => f.locals.len(),
-            false => f.parameters.len(),
-        };
-        for local in 0..shown {
-            set(row, local);
         }
     }
 }
@@ -689,13 +734,21 @@ fn clear(row: &mut [u64], reg: Reg) {
 
 fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
     let mut steps = Vec::with_capacity(word.lines.len());
-    let mut push = |pc: u32, kind: Kind| steps.push(Step { pc, kind, next: 0 });
+    let mut push = |pc: u32, at: u32, kind: Kind| {
+        steps.push(Step {
+            pc,
+            at,
+            kind,
+            next: 0,
+        });
+    };
     let mut guards = word.guards.iter().peekable();
     for (index, &op) in word.ops.iter().enumerate() {
         let start = word.pc_map[index];
-        // The guard was proven away for this namespace epoch. Its position
-        // stays the word's, so an exit still repeats it.
+        // The guard was proven away for this namespace epoch. A jump still
+        // names it, but what the word does is the instruction behind it.
         let guarded = guards.next_if(|guard| guard.0 == start).is_some();
+        let own = start + u32::from(guarded);
         let in_range = |first: W, last: W| (first as u8..=last as u8).contains(&op.op);
         let method = in_range(W::CallThisMethod0, W::CallMethod3);
         let call_result = |flag: u8| {
@@ -708,6 +761,7 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
         if method {
             push(
                 start,
+                own,
                 Kind::Method {
                     site: MethodSiteId(op.imm as u32),
                     dst: Reg(op.a.into()),
@@ -719,6 +773,7 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
         if in_range(W::CallFramelessNative0, W::CallFramelessNative3) {
             push(
                 start,
+                own,
                 Kind::Frameless {
                     native: op.imm as u32,
                     args: Reg(op.b.into()),
@@ -733,6 +788,7 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
         if !fused {
             push(
                 start,
+                own,
                 match op.decode(&word.aux) {
                     Some(I::CallMethod { site, dst, result }) => Kind::Method { site, dst, result },
                     Some(op) => Kind::Op(op),
@@ -741,10 +797,10 @@ fn read_steps(word: &WordFunction<'_>) -> Result<Vec<Step>, SkipReason> {
             );
             continue;
         }
-        let mut pc = start + u32::from(guarded);
+        let mut pc = own;
         let mut first = true;
         op.expand(word.sites, word.arguments, &[], |op| {
-            push(if first { start } else { pc }, Kind::Op(op));
+            push(if first { start } else { pc }, pc, Kind::Op(op));
             first = false;
             pc += 1;
         })
@@ -885,6 +941,36 @@ pub(super) fn is_bridged(kind: Kind) -> bool {
     )
 }
 
+/// Whether an instruction calls `__toString()` or `count()`, or warns, for a
+/// value of another type than the usual ones. Generated code leaves these to
+/// the interpreter as well.
+pub(super) fn may_convert(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Op(
+            I::Binary {
+                op: BinaryOp::Concat,
+                ..
+            } | I::AssignOp {
+                op: BinaryOp::Concat,
+                ..
+            } | I::AssignOpTake {
+                op: BinaryOp::Concat,
+                ..
+            } | I::Cast {
+                to: CastKind::String,
+                ..
+            } | I::BuiltinUnary {
+                op: BuiltinUnary::Strlen
+                    | BuiltinUnary::StrToLower
+                    | BuiltinUnary::Count
+                    | BuiltinUnary::Sizeof,
+                ..
+            }
+        )
+    )
+}
+
 /// What else a call that is bridged as a whole can contain.
 fn is_call_part(kind: Kind) -> bool {
     matches!(
@@ -941,9 +1027,11 @@ fn is_call_part(kind: Kind) -> bool {
 /// Steps at which an exception can start or arrive.
 fn calls(kind: Kind) -> bool {
     is_bridged(kind)
+        || may_convert(kind)
         || matches!(
             kind,
             Kind::Method { .. }
+                | Kind::Frameless { .. }
                 | Kind::Bridge { .. }
                 | Kind::Op(
                     I::Call { .. }

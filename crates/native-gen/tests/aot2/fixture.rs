@@ -11,7 +11,7 @@ pub struct Fixture {
     pub program: Program,
 }
 
-pub const SCRIPTS: [&str; 4] = ["loops", "objects", "exceptions", "strings"];
+pub const SCRIPTS: [&str; 5] = ["loops", "objects", "exceptions", "strings", "references"];
 pub const BENCHMARKS: [&str; 2] = ["bench_calls", "bench_framework_patterns"];
 
 impl Fixture {

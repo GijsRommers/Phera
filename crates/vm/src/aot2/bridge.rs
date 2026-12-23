@@ -15,7 +15,7 @@ use phera_value::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::abi::{Aot2Exit, Aot2Val};
+use super::abi::{Aot2Exit, Aot2Val, CELL};
 use super::calls::LEFT;
 use super::frames::{Leave, call_at};
 use crate::Vm;
@@ -44,7 +44,7 @@ impl Vm {
             return Aot2Exit::DECLINED;
         };
         for (index, (&slot, word)) in slots.iter().zip(regs.iter_mut()).enumerate() {
-            let place = base + usize::from(slot);
+            let place = base + usize::from(slot & !CELL);
             if word.is_undef() {
                 self.registers.clear_arguments(place, 1);
                 continue;
@@ -62,13 +62,14 @@ impl Vm {
         let mut exit = self.run_instructions(first, end);
         let mut shared = false;
         for (&slot, word) in slots.iter().zip(regs.iter_mut()).take(written) {
-            *word = match self.registers.take_defined(base + usize::from(slot)) {
+            let register = usize::from(slot & !CELL);
+            *word = match self.registers.take_defined(base + register) {
                 None => Aot2Val::UNDEF,
                 Some(Value::Reference(cell)) => {
                     match Rc::try_unwrap(cell).map(RefCell::into_inner) {
                         Ok(value) => self.request_heap_mut().import(value),
                         Err(cell) => {
-                            shared = true;
+                            shared |= slot & CELL == 0;
                             self.request_heap_mut().import_reference(cell)
                         }
                     }
@@ -76,16 +77,12 @@ impl Vm {
                 Some(value) => self.request_heap_mut().import(value),
             };
         }
-        // The body has no code for a variable that is a reference.
+        // This variable is one the body only has code for as a value.
         if shared {
-            if let Aot2Exit::Return(_) = exit {
-                exit = LEFT;
-            } else if exit == Aot2Exit::Exception
-                && let Some(Value::Object(object)) = self.aot2.exception.take()
-            {
-                self.aot2.leave = Some(Err(Thrown::from_object(object).into_error()));
-                exit = LEFT;
-            }
+            exit = match exit {
+                Aot2Exit::Return(_) => LEFT,
+                exit => self.leave_with_reference(exit),
+            };
         }
         if exit == LEFT {
             self.aot2.resume = self.call_stack.current().map(|frame| (frame.ip(), base));

@@ -24,6 +24,41 @@ use phera_extension_api::{NativeError, NativeResult};
 use phera_value::Value;
 use std::{cell::RefCell, rc::Rc};
 
+/// Turns a reference nothing else holds back into its value, as PHP does when
+/// it copies the slot. Answers whether the slot has a value of its own now. A
+/// cell a typed property was bound to keeps its declarations, and stays.
+#[cold]
+pub(crate) fn dissolve(slot: &mut Value) -> bool {
+    let Value::Reference(cell) = slot else {
+        return true;
+    };
+    let Some(inner) = Rc::get_mut(cell) else {
+        return false;
+    };
+    let value = std::mem::replace(inner.get_mut(), Value::Null);
+    *slot = value;
+    true
+}
+
+/// [`dissolve`] for a property slot of `object`. The binding that ties the
+/// cell to the property ends with it: from here on the declaration is checked
+/// as for any other property.
+#[cold]
+pub(crate) fn dissolve_property(object: &phera_value::Object, slot: &mut Value) -> bool {
+    if let Value::Reference(cell) = slot
+        && Rc::strong_count(cell) == 1
+        && Rc::weak_count(cell) != 0
+    {
+        crate::reference_holders::ReferenceHolders::untrack_reference(object, cell);
+    }
+    dissolve(slot)
+}
+
+/// Whether [`dissolve`] would.
+pub(crate) fn is_sole(cell: &Rc<RefCell<Value>>) -> bool {
+    Rc::strong_count(cell) == 1 && Rc::weak_count(cell) == 0
+}
+
 impl Vm {
     /// Binding an untyped cell may convert it. An already typed cell keeps its value.
     pub(crate) fn coerce_property_binding(

@@ -467,12 +467,16 @@ impl Machine<'_> {
     /// pops the `__get` or `__isset` guard it pushed, and says what the
     /// frame's result becomes. Only once the return can no longer fall
     /// back to the VM, which would pop the guard again; `None`, with
-    /// nothing changed, for an `__isset` that a `__get` follows, which the
-    /// VM's return enters (`Vm::finish_return_value`).
+    /// nothing changed, for what the VM's return does
+    /// (`Vm::finish_return_value`): enter the `__get` that follows an
+    /// `__isset`, or join a `__toString` with the text beside it.
     #[cold]
     #[inline(never)]
     fn release_magic_extras(&mut self, depth: usize) -> Option<MagicResult> {
         let extras = self.stack.extras_mut(depth - 1);
+        if extras.joined.is_some() {
+            return None;
+        }
         let result = match extras.isset {
             IssetEntry::Empty | IssetEntry::Coalesce => return None,
             IssetEntry::Isset => MagicResult::Isset,

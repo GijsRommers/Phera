@@ -159,6 +159,10 @@ pub(crate) struct ClassTable {
     /// entries, flushed whenever Tier 2 returns/deopts or an allocation does
     /// not match).
     recycled: Vec<RecycledObject>,
+    /// What objects of the classes with constant expressions among their
+    /// defaults start with, by [`Class::evaluated_slot`]: evaluated for the
+    /// first object of this request.
+    evaluated: Vec<Option<phera_value::Properties>>,
     /// Allocations left before the cycle collector should run (see
     /// `crate::cycles`).
     allocations_before_collection: crate::cycles::Countdown,
@@ -194,6 +198,7 @@ impl ClassTable {
             objects: Vec::new(),
             ids: Rc::default(),
             recycled: Vec::new(),
+            evaluated: Vec::new(),
             allocations_before_collection: Default::default(),
             collection_requested: false,
         }
@@ -574,6 +579,27 @@ impl ClassTable {
         });
     }
 
+    /// What a new object of `class` starts with, if it is known already.
+    #[inline]
+    pub(crate) fn template<'a>(&'a self, class: &'a Class) -> Option<&'a phera_value::Properties> {
+        class.property_template.as_ref().or_else(|| {
+            let slot = class.evaluated_slot?;
+            self.evaluated.get(slot.0 as usize)?.as_ref()
+        })
+    }
+
+    /// Keeps the evaluated defaults of `class` for its next objects.
+    pub(crate) fn keep_template(&mut self, class: &Class, template: phera_value::Properties) {
+        let Some(slot) = class.evaluated_slot else {
+            return;
+        };
+        let slot = slot.0 as usize;
+        if self.evaluated.len() <= slot {
+            self.evaluated.resize(slot + 1, None);
+        }
+        self.evaluated[slot] = Some(template);
+    }
+
     /// Pop the most recently freed object shell if it belongs to `class` and no
     /// newer object was freed into `ObjectIds` in between.
     #[inline(always)]
@@ -611,6 +637,11 @@ impl ClassTable {
                 self.ids.move_last_free_to(target_pos);
                 inserted += 1;
             }
+        }
+        // Its room is for the next ones: this runs around every entry of
+        // compiled code.
+        if self.recycled.is_empty() {
+            self.recycled = items;
         }
     }
 
@@ -760,6 +791,7 @@ impl ClassTable {
             objects,
             ids,
             recycled: Vec::new(),
+            evaluated: Vec::new(),
             allocations_before_collection: self.allocations_before_collection.clone(),
             collection_requested: false,
         }

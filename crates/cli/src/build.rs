@@ -649,10 +649,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 facts,
                 natives: aot2_natives(primary_target),
                 builtins: &phera_runtime::image::native_inventory(primary_target).functions,
-                hot: hot.as_ref().map(|entries| {
-                    let calls = entries.iter().map(|entry| (entry.at, entry.calls));
-                    calls.collect()
-                }),
+                hot: hot.as_deref(),
                 budget,
                 kernels: kernels
                     .iter()
@@ -745,6 +742,7 @@ fn aot2_natives(target: ImageTarget) -> Vec<Native> {
             frameless: native.frameless,
             references: native.references,
             returns: SoundMask(native.returns.0),
+            accepts: native.accepts.map(|mask| SoundMask(mask.0)),
         })
         .collect()
 }

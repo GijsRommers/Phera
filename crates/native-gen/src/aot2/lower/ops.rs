@@ -1,16 +1,20 @@
 //! Instructions that are not calls.
 
-use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType};
+use phera_bytecode::facts::{ClassBound, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, CaptureKind, CastKind, FetchMode, IncDec, Instruction as I,
-    PathBase, PathId, Reg, SymbolId, TRAIT_CLASS_NAME, Target, TypeId, TypeMask, UnaryOp,
+    BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CaptureKind, CastKind, ClosureBinding,
+    ConstId, FetchMode, IncDec, Instruction as I, NameId, PathBase, PathId, Reg, SymbolId,
+    TRAIT_CLASS_NAME, Target, TypeId, TypeMask, UnaryOp,
 };
 
+use super::super::classes::Literal;
 use super::super::flow::Kind;
-use super::super::resolve::Callee;
-use super::{Body, DESTRUCTIBLE, Mode, Next, Operand, Rep, Slot, State, VALUE, abi};
+use super::super::resolve::{Callee, closure_in};
+use super::{Body, DESTRUCTIBLE, LOADED, Mode, Next, Operand, Rep, Slot, State, VALUE, abi};
 
 const SCALAR_NUMBER: SoundMask = SoundMask(SoundMask::INT.0 | SoundMask::FLOAT.0);
+/// How far ahead the elements of an array literal are counted.
+const MAP_REACH: usize = 64;
 
 impl Body<'_> {
     pub(super) fn step(&mut self, state: &mut State, index: usize) -> Next {
@@ -24,7 +28,13 @@ impl Body<'_> {
                 dst,
                 result,
             } => self.frameless_step(state, native, args, count, dst, result),
-            Kind::Bridge { last } => self.bridge_call(state, index, last),
+            Kind::Bridge { last } => match self.make_closure(state, index, last) {
+                Some(()) => Next::Continue,
+                None => match self.change_property(state, index, last) {
+                    Some(next) => next,
+                    None => self.bridge_call(state, index, last),
+                },
+            },
             Kind::Opaque => self.side_exit(state),
         }
     }
@@ -32,16 +42,39 @@ impl Body<'_> {
     /// For an instruction without code of its own: the interpreter runs it in
     /// this frame where it can, or else the rest of this activation.
     pub(super) fn side_exit(&mut self, state: &mut State) -> Next {
+        if self.make_closure(state, self.at, self.at).is_some() {
+            return Next::Continue;
+        }
         match self.bridge_step(state) {
             Some(next) => next,
+            None if self.probing => self.guess(state),
             None => self.abandon(state),
         }
+    }
+
+    /// Goes on as if the interpreter had run this step.
+    fn guess(&mut self, state: &mut State) -> Next {
+        let kind = self.flow.steps[self.at].kind;
+        let writes = |slot| super::super::flow::writes(self.f, kind, Reg(slot as u16));
+        let written: Vec<usize> = (0..self.flow.first_iterator)
+            .filter(|&slot| writes(slot))
+            .collect();
+        for slot in written {
+            // More than one is likely not to be what it does, but what is not
+            // known about it.
+            let value = match state[slot].mask.contains(SoundMask::UNDEF) {
+                true => Slot::of(SoundMask(super::VALUE.0 | SoundMask::UNDEF.0)),
+                false => Slot::VALUE,
+            };
+            self.set(state, slot, value, "");
+        }
+        Next::Continue
     }
 
     /// Hands the rest of this activation to the interpreter.
     pub(super) fn abandon(&mut self, state: &State) -> Next {
         // A body that always does so before its first branch only adds work.
-        if self.current == 0 {
+        if self.current == self.root {
             self.failure = Some(super::SkipReason::Unsupported(self.pc()));
         }
         self.decline(state);
@@ -64,9 +97,7 @@ impl Body<'_> {
                 local: dst,
                 constant,
             } => {
-                let (slot, text) = self.constant(constant);
-                self.release(state, dst.index());
-                self.set(state, dst.index(), slot, &text);
+                self.load_constant(state, dst.index(), self.home, constant);
             }
             I::Move { dst, src } | I::Assign { local: dst, src } => {
                 self.defined(state, src.index());
@@ -74,6 +105,11 @@ impl Body<'_> {
             }
             I::AssignTake { local, src } => {
                 if local != src {
+                    if state[src.index()].literal != LOADED {
+                        self.copy(state, local.index(), src.index());
+                        state[src.index()] = Slot::EMPTY;
+                        return Next::Continue;
+                    }
                     self.release(state, local.index());
                     let slot = state[src.index()];
                     let text = self.bare(state, src.index());
@@ -97,13 +133,23 @@ impl Body<'_> {
             }
             I::Cast { to, dst, src } => {
                 self.defined(state, src.index());
-                self.cast(state, to, dst, src);
+                let text = to == CastKind::String && state[src.index()].may_be(SoundMask::OBJECT);
+                let done = text
+                    .then(|| {
+                        self.attempt(state, dst.index(), Slot::STRING, |body, state| {
+                            body.cast(state, to, dst, src);
+                            Some(())
+                        })
+                    })
+                    .flatten();
+                if done.is_none() {
+                    self.cast(state, to, dst, src);
+                }
             }
             I::Binary { op, dst, lhs, rhs } => {
                 self.defined(state, lhs.index());
                 self.defined(state, rhs.index());
-                let (lhs, rhs) = (Operand::Reg(lhs.index()), Operand::Reg(rhs.index()));
-                self.binary(state, op, dst.index(), lhs, rhs);
+                self.binary_or_text(state, op, dst, lhs, rhs);
             }
             I::BinaryInt { op, dst, lhs, rhs } => {
                 self.defined(state, lhs.index());
@@ -117,10 +163,24 @@ impl Body<'_> {
             }
             I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
                 let (target, source) = (local.index(), src.index());
+                if op == BinaryOp::Concat
+                    && let Some(cell) = self.bound(state, target)
+                    && Self::is_certain(state, cell)
+                {
+                    self.defined(state, source);
+                    let (value, boxes) = self.boxed(state, Operand::Reg(source));
+                    let temp = self.temp();
+                    self.line(&format!("let {temp} = rt.append_cell(r{cell}, {value});"));
+                    self.drop_boxes(&[boxes]);
+                    self.decline_if(state, &format!("!{temp}"));
+                    if matches!(op_of(self, index), I::AssignOpTake { .. }) {
+                        self.release_after(state, source);
+                    }
+                    return Next::Continue;
+                }
                 self.defined(state, target);
                 self.defined(state, source);
-                let (lhs, rhs) = (Operand::Reg(target), Operand::Reg(source));
-                self.binary(state, op, target, lhs, rhs);
+                self.binary_or_text(state, op, local, local, src);
                 if matches!(op_of(self, index), I::AssignOpTake { .. }) {
                     self.release_after(state, source);
                 }
@@ -184,6 +244,7 @@ impl Body<'_> {
             } => {
                 self.defined(state, local.index());
                 self.increment(state, local.index(), delta.into());
+                self.store_cell(state, local.index());
                 self.jump(state, target);
                 return Next::Ends;
             }
@@ -223,11 +284,33 @@ impl Body<'_> {
                 return Next::Ends;
             }
             I::ReceiveDefault { param, passed } => {
+                if self.takes_reference(param.index()) {
+                    return match self.default_cell(state, index, param.index(), passed) {
+                        Some(next) => next,
+                        None => self.side_exit(state),
+                    };
+                }
                 return self.default(state, index, param, passed);
             }
             I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
                 self.defined(state, src.index());
-                self.builtin(state, op, dst, src);
+                let (usual, value) = match op {
+                    BuiltinUnary::Strlen => (SoundMask::STRING, Slot::INT),
+                    BuiltinUnary::StrToLower => (SoundMask::STRING, Slot::STRING),
+                    BuiltinUnary::Count | BuiltinUnary::Sizeof => (SoundMask::ARRAY, Slot::INT),
+                    _ => (SoundMask::UNKNOWN, Slot::VALUE),
+                };
+                let done = (!usual.contains(state[src.index()].mask))
+                    .then(|| {
+                        self.attempt(state, dst.index(), value, |body, state| {
+                            body.builtin(state, op, dst, src);
+                            Some(())
+                        })
+                    })
+                    .flatten();
+                if done.is_none() {
+                    self.builtin(state, op, dst, src);
+                }
             }
             I::GuardBuiltin { function, call } => {
                 if matches!(self.world.callee(self.home, function), Callee::Native(_)) {
@@ -317,13 +400,23 @@ impl Body<'_> {
                     return self.side_exit(state);
                 }
                 if is_class {
-                    // `$object::class`
+                    // `$object::class`. The class can be one the build does
+                    // not know.
                     let object = self.bare(state, class.index());
-                    let found = self.temp();
-                    self.line(&format!("let {found} = rt.class_of({object});"));
-                    self.decline_if(state, &format!("{found} == NO_CLASS"));
-                    let text = format!("rt.class_name(DENSE_CLASS | {found})");
-                    self.put(state, dst, Slot::STRING, &text, &[class.index()]);
+                    let named = |body: &mut Self, state: &mut State| {
+                        let found = body.temp();
+                        body.line(&format!("let {found} = rt.class_of({object});"));
+                        body.decline_if(state, &format!("{found} == NO_CLASS"));
+                        let text = format!("rt.class_name(DENSE_CLASS | {found})");
+                        body.put(state, dst, Slot::STRING, &text, &[class.index()]);
+                        Some(())
+                    };
+                    if self
+                        .attempt(state, dst.index(), Slot::STRING, named)
+                        .is_none()
+                    {
+                        named(self, state);
+                    }
                     return Next::Continue;
                 }
                 let text = format!(
@@ -344,6 +437,29 @@ impl Body<'_> {
             I::FetchConstant { dst, constant } => {
                 let text = format!("rt.named_constant({})", self.symbol_id(constant));
                 self.helper(state, dst.index(), Slot::VALUE, &text, &[], &[]);
+            }
+            I::FetchNamedClassConstant { dst, class, name }
+                if let Some(literal) = self.class_literal(class, name) =>
+            {
+                let (literal, is_there) = literal;
+                if !is_there {
+                    let class = self.class_operand(state, class);
+                    let class = class.unwrap_or_default();
+                    self.decline_if(state, &format!("!rt.class_loaded({class})"));
+                }
+                match literal.load {
+                    I::LoadConst { constant, .. } => {
+                        self.quoted.insert(literal.unit);
+                        self.load_constant(state, dst.index(), literal.unit.0 as usize, constant);
+                    }
+                    I::LoadInt { value, .. } => {
+                        self.assign(state, dst, Slot::INT, &format!("{value}"));
+                    }
+                    I::LoadBool { value, .. } => {
+                        self.assign(state, dst, Slot::BOOL, &format!("{value}"));
+                    }
+                    _ => self.assign(state, dst, Slot::NULL, "Aot2Val::NULL"),
+                }
             }
             I::FetchNamedClassConstant { dst, class, name } => {
                 let Some(class) = self.class_operand(state, class) else {
@@ -386,7 +502,7 @@ impl Body<'_> {
                     mask: SoundMask::OBJECT,
                     ..state[src.index()]
                 };
-                let made = self.attempt(state, dst.index(), |body, state| {
+                let made = self.attempt(state, dst.index(), Slot::VALUE, |body, state| {
                     body.clone_call(state, dst.index(), src.index(), Slot::typed(object.ty()));
                     Some(())
                 });
@@ -415,7 +531,10 @@ impl Body<'_> {
                 let text = if capacity == 0 {
                     "Aot2Val::EMPTY_ARR".to_owned()
                 } else {
-                    format!("rt.new_array({capacity})")
+                    match self.map_entries(index) {
+                        0 => format!("rt.new_array({capacity})"),
+                        entries => format!("rt.new_map({entries})"),
+                    }
                 };
                 self.release(state, dst.index());
                 self.set(state, dst.index(), Slot::ARRAY, &text);
@@ -429,7 +548,10 @@ impl Body<'_> {
             I::ArraySet { array, key, src } => {
                 self.defined(state, key.index());
                 self.defined(state, src.index());
-                let (key, a) = self.boxed(state, Operand::Reg(key.index()));
+                let (key, a) = match self.literal_key(state, key.index()) {
+                    Some(key) => (key, None),
+                    None => self.boxed(state, Operand::Reg(key.index())),
+                };
                 let (value, b) = self.boxed(state, Operand::Reg(src.index()));
                 let call = format!("rt.array_set(r{}, {key}, {value})", array.index());
                 self.consume(state, array.index(), Slot::ARRAY, &call, &[a, b]);
@@ -489,6 +611,10 @@ impl Body<'_> {
                 self.is_cold = true;
                 return self.throw(state, source);
             }
+            // `{main}` ends in the interpreter, which has more to do then.
+            I::Return { .. } | I::ReturnNull if self.world.is_main(self.target) => {
+                return self.side_exit(state);
+            }
             I::Return { src } => return self.give_back(state, src),
             I::ReturnNull => return self.give_back_null(state),
             I::CheckReturn { source } => {
@@ -496,6 +622,24 @@ impl Body<'_> {
                 if !self.check_return(state, source.index()) {
                     return self.side_exit(state);
                 }
+            }
+            // A default the compiler could not check, such as a constant.
+            I::CheckType { local, ty } => {
+                let slot = local.index();
+                self.defined(state, slot);
+                if self.cell(slot).is_some()
+                    || state[slot].rep() == Rep::Empty
+                    || !self.check_declared(state, slot, ty)
+                {
+                    return self.side_exit(state);
+                }
+            }
+            I::BuiltinFrame {
+                op: BuiltinFrame::AssertionsDisabled,
+                dst,
+            } => {
+                self.release(state, dst.index());
+                self.set(state, dst.index(), Slot::BOOL, "rt.assertions_off()");
             }
             I::FetchProp { .. }
             | I::AssignProp { .. }
@@ -509,9 +653,16 @@ impl Body<'_> {
             | I::IncDecPath { .. }
             | I::UnsetPath { .. }
             | I::IssetPath { .. } => return self.path_op(state, index, op),
-            I::MakeReference { .. } => {
+            I::MakeReference { dst, path } => {
                 // The call takes the variable itself.
-                if !self.flow.references.iter().any(|bound| bound.make == index) {
+                if !self.flow.references.iter().any(|bound| bound.make == index)
+                    && self.make_reference(state, dst, path).is_none()
+                {
+                    return self.side_exit(state);
+                }
+            }
+            I::BindReference { path, src } => {
+                if self.bind_reference(state, src, path).is_none() {
                     return self.side_exit(state);
                 }
             }
@@ -603,6 +754,90 @@ impl Body<'_> {
         }
     }
 
+    /// A closure expression, whose captures are the steps in front of `last`.
+    fn make_closure(&mut self, state: &mut State, first: usize, last: usize) -> Option<()> {
+        let Kind::Op(I::MakeClosure {
+            dst,
+            function,
+            binding,
+        }) = self.flow.steps[last].kind
+        else {
+            return None;
+        };
+        if self.mode != Mode::Body {
+            return None;
+        }
+        let mut captured = Vec::new();
+        for at in first..last {
+            match self.flow.steps[at].kind {
+                Kind::Op(I::Capture {
+                    src,
+                    kind: CaptureKind::Reference,
+                }) => {
+                    let cell = self.cell(src.index())?;
+                    if self.bound(state, src.index()).is_none() {
+                        // Not before all captures are known to have code.
+                        self.load_text(state, src.index());
+                    }
+                    captured.push(cell);
+                }
+                Kind::Op(I::Capture { src, kind }) => {
+                    self.look(state, src.index());
+                    // The interpreter warns about a variable without a value.
+                    let is_set = state[src.index()].rep() != Rep::Empty
+                        && !state[src.index()].may_be(SoundMask::UNDEF);
+                    if kind == CaptureKind::Value && !is_set {
+                        return None;
+                    }
+                    captured.push(src.index());
+                }
+                _ => return None,
+            }
+        }
+        for &slot in &captured {
+            if let Some(place) = slot.checked_sub(self.flow.first_cell)
+                && let Some(&local) = self.flow.cells.get(place)
+            {
+                self.bind(state, local);
+            }
+        }
+        let closure = closure_in(UnitRef(self.home as u32), function);
+        let types = captured.iter().map(|&reg| self.shown_type(state, reg));
+        let types = types.collect();
+        self.note_captures(closure, types);
+        let (mut texts, mut boxes) = (Vec::new(), Vec::new());
+        for reg in captured {
+            self.load_text(state, reg);
+            let (text, made) = match state[reg] {
+                Slot::UNDEF => ("Aot2Val::UNDEF".to_owned(), None),
+                _ => self.boxed(state, Operand::Reg(reg)),
+            };
+            texts.push(text);
+            boxes.push(made);
+        }
+        let mut flags = 0;
+        if self.is_static {
+            flags |= abi::STATIC_AROUND;
+        }
+        if binding == ClosureBinding::Static {
+            flags |= abi::STATIC_CLOSURE;
+        }
+        self.named.insert(closure);
+        let temp = self.temp();
+        self.line(&format!(
+            "let {temp} = rt.make_closure({}, (this, {}), {flags}, &[{}]);",
+            self.world.layout.function_id(closure),
+            self.func(),
+            texts.join(", ")
+        ));
+        self.drop_boxes(&boxes);
+        self.decline_if(state, &format!("{temp}.declined()"));
+        self.release(state, dst.index());
+        let object = Slot::of(SoundMask::OBJECT);
+        self.set(state, dst.index(), object, &format!("{temp}.val()"));
+        Some(())
+    }
+
     /// Whether the call that starts at `init` takes every argument by value.
     /// A method found on `$this` answers for what overrides it, whose
     /// parameters PHP requires to agree.
@@ -671,6 +906,17 @@ impl Body<'_> {
         self.release(state, dst);
         let mut slot = state[src];
         slot.owned = slot.counted;
+        if slot.literal != LOADED {
+            if self.may_stand(dst) {
+                self.note_rep(dst, slot);
+                state[dst] = slot;
+            } else {
+                let text = format!("rt.constant({})", slot.literal);
+                slot.literal = LOADED;
+                self.set(state, dst, slot, &text);
+            }
+            return;
+        }
         let text = if slot.rep() == Rep::Boxed {
             self.owned_copy(state, src)
         } else {
@@ -734,7 +980,7 @@ impl Body<'_> {
     /// the end of the function.
     fn release_after(&mut self, state: &mut State, slot: usize) {
         if state[slot].can_destruct() {
-            // An operator accepted it, so it is no object: an array at most.
+            // No object with a destructor is around while bodies run.
             self.line(&format!("let _ = release(rt, r{slot});"));
         } else if state[slot].holds() {
             self.line(&format!("drop_ref(rt, r{slot});"));
@@ -742,15 +988,60 @@ impl Body<'_> {
         state[slot] = Slot::EMPTY;
     }
 
+    /// Constant `id` of `unit` in a register, or for a text only the
+    /// knowledge that it is there.
+    fn load_constant(&mut self, state: &mut State, dst: usize, unit: usize, id: ConstId) {
+        let (mut slot, text) = self.constant_in(unit, id);
+        self.release(state, dst);
+        let is_text = slot.mask == SoundMask::STRING && !slot.counted;
+        if is_text && self.may_stand(dst) {
+            slot.literal = self.world.layout.constants[unit] + id.0;
+            self.note_rep(dst, slot);
+            state[dst] = slot;
+            return;
+        }
+        self.set(state, dst, slot, &text);
+    }
+
+    /// What a class constant is a name for, and whether the class is sure to
+    /// be there: a method runs only after its class and what that extends.
+    fn class_literal(&self, class: SymbolId, name: NameId) -> Option<(Literal, bool)> {
+        let class = match self.class_word(class) {
+            None => self
+                .world
+                .named_class(&self.unit.symbols.get(class.index())?.name)?,
+            Some("self") => self.scope?,
+            Some("parent") => self.world.class(self.scope?).parent?,
+            Some(_) => match self.world.this_type(self.scope).class {
+                ClassBound::Exact(class) => class,
+                _ => return None,
+            },
+        };
+        let name = self.unit.names.get(name.index())?;
+        let literal = self.world.literal_constant(class, name, self.scope)?;
+        let is_there = self
+            .scope
+            .is_some_and(|scope| self.world.derives(scope, class));
+        Some((literal, is_there))
+    }
+
     pub(super) fn constant(&mut self, id: phera_bytecode::ConstId) -> (Slot, String) {
+        self.constant_in(self.home, id)
+    }
+
+    fn constant_in(&mut self, unit: usize, id: ConstId) -> (Slot, String) {
         use phera_bytecode::Constant;
         let string = Slot {
             counted: false,
             owned: false,
             ..Slot::STRING
         };
-        let load = format!("rt.constant({})", self.constant_id(id));
-        match self.unit.constants.get(id.index()) {
+        let load = format!("rt.constant({})", self.world.layout.constants[unit] + id.0);
+        match self.world.program.units[unit]
+            .unit
+            .constants
+            .get(id.index())
+        {
             Some(Constant::Null) => (Slot::NULL, "Aot2Val::NULL".to_owned()),
             Some(Constant::Bool(value)) => (Slot::BOOL, format!("{value}")),
             Some(Constant::Int(value)) => (Slot::INT, format!("{value}i64")),
@@ -758,7 +1049,11 @@ impl Body<'_> {
                 Slot::FLOAT,
                 format!("f64::from_bits({:#x})", value.to_bits()),
             ),
-            Some(Constant::String(_)) => (string, load),
+            Some(Constant::String(text)) => (
+                string,
+                abi::Aot2Val::small_str(text)
+                    .map_or(load, |word| format!("Aot2Val({:#x})", word.0)),
+            ),
             Some(Constant::Array(items)) if items.is_empty() => (
                 Slot {
                     counted: false,
@@ -984,6 +1279,14 @@ impl Body<'_> {
                 }
             }
         }
+        if strict && let Some(text) = self.is_literal(state, lhs, rhs) {
+            return format!("{flip}{text}");
+        }
+        for operand in [lhs, rhs] {
+            if let Operand::Reg(slot) = operand {
+                self.load_text(state, slot);
+            }
+        }
         let (a, box_a) = self.boxed(state, lhs);
         let (b, box_b) = self.boxed(state, rhs);
         let temp = self.temp();
@@ -1004,6 +1307,53 @@ impl Body<'_> {
         self.drop_boxes(&[box_a, box_b]);
         self.decline_if(state, &format!("{temp} == COMPARE_DECLINED"));
         format!("{temp} != 0")
+    }
+
+    /// `$value === 'text'`, whichever side the text is on.
+    fn is_literal(&mut self, state: &mut State, lhs: Operand, rhs: Operand) -> Option<String> {
+        let (value, literal) = match (lhs, rhs) {
+            (Operand::Reg(a), Operand::Reg(b)) if state[b].literal != LOADED => (a, state[b]),
+            (Operand::Reg(a), Operand::Reg(b)) if state[a].literal != LOADED => (b, state[a]),
+            _ => return None,
+        };
+        self.load_text(state, value);
+        if state[value].rep() != Rep::Boxed {
+            return None;
+        }
+        let word = self.literal_word(literal.literal);
+        if state[value].byte {
+            let bare = self.bare(state, value);
+            return Some(match word.as_str() {
+                "0x0" => "false".to_owned(),
+                _ => format!("({bare}.0 == {word})"),
+            });
+        }
+        let temp = self.temp();
+        let line = format!(
+            "let {temp} = is_literal(rt, {}, {}, {});",
+            self.bare(state, value),
+            literal.literal,
+            word
+        );
+        self.line(&line);
+        Some(temp)
+    }
+
+    /// The text of a constant as a word, or zero if it does not fit in one.
+    pub(super) fn literal_word(&self, constant: u32) -> String {
+        let starts = &self.world.layout.constants;
+        let unit = starts.partition_point(|&start| start <= constant) - 1;
+        let units = &self.world.program.units;
+        let word = match units
+            .get(unit)
+            .and_then(|code| code.unit.constants.get((constant - starts[unit]) as usize))
+        {
+            Some(phera_bytecode::Constant::String(text)) => {
+                abi::Aot2Val::small_str(text).map_or(0, |word| word.0)
+            }
+            _ => 0,
+        };
+        format!("{word:#x}")
     }
 
     fn unary(&mut self, state: &mut State, op: UnaryOp, dst: Reg, src: Reg) {
@@ -1048,6 +1398,23 @@ impl Body<'_> {
         );
     }
 
+    /// An operator, and for a `.` that may have to call `__toString()` the
+    /// interpreter where it does.
+    fn binary_or_text(&mut self, state: &mut State, op: BinaryOp, dst: Reg, lhs: Reg, rhs: Reg) {
+        let operands = (Operand::Reg(lhs.index()), Operand::Reg(rhs.index()));
+        let is_object = |reg: Reg| state[reg.index()].may_be(SoundMask::OBJECT);
+        if op == BinaryOp::Concat && (is_object(lhs) || is_object(rhs)) {
+            let done = self.attempt(state, dst.index(), Slot::STRING, |body, state| {
+                body.binary(state, op, dst.index(), operands.0, operands.1);
+                Some(())
+            });
+            if done.is_some() {
+                return;
+            }
+        }
+        self.binary(state, op, dst.index(), operands.0, operands.1);
+    }
+
     fn cast(&mut self, state: &mut State, to: CastKind, dst: Reg, src: Reg) {
         let slot = src.index();
         let mask = state[slot].mask;
@@ -1086,6 +1453,17 @@ impl Body<'_> {
             let text = self.type_test(state, slot, kinds);
             return self.put(state, dst, Slot::BOOL, &text, &[slot]);
         }
+        let known = match (op, state[slot].mask) {
+            (BuiltinUnary::Strlen, SoundMask::STRING) => Some("strlen"),
+            (BuiltinUnary::Count | BuiltinUnary::Sizeof, SoundMask::ARRAY) => Some("count"),
+            _ => None,
+        };
+        if let Some(name) = known {
+            let (text, _) = self.boxed(state, Operand::Reg(slot));
+            let temp = self.temp();
+            self.line(&format!("let {temp} = rt.{name}({text});"));
+            return self.put(state, dst, Slot::INT, &temp, &[slot]);
+        }
         let value = match op {
             BuiltinUnary::Strlen
             | BuiltinUnary::Count
@@ -1100,6 +1478,27 @@ impl Body<'_> {
         let (text, boxes) = self.boxed(state, Operand::Reg(slot));
         let call = format!("rt.builtin_unary({}, {text})", unary_number(op));
         self.helper(state, dst.index(), value, &call, &[boxes], &[slot]);
+    }
+
+    /// With how many elements the literal that starts here is written, if
+    /// they have keys: `['id' => $id, 'name' => $name]`.
+    fn map_entries(&self, index: usize) -> usize {
+        let Kind::Op(I::NewArray { dst, .. }) = self.flow.steps[index].kind else {
+            return 0;
+        };
+        let steps = self.flow.steps[index + 1..].iter();
+        let mut entries = 0;
+        for step in steps.take(MAP_REACH) {
+            match step.kind {
+                Kind::Op(I::ArraySet { array, .. }) if array == dst => entries += 1,
+                Kind::Op(I::ArrayPush { array, .. }) if array == dst => return 0,
+                // The array is complete, or another one takes its place.
+                Kind::Op(I::NewArray { dst: other, .. }) if other == dst => break,
+                Kind::Op(I::Move { src, .. } | I::Return { src }) if src == dst => break,
+                _ => {}
+            }
+        }
+        entries
     }
 
     /// Whether a value has one of the kinds in `kinds`.
@@ -1471,14 +1870,17 @@ impl Body<'_> {
     /// or a `TypeError` is the interpreter's, so the body leaves before any
     /// effect when the value does not already pass.
     fn check_return(&mut self, state: &mut State, slot: usize) -> bool {
-        let value = state[slot];
-        if value.rep() == Rep::Empty {
-            return false;
-        }
-        let Some(id) = self.f.return_type else {
+        match self.f.return_type {
+            _ if state[slot].rep() == Rep::Empty => false,
+            Some(id) => self.check_declared(state, slot, id),
             // Nothing declared: there is nothing to validate.
-            return true;
-        };
+            None => true,
+        }
+    }
+
+    /// The same for any type this function's file declares.
+    fn check_declared(&mut self, state: &mut State, slot: usize, id: TypeId) -> bool {
+        let value = state[slot];
         let Some(ty) = self.unit.types.get(id.index()) else {
             return false;
         };
@@ -1613,21 +2015,31 @@ impl Body<'_> {
         Next::Ends
     }
 
-    /// Returns with the registers but `result` still held: at once when none
-    /// of a few turns out to be counted.
+    /// Returns with the registers but `result` still held. A few are given up
+    /// here; for more it is one call, unless none turns out to be counted.
     fn leave_at(&mut self, state: &State, site: usize, result: Option<usize>, exit: &str) {
-        let held: Vec<String> = (0..state.len())
-            .filter(|&slot| Some(slot) != result && state[slot].holds())
-            .map(|slot| format!("r{slot}.is_rc()"))
-            .collect();
+        const FEW: usize = 3;
+        let others = (0..state.len()).filter(|&slot| Some(slot) != result);
+        let held: Vec<usize> = others.filter(|&slot| state[slot].holds()).collect();
+        if held.len() <= FEW {
+            for slot in held {
+                let leave = self.break_exit(site, exit);
+                self.line(&format!("if !release(rt, r{slot}) {{ {leave} }}"));
+                self.line(&format!("r{slot} = Aot2Val::UNDEF;"));
+            }
+            self.line(&format!("return {exit};"));
+            return;
+        }
         // Short, interned and pinned strings and the shared empty array
         // need no release. Only an object or resource always has a cell.
-        let always = SoundMask::OBJECT.0 | SoundMask::RESOURCE.0;
-        let certain = (0..state.len()).any(|slot| {
-            Some(slot) != result && state[slot].holds() && state[slot].mask.0 & !always == 0
-        });
-        if held.len() <= 4 && !certain {
-            self.line(&format!("if !({}) {{ return {exit}; }}", held.join(" || ")));
+        let always = SoundMask::OBJECT.0 | SoundMask::RESOURCE.0 | super::cells::SHARED.0;
+        let certain = held.iter().any(|&slot| state[slot].mask.0 & !always == 0);
+        if held.len() == FEW + 1 && !certain {
+            let counted: Vec<_> = held.iter().map(|slot| format!("r{slot}.is_rc()")).collect();
+            self.line(&format!(
+                "if !({}) {{ return {exit}; }}",
+                counted.join(" || ")
+            ));
         }
         let text = self.break_exit(site, exit);
         self.line(&text);

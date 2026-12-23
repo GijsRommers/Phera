@@ -197,7 +197,37 @@ impl CodeTable {
             .as_ref()
             .expect("profile enabled")
             .borrow_mut()
-            .record(function);
+            .of(function)
+            .calls += 1;
+    }
+
+    /// An instruction of `function` that is about to run.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn record_step(
+        &self,
+        function: FunctionIndex,
+        class_name: impl FnOnce(crate::classes::ClassIndex) -> String,
+    ) {
+        let Some(recorder) = &self.hot_recorder else {
+            return;
+        };
+        let mut recorder = recorder.borrow_mut();
+        let work = recorder.of(function);
+        work.steps += 1;
+        if work.steps == 1
+            && self.is_from_trait(function)
+            && let Some(class) = self.facts(function).class()
+        {
+            recorder.classes.insert(function.0, class_name(class));
+        }
+    }
+
+    /// Whether this is the method of a trait in a class that uses it.
+    fn is_from_trait(&self, function: FunctionIndex) -> bool {
+        self.trait_method_names
+            .binary_search_by_key(&function.0, |(method, _)| *method)
+            .is_ok()
     }
 
     pub(crate) fn record_hot_if_enabled(&self, function: FunctionIndex) {
@@ -213,8 +243,8 @@ impl CodeTable {
         };
         let recorder_mut = recorder.get_mut();
         recorder_mut.worker.collect(|profile| {
-            for (index, calls) in recorder_mut.counts.drain(..).enumerate() {
-                if calls == 0 {
+            for (index, work) in recorder_mut.counts.drain(..).enumerate() {
+                if work.calls == 0 {
                     continue;
                 }
                 let function = FunctionIndex(index as u32);
@@ -224,13 +254,18 @@ impl CodeTable {
                     profile.add(
                         source_hash,
                         ordinal,
-                        calls,
+                        work,
                         &self.function(function).name,
                         &unit.file,
+                        recorder_mut
+                            .classes
+                            .remove(&function.0)
+                            .map(|class| (class, work.calls)),
                     );
                 }
             }
         });
+        recorder_mut.classes.clear();
         self.hot_recorder = Some(recorder);
     }
 
@@ -977,6 +1012,13 @@ impl CodeTable {
     pub(crate) fn takes_reference(&self, function: FunctionIndex, index: usize) -> bool {
         self.cold_facts(function)
             .takes_reference(self.facts(function), index)
+    }
+
+    /// The first 64 parameters of `function` that take a reference and are
+    /// not variadic, a bit for each.
+    #[inline]
+    pub(crate) fn references(&self, function: FunctionIndex) -> u64 {
+        self.cold_facts(function).by_reference
     }
 
     /// Writes both records of a function at `index`.

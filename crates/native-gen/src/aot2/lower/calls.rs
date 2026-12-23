@@ -12,19 +12,25 @@
 
 use phera_bytecode::facts::{ClassBound, ClassRef, FunctionRef, SoundMask, SoundType, UnitRef};
 use phera_bytecode::{
-    CallResult, ConstId, Instruction as I, MethodSiteId, Parameter, PathId, Reg, SiteArgument,
-    SymbolId,
+    CallResult, ConstId, Constant, Instruction as I, MethodSiteId, Parameter, PathId, Reg,
+    SiteArgument, SymbolId,
 };
 
-use super::super::abi::{Aot2Site, ShadowFrame};
+use super::super::abi::{self, Aot2Site, ShadowFrame};
 use super::super::flow::{Arg, Kind, Plan};
-use super::super::resolve::{CLASSES_PER_ARM, Callee, Constructor, MethodTargets};
+use super::super::guesses::{Reached, Sent, arrival, is_within, names_callee};
+use super::super::resolve::{
+    Arm as MethodArm, CLASSES_PER_ARM, Callee, Constructor, MethodTargets, references_of,
+};
 use super::ops::discarded;
-use super::{Body, Next, Operand, Rep, Slot, State, body_name, eligible, parameter, result_of};
+use super::{
+    Body, Mode, Next, Operand, Rep, Slot, State, body_name, collects, eligible, parameter,
+    result_of,
+};
 
 /// An argument at the moment of the call.
 #[derive(Debug, Clone, Copy)]
-enum Given {
+pub(super) enum Given {
     /// `take`: the call empties the register.
     Reg {
         reg: usize,
@@ -48,13 +54,32 @@ struct Direct {
 /// The way through the runtime.
 #[derive(Debug, Clone)]
 enum Slow {
-    Method { receiver: String },
-    Named { receiver: String, name: String },
+    Method {
+        receiver: String,
+    },
+    Named {
+        receiver: String,
+        name: String,
+    },
     Function,
-    Body { this: String, target: FunctionRef },
-    Static { class: String },
-    Value { callee: String },
-    Construct { object: String },
+    /// As a native that answers the usual arguments without a frame, and
+    /// for others as `Function`.
+    Tried {
+        native: u32,
+    },
+    Body {
+        this: String,
+        target: FunctionRef,
+    },
+    Static {
+        class: String,
+    },
+    Value {
+        callee: String,
+    },
+    Construct {
+        object: String,
+    },
 }
 
 /// One call, whatever instructions it is written as.
@@ -96,6 +121,9 @@ impl Body<'_> {
                 function: function.0 + 1,
             };
             let args = window(args, count, !by_copy);
+            if !self.agrees(state, target, &args) {
+                return self.side_exit(state);
+            }
             for &arg in &args {
                 if let Given::Reg { reg, .. } = arg {
                     self.defined(state, reg);
@@ -124,13 +152,26 @@ impl Body<'_> {
                         reg: bound.local,
                         take: false,
                     };
-                    repeat = repeat.min(self.flow.steps[bound.make].pc);
+                    repeat = repeat.min(self.flow.steps[bound.make].at);
                 }
             }
             if repeat != self.pc() {
                 return match self.direct_references(function) {
                     Some(references) => {
                         self.reference_call(state, function, references, repeat, &args, dst, result)
+                    }
+                    None => self.side_exit(state),
+                };
+            }
+            let is_reference = |arg: &Given| match *arg {
+                Given::Reg { reg, .. } => self.is_reference(state, reg),
+                Given::Const(_) => false,
+            };
+            if args.iter().any(is_reference) {
+                let pc = self.pc();
+                return match self.direct_references(function) {
+                    Some(references) => {
+                        self.reference_call(state, function, references, pc, &args, dst, result)
                     }
                     None => self.side_exit(state),
                 };
@@ -170,7 +211,10 @@ impl Body<'_> {
         match op {
             I::InitCall { function } => {
                 let certain = match self.world.callee(self.home, function) {
-                    Callee::Php { function, loaded } => self.takes_values(function)? && loaded,
+                    Callee::Php { function, loaded } => {
+                        self.sends(plan, self.taken_by(function))?;
+                        loaded
+                    }
                     Callee::Native(name) => self.world.native(&name).is_some(),
                     Callee::Unknown => false,
                 };
@@ -185,9 +229,8 @@ impl Body<'_> {
                 let targets =
                     self.world
                         .method_targets(state[receiver.index()].ty(), name, self.scope);
-                for arm in &targets.arms {
-                    self.takes_values(arm.target)?;
-                }
+                let count = plan.spread.map_or(plan.args.len(), |_| 64);
+                self.sends(plan, self.agreed(&targets.arms, count)?)?;
                 if !targets.exhaustive && !plan.quiet {
                     let value = self.boxed(state, Operand::Reg(receiver.index())).0;
                     let name = self.name_id(method);
@@ -204,13 +247,18 @@ impl Body<'_> {
                 self.keep_receiver(state, plan, receiver);
             }
             I::InitStaticCall { class, method, .. } => {
-                if self
-                    .static_target(class, method)
-                    .is_none_or(|found| !found.2)
-                    && !plan.quiet
-                {
-                    let guard = self.can_call_static(state, class, method)?;
-                    self.decline_if(state, &guard);
+                let found = self.static_target(class, method);
+                if let Some((target, ..)) = found {
+                    self.sends(plan, self.taken_by(target))?;
+                }
+                match found {
+                    Some((.., true)) => {}
+                    _ if plan.quiet => {}
+                    Some(_) => self.needs_class(state, class)?,
+                    None => {
+                        let guard = self.can_call_static(state, class, method)?;
+                        self.decline_if(state, &guard);
+                    }
                 }
             }
             I::DynamicMethodCall { receiver, method } => {
@@ -253,6 +301,13 @@ impl Body<'_> {
             "!rt.can_call_static({class}, {method}, {})",
             self.func()
         ))
+    }
+
+    /// The build knows what the call reaches, once the class is there.
+    fn needs_class(&mut self, state: &State, class: SymbolId) -> Option<()> {
+        let class = self.class_operand(state, class)?;
+        self.decline_if(state, &format!("!rt.class_loaded({class})"));
+        Some(())
     }
 
     /// Copies the receiver when its register changes before the call.
@@ -314,18 +369,128 @@ impl Body<'_> {
         self.world.linked(class).slots.is_some()
     }
 
-    /// `Some` when every parameter is by value, with a constant to chain on.
-    fn takes_values(&self, function: FunctionRef) -> Option<bool> {
-        let (_, f) = self.world.function(function)?;
-        (!f.parameters.iter().any(|parameter| parameter.by_reference)).then_some(true)
+    /// The arguments a function takes by reference, a bit for each.
+    fn taken_by(&self, function: FunctionRef) -> u64 {
+        self.world
+            .function(function)
+            .map_or(0, |(_, f)| references_of(f))
+    }
+
+    /// The same for any of several methods, if they are of one mind about
+    /// the first `count`.
+    fn agreed(&self, arms: &[MethodArm], count: usize) -> Option<u64> {
+        let sent = |bits: u64| bits & 1u64.checked_shl(count as u32).unwrap_or(0).wrapping_sub(1);
+        let mut taken = arms.iter().map(|arm| sent(self.taken_by(arm.target)));
+        let first = taken.next().unwrap_or(0);
+        taken.all(|other| other == first).then_some(first)
+    }
+
+    /// Whether the arguments in `taken` are variables that can be references.
+    fn sends(&self, plan: &Plan, taken: u64) -> Option<()> {
+        if plan.spread.is_some() {
+            return (taken == 0).then_some(());
+        }
+        let is_cell = |index: usize| {
+            matches!(plan.args[index], Arg::Slot { from, take: false, .. }
+                if self.cell(from.index()).is_some())
+                && self.is_variable(plan, index)
+        };
+        let count = plan.args.len().min(64);
+        (0..count)
+            .all(|index| taken >> index & 1 == 0 || is_cell(index))
+            .then_some(())
+    }
+
+    fn is_variable(&self, plan: &Plan, index: usize) -> bool {
+        let kind = self.flow.steps[plan.sends[index]].kind;
+        matches!(kind, Kind::Op(I::SendLocal { .. }))
+    }
+
+    /// Which arguments of a call under construction go by reference. Of a
+    /// callee that is only found when the call is made, whatever some method
+    /// of that name does: a reference can still be read, and a copy no
+    /// longer be a variable.
+    fn taken_in(&self, state: &State, plan: &Plan) -> u64 {
+        let Kind::Op(init) = self.flow.steps[plan.init].kind else {
+            return 0;
+        };
+        let unknown = |name: &str| match plan.quiet && plan.spread.is_none() {
+            true => self.world.references_named(&name.to_ascii_lowercase()),
+            false => 0,
+        };
+        match init {
+            I::InitCall { function } => match self.world.callee(self.home, function) {
+                Callee::Php { function, .. } => self.taken_by(function),
+                _ => self.references(plan).into(),
+            },
+            I::InitMethodCall { receiver, method } => {
+                let slot = match plan.receiver {
+                    Some(Arg::Slot { slot, .. }) => slot,
+                    _ => receiver.index(),
+                };
+                let Some(name) = self.unit.names.get(method.index()) else {
+                    return 0;
+                };
+                let targets = self
+                    .world
+                    .method_targets(state[slot].ty(), name, self.scope);
+                match targets.arms.as_slice() {
+                    [] if !targets.exhaustive => unknown(name),
+                    arms => self.agreed(arms, plan.args.len()).unwrap_or(0),
+                }
+            }
+            I::InitStaticCall { class, method, .. } => match self.static_target(class, method) {
+                Some((target, ..)) => self.taken_by(target),
+                None => unknown(&self.unit.symbols[method.index()].name),
+            },
+            I::New { class } => match self.created(class).class {
+                ClassBound::Exact(class) => match self.world.constructor(class, self.scope) {
+                    Constructor::Body(target) => self.taken_by(target),
+                    _ => 0,
+                },
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    /// Whether the arguments are references exactly where `target` takes
+    /// them.
+    fn agrees(&self, state: &State, target: FunctionRef, args: &[Given]) -> bool {
+        let taken = self.taken_by(target);
+        args.iter().enumerate().all(|(index, arg)| {
+            let is_reference = match *arg {
+                Given::Reg { reg, .. } => self.is_reference(state, reg),
+                Given::Const(_) => false,
+            };
+            is_reference == (index < 64 && taken >> index & 1 != 0)
+        })
     }
 
     /// Evaluates an argument that does not simply wait in its register.
     fn send(&mut self, state: &mut State, plan: &Plan, arg: usize) -> Option<()> {
-        let by_reference = self.references(plan) >> arg.min(31) & 1 != 0;
+        let natively = self.references(plan) >> arg.min(31) & 1 != 0;
+        let by_reference = natively || self.taken_in(state, plan) >> arg.min(63) & 1 != 0;
         match plan.args[arg] {
-            Arg::Const(_) => {}
-            Arg::Reg { reg, take: false } if by_reference => {
+            Arg::Slot {
+                slot,
+                from,
+                take: false,
+            } if self.is_variable(plan, arg) && self.cell(from.index()).is_some() => {
+                let from = from.index();
+                if by_reference {
+                    let cell = self.bind(state, from)?;
+                    let text = format!("own(rt, r{cell})");
+                    self.set(state, slot, super::cells::REFERENCE, &text);
+                } else {
+                    self.look(state, from);
+                    self.defined(state, from);
+                    self.copy(state, slot, from);
+                }
+            }
+            // Something that is no variable, for whoever may want one.
+            Arg::Const(_) if !natively => {}
+            Arg::Reg { reg, take: false } if natively => {
                 // A trace would read a parameter while it is replaced.
                 let local = matches!(
                     self.flow.steps[plan.sends[arg]].kind,
@@ -335,7 +500,8 @@ impl Body<'_> {
                     return None;
                 }
             }
-            _ if by_reference => return None,
+            _ if natively => return None,
+            Arg::Const(_) => return None,
             Arg::Reg { reg, .. } => self.defined(state, reg),
             Arg::Slot { slot, from, take } => {
                 self.defined(state, from.index());
@@ -398,6 +564,7 @@ impl Body<'_> {
         let Kind::Op(init) = self.flow.steps[plan.init].kind else {
             return self.side_exit(state);
         };
+        self.calling = names_callee(self.f, self.flow.steps[plan.init].at);
         if let Some(spread) = plan.spread {
             return self.spread_call(state, (init, spread, held), args, dst, result);
         }
@@ -596,20 +763,29 @@ impl Body<'_> {
         dst: Reg,
         result: CallResult,
     ) -> Next {
+        self.calling = names_callee(self.f, self.pc());
         let site = self.f.method_sites[site.index()];
-        let args: Vec<Given> = self.f.site_arguments[site.argument_range()]
-            .iter()
-            .map(
-                |&(SiteArgument::Local(reg) | SiteArgument::Value(reg))| Given::Reg {
-                    reg: reg.index(),
-                    take: false,
-                },
-            )
-            .collect();
-        for &arg in &args {
-            if let Given::Reg { reg, .. } = arg {
+        let ty = match site.this {
+            true => self.world.this_type(self.scope),
+            false => state[site.receiver.index()].ty(),
+        };
+        let sent = &self.f.site_arguments[site.argument_range()];
+        let Some(taken) = self.taken_by_method(ty, site.method, sent.len()) else {
+            return self.side_exit(state);
+        };
+        let mut args = Vec::new();
+        for (index, argument) in sent.iter().enumerate() {
+            let mut reg = argument.register().index();
+            if matches!(argument, SiteArgument::Local(_)) && taken >> index.min(63) & 1 != 0 {
+                match self.bind(state, reg) {
+                    Some(cell) => reg = cell,
+                    None => return self.side_exit(state),
+                }
+            } else {
+                self.look(state, reg);
                 self.defined(state, reg);
             }
+            args.push(Given::Reg { reg, take: false });
         }
         let receiver = if site.this {
             if self.is_static || self.scope.is_none() {
@@ -625,6 +801,23 @@ impl Body<'_> {
             _ => Vec::new(),
         };
         self.method(state, receiver, site.method, args, dst, result, after)
+    }
+
+    /// What a method call that is one instruction sends by reference.
+    fn taken_by_method(
+        &self,
+        ty: SoundType,
+        method: phera_bytecode::NameId,
+        count: usize,
+    ) -> Option<u64> {
+        let name = self.unit.names.get(method.index())?;
+        let targets = self.world.method_targets(ty, name, self.scope);
+        match targets.arms.as_slice() {
+            [] if !targets.exhaustive => {
+                Some(self.world.references_named(&name.to_ascii_lowercase()))
+            }
+            arms => self.agreed(arms, count),
+        }
     }
 
     /// `$receiver->method(...)`; no receiver means `$this`.
@@ -652,6 +845,9 @@ impl Body<'_> {
             mut exhaustive,
             mut known,
         } = self.world.method_targets(ty, name, self.scope);
+        if !arms.iter().all(|arm| self.agrees(state, arm.target, &args)) {
+            return self.side_exit(state);
+        }
         let this = match receiver {
             Some(slot) => format!("{}.handle()", self.bare(state, slot)),
             None => "this".to_owned(),
@@ -659,6 +855,7 @@ impl Body<'_> {
         if let ([arm], true) = (arms.as_slice(), exhaustive) {
             let target = arm.target;
             let answer = self.answer_of(target);
+            self.note(state, Reached::Function(target), &args);
             let direct = self.fits(state, target, &args);
             let call = Call {
                 arms: if direct {
@@ -683,6 +880,13 @@ impl Body<'_> {
             };
             return self.perform(state, call);
         }
+        for arm in &arms {
+            self.note(state, Reached::Function(arm.target), &args);
+        }
+        if !known {
+            let method = Reached::Method(name.to_ascii_lowercase().into());
+            self.note(state, method, &args);
+        }
         let before = arms.len();
         arms.retain(|arm| self.fits(state, arm.target, &args));
         known &= arms.len() == before;
@@ -702,10 +906,11 @@ impl Body<'_> {
         let answer = if exhaustive {
             arms.iter()
                 .map(|arm| self.answer_of(arm.target))
-                .reduce(|a, b| a.join(b, true))
+                .reduce(|a, b| a.join(b, true, self.world))
                 .unwrap_or(Slot::VALUE)
         } else {
-            Slot::VALUE
+            let promised = self.world.promised(ty, name, self.scope);
+            promised.map_or(Slot::VALUE, Slot::typed)
         };
         let call = Call {
             arms: arms
@@ -752,9 +957,10 @@ impl Body<'_> {
         dst: Reg,
         result: CallResult,
     ) -> Next {
-        if self.takes_values(target).is_none() {
+        if !self.agrees(state, target, &args) {
             return self.side_exit(state);
         }
+        self.note(state, Reached::Function(target), &args);
         let direct = self.fits(state, target, &args);
         let call = Call {
             slow: (!direct).then(|| Slow::Body {
@@ -791,7 +997,13 @@ impl Body<'_> {
         dst: Reg,
         result: CallResult,
     ) -> Next {
-        let call = Call {
+        let call = self.symbol(function, args, dst, result);
+        self.perform(state, call)
+    }
+
+    /// A call of whatever the function's name stands for when it runs.
+    fn symbol(&self, function: SymbolId, args: Vec<Given>, dst: Reg, result: CallResult) -> Call {
+        Call {
             arms: Vec::new(),
             slow: Some(Slow::Function),
             callee: self.symbol_id(function),
@@ -802,8 +1014,7 @@ impl Body<'_> {
             answer: Slot::VALUE,
             after: Vec::new(),
             object: None,
-        };
-        self.perform(state, call)
+        }
     }
 
     /// The method `class::method()` runs, its `this`, and whether the class
@@ -818,7 +1029,7 @@ impl Body<'_> {
         if word == Some("static") {
             // The called class of a body has a number: the build knew it.
             let target = self.world.late_static_target(name, self.scope?)?;
-            return self.takes_values(target)?.then_some((target, None, true));
+            return Some((target, None, true));
         }
         let found = match word {
             Some("self") => self.scope?,
@@ -835,7 +1046,6 @@ impl Body<'_> {
                 .is_some_and(|scope| self.world.derives(scope, found));
         let name = name.to_ascii_lowercase();
         let (target, _) = self.world.method(found, &name, self.scope)?;
-        self.takes_values(target)?;
         if self.world.is_static(target) {
             // An explicit name is the called class; `self` and `parent`
             // forward the one that was called.
@@ -877,11 +1087,8 @@ impl Body<'_> {
             };
             return self.perform(state, call);
         };
-        if !loaded && quiet {
-            let Some(guard) = self.can_call_static(state, class, method) else {
-                return self.side_exit(state);
-            };
-            self.decline_if(state, &guard);
+        if !loaded && quiet && self.needs_class(state, class).is_none() {
+            return self.side_exit(state);
         }
         let this = match called {
             Some(class) => class.0.to_string(),
@@ -909,6 +1116,12 @@ impl Body<'_> {
             ClassBound::Exact(class) => self.world.constructor(class, self.scope),
             _ => Constructor::Unknown,
         };
+        if let Constructor::Body(target) = constructor {
+            if !self.agrees(state, target, &args) {
+                return self.side_exit(state);
+            }
+            self.note(state, Reached::Function(target), &args);
+        }
         let mut arms = Vec::new();
         match constructor {
             Constructor::None if args.is_empty() => {
@@ -989,11 +1202,40 @@ impl Body<'_> {
             let pc = self.pc();
             return self.reference_call(state, function, references, pc, &args, dst, result);
         }
-        if native.frameless && args.len() <= 3 {
+        let tried = native.frameless && args.len() <= native.accepts.len();
+        // Without a way back, it is better to leave than not to be inlined.
+        if tried && (self.mode == Mode::Leaf || self.is_accepted(state, id, &args)) {
             return self.frameless(state, id, &args, dst.index(), discarded(result));
         }
-        self.line(super::super::worth::NATIVE);
-        self.symbol_call(state, function, args, dst, result)
+        self.line(match tried {
+            true => super::super::worth::TRIED,
+            false => super::super::worth::NATIVE,
+        });
+        self.perform(
+            state,
+            Call {
+                slow: Some(match tried {
+                    true => Slow::Tried { native: id },
+                    false => Slow::Function,
+                }),
+                answer: self.native_answer(id),
+                ..self.symbol(function, args, dst, result)
+            },
+        )
+    }
+
+    /// Whether a frameless native answers for arguments of these types.
+    fn is_accepted(&self, state: &State, id: u32, args: &[Given]) -> bool {
+        let accepts = &self.config.natives[id as usize].accepts;
+        args.iter().zip(accepts).all(|(arg, accepted)| match *arg {
+            Given::Reg { reg, .. } => {
+                self.bound(state, reg).is_none() && accepted.contains(state[reg].mask)
+            }
+            Given::Const(id) => {
+                let constant = self.unit.constants.get(id.index());
+                constant.is_some_and(|constant| accepted.contains(constant_mask(constant)))
+            }
+        })
     }
 
     /// Lend the inputs of a straight-line native argument window. Nothing
@@ -1042,6 +1284,20 @@ impl Body<'_> {
             call = step.next;
         };
         let id = self.word_native(native)?;
+        let accepts = &self.config.natives[id as usize].accepts;
+        for (step, accepted) in steps[start..call].iter().zip(accepts) {
+            let mask = match step.kind {
+                _ if self.mode == Mode::Leaf => continue,
+                Kind::Op(I::Move { src, .. }) => state.get(src.index())?.mask,
+                Kind::Op(I::LoadConst { constant, .. }) => {
+                    constant_mask(self.unit.constants.get(constant.index())?)
+                }
+                _ => SoundMask::INT,
+            };
+            if !accepted.contains(mask) {
+                return None;
+            }
+        }
         let window = base..base + (call - start);
         for step in &steps[start..call] {
             if let Kind::Op(I::Move { src, .. }) = step.kind
@@ -1054,12 +1310,17 @@ impl Body<'_> {
         }
         if call == start + 1
             && let Kind::Op(I::Move { src, .. }) = steps[start].kind
-            && let Some((value, text)) = self.scalar_abs(state, id, src.index())
+            && let Some((value, text)) = self.scalar_native(state, id, src.index())
         {
             self.at = call;
             state[window].fill(Slot::EMPTY);
             let next = self.finish(state, value, &text, dst.index(), discarded(result), &[]);
             return Some((call, next));
+        }
+        for index in start..call {
+            if let Kind::Op(I::Move { src, .. }) = self.flow.steps[index].kind {
+                self.load_text(state, src.index());
+            }
         }
         let mut texts = [const { String::new() }; 3];
         let mut boxes = [const { None }; 3];
@@ -1112,7 +1373,7 @@ impl Body<'_> {
         let window = first.index()..first.index() + inputs + 1;
         if args != first
             || usize::from(count) != inputs + 1
-            || steps[start].pc >= steps[call].pc
+            || steps[start].at >= steps[call].at
             || steps[make].next != call
             || self.flow.is_start(call)
             || window.contains(&dst.index())
@@ -1163,7 +1424,7 @@ impl Body<'_> {
         }
         // Only a refusal can replay the reads. Exceptions, suspensions and
         // completed calls must publish the real call PC and write back once.
-        let repeat = steps[start].pc;
+        let repeat = steps[start].at;
         self.at = call;
         state[window].fill(Slot::EMPTY);
         let done = self.reference_call(
@@ -1191,17 +1452,33 @@ impl Body<'_> {
             return self.side_exit(state);
         };
         let args = window(first, count, true);
+        if self.mode == Mode::Body
+            && self.fallback.is_none()
+            && !self.is_accepted(state, id, &args)
+            && let I::CallNativeDirect { function, .. } = self.f.instructions[self.pc() as usize]
+        {
+            let name = self.config.natives[id as usize].name.clone();
+            return self.native_call(state, function, &name, args, dst, result);
+        }
         self.frameless(state, id, &args, dst.index(), discarded(result))
     }
 
     /// Avoid boxing a known number just to unpack it again in the
     /// resolved native. On overflow leave before consuming the argument,
     /// since abs(PHP_INT_MIN) produces a float.
-    fn scalar_abs(&mut self, state: &State, id: u32, reg: usize) -> Option<(Slot, String)> {
-        if self.config.natives[id as usize].name != "abs" {
+    fn scalar_native(&mut self, state: &State, id: u32, reg: usize) -> Option<(Slot, String)> {
+        let name = self.config.natives[id as usize].name.as_str();
+        let input = self.bare(state, reg);
+        if state[reg].byte && state[reg].mask == SoundMask::STRING {
+            if name == "ord" {
+                return Some((Slot::INT, format!("byte_of({input})")));
+            }
+            let class = abi::byte_class(name)?;
+            return Some((Slot::BOOL, format!("byte_in({input}, {class:#x})")));
+        }
+        if name != "abs" {
             return None;
         }
-        let input = self.bare(state, reg);
         let result = self.temp();
         let value = match state[reg].rep() {
             Rep::Int => {
@@ -1231,7 +1508,7 @@ impl Body<'_> {
     ) -> Next {
         self.release_early(state, dst, args, &[]);
         if let [Given::Reg { reg, .. }] = args
-            && let Some((value, result)) = self.scalar_abs(state, id, *reg)
+            && let Some((value, result)) = self.scalar_native(state, id, *reg)
         {
             take_args(state, args);
             return self.finish(state, value, &result, dst, discard, &[]);
@@ -1284,14 +1561,16 @@ impl Body<'_> {
         dst: usize,
         discard: bool,
     ) -> Next {
-        let mask = self.config.natives[id as usize].returns;
-        let value = Slot::of(if mask == SoundMask::NONE {
-            super::VALUE
-        } else {
-            mask
-        });
+        let value = self.native_answer(id);
         self.line(&format!("let {temp} = {temp}.val();"));
         self.finish_boxed(state, value, temp, dst, discard, &[])
+    }
+
+    pub(super) fn native_answer(&self, id: u32) -> Slot {
+        match self.config.natives[id as usize].returns {
+            SoundMask::NONE => Slot::VALUE,
+            mask => Slot::of(mask),
+        }
     }
 
     fn direct_references(&self, function: SymbolId) -> Option<u32> {
@@ -1332,12 +1611,24 @@ impl Body<'_> {
             let twice = args.iter().enumerate().any(|(other, arg)| {
                 other != index && matches!(arg, Given::Reg { reg: at, .. } if *at == reg)
             });
-            if is_reference(index) {
+            if is_reference(index) && self.is_reference(state, reg) {
+                // It has a value of its own for the time of the call.
+                if reg == dst.index() || twice {
+                    return self.side_exit(state);
+                }
+            } else if self.is_reference(state, reg) {
+                return self.side_exit(state);
+            } else if is_reference(index) {
                 // A trace would read a parameter while it is replaced.
                 if twice || reg == dst.index() || reg < self.f.parameters.len() {
                     return self.side_exit(state);
                 }
                 bound.push((index, reg));
+            }
+        }
+        for arg in args {
+            if let Given::Reg { reg, .. } = *arg {
+                self.load_text(state, reg);
             }
         }
         self.release_early(state, dst.index(), args, &[]);
@@ -1408,13 +1699,18 @@ impl Body<'_> {
             .get(&target)
             .is_some_and(|info| info.body || info.leaf && lends(state, args))
             && eligible(unit, f).is_ok()
-            && args.len() <= f.parameters.len()
+            && (args.len() <= f.parameters.len() || collects(self.world, target))
             && f.parameters.iter().enumerate().all(|(index, parameter)| {
-                !parameter.variadic
-                    && match args.get(index) {
-                        Some(&arg) => self.may_pass(state, target, parameter, arg),
-                        None => parameter.has_default,
-                    }
+                if parameter.variadic {
+                    let mut collected = args.iter().skip(index);
+                    return collects(self.world, target)
+                        && collected
+                            .all(|&arg| self.may_pass(state, target, (index, parameter), arg));
+                }
+                match args.get(index) {
+                    Some(&arg) => self.may_pass(state, target, (index, parameter), arg),
+                    None => parameter.has_default,
+                }
             })
     }
 
@@ -1423,18 +1719,55 @@ impl Body<'_> {
         &self,
         state: &State,
         target: FunctionRef,
-        parameter: &Parameter,
+        (index, parameter): (usize, &Parameter),
         arg: Given,
     ) -> bool {
-        let declared = self.world.declared_in(target, parameter.ty).mask;
-        let given = self.given_type(state, arg).mask;
-        declared.intersects(given) || declared == SoundMask::FLOAT && given == SoundMask::INT
+        if parameter.by_reference {
+            return matches!(arg, Given::Reg { reg, .. } if self.is_reference(state, reg));
+        }
+        let declared = self.world.declared_in(target, parameter.ty);
+        let given = self.given_type(state, arg);
+        let Some(arriving) = arrival(self.world, given, declared) else {
+            return false;
+        };
+        // What the declaration does not say, nothing in the way checks.
+        self.world
+            .guesses
+            .parameter(target, index)
+            .is_none_or(|guess| {
+                let is_bare = Slot::typed(guess).rep() != Rep::Boxed;
+                is_within(self.world, arriving, guess)
+                    && (!is_bare || guess.mask.contains(given.mask))
+            })
+    }
+
+    /// Writes down what a call sends, for the guesses of the next round.
+    fn note(&mut self, state: &State, callee: Reached, args: &[Given]) {
+        if self.emitting && self.config.host_checks_names {
+            let types = args.iter().map(|&arg| self.given_type(state, arg));
+            self.sent.push(Sent {
+                pc: self.calling,
+                callee,
+                args: Some(types.collect()),
+            });
+        }
+    }
+
+    /// The same for what a closure expression captures.
+    pub(super) fn note_captures(&mut self, closure: FunctionRef, types: Vec<SoundType>) {
+        if self.emitting && self.config.host_checks_names {
+            self.sent.push(Sent {
+                pc: u32::MAX,
+                callee: Reached::Captures(closure),
+                args: Some(types),
+            });
+        }
     }
 
     fn given_type(&self, state: &State, arg: Given) -> SoundType {
         use phera_bytecode::Constant;
         let mask = match arg {
-            Given::Reg { reg, .. } => return state[reg].ty(),
+            Given::Reg { reg, .. } => return self.shown_type(state, reg),
             Given::Const(id) => match self.unit.constants.get(id.index()) {
                 Some(Constant::Null) => SoundMask::NULL,
                 Some(Constant::Bool(_)) => SoundMask::BOOL,
@@ -1460,7 +1793,7 @@ impl Body<'_> {
 
     /// The arguments as borrowed boxes, the mask of those the call takes over
     /// and the boxes to drop afterwards.
-    fn boxed_args(
+    pub(super) fn boxed_args(
         &mut self,
         state: &State,
         args: &[Given],
@@ -1708,6 +2041,18 @@ impl Body<'_> {
         if widens || self.world.admits(unit, Some(declared), scope, given) {
             return;
         }
+        if let Given::Reg { reg, .. } = arg
+            && self.is_reference(state, reg)
+        {
+            let (value, fits) = (self.temp(), self.temp());
+            self.line(&format!("let {value} = rt.load_cell(r{reg});"));
+            let test = self.declared_test(target, declared, None, &value);
+            let test = test.unwrap_or_else(|| "false".to_owned());
+            self.line(&format!("let {fits} = {test};"));
+            self.line(&format!("let _ = release(rt, {value});"));
+            let leave = self.break_decline(site);
+            return self.line(&format!("if !{fits} {{ {leave} }}"));
+        }
         // Only a boxed value can still turn out to have the type or not.
         let value = match arg {
             Given::Reg { reg, .. } => self.boxed(state, Operand::Reg(reg)).0,
@@ -1774,17 +2119,44 @@ impl Body<'_> {
     /// Everything after `this` in a call of a compiled function.
     fn pass_all(&mut self, state: &State, call: &Call, target: FunctionRef, own: bool) -> String {
         let count = self.arity(target);
-        (0..count)
+        let parameters = self.world.function(target).map(|(_, f)| &f.parameters);
+        let variadic = parameters
+            .and_then(|it| it.last())
+            .is_some_and(|it| it.variadic);
+        let mut passed: String = (0..count - usize::from(variadic))
             .map(|index| {
                 let arg = call.args.get(index).copied();
                 format!(", {}", self.pass(state, target, index, arg, own))
             })
-            .collect()
+            .collect();
+        if variadic {
+            let extra = call.args.get(count - 1..).unwrap_or_default();
+            passed.push_str(", ");
+            passed.push_str(&self.collect(state, extra));
+        }
+        passed
+    }
+
+    /// The array a variadic parameter gets, which the callee owns.
+    fn collect(&mut self, state: &State, extra: &[Given]) -> String {
+        if extra.is_empty() {
+            return "Aot2Val::EMPTY_ARR".to_owned();
+        }
+        let (texts, take, boxes) = self.boxed_args(state, extra);
+        let temp = self.temp();
+        self.line(&format!(
+            "let {temp} = rt.collect(&[{}], {take:#x});",
+            texts.join(", ")
+        ));
+        self.drop_boxes(&boxes);
+        temp
     }
 
     fn admit_all(&mut self, state: &State, call: &Call, target: FunctionRef, site: usize) {
+        // All that a variadic parameter collects has its type.
+        let last = self.arity(target).saturating_sub(1);
         for (index, &arg) in call.args.iter().enumerate() {
-            self.admit(state, target, index, arg, site);
+            self.admit(state, target, index.min(last), arg, site);
         }
     }
 
@@ -1814,7 +2186,7 @@ impl Body<'_> {
         }
         let observes = self.compiled[&arm.target].observes;
         self.callees.insert(arm.target);
-        self.targets.push(arm.target);
+        self.targets.get_or_insert_default().push(arm.target);
         self.admit_all(state, call, arm.target, site);
         if observes {
             let leave = self.break_decline(site);
@@ -1845,14 +2217,32 @@ impl Body<'_> {
         if let &Slow::Body { target, .. } = slow {
             self.named.insert(target);
         }
-        let (texts, _, boxes) = self.boxed_args(state, &call.args);
+        let (texts, take, boxes) = self.boxed_args(state, &call.args);
         let (name, extra) = slow_text(slow);
+        let tried = match slow {
+            Slow::Tried { native } => {
+                let temp = self.temp();
+                let count = texts.len();
+                let list = texts.join(", ");
+                self.line(&format!(
+                    "let {temp} = rt.call_frameless_{count}({native}, {list}, {take});"
+                ));
+                Some(temp)
+            }
+            _ => None,
+        };
         let text = format!(
             "{name}(rt, &{}, {site}, this, {extra}&[{}], {})",
             self.static_name(),
             texts.join(", "),
             self.parameters()
         );
+        let text = match tried {
+            Some(quick) => format!(
+                "if {quick}.declined() {{ {text} }} else {{ Aot2Exit::Return({quick}.val()) }}"
+            ),
+            None => text,
+        };
         if boxes.iter().all(Option::is_none) {
             return self.line(&text);
         }
@@ -1892,6 +2282,7 @@ impl Body<'_> {
         slow: Option<&Slow>,
     ) {
         self.leaves.insert(arm.target);
+        self.targets.get_or_insert_default();
         self.admit_all(state, call, arm.target, site);
         let args = self.pass_all(state, call, arm.target, false);
         let boxed = match self.answer_of(arm.target).rep() {
@@ -1930,6 +2321,7 @@ impl Body<'_> {
         let site = self.site(state);
         self.admit_all(state, call, arm.target, site);
         let args = self.pass_all(state, call, arm.target, false);
+        self.targets.get_or_insert_default();
         self.leaves.insert(arm.target);
         let temp = self.temp();
         self.line(&format!(
@@ -1957,7 +2349,7 @@ impl Body<'_> {
     // Afterwards.
 
     /// As [`Self::finish`], with the value still in its box.
-    fn finish_boxed(
+    pub(super) fn finish_boxed(
         &mut self,
         state: &mut State,
         value: Slot,
@@ -2043,11 +2435,22 @@ fn slow_text(slow: &Slow) -> (&'static str, String) {
     match slow {
         Slow::Method { receiver } => ("slow_method", format!("{receiver}, ")),
         Slow::Named { receiver, name } => ("slow_named", format!("{receiver}, {name}, ")),
-        Slow::Function => ("slow_function", String::new()),
+        Slow::Function | Slow::Tried { .. } => ("slow_function", String::new()),
         Slow::Body { this, .. } => ("slow_body", format!("{this}, ")),
         Slow::Static { class } => ("slow_static", format!("{class}, ")),
         Slow::Value { callee } => ("slow_value", format!("{callee}, ")),
         Slow::Construct { object } => ("slow_construct", format!("{object}, ")),
+    }
+}
+
+fn constant_mask(constant: &Constant) -> SoundMask {
+    match constant {
+        Constant::Null => SoundMask::NULL,
+        Constant::Bool(_) => SoundMask::BOOL,
+        Constant::Int(_) => SoundMask::INT,
+        Constant::Float(_) => SoundMask::FLOAT,
+        Constant::String(_) => SoundMask::STRING,
+        Constant::Array(_) => SoundMask::ARRAY,
     }
 }
 
@@ -2088,7 +2491,7 @@ fn leaf_drops(state: &State, args: &[Given]) -> String {
         .join(" ")
 }
 
-fn take_args(state: &mut State, args: &[Given]) {
+pub(super) fn take_args(state: &mut State, args: &[Given]) {
     for reg in taken(args) {
         state[reg] = Slot::EMPTY;
     }

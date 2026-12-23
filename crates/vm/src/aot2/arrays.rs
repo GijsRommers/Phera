@@ -7,7 +7,7 @@
 //!
 //! A write is checked first, without touching anything, and then done in
 //! place when the body holds the only reference. Whatever PHP converts,
-//! warns about or reads through a reference is declined.
+//! warns about or shares with a reference is declined.
 
 use std::rc::Rc;
 
@@ -16,6 +16,7 @@ use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
 
 use super::abi::{Aot2Res, Aot2Val};
 use super::heap::Heap;
+use crate::typed_references::{dissolve, is_sole};
 
 /// An element by a key that needs no conversion.
 #[inline(always)]
@@ -36,7 +37,7 @@ pub(super) fn is_key(value: Aot2Val) -> bool {
 /// [`element`] by the key a word stands for. Bytes held in the word itself
 /// are looked up from there.
 #[inline(always)]
-fn element_at<'a>(heap: &Heap, array: &'a PhpArray, key: Aot2Val) -> Option<&'a Value> {
+pub(super) fn element_at<'a>(heap: &Heap, array: &'a PhpArray, key: Aot2Val) -> Option<&'a Value> {
     if key.is_int48() {
         return array.get_int(key.small_int());
     }
@@ -86,7 +87,16 @@ pub(super) fn storable(heap: &Heap, array: Option<&PhpArray>, keys: &[Aot2Val]) 
     };
     match child {
         None => rest.is_empty() || storable(heap, None, rest),
-        Some(Value::Reference(_)) => false,
+        // Left by a `foreach` by reference, usually.
+        Some(Value::Reference(cell)) => {
+            is_sole(cell)
+                && (rest.is_empty()
+                    || match &*cell.borrow() {
+                        Value::Array(child) => storable(heap, Some(child), rest),
+                        Value::Null => storable(heap, None, rest),
+                        _ => false,
+                    })
+        }
         Some(_) if rest.is_empty() => true,
         Some(Value::Array(child)) => storable(heap, Some(child), rest),
         Some(Value::Null) => storable(heap, None, rest),
@@ -117,11 +127,18 @@ pub(super) fn store(
         true => ArrayKey::Int(target.next_free_index().unwrap_or(0)),
         false => array_key(heap, key),
     };
-    if !matches!(target.get(&key), Some(Value::Array(_))) {
+    if !matches!(
+        target.get(&key),
+        Some(Value::Array(_) | Value::Reference(_))
+    ) {
         target.insert(key.clone(), Value::empty_array());
     }
-    match target.get_mut(&key) {
-        Some(Value::Array(child)) => store(heap, child, rest, value),
+    let child = target.get_mut(&key)?;
+    if child.is_reference() && dissolve(child) && child.is_null() {
+        *child = Value::empty_array();
+    }
+    match child {
+        Value::Array(child) => store(heap, child, rest, value),
         _ => None,
     }
 }
@@ -140,6 +157,10 @@ pub(super) fn removable(heap: &Heap, array: &PhpArray, keys: &[Aot2Val]) -> bool
     match element_at(heap, array, key) {
         None | Some(Value::Null) => true,
         Some(Value::Array(child)) => removable(heap, child, rest),
+        Some(Value::Reference(cell)) => match &*cell.borrow() {
+            Value::Array(child) => is_sole(cell) && removable(heap, child, rest),
+            _ => false,
+        },
         Some(_) => false,
     }
 }
@@ -150,7 +171,7 @@ pub(super) fn remove(heap: &Heap, array: &mut Rc<PhpArray>, keys: &[Aot2Val]) ->
     let mut temp = Value::Null;
     let key = heap.view(key, &mut temp);
     let found = element(array, key)?;
-    if !rest.is_empty() && !matches!(found, Value::Array(_)) {
+    if !rest.is_empty() && !matches!(&*found.deref(), Value::Array(_)) {
         return None;
     }
     let target = Rc::make_mut(array);
@@ -168,8 +189,12 @@ pub(super) fn remove(heap: &Heap, array: &mut Rc<PhpArray>, keys: &[Aot2Val]) ->
         Value::String(string) => target.get_mut(&ArrayKey::from_string(string.clone())),
         _ => None,
     };
+    let child = child?;
+    if child.is_reference() {
+        dissolve(child);
+    }
     match child {
-        Some(Value::Array(child)) => remove(heap, child, rest),
+        Value::Array(child) => remove(heap, child, rest),
         _ => None,
     }
 }
@@ -253,16 +278,21 @@ impl Heap {
         if !base.is_string() || !key.is_int48() || mode == FetchMode::Destructure as u32 {
             return Aot2Res::DECLINED;
         }
+        self.read_byte(base, key.small_int(), mode)
+    }
+
+    /// `text[index]`, in the word itself.
+    #[inline]
+    pub(super) fn read_byte(&self, text: Aot2Val, index: i64, mode: u32) -> Aot2Res {
         let mut temp = [0; Aot2Val::SMALL_STR_MAX];
-        let bytes = self.bytes(base, &mut temp);
-        let index = key.small_int();
+        let bytes = self.bytes(text, &mut temp);
         let pos = if index < 0 {
             bytes.len() as i64 + index
         } else {
             index
         };
         match usize::try_from(pos).ok().and_then(|i| bytes.get(i)) {
-            Some(&byte) => Aot2Res::new(Aot2Val::small_str(&[byte]).expect("one byte")),
+            Some(&byte) => Aot2Val::small_str(&[byte]).map_or(Aot2Res::DECLINED, Aot2Res::new),
             None => missing(mode),
         }
     }
@@ -396,8 +426,8 @@ impl Heap {
         self.write_dims(array, &[key], value)
     }
 
-    /// A new value for an element the array has by a string key, where nobody
-    /// else has the array; `None` for anything else.
+    /// `$array[$key] = $value` with a string key, where nobody else has the
+    /// array; `None` for anything else.
     #[inline]
     fn replace_in_place(
         &mut self,
@@ -409,23 +439,17 @@ impl Heap {
             return None;
         }
         let exported = self.export(value);
-        let mut temp = Value::Null;
-        let owned = self.view(key, &mut temp).clone();
+        let key = array_key(self, key);
         let Some(Value::Array(cell)) = self.unique_cell(array) else {
             return None;
         };
-        let target = Rc::get_mut(cell)?;
-        let place = match &owned {
-            Value::InternedStr(string) => target.get_mut_interned(string),
-            Value::String(string) => target.get_mut_str(string),
-            _ => None,
-        }?;
-        if matches!(place, Value::Reference(_)) {
-            return Some(Aot2Res::DECLINED);
+        match Rc::get_mut(cell)?.insert_if_not_ref(key, exported) {
+            Ok(old) => {
+                drop(old);
+                Some(Aot2Res::new(array))
+            }
+            Err(_) => Some(Aot2Res::DECLINED),
         }
-        let old = std::mem::replace(place, exported);
-        drop(old);
-        Some(Aot2Res::new(array))
     }
 
     /// The write into an array nobody else has; `None` for any other.
@@ -439,7 +463,9 @@ impl Heap {
             return None;
         };
         let target = Rc::get_mut(cell)?;
-        if matches!(target.get_int(index), Some(Value::Reference(_))) {
+        if let Some(Value::Reference(cell)) = target.get_int(index)
+            && !is_sole(cell)
+        {
             return Some(Aot2Res::DECLINED);
         }
         let old = target.insert_int(index, exported);

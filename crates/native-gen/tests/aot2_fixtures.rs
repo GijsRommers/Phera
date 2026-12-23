@@ -76,7 +76,10 @@ fn sizes_of_real_bodies_fit_the_joint_budget() {
         assert!(!smaller.bodies.is_empty());
         assert!(smaller.bodies.len() < module.bodies.len());
         assert!(smaller.selection.total() <= tight);
-        let charged: u32 = smaller.bodies.iter().map(|body| body.bytes).sum();
+        let bodies = smaller.bodies.iter().map(|body| body.bytes);
+        let charged: u32 = bodies
+            .chain(smaller.loops.iter().map(|body| body.bytes))
+            .sum();
         assert_eq!(charged, smaller.selection.body_bytes);
         assert_eq!(size::measure(&smaller).drop_calls, 0);
     }

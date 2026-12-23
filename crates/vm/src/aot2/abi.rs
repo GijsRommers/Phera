@@ -90,10 +90,17 @@ impl ShadowFrame {
     pub const RESULT_READY: u32 = 1 << 2;
     /// `this_handle` is the called class of a static method.
     pub const STATIC_CLASS: u32 = 1 << 3;
+    /// The function of a closure object, which the runtime entered and holds.
+    pub const CLOSURE: u32 = 1 << 4;
     /// In the bits from here on: one more than the number of arguments of a
     /// call that spreads an array.
     pub const SENT_SHIFT: u32 = 16;
 }
+
+/// The function around a closure expression is a static method.
+pub const STATIC_AROUND: u32 = 1;
+/// `static function` or `static fn`.
+pub const STATIC_CLOSURE: u32 = 2;
 
 /// How a body ends. There is no landing pad: an exception is a return value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,14 +124,72 @@ impl Aot2Exit {
     };
 }
 
+/// The most slots a function can have.
+pub const MAX_SLOTS: usize = 256;
+
+/// A set of compact slots, one bit for each.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SlotMask([u64; MAX_SLOTS / 64]);
+
+impl SlotMask {
+    pub const EMPTY: Self = Self([0; MAX_SLOTS / 64]);
+
+    /// The slots below 64, which is all of them in most functions.
+    pub const fn low(bits: u64) -> Self {
+        Self([bits, 0, 0, 0])
+    }
+
+    pub const fn words(words: [u64; MAX_SLOTS / 64]) -> Self {
+        Self(words)
+    }
+
+    pub const fn has(&self, slot: usize) -> bool {
+        self.0[slot / 64] >> (slot % 64) & 1 != 0
+    }
+
+    pub const fn insert(&mut self, slot: usize) {
+        self.0[slot / 64] |= 1 << (slot % 64);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::EMPTY
+    }
+
+    pub fn without(self, other: Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().enumerate().flat_map(|(word, bits)| {
+            let mut rest = bits;
+            std::iter::from_fn(move || {
+                let slot = word * 64 + rest.trailing_zeros() as usize;
+                let found = rest != 0;
+                rest &= rest.wrapping_sub(1);
+                found.then_some(slot)
+            })
+        })
+    }
+
+    /// As generated code writes it.
+    pub fn text(&self) -> String {
+        match self.0 {
+            [low, 0, 0, 0] => format!("SlotMask::low({low:#x})"),
+            words => format!("SlotMask::words({words:#x?})").replace(['\n', ' '], ""),
+        }
+    }
+}
+
 /// Which compact slots hold which kind of content, one bit per slot. A slot
 /// in none of the sets is empty.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct RepSet {
-    pub boxed: u64,
-    pub int: u64,
-    pub boolean: u64,
-    pub float: u64,
+    pub boxed: SlotMask,
+    pub int: SlotMask,
+    pub boolean: SlotMask,
+    pub float: SlotMask,
+    /// Slots that stand for a string constant, which the body never loaded.
+    pub literals: &'static [(u16, u32)],
 }
 
 /// A bare register's content, for a trace or a rebuilt frame.
@@ -137,14 +202,13 @@ pub enum SlotValue {
 
 impl RepSet {
     pub const fn read(&self, slot: usize, raw: Aot2Val) -> SlotValue {
-        let bit = 1 << slot;
-        if self.boxed & bit != 0 {
+        if self.boxed.has(slot) {
             SlotValue::Boxed(raw)
-        } else if self.int & bit != 0 {
+        } else if self.int.has(slot) {
             SlotValue::Int(raw.to_raw_int())
-        } else if self.boolean & bit != 0 {
+        } else if self.boolean.has(slot) {
             SlotValue::Boxed(Aot2Val::bool(raw.to_raw_bool()))
-        } else if self.float & bit != 0 {
+        } else if self.float.has(slot) {
             SlotValue::Boxed(Aot2Val::float(raw.to_raw_float()))
         } else {
             SlotValue::Empty
@@ -169,7 +233,8 @@ pub enum PendingValue {
 /// not finished. The interpreter repeats the lookup at `init_pc` and then the
 /// sends that follow it, with these values. The body either proved that the
 /// lookup succeeds, or nothing since then had an effect. A register that may
-/// be bound to a reference parameter is named as a register, never as a slot.
+/// be bound to a reference parameter is named as a register, or its slot has
+/// the reference.
 /// For `New` the object exists already and is the receiver.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PendingCall {
@@ -193,9 +258,9 @@ pub struct Aot2Site {
     /// Index into [`Aot2Fn::pending`].
     pub pending: u16,
     /// Slots that own a counted value before the instruction runs.
-    pub rc_mask: u64,
+    pub rc_mask: SlotMask,
     /// Slots the instruction empties once it has taken effect.
-    pub taken: u64,
+    pub taken: SlotMask,
 }
 
 impl Aot2Site {
@@ -215,8 +280,8 @@ impl Aot2Site {
         take: u16,
         reps: u16,
         pending: u16,
-        rc_mask: u64,
-        taken: u64,
+        rc_mask: SlotMask,
+        taken: SlotMask,
     ) -> Self {
         Self {
             pc,
@@ -230,6 +295,10 @@ impl Aot2Site {
         }
     }
 }
+
+/// In [`Aot2Fn::slots`]: the slot has the PHP reference this register is, or
+/// nothing when the register has a value of its own.
+pub const CELL: u16 = 1 << 15;
 
 /// The static side of one compiled function.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -269,6 +338,100 @@ pub struct DeoptFrame<'a> {
 pub struct ShadowParams<'a> {
     pub regs: &'a [Aot2Val],
     pub reps: &'static RepSet,
+}
+
+/// One step from a value to a value inside it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PathStep {
+    /// A declared property slot of an object.
+    Slot(u32),
+    /// The element with a string constant as its key.
+    Literal(u32),
+    /// The element at an integer.
+    Index(i64),
+    /// The element with a computed key.
+    Key(Aot2Val),
+}
+
+/// Each kind of step is a type, so that a path's shape is known where a
+/// runtime is compiled: it walks `$this->items['app'][$key]` as one borrow
+/// instead of making a value of every step.
+pub trait Aot2Step: Copy {
+    fn step(self) -> PathStep;
+}
+
+macro_rules! steps {
+    ($($name:ident($ty:ty) => $kind:ident;)*) => {$(
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name(pub $ty);
+        impl Aot2Step for $name {
+            #[inline(always)]
+            fn step(self) -> PathStep {
+                PathStep::$kind(self.0)
+            }
+        }
+    )*};
+}
+steps! {
+    Slot(u32) => Slot;
+    Lit(u32) => Literal;
+    At(i64) => Index;
+    Key(Aot2Val) => Key;
+}
+
+/// Steps in the order they are taken: `(Slot(0), (Lit(3), ()))`.
+pub trait Aot2Path: Copy {
+    type Rest: Aot2Path;
+    fn split(self) -> Option<(PathStep, Self::Rest)>;
+}
+
+impl Aot2Path for () {
+    type Rest = ();
+    #[inline(always)]
+    fn split(self) -> Option<(PathStep, ())> {
+        None
+    }
+}
+
+impl<S: Aot2Step, P: Aot2Path> Aot2Path for (S, P) {
+    type Rest = P;
+    #[inline(always)]
+    fn split(self) -> Option<(PathStep, P)> {
+        Some((self.0.step(), self.1))
+    }
+}
+
+/// Takes a path one value at a time. `own`: the answer has a reference.
+#[inline(never)]
+pub fn walk_steps<R: Aot2Runtime, P: Aot2Path>(
+    rt: &mut R,
+    base: Aot2Val,
+    path: P,
+    mode: u32,
+    own: bool,
+) -> Aot2Res {
+    let Some((step, rest)) = path.split() else {
+        if own && base.is_rc() {
+            rt.inc_ref(base);
+        }
+        return Aot2Res::new(base);
+    };
+    let found = match step {
+        PathStep::Slot(slot) => rt.peek_prop_slot(base.handle(), slot),
+        PathStep::Literal(constant) => {
+            let key = rt.constant(constant);
+            rt.peek_dim(base, key, mode)
+        }
+        PathStep::Index(index) => match Aot2Val::int48(index) {
+            Some(key) => rt.peek_dim(base, key, mode),
+            None => return Aot2Res::DECLINED,
+        },
+        PathStep::Key(key) => rt.peek_dim(base, key, mode),
+    };
+    if found.declined() {
+        return found;
+    }
+    walk_steps(rt, found.val(), rest, mode, own)
 }
 
 /// What a runtime may do with a body that has just handed over its frame.
@@ -319,7 +482,7 @@ pub trait Aot2Runtime: Aot2Finish {
     /// Gives up every register whose bit is set, in ascending order, or none
     /// of them when that would run PHP code.
     #[must_use]
-    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: u64) -> bool;
+    fn release_rc_mask(&mut self, regs: &[Aot2Val], rc_mask: SlotMask) -> bool;
     /// A counted box for an integer outside 48 bits.
     fn box_wide_int(&mut self, value: i64) -> Aot2Val;
     fn wide_int(&mut self, value: Aot2Val) -> i64;
@@ -349,6 +512,11 @@ pub trait Aot2Runtime: Aot2Finish {
     // Constants. A string constant is never counted.
     fn constant(&mut self, constant: u32) -> Aot2Val;
     fn named_constant(&mut self, symbol: u32) -> Aot2Res;
+    /// The array a variadic parameter gets. The bits of `take` mark the
+    /// arguments whose references go into it.
+    fn collect(&mut self, args: &[Aot2Val], take: u32) -> Aot2Val;
+    /// Whether `assert()` does not even evaluate its condition.
+    fn assertions_off(&mut self) -> bool;
     fn class_constant(&mut self, class: u32, name: u32, func: u32) -> Aot2Res;
     /// `$class::NAME` of a class name or an object; not for `class`.
     fn class_constant_of(&mut self, class: Aot2Val, name: u32, func: u32) -> Aot2Res;
@@ -378,6 +546,17 @@ pub trait Aot2Runtime: Aot2Finish {
     /// `$this->p .= $value`, in place when the string is not shared.
     #[must_use]
     fn append_prop_slot(&mut self, this: u32, slot: u32, value: Aot2Val) -> bool;
+    /// `array_pop($this->p)`: a built-in function of
+    /// [`crate::aot2::CHANGES_ARRAYS`] on the array in a slot, with the
+    /// arguments behind the first. Declines before any effect.
+    fn change_prop_slot(
+        &mut self,
+        symbol: u32,
+        this: u32,
+        slot: u32,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Aot2Res;
     /// `$this->p[k1][k2] = $value`. An `UNDEF` key appends. Declines unless
     /// the slot holds an array.
     #[must_use]
@@ -405,23 +584,131 @@ pub trait Aot2Runtime: Aot2Finish {
     fn dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res;
     /// As `dim`, without a reference of its own.
     fn peek_dim(&mut self, base: Aot2Val, key: Aot2Val, mode: u32) -> Aot2Res;
+    /// `$text[$index]` of a string: a string in the word itself.
+    fn byte_at(&mut self, text: Aot2Val, index: i64, mode: u32) -> Aot2Res;
+    fn strlen(&mut self, text: Aot2Val) -> i64;
+    /// `count()` of an array.
+    fn count(&mut self, array: Aot2Val) -> i64;
     /// `array_key_exists($key, $array)` of an array and a plain key.
     fn key_exists(&mut self, array: Aot2Val, key: Aot2Val) -> Aot2Res;
+
+    // A path as one operation. Every step reads as the method for it above
+    // does, and declines where that does.
+    /// The value at the end, with a reference.
+    #[inline(always)]
+    fn read_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> Aot2Res
+    where
+        Self: Sized,
+    {
+        walk_steps(self, base, path, mode, true)
+    }
+    /// The same, borrowed.
+    #[inline(always)]
+    fn peek_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> Aot2Res
+    where
+        Self: Sized,
+    {
+        walk_steps(self, base, path, mode, false)
+    }
+    /// Whether it is null: 0, 1 or [`COMPARE_DECLINED`].
+    #[inline(always)]
+    fn is_null_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> u32
+    where
+        Self: Sized,
+    {
+        let found = self.peek_path(base, path, mode);
+        if found.declined() {
+            return COMPARE_DECLINED;
+        }
+        found.val().is_null().into()
+    }
+    /// Whether it is true, answered as above. NaN declines: PHP warns.
+    #[inline(always)]
+    fn truthy_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32) -> u32
+    where
+        Self: Sized,
+    {
+        let found = self.peek_path(base, path, mode);
+        if found.declined() || found.val().is_nan() {
+            return COMPARE_DECLINED;
+        }
+        truthy(self, found.val()).into()
+    }
+    /// Whether it is the string constant `constant`, answered as above.
+    #[inline(always)]
+    fn is_literal_path<P: Aot2Path>(
+        &mut self,
+        base: Aot2Val,
+        path: P,
+        mode: u32,
+        constant: u32,
+    ) -> u32
+    where
+        Self: Sized,
+    {
+        let other = self.constant(constant);
+        self.same_path(base, path, mode, other)
+    }
+    /// Whether it is identical to `other`, answered as above.
+    #[inline(always)]
+    fn same_path<P: Aot2Path>(&mut self, base: Aot2Val, path: P, mode: u32, other: Aot2Val) -> u32
+    where
+        Self: Sized,
+    {
+        let found = self.peek_path(base, path, mode);
+        if found.declined() {
+            return COMPARE_DECLINED;
+        }
+        identical(self, found.val(), other).into()
+    }
     /// `in_array($needle, [...], $strict)` of a literal array of strings.
     fn in_literal(&mut self, haystack: Aot2Val, needle: Aot2Val, strict: bool) -> Aot2Res;
     fn new_array(&mut self, capacity: u32) -> Aot2Val;
+    /// An empty array that is about to get this many elements with keys.
+    fn new_map(&mut self, entries: u32) -> Aot2Val;
     fn array_push(&mut self, array: Aot2Val, value: Aot2Val) -> Aot2Res;
     fn array_set(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res;
     /// `$local[k1][k2] = $value`; an `UNDEF` key appends, an `UNDEF` or null
     /// base becomes an array. `value` may be `base` itself.
     fn write_dims(&mut self, base: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> Aot2Res;
     fn unset_dims(&mut self, base: Aot2Val, keys: &[Aot2Val]) -> Aot2Res;
+    /// The object of a closure expression in the function `func`, whose
+    /// `this` this is. The captured values are borrowed, `UNDEF` for a
+    /// variable without one. `flags`: [`STATIC_AROUND`] and
+    /// [`STATIC_CLOSURE`].
+    fn make_closure(
+        &mut self,
+        function: u32,
+        place: (u32, u32),
+        flags: u32,
+        captures: &[Aot2Val],
+    ) -> Aot2Res;
     /// A counted iterator over an array. Anything else declines.
     fn iter_start(&mut self, subject: Aot2Val) -> Aot2Res;
     /// The next element, or `UNDEF` at the end.
     fn iter_next(&mut self, iterator: Aot2Val) -> Aot2Val;
     /// The key of the element `iter_next` answered last.
     fn iter_key(&mut self, iterator: Aot2Val) -> Aot2Val;
+
+    // Variables that are PHP references. `cell` is the word of one.
+    /// A new reference with this value, which it takes, or null.
+    fn new_cell(&mut self, value: Aot2Val) -> Aot2Val;
+    /// The value in it, with a reference of its own.
+    fn load_cell(&mut self, cell: Aot2Val) -> Aot2Val;
+    /// Replaces the value, taking `value`.
+    fn store_cell(&mut self, cell: Aot2Val, value: Aot2Val);
+    /// Whether [`Self::store_cell`] is not all there is to an assignment: a
+    /// typed property shares the reference, or the old value has a
+    /// destructor.
+    fn guards_cell(&mut self, cell: Aot2Val) -> bool;
+    /// `$variable[k1][k2] = $value`, as [`Self::write_dims`].
+    #[must_use]
+    fn write_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> bool;
+    #[must_use]
+    fn unset_cell(&mut self, cell: Aot2Val, keys: &[Aot2Val]) -> bool;
+    /// `$variable .= $value`.
+    #[must_use]
+    fn append_cell(&mut self, cell: Aot2Val, value: Aot2Val) -> bool;
 
     // Operators, with the numbers of `BinaryOp`, `UnaryOp`, `CastKind` and
     // the bits of `WordOp`'s `BuiltinUnary` field. An object as operand of an
@@ -434,6 +721,14 @@ pub trait Aot2Runtime: Aot2Finish {
     /// 0, 1 or [`COMPARE_DECLINED`].
     fn compare(&mut self, op: u32, lhs: Aot2Val, rhs: Aot2Val) -> u32;
     fn identical(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> bool;
+    /// Whether a value is the string constant `constant`. `short`: the
+    /// constant would fit in a word, whose text the value was compared with.
+    #[inline(always)]
+    fn is_text(&mut self, value: Aot2Val, constant: u32, short: bool) -> bool {
+        let _ = short;
+        let constant = self.constant(constant);
+        self.identical(value, constant)
+    }
     fn truthy(&mut self, value: Aot2Val) -> bool;
     fn concat(&mut self, lhs: Aot2Val, rhs: Aot2Val) -> Aot2Res;
     /// `$target .= $value`: consumes `target` unless it declines.
@@ -460,8 +755,8 @@ pub trait Aot2Runtime: Aot2Finish {
     // the answer is `DECLINED`; the others are copied. The answers:
     // `Return`, `Exception`, `DECLINED` before any effect, or `Deopt` with
     // another `pc` when the callee now runs, or waits, in the interpreter.
-    // A by-reference parameter makes every one of them decline except
-    // `call_function_refs`.
+    // An argument that is a reference is one for a by-reference parameter,
+    // which declines anything else.
     fn call_method_slow(
         &mut self,
         receiver: Aot2Val,
@@ -553,6 +848,9 @@ pub trait Aot2Runtime: Aot2Finish {
     fn can_call_function(&mut self, symbol: u32) -> bool;
     #[must_use]
     fn can_call_static(&mut self, class: u32, method_symbol: u32, func: u32) -> bool;
+    /// Whether PHP would find a class of the program without its autoloader.
+    #[must_use]
+    fn class_loaded(&mut self, class: u32) -> bool;
     #[must_use]
     fn can_call_value(&mut self, callee: Aot2Val) -> bool;
     /// Whether an unqualified name still means the built-in function.
@@ -667,6 +965,64 @@ pub fn box_int<R: Aot2Runtime>(rt: &mut R, value: i64) -> Aot2Val {
     }
 }
 
+// A variable that can be a PHP reference: `cell` has the reference, or is
+// `UNDEF` while `local` is the variable itself.
+
+/// Gives the register a copy of the value.
+#[inline(always)]
+pub fn view_cell<R: Aot2Runtime>(rt: &mut R, cell: Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() {
+        *local = rt.load_cell(cell);
+    }
+}
+
+/// Gives that copy up. The reference still has the value, or whoever wrote
+/// it since let go of it first.
+#[inline(always)]
+pub fn unview_cell<R: Aot2Runtime>(rt: &mut R, cell: Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() {
+        let _ = release(rt, std::mem::replace(local, Aot2Val::UNDEF));
+    }
+}
+
+/// Moves what was assigned to the register into the reference.
+#[inline(always)]
+pub fn store_cell<R: Aot2Runtime>(rt: &mut R, cell: Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() && !local.is_undef() {
+        rt.store_cell(cell, std::mem::replace(local, Aot2Val::UNDEF));
+    }
+}
+
+/// Makes the variable a reference, if it is none yet.
+#[inline(always)]
+pub fn bind_cell<R: Aot2Runtime>(rt: &mut R, cell: &mut Aot2Val, local: &mut Aot2Val) {
+    if cell.is_undef() {
+        *cell = rt.new_cell(std::mem::replace(local, Aot2Val::UNDEF));
+    }
+}
+
+/// Puts the reference in the register, as the interpreter has it.
+#[inline(always)]
+pub fn merge_cell(cell: &mut Aot2Val, local: &mut Aot2Val) {
+    if !cell.is_undef() {
+        *local = std::mem::replace(cell, Aot2Val::UNDEF);
+    }
+}
+
+/// Takes it out again, if the interpreter left one there.
+#[inline(always)]
+pub fn split_cell(cell: &mut Aot2Val, local: &mut Aot2Val) {
+    if local.is_ref() {
+        *cell = std::mem::replace(local, Aot2Val::UNDEF);
+    }
+}
+
+/// The variable for a trace.
+#[inline(always)]
+pub fn shown_cell(cell: Aot2Val, local: Aot2Val) -> Aot2Val {
+    if cell.is_undef() { local } else { cell }
+}
+
 /// The integer in a value known to be one.
 #[inline(always)]
 pub fn as_int<R: Aot2Runtime>(rt: &mut R, value: Aot2Val) -> i64 {
@@ -745,6 +1101,74 @@ pub fn identical<R: Aot2Runtime>(rt: &mut R, a: Aot2Val, b: Aot2Val) -> bool {
     }
     rt.identical(a, b)
 }
+
+/// `$value === 'text'`. `word` is the text as a word of its own, or zero for
+/// a text that is too long for one.
+#[inline(always)]
+pub fn is_literal<R: Aot2Runtime>(rt: &mut R, value: Aot2Val, constant: u32, word: u64) -> bool {
+    if word != 0 && value.0 == word {
+        return true;
+    }
+    value.is_string() && rt.is_text(value, constant, word != 0)
+}
+
+/// What `ord()` says of a string of one byte in the word itself.
+#[inline(always)]
+pub fn byte_of(text: Aot2Val) -> i64 {
+    i64::from(text.0 as u8)
+}
+
+/// Whether such a byte is of one of these classes, see [`byte_class`].
+#[inline(always)]
+pub fn byte_in(text: Aot2Val, class: u8) -> bool {
+    BYTE_CLASSES[usize::from(text.0 as u8)] & class != 0
+}
+
+/// The class of bytes a function such as `ctype_digit` asks about.
+pub fn byte_class(function: &str) -> Option<u8> {
+    let index = CLASS_TESTS.iter().position(|&name| name == function)?;
+    Some(1 << index)
+}
+
+/// In the order of their bits in [`BYTE_CLASSES`].
+const CLASS_TESTS: [&str; 8] = [
+    "ctype_alnum",
+    "ctype_alpha",
+    "ctype_digit",
+    "ctype_lower",
+    "ctype_punct",
+    "ctype_space",
+    "ctype_upper",
+    "ctype_xdigit",
+];
+
+/// By byte: one bit for each of [`CLASS_TESTS`].
+static BYTE_CLASSES: [u8; 256] = {
+    let mut classes = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let at = byte as u8;
+        let of = [
+            at.is_ascii_alphanumeric(),
+            at.is_ascii_alphabetic(),
+            at.is_ascii_digit(),
+            at.is_ascii_lowercase(),
+            at.is_ascii_punctuation(),
+            matches!(at, 9..=13 | 32),
+            at.is_ascii_uppercase(),
+            at.is_ascii_hexdigit(),
+        ];
+        let mut bit = 0;
+        while bit < of.len() {
+            if of[bit] {
+                classes[byte] |= 1 << bit;
+            }
+            bit += 1;
+        }
+        byte += 1;
+    }
+    classes
+};
 
 #[inline(always)]
 pub fn truthy<R: Aot2Runtime>(rt: &mut R, value: Aot2Val) -> bool {
@@ -964,7 +1388,7 @@ pub fn deopt<R: Aot2Runtime>(
         Aot2Exit::Return(value) if fixed & ready != 0 => (fixed, true, value),
         Aot2Exit::Return(value) => {
             // A boxed copy made for the return is not in a register.
-            if site.taken == 0 {
+            if site.taken.is_empty() {
                 drop_ref(rt, value);
             }
             (fixed, false, Aot2Val::UNDEF)
@@ -973,11 +1397,18 @@ pub fn deopt<R: Aot2Runtime>(
         Aot2Exit::Deopt { pc } if pc == Aot2Exit::NO_EFFECT => (fixed, false, Aot2Val::UNDEF),
         Aot2Exit::Deopt { .. } => (fixed | ShadowFrame::AWAIT_RESULT, true, Aot2Val::UNDEF),
     };
-    let gone = if acted { site.taken } else { 0 };
-    let mut out = [(0, Aot2Val::UNDEF); 64];
+    let gone = if acted { site.taken } else { SlotMask::EMPTY };
+    let mut small = [(0, Aot2Val::UNDEF); 32];
+    let mut large;
+    let out: &mut [(u16, Aot2Val)] = if f.slots.len() <= small.len() {
+        &mut small
+    } else {
+        large = [(0, Aot2Val::UNDEF); MAX_SLOTS];
+        &mut large
+    };
     let mut count = 0;
     for (slot, (&register, &raw)) in f.slots.iter().zip(regs).enumerate() {
-        if gone >> slot & 1 != 0 {
+        if gone.has(slot) {
             continue;
         }
         let value = match reps.read(slot, raw) {
@@ -987,6 +1418,12 @@ pub fn deopt<R: Aot2Runtime>(
         };
         out[count] = (register, value);
         count += 1;
+    }
+    for &(slot, constant) in reps.literals {
+        if !gone.has(usize::from(slot)) {
+            out[count] = (f.slots[usize::from(slot)], rt.constant(constant));
+            count += 1;
+        }
     }
     rt.materialize(DeoptFrame {
         frame: ShadowFrame {
@@ -1022,7 +1459,7 @@ pub fn leave<R: Aot2Runtime>(
         Aot2Exit::Exception => u32::from(at.flags) & Aot2Site::HANDLED == 0,
         Aot2Exit::Deopt { .. } => false,
     };
-    if leaving && rt.release_rc_mask(regs, at.rc_mask & !at.taken) {
+    if leaving && rt.release_rc_mask(regs, at.rc_mask.without(at.taken)) {
         return exit;
     }
     deopt(rt, f, site, this, exit, regs)

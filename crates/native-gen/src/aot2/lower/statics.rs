@@ -54,7 +54,7 @@ impl Body<'_> {
             .filter(|&(local, _)| local.index() >= self.f.parameters.len())
             .filter_map(|(local, variable)| {
                 let steps = &self.flow.steps;
-                let step = |&pc: &usize| steps.iter().position(|step| step.pc as usize == pc);
+                let step = |&pc: &usize| steps.iter().position(|step| step.at as usize == pc);
                 let writes = self.writes_of(local);
                 let writes: Vec<usize> = writes.iter().map(step).collect::<Option<_>>()?;
                 let binds = |step: &Step| {

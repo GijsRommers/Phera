@@ -68,6 +68,10 @@ pub(crate) struct Class {
     /// Literal defaults are materialized once at linking; objects clone this
     /// (one box of slots).
     pub(crate) property_template: Option<phera_value::Properties>,
+    /// For a class with constant expressions among its defaults: where a
+    /// request keeps the same, evaluated for its first object. The values
+    /// are the request's own (enum cases, what `define()` made).
+    pub(crate) evaluated_slot: Option<super::class_state::DefaultsSlot>,
     /// The declared instance properties in PHP's order, which every object
     /// of the class keeps in slots; `None` for a class without any.
     pub(crate) layout: Option<Rc<phera_value::PropertyLayout>>,

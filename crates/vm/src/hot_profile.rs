@@ -1,12 +1,23 @@
 //! Function entries by request-local number, resolved to AOT keys at teardown.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use foldhash::HashMap;
 
 use crate::code_table::FunctionIndex;
+
+/// What a function did while the profile was recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// How often it was called.
+    pub calls: u64,
+    /// How many of its instructions ran, which also tells how often its
+    /// loops went round.
+    pub steps: u64,
+}
 
 /// Process-wide result. Worker threads submit their totals when they exit.
 #[derive(Clone, Default)]
@@ -41,9 +52,10 @@ impl Drop for HotProfileWorker {
                 profile.add(
                     entry.source_hash,
                     entry.ordinal,
-                    entry.calls,
+                    entry.work,
                     &entry.name,
                     &entry.unit,
+                    entry.classes,
                 );
             }
         }
@@ -52,7 +64,9 @@ impl Drop for HotProfileWorker {
 
 pub(crate) struct HotRecorder {
     pub(crate) worker: Rc<HotProfileWorker>,
-    pub(crate) counts: Vec<u64>,
+    pub(crate) counts: Vec<Work>,
+    /// The class of every method that came from a trait.
+    pub(crate) classes: HashMap<u32, String>,
 }
 
 impl HotRecorder {
@@ -60,15 +74,16 @@ impl HotRecorder {
         Self {
             worker,
             counts: Vec::new(),
+            classes: HashMap::default(),
         }
     }
 
-    pub(crate) fn record(&mut self, function: FunctionIndex) {
+    pub(crate) fn of(&mut self, function: FunctionIndex) -> &mut Work {
         let index = function.index();
         if self.counts.len() <= index {
-            self.counts.resize(index + 1, 0);
+            self.counts.resize(index + 1, Work::default());
         }
-        self.counts[index] += 1;
+        &mut self.counts[index]
     }
 }
 
@@ -86,9 +101,12 @@ pub struct HotProfile {
 pub struct HotFunction {
     pub source_hash: [u8; 16],
     pub ordinal: u32,
-    pub calls: u64,
+    pub work: Work,
     pub name: String,
     pub unit: String,
+    /// For a trait's method, how often it was called in each class that has
+    /// it from the trait.
+    pub classes: BTreeMap<String, u64>,
 }
 
 impl HotProfile {
@@ -96,9 +114,10 @@ impl HotProfile {
         &mut self,
         source_hash: [u8; 16],
         ordinal: u32,
-        calls: u64,
+        work: Work,
         name: &str,
         unit: &str,
+        classes: impl IntoIterator<Item = (String, u64)>,
     ) {
         let entry = self
             .functions
@@ -106,11 +125,16 @@ impl HotProfile {
             .or_insert_with(|| HotFunction {
                 source_hash,
                 ordinal,
-                calls: 0,
+                work: Work::default(),
                 name: name.to_owned(),
                 unit: unit.to_owned(),
+                classes: BTreeMap::new(),
             });
-        entry.calls += calls;
+        entry.work.calls += work.calls;
+        entry.work.steps += work.steps;
+        for (class, calls) in classes {
+            *entry.classes.entry(class).or_default() += calls;
+        }
         // Two files with identical bytes share a native body. Pick their
         // display metadata consistently regardless of worker completion order.
         if (unit, name) < (&entry.unit, &entry.name) {
@@ -123,13 +147,14 @@ impl HotProfile {
     /// the requested whole percentage (100 includes every recorded body).
     pub fn into_coverage(self, percentage: u8) -> (u64, Vec<HotFunction>) {
         let mut functions: Vec<_> = self.functions.into_values().collect();
-        functions.sort_unstable_by_key(|f| (std::cmp::Reverse(f.calls), f.source_hash, f.ordinal));
-        let total: u64 = functions.iter().map(|f| f.calls).sum();
+        functions
+            .sort_unstable_by_key(|f| (std::cmp::Reverse(f.work.calls), f.source_hash, f.ordinal));
+        let total: u64 = functions.iter().map(|f| f.work.calls).sum();
         let threshold = (u128::from(total) * u128::from(percentage)).div_ceil(100);
         let mut covered = 0;
         functions.retain(|f| {
             let include = covered < threshold;
-            covered += u128::from(f.calls);
+            covered += u128::from(f.work.calls);
             include
         });
         (total, functions)
@@ -140,19 +165,23 @@ impl HotProfile {
 mod tests {
     use super::*;
 
+    fn called(calls: u64) -> Work {
+        Work { calls, steps: 0 }
+    }
+
     #[test]
     fn workers_merge_and_coverage_keeps_the_smallest_sorted_prefix() {
         let sink = HotProfileSink::default();
         let first = sink.worker();
         first.collect(|profile| {
-            profile.add([2; 16], 0, 3, "{main}", "/z.php");
-            profile.add([1; 16], 2, 3, "third", "/a.php");
-            profile.add([1; 16], 1, 3, "second", "/a.php");
+            profile.add([2; 16], 0, called(3), "{main}", "/z.php", None);
+            profile.add([1; 16], 2, called(3), "third", "/a.php", None);
+            profile.add([1; 16], 1, called(3), "second", "/a.php", None);
         });
         let second = sink.worker();
         second.collect(|profile| {
-            profile.add([2; 16], 0, 1, "{main}", "/b.php");
-            profile.add([3; 16], 1, 1, "fourth", "/c.php");
+            profile.add([2; 16], 0, called(1), "{main}", "/b.php", None);
+            profile.add([3; 16], 1, called(1), "fourth", "/c.php", None);
         });
         drop(first);
         drop(second);
@@ -162,9 +191,10 @@ mod tests {
             trimmed.add(
                 entry.source_hash,
                 entry.ordinal,
-                entry.calls,
+                entry.work,
                 &entry.name,
                 &entry.unit,
+                None,
             );
         }
         let (total, entries) = full.into_coverage(100);
@@ -172,14 +202,17 @@ mod tests {
         assert_eq!(
             entries
                 .iter()
-                .map(|f| (f.source_hash[0], f.ordinal, f.calls))
+                .map(|f| (f.source_hash[0], f.ordinal, f.work.calls))
                 .collect::<Vec<_>>(),
             [(2, 0, 4), (1, 1, 3), (1, 2, 3), (3, 1, 1)]
         );
         assert_eq!(entries[0].unit, "/b.php");
         let (total, entries) = trimmed.into_coverage(50);
         assert_eq!(total, 11);
-        assert_eq!(entries.iter().map(|f| f.calls).collect::<Vec<_>>(), [4, 3]);
+        assert_eq!(
+            entries.iter().map(|f| f.work.calls).collect::<Vec<_>>(),
+            [4, 3]
+        );
     }
 
     #[test]
@@ -205,11 +238,11 @@ mod tests {
         let (total, entries) = sink.take().into_coverage(100);
         assert_eq!(total, 3);
         assert_eq!(
-            (entries[0].unit.as_str(), entries[0].calls),
+            (entries[0].unit.as_str(), entries[0].work.calls),
             ("second.php", 2)
         );
         assert_eq!(
-            (entries[1].unit.as_str(), entries[1].calls),
+            (entries[1].unit.as_str(), entries[1].work.calls),
             ("first.php", 1)
         );
     }
@@ -248,7 +281,26 @@ mod tests {
         drop(vm);
         let (total, entries) = sink.take().into_coverage(100);
         assert_eq!(total, 3);
-        assert_eq!((entries[0].ordinal, entries[0].calls), (1, 2));
-        assert_eq!((entries[1].ordinal, entries[1].calls), (0, 1));
+        assert_eq!((entries[0].ordinal, entries[0].work.calls), (1, 2));
+        assert_eq!((entries[1].ordinal, entries[1].work.calls), (0, 1));
+        assert!(entries.iter().all(|entry| entry.work.steps > 0));
+    }
+
+    #[tokio::test]
+    async fn a_method_of_a_trait_is_counted_by_class() {
+        let source =
+            "<?php trait T { function f() { echo 1; } } class A { use T; } class B { use T; }
+            (new A)->f(); (new B)->f(); (new B)->f();";
+        let unit = Arc::new(phera_compiler::compile(source, "traits.php").unwrap());
+        let sink = HotProfileSink::default();
+        let mut vm = crate::Vm::new(Arc::new(phera_extension_api::Registry::new()));
+        vm.set_hot_profile(sink.worker());
+        assert_eq!(vm.run(unit).await, 0);
+        drop(vm);
+        let (_, entries) = sink.take().into_coverage(100);
+        assert_eq!(entries[0].work.calls, 3);
+        let classes: Vec<_> = entries[0].classes.iter().collect();
+        assert_eq!(classes, [(&"A".to_owned(), &1), (&"B".to_owned(), &2)]);
+        assert!(entries[1].classes.is_empty());
     }
 }

@@ -6,17 +6,18 @@
 //! when a file adds declarations ([`Vm::aot2_world_holds`]). When one fails,
 //! the VM stops entering compiled bodies; everything still runs, interpreted.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use phera_bytecode::{NameId, SymbolId, TypeId};
 use phera_extension_api::NativeId;
-use phera_value::Value;
+use phera_value::{InternedStr, Value};
 
 use super::abi::{Aot2Val, DENSE_CLASS, NO_CLASS};
 use super::frames::{Leave, Lifted, Recorded, Shadow};
 use super::heap::Heap;
-use super::program::{Aot2Entry, Aot2Program, Kind};
+use super::program::{Aot2Program, CompiledBody, Kind};
 use crate::Vm;
 use crate::class_function::ClassFunction;
 use crate::classes::class::ClassOrigin;
@@ -48,7 +49,7 @@ impl Aot2Code {
             units: Rc::new(vec![0; program.tables().units.len()]),
             ids: Rc::default(),
             copies: Rc::new(vec![0; program.copies()]),
-            off: program.bodies() == 0,
+            off: program.bodies() == 0 && program.tables().loops.is_empty(),
             program,
         }
     }
@@ -114,7 +115,7 @@ impl Aot2Code {
     }
 
     #[inline(always)]
-    pub(super) fn entry(&self, function: FunctionIndex) -> Option<(u32, Aot2Entry<Vm>)> {
+    pub(super) fn entry(&self, function: FunctionIndex) -> Option<(u32, CompiledBody)> {
         if !self.enters(function) {
             return None;
         }
@@ -125,6 +126,18 @@ impl Aot2Code {
             return None;
         }
         Some((number, self.program.entry(number)?))
+    }
+
+    /// The bodies that start at a loop of `function`.
+    pub(super) fn loops(&self, function: FunctionIndex) -> &'static [super::LoopRow] {
+        match self.number(function) {
+            Some(number) if !self.off => self.program.loops_of(number),
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn has_loops(&self) -> bool {
+        !self.off && !self.program.tables().loops.is_empty()
     }
 
     pub(crate) fn is_off(&self) -> bool {
@@ -210,10 +223,20 @@ pub(crate) struct Aot2State {
     /// By constant number: the complement of the value's word, so that a
     /// fresh table of zeros means "not made yet".
     pub(super) constants: Vec<u64>,
+    /// By constant number: the ones made so far that are interned strings.
+    /// A key is looked up by the string itself, not by its word. They are the
+    /// same in every request, so all forks share them.
+    pub(super) literals: Rc<[Cell<Option<&'static InternedStr>>]>,
     /// By class index: the program's class number plus one.
     dense: Rc<Vec<u32>>,
     /// By class number of the program: its index plus one.
     linked: Rc<Vec<u32>>,
+    /// By class index: the ones `new` was found to need nothing but the
+    /// property template for, one bit each.
+    plain: Vec<u64>,
+    /// Those of them whose template this request evaluated, which another
+    /// one has to do for itself.
+    evaluated: Vec<ClassIndex>,
     /// The sites that ran in compiled code (`Aot2Runtime::passes`), one bit
     /// each.
     pub(super) passed: Vec<u64>,
@@ -231,13 +254,16 @@ pub(crate) struct Aot2State {
     /// Waiting compiled activations, outermost first.
     pub(super) shadows: Vec<Shadow>,
     pub(super) params: Vec<Aot2Val>,
+    /// The closure objects whose functions run compiled, outermost first,
+    /// each with the place its frame has in `shadows` while it waits.
+    pub(super) closures: Vec<(usize, Rc<phera_value::Object>)>,
     /// How many of `shadows` have a frame on the call stack.
     pub(super) flushed: usize,
     /// How many of `shadows` were there when the interpreter last entered a
     /// body. The next one is that body's, whose frame the interpreter made.
     pub(super) entry: usize,
     /// Interpreter entries that have not returned.
-    pub(super) nested: u32,
+    pub(crate) nested: u32,
     /// What leaving bodies handed over, innermost first.
     pub(super) recorded: Vec<Recorded>,
     pub(super) lifted: Option<Box<Lifted>>,
@@ -253,6 +279,8 @@ pub(crate) struct Aot2State {
     /// Declarations seen so far: classes, aliases, functions.
     seen: (usize, usize, usize),
     pub(super) rounds: u32,
+    /// See [`crate::Vm::note_reason`].
+    pub(super) reason: String,
     /// See [`Aot2Program::count_entry`].
     pub(super) until_count: u32,
     /// See [`Aot2Program::count_call`].
@@ -260,6 +288,9 @@ pub(crate) struct Aot2State {
     /// The next entry of compiled code is skipped: the interpreter has to
     /// run the instruction it left at.
     pub(crate) skip: bool,
+    pub(super) left: super::loops::LeftLoop,
+    /// By function: how often in a row going back to its loop was in vain.
+    pub(super) in_vain: Vec<u8>,
     ready: bool,
 }
 
@@ -276,10 +307,17 @@ impl Aot2State {
             let has_cell = word != 0 && (value.is_rc() || Heap::is_pinned_string(value));
             if has_cell { 0 } else { word }
         });
+        let mut plain = self.plain.clone();
+        for class in &self.evaluated {
+            let class = class.number() as usize;
+            plain[class / 64] &= !(1 << (class % 64));
+        }
         Self {
             constants: constants.collect(),
+            literals: self.literals.clone(),
             dense: self.dense.clone(),
             linked: self.linked.clone(),
+            plain,
             passed: self.passed.clone(),
             symbols: self.symbols.clone(),
             targets: self.targets.clone(),
@@ -290,6 +328,25 @@ impl Aot2State {
             ready: true,
             ..Self::default()
         }
+    }
+
+    #[inline(always)]
+    pub(super) fn is_plain(&self, class: ClassIndex) -> bool {
+        let class = class.number() as usize;
+        let word = self.plain.get(class / 64);
+        word.is_some_and(|word| word >> (class % 64) & 1 != 0)
+    }
+
+    #[cold]
+    pub(super) fn note_plain(&mut self, class: ClassIndex, evaluated: bool) {
+        if evaluated {
+            self.evaluated.push(class);
+        }
+        let class = class.number() as usize;
+        if self.plain.len() <= class / 64 {
+            self.plain.resize(class / 64 + 1, 0);
+        }
+        self.plain[class / 64] |= 1 << (class % 64);
     }
 
     /// The program's number of a class, or [`NO_CLASS`].
@@ -346,6 +403,7 @@ impl Vm {
             let totals = program.tables().totals;
             self.aot2.ready = true;
             self.aot2.constants = vec![0; totals.constants as usize];
+            self.aot2.literals = vec![Cell::new(None); totals.constants as usize].into();
             self.aot2.symbols = vec![None; totals.symbols as usize];
             self.aot2.passed = vec![0; program.sites().div_ceil(64) as usize];
             self.aot2.linked = Rc::new(vec![0; program.tables().classes.len()]);
@@ -371,15 +429,20 @@ impl Vm {
                     }
                 }
                 Ok(None) => {}
-                Err(()) => holds = false,
+                Err(()) => {
+                    program.note_stop(|| class.name.to_string());
+                    holds = false;
+                }
             }
         }
         if aliases != now.1 {
             // `class_alias(Foreign::class, 'App\Known')`.
-            holds &= !self
-                .classes
-                .alias_names()
-                .any(|name| program.class_named(name).is_some());
+            let mut names = self.classes.alias_names();
+            let known = names.find(|name| program.class_named(name).is_some());
+            if let Some(name) = known {
+                program.note_stop(|| format!("an alias {name}"));
+                holds = false;
+            }
         }
         if functions != now.2 {
             for function in self.function_table.declaration_order().skip(functions) {
@@ -391,10 +454,14 @@ impl Vm {
                     .and_then(|code| code.number(function))
                     .and_then(|number| program.place(Kind::Function, number))
                     .map(|(unit, _)| unit);
-                holds &= match home {
+                let expected = match home {
                     Some(_) => home == unit,
                     None => !program.is_fallback(&name),
                 };
+                if !expected {
+                    program.note_stop(|| format!("{name}()"));
+                    holds = false;
+                }
             }
             // A name may now find a function of its own namespace.
             self.aot2.symbols.fill(None);
@@ -527,7 +594,15 @@ impl Vm {
     /// The class scope of a function by its number.
     #[inline(always)]
     pub(super) fn aot2_scope(&self, number: u32) -> Option<ClassIndex> {
-        self.code.facts(self.aot2_function(number)?).class()
+        let scope = self.code.facts(self.aot2_function(number)?).class();
+        scope.or_else(|| self.closure_scope(number))
+    }
+
+    /// The class around the closure expression with this function.
+    #[inline(never)]
+    fn closure_scope(&self, number: u32) -> Option<ClassIndex> {
+        let row = self.code.aot2()?.program.entry(number)?.closure?;
+        self.aot2.class_index(row.scope?)
     }
 
     pub(super) fn aot2_name(&self, number: u32) -> Option<(FunctionIndex, NameId)> {
@@ -620,5 +695,19 @@ mod tests {
         assert_eq!(child.constants, [0, !Aot2Val::NULL.0]);
         Rc::make_mut(&mut child.linked)[1] = 3;
         assert_eq!(parent.linked[1], 1);
+    }
+
+    #[test]
+    fn a_fork_evaluates_the_defaults_of_properties_for_itself() {
+        let mut parent = Aot2State {
+            ready: true,
+            ..Default::default()
+        };
+        let [literal, evaluated] = [70, 71].map(ClassIndex::from_number);
+        parent.note_plain(literal, false);
+        parent.note_plain(evaluated, true);
+        assert!(parent.is_plain(evaluated));
+        let child = parent.forked();
+        assert!(child.is_plain(literal) && !child.is_plain(evaluated));
     }
 }

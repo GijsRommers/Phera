@@ -7,11 +7,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use phera_bytecode::facts::{DeclUniqueness, FunctionRef, ProgramFacts, UnitRef};
+use phera_bytecode::facts::{
+    ClassBound, DeclUniqueness, FunctionRef, ProgramFacts, SoundType, UnitRef,
+};
 use phera_bytecode::{CompiledUnit, SymbolId};
 use phera_compiler::lower_word_unit;
+use phera_vm::aot2::often_declines;
 
 use super::{Aot2Config, Aot2Module, Aot2Program, Aot2Unit, Native, generate, lower};
+use crate::HotEntry;
 
 /// What a build knows, in the order of [`ProgramFacts::units`].
 pub struct Build<'a> {
@@ -21,10 +25,9 @@ pub struct Build<'a> {
     pub natives: Vec<Native>,
     /// The lowercase names of every function the runtime has built in.
     pub builtins: &'a BTreeSet<String>,
-    /// How often each function was called in a profile, by source hash and
-    /// ordinal. Functions outside it get no body. `None`:
-    /// every function may have one.
-    pub hot: Option<BTreeMap<([u8; 16], u32), u64>>,
+    /// The profile. Functions outside it get no body. `None`: every function
+    /// may have one.
+    pub hot: Option<&'a [HotEntry]>,
     pub budget: u32,
     /// The functions Tier 2 has a kernel for, by file and place in it.
     pub kernels: Vec<Vec<usize>>,
@@ -63,7 +66,7 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
     let frameless: BTreeSet<&str> = build
         .natives
         .iter()
-        .filter(|native| native.frameless)
+        .filter(|native| native.frameless && !often_declines(&native.name))
         .map(|native| native.name.as_str())
         .collect();
     let words: Vec<_> = build
@@ -86,19 +89,33 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         facts: build.facts,
     };
     let by_hash: BTreeMap<[u8; 16], u32> = hashes.iter().copied().zip(0..).collect();
-    let calls = build
-        .hot
-        .iter()
-        .flatten()
-        .filter_map(|(&(hash, function), &calls)| {
-            let unit = UnitRef(*by_hash.get(&hash)?);
-            Some((FunctionRef { unit, function }, calls.max(1)))
-        });
+    let mut calls = BTreeMap::new();
+    let mut steps = BTreeMap::new();
+    let mut in_classes = BTreeMap::new();
+    for entry in build.hot.into_iter().flatten() {
+        let (hash, function) = entry.at;
+        let Some(&unit) = by_hash.get(&hash) else {
+            continue;
+        };
+        let function = FunctionRef {
+            unit: UnitRef(unit),
+            function,
+        };
+        calls.insert(function, entry.calls.max(1));
+        steps.insert(function, entry.steps);
+        if !entry.classes.is_empty() {
+            let classes = entry.classes.iter();
+            let classes = classes.map(|(name, calls)| (name.to_ascii_lowercase(), *calls));
+            in_classes.insert(function, classes.collect());
+        }
+    }
     let config = Aot2Config {
         natives: build.natives.clone(),
         builtins: build.builtins.clone(),
         budget: build.budget,
-        calls: calls.collect(),
+        calls,
+        steps,
+        in_classes,
         everything: build.everything,
         kernels: (0..)
             .zip(&build.kernels)
@@ -117,11 +134,11 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         return None;
     }
     let module = generate(&program, &config);
-    if module.bodies.is_empty() {
+    if module.bodies.is_empty() && module.loops.is_empty() {
         return None;
     }
     let mut source = format!(
-        "#![allow(dead_code, unused_assignments, unused_imports, unused_mut, unused_parens, unused_variables)]\n{}",
+        "#![allow(dead_code, unused_assignments, unused_imports, unused_labels, unused_mut, unused_parens, unused_variables)]\n{}",
         module.source
     );
     render_tables(&mut source, build, &hashes, &module);
@@ -203,7 +220,7 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
     };
     let layout = &module.layout;
     out.push_str(
-        "\nuse phera_vm::aot2::{ClassRow, CopyRow, ProgramTables, UnitRow};\nuse phera_vm::Vm;\n\n",
+        "\nuse phera_vm::aot2::{ClassRow, ClosureRow, CopyRow, LoopRow, ProgramTables, UnitRow, Wanted};\nuse phera_vm::Vm;\n\n",
     );
     out.push_str("pub static TABLES: ProgramTables = ProgramTables {\n    units: &[\n");
     let firsts = |unit: usize| {
@@ -313,5 +330,44 @@ fn render_tables(out: &mut String, build: &Build<'_>, hashes: &[[u8; 16]], modul
         let gap = if index % 16 == 0 { "\n        " } else { " " };
         let _ = write!(out, "{gap}{function},");
     }
-    out.push_str("\n    ],\n};\n");
+    out.push_str("\n    ],\n    loops: &[\n");
+    for body in &module.loops {
+        let _ = writeln!(
+            out,
+            "        LoopRow {{ function: {}, pc: {}, wants: &[{}], entry: {}::<Vm> }},",
+            body.func_id,
+            body.pc,
+            wanted(&body.wants),
+            lower::loop_name(body.function, body.pc)
+        );
+    }
+    out.push_str("    ],\n    wants: &[\n");
+    for (function, wants) in &module.wants {
+        let _ = writeln!(out, "        ({function}, &[{}]),", wanted(wants));
+    }
+    let _ = write!(out, "    ],\n    collectors: &{:?}", module.collectors);
+    out.push_str(",\n    closures: &[\n");
+    for (function, scope, is_static, references) in &module.closures {
+        let scope = scope.map(|class| class.0);
+        let _ = writeln!(
+            out,
+            "        ClosureRow {{ function: {function}, scope: {scope:?}, is_static: {is_static}, references: {references:#x} }},"
+        );
+    }
+    out.push_str("    ],\n};\n");
+}
+
+fn wanted(wants: &[(usize, SoundType)]) -> String {
+    let wants = wants.iter().map(|&(slot, ty)| {
+        let class = match ty.class {
+            ClassBound::Exact(class) => format!("Some((true, {}))", class.0),
+            ClassBound::Within(class) => format!("Some((false, {}))", class.0),
+            _ => "None".to_owned(),
+        };
+        format!(
+            "Wanted {{ slot: {slot}, mask: {:#x}, class: {class} }}",
+            ty.mask.0
+        )
+    });
+    wants.collect::<Vec<_>>().join(", ")
 }

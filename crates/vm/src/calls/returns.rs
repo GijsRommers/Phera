@@ -252,6 +252,10 @@ impl Vm {
             }
             self.pop_property_guards(guards);
             let extras = self.call_stack.current_extras_mut();
+            if let Some(joined) = extras.joined.take() {
+                value = self.join_text(joined, frame.destination(), value)?;
+            }
+            let extras = self.call_stack.current_extras_mut();
             // A `__clone` the interpreter loop entered: `clone` evaluates
             // to the copy (`calls::fast_magic`).
             if extras.returns_this {

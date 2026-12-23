@@ -77,7 +77,9 @@ impl Vm {
                     }
                 }
             };
-            if let Some(exit) = exit? {
+            if let Some(exit) = exit?
+                && let Some(exit) = self.settle_below(exit, stop)?
+            {
                 return Ok(Some(exit));
             }
             if self.destructors_due() {

@@ -259,22 +259,16 @@ impl NativeLink {
         }
         let mut masks = [TypeMask::default(); 4];
         // A sync handler or selector can validate a positional window containing
-        // variadic arguments when none of the parameters are by-reference. The
+        // variadic arguments when they are not taken by reference. The
         // signature still rejects references and coercions.
-        let variadic = entry
-            .params
-            .iter()
-            .all(|parameter| !parameter.by_ref)
-            .then(|| entry.params.last().filter(|parameter| parameter.variadic))
-            .flatten();
+        let last = entry.params.last();
+        let variadic = last.filter(|parameter| parameter.variadic && !parameter.by_ref);
         for (index, mask) in masks.iter_mut().enumerate() {
             let Some(parameter) = entry.params.get(index).or(variadic) else {
                 break;
             };
             let mut parameter = *parameter;
-            if variadic.is_some() {
-                parameter.variadic = false;
-            }
+            parameter.variadic &= variadic.is_none();
             if parameter.by_ref
                 && !parameter.variadic
                 && matches!(parameter.ty, ParamType::Mixed | ParamType::Untyped)
