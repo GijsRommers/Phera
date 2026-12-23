@@ -16,6 +16,7 @@ use phera_value::{Object, Value};
 use crate::Vm;
 use crate::calls::call_stack::CallStack;
 use crate::calls::call_state::{CallTarget, Callee};
+use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::frame::Frame;
 use crate::calls::frame_extras::ArgumentFacts;
 use crate::calls::prepared_call::CallKind;
@@ -343,7 +344,33 @@ impl Vm {
         }
         match self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None))? {
             crate::calls::call_execution::CallEntry::Php => {}
-            _ => return Err(internal_error!("native loop callback")),
+            crate::calls::call_execution::CallEntry::ConvertStrings => {
+                if let Some(state) = self.call_stack.native_loops.last_mut() {
+                    state.converts_arguments = true;
+                }
+                self.pending_callbacks = true;
+                return Ok(());
+            }
+            crate::calls::call_execution::CallEntry::Native => {
+                return Err(internal_error!("native loop callback"));
+            }
+        }
+        if let Some(frame) = self.call_stack.current_mut() {
+            frame.mark_native_loop();
+        }
+        Ok(())
+    }
+
+    /// Enters the callback whose arguments had to be converted first
+    /// (`fn (string $s) => ...` over objects with `__toString()`).
+    pub(super) async fn enter_converted_loop_callback(
+        &mut self,
+        origin: ArgumentOrigin,
+    ) -> Result<(), NativeError> {
+        self.coerce_call_strings(origin).await?;
+        match self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None))? {
+            crate::calls::call_execution::CallEntry::Php => {}
+            _ => return Err(internal_error!("converted native loop callback")),
         }
         if let Some(frame) = self.call_stack.current_mut() {
             frame.mark_native_loop();

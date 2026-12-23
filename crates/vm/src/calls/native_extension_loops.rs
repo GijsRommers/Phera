@@ -134,19 +134,35 @@ impl Vm {
     }
 
     /// Whether the innermost native loop waits for a string
-    /// (`LoopStep::Stringify`), a pending callback.
+    /// (`LoopStep::Stringify`, or an argument of its callback), a pending
+    /// callback.
     pub(crate) fn native_loop_wants_string(&self) -> bool {
         self.call_stack
             .native_loops
             .last()
-            .and_then(|native_loop| native_loop.extension.as_ref())
-            .is_some_and(|extension| extension.wants_string.is_some())
+            .is_some_and(|native_loop| {
+                native_loop.converts_arguments
+                    || native_loop
+                        .extension
+                        .as_ref()
+                        .is_some_and(|extension| extension.wants_string.is_some())
+            })
     }
 
     /// The string the innermost native loop asked for: the object's
     /// `__toString()` runs here, with the pending callbacks, and the loop
     /// goes on with its result. When it throws, the built-in ends with that.
     pub(crate) async fn stringify_for_native_loop(&mut self) -> Result<(), NativeError> {
+        if let Some(state) = self.call_stack.native_loops.last_mut()
+            && std::mem::take(&mut state.converts_arguments)
+        {
+            let origin = state.origin;
+            let entered = self.enter_converted_loop_callback(origin).await;
+            if entered.is_err() {
+                self.abandon_native_loop();
+            }
+            return entered;
+        }
         let Some(value) = self
             .extension_loop()
             .and_then(|extension| extension.wants_string.take())
