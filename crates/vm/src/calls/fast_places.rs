@@ -11,10 +11,11 @@
 //! Such a place is a declared property, a static property, or an element
 //! below one of these or below a local variable. [`Machine::place`] finds
 //! what holds it and reads its keys, [`Machine::in_root`] lends the value
-//! the path starts at, and [`at_keys`] walks down from there. Each array on
+//! the path starts at, and [`array_at`] walks down from there. Each array on
 //! the way is separated from its other owners (copy on write). A reference
 //! on the way is followed, as PHP does: a by-reference call leaves one in
-//! the property it was given.
+//! the property it was given. An array can contain itself through one, so
+//! the walk lets go of a reference before it looks into the next.
 //!
 //! None of this runs PHP code. A magic method, a hook, `ArrayAccess`, a
 //! lazy object, a readonly property, and everything that warns or throws
@@ -113,8 +114,8 @@ impl Machine<'_> {
                 if !storage.initialized.get() || !storage.value_initialized.get() {
                     return None;
                 }
-                let cell = storage.reference.try_borrow().ok()?;
-                change(&mut *cell.try_borrow_mut().ok()?)
+                let cell = storage.reference.try_borrow().ok()?.clone();
+                change(&mut Value::Reference(cell))
             }
         }
     }
@@ -165,14 +166,15 @@ impl Machine<'_> {
             let Target::Last = keys.target else {
                 return None;
             };
+            let (last, levels) = keys.as_slice().split_last()?;
             self.in_root(&place.root, |slot| {
-                in_array(slot, |array| remove_at(array, keys.as_slice()))
+                array_at(slot, levels, |array| Some(Rc::make_mut(array).remove(last)))
             })
         });
         match removed {
             // The array is no longer lent when the value goes.
             Some(removed) => {
-                drop(removed);
+                drop(removed.flatten());
                 Step::Done(position.ip)
             }
             None => Step::Slow,
@@ -227,21 +229,20 @@ impl Machine<'_> {
                 };
                 let (last, levels) = keys.as_slice().split_last()?;
                 self.in_root(&root, |slot| {
-                    at_keys(slot, levels, |array| {
-                        in_array(array, |array| {
-                            if creation == Creation::Existing {
-                                array.get(last)?;
-                            }
-                            let array = Rc::make_mut(array);
-                            if let Some(element) = array.get_mut(last) {
-                                return Some(as_reference(element));
-                            }
-                            let mut element = Value::Null;
-                            let reference = as_reference(&mut element);
-                            array.insert(last.clone(), element);
-                            Some(reference)
-                        })
+                    array_at(slot, levels, |array| {
+                        if creation == Creation::Existing {
+                            array.get(last)?;
+                        }
+                        let array = Rc::make_mut(array);
+                        if let Some(element) = array.get_mut(last) {
+                            return Some(as_reference(element));
+                        }
+                        let mut element = Value::Null;
+                        let reference = as_reference(&mut element);
+                        array.insert(last.clone(), element);
+                        Some(reference)
                     })
+                    .flatten()
                 })
             }
             None => match &root {
@@ -343,39 +344,59 @@ fn in_array<T>(slot: &mut Value, change: impl FnOnce(&mut Rc<PhpArray>) -> Optio
     }
 }
 
-/// Lends the slot `keys` lead to from `slot`, all of them elements that are
-/// there. Each is looked at before its array is separated from other owners.
-fn at_keys<T>(
+/// Lends the array `keys` lead to from `slot`, all of them elements that are
+/// there. `None` when what is on the way is not for this walk, and
+/// `Some(None)` when there is nothing: an element is missing, or null.
+fn array_at<T>(
     slot: &mut Value,
     keys: &[ArrayKey],
-    change: impl FnOnce(&mut Value) -> Option<T>,
-) -> Option<T> {
-    let Some((first, rest)) = keys.split_first() else {
-        return change(slot);
+    change: impl FnOnce(&mut Rc<PhpArray>) -> Option<T>,
+) -> Option<Option<T>> {
+    let (mut cell, mut keys) = match walk(slot, keys)? {
+        Reached::Array(array) => return change(array).map(Some),
+        Reached::Nothing => return Some(None),
+        Reached::Reference(cell, rest) => (cell, rest),
     };
-    in_array(slot, |array| {
-        array.get(first)?;
-        at_keys(Rc::make_mut(array).get_mut(first)?, rest, change)
-    })
+    loop {
+        // Only one cell is lent at a time: the next can be the same one.
+        let next = match walk(&mut *cell.try_borrow_mut().ok()?, keys)? {
+            Reached::Array(array) => return change(array).map(Some),
+            Reached::Nothing => return Some(None),
+            Reached::Reference(next, rest) => {
+                keys = rest;
+                next
+            }
+        };
+        cell = next;
+    }
 }
 
-/// Removes the element at `keys`. `Some(None)` when there is none, `None`
-/// when a level on the way is not an array.
-fn remove_at(array: &mut Rc<PhpArray>, keys: &[ArrayKey]) -> Option<Option<Value>> {
-    let (first, rest) = keys.split_first()?;
-    let Some(element) = array.get(first) else {
-        return Some(None);
-    };
-    if rest.is_empty() {
-        return Some(Rc::make_mut(array).remove(first));
+/// How far [`walk`] comes.
+enum Reached<'a, 'k> {
+    Array(&'a mut Rc<PhpArray>),
+    Nothing,
+    /// A reference, and the keys below it.
+    Reference(Rc<RefCell<Value>>, &'k [ArrayKey]),
+}
+
+/// Follows `keys` through arrays up to the first reference, and separates each
+/// array from its other owners, also when the element turns out to be missing:
+/// PHP does, and an array that contains itself shows it.
+fn walk<'a, 'k>(mut slot: &'a mut Value, mut keys: &'k [ArrayKey]) -> Option<Reached<'a, 'k>> {
+    loop {
+        let array = match slot {
+            Value::Array(array) => array,
+            Value::Reference(cell) => return Some(Reached::Reference(cell.clone(), keys)),
+            Value::Null => return Some(Reached::Nothing),
+            _ => return None,
+        };
+        let Some((first, rest)) = keys.split_first() else {
+            return Some(Reached::Array(array));
+        };
+        let Some(element) = Rc::make_mut(array).get_mut(first) else {
+            return Some(Reached::Nothing);
+        };
+        slot = element;
+        keys = rest;
     }
-    match &*element.deref() {
-        Value::Array(_) => {}
-        // PHP ignores an unset below null.
-        Value::Null => return Some(None),
-        _ => return None,
-    }
-    in_array(Rc::make_mut(array).get_mut(first)?, |inner| {
-        remove_at(inner, rest)
-    })
 }

@@ -64,3 +64,16 @@ $f = function ($v) use (&$shared) { $shared[] = $v; $n = count($shared); $shared
 echo $f(1), $f(2), json_encode($shared), "\n";
 function gen(array &$l) { foreach ($l as $k => $v) { $l[] = $v; yield $k => count($l); $l = [$v]; } }
 $g = [1, 2]; foreach (gen($g) as $k => $v) echo $k, $v, json_encode($g), "\n";
+// Arrays and objects that contain themselves: a path can lead to the same reference twice.
+class Knot { public $q; public $p = ['x' => 1, 'y' => 2]; public static $s = [1, 'x' => [2]]; }
+function show_one_line($v) { ob_start(); var_dump($v); echo preg_replace('/\s+/', ' ', ob_get_clean()), "\n"; }
+function unset_inside() { $b = [1, 'x' => [2]]; $b[0] = &$b; unset($b[0][0]['x']); var_dump(count($b)); show_one_line($b); }
+function write_inside() { $b = [1, 'x' => [2]]; $b[0] = &$b; $b[0][0]['y'] = 5; $b[0][0][0][] = 6; $b[0][0]['x'][] = 7; echo count($b), "\n"; show_one_line($b); }
+function operate_inside() { $b = [1, 'x' => [2]]; $b[0] = &$b; $b[0][0]['x'][0] += 5; $b[0][0]['x'][0]++; $b[0]['x'][0] .= 'z'; show_one_line($b); $b[0][0] += [7 => 1]; show_one_line($b); }
+function loop_inside() { $b = [1, 'x' => [2, 3]]; $b[0] = &$b; foreach ($b[0][0]['x'] as &$v) $v++; unset($v); foreach ($b as $k => &$w) { if ($k === 'x') $w[] = 9; } unset($w); show_one_line($b); }
+function add_to(&$x) { $x[] = 'add'; }
+function pass_inside() { $b = [1, 'x' => [2]]; $b[0] = &$b; add_to($b[0][0]['x']); add_to($b[0][0]); array_push($b[0][0]['x'], 4); array_pop($b[0]); show_one_line($b); $r = &$b[0][0]['n']; $r = 1; unset($r); show_one_line($b); }
+function static_inside() { Knot::$s[0] = &Knot::$s; unset(Knot::$s[0][0]['x']); Knot::$s[0][0]['y'] = 1; Knot::$s[0][] = 2; show_one_line(Knot::$s); }
+function object_inside() { $o = new Knot; $o->q = $o; unset($o->q->q->p['x']); $o->q->q->q->p['z'] = 3; $o->q->q->p[] = 4; $o->q->q->q->p['y']++; show_one_line($o->p); $o->p['c'] = &$o->p; unset($o->q->p['c']['c']['y']); show_one_line($o->p); }
+function copy_inside() { $a = ['k' => null]; $a['k'] = ['z' => 1]; $a['k']['up'] = &$a; $c = $a; $c['k']['up']['k']['w'] = 1; unset($c['k']['up']['k']['z']); show_one_line($a); show_one_line($c); }
+unset_inside(); write_inside(); operate_inside(); loop_inside(); pass_inside(); static_inside(); object_inside(); copy_inside();

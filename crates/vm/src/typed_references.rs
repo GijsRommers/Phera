@@ -40,18 +40,30 @@ pub(crate) fn dissolve(slot: &mut Value) -> bool {
     true
 }
 
-/// [`dissolve`] for a property slot of `object`. The binding that ties the
-/// cell to the property ends with it: from here on the declaration is checked
-/// as for any other property.
+/// [`dissolve`] for a property slot of `object`, whatever type the property
+/// has. The binding that ties the cell to the property ends with it: from here
+/// on the declaration is checked as for any other property. Other weak handles
+/// do not keep the cell: the search for reference cycles has one on every
+/// reference that an array has held.
 #[cold]
 pub(crate) fn dissolve_property(object: &phera_value::Object, slot: &mut Value) -> bool {
-    if let Value::Reference(cell) = slot
-        && Rc::strong_count(cell) == 1
-        && Rc::weak_count(cell) != 0
-    {
+    let Value::Reference(cell) = slot else {
+        return true;
+    };
+    if Rc::strong_count(cell) != 1 {
+        return false;
+    }
+    let Ok(value) = cell
+        .try_borrow_mut()
+        .map(|mut held| std::mem::take(&mut *held))
+    else {
+        return false;
+    };
+    if Rc::weak_count(cell) != 0 {
         crate::reference_holders::ReferenceHolders::untrack_reference(object, cell);
     }
-    dissolve(slot)
+    *slot = value;
+    true
 }
 
 /// Whether [`dissolve`] would.

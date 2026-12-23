@@ -233,7 +233,9 @@ impl Machine<'_> {
         }
         let slot = frame.base() + local.index();
         let accepted = match self.registers.stored_at(slot) {
-            Some(Some(value)) => self.accepts_reference(call.callee, index, &value.deref()),
+            Some(Some(value)) => value
+                .try_deref()
+                .is_ok_and(|value| self.accepts_reference(call.callee, index, &value)),
             Some(None) => self.accepts_reference(call.callee, index, &Value::Null),
             None => false,
         };

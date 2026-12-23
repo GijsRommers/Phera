@@ -100,7 +100,10 @@ impl Machine<'_> {
     ) -> Step {
         let base = position.frame.base();
         let value = match self.registers.stored_at(base + source.index()) {
-            Some(Some(value)) => duplicate(&value.deref()),
+            Some(Some(value)) => match value.try_deref() {
+                Ok(value) => duplicate(&value),
+                Err(_) => return Step::Slow,
+            },
             _ => return Step::Slow,
         };
         let appended = self.registers.update_array(base + local.index(), |array| {
@@ -227,7 +230,10 @@ impl Machine<'_> {
     ) -> Step {
         let from = position.frame.base() + source.index();
         let value = match self.registers.stored_at(from) {
-            Some(Some(value)) => duplicate(&value.deref()),
+            Some(Some(value)) => match value.try_deref() {
+                Ok(value) => duplicate(&value),
+                Err(_) => return Step::Slow,
+            },
             _ => return Step::Slow,
         };
         let step = self.store_through_reference(position, local, value);
@@ -316,12 +322,12 @@ impl Machine<'_> {
         }
         let reference = match (path.base, path.steps.as_slice()) {
             (PathBase::Register(local), []) => {
-                let holds_array = matches!(
+                let iterable = matches!(
                     self.registers
                         .stored_at(position.frame.base() + local.index()),
-                    Some(Some(value)) if value.deref().is_array()
+                    Some(Some(value)) if holds_array(value)
                 );
-                match holds_array {
+                match iterable {
                     true => self.local_reference(position, local),
                     false => None,
                 }
@@ -331,7 +337,7 @@ impl Machine<'_> {
         let Some(reference) = reference else {
             return Step::Slow;
         };
-        if !reference.deref().is_array() {
+        if !holds_array(&reference) {
             return Step::Slow;
         }
         self.registers
@@ -443,4 +449,11 @@ impl Machine<'_> {
         }
         Step::Switched(position.ip)
     }
+}
+
+/// Whether `value` is an array, itself or through a reference.
+fn holds_array(value: &Value) -> bool {
+    value
+        .try_deref()
+        .is_ok_and(|value| matches!(&*value, Value::Array(_)))
 }

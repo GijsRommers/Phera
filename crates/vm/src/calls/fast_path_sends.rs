@@ -125,7 +125,10 @@ impl Machine<'_> {
         let Some(reference) = self.reference_at(position, body) else {
             return Step::Slow;
         };
-        if !self.accepts_reference(call.callee, index, &reference.deref()) {
+        if !reference
+            .try_deref()
+            .is_ok_and(|value| self.accepts_reference(call.callee, index, &value))
+        {
             return Step::Slow;
         }
         self.registers.put(call.base() + index, reference);

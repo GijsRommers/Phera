@@ -398,3 +398,17 @@ bool(false)
 72[2]
 03[1,2,1]
 12[1,2]
+int(1)
+array(1) { [0]=> *RECURSION* } 
+4
+array(4) { [0]=> *RECURSION* ["x"]=> array(2) { [0]=> int(2) [1]=> int(7) } ["y"]=> int(5) [1]=> int(6) } 
+array(2) { [0]=> *RECURSION* ["x"]=> array(1) { [0]=> string(2) "8z" } } 
+array(3) { [0]=> *RECURSION* ["x"]=> array(1) { [0]=> string(2) "8z" } [7]=> int(1) } 
+array(2) { [0]=> *RECURSION* ["x"]=> array(3) { [0]=> int(3) [1]=> int(4) [2]=> int(9) } } 
+array(2) { [0]=> *RECURSION* ["x"]=> array(3) { [0]=> int(2) [1]=> string(3) "add" [2]=> int(4) } } 
+array(3) { [0]=> *RECURSION* ["x"]=> array(3) { [0]=> int(2) [1]=> string(3) "add" [2]=> int(4) } ["n"]=> int(1) } 
+array(3) { [0]=> *RECURSION* ["y"]=> int(1) [1]=> int(2) } 
+array(3) { ["y"]=> int(3) ["z"]=> int(3) [0]=> int(4) } 
+array(3) { ["z"]=> int(3) [0]=> int(4) ["c"]=> *RECURSION* } 
+array(1) { ["k"]=> array(2) { ["up"]=> *RECURSION* ["w"]=> int(1) } } 
+array(1) { ["k"]=> array(2) { ["z"]=> int(1) ["up"]=> &array(1) { ["k"]=> array(2) { ["up"]=> *RECURSION* ["w"]=> int(1) } } } } 
