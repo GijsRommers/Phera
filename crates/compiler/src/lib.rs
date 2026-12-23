@@ -169,6 +169,28 @@ pub fn compile_eval_with_seed(
     )
 }
 
+/// The same on the stack of the caller, which has to have room for
+/// [`stack_for`] these bytes. Starting a thread takes longer than compiling
+/// the few lines that `eval()` usually gets.
+pub fn compile_eval_on_stack(
+    source: &[u8],
+    file: &str,
+    anonymous_seed: u64,
+) -> Result<phera_bytecode::CompiledUnit, CompileError> {
+    let code = [b"<?php ".as_slice(), source].concat();
+    let kind = pipeline::SourceKind::Eval { anonymous_seed };
+    pipeline::compile_on_stack(&code, file, kind, None)
+}
+
+/// The most stack that compiling `bytes` of source can take. Only nesting
+/// takes stack, and each level is at least one byte. The worst are `[` and
+/// `$` with 2.7 KB a level (45 KB in a debug build); this is three times
+/// that. `tests/stack_use.rs` compiles such code on no more.
+pub const fn stack_for(bytes: usize) -> usize {
+    let level = if cfg!(debug_assertions) { 128 } else { 8 };
+    (bytes.saturating_add(64)).saturating_mul(level * 1024)
+}
+
 fn compile_source(
     source: &[u8],
     file: &str,

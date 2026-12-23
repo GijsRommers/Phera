@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
+use phera_value::stack;
 
 use crate::Vm;
 
@@ -35,11 +36,15 @@ impl Vm {
         // unit its own range even when two executions share the source line.
         let anonymous_seed = u64::from(self.code.next_unit_index().0) << 32;
         let debug_source = self.debugger.as_ref().map(|_| source.clone());
-        let compiled = tokio::task::spawn_blocking(move || {
-            phera_compiler::compile_eval_with_seed(&source, &file, anonymous_seed)
-        })
-        .await
-        .map_err(|error| NativeError::error(format!("Eval compiler failed: {error}")))?;
+        let compiled = if stack::has_room_for(phera_compiler::stack_for(source.len())) {
+            phera_compiler::compile_eval_on_stack(&source, &file, anonymous_seed)
+        } else {
+            tokio::task::spawn_blocking(move || {
+                phera_compiler::compile_eval_with_seed(&source, &file, anonymous_seed)
+            })
+            .await
+            .map_err(|error| NativeError::error(format!("Eval compiler failed: {error}")))?
+        };
         // The compiler knows the built-in functions of a file only.
         let compiled = compiled.and_then(|unit| match self.redeclared_builtin(&unit) {
             Some(error) => Err(error),
