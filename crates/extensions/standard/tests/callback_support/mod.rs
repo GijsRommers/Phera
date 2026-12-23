@@ -6,8 +6,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use phera_ext_standard::Standard;
 use phera_extension_api::testing::TestContext;
 use phera_extension_api::{
-    Context, Diagnostics, Extension, LocalFuture, NativeEnv, NativeError, NativeFn, NativeResult,
-    Registry, RequestState, Value, prepare_arguments,
+    ArrayKey, Context, Diagnostics, Extension, LocalFuture, NativeEnv, NativeError, NativeFn,
+    NativeResult, Registry, RequestState, Value, prepare_arguments,
 };
 
 pub struct Harness {
@@ -98,6 +98,43 @@ impl Context for Harness {
         properties: phera_extension_api::PhpArray,
     ) -> NativeResult {
         self.base.create_object(class, properties)
+    }
+
+    /// The shape of a callback; the scripts name only functions that exist.
+    fn validate_callback(
+        &mut self,
+        function: &str,
+        number: usize,
+        parameter: &str,
+        callable: &Value,
+    ) -> Result<(), NativeError> {
+        let reason = match &*callable.deref() {
+            Value::InternedStr(_) | Value::String(_) | Value::Object(_) => return Ok(()),
+            Value::Array(array) => {
+                let member = |index| array.get(&ArrayKey::Int(index));
+                match (array.len(), member(0), member(1)) {
+                    (2, Some(class), Some(method)) => {
+                        if !class.is_string() && !class.is_object() {
+                            "first array member is not a valid class name or object"
+                        } else if !method.is_string() {
+                            "second array member is not a valid method"
+                        } else {
+                            return Ok(());
+                        }
+                    }
+                    (2, ..) => "array callback has to contain indices 0 and 1",
+                    _ => "array callback must have exactly two members",
+                }
+            }
+            _ => "no array or string given",
+        };
+        let parameter = match parameter {
+            "" => String::new(),
+            name => format!(" (${name})"),
+        };
+        Err(NativeError::type_error(format!(
+            "{function}(): Argument #{number}{parameter} must be a valid callback, {reason}"
+        )))
     }
 
     fn call<'a>(

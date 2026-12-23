@@ -405,7 +405,8 @@ async fn run_set(context: &mut dyn Context, arguments: &[Value], variant: Varian
     }
     let array_count = arguments.len() - callback_count;
     for (index, callback) in arguments.iter().enumerate().skip(array_count) {
-        super::callback::check_trailing_callback(name, index + 1, callback)?;
+        context.load_callback(callback).await?;
+        context.validate_callback(name, index + 1, "", callback)?;
     }
     let mut comparison = SetComparison {
         comparison: UserComparison {

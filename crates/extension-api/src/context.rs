@@ -412,6 +412,16 @@ pub trait Context: NativeEnv {
         Box::pin(std::future::ready(result))
     }
 
+    /// Runs the autoloader for the class a callable names, if it is missing.
+    /// The VM does it for `ParamType::Callable`; a function that finds its
+    /// callbacks elsewhere asks before it validates them.
+    fn load_callback<'a>(
+        &'a mut self,
+        _callable: &'a Value,
+    ) -> LocalFuture<'a, Result<(), NativeError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// Validates a callable before a native operation starts its work.
     fn validate_callback(
         &mut self,

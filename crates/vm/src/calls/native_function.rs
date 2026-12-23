@@ -31,6 +31,8 @@ pub(super) struct KeptArguments {
     retained: super::native_frames::NativeArguments,
     /// The published warning frame's id, when a handler is installed.
     site: Option<u64>,
+    /// Whether the call is in the traces of the PHP functions it calls.
+    framed: bool,
 }
 
 /// Where a native call that has to wait goes on.
@@ -429,7 +431,24 @@ impl Vm {
     ) -> KeptArguments {
         let mut retained = self.retain_native_arguments(arguments);
         let site = traced.then(|| self.publish_lazy_site(entry, retained.take()));
-        KeptArguments { retained, site }
+        // `array_walk($values, $callback)`: the callback's trace names it.
+        let framed = entry
+            .params
+            .iter()
+            .any(|param| param.ty == phera_extension_api::ParamType::Callable);
+        if framed {
+            let mut shown = self.call_stack.native_arguments();
+            shown.extend_from_slice(arguments);
+            self.push_native_callback(crate::error_traces::NativeCaller::Function {
+                name: entry.name,
+                arguments: shown,
+            });
+        }
+        KeptArguments {
+            retained,
+            site,
+            framed,
+        }
     }
 
     /// The end of an asynchronous body's call: the kept arguments back, for
@@ -440,7 +459,14 @@ impl Vm {
         kept: KeptArguments,
         result: NativeResult,
     ) -> NativeResult {
-        let KeptArguments { mut retained, site } = kept;
+        let KeptArguments {
+            mut retained,
+            site,
+            framed,
+        } = kept;
+        if framed {
+            self.finish_native_loop_site();
+        }
         if let Some(id) = site {
             retained = self.withdraw_lazy_site(id);
         }

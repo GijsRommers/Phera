@@ -34,9 +34,14 @@ impl Vm {
             return error;
         }
         let detail = self.callback_reason(callable, error);
+        let parameter = match parameter {
+            // One of a variadic parameter's values.
+            "" => String::new(),
+            name => format!(" (${name})"),
+        };
         let null = if nullable { " or null" } else { "" };
         NativeError::type_error(format!(
-            "{function}(): Argument #{number} (${parameter}) {requirement}{null}, {detail}",
+            "{function}(): Argument #{number}{parameter} {requirement}{null}, {detail}",
             requirement = "must be a valid callback"
         ))
     }

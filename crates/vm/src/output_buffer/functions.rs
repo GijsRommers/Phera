@@ -156,7 +156,8 @@ impl Vm {
         let (name, callback) = if callable.is_null() {
             (DEFAULT_NAME.to_string(), None)
         } else {
-            match self.request_callable("ob_start", callable).await {
+            self.autoload_callable(callable).await?;
+            match self.resolve_native_callback("ob_start", 1, "callback", callable) {
                 Ok(callee) => (handler_name(callable, &callee.name), Some(callee)),
                 Err(NativeError::Throw { message, .. }) => {
                     let detail = message
@@ -169,6 +170,10 @@ impl Vm {
                 Err(error) => return Err(error),
             }
         };
+        // What the check reported is not for the new buffer.
+        if !self.error_handlers.pending.is_empty() {
+            self.drain_error_handlers().await?;
+        }
         let chunk = args::int(arguments, 1).unwrap_or(0).max(0) as usize;
         let flags = args::int(arguments, 2).unwrap_or(STDFLAGS);
         self.output_writer

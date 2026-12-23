@@ -563,6 +563,13 @@ impl Context for Vm {
         self.create_linked_object(class, properties)
     }
 
+    fn load_callback<'a>(
+        &'a mut self,
+        callable: &'a Value,
+    ) -> LocalFuture<'a, Result<(), NativeError>> {
+        Box::pin(self.autoload_callable(callable))
+    }
+
     fn validate_callback(
         &mut self,
         function: &str,
@@ -579,7 +586,7 @@ impl Context for Vm {
         callable: &Value,
         arguments: &phera_value::PhpArray,
     ) -> LocalFuture<'_, NativeResult> {
-        match self.resolve_callable(callable) {
+        match self.resolve_checked_callable(callable) {
             Ok(callee) => self.invoke_array_callback(callee, arguments),
             Err(error) => Box::pin(std::future::ready(Err(error))),
         }
@@ -602,7 +609,7 @@ impl Context for Vm {
                 ))
             });
         let resolved = call.and_then(|called| {
-            let mut callee = self.resolve_callable(callable)?;
+            let mut callee = self.resolve_checked_callable(callable)?;
             match &mut callee.target {
                 CallTarget::Method { context, .. }
                     if context.receiver.is_none()
@@ -1025,7 +1032,7 @@ impl Context for Vm {
     ) -> LocalFuture<'a, NativeResult> {
         Box::pin(async move {
             self.autoload_callable(callable).await?;
-            let callee = self.resolve_callable(callable)?;
+            let callee = self.resolve_checked_callable(callable)?;
             self.invoke_resolved_callable(callee, arguments).await
         })
     }

@@ -143,7 +143,8 @@ impl Vm {
         callable: &Value,
     ) -> Result<Callee, NativeError> {
         self.autoload_callable(callable).await?;
-        self.resolve_native_callback(function, 1, "callback", callable)
+        self.resolve_checked_callable(callable)
+            .map_err(|error| self.invalid_callback(function, 1, "callback", callable, error, false))
     }
 
     pub(crate) fn resolve_native_callback(
