@@ -37,6 +37,7 @@ pub(crate) const CLASS: ClassEntry = ClassEntry {
             read,
             mutate,
             string_property: None,
+            is_element: None,
         }),
         ..ClassHooks::EMPTY
     }),

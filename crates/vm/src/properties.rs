@@ -255,6 +255,19 @@ impl Vm {
         (access.read)(self, object, name, mode)
     }
 
+    /// `$list->name` of an `ArrayObject` with `ARRAY_AS_PROPS` is
+    /// `$list['name']`.
+    pub(crate) fn is_element_property(
+        &self,
+        object: &phera_value::Object,
+        name: &str,
+    ) -> Result<bool, NativeError> {
+        match native_property_access(object).and_then(|access| access.is_element) {
+            Some(is_element) => is_element(self, object, name),
+            None => Ok(false),
+        }
+    }
+
     pub(crate) fn read_declared_property(
         &mut self,
         object: &phera_value::Object,
