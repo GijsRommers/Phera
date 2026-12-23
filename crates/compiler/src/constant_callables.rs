@@ -47,6 +47,9 @@ pub(crate) fn callable_constant_error(expression: &Expression) -> Option<&'stati
             } => {
                 return Some(INVALID);
             }
+            ExpressionKind::List(target) => {
+                return Some(crate::expressions::places::value_error(target));
+            }
             _ => append_children(expression, &mut pending),
         }
     }

@@ -9,8 +9,8 @@ mod assignment;
 
 use phera_ast::{
     Argument, Arguments, ArrayItem, ArrowFunction, Attribute, BinaryOperator, CastKind, Closure,
-    ClosureUse, Expression, ExpressionKind, IncludeKind, Literal, MagicConstant, Match, MatchArm,
-    MemberName, Modifiers, NewTarget, UnaryOperator, Variable,
+    ClosureUse, Expression, ExpressionKind, IncludeKind, ListSyntax, ListTarget, Literal,
+    MagicConstant, Match, MatchArm, MemberName, Modifiers, NewTarget, UnaryOperator, Variable,
 };
 use phera_lexer::TokenKind;
 use phera_source::Span;
@@ -696,10 +696,7 @@ impl Parser<'_> {
             TokenKind::List => {
                 let target = self.parse_list_target()?;
                 if !self.at(TokenKind::Assign) {
-                    return Err(self.error_at(
-                        target.span,
-                        "syntax error: unexpected token, expecting \"=\"",
-                    ));
+                    return Err(self.unexpected("\"=\""));
                 }
                 target
             }
@@ -737,15 +734,21 @@ impl Parser<'_> {
         let pairs = self.parse_array_pairs(close)?;
         self.expect(close, if long { "')'" } else { "']'" })?;
 
-        if !long && self.at(TokenKind::Assign) {
-            return Ok(Expression {
-                kind: ExpressionKind::List(array_into_list(pairs)),
-                span: self.span_since(start),
-            });
-        }
-
+        // An array with a skipped position can still be part of a target:
+        // `[[, $b]] = $pairs`.
+        let target = !long && self.at(TokenKind::Assign);
+        let kind = if target || pairs.iter().any(Option::is_none) {
+            let syntax = if long {
+                ListSyntax::Array
+            } else {
+                ListSyntax::Brackets
+            };
+            self.list_target(syntax, pairs)
+        } else {
+            ExpressionKind::Array(pairs.into_iter().flatten().collect())
+        };
         Ok(Expression {
-            kind: ExpressionKind::Array(pairs.into_iter().flatten().collect()),
+            kind,
             span: self.span_since(start),
         })
     }
@@ -884,9 +887,48 @@ impl Parser<'_> {
         let pairs = self.parse_array_pairs(TokenKind::RightParen)?;
         self.expect(TokenKind::RightParen, "')'")?;
         Ok(Expression {
-            kind: ExpressionKind::List(array_into_list(pairs)),
+            kind: self.list_target(ListSyntax::List, pairs),
             span: self.span_since(start),
         })
+    }
+
+    /// Makes a target of array items, recursively: nested arrays in a
+    /// destructuring target are targets too (`['k' => [$a, $b]] = $x`).
+    pub(crate) fn list_target(
+        &self,
+        syntax: ListSyntax,
+        mut items: Vec<Option<ArrayItem>>,
+    ) -> ExpressionKind {
+        for item in items.iter_mut().flatten() {
+            let nested = match &mut item.value.kind {
+                ExpressionKind::Array(items) => {
+                    let syntax = if self.starts_with_array_keyword(item.value.span) {
+                        ListSyntax::Array
+                    } else {
+                        ListSyntax::Brackets
+                    };
+                    let items = std::mem::take(items);
+                    self.list_target(syntax, items.into_iter().map(Some).collect())
+                }
+                ExpressionKind::List(target) => {
+                    self.list_target(target.syntax, std::mem::take(&mut target.items))
+                }
+                _ => continue,
+            };
+            item.value.kind = nested;
+        }
+        ExpressionKind::List(ListTarget { syntax, items })
+    }
+
+    /// `array(...)` rather than `[...]`, parentheses around it included.
+    fn starts_with_array_keyword(&self, span: Span) -> bool {
+        let text = self.source.get(span.start..).unwrap_or_default();
+        let start = text
+            .iter()
+            .position(|byte| *byte != b'(' && !byte.is_ascii_whitespace());
+        text.get(start.unwrap_or(0)..)
+            .and_then(|text| text.get(..5))
+            .is_some_and(|word| word.eq_ignore_ascii_case(b"array"))
     }
 
     /// The member after `->` or `::`: an identifier (any keyword), `{ expr }`,
@@ -1604,25 +1646,6 @@ fn clone_callee() -> Expression {
         }),
         span: Span::new(0, 0),
     }
-}
-
-/// Converts array items into list items, recursively: nested arrays in a
-/// destructuring target are lists too (`['k' => [$a, $b]] = $x`).
-pub(crate) fn array_into_list(items: Vec<Option<ArrayItem>>) -> Vec<Option<ArrayItem>> {
-    items
-        .into_iter()
-        .map(|item| {
-            item.map(|mut item| {
-                if let ExpressionKind::Array(inner) = &mut item.value.kind {
-                    let inner = std::mem::take(inner);
-                    item.value.kind = ExpressionKind::List(array_into_list(
-                        inner.into_iter().map(Some).collect(),
-                    ));
-                }
-                item
-            })
-        })
-        .collect()
 }
 
 fn hex_digit_value(byte: u8) -> u8 {

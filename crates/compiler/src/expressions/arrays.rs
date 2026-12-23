@@ -61,6 +61,14 @@ impl Compiler<'_> {
         items: &[ast::ArrayItem],
         line: usize,
     ) -> Result<Reg, CompileError> {
+        for item in items {
+            if let ast::ExpressionKind::List(target) = &item.value.kind
+                && target.syntax == ast::ListSyntax::List
+            {
+                let line = self.lines.line(items[0].span.start);
+                return Err(self.error(super::places::value_error(target), line));
+            }
+        }
         if !items.is_empty()
             && let Some(value) = constant_array(items, 0)
         {

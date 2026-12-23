@@ -19,6 +19,15 @@ enum Outer {
     Clone(Option<Box<Expression>>),
 }
 
+fn unexpected_operator(operator: Span, parser: &Parser<'_>) -> ParseError {
+    let text = parser.source.get(operator.start..operator.end);
+    let text = String::from_utf8_lossy(text.unwrap_or_default());
+    parser.error_at(
+        operator,
+        format!("syntax error, unexpected token \"{text}\""),
+    )
+}
+
 pub(super) fn attach(
     mut target: Expression,
     assignment: Assignment,
@@ -46,13 +55,13 @@ pub(super) fn attach(
             Unary { operator, operand } => (Outer::Unary(operator), operand),
             Cast { kind, operand } => (Outer::Cast(kind), operand),
             Clone { object, with } => (Outer::Clone(with), object),
-            _ => return Err(parser.error_at(
-                operator,
-                "syntax error: unexpected assignment operator, cannot assign to this expression",
-            )),
+            _ => return Err(unexpected_operator(operator, parser)),
         };
         spine.push((outer, span));
         target = *child;
+    }
+    if let (Assignment::Reference(_), ExpressionKind::List(_)) = (&assignment, &target.kind) {
+        return Err(parser.error_at(operator, "syntax error, unexpected token \"&\""));
     }
     let end = match &assignment {
         Assignment::Value(value, _) | Assignment::Reference(value) => value.span.end,
