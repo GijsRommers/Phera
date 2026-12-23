@@ -799,7 +799,7 @@ impl Vm {
             Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(state.result)),
             Kind::Stepped => Value::Bool(true),
         };
-        self.set(state.destination, result);
+        self.store_result(state.destination, result);
         Ok(())
     }
 

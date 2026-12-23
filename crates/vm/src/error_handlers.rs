@@ -50,6 +50,8 @@ pub(crate) struct ErrorHandlers {
     pub(crate) lazy_site_count: u64,
     pub(crate) warning_site: Option<crate::exception_traces::WarningSite>,
     pub(crate) pending: Vec<DiagnosticEvent>,
+    /// What the current instruction stores once `pending` is handled.
+    pub(crate) stores: Vec<crate::deferred_stores::DeferredStore>,
     pub(crate) reporting: i64,
     pub(crate) last_error: Option<crate::last_error::LastError>,
     pub(crate) fatal_trace: Option<Value>,
@@ -72,6 +74,7 @@ impl Default for ErrorHandlers {
             lazy_site_count: 0,
             warning_site: None,
             pending: Vec::new(),
+            stores: Vec::new(),
             reporting: 30719,
             last_error: None,
             fatal_trace: None,
@@ -174,6 +177,8 @@ impl Vm {
     /// Return false only from the user handler requests PHP's built-in diagnostic.
     pub(crate) async fn drain_error_handlers(&mut self) -> Result<(), NativeError> {
         let pending = std::mem::take(&mut self.error_handlers.pending);
+        // A handler that throws leaves them undone.
+        let stores = std::mem::take(&mut self.error_handlers.stores);
         self.refresh_pending_callbacks();
         for event in pending {
             let handler = self.error_handlers.error.clone();
@@ -224,6 +229,9 @@ impl Vm {
                     ))));
                 }
             }
+        }
+        for store in stores {
+            self.finish_store(store)?;
         }
         Ok(())
     }

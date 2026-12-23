@@ -10,6 +10,7 @@ use phera_value::{Value, cast_to_bool, to_bool};
 
 use crate::Vm;
 use crate::calls::execution_loop::BatchExit;
+use crate::deferred_stores::DeferredStore;
 
 impl Vm {
     /// Implements PHP Jump semantics outside the dispatch loop.
@@ -156,7 +157,17 @@ impl Vm {
         let scratch = Reg(scratch);
         let exit = match self.execute_binary(operator, scratch, lhs, rhs)? {
             Some(exit) => exit,
-            None => return self.take_branch(scratch, target, when, work),
+            None => {
+                // Decided, but not taken before the handlers ran.
+                if let Some(DeferredStore::Register(_, value)) = self.error_handlers.stores.pop() {
+                    let jumps = to_bool(&value) == when;
+                    self.error_handlers
+                        .stores
+                        .push(DeferredStore::Branch(target, jumps));
+                    return Ok(None);
+                }
+                return self.take_branch(scratch, target, when, work);
+            }
         };
         Ok(Some(match exit {
             BatchExit::UndefinedBinary { op, lhs, rhs, .. } => BatchExit::UndefinedBinaryBranch {
@@ -241,7 +252,7 @@ impl Vm {
         } else {
             self.get(rhs)
         };
-        let value = self.binary_with_strings(op, left, right).await?;
+        let value = self.settled_binary(op, left, right).await?;
         if to_bool(&value) == when {
             if self.backward(target) {
                 *work += 1;

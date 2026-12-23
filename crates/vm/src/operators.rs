@@ -40,7 +40,7 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.set(destination, result?);
+        self.store_result(destination, result?);
         Ok(None)
     }
 
@@ -135,6 +135,8 @@ impl Vm {
         drop(right);
         if self.diagnostic_reporter.has_pending() {
             self.flush_operator_diagnostics();
+            self.store_result(destination, result?);
+            return Ok(None);
         }
         self.set(destination, result?);
         Ok(None)
@@ -167,7 +169,7 @@ impl Vm {
         } else {
             self.get(rhs)
         };
-        let value = self.binary_with_strings(op, left, right).await?;
+        let value = self.settled_binary(op, left, right).await?;
         self.set(destination, value);
         Ok(())
     }
@@ -355,7 +357,7 @@ impl Vm {
     ) -> Option<BatchExit> {
         match step {
             StringComparisonStep::Complete(order) => {
-                self.set(destination, comparison_value(operator, order));
+                self.store_result(destination, comparison_value(operator, order));
                 None
             }
             work => Some(BatchExit::Compare(PendingComparison {
@@ -466,7 +468,7 @@ impl Vm {
             }
         };
         drop(diagnostics);
-        self.set(destination, result);
+        self.store_result(destination, result);
 
         Ok(())
     }
@@ -515,17 +517,12 @@ impl Vm {
         {
             self.check_increment_reference(&cell, limit)?;
         }
-        self.assign_local(local, value.clone())?;
-        self.set(
-            destination,
-            if matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement) {
-                old
-            } else {
-                value
-            },
-        );
-
-        Ok(())
+        let result = if matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement) {
+            old
+        } else {
+            value.clone()
+        };
+        self.store_local(local, value, Some((destination, result)))
     }
 
     /// Increment or decrement a local variable whose expression result is dead
@@ -570,8 +567,7 @@ impl Vm {
         {
             self.check_increment_reference(&cell, limit)?;
         }
-        self.assign_local(local, value)?;
-        Ok(())
+        self.store_local(local, value, None)
     }
 }
 
@@ -631,7 +627,7 @@ impl Vm {
             let left = (*self.operand(local)).clone();
             let right = (*self.operand(source)).clone();
             if let Some(value) = self.native_binary(operator, &left, &right)? {
-                self.assign_local(local, value)?;
+                self.store_local(local, value, None)?;
                 return Ok(None);
             }
         }
@@ -643,7 +639,7 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.assign_local(local, value?)?;
+        self.store_local(local, value?, None)?;
         Ok(None)
     }
 
@@ -667,7 +663,7 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.set(destination, value?);
+        self.store_result(destination, value?);
         Ok(())
     }
 }

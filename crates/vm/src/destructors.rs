@@ -55,6 +55,10 @@ impl Vm {
     /// including objects released by those destructors: what an object
     /// held comes right after it.
     pub(crate) async fn run_destructors(&mut self) -> Result<(), NativeError> {
+        // The instruction is not over: its handlers and stores come first.
+        if !self.error_handlers.stores.is_empty() {
+            Box::pin(self.drain_error_handlers()).await?;
+        }
         Box::pin(self.collect_cycles_if_due()).await?;
         let mut failure: Option<NativeError> = None;
         // Next one last. What an object held is released with the object,

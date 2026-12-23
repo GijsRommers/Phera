@@ -1,7 +1,7 @@
 //! Compound and increment instructions perform a read followed by a write
 //! when a property is overloaded, for example `$object->counter++`.
 
-use phera_bytecode::{BinaryOp, IncDec, Reg};
+use phera_bytecode::{BinaryOp, IncDec, Reg, Step};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
@@ -12,6 +12,17 @@ use crate::property_hook_continuation::{HookContinuation, WriteCompletion};
 use crate::{AccessPath, Vm};
 
 impl Vm {
+    /// How many diagnostics finding the place raised that do not keep the
+    /// update from being stored. PHP creates a missing property before it
+    /// warns about it, and goes on when the handler throws; it gives up
+    /// on a missing element.
+    fn raised_by_place(&self, place: &AccessPath) -> Result<usize, NativeError> {
+        Ok(match place.steps()?.last() {
+            Some(Step::Property(_) | Step::DynamicProperty(_)) => self.error_handlers.pending.len(),
+            _ => 0,
+        })
+    }
+
     pub(crate) async fn finish_magic_assign_op(
         &mut self,
         place: &AccessPath,
@@ -20,9 +31,13 @@ impl Vm {
         destination: Reg,
         source: Reg,
     ) -> Result<(), NativeError> {
+        let raised = self.raised_by_place(place)?;
         let value = self
             .binary_with_strings(operator, left.value, self.get(source))
             .await?;
+        if self.error_handlers.pending.len() > raised {
+            self.drain_error_handlers().await?;
+        }
         self.finish_path_update(
             place,
             left.target,
@@ -40,6 +55,7 @@ impl Vm {
         destination: Reg,
     ) -> Result<(), NativeError> {
         let old = target.value;
+        let raised = self.raised_by_place(place)?;
         let value = {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
             match mode {
@@ -51,6 +67,9 @@ impl Vm {
                 }
             }
         };
+        if self.error_handlers.pending.len() > raised {
+            self.drain_error_handlers().await?;
+        }
         if let Some(limit) = crate::typed_increment::IntegerLimit::reached(&old, &value, mode) {
             match &target.target {
                 Some(UpdateTarget::Resolved { register, keys }) => {

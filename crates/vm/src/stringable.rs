@@ -106,6 +106,29 @@ impl Vm {
         self.operand(left).is_object() || self.operand(right).is_object()
     }
 
+    /// Runs the error handlers of what an operation raised, before its
+    /// result is stored.
+    pub(crate) async fn settle_diagnostics(&mut self) -> Result<(), NativeError> {
+        if self.error_handlers.pending.is_empty() {
+            return Ok(());
+        }
+        self.drain_error_handlers().await
+    }
+
+    /// The operation of an instruction, with the error handlers of what it
+    /// raised run. A built-in that compares values calls
+    /// [`Vm::binary_with_strings`]: its handlers run in its own frame.
+    pub(crate) async fn settled_binary(
+        &mut self,
+        op: BinaryOp,
+        left: Value,
+        right: Value,
+    ) -> NativeResult {
+        let value = self.binary_with_strings(op, left, right).await?;
+        self.settle_diagnostics().await?;
+        Ok(value)
+    }
+
     pub(crate) async fn binary_with_strings(
         &mut self,
         op: BinaryOp,
@@ -117,13 +140,9 @@ impl Vm {
         }
         if op == BinaryOp::Concat {
             let lhs = self.stringify_value(&left).await?;
-            if !self.error_handlers.pending.is_empty() {
-                self.drain_error_handlers().await?;
-            }
+            self.settle_diagnostics().await?;
             let rhs = self.stringify_value(&right).await?;
-            if !self.error_handlers.pending.is_empty() {
-                self.drain_error_handlers().await?;
-            }
+            self.settle_diagnostics().await?;
             left = Value::String(lhs);
             right = Value::String(rhs);
         } else if needs_comparison_step(op, &left, &right) {

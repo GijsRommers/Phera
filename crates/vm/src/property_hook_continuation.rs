@@ -280,7 +280,7 @@ impl Vm {
             }
             PathReadStep::Complete(result) => match completion {
                 ReadCompletion::Fetch(destination) => {
-                    self.set(destination, result.value);
+                    self.store_result(destination, result.value);
                     Ok(())
                 }
                 ReadCompletion::Argument(index) => self.store_sent_value(index, result.value),
