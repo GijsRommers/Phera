@@ -1129,13 +1129,13 @@ pub fn phera_aot_u0_f10<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 
 // PHP: uses_args
 pub fn phera_aot_u0_f11<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b10: {    'b8: {    'b6: {    'b1: {    'b0: {
+    'b11: {    'b9: {    'b6: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
         1 => break 'b1,
         6 => break 'b6,
-        8 => break 'b8,
-        10 => break 'b10,
+        9 => break 'b9,
+        11 => break 'b11,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -1148,28 +1148,29 @@ pub fn phera_aot_u0_f11<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     return ctx.interpret_at(5);
     }
     if let Err(exit) = ctx.move_reg(6, Reg(3), Reg(1)) { return exit; }
-    if let Err(exit) = ctx.call_native_direct(7, SymbolId(15), (Reg(2), 2), Reg(1), CallResult::Used) { return exit; }
+    if ctx.clear_reg(Reg(1)) { return CompiledExit::Destructors { ip: 8 }; }
+    if let Err(exit) = ctx.call_native_direct(8, SymbolId(15), (Reg(2), 2), Reg(1), CallResult::Used) { return exit; }
     }
-    if let Err(exit) = ctx.concat(8, Reg(0), Reg(0), Reg(1)) { return exit; }
-    return ctx.return_at(9, Some(Reg(0)));
+    if let Err(exit) = ctx.concat(9, Reg(0), Reg(0), Reg(1)) { return exit; }
+    return ctx.return_at(10, Some(Reg(0)));
     }
-    return ctx.return_at(10, None);
+    return ctx.return_at(11, None);
 }
 
 // PHP: uses_scope
 pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b16: {    'b15: {    'b14: {    'b12: {    'b11: {    'b8: {    'b3: {    'b2: {    'b1: {    'b0: {
+    'b17: {    'b16: {    'b15: {    'b13: {    'b12: {    'b9: {    'b3: {    'b2: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
         1 => break 'b1,
         2 => break 'b2,
         3 => break 'b3,
-        8 => break 'b8,
-        11 => break 'b11,
+        9 => break 'b9,
         12 => break 'b12,
-        14 => break 'b14,
+        13 => break 'b13,
         15 => break 'b15,
         16 => break 'b16,
+        17 => break 'b17,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -1186,31 +1187,32 @@ pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.call_prepared(2, Reg(2)) { return exit; }
     }
     if ctx.clear_reg(Reg(2)) { return CompiledExit::Destructors { ip: 4 }; }
-    if let Err(exit) = ctx.assign_const(4, Reg(1), ConstId(19)) { return exit; }
-    if let Err(exit) = ctx.load_const(5, Reg(3), ConstId(20)) { return exit; }
-    if let Err(exit) = ctx.move_reg(6, Reg(4), Reg(1)) { return exit; }
-    if let Err(exit) = ctx.assign_path(7, PathId(0), Reg(3)) { return exit; }
+    if let Err(exit) = ctx.load_const(4, Reg(2), ConstId(19)) { return exit; }
+    if let Err(exit) = ctx.assign_reg(5, Reg(1), Reg(2)) { return exit; }
+    if let Err(exit) = ctx.load_const(6, Reg(3), ConstId(20)) { return exit; }
+    if let Err(exit) = ctx.move_reg(7, Reg(4), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.assign_path(8, PathId(0), Reg(3)) { return exit; }
     }
-    if ctx.clear_reg(Reg(4)) { return CompiledExit::Destructors { ip: 9 }; }
-    if let Err(exit) = ctx.load_const(9, Reg(5), ConstId(18)) { return exit; }
-    match ctx.init_call(10, SymbolId(18)) {
-        Ok(11) => {}
-        Ok(12) => { break 'b12; }
-        Ok(14) => { break 'b14; }
+    if ctx.clear_reg(Reg(4)) { return CompiledExit::Destructors { ip: 10 }; }
+    if let Err(exit) = ctx.load_const(10, Reg(5), ConstId(18)) { return exit; }
+    match ctx.init_call(11, SymbolId(18)) {
+        Ok(12) => {}
+        Ok(13) => { break 'b13; }
+        Ok(15) => { break 'b15; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_const(11, ConstId(21)) { return exit; }
+    if let Err(exit) = ctx.send_const(12, ConstId(21)) { return exit; }
     }
-    if let Err(exit) = ctx.send_const(12, ConstId(19)) { return exit; }
-    if let Err(exit) = ctx.call_prepared(13, Reg(6)) { return exit; }
+    if let Err(exit) = ctx.send_const(13, ConstId(19)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(14, Reg(6)) { return exit; }
     }
-    if let Err(exit) = ctx.call_native_direct(14, SymbolId(15), (Reg(5), 2), Reg(3), CallResult::Used) { return exit; }
+    if let Err(exit) = ctx.call_native_direct(15, SymbolId(15), (Reg(5), 2), Reg(3), CallResult::Used) { return exit; }
     }
-    return ctx.return_at(15, Some(Reg(3)));
+    return ctx.return_at(16, Some(Reg(3)));
     }
-    return ctx.return_at(16, None);
+    return ctx.return_at(17, None);
 }
 
 // PHP: closures

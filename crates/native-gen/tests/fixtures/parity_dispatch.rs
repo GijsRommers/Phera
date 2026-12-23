@@ -784,11 +784,11 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     }
     if let Err(exit) = ctx.call_prepared(153, Reg(2)) { return exit; }
     }
-    if let Err(exit) = ctx.call_direct_compiled(154, FunctionId(23), (Reg(2), 1), (false, Reg(1)), phera_aot_u0_f24::<G>) { return exit; }
+    if let Err(exit) = ctx.call_direct_compiled(154, FunctionId(23), (Reg(2), 1), (false, Reg(0)), phera_aot_u0_f24::<G>) { return exit; }
     }
-    if let Err(exit) = ctx.echo(155, Reg(1)) { return exit; }
+    if let Err(exit) = ctx.echo(155, Reg(0)) { return exit; }
     }
-    if ctx.clear_reg(Reg(1)) { return CompiledExit::Destructors { ip: 157 }; }
+    if ctx.clear_reg(Reg(0)) { return CompiledExit::Destructors { ip: 157 }; }
     if let Err(exit) = ctx.load_const(157, Reg(0), ConstId(1)) { return exit; }
     if let Err(exit) = ctx.echo(158, Reg(0)) { return exit; }
     }
