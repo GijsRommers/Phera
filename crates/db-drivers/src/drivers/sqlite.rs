@@ -22,7 +22,7 @@
 //!   and a file handle keeps attached databases, temporary tables and
 //!   pragmas. `crate::pool::acquire` therefore always opens one unpooled.
 
-use phera_sqlite::Database;
+use phera_sqlite::{Database, Opening};
 
 use super::RawRows;
 use crate::dsn::Dsn;
@@ -47,27 +47,42 @@ impl Sqlite {
     /// The constructor puts the options' open flags and timeout into the
     /// DSN's fields before it gets here.
     pub async fn connect(dsn: &Dsn) -> Result<Self, DbError> {
-        let flags = dsn.get("flags", "6").parse::<i32>().unwrap_or(6);
-        let timeout = dsn.get("timeout", "60").parse::<i64>().unwrap_or(60);
-        let database = Database::open(
-            dsn.get("filename", "").into(),
-            flags | OPEN_URI,
-            timeout.max(0).saturating_mul(1000) as u64,
-        )
-        .await
-        .map_err(|failure| {
-            // rusqlite adds the path to this message.
-            if failure.code & PRIMARY_CODE == SQLITE_CANTOPEN {
-                cannot_open()
-            } else {
-                error(failure)
-            }
-        })?;
+        let Opening {
+            filename,
+            flags,
+            timeout_ms,
+        } = opening(dsn);
+        let database = Database::open(filename, flags, timeout_ms)
+            .await
+            .map_err(|failure| {
+                // rusqlite adds the path to this message.
+                if failure.code & PRIMARY_CODE == SQLITE_CANTOPEN {
+                    cannot_open()
+                } else {
+                    error(failure)
+                }
+            })?;
         Ok(Self { database })
     }
 }
 
+fn opening(dsn: &Dsn) -> Opening {
+    let flags = dsn.get("flags", "6").parse::<i32>().unwrap_or(6);
+    let timeout = dsn.get("timeout", "60").parse::<i64>().unwrap_or(60);
+    Opening {
+        filename: dsn.get("filename", "").into(),
+        flags: flags | OPEN_URI,
+        timeout_ms: timeout.max(0).saturating_mul(1000) as u64,
+    }
+}
+
 impl Sqlite {
+    /// The statements that give a new connection to `dsn` this one's state,
+    /// or why a new one cannot have it. Blocks: see `Database::session`.
+    pub fn session(&self, dsn: &Dsn) -> Result<Vec<String>, String> {
+        self.database.session(opening(dsn))
+    }
+
     /// SQL text, which may hold several statements: `exec()`, `BEGIN` ...
     pub async fn run_unprepared(&self, sql: &str) -> Result<RawRows, DbError> {
         self.database

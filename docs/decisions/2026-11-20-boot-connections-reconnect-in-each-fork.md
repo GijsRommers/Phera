@@ -3,6 +3,9 @@
 - Date: 2026-11-20
 - Area: Server and requests, databases
 - Decided by: Claude (follow-up to the owner's "never disabled")
+- SQLite is
+  [asked for its state](2026-12-23-a-sqlite-connection-is-asked-for-its-state-at-the-snapshot.md)
+  since 2026-12-23
 
 ## Decision
 

@@ -155,8 +155,19 @@ pub(crate) fn execute_named<'a, const OP: usize, const SEND: bool>(
         let lease = connection::lease(&state).await?;
         // A fork replays what the script changed about its session.
         let noted = match &command {
-            Command::Simple(sql) if state.borrow().log.concerns(sql.as_bytes()) => {
+            Command::Simple(sql) | Command::Params(sql, _)
+                if state.borrow().log.concerns(sql.as_bytes()) =>
+            {
                 Some(sql.clone())
+            }
+            // It refuses the fork, so what the statement does when it runs
+            // needs no note.
+            Command::Prepare(..) => {
+                state
+                    .borrow_mut()
+                    .log
+                    .lose("it prepared a statement with pg_prepare()");
+                None
             }
             _ => None,
         };
@@ -171,9 +182,7 @@ pub(crate) fn execute_named<'a, const OP: usize, const SEND: bool>(
                 connection::start(&lease, |driver| Box::pin(command.run(driver)))
                     .map_err(|error| NativeError::error(error.detail))?,
             );
-            if let Some(sql) = noted {
-                state.log.ran(sql.as_bytes());
-            }
+            state.noted = noted;
             return Ok(Value::Bool(true));
         }
         finish(&state).await?;
@@ -186,14 +195,12 @@ pub(crate) fn execute_named<'a, const OP: usize, const SEND: bool>(
             Command::Simple(sql) => connection::run_simple(&lease, sql).await,
             command => connection::run(&lease, |driver| Box::pin(command.run(driver))).await,
         };
+        if let Some(sql) = noted {
+            note(&state, &sql, &response);
+        }
         match response.and_then(|mut rows| rows.pop().ok_or_else(|| DbError::general("No result")))
         {
-            Ok(rows) if rows.error.is_none() => {
-                if let Some(sql) = noted {
-                    state.borrow_mut().log.ran(sql.as_bytes());
-                }
-                result::create(c, rows, Some(&state))
-            }
+            Ok(rows) if rows.error.is_none() => result::create(c, rows, Some(&state)),
             Ok(rows) => {
                 let detail = rows.error.map(|error| error.detail).unwrap_or_default();
                 fail(c, &state, call, detail)
@@ -209,12 +216,25 @@ fn fail(c: &mut dyn Context, state: &Handle, call: &str, detail: String) -> Nati
     Ok(Value::Bool(false))
 }
 
+/// Notes for the forks what `sql` did to the session.
+fn note(state: &Handle, sql: &str, results: &Result<Vec<Rows>, DbError>) {
+    let log = &mut state.borrow_mut().log;
+    match results {
+        Ok(results) if results.iter().all(|rows| rows.error.is_none()) => log.ran(sql.as_bytes()),
+        _ => log.failed(sql.as_bytes()),
+    }
+}
+
 async fn finish(state: &Handle) -> Result<(), NativeError> {
     let pending = state.borrow_mut().busy.take();
     if let Some(pending) = pending {
         let result = pending
             .await
             .map_err(|error| NativeError::error(error.to_string()))?;
+        let noted = state.borrow_mut().noted.take();
+        if let Some(sql) = noted {
+            note(state, &sql, &result);
+        }
         match result {
             Ok(results) => state.borrow_mut().results.extend(results),
             Err(e) => state.borrow_mut().results.push_back(Rows {

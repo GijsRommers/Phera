@@ -28,6 +28,9 @@ pub struct State {
     pub stored: bool,
     pub reply: Reply,
     pub error: Option<DbError>,
+    /// The text of a statement that changes the session, which a fork of a
+    /// snapshot replays.
+    noted: Option<Vec<u8>>,
 }
 
 pub enum Status {
@@ -48,6 +51,7 @@ pub fn attach(object: &Object, connection: connection::Handle) -> Handle {
         stored: false,
         reply: Reply::default(),
         error: None,
+        noted: None,
     }));
     *object.native.borrow_mut() = Some(Box::new(handle.clone()));
     handle
@@ -105,6 +109,11 @@ pub async fn prepare(
         handle.borrow_mut().error = Some(error.clone());
         return connection::query::failure(context, &mut connection.borrow_mut(), error, call);
     }
+    let noted = connection
+        .borrow()
+        .session
+        .concerns(&sql)
+        .then(|| sql.clone());
     let statement = connection::run(&lease, move |mysql| {
         Box::pin(async move { mysql.prepare_native(&sql).await })
     })
@@ -113,6 +122,7 @@ pub async fn prepare(
     match statement {
         Ok(statement) => {
             state.status = Status::Open(statement);
+            state.noted = noted;
             state.error = None;
             state.rows = None;
             state.parameters.clear();
@@ -161,6 +171,11 @@ pub async fn execute(
         handle.borrow_mut().error = Some(error.clone());
         return connection::query::failure(context, &mut connection.borrow_mut(), error, call);
     }
+    let noted = handle.borrow().noted.clone().map(|sql| {
+        let plain = !connection.borrow().backslashes;
+        let values: Vec<_> = params.iter().map(|value| value.as_sql(plain)).collect();
+        (sql, values)
+    });
     let outcome = connection::run(&lease, move |mysql| {
         Box::pin(async move { mysql.execute_native(&statement, params).await })
     })
@@ -169,6 +184,9 @@ pub async fn execute(
     match outcome {
         Ok(outcome) => {
             connection.borrow_mut().observe(&outcome);
+            if let Some((sql, values)) = noted {
+                connection.borrow_mut().session.ran_with(&sql, &values);
+            }
             state.reply = outcome.reply;
             state.error = None;
             state.row = 0;

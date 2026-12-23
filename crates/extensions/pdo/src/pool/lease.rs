@@ -4,6 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use phera_db_drivers::parameters::literal;
 use phera_db_drivers::pool::Lease as DriverLease;
 use phera_db_drivers::session_log::SessionLog;
 use phera_extension_api::PhpArray;
@@ -33,7 +34,8 @@ pub struct Origin {
 
 struct Boot {
     origin: Rc<Origin>,
-    log: RefCell<SessionLog>,
+    /// Not for SQLite, which is asked for its state at the snapshot.
+    log: Option<RefCell<SessionLog>>,
 }
 
 struct Replay {
@@ -54,8 +56,13 @@ impl Lease {
         Ok(Self {
             connection: OnceCell::from(connection),
             boot: origin.map(|origin| Boot {
+                log: match origin.dsn.driver {
+                    DriverName::Mysql => Some(Syntax::MYSQL),
+                    DriverName::Postgres => Some(Syntax::POSTGRES),
+                    DriverName::Sqlite => None,
+                }
+                .map(|syntax| RefCell::new(SessionLog::new(true, syntax))),
                 origin: Rc::new(origin),
-                log: RefCell::new(SessionLog::new(true)),
             }),
             replay: None,
             version,
@@ -63,20 +70,27 @@ impl Lease {
         })
     }
 
-    /// The snapshot stores the connection settings and the boot's session log.
-    /// Each fork borrows a worker-local socket on its first operation.
+    /// The snapshot stores the connection settings and what the boot changed
+    /// about its session. Each fork borrows a worker-local socket on its
+    /// first operation.
     pub fn forked(&self) -> Result<Self, String> {
         const ADVICE: &str = "; finish it before Phera\\snapshot(), or connect after the call";
         let replay = if let Some(boot) = &self.boot {
-            let log = boot.log.borrow();
-            if let Some(reason) = log.unreplayable() {
-                return Err(format!(
-                    "{reason}, which a new session would not have{ADVICE}"
-                ));
-            }
+            let statements = match &boot.log {
+                Some(log) => {
+                    let log = log.borrow();
+                    if let Some(reason) = log.unreplayable() {
+                        return Err(format!(
+                            "{reason}, which a new session would not have{ADVICE}"
+                        ));
+                    }
+                    log.statements().to_vec()
+                }
+                None => self.sqlite_session(&boot.origin.dsn, ADVICE)?,
+            };
             Rc::new(Replay {
                 origin: boot.origin.clone(),
-                statements: log.statements().to_vec(),
+                statements,
             })
         } else {
             self.replay
@@ -87,14 +101,9 @@ impl Lease {
             return Err(format!("a transaction is open on it{ADVICE}"));
         }
         if let Some(connection) = self.connection.get() {
-            let sqlite = connection
-                .try_inspect(|driver| matches!(driver, Driver::Sqlite(_)))
+            connection
+                .try_inspect(|_| ())
                 .ok_or_else(|| format!("it is busy with an operation{ADVICE}"))?;
-            if sqlite && sqlite_in_memory(&replay.origin.dsn) {
-                return Err(format!(
-                    "an in-memory SQLite database lives only in its connection{ADVICE}"
-                ));
-            }
         }
         Ok(Self {
             connection: OnceCell::new(),
@@ -102,6 +111,33 @@ impl Lease {
             replay: Some(replay),
             version: self.version.clone(),
             observed_transaction: Cell::new(None),
+        })
+    }
+
+    /// The statement that repeats a SQLite connection's settings and
+    /// attached databases, if there are any.
+    fn sqlite_session(&self, dsn: &crate::dsn::Dsn, advice: &str) -> Result<Vec<Vec<u8>>, String> {
+        if sqlite_in_memory(dsn) {
+            return Err(format!(
+                "an in-memory SQLite database lives only in its connection{advice}"
+            ));
+        }
+        let statements = self
+            .connection
+            .get()
+            .and_then(|connection| {
+                connection.try_inspect(|driver| match driver {
+                    Driver::Sqlite(sqlite) => sqlite.session(dsn),
+                    _ => Err("it is not a SQLite connection".into()),
+                })
+            })
+            .ok_or_else(|| format!("it is busy with an operation{advice}"))?
+            .map_err(|reason| format!("{reason}{advice}"))?;
+        // One text, for one turn of the database's thread in each fork.
+        Ok(if statements.is_empty() {
+            Vec::new()
+        } else {
+            vec![statements.join("; ").into_bytes()]
         })
     }
 
@@ -131,9 +167,17 @@ impl Lease {
         Ok(self.connection.get_or_init(|| lease))
     }
 
-    fn note(&self, sql: &str) {
-        if let Some(boot) = &self.boot {
-            boot.log.borrow_mut().ran(sql.as_bytes());
+    fn log(&self) -> Option<&RefCell<SessionLog>> {
+        self.boot.as_ref()?.log.as_ref()
+    }
+
+    /// Notes for the forks what `sql` did to the session.
+    fn note<T>(&self, sql: &str, result: &Result<T, DbError>) {
+        if let Some(log) = self.log() {
+            match result {
+                Ok(_) => log.borrow_mut().ran(sql.as_bytes()),
+                Err(_) => log.borrow_mut().failed(sql.as_bytes()),
+            }
         }
     }
 
@@ -230,11 +274,38 @@ impl Lease {
     ) -> Result<Rows, DbError> {
         let rows = self
             .run(async |driver| driver.execute(sql, prepared, values, &options).await)
-            .await?;
-        if values.is_empty() {
-            self.note(&sql.source);
+            .await;
+        if self
+            .log()
+            .is_some_and(|log| log.borrow().concerns(sql.source.as_bytes()))
+        {
+            match self.with_values(sql, values).await {
+                Ok(sql) => self.note(&sql, &rows),
+                Err(_) => {
+                    if let Some(log) = self.log() {
+                        log.borrow_mut()
+                            .lose("it ran a SET with a value that cannot be repeated");
+                    }
+                }
+            }
         }
-        Ok(rows)
+        rows
+    }
+
+    /// `SET NAMES ?` with its value in the text, to run again without one.
+    async fn with_values(&self, sql: &Sql, values: &[BoundValue]) -> Result<String, DbError> {
+        let mysql = self
+            .boot
+            .as_ref()
+            .is_some_and(|boot| boot.origin.dsn.driver == DriverName::Mysql);
+        let mut literals = Vec::with_capacity(values.len());
+        for value in values {
+            literals.push(match value {
+                BoundValue::String(bytes) => self.quote(bytes).await?,
+                value => literal(value, mysql),
+            });
+        }
+        Ok(sql.render(|index| literals.get(index).cloned().unwrap_or_default()))
     }
 
     pub async fn read_stream(
@@ -267,17 +338,17 @@ impl Lease {
     }
 
     pub async fn exec(&self, sql: &str) -> Result<Rows, DbError> {
-        let rows = self.run(async |driver| driver.exec(sql).await).await?;
-        self.note(sql);
-        Ok(rows)
+        let rows = self.run(async |driver| driver.exec(sql).await).await;
+        self.note(sql, &rows);
+        rows
     }
 
     pub async fn run_unprepared(&self, sql: &str) -> Result<Rows, DbError> {
         let rows = self
             .run(async |driver| driver.run_unprepared(sql).await)
-            .await?;
-        self.note(sql);
-        Ok(rows)
+            .await;
+        self.note(sql, &rows);
+        rows
     }
 
     pub async fn last_id(&self, name: Option<&str>) -> Result<String, DbError> {
@@ -314,13 +385,7 @@ impl Lease {
             Driver::Sqlite(sqlite) => sqlite.set_timeout(milliseconds).await,
             _ => Err(connection_error("ATTR_TIMEOUT is set on SQLite only")),
         })
-        .await?;
-        if let Some(boot) = &self.boot {
-            boot.log
-                .borrow_mut()
-                .record(format!("PRAGMA busy_timeout = {milliseconds}").into_bytes());
-        }
-        Ok(())
+        .await
     }
 
     pub async fn mysql_autocommit(&self, enabled: bool) -> Result<(), DbError> {
@@ -329,9 +394,8 @@ impl Lease {
             _ => Err(connection_error("ATTR_AUTOCOMMIT is set on MySQL only")),
         })
         .await?;
-        if let Some(boot) = &self.boot {
-            boot.log
-                .borrow_mut()
+        if let Some(log) = self.log() {
+            log.borrow_mut()
                 .record(format!("SET autocommit={}", u8::from(enabled)).into_bytes());
         }
         Ok(())

@@ -140,7 +140,7 @@ pub async fn execute<const OP: usize>(
     state.observe(&outcome);
     state.backslashes = backslashes;
     if OP == MULTI_QUERY {
-        state.session.ran_several();
+        state.session.lose("it ran statements with multi_query()");
     } else if let Some(sql) = &noted {
         state.session.ran(sql);
     }
