@@ -65,6 +65,10 @@ impl DeferredTrace {
             frames.push(TraceFrame { fields, arguments });
             callee = caller;
         }
+        // No code called a shutdown function: "[internal function]".
+        if callee.function_id().is_some() {
+            return None;
+        }
         // A sensitive wrapper has a PHP object identity. Allocate it while capturing,
         // even if the trace array will never be read.
         for frame in &mut frames {

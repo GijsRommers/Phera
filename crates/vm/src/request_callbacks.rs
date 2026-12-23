@@ -12,6 +12,9 @@ use crate::{Vm, calls::call_state::Callee};
 pub(crate) struct RequestCallbacks {
     pub(crate) output: OutputCallbacks,
     shutdown: VecDeque<Shutdown>,
+    /// Those that ran. PHP frees them after the destructors, so an object
+    /// one of them holds is destructed with the last objects.
+    finished: Vec<Shutdown>,
 }
 
 /// The output dispatcher already has to distinguish between a request with
@@ -170,19 +173,22 @@ impl Vm {
     }
 
     pub(crate) async fn run_shutdown_callbacks(&mut self) {
-        while let Some(Shutdown {
-            callback,
-            arguments,
-            ..
-        }) = self.request_callbacks.shutdown.pop_front()
-        {
+        while let Some(shutdown) = self.request_callbacks.shutdown.pop_front() {
+            let callback = shutdown.callback.clone();
+            let arguments = shutdown.arguments.clone();
+            self.request_callbacks.finished.push(shutdown);
             if let Err(error) = self.invoke_resolved_callable(callback, arguments).await
                 && !self.report_uncaught(error).await
             {
                 break;
             }
         }
+    }
+
+    /// Frees the shutdown functions, at the very end of the request.
+    pub(crate) fn release_shutdown_callbacks(&mut self) {
         self.request_callbacks.shutdown.clear();
+        self.request_callbacks.finished.clear();
     }
 }
 
@@ -211,6 +217,7 @@ impl crate::snapshot::ForkCopy for RequestCallbacks {
         RequestCallbacks {
             output,
             shutdown: self.shutdown.fork_copy(fork),
+            finished: self.finished.fork_copy(fork),
         }
     }
 }

@@ -123,6 +123,7 @@ impl Vm {
         self.finish_buffers().await;
         // 4. Everything still alive is freed without its destructor.
         drop(self.classes.ids().close());
+        self.release_shutdown_callbacks();
         self.call_stack.clear();
         self.registers.truncate(0);
     }
