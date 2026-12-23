@@ -307,6 +307,9 @@ impl Vm {
                                 "Cannot assign by reference to overloaded object",
                             ));
                         }
+                        if matches!(operation, PropertyMutation::Write(_, Binding::ByReference)) {
+                            self.check_bound_element(&value, path.place.steps()?.skip(path.next))?;
+                        }
                         cursor = value.clone();
                         path.detached = Some(value);
                         path.resolved = InlineStack::new();
@@ -379,6 +382,12 @@ impl Vm {
             return Err(crate::classes::property_hooks::indirect_error(object, name));
         }
         check_magic_write_hook_last(last)?;
+        if matches!(
+            path.operation,
+            PropertyMutation::Write(_, Binding::ByReference)
+        ) {
+            self.check_bound_element(&value, path.place.steps()?.skip(path.next))?;
+        }
         path.cursor = value.clone();
         path.detached = Some(value);
         path.resolved = InlineStack::new();
@@ -393,4 +402,48 @@ fn check_magic_write_hook_last(last: bool) -> Result<(), NativeError> {
         ));
     }
     Ok(())
+}
+
+impl Vm {
+    /// `$object->list['key'] = &$value`, where `list` comes from code: the
+    /// element would be bound in a copy. PHP finds the place in that copy
+    /// first, and reports what is wrong with it.
+    pub(crate) fn check_bound_element(
+        &mut self,
+        container: &Value,
+        rest: impl Iterator<Item = Step>,
+    ) -> Result<(), NativeError> {
+        let mut container = container.clone();
+        let mut rest = rest.peekable();
+        while let Some(step) = rest.next() {
+            if container.is_reference()
+                || container.is_object()
+                || matches!(step, Step::Property(_) | Step::DynamicProperty(_))
+            {
+                return Ok(());
+            }
+            let key = match step {
+                Step::Index(index) => Some(self.write_index_key(&container, index)?),
+                _ => {
+                    self.check_write_container(&container)?;
+                    None
+                }
+            };
+            if container.str_ref().is_some() {
+                let next = rest.peek().copied();
+                return Err(crate::magic_references::string_reference(
+                    key.as_ref(),
+                    next,
+                ));
+            }
+            let element = match (&container, key) {
+                (Value::Array(array), Some(key)) => array.get(&key).cloned(),
+                _ => None,
+            };
+            container = element.unwrap_or(Value::Null);
+        }
+        Err(NativeError::error(
+            "Cannot assign by reference to an array dimension of an object",
+        ))
+    }
 }
