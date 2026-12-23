@@ -30,6 +30,7 @@ use crate::{
 };
 use activation::Activation;
 use delegation::Delegate;
+pub(crate) use delegation::not_delegable;
 
 struct Generator {
     releases: cleanup::ReleaseQueue,
@@ -182,6 +183,9 @@ impl Vm {
             ),
             Instruction::Yield { dst, key, value } => {
                 Ok(Some(self.generator_yield(dst, key, value)))
+            }
+            Instruction::YieldFrom { src, .. } if self.is_missing_operand(src) => {
+                Ok(Some(BatchExit::Instruction(instruction)))
             }
             Instruction::YieldFrom { dst, src } => Ok(Some(self.generator_delegate(dst, src))),
             Instruction::GeneratorReturn { src } => {

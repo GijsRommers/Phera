@@ -22,6 +22,18 @@ impl Compiler<'_> {
         }
     }
 
+    /// An operand its instruction reads right away. That instruction, not a
+    /// copy before it, reports a variable that was never assigned.
+    pub(super) fn compiled_operand(
+        &mut self,
+        expression: &Expression,
+    ) -> Result<Reg, CompileError> {
+        match self.compiled_variable(expression)? {
+            Some(local) => Ok(local),
+            None => self.compile_expression(expression),
+        }
+    }
+
     /// Use the line left by evaluating the operand, including the last
     /// argument of a multiline call.
     pub(super) fn operand_line(&self, mut expression: &Expression) -> usize {

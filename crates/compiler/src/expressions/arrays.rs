@@ -108,7 +108,7 @@ impl Compiler<'_> {
                     line,
                 );
                 dst
-            } else if local_key.is_some()
+            } else if (local_key.is_some() || item.spread)
                 && let Some(value) = self.compiled_variable(&item.value)?
             {
                 value

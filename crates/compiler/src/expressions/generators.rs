@@ -65,7 +65,7 @@ impl Compiler<'_> {
                 line,
             ));
         }
-        let source = self.compile_expression(source)?;
+        let source = self.compiled_operand(source)?;
         let destination = self.allocate_register()?;
         self.emit(
             Instruction::YieldFrom {

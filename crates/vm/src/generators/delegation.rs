@@ -41,6 +41,10 @@ pub(super) enum Delegate {
     Generator(Rc<Object>),
 }
 
+pub(crate) fn not_delegable() -> NativeError {
+    NativeError::error("Can use \"yield from\" only with arrays and Traversables")
+}
+
 pub(super) enum CursorPosition {
     First,
     Next,
@@ -65,9 +69,7 @@ impl Vm {
                     operation: CursorPosition::First,
                 })
             }
-            _ => Err(NativeError::error(
-                "Can use \"yield from\" only with arrays and Traversables",
-            )),
+            _ => Err(not_delegable()),
         }
     }
 
