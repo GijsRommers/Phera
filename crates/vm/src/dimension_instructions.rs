@@ -264,6 +264,9 @@ impl Vm {
                 path = next;
                 continue;
             }
+            if matches!(write, Write::Unset) {
+                return self.unset_in_returned_value(returned, suffix);
+            }
             return self.mutate_returned_value(returned, suffix, write);
         }
     }
@@ -387,6 +390,41 @@ impl Vm {
         }
     }
 
+    /// `unset($rows['first']['name'])` where `$rows['first']` came from
+    /// `offsetGet()`. A value without a reference is a copy, so this changes
+    /// nothing outside it, but PHP checks every level all the same.
+    fn unset_in_returned_value(&mut self, mut root: Value, steps: &[Step]) -> NativeResult {
+        let mut current = root.clone();
+        let mut keys = crate::inline_stack::InlineStack::new();
+        for (index, &step) in steps.iter().enumerate() {
+            let key = if let Step::Index(register) = step {
+                let next = steps.get(index + 1).copied();
+                let Some(key) = self.unset_index_key(&current, register, next)? else {
+                    return Ok(Value::Null);
+                };
+                current = crate::place_mutation::stored_element(&current, &key);
+                PathKey::Index(Some(key))
+            } else {
+                let plain = current.deref().clone();
+                current = plain;
+                self.property_path_key(step, &mut current)?
+            };
+            keys.push(key);
+        }
+        let plain = root.deref().clone();
+        self.validate_property_mutation(plain, &keys, &mut Value::Null, Mutation::Unset)?;
+        let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
+        crate::path_update::update(
+            &mut root,
+            &keys,
+            Value::Null,
+            Mutation::Unset,
+            &mut diagnostics.buffer,
+            &diagnostics.vm.property_references,
+        )?;
+        Ok(Value::Null)
+    }
+
     fn mutate_returned_value(
         &mut self,
         mut root: Value,
@@ -417,7 +455,7 @@ impl Vm {
         let (mut value, mutation, result) = match write {
             Write::Assign(value) => (value, Mutation::Assign, Value::Null),
             Write::Bind(value) => (value, Mutation::Bind, Value::Null),
-            Write::Unset => (Value::Null, Mutation::Unset, Value::Null),
+            Write::Unset => return Err(internal_error!("unset of a returned value")),
             Write::Compound(operator, rhs) => {
                 let old = read(self, PropertyWrite::Assign)?;
                 let value = self.dimension_binary(operator, &old, &rhs)?;

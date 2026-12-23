@@ -52,44 +52,48 @@ impl Vm {
     }
 
     /// Calls the destructor of every released object, oldest release first,
-    /// including objects released by those destructors.
+    /// including objects released by those destructors: what an object
+    /// held comes right after it.
     pub(crate) async fn run_destructors(&mut self) -> Result<(), NativeError> {
+        // The instruction is not over: its handlers and stores come first.
+        if !self.error_handlers.stores.is_empty() {
+            Box::pin(self.drain_error_handlers()).await?;
+        }
         Box::pin(self.collect_cycles_if_due()).await?;
         let mut failure: Option<NativeError> = None;
+        // Next one last. What an object held is released with the object,
+        // so its destructors go before those of the objects released later.
+        let mut due: Vec<Doomed> = Vec::new();
         loop {
             // Released generators close (run their `finally` blocks) with
             // the destructors, in particular at the end of the request.
-            if self.generator_releases_pending() {
+            if due.is_empty() && self.generator_releases_pending() {
                 self.drain_generator_releases().await?;
             }
-            let doomed = self.classes.ids().take_doomed();
-            if doomed.is_empty() {
+            due.extend(self.classes.ids().take_doomed().into_iter().rev());
+            let Some(released) = due.pop() else {
                 break;
-            }
-            for released in doomed {
-                let result = match released {
-                    Doomed::Object(object) => self.destruct(object).await,
-                    // The id of an object freed behind the destructors
-                    // before it comes free now that they have run.
-                    Doomed::Id(id) => {
-                        drop(id);
-                        Ok(())
-                    }
-                    Doomed::Resource(resource) => {
-                        match self.registry.resource_release(resource.kind) {
-                            Some(close) => close(self, resource.id).await,
-                            None => Err(NativeError::error(
-                                "Resource release callback is unavailable",
-                            )),
-                        }
-                    }
-                };
-                if let Err(error) = result {
-                    failure = Some(match failure {
-                        Some(earlier) => self.chain_exceptions(earlier, error),
-                        None => error,
-                    });
+            };
+            let result = match released {
+                Doomed::Object(object) => self.destruct(object).await,
+                // The id of an object freed behind the destructors
+                // before it comes free now that they have run.
+                Doomed::Id(id) => {
+                    drop(id);
+                    Ok(())
                 }
+                Doomed::Resource(resource) => match self.registry.resource_release(resource.kind) {
+                    Some(close) => close(self, resource.id).await,
+                    None => Err(NativeError::error(
+                        "Resource release callback is unavailable",
+                    )),
+                },
+            };
+            if let Err(error) = result {
+                failure = Some(match failure {
+                    Some(earlier) => self.chain_exceptions(earlier, error),
+                    None => error,
+                });
             }
         }
         failure.map_or(Ok(()), Err)

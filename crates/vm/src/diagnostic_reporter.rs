@@ -19,6 +19,9 @@ pub(crate) struct DiagnosticReporter {
     /// `crate::classes::worker_classes`), since its diagnostic, and a user
     /// error handler it may have run, belong to the request that linked it.
     pub(crate) raised: u64,
+    /// The depth of the frame that writes back `$object->name += 1`, whose
+    /// read has given the notices about a static property of that name.
+    pub(crate) updating_at: Option<usize>,
 }
 
 impl DiagnosticReporter {
@@ -28,6 +31,7 @@ impl DiagnosticReporter {
             suppression: Vec::new(),
             diagnostic_capture: None,
             raised: 0,
+            updating_at: None,
         }
     }
 }

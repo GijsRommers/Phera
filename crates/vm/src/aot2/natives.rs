@@ -33,6 +33,7 @@ use crate::typed_references::dissolve_property;
 /// Functions whose answer depends on their arguments only, so that calling
 /// one a second time, for its diagnostic, changes nothing. Parameters by
 /// reference, request state, settings and callbacks all rule a function out.
+/// The names are those of compiled calls: [`phera_source::TWO_ARGUMENTS`].
 const FRAMELESS: &[(&str, TypeMask)] = &[
     ("abs", UNKNOWN),
     ("array_change_key_case", TypeMask::ARRAY),
@@ -108,9 +109,9 @@ const FRAMELESS: &[(&str, TypeMask)] = &[
     ("lcfirst", TypeMask::STRING),
     ("log", TypeMask::FLOAT),
     ("ltrim", TypeMask::STRING),
-    ("max", UNKNOWN),
+    ("max\0two", UNKNOWN),
     ("md5", TypeMask::STRING),
-    ("min", UNKNOWN),
+    ("min\0two", UNKNOWN),
     ("number_format", TypeMask::STRING),
     ("ord", TypeMask::INT),
     ("pi", TypeMask::FLOAT),
@@ -244,7 +245,7 @@ pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
     let mut facts: Vec<NativeFacts> = FRAMELESS
         .iter()
         .filter_map(|&(name, returns)| {
-            let entry = registry.get_folded_function(name)?;
+            let entry = registry.get_called_function(name)?;
             (is_quiet(entry) || word_native(name).is_some()).then(|| NativeFacts {
                 name: name.to_owned(),
                 frameless: true,
@@ -291,6 +292,20 @@ pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
             name,
             frameless: false,
             references,
+            returns: UNKNOWN,
+            accepts: [UNKNOWN; FRAMELESS_ARGUMENTS],
+        });
+    }
+    // Compiled code calls these by a name of their own.
+    for entry in registry.two_argument_functions() {
+        let name = format!("{}{}", entry.name, phera_source::TWO_ARGUMENTS);
+        if known.contains(&name) {
+            continue;
+        }
+        facts.push(NativeFacts {
+            name,
+            frameless: false,
+            references: 0,
             returns: UNKNOWN,
             accepts: [UNKNOWN; FRAMELESS_ARGUMENTS],
         });
@@ -367,7 +382,7 @@ impl Vm {
         names
             .iter()
             .map(|name| {
-                let Some(entry) = self.registry.get_folded_function(name) else {
+                let Some(entry) = self.registry.get_called_function(name) else {
                     return Frameless::Missing;
                 };
                 let Some(link) = NativeLink::new(*entry, &self.registry) else {

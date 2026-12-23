@@ -258,7 +258,7 @@ fn actual_namespaced_fallback_needs_a_pinned_binding() {
         b"<?php namespace App; function f($x){ return is_null($x); }",
         "guard.php",
         &NativeFunctions {
-            lookup: &|_| Some(NativeFunction::General),
+            lookup: &|name| (name == "is_null").then_some(NativeFunction::General),
             fold_string_call: &|_, _| None,
         },
     )

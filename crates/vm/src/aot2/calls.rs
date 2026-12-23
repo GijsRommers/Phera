@@ -674,6 +674,11 @@ impl Vm {
     }
 
     fn native_result(&mut self, destination: Reg) -> Aot2Exit {
+        if !self.error_handlers.stores.is_empty() {
+            // The interpreter stores it once the handlers have run.
+            self.note_reason(|| "a handler before a result".to_owned());
+            return LEFT;
+        }
         let value = self.call_stack.current().copied().and_then(|frame| {
             self.registers
                 .take_defined(frame.base() + destination.index())

@@ -117,6 +117,10 @@ struct Registration {
     /// The index of each function by lowercase name: PHP function names are
     /// case-insensitive. Used when a name is linked, not when a call runs.
     function_ids: HashMap<String, crate::NativeId>,
+    /// The functions PHP runs in another way when a call is compiled with
+    /// two plain arguments ([`Registry::two_argument_function`]): the
+    /// ordinary function and the other one. A short list, scanned.
+    two_arguments: Vec<(crate::NativeId, crate::NativeId)>,
     /// Only calls already holding a first-argument object need to check this table.
     object_handlers: HashMap<&'static str, crate::AsyncFn>,
     sync_selectors: HashMap<&'static str, crate::Selector>,
@@ -568,6 +572,50 @@ impl Registry {
         let entries = self.entries();
         let id = entries.function_ids.get(lowercase_name)?;
         entries.functions.get(id.0 as usize)
+    }
+
+    /// The function a compiled call names: an ordinary name, or one that ends
+    /// in [`phera_source::TWO_ARGUMENTS`]. A name that a script computes is never such a
+    /// name, so those go to [`Registry::get_function`].
+    pub fn get_called_function(&self, lowercase_name: &str) -> Option<&FunctionEntry> {
+        let Some(name) = lowercase_name.strip_suffix(phera_source::TWO_ARGUMENTS) else {
+            return self.get_folded_function(lowercase_name);
+        };
+        let ordinary = self.get_folded_function(name)?.id;
+        let &(_, id) = self
+            .entries()
+            .two_arguments
+            .iter()
+            .find(|(of, _)| *of == ordinary)?;
+        self.function_at(id)
+    }
+
+    /// The body a call `name($a, $b)` runs when both arguments are written
+    /// out, for a function where PHP's own differs from the one that
+    /// `name(...$arguments)` or `call_user_func('name', $a, $b)` runs.
+    /// `entry` has the name of an ordinary function, registered before. It
+    /// shares that function's name in traces, and nothing lists it.
+    pub fn two_argument_function(&mut self, entry: FunctionEntry, selector: crate::Selector) {
+        let ordinary = self
+            .get_function(entry.name)
+            .unwrap_or_else(|| panic!("function {}() is not registered", entry.name))
+            .id;
+        let entries = self.entries_mut();
+        let id = crate::NativeId(entries.functions.len() as u32);
+        entries.functions.push(FunctionEntry { id, ..entry });
+        entries
+            .argument_handlers
+            .push(Some(ArgumentHandler::Select(selector)));
+        entries.two_arguments.push((ordinary, id));
+    }
+
+    /// Every [`Registry::two_argument_function`].
+    pub fn two_argument_functions(&self) -> impl Iterator<Item = &FunctionEntry> {
+        let entries = self.entries();
+        entries
+            .two_arguments
+            .iter()
+            .filter_map(|(_, id)| entries.functions.get(id.0 as usize))
     }
 
     /// The function with this number.

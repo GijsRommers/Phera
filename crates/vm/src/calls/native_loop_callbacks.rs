@@ -308,13 +308,20 @@ impl Vm {
         &mut self,
         arguments: [Option<Value>; 2],
     ) -> Result<(), NativeError> {
+        let count = arguments.iter().flatten().count();
+        let mut arguments = arguments.map(Option::unwrap_or_default);
+        self.enter_loop_callback_with(arguments.get_mut(..count).unwrap_or_default())
+    }
+
+    /// The same with any number of arguments, which are moved out.
+    pub(super) fn enter_loop_callback_with(
+        &mut self,
+        arguments: &mut [Value],
+    ) -> Result<(), NativeError> {
         let Some(state) = self.call_stack.native_loops.last() else {
             return Err(internal_error!("native loop"));
         };
         let origin = state.origin;
-        let count = arguments.iter().flatten().count();
-        let mut arguments = arguments.map(Option::unwrap_or_default);
-        let arguments = arguments.get_mut(..count).unwrap_or_default();
         let target = state.callee.target.clone();
         let mut env = DirectLoopEnv {
             code: &self.code,

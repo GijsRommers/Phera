@@ -42,6 +42,13 @@ impl Compiler<'_> {
         body: &[ast::Statement],
         line: usize,
     ) -> Result<(), CompileError> {
+        if let Some(ast::Expression {
+            kind: ast::ExpressionKind::List(_),
+            ..
+        }) = key
+        {
+            return Err(self.error("Cannot use list as key element", line));
+        }
         let reference_subject = binding == crate::policies::IterationBinding::Reference
             || crate::expressions::places::contains_reference(value);
         let mark = self.temporaries_start();

@@ -13,6 +13,9 @@ use phera_source::Span;
 use crate::error::ParseError;
 use crate::parser::{Parser, is_word_token};
 
+/// What PHP expects after one constant or property of a list.
+const LIST_END: &str = "\",\" or \";\"";
+
 impl Parser<'_> {
     /// `#[A, B(...)]` groups, flattened into one list.
     pub(crate) fn parse_attributes(&mut self) -> Result<Vec<Attribute>, ParseError> {
@@ -307,11 +310,6 @@ impl Parser<'_> {
 
         while self.kind() != TokenKind::RightBrace && self.kind() != TokenKind::Eof && !self.halted
         {
-            if self.at(TokenKind::Semicolon) {
-                self.bump()?;
-                continue;
-            }
-
             let start = self.peek_span();
             let attributes = if self.at(TokenKind::AttributeStart) {
                 self.parse_attributes()?
@@ -346,13 +344,16 @@ impl Parser<'_> {
 
             // Modifiers (`public`, `static`, ..., or `var`), in any order.
             let mut modifiers = Modifiers::default();
-            let mut has_modifiers = false;
-            if self.at(TokenKind::Var) {
-                self.bump()?;
+            // `var` stands alone, and only in front of a property.
+            let is_var = self.eat(TokenKind::Var)?;
+            let mut has_modifiers = is_var;
+            if is_var {
                 modifiers.visibility = Some(Visibility::Public);
-                has_modifiers = true;
             }
             loop {
+                if is_var {
+                    break;
+                }
                 if let Some((visibility, is_set_only)) = member_modifier(self.kind()) {
                     has_modifiers = true;
                     let slot = if is_set_only {
@@ -394,7 +395,7 @@ impl Parser<'_> {
                 }
             }
 
-            if self.at(TokenKind::Const) {
+            if !is_var && self.at(TokenKind::Const) {
                 self.bump()?;
                 // `const Foo = 1` names a constant; `const int Foo = 1` has a
                 // type. A single word directly followed by `=` is the name.
@@ -406,7 +407,7 @@ impl Parser<'_> {
                     None
                 };
                 let items = self.parse_const_items(false)?;
-                self.expect(TokenKind::Semicolon, "';'")?;
+                self.end_member(LIST_END)?;
                 members.push(ClassMember {
                     doc_comment,
                     kind: ClassMemberKind::Constant {
@@ -420,7 +421,7 @@ impl Parser<'_> {
                 continue;
             }
 
-            if self.at(TokenKind::Function) {
+            if !is_var && self.at(TokenKind::Function) {
                 let method = self.parse_method(attributes, modifiers)?;
                 members.push(ClassMember {
                     doc_comment,
@@ -430,10 +431,7 @@ impl Parser<'_> {
                 continue;
             }
 
-            if self.at(TokenKind::Variable) || self.can_start_type(false) {
-                if !has_modifiers {
-                    return Err(self.error("properties must have a visibility modifier or 'var'"));
-                }
+            if has_modifiers && (self.at(TokenKind::Variable) || self.can_start_type(false)) {
                 let ty = if self.can_start_type(false) {
                     Some(self.parse_type_expr(false)?)
                 } else {
@@ -453,13 +451,38 @@ impl Parser<'_> {
                 continue;
             }
 
-            return Err(self.error(format!(
-                "expected a class member, found {}",
-                self.describe_current()
-            )));
+            return Err(self.unexpected(if has_modifiers {
+                "variable"
+            } else {
+                "\"function\""
+            }));
         }
 
         Ok(members)
+    }
+
+    /// The `;` after a constant, a property, an enum case or an abstract
+    /// method, or a close tag, which PHP reads as one. `expecting` lists what
+    /// could have come here.
+    fn end_member(&mut self, expecting: &str) -> Result<(), ParseError> {
+        if self.eat(TokenKind::Semicolon)? {
+            return Ok(());
+        }
+        if self.eat(TokenKind::CloseTag)? {
+            self.eat(TokenKind::OpenTag)?;
+            return Ok(());
+        }
+        Err(self.unexpected(expecting))
+    }
+
+    /// Whether the `{` of a body follows, and not the `;` that stands in its
+    /// place.
+    fn begins_body(&mut self, expecting: &str) -> Result<bool, ParseError> {
+        if self.eat(TokenKind::LeftBrace)? {
+            return Ok(true);
+        }
+        self.end_member(expecting)?;
+        Ok(false)
     }
 
     /// `use A, B;` or `use A, B { ... adaptations ... }` inside a class.
@@ -470,10 +493,9 @@ impl Parser<'_> {
             traits.push(self.parse_class_name()?);
         }
 
-        let adaptations = if self.eat(TokenKind::Semicolon)? {
+        let adaptations = if !self.begins_body("\",\" or \";\" or \"{\"")? {
             Vec::new()
         } else {
-            self.expect(TokenKind::LeftBrace, "'{' or ';'")?;
             let mut adaptations = Vec::new();
             while !self.at(TokenKind::RightBrace) && self.kind() != TokenKind::Eof {
                 adaptations.push(self.parse_trait_adaptation()?);
@@ -520,7 +542,7 @@ impl Parser<'_> {
             while self.eat(TokenKind::Comma)? {
                 instead_of.push(self.parse_class_name()?);
             }
-            self.expect_end()?;
+            self.end_member("\";\"")?;
             let trait_name = trait_name.ok_or_else(|| {
                 self.error("'insteadof' requires a trait-qualified method reference")
             })?;
@@ -557,7 +579,10 @@ impl Parser<'_> {
             let alias = is_word_token(self.kind())
                 .then(|| self.parse_identifier())
                 .transpose()?;
-            self.expect_end()?;
+            if alias.is_none() && visibility.is_none() && !is_final && invalid_modifier.is_none() {
+                return Err(self.unexpected(""));
+            }
+            self.end_member("\";\"")?;
             Ok(TraitAdaptation::Alias {
                 trait_name,
                 method,
@@ -578,7 +603,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        self.expect(TokenKind::Semicolon, "';'")?;
+        self.end_member("\";\"")?;
         Ok((name, value))
     }
 
@@ -595,10 +620,9 @@ impl Parser<'_> {
         let parameters = self.parse_parameter_list()?;
         let return_type = self.parse_return_type()?;
 
-        let (body, is_generator) = if self.eat(TokenKind::Semicolon)? {
+        let (body, is_generator) = if !self.begins_body("\";\" or \"{\"")? {
             (None, false)
         } else {
-            self.expect(TokenKind::LeftBrace, "'{' or ';'")?;
             let (statements, is_generator) = self.generator_body(Self::parse_inner_statements)?;
             self.close_brace()?;
             (Some(statements), is_generator)
@@ -623,7 +647,10 @@ impl Parser<'_> {
 
         loop {
             let start = self.peek_span();
-            let token = self.expect(TokenKind::Variable, "a property")?;
+            if !self.at(TokenKind::Variable) {
+                return Err(self.unexpected("variable"));
+            }
+            let token = self.bump()?;
             let name = self.text_of(&token)[1..].to_string();
             let default = if self.eat(TokenKind::Assign)? {
                 Some(self.parse_expr(0)?)
@@ -631,7 +658,8 @@ impl Parser<'_> {
                 None
             };
 
-            let has_hook_list = self.at(TokenKind::LeftBrace);
+            // Hooks belong to one property, not to a list of them.
+            let has_hook_list = items.is_empty() && self.at(TokenKind::LeftBrace);
             let hooks = if has_hook_list {
                 self.bump()?;
                 let hooks = self.parse_property_hooks()?;
@@ -649,14 +677,13 @@ impl Parser<'_> {
                 span: self.span_since(start),
             });
 
-            if !has_hook_list && self.eat(TokenKind::Comma)? {
-                continue;
+            if has_hook_list {
+                break;
             }
-            break;
-        }
-
-        if self.at(TokenKind::Semicolon) {
-            self.bump()?;
+            if !self.eat(TokenKind::Comma)? {
+                self.end_member(LIST_END)?;
+                break;
+            }
         }
 
         Ok(items)
@@ -711,17 +738,16 @@ impl Parser<'_> {
             };
 
             let (body, is_generator) = self.generator_body(|parser| {
-                if parser.eat(TokenKind::Semicolon)? {
-                    Ok(HookBody::None)
-                } else if parser.eat(TokenKind::LeftBrace)? {
+                if parser.eat(TokenKind::FatArrow)? {
+                    let expression = parser.parse_expr(0)?;
+                    parser.end_member("")?;
+                    Ok(HookBody::Expression(expression))
+                } else if parser.begins_body("\"=>\" or \";\" or \"{\"")? {
                     let statements = parser.parse_inner_statements()?;
                     parser.close_brace()?;
                     Ok(HookBody::Block(statements))
                 } else {
-                    parser.expect(TokenKind::FatArrow, "'=>'")?;
-                    let expression = parser.parse_expr(0)?;
-                    parser.expect(TokenKind::Semicolon, "';'")?;
-                    Ok(HookBody::Expression(expression))
+                    Ok(HookBody::None)
                 }
             })?;
 

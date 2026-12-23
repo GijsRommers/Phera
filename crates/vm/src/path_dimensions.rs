@@ -241,21 +241,27 @@ impl Vm {
         self.read_path_index(current, key, Missing::Warn)
     }
 
-    /// Unset accepts a null key without the diagnostic used by reads and writes.
+    /// The key `unset()` removes or walks through in `current`, the element
+    /// as it is stored; None when there is nothing to remove. Unset accepts a
+    /// null key without the diagnostic used by reads and writes.
     pub(crate) fn unset_index_key(
         &mut self,
         current: &Value,
         register: Reg,
         next: Option<Step>,
     ) -> Result<Option<ArrayKey>, NativeError> {
-        match current {
+        match &*current.deref() {
             Value::Array(_) => {}
             Value::Null => return Ok(None),
             Value::Boolean(Flag::False) => {
-                self.diagnostic(
-                    "Deprecated",
-                    "Automatic conversion of false to array is deprecated".into(),
-                );
+                // PHP reports `unset($x['a']['b'])` for a `false` in `$x`,
+                // but not for one behind a reference.
+                if next.is_none() || !current.is_reference() {
+                    self.diagnostic(
+                        "Deprecated",
+                        "Automatic conversion of false to array is deprecated".into(),
+                    );
+                }
                 return Ok(None);
             }
             Value::InternedStr(_) | Value::String(_) => {

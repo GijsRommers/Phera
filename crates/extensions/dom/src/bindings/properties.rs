@@ -21,6 +21,7 @@ pub(super) const ACCESS: NativePropertyAccess = NativePropertyAccess {
     read,
     mutate: write::mutate,
     string_property: Some(write::string_property),
+    is_element: None,
 };
 
 fn read(

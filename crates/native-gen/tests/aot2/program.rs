@@ -36,7 +36,8 @@ pub fn natives() -> Vec<Native> {
         native("strtoupper", SoundMask::STRING),
         native("str_starts_with", SoundMask::BOOL),
         native("implode", SoundMask::STRING),
-        native("max", SoundMask::NONE),
+        // A call of `max()` that is written with two arguments.
+        native("max\0two", SoundMask::NONE),
         Native {
             references: 0b100,
             frameless: false,

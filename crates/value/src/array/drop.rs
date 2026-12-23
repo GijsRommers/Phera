@@ -8,6 +8,7 @@
 use super::PhpArray;
 use super::storage::{SCAN_LIMIT, Storage};
 use crate::destruction::Destruction;
+use crate::object::Object;
 use crate::value::Value;
 use std::rc::Rc;
 
@@ -52,15 +53,12 @@ impl PhpArray {
                     array.take_values(work);
                 }
             }
-            Value::Object(owner) => {
-                // An object that waits for its destructor is handed to
-                // the interpreter whole by its own `Drop`.
-                if let Ok(object) = Rc::try_unwrap(owner)
-                    && object.destruction() != Destruction::Due
-                {
-                    object.properties.take().take_values(work);
-                    crate::lazy_object::release_native(object.native.take(), work);
-                }
+            // Another owner keeps the object. One that waits for its
+            // destructor is handed to the interpreter whole by its own `Drop`.
+            Value::Object(owner)
+                if Rc::strong_count(&owner) == 1 && owner.destruction() != Destruction::Due =>
+            {
+                Self::release_object(owner, work);
             }
             Value::Reference(owner) => {
                 if let Ok(cell) = Rc::try_unwrap(owner) {
@@ -68,6 +66,34 @@ impl PhpArray {
                 }
             }
             scalar => drop(scalar),
+        }
+    }
+
+    /// Frees an object after everything it holds, as PHP does: the object's
+    /// id comes free last and is the first one to be used again.
+    ///
+    /// ```php
+    /// $list = new Node(new Node(new Node));   // #1 holds #2 holds #3
+    /// $list = null;                           // frees #3, #2, #1
+    /// ```
+    ///
+    /// So an object with values to free goes back into the list, emptied,
+    /// below those values.
+    fn release_object(object: Rc<Object>, work: &mut Vec<Value>) {
+        if object.holds_no_owners() {
+            // Its own drop frees everything without recursion.
+            return drop(object);
+        }
+        let properties = object.properties.take();
+        let lazy = crate::lazy_object::take_lazy(&object);
+        let shell = work.len();
+        work.push(Value::Object(object));
+        if let Some(lazy) = lazy {
+            lazy.into_values(work);
+        }
+        properties.take_values(work);
+        if work.len() == shell + 1 {
+            work.pop();
         }
     }
 

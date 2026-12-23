@@ -1921,7 +1921,7 @@ fn errors_have_sensible_spans() {
     assert_eq!(error.span.start, "<?php\n$a = ".len());
 
     let error = err("1 = 2;");
-    assert!(error.message.contains("assign"), "{}", error.message);
+    assert_eq!(error.message, "syntax error, unexpected token \"=\"");
 
     let error = err("foo(1");
     assert!(error.message.contains("')'"), "{}", error.message);

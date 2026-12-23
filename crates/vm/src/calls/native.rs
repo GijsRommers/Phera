@@ -443,15 +443,6 @@ impl Vm {
                 Ok(None)
             }
             CallTarget::Intrinsic(intrinsic) => {
-                if matches!(intrinsic, crate::intrinsics::Intrinsic::CallUserFunc)
-                    && !named.is_empty()
-                {
-                    let retained = self.retain_native_arguments(&arguments);
-                    let result = Box::pin(self.invoke_named_user_callback(arguments, named)).await;
-                    return self
-                        .finish_native_future(result, NativeFrame::Function(&callee.name), retained)
-                        .map(Some);
-                }
                 let dynamic = callee.argument_binding.is_dynamic()
                     || origin == crate::calls::callback_binding::ArgumentOrigin::Callback;
                 // Boxed: an intrinsic such as `eval` runs code, and its future
@@ -464,6 +455,15 @@ impl Vm {
                     )
                 {
                     return Box::pin(self.intrinsic_origin(*intrinsic, arguments, origin, dynamic))
+                        .await
+                        .map(Some);
+                }
+                if matches!(
+                    intrinsic,
+                    crate::intrinsics::Intrinsic::CallUserFunc
+                        | crate::intrinsics::Intrinsic::CallUserFuncArray
+                ) {
+                    return Box::pin(self.forward_call(*intrinsic, arguments, named, origin))
                         .await
                         .map(Some);
                 }

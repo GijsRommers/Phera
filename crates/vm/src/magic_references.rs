@@ -167,9 +167,20 @@ impl Vm {
                 (Value::Object(object), PathKey::Property(name)) => {
                     let display = crate::path_update::property_name(&name);
                     let (stored, slot) = self.property_slot(&object, &display);
-                    if let Some(native) =
-                        self.native_property_read(&object, &display, Missing::Silent)?
+                    let native = self.native_property_read(&object, &display, Missing::Silent)?;
+                    if (steps.peek().is_none() || !native.as_ref().is_some_and(Value::is_object))
+                        && self.is_element_property(&object, &display)?
                     {
+                        return self
+                            .reference_property_dimension(crate::dimensions::DimensionPath {
+                                object: object.clone(),
+                                offset: Value::from(&*display),
+                                suffix: steps.collect(),
+                            })
+                            .await
+                            .map(ReferenceStep::Complete);
+                    }
+                    if let Some(native) = native {
                         (PathKey::Property(slot.unwrap_or(name)), native)
                     } else {
                         let class = self

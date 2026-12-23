@@ -40,6 +40,11 @@ impl Vm {
         })
         .await
         .map_err(|error| NativeError::error(format!("Eval compiler failed: {error}")))?;
+        // The compiler knows the built-in functions of a file only.
+        let compiled = compiled.and_then(|unit| match self.redeclared_builtin(&unit) {
+            Some(error) => Err(error),
+            None => Ok(unit),
+        });
         match compiled {
             Ok(unit) if debug_source.is_some() => {
                 let unit = Arc::new(unit);
@@ -52,6 +57,28 @@ impl Vm {
             Ok(unit) => self.enter_scoped_unit(Arc::new(unit), Some(destination)),
             Err(error) => Err(self.dynamic_compile_failure(error).await),
         }
+    }
+
+    /// The error for a function of the evaluated code that PHP has itself.
+    fn redeclared_builtin(
+        &self,
+        unit: &phera_bytecode::CompiledUnit,
+    ) -> Option<phera_compiler::CompileError> {
+        let function = unit
+            .hoisted
+            .iter()
+            .filter_map(|id| unit.functions.get(id.index()))
+            .find(|function| {
+                let name = function.name.to_ascii_lowercase();
+                crate::function_table::FunctionTable::is_builtin(&self.registry, &name)
+            })?;
+        Some(phera_compiler::CompileError {
+            message: format!("Cannot redeclare function {}()", function.name),
+            file: unit.file.clone(),
+            line: function.definition_line as usize,
+            parse: false,
+            scanner_diagnostics: Vec::new(),
+        })
     }
 
     /// The runtime registers `Phera\SealedImageException`; a VM embedded

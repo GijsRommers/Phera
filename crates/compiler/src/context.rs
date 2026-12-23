@@ -43,9 +43,10 @@ pub(super) struct Compiler<'ast> {
     pub(super) function: Function,
     pub(super) functions: Vec<Function>,
     pub(super) hoisted: Vec<usize>,
-    /// The lowercased names of the functions in `hoisted`, to find a
-    /// redeclaration without searching every earlier one.
-    pub(super) hoisted_names: std::collections::HashSet<String>,
+    /// The lowercased names of the functions in `hoisted` and the lines they
+    /// are declared on, to find a redeclaration without searching every
+    /// earlier one.
+    pub(super) hoisted_names: HashMap<String, usize>,
     pub(super) constant_metadata: HashMap<String, phera_bytecode::reflection::DeclarationMetadata>,
     pub(super) classes: Vec<crate::ir::ClassDeclaration>,
     pub(super) hoisted_classes: Vec<usize>,
@@ -107,7 +108,7 @@ impl<'ast> Compiler<'ast> {
             },
             functions: vec![],
             hoisted: vec![],
-            hoisted_names: std::collections::HashSet::new(),
+            hoisted_names: HashMap::new(),
             constant_metadata: HashMap::new(),
             classes: vec![],
             hoisted_classes: vec![],

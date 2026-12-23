@@ -1,7 +1,7 @@
 //! Compound and increment instructions perform a read followed by a write
 //! when a property is overloaded, for example `$object->counter++`.
 
-use phera_bytecode::{BinaryOp, IncDec, Reg};
+use phera_bytecode::{BinaryOp, IncDec, Reg, Step};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
@@ -12,6 +12,17 @@ use crate::property_hook_continuation::{HookContinuation, WriteCompletion};
 use crate::{AccessPath, Vm};
 
 impl Vm {
+    /// How many diagnostics finding the place raised that do not keep the
+    /// update from being stored. PHP creates a missing property before it
+    /// warns about it, and goes on when the handler throws; it gives up
+    /// on a missing element.
+    fn raised_by_place(&self, place: &AccessPath) -> Result<usize, NativeError> {
+        Ok(match place.steps()?.last() {
+            Some(Step::Property(_) | Step::DynamicProperty(_)) => self.error_handlers.pending.len(),
+            _ => 0,
+        })
+    }
+
     pub(crate) async fn finish_magic_assign_op(
         &mut self,
         place: &AccessPath,
@@ -20,9 +31,13 @@ impl Vm {
         destination: Reg,
         source: Reg,
     ) -> Result<(), NativeError> {
+        let raised = self.raised_by_place(place)?;
         let value = self
             .binary_with_strings(operator, left.value, self.get(source))
             .await?;
+        if self.error_handlers.pending.len() > raised {
+            self.drain_error_handlers().await?;
+        }
         self.finish_path_update(
             place,
             left.target,
@@ -40,6 +55,7 @@ impl Vm {
         destination: Reg,
     ) -> Result<(), NativeError> {
         let old = target.value;
+        let raised = self.raised_by_place(place)?;
         let value = {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
             match mode {
@@ -51,6 +67,9 @@ impl Vm {
                 }
             }
         };
+        if self.error_handlers.pending.len() > raised {
+            self.drain_error_handlers().await?;
+        }
         if let Some(limit) = crate::typed_increment::IntegerLimit::reached(&old, &value, mode) {
             match &target.target {
                 Some(UpdateTarget::Resolved { register, keys }) => {
@@ -78,6 +97,20 @@ impl Vm {
         .await
     }
 
+    /// Whether the read of `$object->name += 1` has told the program that
+    /// `name` is a static property. `__get` reads a property that is not
+    /// there without that notice.
+    fn read_gave_static_notice(
+        &self,
+        object: &phera_value::Object,
+        key: &phera_value::ArrayKey,
+    ) -> bool {
+        self.classes.for_object(object).is_some_and(|class| {
+            !class.static_properties.is_empty()
+                && (class.magic.as_ref().is_none_or(|magic| magic.get.is_none()) || object.has(key))
+        })
+    }
+
     /// An indirect update writes through the original __get result, including
     /// its reference identity. Rewalking the PHP path would run __get again.
     async fn finish_path_update(
@@ -103,10 +136,13 @@ impl Vm {
                 self.dimension_set(object, offset, value).await?;
             }
             Some(UpdateTarget::Property { object, key }) => {
-                if let Some(setter) = self
-                    .plan_selected_property_write(object, key, value)
-                    .await?
-                {
+                let noticed = self.read_gave_static_notice(&object, &key);
+                let updating_at = noticed.then(|| self.call_stack.depth());
+                let outer =
+                    std::mem::replace(&mut self.diagnostic_reporter.updating_at, updating_at);
+                let setter = self.plan_selected_property_write(object, key, value).await;
+                self.diagnostic_reporter.updating_at = outer;
+                if let Some(setter) = setter? {
                     return self
                         .suspend_for_hook(
                             setter.function,

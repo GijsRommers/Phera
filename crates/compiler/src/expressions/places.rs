@@ -7,68 +7,113 @@ use crate::ir::{Constant, Instruction, Place};
 use crate::{CompileError, Compiler};
 
 impl Compiler<'_> {
-    /// Destructure in item order, binding references only for reference list elements.
     pub(crate) fn assign(
         &mut self,
         target: &ast::Expression,
         src: Reg,
         line: usize,
     ) -> Result<(), CompileError> {
-        if let ast::ExpressionKind::List(items) = &target.kind {
-            self.declare_list_locals(items)?;
-            for (i, item) in items.iter().enumerate() {
-                if let Some(item) = item {
-                    let mark = self.mark_temporaries();
-                    let key = if let Some(key) = &item.key {
-                        self.compile_expression(key)?
-                    } else {
-                        self.literal(Constant::Int(i as i64), line)?
-                    };
-                    let dst = self.allocate_register()?;
-                    let place = Place {
-                        base: src,
-                        scope: crate::ir::PlaceScope::Local,
-                        path: vec![crate::ir::PathStep::Index(key)],
-                    };
-                    if item.by_reference || contains_reference(&item.value) {
-                        self.emit(
-                            Instruction::Reference {
-                                destination: dst,
-                                place,
-                            },
-                            line,
-                        );
-                        if !item.by_reference {
-                            self.assign(&item.value, dst, line)?;
-                            self.emit(Instruction::Clear { register: dst }, line);
-                            self.release_temporaries(mark);
-                            continue;
-                        }
-                        let target = self.place(&item.value)?;
-                        self.emit(
-                            Instruction::Rebind {
-                                place: target,
-                                source: dst,
-                            },
-                            line,
-                        );
-                    } else {
-                        self.emit(
-                            Instruction::Read {
-                                destination: dst,
-                                place,
-                                mode: phera_bytecode::FetchMode::Destructure,
-                            },
-                            line,
-                        );
-                        self.assign(&item.value, dst, line)?;
-                    }
-                    self.release_temporaries(mark);
+        if let ast::ExpressionKind::List(target) = &target.kind {
+            let mut line = line;
+            return self.destructure(target, src, &mut line);
+        }
+        let place = self.place(target)?;
+        self.emit(Instruction::Write { place, source: src }, line);
+        Ok(())
+    }
+
+    /// Destructure in item order, binding references only for reference list elements.
+    ///
+    /// `line` is where PHP reports what comes next: the line of the last key
+    /// or variable it compiled, so it moves along with a target of several
+    /// lines.
+    fn destructure(
+        &mut self,
+        target: &ast::ListTarget,
+        src: Reg,
+        line: &mut usize,
+    ) -> Result<(), CompileError> {
+        self.declare_list_locals(target)?;
+        let keyed = target
+            .iter()
+            .flatten()
+            .next()
+            .is_some_and(|item| item.key.is_some());
+        for (i, item) in target.iter().enumerate() {
+            let Some(item) = item else {
+                if keyed {
+                    return Err(self.error(
+                        "Cannot use empty array entries in keyed array assignment",
+                        *line,
+                    ));
                 }
+                continue;
+            };
+            if item.spread {
+                return Err(self.error("Spread operator is not supported in assignments", *line));
             }
-        } else {
-            let place = self.place(target)?;
-            self.emit(Instruction::Write { place, source: src }, line);
+            if item.key.is_some() != keyed {
+                return Err(self.error(
+                    "Cannot mix keyed and unkeyed array entries in assignments",
+                    *line,
+                ));
+            }
+            let mark = self.mark_temporaries();
+            let key = if let Some(key) = &item.key {
+                *line = self.lines.line(key.span.start);
+                self.compile_expression(key)?
+            } else {
+                self.literal(Constant::Int(i as i64), *line)?
+            };
+            if let Some(message) = target_error(target.syntax, &item.value) {
+                return Err(self.error(message, *line));
+            }
+            let dst = self.allocate_register()?;
+            let place = Place {
+                base: src,
+                scope: crate::ir::PlaceScope::Local,
+                path: vec![crate::ir::PathStep::Index(key)],
+            };
+            let by_reference = item.by_reference || contains_reference(&item.value);
+            self.emit(
+                if by_reference {
+                    Instruction::Reference {
+                        destination: dst,
+                        place,
+                    }
+                } else {
+                    Instruction::Read {
+                        destination: dst,
+                        place,
+                        mode: phera_bytecode::FetchMode::Destructure,
+                    }
+                },
+                *line,
+            );
+            if let ast::ExpressionKind::List(nested) = &item.value.kind {
+                self.destructure(nested, dst, line)?;
+                if by_reference {
+                    self.emit(Instruction::Clear { register: dst }, *line);
+                }
+            } else if item.by_reference {
+                let target = self.place(&item.value)?;
+                self.emit(
+                    Instruction::Rebind {
+                        place: target,
+                        source: dst,
+                    },
+                    *line,
+                );
+            } else {
+                if matches!(item.value.kind, ast::ExpressionKind::Variable(_)) {
+                    *line = self.lines.line(item.value.span.start);
+                }
+                self.assign(&item.value, dst, *line)?;
+            }
+            self.release_temporaries(mark);
+        }
+        if target.iter().flatten().next().is_none() {
+            return Err(self.error("Cannot use empty list", *line));
         }
         Ok(())
     }
@@ -147,6 +192,54 @@ impl Compiler<'_> {
             self.local(name)?;
         }
         Ok(())
+    }
+}
+
+/// Why `item` cannot stand in a target written with `syntax`.
+fn target_error(syntax: ast::ListSyntax, item: &ast::Expression) -> Option<&'static str> {
+    use ast::ExpressionKind as E;
+    if let E::List(nested) = &item.kind {
+        return match nested.syntax {
+            ast::ListSyntax::Array => Some("Cannot assign to array(), use [] instead"),
+            nested if nested != syntax => Some("Cannot mix [] and list()"),
+            _ => None,
+        };
+    }
+    let mut node = item;
+    while let E::Index { target, .. }
+    | E::Property {
+        target,
+        nullsafe: false,
+        ..
+    } = &node.kind
+    {
+        node = target;
+    }
+    let writable =
+        is_variable_or_call(node) && !crate::expressions::nullsafe::contains_nullsafe(node);
+    (!writable).then_some("Assignments can only happen to writable values")
+}
+
+/// Whether PHP's grammar calls the expression a variable, a call included.
+pub(super) fn is_variable_or_call(expression: &ast::Expression) -> bool {
+    use ast::ExpressionKind as E;
+    matches!(
+        expression.kind,
+        E::Variable(_)
+            | E::Index { .. }
+            | E::Property { .. }
+            | E::StaticProperty { .. }
+            | E::Call { .. }
+            | E::StaticCall { .. }
+            | E::MethodCall { .. }
+    )
+}
+
+/// The error for a target where PHP expects a value.
+pub(crate) fn value_error(target: &ast::ListTarget) -> &'static str {
+    match target.syntax {
+        ast::ListSyntax::List => "Cannot use list() as standalone expression",
+        _ => "Cannot use empty array elements in arrays",
     }
 }
 

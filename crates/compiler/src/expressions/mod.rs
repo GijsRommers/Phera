@@ -151,6 +151,13 @@ impl Compiler<'_> {
                 Ok(result)
             }
             ExpressionKind::Array(items) => self.compile_array(items, line),
+            // PHP reports a skipped position where the item before it is.
+            ExpressionKind::List(target) => {
+                let hole = target.iter().position(Option::is_none).unwrap_or(0);
+                let before = target.iter().take(hole).flatten().next_back();
+                let line = before.map_or(line, |item| self.lines.line(item.value.span.start));
+                Err(self.error(places::value_error(target), line))
+            }
             ExpressionKind::InterpolatedString(parts) => self.compile_interpolation(parts, line),
             ExpressionKind::Empty(value) => self.compile_empty(value, line),
             ExpressionKind::Isset(values) => self.compile_isset(values, line),

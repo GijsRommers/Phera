@@ -83,17 +83,7 @@ impl Vm {
         local: Reg,
         declaration_type: TypeId,
     ) -> Result<(), NativeError> {
-        let declaration_type = self
-            .current()
-            .and_then(|frame| frame.unit().types.get(declaration_type.index()))
-            .cloned()
-            .ok_or_else(|| internal_error!("type"))?;
-        let value = crate::types::coerce(
-            self.get(local),
-            &declaration_type,
-            crate::types::TypeChecking::Strict,
-            self,
-        )?;
+        let value = self.check_default(local, declaration_type)?;
         self.restart_subject_iterators(local);
         self.assign_local(local, value)?;
         Ok(())

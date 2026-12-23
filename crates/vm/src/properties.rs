@@ -255,6 +255,19 @@ impl Vm {
         (access.read)(self, object, name, mode)
     }
 
+    /// `$list->name` of an `ArrayObject` with `ARRAY_AS_PROPS` is
+    /// `$list['name']`.
+    pub(crate) fn is_element_property(
+        &self,
+        object: &phera_value::Object,
+        name: &str,
+    ) -> Result<bool, NativeError> {
+        match native_property_access(object).and_then(|access| access.is_element) {
+            Some(is_element) => is_element(self, object, name),
+            None => Ok(false),
+        }
+    }
+
     pub(crate) fn read_declared_property(
         &mut self,
         object: &phera_value::Object,
@@ -312,68 +325,77 @@ impl Vm {
         steps: impl Iterator<Item = phera_bytecode::Step>,
         mut current: Value,
     ) -> Result<crate::inline_stack::InlineStack<crate::path_update::PathKey>, NativeError> {
-        use crate::path_update::PathKey;
         let mut keys = crate::inline_stack::InlineStack::new();
         for step in steps {
-            let key = match step {
-                phera_bytecode::Step::Index(register) => {
-                    let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
-                    PathKey::Index(Some(ArrayKey::from_value_diag(
-                        &diagnostics.vm.operand(register),
-                        &mut diagnostics.buffer,
-                    )?))
-                }
-                phera_bytecode::Step::Append => PathKey::Index(None),
-                phera_bytecode::Step::Property(name) => {
-                    PathKey::Property(ArrayKey::str(self.name(name)?))
-                }
-                phera_bytecode::Step::DynamicProperty(register) => {
-                    let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
-                    PathKey::Property(ArrayKey::str(
-                        phera_value::to_php_string(
-                            &diagnostics.vm.operand(register),
-                            &mut diagnostics.buffer,
-                        )?
-                        .as_bytes(),
-                    ))
-                }
-            };
-            let key = match (&current, key) {
-                (Value::Object(object), PathKey::Property(key)) => {
-                    let name = crate::path_update::property_name(&key);
-                    let resolved = match self.property_key(object, &name) {
-                        Ok(resolved) => resolved,
-                        Err(error) => {
-                            let Some(access) = native_property_access(object) else {
-                                return Err(error);
-                            };
-                            if (access.read)(self, object, &name, NativePropertyRead::Exists)?
-                                .is_none()
-                            {
-                                return Err(error);
-                            }
-                            key
-                        }
-                    };
-                    PathKey::Property(resolved)
-                }
-                (_, key) => key,
-            };
-            current = match (&current, &key) {
-                (Value::Object(object), PathKey::Property(key)) => {
-                    crate::property_storage::read(object, key)
-                        .unwrap_or_default()
-                        .deref()
-                        .clone()
-                }
-                (Value::Array(array), PathKey::Index(Some(key))) => {
-                    array.get(key).unwrap_or(&Value::Null).deref().clone()
-                }
-                _ => Value::Null,
-            };
-            keys.push(key);
+            keys.push(self.property_path_key(step, &mut current)?);
         }
         Ok(keys)
+    }
+
+    /// The key of one step of a path, which moves `current` to its value.
+    #[inline]
+    pub(crate) fn property_path_key(
+        &mut self,
+        step: phera_bytecode::Step,
+        current: &mut Value,
+    ) -> Result<crate::path_update::PathKey, NativeError> {
+        use crate::path_update::PathKey;
+        let key = match step {
+            phera_bytecode::Step::Index(register) => {
+                let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
+                PathKey::Index(Some(ArrayKey::from_value_diag(
+                    &diagnostics.vm.operand(register),
+                    &mut diagnostics.buffer,
+                )?))
+            }
+            phera_bytecode::Step::Append => PathKey::Index(None),
+            phera_bytecode::Step::Property(name) => {
+                PathKey::Property(ArrayKey::str(self.name(name)?))
+            }
+            phera_bytecode::Step::DynamicProperty(register) => {
+                let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
+                PathKey::Property(ArrayKey::str(
+                    phera_value::to_php_string(
+                        &diagnostics.vm.operand(register),
+                        &mut diagnostics.buffer,
+                    )?
+                    .as_bytes(),
+                ))
+            }
+        };
+        let key = match (&*current, key) {
+            (Value::Object(object), PathKey::Property(key)) => {
+                let name = crate::path_update::property_name(&key);
+                let resolved = match self.property_key(object, &name) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        let Some(access) = native_property_access(object) else {
+                            return Err(error);
+                        };
+                        if (access.read)(self, object, &name, NativePropertyRead::Exists)?.is_none()
+                        {
+                            return Err(error);
+                        }
+                        key
+                    }
+                };
+                PathKey::Property(resolved)
+            }
+            (_, key) => key,
+        };
+        *current = match (&*current, &key) {
+            (Value::Object(object), PathKey::Property(key)) => {
+                crate::property_storage::read(object, key)
+                    .unwrap_or_default()
+                    .deref()
+                    .clone()
+            }
+            (Value::Array(array), PathKey::Index(Some(key))) => {
+                array.get(key).unwrap_or(&Value::Null).deref().clone()
+            }
+            _ => Value::Null,
+        };
+        Ok(key)
     }
 
     /// Parent private slots coexist with child slots; lexical private lookup wins.

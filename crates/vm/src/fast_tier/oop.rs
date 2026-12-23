@@ -1381,7 +1381,9 @@ pub(crate) fn call_static0_fast<'a>(
                 _ => false,
             }
         } else {
-            Some(cached.called) == callee_facts.class()
+            // A static method runs here for the class that declares it, and
+            // `parent::make()` passes that class on, not the parent.
+            code.facts(cur_fn_idx).class() == callee_facts.class()
         };
         if !called_matches {
             return OopCallResult::Bail;

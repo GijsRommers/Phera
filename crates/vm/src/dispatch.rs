@@ -71,20 +71,45 @@ impl Vm {
                     .await;
             }
 
-            Instruction::Echo { src } | Instruction::Cast { src, .. } => {
+            Instruction::Echo { src } => self.echo_converted(src).await?,
+            Instruction::Cast { dst, src, .. } => {
                 let value = self.get(src);
                 let string = self.stringify_value(&value).await?;
-                if let Instruction::Cast { dst, .. } = instruction {
-                    self.set(dst, Value::String(string));
-                } else {
-                    self.out(string.as_bytes());
-                }
+                self.settle_diagnostics().await?;
+                self.set(dst, Value::String(string));
             }
             Instruction::Binary { dst, op, lhs, rhs } => {
                 let value = self
-                    .binary_with_strings(op, self.get(lhs), self.get(rhs))
+                    .settled_binary(op, self.get(lhs), self.get(rhs))
                     .await?;
                 self.set(dst, value);
+            }
+            // An object on the left (see `execute_binary_int`).
+            Instruction::BinaryInt { dst, op, lhs, rhs } => {
+                let value = self
+                    .settled_binary(op, self.get(lhs), Value::Int(rhs.into()))
+                    .await?;
+                self.set(dst, value);
+            }
+            Instruction::BinaryIntBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            }
+            | Instruction::BinaryIntBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => {
+                let when = matches!(instruction, Instruction::BinaryIntBranchIf { .. });
+                let value = self
+                    .settled_binary(op, self.get(lhs), Value::Int(rhs.into()))
+                    .await?;
+                if to_bool(&value) == when {
+                    self.jump(target)?;
+                }
             }
             Instruction::BinaryBranch {
                 op,
@@ -96,7 +121,7 @@ impl Vm {
                 // operands set; read them the same way there.
                 let left = self.read_local(lhs);
                 let right = self.read_local(rhs);
-                let value = self.binary_with_strings(op, left, right).await?;
+                let value = self.settled_binary(op, left, right).await?;
                 if !to_bool(&value) {
                     self.jump(target)?;
                 }
@@ -109,7 +134,7 @@ impl Vm {
             } => {
                 let left = self.read_local(lhs);
                 let right = self.read_local(rhs);
-                let value = self.binary_with_strings(op, left, right).await?;
+                let value = self.settled_binary(op, left, right).await?;
                 if to_bool(&value) {
                     self.jump(target)?;
                 }
@@ -132,10 +157,17 @@ impl Vm {
                 // An "Undefined variable" warning reaches the script's error
                 // handler before the result is stored. The handler may unset
                 // or assign the variable; the result still replaces it.
-                if !self.error_handlers.pending.is_empty() {
-                    self.drain_error_handlers().await?;
+                if !self.error_handlers.pending.is_empty()
+                    && let Err(thrown) = self.drain_error_handlers().await
+                {
+                    // Only the variable was read: PHP goes on with null.
+                    let quiet = &mut phera_value::NoDiagnostics;
+                    if let Ok(value) = crate::ops::binary(op, &left, &right, quiet) {
+                        self.assign_local(local, value)?;
+                    }
+                    return Err(thrown);
                 }
-                let value = self.binary_with_strings(op, left, right).await?;
+                let value = self.settled_binary(op, left, right).await?;
                 self.assign_local(local, value)?;
                 if matches!(instruction, Instruction::AssignOpTake { .. }) {
                     self.clear_local(src)?;
@@ -267,6 +299,11 @@ impl Vm {
                 return Ok(DispatchResult::Continue);
             }
             match instruction {
+                // `function f(string $name = new Name)` with `__toString()`.
+                Instruction::CheckType { local, .. } => {
+                    let text = self.coerce_stringable(self.get(local)).await?;
+                    self.assign_local(local, text)?;
+                }
                 Instruction::ArraySpread { array, src } => {
                     self.spread_traversable(
                         src,

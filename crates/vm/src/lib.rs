@@ -68,6 +68,7 @@ mod debug_info;
 mod debugger;
 mod declaration_diagnostics;
 mod default_autoload;
+mod deferred_stores;
 #[cfg(test)]
 mod destructor_tests;
 mod destructors;

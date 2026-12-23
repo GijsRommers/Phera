@@ -31,9 +31,10 @@ pub enum ExpressionKind {
 
     /// `[1, 'a' => 2, ...$rest]` or `array(...)`.
     Array(Vec<ArrayItem>),
-    /// A destructuring target: `[$a, , $b]` or `list('k' => $v)`. `None` is a
-    /// skipped position.
-    List(Vec<Option<ArrayItem>>),
+    /// A destructuring target: `[$a, , $b]` or `list('k' => $v)`. Also an
+    /// array written with a skipped position where a value is expected, which
+    /// the compiler refuses.
+    List(ListTarget),
 
     /// `$a[1]`, or `$a[]` when `index` is `None`.
     Index {
@@ -233,6 +234,32 @@ pub struct ArrayItem {
     /// `[...$a]`
     pub spread: bool,
     pub span: Span,
+}
+
+/// The items of an [`ExpressionKind::List`]. `None` is a skipped position.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListTarget {
+    pub syntax: ListSyntax,
+    pub items: Vec<Option<ArrayItem>>,
+}
+
+/// How a destructuring target was written. PHP refuses to mix the first two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListSyntax {
+    /// `list($a)`
+    List,
+    /// `[$a]`
+    Brackets,
+    /// `array($a)`, which is no target.
+    Array,
+}
+
+impl std::ops::Deref for ListTarget {
+    type Target = [Option<ArrayItem>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

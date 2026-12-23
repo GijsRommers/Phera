@@ -72,6 +72,10 @@ pub fn registry_fingerprint(registry: &Registry) -> [u8; 16] {
             out.bytes(&[flags]);
         }
     }
+    out.count(registry.two_argument_functions().count());
+    for func in registry.two_argument_functions() {
+        out.text(func.name);
+    }
 
     out.count(registry.classes().count());
     for class in registry.classes() {

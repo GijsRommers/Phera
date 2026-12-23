@@ -292,6 +292,7 @@ const SECURE: ClassEntry = ClassEntry {
 const ENGINE_PROPERTIES: phera_extension_api::NativePropertyAccess =
     phera_extension_api::NativePropertyAccess {
         string_property: None,
+        is_element: None,
         read: |_, _, _, _| Ok(None),
         mutate: |_, object, name, operation| match operation {
             phera_extension_api::NativePropertyMutation::Assign(_) => {

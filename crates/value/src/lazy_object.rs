@@ -78,16 +78,34 @@ impl Drop for LazyStorage {
     }
 }
 
-/// Move the lazy wrapper's PHP values to the iterative property drop work list.
-pub(crate) fn release_native(data: Option<Box<dyn Any>>, work: &mut Vec<Value>) {
-    if let Some(data) = data
-        && let Ok(mut lazy) = data.downcast::<LazyStorage>()
-    {
-        lazy.take_values(work);
-    }
+/// The lazy state of an object being freed, whose PHP values go to the
+/// iterative drop's work list.
+pub(crate) fn take_lazy(object: &Object) -> Option<Box<LazyObject>> {
+    object
+        .native
+        .borrow_mut()
+        .as_mut()?
+        .downcast_mut::<LazyStorage>()?
+        .lazy
+        .take()
 }
 
 impl Object {
+    /// Whether none of the object's values can free another object or array
+    /// when the object is freed. Its native payload is not asked, apart
+    /// from the state of a lazy object.
+    #[inline]
+    pub(crate) fn holds_no_owners(&self) -> bool {
+        self.properties
+            .try_borrow()
+            .is_ok_and(|properties| properties.holds_no_owners())
+            && self.native.try_borrow().is_ok_and(|native| {
+                native
+                    .as_ref()
+                    .is_none_or(|native| !native.is::<LazyStorage>())
+            })
+    }
+
     /// Whether PHP regards this wrapper as an uninitialized lazy object.
     pub fn is_uninitialized_lazy(&self) -> bool {
         matches!(self.lazy().as_deref(), Some(LazyObject::Pending { .. }))

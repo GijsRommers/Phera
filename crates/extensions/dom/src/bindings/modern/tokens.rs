@@ -227,6 +227,7 @@ pub(super) fn register(registry: &mut Registry) {
         count: Some(count),
         property_access: Some(&NativePropertyAccess {
             string_property: None,
+            is_element: None,
             read,
             mutate: write,
         }),

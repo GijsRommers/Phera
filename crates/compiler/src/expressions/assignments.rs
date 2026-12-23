@@ -46,6 +46,9 @@ impl Compiler<'_> {
             self.declare_file_symbol(name);
         }
         let references = super::places::contains_reference(target);
+        if references && !super::places::is_variable_or_call(value) {
+            return Err(self.error("Cannot assign reference to non referenceable value", line));
+        }
         let src = if references && (writable(value) || crate::helpers::is_this(value)) {
             let place = self.reference_source(value, line)?;
             let dst = self.allocate_register()?;
@@ -59,6 +62,11 @@ impl Compiler<'_> {
             dst
         } else {
             self.compile_expression(value)?
+        };
+        // PHP goes on from the line of the value.
+        let line = match target.kind {
+            ast::ExpressionKind::List(_) => self.lines.line(value.span.start),
+            _ => line,
         };
         self.assign(target, src, line)?;
         Ok(src)

@@ -511,7 +511,7 @@ impl Parser<'_> {
             self.expect(TokenKind::RightBracket, "']'")?;
             return Ok((
                 Expression {
-                    kind: ExpressionKind::List(crate::expression::array_into_list(pairs)),
+                    kind: self.list_target(phera_ast::ListSyntax::Brackets, pairs),
                     span: self.span_since(start),
                 },
                 false,
@@ -527,7 +527,12 @@ impl Parser<'_> {
             return Ok((expression, true));
         }
 
-        Ok((self.parse_expr(0)?, false))
+        let expression = self.parse_expr(0)?;
+        if matches!(expression.kind, ExpressionKind::Array(_)) {
+            // `array($a)` is a value here, of which an element could follow.
+            return Err(self.unexpected("\"->\" or \"?->\" or \"[\""));
+        }
+        Ok((expression, false))
     }
 
     fn parse_switch(&mut self) -> Result<Statement, ParseError> {
