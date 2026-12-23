@@ -585,7 +585,9 @@ impl Labels {
     }
 
     fn has(words: &[u64], block: usize) -> bool {
-        words.get(block / 64).is_some_and(|word| word >> (block % 64) & 1 != 0)
+        words
+            .get(block / 64)
+            .is_some_and(|word| word >> (block % 64) & 1 != 0)
     }
 }
 
@@ -1429,9 +1431,9 @@ impl<'a> Body<'a> {
                 self.line("}");
             }
             self.at = outer;
-            self.jump("continue 'l", Labels::has(&self.labels.loops, block), block);
+            self.jump_to_label("continue 'l", Labels::has(&self.labels.loops, block), block);
         } else if self.graph.is_merge[block] {
-            self.jump("break 'b", Labels::has(&self.labels.merges, block), block);
+            self.jump_to_label("break 'b", Labels::has(&self.labels.merges, block), block);
         } else {
             let outer = self.at;
             self.tree(block);
@@ -1443,7 +1445,7 @@ impl<'a> Body<'a> {
     /// Writes a jump to the label of a block. Where that label is not around
     /// the jump, Rust would refuse the whole crate; the function is left to
     /// the interpreter instead.
-    fn jump(&mut self, jump: &str, is_open: bool, block: usize) {
+    fn jump_to_label(&mut self, jump: &str, is_open: bool, block: usize) {
         if !is_open {
             self.failure.get_or_insert(SkipReason::LabelOutOfScope);
         }

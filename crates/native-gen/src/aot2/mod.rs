@@ -153,6 +153,10 @@ pub struct Aot2Module {
     pub source: String,
     pub bodies: Vec<Aot2Body>,
     pub skipped: Vec<(FunctionRef, SkipReason)>,
+    /// The bodies, and the loops by their first instruction, whose code the
+    /// generator wrote wrong ([`SkipReason::LabelOutOfScope`]). The
+    /// interpreter runs them; the build warns.
+    pub broken: Vec<(FunctionRef, Option<u32>)>,
     pub selection: Selection,
     /// The numbering the runtime needs to understand the module's indices.
     pub layout: ProgramLayout,
@@ -226,9 +230,16 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         world.guesses = guesses;
         round += 1;
     };
+    let mut broken: Vec<Place> = skipped
+        .iter()
+        .filter(|(_, reason)| *reason == SkipReason::LabelOutOfScope)
+        .map(|&(function, _)| (function, None))
+        .collect();
     for place in loop_places(&world, config, &functions) {
-        if let Ok(lowered) = lower_place(&world, config, &everything, place) {
-            drafts.push((place, lowered));
+        match lower_place(&world, config, &everything, place) {
+            Ok(lowered) => drafts.push((place, lowered)),
+            Err(SkipReason::LabelOutOfScope) => broken.push(place),
+            Err(_) => {}
         }
     }
     let measured = verify::body_sizes(&config.measured);
@@ -337,6 +348,7 @@ pub fn generate(program: &Aot2Program<'_>, config: &Aot2Config) -> Aot2Module {
         closures,
         bodies,
         skipped,
+        broken,
         selection,
         copies: world.copies().to_vec(),
         slots: (0..program.facts.classes.len() as u32)

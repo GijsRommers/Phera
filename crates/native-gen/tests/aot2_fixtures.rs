@@ -145,7 +145,15 @@ fn every_jump_goes_to_a_label_the_function_opens() {
         "#,
     );
     let module = program.generate(|_| {});
-    assert!(module.source.contains("pub fn "), "{}", module.source);
+    // The loop of `f` writes the code after its first `catch` twice: once
+    // for a way it then gives up. Both copies need the label of the block
+    // that `isset($r)` and its other way join in.
+    assert!(
+        module.source.contains("pub fn aot2_u0_f1_l0"),
+        "{}",
+        module.source
+    );
+    assert!(module.broken.is_empty(), "{:?}", module.broken);
     let missing = undeclared_labels(&module.source);
     assert!(missing.is_empty(), "{missing:?} in\n{}", module.source);
 }
