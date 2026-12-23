@@ -34,10 +34,6 @@ const RESERVED_BYTES: usize = 512 * 1024;
 /// What PHP keeps free of its stack when `zend.reserved_stack_size` is 0.
 const PHP_RESERVED_BYTES: usize = 48 * 1024;
 
-/// Hundreds of levels. Code that is not a recursion without end does not
-/// come this far.
-const DEEP_BYTES: usize = 4 * 1024 * 1024;
-
 /// What PHP uses of its stack for a built-in function that calls a PHP
 /// function which calls the built-in again, or for a magic method.
 const PHP_CALL_BYTES: usize = 512;
@@ -102,30 +98,6 @@ fn measure() -> Bounds {
 #[inline]
 pub fn exhausted() -> bool {
     position() <= bounds().limit
-}
-
-/// How far down the stack is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Room {
-    Plenty,
-    /// So deep that it can be a recursion without end.
-    Deep,
-    /// [`exhausted`].
-    None,
-}
-
-/// The room there is here.
-#[inline]
-pub fn room() -> Room {
-    let bounds = bounds();
-    let position = position();
-    if position > bounds.base.saturating_sub(DEEP_BYTES).max(bounds.limit) {
-        Room::Plenty
-    } else if position > bounds.limit {
-        Room::Deep
-    } else {
-        Room::None
-    }
 }
 
 /// Whether PHP code may use `bytes` more, for a suspended call that goes on

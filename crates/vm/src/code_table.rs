@@ -1191,6 +1191,20 @@ impl CodeTable {
         &self.units[self.facts(function).unit.0 as usize]
     }
 
+    /// Roughly what a request needs for a file it runs: the code, and the
+    /// request's own tables for it.
+    pub(crate) fn bytes_to_run(unit: &CompiledUnit) -> u64 {
+        let functions = std::iter::once(&unit.main).chain(&unit.functions);
+        let tables = functions
+            .map(|function| {
+                size_of::<FunctionFacts>()
+                    + size_of::<ColdFacts>()
+                    + function.instructions.len() * size_of::<CachedSite>()
+            })
+            .sum::<usize>();
+        unit.memory_bytes() + (size_of::<LoadedUnit>() + tables) as u64
+    }
+
     /// The compiled file a function belongs to.
     pub(crate) fn unit(&self, function: FunctionIndex) -> &Arc<CompiledUnit> {
         &self.loaded(function).unit

@@ -57,6 +57,17 @@ pub struct Function {
     pub site_arguments: Vec<SiteArgument>,
 }
 
+impl Function {
+    pub(crate) fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.instructions.len() * size_of::<crate::Instruction>()
+            + size_of_val(self.lines.as_slice())
+            + size_of_val(self.locals.as_slice())
+            + size_of_val(self.parameters.as_slice())
+            + size_of_val(self.paths.as_slice())
+    }
+}
+
 /// `$order->total($tax, 2)` for `CallMethod`: the receiver, the method name
 /// and the arguments, all locals or literals, so that nothing PHP could
 /// observe happens between finding the method and reading them.

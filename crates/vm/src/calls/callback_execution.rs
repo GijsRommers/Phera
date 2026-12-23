@@ -2,7 +2,7 @@
 
 use phera_extension_api::{NativeError, NativeResult, Unwind};
 use phera_value::Value;
-use phera_value::stack::{self, Room};
+use phera_value::stack;
 
 use crate::Vm;
 use crate::calls::call_execution::CallEntry;
@@ -10,20 +10,14 @@ use crate::calls::call_state::Callee;
 use crate::calls::callback_binding::ArgumentOrigin;
 use crate::destructors::is_thrown;
 use crate::exceptions::Thrown;
-use crate::recursion_memory::Recursion;
 
 impl Vm {
     /// Whether the next PHP function would run too deep ([`Vm::recursion_error`]).
     #[inline]
     pub(crate) fn has_no_room(&mut self) -> bool {
-        match stack::room() {
-            Room::Plenty => {
-                self.call_stack.memory.shallow(Recursion::Native);
-                false
-            }
-            Room::Deep => self.call_stack.memory.is_exhausted_by(Recursion::Native),
-            Room::None => true,
-        }
+        // The calls on the frame stack count too: a call that is one too
+        // many there comes here, and would go on on the native stack.
+        stack::exhausted() || self.call_stack.nests_too_deep(&self.code)
     }
 
     /// [`Vm::recursion_error`] for a function that goes on after it was suspended.

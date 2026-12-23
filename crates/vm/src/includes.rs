@@ -26,11 +26,6 @@ impl Vm {
         {
             return Ok(());
         }
-        if self.call_stack.takes_too_much_memory()
-            && let Some(error) = self.memory_error(self.location())
-        {
-            return Err(error);
-        }
         let unit = match self.load_include(name.as_bytes()).await? {
             Ok(unit) => unit,
             Err(reason) => {

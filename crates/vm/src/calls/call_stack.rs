@@ -1,5 +1,6 @@
 //! Request-local call stack state kept separate from register execution.
 
+use phera_bytecode::CompiledUnit;
 use phera_extension_api::NativeError;
 
 use crate::calls::call_state::Callee;
@@ -11,10 +12,10 @@ use crate::calls::prepared_call::{
 use crate::classes::ClassIndex;
 use crate::code_table::CodeTable;
 use crate::iterators::Iterators;
-use crate::recursion_memory::{Recursion, RecursionMemory};
+use crate::recursion_memory::RecursionMemory;
 
-/// Nested so deep, calls can be a recursion without end.
-const DEEP_CALLS: u32 = 512;
+/// Nested so deep, files can be a recursion without end.
+const DEEP_FILES: usize = 512;
 
 /// Whether only PHP itself calls a function of this name, from native code:
 /// a property hook (`Point::$x::get`) or `Point::__toString`.
@@ -75,7 +76,7 @@ impl CallStack {
             iterators: Vec::new(),
             called: Vec::new(),
             callback_depth: 0,
-            nested_allowance: std::cell::Cell::new(DEEP_CALLS),
+            nested_allowance: std::cell::Cell::new(1),
             memory: RecursionMemory::new(),
             native_arguments: Vec::new(),
             native_loops: Vec::new(),
@@ -535,9 +536,9 @@ impl CallStack {
     }
 
     /// Whether one more call that PHP nests on the native stack is one too
-    /// many ([`phera_value::stack::nested_calls`]), or the calls so far took too much memory.
-    /// Asked once for each such call. Nothing is done when one ends: the
-    /// frames are counted when there can be enough.
+    /// many ([`phera_value::stack::nested_calls`]). Asked once for each such
+    /// call. Nothing is done when one ends: the frames are counted when
+    /// there can be enough.
     #[inline]
     pub(crate) fn nests_too_deep(&self, code: &CodeTable) -> bool {
         let allowance = self.nested_allowance.get() - 1;
@@ -560,29 +561,26 @@ impl CallStack {
         let left = u32::try_from(phera_value::stack::nested_calls())
             .unwrap_or(u32::MAX)
             .saturating_sub(nested);
-        if nested < DEEP_CALLS {
-            self.memory.shallow(Recursion::Nested);
-        }
-        let refused =
-            left == 0 || nested >= DEEP_CALLS && self.memory.is_exhausted_by(Recursion::Nested);
-        // Counting takes longer than a call, so not for each of the last ones.
-        self.nested_allowance.set(match nested {
-            _ if refused => 1,
-            0..DEEP_CALLS => left.min(DEEP_CALLS),
-            _ => left.min(DEEP_CALLS / 4),
-        });
-        refused
+        // One of the calls that were refused can be asked about again.
+        self.nested_allowance.set(left.max(1));
+        left == 0
     }
 
-    /// The same for code that needs memory for each level and none of the
-    /// native stack: `eval()` and `include`.
-    #[inline]
-    pub(crate) fn takes_too_much_memory(&self) -> bool {
-        if self.depth() < DEEP_CALLS as usize {
-            self.memory.shallow(Recursion::Included);
+    /// Whether `unit`, a file or the code of an `eval()`, may not start
+    /// because the ones that wait for it take too much memory with it. PHP
+    /// compiles a file again each time it is included, so each counts.
+    pub(crate) fn code_exceeds_limit(&self, code: &CodeTable, unit: &CompiledUnit) -> bool {
+        if self.depth() < DEEP_FILES {
             return false;
         }
-        self.memory.is_exhausted_by(Recursion::Included)
+        let bytes = CodeTable::bytes_to_run(unit);
+        self.memory.code_exceeds_limit(bytes, || {
+            let files = self.frames.iter().map(|frame| frame.function);
+            files
+                .filter(|&function| code.local(function).is_none())
+                .map(|function| CodeTable::bytes_to_run(code.unit(function)))
+                .sum()
+        })
     }
 
     /// A built-in function starts PHP code on the native stack.
@@ -673,7 +671,7 @@ impl crate::snapshot::ForkCopy for CallStack {
                 .collect(),
             named: self.named.clone(),
             callback_depth: self.callback_depth,
-            nested_allowance: std::cell::Cell::new(DEEP_CALLS),
+            nested_allowance: std::cell::Cell::new(1),
             memory: self.memory.fresh(),
             native_arguments: Vec::new(),
             // A snapshot is taken from top-level code, never inside a

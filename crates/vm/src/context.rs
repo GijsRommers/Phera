@@ -1242,7 +1242,7 @@ impl Vm {
             self.track_object_property_references(&object)?;
         }
         if class.is_throwable {
-            self.initialize_throwable(&object, crate::exceptions::TraceOrigin::Construction);
+            self.initialize_throwable(&object, crate::exceptions::TraceOrigin::Construction)?;
         }
         Ok(Value::Object(object))
     }

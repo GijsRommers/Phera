@@ -227,7 +227,7 @@ impl Vm {
         Ok(())
     }
 
-    /// What ends a recursion: the memory that it took, or its depth.
+    /// What ends a recursion that is too deep.
     #[cold]
     pub(crate) fn recursion_error(&mut self) -> NativeError {
         let line = self.first_line();
@@ -235,9 +235,6 @@ impl Vm {
             line: line.unwrap_or_default(),
             ..self.location()
         };
-        if let Some(error) = self.memory_error(location.clone()) {
-            return error;
-        }
         let error = NativeError::error(phera_value::stack::overflow_message());
         let previous = self.diagnostic_location.replace(location);
         let error = self.materialize_error(error);
@@ -247,9 +244,10 @@ impl Vm {
 
     /// The fatal error of a recursion that took more than `memory_limit`.
     #[cold]
-    pub(crate) fn memory_error(&mut self, location: SourceLocation) -> Option<NativeError> {
-        let message = self.call_stack.memory.take_message()?;
-        Some(self.fatal_error(1, message, location))
+    #[inline(never)]
+    pub(crate) fn memory_error(&mut self) -> NativeError {
+        let message = self.call_stack.memory.message();
+        self.fatal_error(1, message, self.location())
     }
 
     /// The line the current function goes on at. For one that has just been

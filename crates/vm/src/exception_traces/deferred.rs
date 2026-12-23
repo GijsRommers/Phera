@@ -6,11 +6,18 @@ use phera_value::{DeferredProperty, PhpArray, Value};
 use smallvec::SmallVec;
 
 use super::{Field, Fields, FrameFields, TraceArguments, add_function, add_location};
+use crate::recursion_memory::{HeldTrace, LONG_TRACE};
 use crate::{Vm, exceptions::TraceOrigin};
+
+/// About what the array of one frame takes: the array itself, a few entries
+/// and the array of the arguments.
+const FRAME_ARRAY_BYTES: usize = 400;
 
 pub(crate) struct DeferredTrace {
     frames: Cell<SmallVec<[TraceFrame; 1]>>,
     materialized: OnceCell<Option<Value>>,
+    /// Counts a long trace for `memory_limit`.
+    held: Option<Box<HeldTrace>>,
 }
 
 struct TraceFrame {
@@ -72,10 +79,32 @@ impl DeferredTrace {
                 }
             }
         }
+        let held = vm.hold_trace(depth - 1, size_of::<TraceFrame>());
         Some(Self {
             frames: Cell::new(frames),
             materialized: OnceCell::new(),
+            held,
         })
+    }
+
+    /// A long trace that is an array already.
+    #[cold]
+    pub(crate) fn hold_array(vm: &Vm, trace: &Value) -> Option<Self> {
+        let Value::Array(frames) = trace else {
+            return None;
+        };
+        Some(Self {
+            frames: Cell::default(),
+            held: Some(vm.hold_trace(frames.len(), FRAME_ARRAY_BYTES)?),
+            materialized: OnceCell::from(Some(trace.clone())),
+        })
+    }
+}
+
+impl Vm {
+    #[inline]
+    fn hold_trace(&self, frames: usize, bytes: usize) -> Option<Box<HeldTrace>> {
+        (frames >= LONG_TRACE).then(|| Box::new(self.call_stack.memory.hold_trace(frames * bytes)))
     }
 }
 
@@ -84,6 +113,9 @@ impl DeferredProperty for DeferredTrace {
         self.materialized.get_or_init(|| {
             let frames = self.frames.take();
             let len = frames.len();
+            if let Some(held) = &self.held {
+                held.resize(len * FRAME_ARRAY_BYTES);
+            }
             Some(Value::from(PhpArray::from_values(
                 frames.into_iter().map(|frame| {
                     let TraceFrame {
