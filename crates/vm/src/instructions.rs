@@ -183,7 +183,12 @@ impl Vm {
                 }
                 return Ok(exit);
             }
-            I::CheckType { local, ty } => self.check_local_type(local, ty)?,
+            I::CheckType { local, ty } => {
+                if self.default_needs_text(local, ty) {
+                    return Ok(Some(BatchExit::Instruction(instruction)));
+                }
+                self.check_local_type(local, ty)?;
+            }
             I::IncDecLocal { mode, dst, local } => self.execute_inc_dec(mode, dst, local)?,
             I::IncLocalJump {
                 local,

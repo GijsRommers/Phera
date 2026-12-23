@@ -267,6 +267,11 @@ impl Vm {
                 return Ok(DispatchResult::Continue);
             }
             match instruction {
+                // `function f(string $name = new Name)` with `__toString()`.
+                Instruction::CheckType { local, .. } => {
+                    let text = self.coerce_stringable(self.get(local)).await?;
+                    self.assign_local(local, text)?;
+                }
                 Instruction::ArraySpread { array, src } => {
                     self.spread_traversable(
                         src,

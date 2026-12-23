@@ -21,6 +21,16 @@ pub(crate) struct TraceOptions {
     pub(crate) limit: usize,
 }
 
+/// Whether a built-in waits below this frame for its result.
+fn has_native_caller(callee: &FrameView<'_>) -> bool {
+    callee
+        .extras
+        .property_hook
+        .as_deref()
+        .and_then(crate::property_hook_continuation::HookContinuation::native_trace)
+        .is_some()
+}
+
 impl Vm {
     /// Capture before a user error handler runs, or before fatal unwinding releases frames.
     pub(crate) fn fatal_trace(
@@ -133,6 +143,28 @@ impl Vm {
         }
     }
 
+    /// The PHP code that called the running function. None when a built-in or
+    /// the runtime itself called it: a trace says "[internal function]".
+    pub(crate) fn calling_frame(&self) -> Option<FrameView<'_>> {
+        let depth = self.call_stack.depth().checked_sub(1)?;
+        let callee = self.frame_at(depth)?;
+        let warning = self
+            .error_handlers
+            .warning_site
+            .as_ref()
+            .is_some_and(|site| site.boundary == depth);
+        let callback = self
+            .native_callback_sites
+            .last()
+            .is_some_and(|site| site.boundary == depth);
+        let from_shutdown = self.request_end.shutting_down && depth == 1;
+        let internal = warning || callback || from_shutdown || has_native_caller(&callee);
+        depth
+            .checked_sub(1)
+            .and_then(|caller| self.frame_at(caller))
+            .filter(|_| !internal)
+    }
+
     fn trace_frames<const GENERATORS: bool>(
         &mut self,
         mut trace: PhpArray,
@@ -176,12 +208,7 @@ impl Vm {
                 .checked_sub(1)
                 .and_then(|index| self.native_callback_sites.get(index))
                 .filter(|site| site.boundary == depth);
-            let suspended_native = callee
-                .extras
-                .property_hook
-                .as_deref()
-                .and_then(crate::property_hook_continuation::HookContinuation::native_trace)
-                .is_some();
+            let suspended_native = has_native_caller(&callee);
             // At the end of the request PHP calls destructors from no code
             // at all: "[internal function]".
             let from_shutdown = self.request_end.shutting_down && depth == 1;
