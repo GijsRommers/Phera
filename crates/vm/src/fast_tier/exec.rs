@@ -5441,7 +5441,7 @@ pub(crate) fn run_fast(
                                 YIELD_AFTER_STEPS * 4,
                                 has_heap: callee_has_heap,
                                 this: (callee_this_slot, callee_this_borrowed),
-                                kind: if callee_this_slot != u32::MAX { CallKind::Method } else { CallKind::Function },
+                                kind: CallKind::Method,
                                 constructor: callee_is_constructor,
                             );
                         }
