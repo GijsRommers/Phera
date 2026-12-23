@@ -81,7 +81,7 @@ pub enum Prepared {
     },
     /// Native binds to an unnamed statement, `Pdo\Pgsql::ATTR_DISABLE_PREPARES`.
     PostgresUnnamed,
-    Mysql(mysql_async::Statement),
+    Mysql(mysql::Statement),
     /// A live SQLite statement on its database's thread; see `sqlite`.
     Sqlite(std::rc::Rc<phera_sqlite::Statement>),
 }
