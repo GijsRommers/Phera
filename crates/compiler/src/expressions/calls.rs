@@ -55,9 +55,15 @@ impl Compiler<'_> {
             .as_deref()
             .unwrap_or(&resolved)
             .eq_ignore_ascii_case("assert");
-        let call = Instruction::StartCall {
-            name: resolved,
-            fallback,
+        let call = match fallback {
+            Some(fallback) => Instruction::StartCall {
+                name: resolved,
+                fallback: Some(self.called_name(fallback, arguments)),
+            },
+            None => Instruction::StartCall {
+                name: self.called_name(resolved, arguments),
+                fallback: None,
+            },
         };
         if assertion
             && self
@@ -69,6 +75,26 @@ impl Compiler<'_> {
         }
         self.emit(call, line);
         self.compile_arguments(arguments, line)
+    }
+
+    /// The name a call to the global function `name` looks up. PHP compiles
+    /// `min($a, $b)` and `max($a, $b)` into a function of their own, which
+    /// chooses differently between equal values.
+    pub(super) fn called_name(&self, mut name: String, arguments: &ast::Arguments) -> String {
+        if let ast::Arguments::List(arguments) = arguments
+            && arguments.len() == 2
+            && ["min", "max"]
+                .iter()
+                .any(|known| name.trim_start_matches('\\').eq_ignore_ascii_case(known))
+            && super::call_results::is_compiled_away(&name, arguments)
+        {
+            name.push_str(phera_source::TWO_ARGUMENTS);
+            let known = |native: &crate::NativeFunctions<'_>| (native.lookup)(&name).is_some();
+            if !self.native_functions.is_some_and(known) {
+                name.truncate(name.len() - phera_source::TWO_ARGUMENTS.len());
+            }
+        }
+        name
     }
 
     fn compile_assertion(

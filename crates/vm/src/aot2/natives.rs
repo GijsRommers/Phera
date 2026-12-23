@@ -239,6 +239,15 @@ pub fn native_facts(registry: &Registry) -> Vec<NativeFacts> {
             returns: UNKNOWN,
         });
     }
+    // Compiled code calls these by a name of their own.
+    for entry in registry.two_argument_functions() {
+        facts.push(NativeFacts {
+            name: format!("{}{}", entry.name, phera_source::TWO_ARGUMENTS),
+            frameless: false,
+            references: 0,
+            returns: UNKNOWN,
+        });
+    }
     facts
 }
 

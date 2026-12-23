@@ -570,7 +570,7 @@ impl Vm {
             if let Some(function) = self.function_table.get(&lower) {
                 return Some(Target::Php(function));
             }
-            if let Some(entry) = self.registry.get_folded_function(&lower) {
+            if let Some(entry) = self.registry.get_called_function(&lower) {
                 return Some(Target::Native(entry.id));
             }
             if let Some(intrinsic) = Intrinsic::resolve_folded(&lower) {

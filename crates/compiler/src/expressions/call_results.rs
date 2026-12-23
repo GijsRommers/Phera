@@ -58,7 +58,7 @@ impl Compiler<'_> {
 
 /// Whether PHP 8.5 compiles a positional call of the global function `name`
 /// with these arguments into something other than a call with a frame.
-fn is_compiled_away(name: &str, arguments: &[Argument]) -> bool {
+pub(super) fn is_compiled_away(name: &str, arguments: &[Argument]) -> bool {
     if arguments
         .iter()
         .any(|argument| argument.spread || argument.name.is_some())
