@@ -75,6 +75,11 @@ impl StaticProperty {
         })
     }
 
+    /// Whether the declaration is registered for references to the cell.
+    pub(crate) fn is_tracked(&self) -> bool {
+        self.binding.borrow().is_some()
+    }
+
     pub(crate) fn track(&self, table: &Rc<RefCell<ReferenceHolders>>, property: &PropertyDefault) {
         if self.binding.borrow().is_none() {
             let binding = ReferenceHolders::bind(
@@ -233,8 +238,8 @@ impl ReferenceHolders {
         Self::bind_object_property(table, object, key, reference, property)
     }
 
-    /// Deserialization has already looked up the declaration for this key.
-    pub(crate) fn track_serialized_property(
+    /// [`Self::track_object`] for a caller that has looked up the declaration.
+    pub(crate) fn track_declared(
         table: &Rc<RefCell<Self>>,
         object: &Rc<Object>,
         key: &ArrayKey,

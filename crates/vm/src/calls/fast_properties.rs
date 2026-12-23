@@ -122,9 +122,6 @@ impl Machine<'_> {
         }
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let table = class.property_table();
-        if table.has_native_props() {
-            return None;
-        }
         let key = self.code.unit_prop_key(function, name);
         let packed = table.resolve(key, scope)?;
         if !packed.visible_to(scope, self.classes) {
@@ -273,6 +270,11 @@ impl Machine<'_> {
                 let Some(root) = properties.slot(slot) else {
                     return quiet_null.then_some(Value::Null);
                 };
+                // `array_pop($this->list)` leaves the property a reference.
+                if let Value::Reference(cell) = root {
+                    let root = cell.try_borrow().ok()?;
+                    return self.walk_array_indices(position, &root, index_steps, quiet);
+                }
                 self.walk_array_indices(position, root, index_steps, quiet)
             })
             .flatten()
@@ -289,14 +291,17 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let mut current = root;
         let base = position.frame.base();
-        for step in steps {
+        for (at, step) in steps.iter().enumerate() {
             let PathStep::Index(register) = *step else {
                 return None;
             };
             let key = self.registers.array_key_at(base + register.index())?;
             match current {
                 Value::Array(array) => match key.get(array) {
-                    Some(Value::Reference(_)) => return None,
+                    Some(Value::Reference(cell)) => {
+                        let held = cell.try_borrow().ok()?;
+                        return self.walk_array_indices(position, &held, &steps[at + 1..], quiet);
+                    }
                     Some(element) => current = element,
                     None if quiet => return Some(Value::Null),
                     None => return None,
@@ -305,6 +310,7 @@ impl Machine<'_> {
                 _ => return None,
             }
         }
+        // Only the root can be a reference with no step below it.
         if current.is_reference() {
             return None;
         }
@@ -1243,7 +1249,7 @@ impl Machine<'_> {
         let table = class.property_table();
         let key = self.code.unit_prop_key(position.frame.function, name);
         let Some(packed) = table
-            .resolve_declared(key, scope)
+            .resolve(key, scope)
             .filter(|packed| packed.visible_to(scope, self.classes))
         else {
             return self.write_dynamic_prop_named(position, object, name, scope, value);
@@ -1355,72 +1361,26 @@ impl Machine<'_> {
         write_dynamic_key(object, array_key, value)
     }
 
-    /// Write an element of an array held in a declared property (single or chained:
-    /// `$this->items[$k] = $v`, `$this->a->items[$k] = $v`, `$this->a->items[] = $v`).
-    pub(super) fn write_property_element_fast(
+    /// `$this->values[$object] = $value` of a `WeakMap` property, single or
+    /// chained.
+    pub(super) fn write_native_property_element(
         &self,
         position: Position,
-        base: PathBase,
-        steps: &[PathStep],
+        path: &phera_bytecode::Path,
         value: Value,
     ) -> Option<Option<Value>> {
-        // Find the last `Step::Property` followed exclusively by `Index`/`Append` steps.
-        let prop_pos = steps
+        let steps = path.steps.as_slice();
+        let property = steps
             .iter()
             .rposition(|step| matches!(step, PathStep::Property(_)))?;
-        let PathStep::Property(prop_name) = steps[prop_pos] else {
+        let PathStep::Property(name) = *steps.get(property)? else {
             return None;
         };
-        let tail = &steps[prop_pos + 1..];
-        if tail.is_empty() {
-            return None;
-        }
+        let below = steps.get(property + 1..)?;
         let scope = self.caller_scope_index(position);
-        let prefix = &steps[..prop_pos];
-        let owned_target;
-        let target: &Object = if prefix.is_empty() {
-            self.property_object(position, base)?
-        } else {
-            owned_target = self.resolve_target_object(position, base, prefix, scope)?;
-            &owned_target
-        };
-        let mut value = Some(value);
-        if let Some(keys) = self.write_keys(position, tail)
-            && let Some((_, packed)) = self.resolve_prop(position, target, prop_name, scope)
-            && packed.is_plain_writable()
-            && packed.allows_array()
-        {
-            let slot = packed.slot();
-            let written = target
-                .update(|properties| {
-                    properties.layout()?;
-                    let Some(Value::Array(array)) = properties.slot_mut(slot) else {
-                        return None;
-                    };
-                    if !crate::element_writes::writable_creating(
-                        array,
-                        keys.as_slice(),
-                        keys.target,
-                    ) {
-                        return None;
-                    }
-                    crate::element_writes::write_creating(
-                        array,
-                        keys.as_slice(),
-                        keys.target,
-                        value.take()?,
-                    )
-                })
-                .flatten();
-            if written.is_some() {
-                return written;
-            }
-        }
-        // `$this->values[$object] = $value` of a `WeakMap` property.
-        if self.classes.has_dimensions {
-            return self.write_native_elements(position, target, prop_name, tail, value?);
-        }
-        None
+        let holder =
+            self.resolve_target_object(position, path.base, steps.get(..property)?, scope)?;
+        self.write_native_elements(position, &holder, name, below, value)
     }
 
     /// `IncDecPath` of one declared integer property (single or chained).
@@ -1550,7 +1510,7 @@ impl PropertyWriter<'_> {
         };
         let table = class.property_table();
         table
-            .resolve_declared(key, scope)
+            .resolve(key, scope)
             .filter(|packed| packed.visible_to(scope, self.classes))
             .is_some_and(|packed| self.write(object, (table, packed), scope, value))
     }
@@ -1643,9 +1603,6 @@ pub(crate) fn read_computed_property(
 ) -> Option<Value> {
     let class = object.class.as_any().downcast_ref::<Class>()?;
     let table = class.property_table();
-    if table.has_native_props() {
-        return None;
-    }
     let scope_name = scope.map(|scope| classes.class(scope).name.as_str());
     let Some(slot) = class.instance_property_named(name, scope_name) else {
         if !table.allows_dynamic_read() {

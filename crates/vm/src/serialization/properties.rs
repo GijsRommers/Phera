@@ -170,7 +170,7 @@ impl Vm {
                 value.clone()
             };
             if let Value::Reference(cell) = &value {
-                crate::reference_holders::ReferenceHolders::track_serialized_property(
+                crate::reference_holders::ReferenceHolders::track_declared(
                     &self.property_references,
                     object,
                     &key,

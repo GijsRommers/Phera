@@ -180,19 +180,25 @@ impl Vm {
 impl Vm {
     /// A cell with no external aliases can collapse back into its owning property.
     pub(crate) fn release_property_reference(&self, reference: Rc<RefCell<Value>>) {
-        if Rc::strong_count(&reference) != 2 {
-            return;
-        }
-        let holder = self
-            .property_references
-            .borrow()
-            .sole_object_holder(&reference);
-        if let Some((object, key)) = holder
-            && let Ok(value) = reference.try_borrow()
-        {
-            crate::property_storage::write(&object, key.clone(), value.clone());
-            crate::reference_holders::ReferenceHolders::untrack_object(&object, &key);
-        }
+        release_property_reference(&self.property_references, reference);
+    }
+}
+
+/// Lets go of a handle on `reference`. When only the property that declares
+/// its type is left holding it, the property gets the value back.
+pub(crate) fn release_property_reference(
+    holders: &RefCell<crate::reference_holders::ReferenceHolders>,
+    reference: Rc<RefCell<Value>>,
+) {
+    if Rc::strong_count(&reference) != 2 {
+        return;
+    }
+    let holder = holders.borrow().sole_object_holder(&reference);
+    if let Some((object, key)) = holder
+        && let Ok(value) = reference.try_borrow()
+    {
+        crate::property_storage::write(&object, key.clone(), value.clone());
+        crate::reference_holders::ReferenceHolders::untrack_object(&object, &key);
     }
 }
 

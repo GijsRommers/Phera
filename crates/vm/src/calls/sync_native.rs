@@ -881,14 +881,14 @@ pub(crate) fn accepts_lean_window(
 /// `array_pop(array &$array)` a variable that holds an array. Every other
 /// argument must be of a type its parameter takes as it is.
 ///
-/// The variadic parameter of a function without by-reference parameters
-/// (`array_merge(array ...$arrays)`) takes each argument past the others
-/// by the same rule, read as a plain parameter of its type, as
+/// A by-value variadic parameter (`array_merge(array ...$arrays)`,
+/// `array_push(array &$array, mixed ...$values)`) takes each argument past
+/// the others by the same rule, read as a plain parameter of its type, as
 /// `CallNativeDirect` passes them (see `NativeLink`).
 fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> bool {
     let variadic = parameters
         .last()
-        .filter(|last| last.variadic && parameters.iter().all(|parameter| !parameter.by_ref))
+        .filter(|last| last.variadic && !last.by_ref)
         .map(|last| {
             let mut parameter = *last;
             parameter.variadic = false;

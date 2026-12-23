@@ -1,0 +1,446 @@
+//! Locals that hold a PHP reference, in the interpreter loop.
+//!
+//! ```php
+//! function add(array &$list, $value) {
+//!     $list[] = $value;             // AppendLocal through the reference
+//!     return count($list);          // BuiltinUnary of what it holds
+//! }
+//! array_pop($rows);                 // leaves `$rows` a reference
+//! foreach ($rows as &$row) { ... }  // a reference to each element
+//! ```
+//!
+//! A by-reference call or loop leaves a reference in the variable it was
+//! given. Once nothing else holds that reference the variable is a plain
+//! one again to PHP code, and [`Machine::dissolve_operands`] makes it one,
+//! so the loop's own steps work on it. While it is shared, reads and writes
+//! go through it here.
+//!
+//! None of this runs PHP code. A value that a typed property's reference
+//! has to check, and everything that warns or throws, answers
+//! [`Step::Slow`] with nothing changed, and the VM does the whole of it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use phera_bytecode::{BuiltinUnary, Instruction, IterId, PathBase, PathId, Reg, Target};
+use phera_value::{ArrayKey, Value};
+
+use crate::AccessPath;
+use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::fast_places::as_reference;
+use crate::calls::frame::{Frame, IteratorState, TraversalMode};
+use crate::fast::{ScalarStep, duplicate, scalar_step};
+use crate::fast_values::value_step_on_window;
+use crate::typed_references::{dissolve, is_sole, release_property_reference};
+
+impl Machine<'_> {
+    /// Turns the references nothing else holds in the registers that
+    /// `instruction` reads or assigns back into plain values. Whether there
+    /// was one: the instruction, which changed nothing, is then tried again.
+    ///
+    /// Only for instructions that take a reference as the value it holds;
+    /// one that wants the reference itself must find it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn dissolve_operands(&mut self, instruction: &Instruction, frame: Frame) -> bool {
+        use Instruction as I;
+        let registers = match *instruction {
+            I::Assign { local, src }
+            | I::AssignTake { local, src }
+            | I::AssignOp { local, src, .. }
+            | I::AssignOpTake { local, src, .. }
+            | I::AppendLocal { local, src } => [Some(local), Some(src)],
+            I::AssignConst { local, .. }
+            | I::IncDecLocal { local, .. }
+            | I::IncLocalJump { local, .. } => [Some(local), None],
+            I::BuiltinUnary { src, .. }
+            | I::NamespacedBuiltin { src, .. }
+            | I::Unary { src, .. }
+            | I::Cast { src, .. }
+            | I::IterStart { src, .. } => [Some(src), None],
+            I::Binary { lhs, rhs, .. }
+            | I::BinaryBranch { lhs, rhs, .. }
+            | I::BinaryBranchIf { lhs, rhs, .. } => [Some(lhs), Some(rhs)],
+            I::BinaryInt { lhs, .. }
+            | I::BinaryIntBranch { lhs, .. }
+            | I::BinaryIntBranchIf { lhs, .. } => [Some(lhs), None],
+            I::FetchIndex { base, index, .. } => [Some(base), Some(index)],
+            I::JumpIf { condition, .. } | I::JumpIfNot { condition, .. } => [Some(condition), None],
+            _ => return false,
+        };
+        let mut dissolved = false;
+        for register in registers.into_iter().flatten() {
+            if let Some(Some(value)) = self.registers.slot_mut_at(frame.base() + register.index())
+                && matches!(value, Value::Reference(cell) if is_sole(cell))
+            {
+                dissolved |= dissolve(value);
+            }
+        }
+        dissolved
+    }
+
+    /// The reference in `register` of the running frame.
+    fn reference_in(&self, position: Position, register: Reg) -> Option<&Rc<RefCell<Value>>> {
+        match self
+            .registers
+            .stored_at(position.frame.base() + register.index())?
+        {
+            Some(Value::Reference(cell)) => Some(cell),
+            _ => None,
+        }
+    }
+
+    /// `$list[] = $value` where `$list` is a reference to an array. It stays
+    /// an array, so no declared type of the reference has to be asked.
+    pub(super) fn append_through_reference(
+        &mut self,
+        position: Position,
+        local: Reg,
+        source: Reg,
+    ) -> Step {
+        let base = position.frame.base();
+        let value = match self.registers.stored_at(base + source.index()) {
+            Some(Some(value)) => duplicate(&value.deref()),
+            _ => return Step::Slow,
+        };
+        let appended = self.registers.update_array(base + local.index(), |array| {
+            Rc::make_mut(array).push(value).is_ok()
+        });
+        match appended {
+            Some(true) => Step::Done(position.ip),
+            _ => Step::Slow,
+        }
+    }
+
+    /// A one-argument built-in (`count($list)`) of what a reference holds.
+    pub(super) fn builtin_through_reference<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (operation, destination, source): (BuiltinUnary, Reg, Reg),
+    ) -> Step {
+        let answer = self
+            .reference_in(position, source)
+            .and_then(|cell| cell.try_borrow().ok())
+            .and_then(|value| crate::builtin_calls::builtin_value(operation, &value));
+        match answer {
+            Some(answer) => self.store_quiet::<GUARDED>(position, destination, answer),
+            None => Step::Slow,
+        }
+    }
+
+    /// `JumpIf` and `JumpIfNot` on what a reference holds.
+    pub(super) fn branch_on_reference(
+        &self,
+        position: Position,
+        condition: Reg,
+        target: Target,
+        when: bool,
+    ) -> Step {
+        // Leave backward edges to the VM's work counter.
+        if target.index() < position.ip {
+            return Step::Slow;
+        }
+        let truthy = self
+            .reference_in(position, condition)
+            .and_then(|cell| cell.try_borrow().ok())
+            // PHP warns about NaN as a condition.
+            .filter(|value| !matches!(&**value, Value::Double(number) if number.get().is_nan()))
+            .map(|value| phera_value::to_bool(&value));
+        match truthy {
+            Some(truthy) if truthy == when => Step::Done(target.index()),
+            Some(_) => Step::Done(position.ip),
+            None => Step::Slow,
+        }
+    }
+
+    /// `$total += $n`, `$text .= $part` and `$n++` on a local that is a
+    /// reference: the value comes into the local while the ordinary step
+    /// runs on it, which runs no PHP code, and goes back.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn operate_through_reference<const GUARDED: bool>(
+        &mut self,
+        instruction: &Instruction,
+        position: Position,
+    ) -> Step {
+        let (local, source) = match *instruction {
+            Instruction::AssignOp { local, src, .. }
+            | Instruction::AssignOpTake { local, src, .. } => (local, Some(src)),
+            Instruction::IncDecLocal { local, .. } => (local, None),
+            _ => return Step::Slow,
+        };
+        let Some(cell) = self.unconstrained_reference(position, local) else {
+            return Step::Slow;
+        };
+        // The right operand would find the cell empty.
+        if source
+            .filter(|source| *source != local)
+            .and_then(|source| self.reference_in(position, source))
+            .is_some_and(|other| Rc::ptr_eq(other, &cell))
+        {
+            return Step::Slow;
+        }
+        let Ok(value) = cell
+            .try_borrow_mut()
+            .map(|mut held| std::mem::take(&mut *held))
+        else {
+            return Step::Slow;
+        };
+        let slot = position.frame.base() + local.index();
+        self.registers.put(slot, value);
+        let mut ip = position.ip;
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        let step = match scalar_step::<GUARDED, _>(instruction, slots, &mut ip) {
+            ScalarStep::Fallback => value_step_on_window::<GUARDED>(instruction, slots, ip).0,
+            done => done,
+        };
+        cell.replace(self.registers.take(slot));
+        self.registers.put_empty(slot, Value::Reference(cell));
+        match step {
+            ScalarStep::Fallback => Step::Slow,
+            ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
+        }
+    }
+
+    /// The reference in `local`, unless a typed property has to check what
+    /// is written to it.
+    fn unconstrained_reference(
+        &self,
+        position: Position,
+        local: Reg,
+    ) -> Option<Rc<RefCell<Value>>> {
+        let cell = self.reference_in(position, local)?;
+        let holders = self.property_references.borrow();
+        (!holders
+            .constraints
+            .contains_key(&(Rc::as_ptr(cell) as usize)))
+        .then(|| cell.clone())
+    }
+
+    /// `Assign`, or `AssignTake`, to a local that is a reference.
+    pub(super) fn assign_through_reference(
+        &mut self,
+        position: Position,
+        local: Reg,
+        source: Reg,
+        take: bool,
+    ) -> Step {
+        let from = position.frame.base() + source.index();
+        let value = match self.registers.stored_at(from) {
+            Some(Some(value)) => duplicate(&value.deref()),
+            _ => return Step::Slow,
+        };
+        let step = self.store_through_reference(position, local, value);
+        if take && matches!(step, Step::Done(_)) {
+            self.release_register(from);
+        }
+        step
+    }
+
+    /// Stores `value` in the reference that `local` holds, as the VM's
+    /// `Assign` does. A `foreach` by reference over the same variable starts
+    /// again. The guarded loop looks for a destructor that became due after
+    /// every step, so what the reference held can go here.
+    pub(super) fn store_through_reference(
+        &mut self,
+        position: Position,
+        local: Reg,
+        value: Value,
+    ) -> Step {
+        let Some(cell) = self.unconstrained_reference(position, local) else {
+            return Step::Slow;
+        };
+        let Ok(old) = cell
+            .try_borrow_mut()
+            .map(|mut held| std::mem::replace(&mut *held, value))
+        else {
+            return Step::Slow;
+        };
+        if position.frame.has_iterators() {
+            let subject = Value::Reference(cell);
+            let count = self.code.facts(position.frame.function).registers as usize;
+            let registers = self.registers.window(position.frame.base(), count);
+            if let Some(iterators) = self.stack.current_iterators_present() {
+                iterators.restart_for(&subject, registers);
+            }
+        }
+        drop(old);
+        Step::Done(position.ip)
+    }
+
+    /// `unset($name)` of a whole local.
+    pub(super) fn unset_variable(&mut self, position: Position, path: PathId) -> Step {
+        let function = self.code.function(position.frame.function);
+        let Some(path) = function.paths.get(path.index()) else {
+            return Step::Slow;
+        };
+        let (PathBase::Register(local), []) = (path.base, path.steps.as_slice()) else {
+            return Step::Slow;
+        };
+        if !self.locals_are_registers(position) {
+            return Step::Slow;
+        }
+        self.release_register(position.frame.base() + local.index());
+        Step::Done(position.ip)
+    }
+
+    /// Empties a register, as the VM's `Clear` does: a typed property that
+    /// shared its reference with this register alone holds a value again.
+    fn release_register(&mut self, slot: usize) {
+        if let Some(Some(Value::Reference(cell))) =
+            self.registers.slot_mut_at(slot).map(Option::take)
+        {
+            release_property_reference(self.property_references, cell);
+        }
+    }
+
+    /// `IterStartReference` of a place that holds an array: `subject` gets a
+    /// reference to it, which the loop reads the array through every round.
+    #[inline(never)]
+    pub(super) fn start_reference_iteration(
+        &mut self,
+        position: Position,
+        (iterator, subject): (IterId, Reg),
+        path: PathId,
+    ) -> Step {
+        let Some(path) = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())
+        else {
+            return Step::Slow;
+        };
+        if !self.stack.current_iterators_mut().is_free(iterator.0) {
+            return Step::Slow;
+        }
+        let reference = match (path.base, path.steps.as_slice()) {
+            (PathBase::Register(local), []) => {
+                let holds_array = matches!(
+                    self.registers
+                        .stored_at(position.frame.base() + local.index()),
+                    Some(Some(value)) if value.deref().is_array()
+                );
+                match holds_array {
+                    true => self.local_reference(position, local),
+                    false => None,
+                }
+            }
+            _ => self.existing_reference_at(position, path),
+        };
+        let Some(reference) = reference else {
+            return Step::Slow;
+        };
+        if !reference.deref().is_array() {
+            return Step::Slow;
+        }
+        self.registers
+            .put(position.frame.base() + subject.index(), reference);
+        self.stack.current_iterators_mut().insert(
+            iterator.0,
+            IteratorState {
+                snapshot: None,
+                traversal: None,
+                traversal_mode: TraversalMode::Value,
+                property_hooks: None,
+                source: Some(AccessPath::local(subject)),
+                position: None,
+                started: false,
+                bulk_resume: false,
+            },
+        );
+        Step::Switched(position.ip)
+    }
+
+    /// `IterNext` and `IterNextKeyed` of such a loop: the next element
+    /// becomes a reference, and `value` gets another handle on it.
+    #[inline(never)]
+    pub(super) fn next_reference(
+        &mut self,
+        position: Position,
+        iterator: IterId,
+        (key, value): (Option<Reg>, Reg),
+        end: Target,
+    ) -> Step {
+        let base = position.frame.base();
+        // The compiler gives such a loop registers of its own; a variable
+        // would be assigned, not replaced.
+        let locals = self.code.function(position.frame.function).locals.len();
+        if value.index() < locals || key.is_some_and(|key| key.index() < locals) {
+            return Step::Slow;
+        }
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|iterators| iterators.get_mut(iterator.0))
+        else {
+            return Step::Slow;
+        };
+        if state.traversal.is_some() || state.property_hooks.is_some() {
+            return Step::Slow;
+        }
+        let Some(subject) = state.source.as_ref().and_then(AccessPath::local_register) else {
+            return Step::Slow;
+        };
+        let subject = base + subject.index();
+        let entry = {
+            let Some(Some(Value::Reference(cell))) = self.registers.stored_at(subject) else {
+                return Step::Slow;
+            };
+            let Ok(mut held) = cell.try_borrow_mut() else {
+                return Step::Slow;
+            };
+            let Value::Array(array) = &mut *held else {
+                return Step::Slow;
+            };
+            let next = match (state.started, state.position) {
+                (true, Some(at)) => array.next_position(at),
+                (true, None) => None,
+                (false, _) => array.first_position(),
+            };
+            state.started = true;
+            state.position = next;
+            next.and_then(|at| {
+                let (key, element) = Rc::make_mut(array).entry_at_mut(at)?;
+                Some((key, as_reference(element)))
+            })
+        };
+        let Some((element_key, element)) = entry else {
+            state.source = None;
+            self.release_register(subject);
+            return Step::Done(end.index());
+        };
+        if let Some(key) = key {
+            let element_key = match element_key {
+                ArrayKey::Int(integer) => Value::Int(integer),
+                ArrayKey::Interned(string) => Value::InternedStr(string),
+                ArrayKey::String(string) => Value::String(string),
+            };
+            self.registers.put(base + key.index(), element_key);
+        }
+        self.registers.put(base + value.index(), element);
+        Step::Done(position.ip)
+    }
+
+    /// `IterEnd` of such a loop left before its last element.
+    pub(super) fn end_reference_iteration(&mut self, position: Position, iterator: IterId) -> Step {
+        let Some(iterators) = self.stack.current_iterators_present() else {
+            return Step::Slow;
+        };
+        let Some(subject) = iterators.get_mut(iterator.0).and_then(|state| {
+            if state.traversal.is_some() || state.property_hooks.is_some() {
+                return None;
+            }
+            state.source.as_ref()?.local_register()
+        }) else {
+            return Step::Slow;
+        };
+        iterators.remove(&iterator.0);
+        self.release_register(position.frame.base() + subject.index());
+        self.stack.settle_iterators();
+        if let Some(frame) = self.stack.current_mut() {
+            frame.set_ip(position.ip);
+        }
+        Step::Switched(position.ip)
+    }
+}

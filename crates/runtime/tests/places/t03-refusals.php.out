@@ -1,0 +1,197 @@
+magic push: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+get a
+1
+magic push: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+get a
+1
+magic push: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+get a
+1
+magic pop: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+1
+magic pop: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+1
+magic pop: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+1
+magic unset: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+1
+magic unset: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+1
+magic unset: get a
+[8] Indirect modification of overloaded property Magic::$a has no effect
+1
+magic ref: &get gone
+&get x
+magic ref: TypeError array_push(): Argument #1 ($array) must be of type array, null given @57
+magic ref: &get gone
+&get x
+magic ref: TypeError array_push(): Argument #1 ($array) must be of type array, null given @57
+magic ref: &get gone
+&get x
+magic ref: TypeError array_push(): Argument #1 ($array) must be of type array, null given @57
+hook push: hook push: Error Indirect modification of Hooked::$both is not allowed @59
+hook push: hook push: Error Indirect modification of Hooked::$both is not allowed @59
+hook push: hook push: Error Indirect modification of Hooked::$both is not allowed @59
+hook pop: hook pop: Error Indirect modification of Hooked::$both is not allowed @60
+hook pop: hook pop: Error Indirect modification of Hooked::$both is not allowed @60
+hook pop: hook pop: Error Indirect modification of Hooked::$both is not allowed @60
+set-only read: set only
+[[1],1,1,false,[0]]
+set-only read: set only
+[[0],1,0,false,[1]]
+set-only read: set only
+[[1],1,1,false,[2]]
+set-only push: set-only push: Error Indirect modification of Hooked::$setOnly is not allowed @62
+set-only push: set-only push: Error Indirect modification of Hooked::$setOnly is not allowed @62
+set-only push: set-only push: Error Indirect modification of Hooked::$setOnly is not allowed @62
+set-only pop: set-only pop: Error Indirect modification of Hooked::$setOnly is not allowed @63
+set-only pop: set-only pop: Error Indirect modification of Hooked::$setOnly is not allowed @63
+set-only pop: set-only pop: Error Indirect modification of Hooked::$setOnly is not allowed @63
+ref get: &get
+&get
+[1,0,"r"]
+ref get: &get
+&get
+[1,0,"r",1,"r"]
+ref get: &get
+&get
+[1,0,"r",1,"r",2,"r"]
+readonly push: readonly push: Error Cannot indirectly modify readonly property Limits::$ro @66
+readonly push: readonly push: Error Cannot indirectly modify readonly property Limits::$ro @66
+readonly push: readonly push: Error Cannot indirectly modify readonly property Limits::$ro @66
+readonly pop: readonly pop: Error Cannot indirectly modify readonly property Limits::$ro @67
+readonly pop: readonly pop: Error Cannot indirectly modify readonly property Limits::$ro @67
+readonly pop: readonly pop: Error Cannot indirectly modify readonly property Limits::$ro @67
+readonly inside: readonly inside: Error Cannot indirectly modify readonly property Limits::$ro @49
+readonly inside: readonly inside: Error Cannot indirectly modify readonly property Limits::$ro @49
+readonly inside: readonly inside: Error Cannot indirectly modify readonly property Limits::$ro @49
+readonly unset: readonly unset: Error Cannot indirectly modify readonly property Limits::$ro @69
+readonly unset: readonly unset: Error Cannot indirectly modify readonly property Limits::$ro @69
+readonly unset: readonly unset: Error Cannot indirectly modify readonly property Limits::$ro @69
+private set push: private set push: Error Cannot indirectly modify private(set) property Limits::$ps from global scope @70
+private set push: private set push: Error Cannot indirectly modify private(set) property Limits::$ps from global scope @70
+private set push: private set push: Error Cannot indirectly modify private(set) property Limits::$ps from global scope @70
+private set pop: private set pop: Error Cannot indirectly modify private(set) property Limits::$ps from global scope @71
+private set pop: private set pop: Error Cannot indirectly modify private(set) property Limits::$ps from global scope @71
+private set pop: private set pop: Error Cannot indirectly modify private(set) property Limits::$ps from global scope @71
+private set inside: [1,2]
+private set inside: [1,2,2]
+private set inside: [1,2,2,2]
+uninitialized pop: uninitialized pop: Error Cannot access uninitialized non-nullable property Limits::$none by reference @73
+uninitialized pop: uninitialized pop: Error Cannot access uninitialized non-nullable property Limits::$none by reference @73
+uninitialized pop: uninitialized pop: Error Cannot access uninitialized non-nullable property Limits::$none by reference @73
+uninitialized add: uninitialized add: Error Cannot access uninitialized non-nullable property Limits::$none by reference @74
+uninitialized add: uninitialized add: Error Cannot access uninitialized non-nullable property Limits::$none by reference @74
+uninitialized add: uninitialized add: Error Cannot access uninitialized non-nullable property Limits::$none by reference @74
+uninitialized push: [1]
+uninitialized push: [1]
+uninitialized push: [1]
+uninitialized unset: false
+uninitialized unset: false
+uninitialized unset: false
+null: [0]
+null: [1]
+null: [2]
+null pop: null pop: TypeError array_pop(): Argument #1 ($array) must be of type array, null given @78
+null pop: null pop: TypeError array_pop(): Argument #1 ($array) must be of type array, null given @78
+null pop: null pop: TypeError array_pop(): Argument #1 ($array) must be of type array, null given @78
+string: string: Error [] operator not supported for strings @79
+string: string: Error [] operator not supported for strings @79
+string: string: Error [] operator not supported for strings @79
+string offset: [2] Only the first byte will be assigned to the string offset
+"xbc"
+string offset: [2] Only the first byte will be assigned to the string offset
+"xxc"
+string offset: [2] Only the first byte will be assigned to the string offset
+"xxx"
+string ref: string ref: Error Cannot create references to/from string offsets @81
+string ref: string ref: Error Cannot create references to/from string offsets @81
+string ref: string ref: Error Cannot create references to/from string offsets @81
+string unset: string unset: Error Cannot unset string offsets @82
+string unset: string unset: Error Cannot unset string offsets @82
+string unset: string unset: Error Cannot unset string offsets @82
+false: [8192] Automatic conversion of false to array is deprecated
+[8192] Automatic conversion of false to array is deprecated
+[1]
+false: [8192] Automatic conversion of false to array is deprecated
+[8192] Automatic conversion of false to array is deprecated
+[1]
+false: [8192] Automatic conversion of false to array is deprecated
+[8192] Automatic conversion of false to array is deprecated
+[1]
+int: int: Error Cannot use a scalar value as an array @84
+int: int: Error Cannot use a scalar value as an array @84
+int: int: Error Cannot use a scalar value as an array @84
+int unset: int unset: Error Cannot unset offset in a non-array variable @85
+int unset: int unset: Error Cannot unset offset in a non-array variable @85
+int unset: int unset: Error Cannot unset offset in a non-array variable @85
+ArrayAccess: [1,[1,0,"k"]]
+ArrayAccess: [2,[1,0,"k",1,"k"]]
+ArrayAccess: [3,[1,0,"k",1,"k",2,"k"]]
+hidden: hidden: Error Cannot access private property Limits::$hidden @87
+hidden: hidden: Error Cannot access private property Limits::$hidden @87
+hidden: hidden: Error Cannot access private property Limits::$hidden @87
+hidden push: hidden push: Error Cannot access private property Limits::$hidden @88
+hidden push: hidden push: Error Cannot access private property Limits::$hidden @88
+hidden push: hidden push: Error Cannot access private property Limits::$hidden @88
+static hidden: static hidden: Error Cannot access protected property Limits::$prot @89
+static hidden: static hidden: Error Cannot access protected property Limits::$prot @89
+static hidden: static hidden: Error Cannot access protected property Limits::$prot @89
+static later: static later: Error Cannot access uninitialized non-nullable property Limits::$later by reference @90
+static later: static later: Error Cannot access uninitialized non-nullable property Limits::$later by reference @90
+static later: static later: Error Cannot access uninitialized non-nullable property Limits::$later by reference @90
+static later push: [0]
+static later push: [0,1]
+static later push: [0,1,2]
+static none: static none: Error Access to undeclared static property Limits::$missing @92
+static none: static none: Error Access to undeclared static property Limits::$missing @92
+static none: static none: Error Access to undeclared static property Limits::$missing @92
+undefined: {"list":[1,2],"deep":{"a":[1]},"no":null}
+undefined: {"list":[1,2],"deep":{"a":[1]},"no":null}
+undefined: {"list":[1,2],"deep":{"a":[1]},"no":null}
+undefined declared class: [8192] Creation of dynamic property Limits::$undeclared is deprecated
+[1]
+undefined declared class: [1,1]
+undefined declared class: [1,1,1]
+overflow: overflow: Error Cannot add element to the array as the next element is already occupied @95
+overflow: overflow: Error Cannot add element to the array as the next element is already occupied @95
+overflow: overflow: Error Cannot add element to the array as the next element is already occupied @95
+bad key: bad key: TypeError Cannot access offset of type array on array @96
+bad key: bad key: TypeError Cannot access offset of type array on array @96
+bad key: bad key: TypeError Cannot access offset of type array on array @96
+odd keys: [8192] Implicit conversion from float 1.5 to int loses precision
+[8192] Using null as an array offset is deprecated, use an empty string instead
+[8192] Implicit conversion from float 1.7 to int loses precision
+{"":"n"}
+odd keys: [8192] Implicit conversion from float 1.5 to int loses precision
+[8192] Using null as an array offset is deprecated, use an empty string instead
+[8192] Implicit conversion from float 1.7 to int loses precision
+{"":"n"}
+odd keys: [8192] Implicit conversion from float 1.5 to int loses precision
+[8192] Using null as an array offset is deprecated, use an empty string instead
+[8192] Implicit conversion from float 1.7 to int loses precision
+{"":"n"}
+element of element: element of element: Error Cannot use a scalar value as an array @98
+element of element: element of element: Error Cannot use a scalar value as an array @98
+element of element: element of element: Error Cannot use a scalar value as an array @98
+unset below int: unset below int: Error Cannot unset offset in a non-array variable @99
+unset below int: unset below int: Error Cannot unset offset in a non-array variable @99
+unset below int: unset below int: Error Cannot unset offset in a non-array variable @99
+lazy: init
+0
+lazy: 1
+lazy: 2
+built-in parent: [[0],[1]]
+built-in parent: [[1],[1]]
+built-in parent: [[2],[1]]
+ArrayObject parent: [0]
+ArrayObject parent: [1]
+ArrayObject parent: [2]
