@@ -32,6 +32,13 @@ pub enum RequestCallback {
     Shutdown,
 }
 
+/// What [`Context::column_property`] found.
+pub enum ColumnProperty<'a> {
+    Stored(Option<Value>),
+    /// `__isset()` and `__get()`, or a hook, have to run.
+    Code(LocalFuture<'a, Result<Option<Value>, NativeError>>),
+}
+
 /// Properties provided to an inspection operation that may run PHP code.
 pub enum PropertyView {
     Snapshot(Rc<PhpArray>),
@@ -710,6 +717,16 @@ pub trait Context: NativeEnv {
     /// Whether a stored property exists and is visible to the current PHP caller.
     fn has_visible_property(&self, object: &Object, name: &str) -> bool {
         object.has(&phera_value::ArrayKey::str(name))
+    }
+
+    /// The property of a row of `array_column($rows, 'id')`, or none when the
+    /// calling code sees no such property.
+    fn column_property(
+        &mut self,
+        object: &Rc<Object>,
+        name: &crate::ArrayKey,
+    ) -> ColumnProperty<'_> {
+        ColumnProperty::Stored(object.get(name).map(|value| value.deref().clone()))
     }
 
     /// Whether the caller can return a `PropertyViewRequest` and resume later.

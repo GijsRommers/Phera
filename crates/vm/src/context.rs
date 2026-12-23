@@ -432,6 +432,14 @@ impl Context for Vm {
             .is_ok_and(|key| object.has(&key))
     }
 
+    fn column_property(
+        &mut self,
+        object: &std::rc::Rc<phera_value::Object>,
+        name: &phera_value::ArrayKey,
+    ) -> phera_extension_api::ColumnProperty<'_> {
+        self.column_property_of(object, name)
+    }
+
     fn property_view(
         &mut self,
         object: std::rc::Rc<phera_value::Object>,

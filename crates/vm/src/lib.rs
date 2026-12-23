@@ -57,6 +57,7 @@ mod closure_tests;
 mod closure_types;
 mod closures;
 mod code_table;
+mod column_properties;
 mod compile_failures;
 mod constant_listings;
 mod constant_table;

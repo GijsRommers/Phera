@@ -2,8 +2,8 @@
 //! `array_chunk`.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
-    PhpArray, Value, args,
+    ArrayKey, ColumnProperty, Context, FunctionEntry, LocalFuture, NativeEnv, NativeError,
+    NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use crate::arguments::required_array;
@@ -59,7 +59,7 @@ fn array_count_values(context: &mut dyn Context, arguments: &[Value]) -> NativeR
 /// array_column($rows, "name", "id"); // [3 => "a", 5 => "b"]
 /// array_column($rows, null, "id");   // [3 => [...], 5 => [...]]
 /// ```
-const ARRAY_COLUMN: FunctionEntry = FunctionEntry::sync(
+const ARRAY_COLUMN: FunctionEntry = FunctionEntry::asynchronous(
     "array_column",
     &[
         Param::new("array", ParamType::Array),
@@ -70,6 +70,20 @@ const ARRAY_COLUMN: FunctionEntry = FunctionEntry::sync(
     ],
     array_column,
 );
+
+/// Rows that are arrays run no PHP code, as `__get()` of an object does.
+pub(super) fn register_sync_selectors(registry: &mut phera_extension_api::Registry) {
+    registry.register_sync_selector("array_column", |slots| {
+        let Some(Some(Value::Array(rows))) = slots.first() else {
+            return None;
+        };
+        (!holds_objects(rows)).then_some(array_column_sync)
+    });
+}
+
+fn holds_objects(rows: &PhpArray) -> bool {
+    rows.values().any(|row| row.deref().is_object())
+}
 
 /// No index conversion can raise a diagnostic in the two-argument form
 /// with an ordinary column key. Leave coercion to argument validation.
@@ -85,7 +99,7 @@ pub(super) fn register_quiet(registry: &mut phera_extension_api::Registry) {
             }
             _ => return None,
         };
-        Some(column_list(rows, column.as_ref()))
+        (column.is_none() || !holds_objects(rows)).then(|| column_list(rows, column.as_ref()))
     });
 }
 
@@ -94,15 +108,75 @@ fn column_list(rows: &PhpArray, column: Option<&ArrayKey>) -> Value {
     Value::from(PhpArray::from_values(cells, rows.len()))
 }
 
-fn array_column(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let key_argument = |index: usize| -> Result<Option<ArrayKey>, NativeError> {
-        match args::value(arguments, index) {
-            Value::Null => Ok(None),
-            key => Ok(Some(ArrayKey::from_value(key)?)),
+fn key_argument(arguments: &[Value], index: usize) -> Result<Option<ArrayKey>, NativeError> {
+    match args::value(arguments, index) {
+        Value::Null => Ok(None),
+        key => Ok(Some(ArrayKey::from_value(key)?)),
+    }
+}
+
+fn array_column(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
+    Box::pin(async move {
+        let column = key_argument(&arguments, 1)?;
+        let index = key_argument(&arguments, 2)?;
+        let mut result = PhpArray::new();
+        for row in required_array(&arguments, 0).values() {
+            let Some(value) = row_value(context, row, column.as_ref()).await? else {
+                continue;
+            };
+            let key = match &index {
+                Some(index) => row_value(context, row, Some(index)).await?,
+                None => None,
+            };
+            add_row(context, &mut result, key, value)?;
         }
+        Ok(Value::from(result))
+    })
+}
+
+/// [`column_value`] of any row, also of an object.
+async fn row_value(
+    context: &mut dyn Context,
+    row: &Value,
+    key: Option<&ArrayKey>,
+) -> Result<Option<Value>, NativeError> {
+    let object = match (&*row.deref(), key) {
+        (Value::Object(object), Some(_)) => object.clone(),
+        _ => return Ok(column_value(row, key)),
     };
-    let column = key_argument(1)?;
-    let index = key_argument(2)?;
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    let value = match context.column_property(&object, key) {
+        ColumnProperty::Stored(value) => value,
+        ColumnProperty::Code(read) => read.await?,
+    };
+    Ok(value.map(|value| value.deref().clone()))
+}
+
+fn add_row(
+    context: &mut dyn Context,
+    result: &mut PhpArray,
+    key: Option<Value>,
+    value: Value,
+) -> Result<(), NativeError> {
+    match key {
+        Some(key) => {
+            result.insert(
+                ArrayKey::from_value_diag(&key, context.diagnostics())?,
+                value,
+            );
+        }
+        None => {
+            result.push(value)?;
+        }
+    }
+    Ok(())
+}
+
+fn array_column_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+    let column = key_argument(arguments, 1)?;
+    let index = key_argument(arguments, 2)?;
     let rows = required_array(arguments, 0);
     let Some(index) = index else {
         return Ok(column_list(rows, column.as_ref()));
@@ -112,15 +186,8 @@ fn array_column(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
         let Some(value) = column_value(row, column.as_ref()) else {
             continue;
         };
-        match column_value(row, Some(&index)) {
-            Some(key) => {
-                let key = ArrayKey::from_value_diag(&key, context.diagnostics())?;
-                result.insert(key, value);
-            }
-            None => {
-                result.push(value)?;
-            }
-        }
+        let key = column_value(row, Some(&index));
+        add_row(context, &mut result, key, value)?;
     }
     Ok(Value::from(result))
 }
@@ -144,7 +211,6 @@ fn column_value(row: &Value, key: Option<&ArrayKey>) -> Option<Value> {
             ArrayKey::Int(index) => array.get_int(*index),
             ArrayKey::String(name) => array.get_str(name),
         }?,
-        Value::Object(object) => return Some(object.get(key)?.deref().clone()),
         _ => return None,
     };
     Some(match value {

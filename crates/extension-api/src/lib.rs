@@ -42,8 +42,8 @@ pub use class::{
     SyncMethod, Visibility, WindowMethod,
 };
 pub use context::{
-    Context, GeneratorOperation, LocalFuture, NativeEnv, OutputDiagnostics, PropertyView,
-    RequestCallback, before_output, write_after_diagnostics,
+    ColumnProperty, Context, GeneratorOperation, LocalFuture, NativeEnv, OutputDiagnostics,
+    PropertyView, RequestCallback, before_output, write_after_diagnostics,
 };
 mod property_view_request;
 mod ready;

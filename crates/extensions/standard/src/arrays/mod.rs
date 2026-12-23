@@ -47,6 +47,7 @@ pub(crate) fn register(registry: &mut Registry) {
     keys::register_sync_selectors(registry);
     search::register_sync_selectors(registry);
     sets::register_sync_selectors(registry);
+    tables::register_sync_selectors(registry);
     tables::register_quiet(registry);
     let modules = [
         build::FUNCTIONS,
