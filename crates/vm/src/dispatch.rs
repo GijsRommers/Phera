@@ -71,14 +71,11 @@ impl Vm {
                     .await;
             }
 
-            Instruction::Echo { src } | Instruction::Cast { src, .. } => {
+            Instruction::Echo { src } => self.echo_converted(src).await?,
+            Instruction::Cast { dst, src, .. } => {
                 let value = self.get(src);
                 let string = self.stringify_value(&value).await?;
-                if let Instruction::Cast { dst, .. } = instruction {
-                    self.set(dst, Value::String(string));
-                } else {
-                    self.out(string.as_bytes());
-                }
+                self.set(dst, Value::String(string));
             }
             Instruction::Binary { dst, op, lhs, rhs } => {
                 let value = self

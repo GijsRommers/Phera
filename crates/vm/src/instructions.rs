@@ -366,7 +366,7 @@ impl Vm {
             I::Throw { source } => return Err(self.throw_operand(source)?),
 
             I::Echo { src } => {
-                if self.operand(src).is_object() {
+                if self.echo_runs_code(src) {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
                 self.echo_value(src)?;

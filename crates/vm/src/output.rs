@@ -25,6 +25,33 @@ impl Vm {
         })
     }
 
+    /// Whether PHP code can run before `echo` writes: `__toString()`, or an
+    /// error handler for the warning about an array or NAN.
+    pub(crate) fn echo_runs_code(&self, source: Reg) -> bool {
+        match &*self.operand(source) {
+            Value::Object(_) | Value::Array(_) => true,
+            Value::Double(number) => number.get().is_nan(),
+            _ => false,
+        }
+    }
+
+    /// `echo $array`: an error handler hears about the conversion before
+    /// `Array` is written. PHP writes it even when the handler throws.
+    pub(crate) async fn echo_converted(&mut self, source: Reg) -> Result<(), NativeError> {
+        let value = self.get(source);
+        let text = self.stringify_value(&value).await?;
+        let mut thrown = None;
+        if !self.error_handlers.pending.is_empty() {
+            match self.drain_output_diagnostics().await {
+                OutputDiagnostics::Ready => {}
+                OutputDiagnostics::WriteThenUnwind(error) => thrown = Some(error),
+                OutputDiagnostics::Stop(error) => return Err(error),
+            }
+        }
+        self.out(text.as_bytes());
+        thrown.map_or(Ok(()), Err)
+    }
+
     /// Implements PHP Echo semantics outside the dispatch loop.
     pub(crate) fn echo_value(&mut self, source: Reg) -> Result<(), NativeError> {
         // An interned string lives for the whole process, so its bytes go
