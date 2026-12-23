@@ -113,9 +113,10 @@ impl Vm {
             }
             Aot2Exit::Deopt { .. } => {
                 // The guard goes with the frame of the method.
-                match &mut self.aot2.lifted {
-                    Some(lifted) if self.aot2.answer.is_none() => lifted.guards_property(),
-                    _ => self.property_guards.truncate(guards),
+                if self.aot2.answer.is_some()
+                    || !self.mark_left_callee(|extras| extras.magic_guards = 1)
+                {
+                    self.property_guards.truncate(guards);
                 }
                 Some(exit)
             }
@@ -178,7 +179,13 @@ impl Vm {
         };
         let depth = self.call_stack.depth() + self.aot2.shadows.len();
         if depth >= self.frame_limit
-            || guarded(&self.property_guards, object, &key, PropertyHook::Get)
+            || guarded(
+                &self.property_guards,
+                object,
+                &key,
+                PropertyHook::Get,
+                self.classes.has_lazy_objects,
+            )
             || object.with_properties(|properties| {
                 let others = properties.others();
                 others.is_some_and(|others| others.get(&key).is_some())

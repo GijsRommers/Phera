@@ -79,6 +79,7 @@ pub(super) struct Recorded {
     /// How many arguments it was called with, if fewer than it has
     /// parameters and its caller's code does not say.
     passed: Option<u16>,
+    mark: Option<Mark>,
 }
 
 enum Held {
@@ -97,21 +98,8 @@ pub(super) struct Lifted {
     captures: Vec<PendingCapture>,
 }
 
-impl Lifted {
-    /// The lowest frame is a `__clone`, whose result is its `$this`.
-    pub(super) fn returns_this(&mut self) {
-        if let Some((_, extras)) = self.frames.first_mut() {
-            extras.get_or_insert_with(FrameExtras::new).returns_this = true;
-        }
-    }
-
-    /// The lowest frame is a `__get()`, which ends its guard.
-    pub(super) fn guards_property(&mut self) {
-        if let Some((_, extras)) = self.frames.first_mut() {
-            extras.get_or_insert_with(FrameExtras::new).magic_guards = 1;
-        }
-    }
-}
+/// Says more about a frame that is not on the call stack yet.
+type Mark = fn(&mut FrameExtras);
 
 /// The call instruction a frame stands at.
 pub(super) struct CallAt {
@@ -522,7 +510,27 @@ impl Vm {
             pending: deopt.pending,
             statics: deopt.statics,
             passed: None,
+            mark: None,
         });
+    }
+
+    /// The method a body called left, and its frame is among those that the
+    /// interpreter gets: `mark` says what this call of it does when it
+    /// returns. `false` when there is no such frame.
+    pub(super) fn mark_left_callee(&mut self, mark: Mark) -> bool {
+        if let Some(outermost) = self.aot2.recorded.last_mut() {
+            outermost.mark = Some(mark);
+        } else if let Some((_, extras)) = self
+            .aot2
+            .lifted
+            .as_mut()
+            .and_then(|lifted| lifted.frames.first_mut())
+        {
+            mark(extras.get_or_insert_with(FrameExtras::new));
+        } else {
+            return false;
+        }
+        true
     }
 
     /// How many arguments the runtime called the outermost recorded body with.
@@ -559,6 +567,9 @@ impl Vm {
                 {
                     self.registers
                         .put(top.base() - 1, Value::Object(this.clone()));
+                }
+                if let Some(mark) = frame.mark {
+                    mark(self.call_stack.current_extras_mut());
                 }
             }
             caller = Some(frame.frame);

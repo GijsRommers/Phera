@@ -751,7 +751,11 @@ impl CodeTable {
     /// Adds a compiled file and numbers its functions, or finds it when it
     /// was loaded before. Returns the number of its top-level code.
     pub(crate) fn load(&mut self, unit: &Arc<CompiledUnit>) -> FunctionIndex {
-        if let Some(loaded) = self.find(unit) {
+        // The table holds every unit it has: one with a single owner, the
+        // code of an `eval()`, is new.
+        if Arc::strong_count(unit) > 1
+            && let Some(loaded) = self.find(unit)
+        {
             return loaded.first;
         }
         let index = self.next_unit_index();
@@ -909,6 +913,7 @@ impl CodeTable {
             None => self
                 .units
                 .iter()
+                .rev()
                 .find(|loaded| Arc::ptr_eq(&loaded.unit, unit)),
         }
     }

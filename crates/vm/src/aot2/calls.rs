@@ -332,6 +332,9 @@ impl Vm {
                     if count < parameters {
                         self.record_passed(count);
                     }
+                    if self.leaves_to_outer_loop() {
+                        return LEFT;
+                    }
                     self.resume_body(exit, call.function, number)
                 }
                 exit => exit,
@@ -412,6 +415,9 @@ impl Vm {
             exit @ Aot2Exit::Deopt { .. } => {
                 if args.len() < parameters {
                     self.record_passed(args.len());
+                }
+                if self.leaves_to_outer_loop() {
+                    return Some(LEFT);
                 }
                 self.resume_body(exit, call.function, number)
             }
@@ -687,6 +693,31 @@ impl Vm {
     }
 
     /// A body the runtime called left: the interpreter finishes it.
+    /// Whether only the outer loop can go on with what the bodies left for.
+    /// Each body on the way there keeps what it recorded, and nothing is
+    /// put back in between: with thousands of frames above thousands of
+    /// waiting bodies that would take seconds.
+    #[cold]
+    fn leaves_to_outer_loop(&self) -> bool {
+        match &self.aot2.leave {
+            None
+            | Some(Ok(BatchExit::Returned(_) | BatchExit::Yield | BatchExit::GeneratorTracking)) => {
+                false
+            }
+            Some(Ok(_)) => !self.aot2.recorded.is_empty(),
+            Some(Err(error)) => !self.aot2.recorded.is_empty() && self.is_for_outer_loop(error),
+        }
+    }
+
+    /// Whether something has to run before this error finds its handler.
+    fn is_for_outer_loop(&self, error: &NativeError) -> bool {
+        crate::autoload::ClassMiss::is(error)
+            || !self.error_handlers.pending.is_empty()
+            || self.generator_releases_pending()
+            || self.object_ids.has_due()
+            || self.destructors_due()
+    }
+
     #[cold]
     #[inline(never)]
     fn resume_body(&mut self, exit: Aot2Exit, function: FunctionIndex, number: u32) -> Aot2Exit {
@@ -745,12 +776,7 @@ impl Vm {
                 Ok(exit) => return self.suspend(place, Ok(exit)),
                 Err(error) => error,
             };
-            if crate::autoload::ClassMiss::is(&error)
-                || !self.error_handlers.pending.is_empty()
-                || self.generator_releases_pending()
-                || self.object_ids.has_due()
-                || self.destructors_due()
-            {
+            if self.is_for_outer_loop(&error) {
                 return self.suspend(place, Err(error));
             }
             let error = self.materialize_error(error);
@@ -1219,13 +1245,12 @@ impl Vm {
                 return Aot2Exit::Return(copy);
             }
             // Its frame, or its result, is the interpreter's now.
-            Aot2Exit::Deopt { .. } if exit != Aot2Exit::DECLINED => {
-                if let Some(answer) = &mut self.aot2.answer {
-                    *answer = Value::Object(copied);
-                } else if let Some(lifted) = &mut self.aot2.lifted {
-                    lifted.returns_this();
+            Aot2Exit::Deopt { .. } if exit != Aot2Exit::DECLINED => match &mut self.aot2.answer {
+                Some(answer) => *answer = Value::Object(copied),
+                None => {
+                    self.mark_left_callee(|extras| extras.returns_this = true);
                 }
-            }
+            },
             _ => {}
         }
         self.request_heap_mut().dec(copy);

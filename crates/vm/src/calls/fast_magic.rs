@@ -428,6 +428,7 @@ impl Machine<'_> {
                 &object,
                 &key,
                 PropertyHook::Get,
+                self.classes.has_lazy_objects,
             )
         {
             return None;
@@ -479,6 +480,7 @@ impl Machine<'_> {
             &object,
             &key,
             PropertyHook::Isset,
+            self.classes.has_lazy_objects,
         ) {
             return None;
         }
