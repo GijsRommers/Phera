@@ -86,6 +86,33 @@ impl Vm {
                     .await?;
                 self.set(dst, value);
             }
+            // An object on the left (see `execute_binary_int`).
+            Instruction::BinaryInt { dst, op, lhs, rhs } => {
+                let value = self
+                    .binary_with_strings(op, self.get(lhs), Value::Int(rhs.into()))
+                    .await?;
+                self.set(dst, value);
+            }
+            Instruction::BinaryIntBranch {
+                op,
+                lhs,
+                rhs,
+                target,
+            }
+            | Instruction::BinaryIntBranchIf {
+                op,
+                lhs,
+                rhs,
+                target,
+            } => {
+                let when = matches!(instruction, Instruction::BinaryIntBranchIf { .. });
+                let value = self
+                    .binary_with_strings(op, self.get(lhs), Value::Int(rhs.into()))
+                    .await?;
+                if to_bool(&value) == when {
+                    self.jump(target)?;
+                }
+            }
             Instruction::BinaryBranch {
                 op,
                 lhs,

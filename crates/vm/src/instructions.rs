@@ -210,14 +210,16 @@ impl Vm {
                 lhs,
                 rhs,
                 target,
-            } => self.binary_int_branch(op, lhs, rhs, target, false, work)?,
+            } => return self.binary_int_branch(op, lhs, rhs, target, false, work),
             I::BinaryIntBranchIf {
                 op,
                 lhs,
                 rhs,
                 target,
-            } => self.binary_int_branch(op, lhs, rhs, target, true, work)?,
-            I::BinaryInt { op, dst, lhs, rhs } => self.execute_binary_int(op, dst, lhs, rhs)?,
+            } => return self.binary_int_branch(op, lhs, rhs, target, true, work),
+            I::BinaryInt { op, dst, lhs, rhs } => {
+                return self.execute_binary_int(op, dst, lhs, rhs);
+            }
             I::Binary { dst, op, lhs, rhs } => return self.execute_binary(op, dst, lhs, rhs),
             I::BinaryBranch {
                 op,

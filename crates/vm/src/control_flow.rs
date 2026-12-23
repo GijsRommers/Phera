@@ -87,16 +87,36 @@ impl Vm {
 
 impl Vm {
     /// PHP scalar comparison coercion runs before deciding whether to branch.
+    /// An object can compare itself (`$number > 1` with `BcMath\Number`): the
+    /// `BatchExit` completes that, as it does for `BinaryBranch`.
     pub(crate) fn binary_int_branch(
         &mut self,
         operator: BinaryOp,
-        left: Reg,
+        lhs: Reg,
         right: i32,
         target: Target,
         when: bool,
         work: &mut usize,
-    ) -> Result<(), NativeError> {
-        let left = self.read_local(left);
+    ) -> Result<Option<BatchExit>, NativeError> {
+        let left = self.read_local(lhs);
+        if left.is_object() {
+            let (op, rhs) = (operator, right);
+            return Ok(Some(BatchExit::Instruction(if when {
+                phera_bytecode::Instruction::BinaryIntBranchIf {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                }
+            } else {
+                phera_bytecode::Instruction::BinaryIntBranch {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                }
+            })));
+        }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let value = crate::ops::binary(
             operator,
@@ -111,7 +131,7 @@ impl Vm {
             }
             self.jump(target)?;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// `BinaryBranch`: the comparison is `Binary`'s own, computed into the

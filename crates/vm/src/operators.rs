@@ -13,20 +13,24 @@ use crate::{Vm, ops};
 
 impl Vm {
     /// Read a local before applying the literal, retaining undefined-variable warnings.
+    /// An object can bring its own operators or run `__toString()`: the caller
+    /// then leaves for `binary_with_strings`, as `Binary` does.
     pub(crate) fn execute_binary_int(
         &mut self,
         operator: BinaryOp,
         destination: Reg,
         left: Reg,
         right: i32,
-    ) -> Result<(), NativeError> {
-        let left = self.read_local(left);
-        if left.is_object()
-            && let Some(value) =
-                self.native_binary(operator, &left, &Value::Int(i64::from(right)))?
-        {
-            self.set(destination, value);
-            return Ok(());
+    ) -> Result<Option<BatchExit>, NativeError> {
+        let lhs = left;
+        let left = self.read_local(lhs);
+        if left.is_object() {
+            return Ok(Some(BatchExit::Instruction(Instruction::BinaryInt {
+                dst: destination,
+                op: operator,
+                lhs,
+                rhs: right,
+            })));
         }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let result = ops::binary(
@@ -37,7 +41,7 @@ impl Vm {
         );
         drop(diagnostics);
         self.set(destination, result?);
-        Ok(())
+        Ok(None)
     }
 
     /// Borrow operands so arithmetic does not add array or string owners.
