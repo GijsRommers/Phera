@@ -203,6 +203,7 @@ impl Vm {
                 constants,
                 frame_limit: self.frame_limit,
                 refuse_next_call: false,
+                bound_parameter: 0,
                 status: 0,
                 error_handlers,
                 pending_callbacks: false,

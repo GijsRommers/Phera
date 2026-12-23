@@ -12,7 +12,7 @@
 //! the algorithm). A run then does what PHP's collector does:
 //!
 //! 1. It calls the destructor of each garbage object that still has one
-//!    due, in the order of their ids. A destructor may store `$this` (or
+//!    due, in the order they were made. A destructor may store `$this` (or
 //!    anything it reaches) somewhere live again, so after destructors the
 //!    search is repeated; PHP counts that as a second run.
 //! 2. It breaks what is still garbage apart: it empties the objects'
@@ -188,7 +188,7 @@ impl Vm {
     /// One run; returns the number of objects and arrays freed.
     pub(crate) async fn collect_cycles(&mut self) -> Result<usize, NativeError> {
         let mut garbage = find_garbage(self.classes.live_objects());
-        let due: Vec<_> = garbage
+        let mut due: Vec<_> = garbage
             .objects
             .iter()
             .filter(|object| object.destruction() == Destruction::Due)
@@ -196,6 +196,7 @@ impl Vm {
             .collect();
         if !due.is_empty() {
             drop(garbage);
+            self.classes.ids().sort_by_age(&mut due);
             for object in due {
                 object.mark_destructed();
                 self.destruct(object).await?;

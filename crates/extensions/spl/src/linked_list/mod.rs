@@ -107,6 +107,13 @@ struct List {
     cursor: Position,
 }
 
+impl Drop for List {
+    /// PHP takes the elements off the end, in a queue as well.
+    fn drop(&mut self) {
+        while self.entries.pop_back().is_some() {}
+    }
+}
+
 impl List {
     fn entry(&mut self, value: Value) -> Entry {
         self.serial = self.serial.wrapping_add(1);

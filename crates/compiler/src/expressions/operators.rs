@@ -36,7 +36,7 @@ impl Compiler<'_> {
     ) -> Result<Reg, CompileError> {
         let value = self.compile_expression(left)?;
         if self.start_scope_pipe(value, right, line) {
-            return self.finish_call(Vec::new(), line);
+            return self.finish_call(line);
         }
         let name = self.compile_expression(right)?;
         let dst = self.allocate_register()?;

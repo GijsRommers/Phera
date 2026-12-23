@@ -854,6 +854,8 @@ pub fn aot2_u0_f9_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i64
     let mut i1 = a1;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
+    let mut r4 = Aot2Val::UNDEF;
+    let mut i5 = 0i64;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             rt.passes(8);
@@ -864,15 +866,17 @@ pub fn aot2_u0_f9_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i64
             }
             let t8 = t8.val();
             r3 = t8;
-            let t9 = box_int(rt, i1);
-            let t10 = rt.call_frameless_2(3, r3, t9, 0);
+            r4 = own(rt, r3);
+            drop_ref(rt, r3);
+            i5 = i1;
+            let t9 = box_int(rt, i5);
+            let t10 = rt.call_frameless_2(3, r4, t9, 1);
             drop_ref(rt, t9);
             if t10.declined() {
                 break 'd 1;
             }
             let t10 = t10.val();
             r2 = t10;
-            drop_ref(rt, r3);
             rt.passes(14);
             let t11 = rt.strlen(r0);
             r3 = Aot2Val::raw_int(t11);
@@ -890,7 +894,7 @@ pub fn aot2_u0_f9_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i64
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F9, site, this, exit, &[r0, Aot2Val::raw_int(i1), r2, r3])
+    leave(rt, &AOT2_U0_F9, site, this, exit, &[r0, Aot2Val::raw_int(i1), r2, r3, r4, Aot2Val::raw_int(i5)])
 }
 pub fn aot2_u0_f9<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0, a1] = args else { return Aot2Exit::DECLINED };
@@ -901,16 +905,16 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
     func_id: 9,
     frame_flags: 0,
     params: 2,
-    slots: &[0, 1, 2, 3],
+    slots: &[0, 1, 2, 3, 4, 5],
     sites: &[
         Aot2Site::new(2, 0, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(8, 0, 0, 0, 1, 0, SlotMask::low(0x9), SlotMask::low(0x0)),
+        Aot2Site::new(11, 0, 0, 0, 1, 0, SlotMask::low(0x11), SlotMask::low(0x0)),
         Aot2Site::new(30, 0, 0, 0, 2, 0, SlotMask::low(0x5), SlotMask::low(0x0)),
         Aot2Site::new(31, 0, 0, 0, 2, 0, SlotMask::low(0x5), SlotMask::low(0x4)),
     ],
     reps: &[
         RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x2), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x9), int: SlotMask::low(0x2), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x11), int: SlotMask::low(0x22), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x5), int: SlotMask::low(0xa), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
     pending: &[&[]],

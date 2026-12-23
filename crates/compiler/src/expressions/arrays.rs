@@ -85,6 +85,7 @@ impl Compiler<'_> {
         self.emit(Instruction::Array(dst, list_capacity), line);
         for item in items {
             let mark = self.mark_temporaries();
+            let start = self.temporaries_start();
             let local_key = item
                 .key
                 .as_ref()
@@ -107,7 +108,7 @@ impl Compiler<'_> {
                     line,
                 );
                 dst
-            } else if local_key.is_some()
+            } else if (local_key.is_some() || item.spread)
                 && let Some(value) = self.compiled_variable(&item.value)?
             {
                 value
@@ -128,6 +129,7 @@ impl Compiler<'_> {
                     line
                 },
             );
+            self.release_consumed(start, line);
             self.release_temporaries(mark);
         }
         Ok(dst)

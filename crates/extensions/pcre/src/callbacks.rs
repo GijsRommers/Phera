@@ -47,7 +47,13 @@ pub(crate) fn replace_array(
     context: &mut dyn Context,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
-    Box::pin(drive(context, Replacement::callback_array(&arguments)))
+    Box::pin(async move {
+        let replacement = Replacement::callback_array(&arguments);
+        for callback in &replacement.callbacks {
+            context.load_callback(callback).await?;
+        }
+        drive(context, replacement).await
+    })
 }
 
 /// `preg_replace_callback()` as a callback loop, when the call is the
@@ -322,7 +328,7 @@ impl Replacement {
     fn advance(&mut self, context: &mut dyn Context) -> LoopStep {
         loop {
             let step = match self.phase {
-                Phase::Stage => self.start_stage(),
+                Phase::Stage => self.start_stage(context),
                 Phase::Subject => self.start_subject(context),
                 Phase::Pattern => self.start_pattern(context),
                 Phase::Scanning => self.next_match(context),
@@ -333,17 +339,28 @@ impl Replacement {
         }
     }
 
-    fn start_stage(&mut self) -> Option<LoopStep> {
+    fn start_stage(&mut self, context: &mut dyn Context) -> Option<LoopStep> {
         let Some(stage) = self.stages.get(self.stage) else {
             // Every stage is done (`preg_replace_callback_array` with no
             // patterns gets here first).
             let result = std::mem::take(&mut self.input);
             return Some(self.finish(result));
         };
-        if let Some(reason) = stage.refused {
+        let name = self.function.name();
+        // The VM checks the callback of `preg_replace_callback()`, but not
+        // the ones inside an array.
+        let refused = stage.refused.or_else(|| {
+            let callback = &self.callbacks[stage.callback];
+            let unchecked = self.function == Function::CallbackArray && !callback.is_object();
+            let checked = !unchecked
+                || context
+                    .validate_callback(name, 1, "pattern", callback)
+                    .is_ok();
+            (!checked).then_some("must contain only valid callbacks")
+        });
+        if let Some(reason) = refused {
             return Some(LoopStep::Done(Err(NativeError::type_error(format!(
-                "{}(): Argument #1 ($pattern) {reason}",
-                self.function.name()
+                "{name}(): Argument #1 ($pattern) {reason}"
             )))));
         }
         if self.function == Function::Callback

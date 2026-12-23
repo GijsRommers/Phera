@@ -132,6 +132,8 @@ pub struct Parameter {
     /// The code that computes the default follows the parameter's
     /// `ReceiveDefault` instruction.
     pub has_default: bool,
+    /// The line PHP reports a wrong or missing argument on.
+    pub line: u32,
 }
 
 /// A place inside a variable: where it starts and how to walk from there.

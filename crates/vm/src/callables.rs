@@ -11,12 +11,15 @@ pub(crate) enum CallableUse<'a> {
     Direct,
     FirstClass,
     Callback,
+    /// A callback whose argument was checked before: PHP keeps what it found
+    /// then, so the deprecation of a relative name is not reported again.
+    Checked,
     Type(Option<&'a crate::classes::MethodContext>),
 }
 
 impl CallableUse<'_> {
     pub(crate) fn allows_callback_syntax(self) -> bool {
-        matches!(self, Self::Callback | Self::Type(_))
+        matches!(self, Self::Callback | Self::Checked | Self::Type(_))
     }
 }
 
@@ -41,6 +44,14 @@ impl Vm {
     /// Strings name functions or static methods; arrays bind an object or name a class.
     pub(crate) fn resolve_callable(&mut self, value: &Value) -> Result<Callee, NativeError> {
         self.resolve_callable_for(value, CallableUse::Callback)
+    }
+
+    /// The callback of a built-in function, whose parameter has checked it.
+    pub(crate) fn resolve_checked_callable(
+        &mut self,
+        value: &Value,
+    ) -> Result<Callee, NativeError> {
+        self.resolve_callable_for(value, CallableUse::Checked)
     }
 
     /// Calling syntax selects the visibility and legacy callback rules before argument evaluation.
@@ -205,7 +216,7 @@ impl Vm {
         array: &phera_value::PhpArray,
         usage: CallableUse<'_>,
     ) -> Result<Callee, NativeError> {
-        if matches!(usage, CallableUse::Callback)
+        if matches!(usage, CallableUse::Callback | CallableUse::Checked)
             && let Some(callee) = self.public_array_method(array)
         {
             return Ok(callee);
@@ -221,6 +232,11 @@ impl Vm {
         let method = array
             .get(&ArrayKey::Int(1))
             .ok_or_else(|| NativeError::error("Array callback has to contain indices 0 and 1"))?;
+        if !matches!(&*target.deref(), Value::Object(_)) && target.deref().str_ref().is_none() {
+            return Err(NativeError::error(
+                "First array member is not a valid class name or object",
+            ));
+        }
         let method_deref = method.deref();
         let Some(method) = method_deref.str_ref() else {
             return Err(NativeError::error(
@@ -286,26 +302,39 @@ impl Vm {
         else {
             return self.prepare_array_callback(class, receiver, name, usage);
         };
-        let target = match qualifier {
-            "parent" => class.parent.clone(),
-            "self" => Some(class.clone()),
-            _ => self
-                .classes
-                .get(qualifier)
-                .filter(|parent| class.derives_from_index(parent.index)),
-        };
+        let relative = crate::callable_classes::relative_scope(qualifier);
+        let caller = self.current().and_then(|frame| frame.called());
+        let target = match relative {
+            Some("parent") => class.parent.clone(),
+            Some("self") => Some(class.clone()),
+            Some(_) => caller.clone(),
+            None => self.classes.get(qualifier),
+        }
+        .filter(|target| class.derives_from_index(target.index));
         let Some(target) = target else {
             return self.prepare_array_callback(class, receiver, name, usage);
         };
-        self.diagnostic(
-            "Deprecated",
-            format!(
-                "Callables of the form [\"{}\", \"{name}\"] are deprecated",
-                class.name
-            ),
-        );
+        if !matches!(usage, CallableUse::Checked) {
+            self.diagnostic(
+                "Deprecated",
+                format!(
+                    "Callables of the form [\"{}\", \"{name}\"] are deprecated",
+                    class.name
+                ),
+            );
+        }
+        // Only a relative name keeps the class the caller was called with, as
+        // `parent::m()` does. A method of an object is called on its class.
+        let called = match &receiver {
+            Some(_) => Some(class),
+            None => caller
+                .filter(|called| relative.is_some() && called.derives_from_index(target.index)),
+        };
         self.prepare_array_callback(target, receiver, method, usage)?;
-        self.forward_callback_class(class)
+        match called {
+            Some(called) => self.forward_callback_class(called),
+            None => Ok(()),
+        }
     }
 
     fn prepare_array_callback(

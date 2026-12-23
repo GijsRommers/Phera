@@ -14,7 +14,7 @@ use phera_extension_api::{
 };
 use phera_value::{ArrayKey, Value, to_bool};
 
-use crate::{Vm, calls::call_view::CallView};
+use crate::{Vm, calls::call_view::CallView, unpacking::not_unpackable};
 
 #[derive(Clone, Copy)]
 pub(crate) enum SpreadTarget {
@@ -28,6 +28,8 @@ impl Vm {
         source: Reg,
         target: SpreadTarget,
     ) -> Result<(), NativeError> {
+        self.refuse_missing_operand(source, || not_unpackable(&Value::Null, target))
+            .await?;
         let Value::Object(object) = self.get(source) else {
             return Err(internal_error!("Traversable spread source"));
         };

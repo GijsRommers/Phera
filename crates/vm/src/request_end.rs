@@ -102,7 +102,8 @@ impl Vm {
             self.call_stack.abandon_calls_from(frame.start());
             self.closure_captures
                 .retain(|capture| capture.base < frame.base());
-            self.registers.release_frame(frame.start(), frame.base());
+            self.registers
+                .release_frame(&self.object_ids, frame.start(), frame.base());
         }
     }
 
@@ -122,6 +123,7 @@ impl Vm {
         self.finish_buffers().await;
         // 4. Everything still alive is freed without its destructor.
         drop(self.classes.ids().close());
+        self.release_shutdown_callbacks();
         self.call_stack.clear();
         self.registers.truncate(0);
     }

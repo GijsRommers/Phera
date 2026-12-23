@@ -109,7 +109,7 @@ impl Vm {
             if !callable_ready_for_loop(callback) {
                 return None;
             }
-            let callee = self.resolve_callable(callback).ok()?;
+            let callee = self.resolve_checked_callable(callback).ok()?;
             if !self.callback_runs_on_the_frame_stack(&callee) {
                 return None;
             }

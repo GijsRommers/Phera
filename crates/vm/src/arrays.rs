@@ -7,6 +7,7 @@ use phera_extension_api::NativeError;
 use phera_value::{ArrayKey, PhpArray, Value};
 
 use crate::Vm;
+use crate::traversable_unpack::SpreadTarget;
 
 /// Creates the array for a NewArray instruction, optionally preallocating
 /// the packed slots for a non-empty list literal.
@@ -107,16 +108,13 @@ impl Vm {
         };
         let array = Rc::make_mut(array);
         if mode == ArrayWrite::Spread {
-            let Value::Array(source) = value else {
-                let message = format!(
-                    "Only arrays and Traversables can be unpacked, {} given",
-                    value.value_name()
-                );
-                // PHP throws a TypeError here for an object only.
-                return Err(match value {
-                    Value::Object(_) => NativeError::type_error(message),
-                    _ => NativeError::error(message),
-                });
+            // A variable that is a reference is a reference here as well.
+            let source = value.deref();
+            let Value::Array(source) = &*source else {
+                return Err(crate::unpacking::not_unpackable(
+                    &source,
+                    SpreadTarget::Array(register),
+                ));
             };
             for (key, value) in source.iter() {
                 if matches!(key, ArrayKey::Int(_)) {

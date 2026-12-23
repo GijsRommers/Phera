@@ -1009,7 +1009,7 @@ static AOT2_U0_F12: Aot2Fn = Aot2Fn {
         Aot2Site::new(42, 0, 0, 0, 7, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(50, 0, 0, 0, 6, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(55, 0, 0, 0, 8, 2, SlotMask::low(0x10e), SlotMask::low(0x0)),
-        Aot2Site::new(62, 10, 0, 0, 5, 3, SlotMask::low(0x10e), SlotMask::low(0x0)),
+        Aot2Site::new(62, 10, 0, 0, 5, 3, SlotMask::low(0x10e), SlotMask::low(0x400)),
         Aot2Site::new(79, 0, 0, 0, 6, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(84, 4, 0, 0, 9, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(90, 0, 0, 0, 9, 0, SlotMask::low(0x50e), SlotMask::low(0x0)),
@@ -1060,7 +1060,7 @@ static AOT2_U0_F12: Aot2Fn = Aot2Fn {
         RepSet { boxed: SlotMask::low(0x210e), int: SlotMask::low(0x31), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x610e), int: SlotMask::low(0x31), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
-    pending: &[&[], &[PendingCall { init_pc: 0, receiver: PendingValue::Slot(30), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[PendingValue::Copy(10)] }]],
+    pending: &[&[], &[PendingCall { init_pc: 0, receiver: PendingValue::Slot(30), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[PendingValue::Move(10)] }]],
     statics: &[],
 };
 
@@ -1464,7 +1464,7 @@ static AOT2_U0_F12_L30: Aot2Fn = Aot2Fn {
         Aot2Site::new(42, 0, 0, 0, 2, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(50, 0, 0, 0, 1, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(55, 0, 0, 0, 3, 1, SlotMask::low(0x10e), SlotMask::low(0x0)),
-        Aot2Site::new(62, 10, 0, 0, 0, 2, SlotMask::low(0x10e), SlotMask::low(0x0)),
+        Aot2Site::new(62, 10, 0, 0, 0, 2, SlotMask::low(0x10e), SlotMask::low(0x400)),
         Aot2Site::new(79, 0, 0, 0, 1, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(84, 4, 0, 0, 4, 0, SlotMask::low(0x10e), SlotMask::low(0x0)),
         Aot2Site::new(90, 0, 0, 0, 4, 0, SlotMask::low(0x50e), SlotMask::low(0x0)),
@@ -1508,7 +1508,7 @@ static AOT2_U0_F12_L30: Aot2Fn = Aot2Fn {
         RepSet { boxed: SlotMask::low(0x14e), int: SlotMask::low(0xb1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x10e), int: SlotMask::low(0x31), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
-    pending: &[&[], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[PendingValue::Copy(10)] }]],
+    pending: &[&[], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[] }], &[PendingCall { init_pc: 53, receiver: PendingValue::Copy(2), args: &[PendingValue::Move(10)] }]],
     statics: &[],
 };
 

@@ -181,6 +181,18 @@ pub(crate) fn return_function_name<'a>(
     }
 }
 
+/// The function of an argument's TypeError: a closure of a class is named with
+/// it, and an anonymous class ends the name.
+pub(crate) fn argument_function_name(name: &str, scope: Option<&str>) -> String {
+    match scope {
+        Some(scope) if name.starts_with("{closure:") => match scope.split_once('\0') {
+            Some((anonymous, _)) => anonymous.to_owned(),
+            None => format!("{scope}::{name}"),
+        },
+        _ => phera_value::class_display_name(name).to_owned(),
+    }
+}
+
 /// PHP prints the anonymous class prefix in type errors, while matching its whole identity.
 pub(crate) fn diagnostic_type(declaration: &str) -> std::borrow::Cow<'_, str> {
     if !declaration.contains('\0') {

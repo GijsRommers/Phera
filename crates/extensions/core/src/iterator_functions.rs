@@ -100,7 +100,6 @@ fn apply(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Na
             return Err(NativeError::error("Invalid Traversable"));
         };
         let callback = args::value(&arguments, 1);
-        context.validate_callback("iterator_apply", 2, "callback", callback)?;
         let empty = PhpArray::new();
         let parameters = match args::value(&arguments, 2) {
             Value::Array(parameters) => parameters.as_ref(),

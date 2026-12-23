@@ -24,8 +24,8 @@ use phera_runtime::Runtime;
 const KNOWN_DIFFERENCES: &[(&str, &str, &str)] = &[(
     "t02-object-ids",
     "cycles",
-    "gc_collect_cycles() calls the destructors of garbage objects in the order of \
-     their ids; PHP calls them in the order of its root buffer, which depends on \
+    "gc_collect_cycles() calls the destructors of garbage objects in the order they \
+     were made; PHP calls them in the order of its root buffer, which depends on \
      when each value was last released and on how PHP compacts that buffer. \
      Phera keeps no root buffer (docs/decisions/2026-11-19-the-cycle-collector-\
      counts-allocations-and-uses-trial-deletion.md).",

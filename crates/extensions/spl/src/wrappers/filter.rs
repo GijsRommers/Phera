@@ -21,15 +21,6 @@ pub(super) fn construct_callback(
     Box::pin(async move {
         let object = receiver(this.as_ref())?;
         let callback = args::value(&arguments, 1).deref().clone();
-        let name = if object
-            .class
-            .is_instance_of("RecursiveCallbackFilterIterator")
-        {
-            "RecursiveCallbackFilterIterator::__construct"
-        } else {
-            "CallbackFilterIterator::__construct"
-        };
-        context.validate_callback(name, 2, "callback", &callback)?;
         source(context, object, &arguments, Some(callback)).await
     })
 }

@@ -5,7 +5,7 @@ use phera_extension_api::NativeError;
 use phera_value::Value;
 
 use crate::calls::frame_extras::IssetEntry;
-use crate::{Vm, dispatch::DispatchResult};
+use crate::{Vm, destructors::is_thrown, dispatch::DispatchResult};
 
 /// Cold return variants keep handler futures out of the ordinary instruction dispatcher.
 pub(crate) enum DispatchedReturn {
@@ -278,7 +278,8 @@ impl Vm {
             // A return out of `foreach` lets go of what it iterates over first.
             self.release_temporaries(&frame);
         }
-        self.registers.release_frame(frame.start(), frame.base());
+        self.registers
+            .release_frame(&self.object_ids, frame.start(), frame.base());
         // The loop gives such an entry a register; should one return any
         // other way, its kept `__isset` guard goes with it.
         if let Some((_, _, kept)) = then_get
@@ -378,7 +379,18 @@ impl Vm {
                     .map(DispatchResult::from_return)
             } else {
                 let value = if self.return_string_coercion_needed(&value) {
-                    self.coerce_stringable(value).await?
+                    match self.coerce_stringable(value.clone()).await {
+                        Ok(text) => text,
+                        Err(end) if !is_thrown(&end) => return Err(end),
+                        // The value is still an object, which PHP refuses as
+                        // it does after a handler threw.
+                        Err(thrown) => {
+                            return match self.check_return_value(value) {
+                                Ok(_) => Err(thrown),
+                                Err(refused) => Err(self.chain_exceptions(thrown, refused)),
+                            };
+                        }
+                    }
                 } else {
                     value
                 };

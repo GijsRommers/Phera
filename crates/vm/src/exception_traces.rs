@@ -357,13 +357,32 @@ impl Vm {
             };
             if let Some(name) = site.native.name() {
                 let location = caller.map(|caller| (caller.unit().file.as_str(), caller.line()));
-                append_native(
-                    trace,
-                    name,
-                    location,
-                    options.arguments.then(|| site.native.arguments()),
-                    options.objects.then(|| site.native.object()).flatten(),
-                );
+                let arguments = options.arguments.then(|| site.native.arguments());
+                if let crate::error_traces::NativeCaller::Entering(function) = &site.native {
+                    let mut entry = Fields::default();
+                    if let Some((file, line)) = location {
+                        add_source_location(&mut entry, file, line);
+                    }
+                    add_trace_function(
+                        &mut entry,
+                        name,
+                        function.scope.as_deref(),
+                        function.object.as_ref(),
+                        options.objects,
+                    );
+                    if let Some(arguments) = arguments {
+                        entry.put(Field::Args, arguments);
+                    }
+                    let _ = trace.push(Value::from(entry.into_array()));
+                } else {
+                    append_native(
+                        trace,
+                        name,
+                        location,
+                        arguments,
+                        options.objects.then(|| site.native.object()).flatten(),
+                    );
+                }
             }
             if let Some(caller) = caller {
                 last_file = Some(caller.cache().trace_file(caller.unit()));

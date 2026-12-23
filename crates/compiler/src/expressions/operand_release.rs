@@ -132,6 +132,28 @@ impl Compiler<'_> {
         }
     }
 
+    /// Clears the temporaries of an operand that was handed on: an argument
+    /// once it is sent, an element once it is in its array. The call or the
+    /// array then owns the value alone, as in PHP, so that a parameter set
+    /// to null frees it and an array frees its elements in their order.
+    pub(crate) fn release_consumed(&mut self, start: TemporariesStart, line: usize) {
+        let operands = self.temporaries_since(start);
+        // A literal or a copy of a variable, which is most of them.
+        let code = self.function.instructions.get(operands.instructions());
+        if code.is_some_and(|code| {
+            code.iter()
+                .all(|instruction| matches!(instruction, Instruction::Load { .. }))
+        }) {
+            return;
+        }
+        // What an earlier operand left in a register that this one never
+        // writes is not this one's to release.
+        for register in self.owning(&operands, None, true, false) {
+            self.emit(Instruction::Clear { register }, line);
+            self.released.insert(register.0);
+        }
+    }
+
     /// Clears the temporaries of an expression that has been used (a loop
     /// subject). A branch calls this on each way out.
     pub(crate) fn clear_owning_temporaries(&mut self, temporaries: &Temporaries, line: usize) {

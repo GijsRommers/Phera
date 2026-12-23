@@ -6,7 +6,7 @@
 //! warnings use built-in reporting while the handler is active.
 
 use crate::{Vm, diagnostics::SourceLocation};
-use phera_extension_api::{CompileDiagnosticKind, Context, NativeError, NativeResult};
+use phera_extension_api::{CompileDiagnosticKind, NativeError, NativeResult};
 use phera_value::Flag;
 use phera_value::{PhpString, Value};
 
@@ -143,6 +143,11 @@ impl Vm {
                 if let Some(callback) = arguments.first() {
                     self.autoload_callable(callback).await?;
                 }
+                self.check_handler(function, &arguments)?;
+                // What the check reports goes to the handler before this one.
+                if !self.error_handlers.pending.is_empty() {
+                    self.drain_error_handlers().await?;
+                }
                 self.install_handler(function, &arguments)
             }
             HandlerFunction::RestoreException => {
@@ -199,17 +204,18 @@ impl Vm {
                         });
                 let previous_site =
                     std::mem::replace(&mut self.error_handlers.warning_site, warning_site);
-                let result = self
-                    .call(
-                        &handler.callable,
-                        vec![
-                            Value::Int(event.level),
-                            Value::from(event.message.clone()),
-                            Value::from(event.location.file.clone()),
-                            Value::Int(event.location.line as i64),
-                        ],
-                    )
-                    .await;
+                let arguments = [
+                    Value::Int(event.level),
+                    Value::from(event.message.clone()),
+                    Value::from(event.location.file.clone()),
+                    Value::Int(event.location.line as i64),
+                ];
+                // Found again for each error, which is when a name such as
+                // `self::handler` is reported.
+                let result = match self.resolve_callable(&handler.callable) {
+                    Ok(callee) => self.invoke_resolved_callable(callee, arguments).await,
+                    Err(error) => Err(error),
+                };
                 self.error_handlers.error.get_or_insert(handler);
                 self.error_handlers.warning_site = previous_site;
                 !matches!(result?, Value::Boolean(Flag::False))

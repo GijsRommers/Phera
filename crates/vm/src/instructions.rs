@@ -143,7 +143,7 @@ impl Vm {
                 }
             }
             I::SendSpread { src } => {
-                if !self.spread(src)? {
+                if self.is_missing_operand(src) || !self.spread(src)? {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
             }
@@ -405,6 +405,7 @@ impl Vm {
             }
             I::ArraySpread { array, src } => {
                 if matches!(&*self.operand(src), Value::Object(object) if object.class.is_traversable())
+                    || self.is_missing_operand(src)
                 {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }

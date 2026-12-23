@@ -11,6 +11,10 @@ use crate::include_lookup::{
 };
 use crate::{CodeLoadError, Vm, diagnostics::SourceLocation};
 
+fn empty_path() -> NativeError {
+    NativeError::value_error("Path must not be empty")
+}
+
 impl Vm {
     /// Execute included top-level code with references to the caller scope.
     pub(crate) async fn include(
@@ -20,7 +24,17 @@ impl Vm {
         kind: IncludeKind,
     ) -> Result<(), NativeError> {
         let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
+        self.refuse_missing_operand(path, empty_path).await?;
         let name = self.stringify_value(&self.get(path)).await?;
+        if name.is_empty() && !once {
+            return Err(empty_path());
+        }
+        // PHP opens no file for a path with a NUL byte, and names the part
+        // before it.
+        if let Some(end) = name.as_bytes().iter().position(|byte| *byte == 0) {
+            let name = String::from_utf8_lossy(&name.as_bytes()[..end]).into_owned();
+            return self.failed_include(destination, &name, kind, None);
+        }
         if self.include_state.stream_wrappers
             && Box::pin(self.include_stream(destination, &name, kind, once)).await?
         {

@@ -20,11 +20,13 @@ use crate::{
     exceptions::Thrown, finally::Continuation,
 };
 
-use super::{Generator, Item, State, activation::Activation};
+use super::{Generator, Item, State, activation::Activation, delegation::Delegate};
 
 #[derive(Default)]
 pub(crate) struct Releases {
     pending: Cell<bool>,
+    /// How many generators are being released inside each other.
+    depth: Cell<u8>,
     queue: RefCell<Vec<Released>>,
 }
 
@@ -46,6 +48,10 @@ impl Releases {
     }
 }
 
+/// A chain of generators that hold each other is released on the stack up to
+/// this depth, and through the queue below it.
+const NESTED_RELEASES: u8 = 32;
+
 pub(crate) type ReleaseQueue = Weak<Releases>;
 
 enum Released {
@@ -66,16 +72,65 @@ pub(crate) fn close_complete() -> NativeError {
 
 impl Drop for Generator {
     fn drop(&mut self) {
-        if let Some(queue) = self.releases.upgrade() {
-            queue.push(Released::Owners {
-                state: std::mem::replace(&mut self.state, State::Failed),
-                item: self.item.take(),
-                closure: self.closure.take(),
-            });
-            if let Some(pool) = self.pool.upgrade() {
-                pool.wake_interpreter();
-            }
+        let pool = self.pool.upgrade();
+        if self.has_finally
+            && let Some(pool) = &pool
+        {
+            pool.no_longer_expect_close();
         }
+        let Some(queue) = self.releases.upgrade() else {
+            return;
+        };
+        let state = std::mem::replace(&mut self.state, State::Failed);
+        let (item, closure) = (self.item.take(), self.closure.take());
+        let depth = queue.depth.get();
+        // Without a `finally` block there is no PHP code to run, so the
+        // variables go now, as when a function returns.
+        if let Some(pool) = &pool
+            && !self.has_finally
+            && depth < NESTED_RELEASES
+        {
+            queue.depth.set(depth + 1);
+            pool.release_later(state.into_values(item, closure));
+            queue.depth.set(depth);
+            return;
+        }
+        queue.push(Released::Owners {
+            state,
+            item,
+            closure,
+        });
+        if let Some(pool) = pool {
+            pool.close_generator();
+        }
+    }
+}
+
+impl State {
+    /// What a generator holds, the first one to release last: a generator it
+    /// delegates to, its variables, its closure, and what it yielded.
+    fn into_values(self, item: Option<Item>, closure: Option<Rc<Object>>) -> Vec<Value> {
+        let mut values = Vec::new();
+        if let Some(Item { key, value }) = item {
+            values.extend([key, value]);
+        }
+        values.extend(closure.map(Value::Object));
+        match self {
+            State::Created(activation)
+            | State::Ready(activation)
+            | State::Yielded(activation, _) => values.extend(activation.into_values()),
+            State::Delegating(activation, _, delegate) => {
+                values.extend(activation.into_values());
+                match delegate {
+                    Delegate::Array { values: array, .. } => values.push(Value::Array(array)),
+                    Delegate::Generator(generator) => values.push(Value::Object(generator)),
+                    Delegate::Cursor { cursor, .. } => drop(cursor),
+                }
+            }
+            State::Returned(value) => values.push(value),
+            State::Running | State::Failed => {}
+        }
+        values
     }
 }
 
@@ -242,6 +297,7 @@ impl Vm {
             .filter_map(|handler| handler.finally.map(|target| (handler.exception, target)))
             .collect();
         if handlers.is_empty() {
+            self.object_ids.release_later(activation.into_values());
             return Ok(());
         }
         let stop = self.call_stack.depth();

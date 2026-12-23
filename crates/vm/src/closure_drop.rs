@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use phera_value::Value;
+use phera_value::{Object, Value};
 
 use crate::calls::call_state::CallTarget;
 use crate::closures::ClosureState;
@@ -22,6 +22,15 @@ impl Drop for ClosureState {
                 Value::Array(array) if Rc::strong_count(&array) == 1 => {
                     push_last_first(&mut pending, array.values().cloned());
                     // Pending owners prevent the array's own drop from freeing native payloads.
+                }
+                // The interpreter is to run a destructor first.
+                Value::Object(object) if object.waits_for_releases() => {
+                    let pool = object.pool();
+                    pending.push(Value::Object(object));
+                    if let Some(pool) = pool {
+                        pool.release_later(pending);
+                    }
+                    return;
                 }
                 // An object with a due destructor is handed to the
                 // interpreter whole when it drops (see `crate::destructors`).
@@ -64,16 +73,24 @@ fn push_last_first(pending: &mut Vec<Value>, values: impl Iterator<Item = Value>
 /// PHP frees the captured variables in order, then the static ones, then
 /// `$this`, so they go into the list the other way round.
 fn drain_state(state: &mut ClosureState, pending: &mut Vec<Value>) {
+    // A captured value can be the last other owner of `$this`. Without one,
+    // an object that has other owners needs no place in the list.
+    let alone = !state.captures.iter().flatten().any(is_owner)
+        && state
+            .statics
+            .as_ref()
+            .is_none_or(|statics| Rc::strong_count(statics) > 1);
+    let waits = |receiver: &Rc<Object>| !alone || Rc::strong_count(receiver) == 1;
     if let Some(callee) = Rc::get_mut(&mut state.callee)
         && let CallTarget::Method { context, .. } = &mut callee.target
         && let Some(receiver) = context.receiver.take()
-        && Rc::strong_count(&receiver) == 1
+        && waits(&receiver)
     {
         pending.push(Value::Object(receiver));
     }
     if let Some(context) = &mut state.context
         && let Some(receiver) = context.receiver.take()
-        && Rc::strong_count(&receiver) == 1
+        && waits(&receiver)
     {
         pending.push(Value::Object(receiver));
     }
@@ -82,11 +99,13 @@ fn drain_state(state: &mut ClosureState, pending: &mut Vec<Value>) {
     {
         pending.extend(statics.borrow_mut().drain().map(|(_, value)| value));
     }
-    let captures = state.captures.drain(..).flatten().filter(|value| {
-        matches!(
-            value,
-            Value::Reference(_) | Value::Object(_) | Value::Array(_) | Value::Resource(_)
-        )
-    });
-    push_last_first(pending, captures);
+    push_last_first(pending, state.captures.drain(..).flatten().filter(is_owner));
+}
+
+/// Whether other values can go with this one.
+fn is_owner(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Reference(_) | Value::Object(_) | Value::Array(_) | Value::Resource(_)
+    )
 }

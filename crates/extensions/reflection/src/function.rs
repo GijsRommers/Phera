@@ -53,10 +53,19 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public_async_named("invoke", &[ARGS], |c, o, a, names| {
                     Box::pin(async move {
                         let function = reflected(o.as_ref())?;
+                        let shown = a.clone();
                         let args = forwarded_arguments(a, 0, names)?;
-                        engine(c)?
-                            .reflect_invoke(function.target.clone(), None, args)
-                            .await
+                        c.push_callback_frame("ReflectionFunction->invoke", o, shown);
+                        let result = match engine(c) {
+                            Ok(engine) => {
+                                engine
+                                    .reflect_invoke(function.target.clone(), None, args)
+                                    .await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        c.pop_callback_frame();
+                        result
                     })
                 })
                 .tentative_return("mixed"),
@@ -64,9 +73,17 @@ pub(crate) fn register(registry: &mut Registry) {
                     Box::pin(async move {
                         let function = reflected(o.as_ref())?;
                         let args = argument_array(&a, 0);
-                        engine(c)?
-                            .reflect_invoke(function.target.clone(), None, args)
-                            .await
+                        c.push_callback_frame("ReflectionFunction->invokeArgs", o, a);
+                        let result = match engine(c) {
+                            Ok(engine) => {
+                                engine
+                                    .reflect_invoke(function.target.clone(), None, args)
+                                    .await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        c.pop_callback_frame();
+                        result
                     })
                 })
                 .tentative_return("mixed"),

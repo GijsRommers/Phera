@@ -254,13 +254,13 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
-            return self.finish_plain_return(frame, caller, destination, value);
+            return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
     }
 
     #[inline(always)]
-    pub(super) fn finish_plain_return(
+    pub(super) fn finish_plain_return<const GUARDED: bool>(
         &mut self,
         frame: Frame,
         caller: Frame,
@@ -269,7 +269,11 @@ impl Machine<'_> {
     ) -> Step {
         let start = frame.base() - frame.kind().prefix();
         self.stack.pop_for_return();
-        self.registers.release_returned(start, frame.base());
+        if GUARDED {
+            self.registers.release_frame(self.ids, start, frame.base());
+        } else {
+            self.registers.release_returned(start, frame.base());
+        }
         self.registers
             .put_fast(caller.base() + destination.index(), value);
         Step::Switched(caller.ip())
@@ -298,7 +302,7 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
-            return self.finish_plain_return(frame, caller, destination, value);
+            return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
     }
@@ -386,7 +390,7 @@ impl Machine<'_> {
                     {
                         return Step::Slow;
                     }
-                    return self.finish_plain_return(frame, caller, destination, result);
+                    return self.finish_plain_return::<GUARDED>(frame, caller, destination, result);
                 }
                 [Some(value)] if !value.is_reference() => value,
                 _ => return Step::Slow,
@@ -434,7 +438,11 @@ impl Machine<'_> {
             return self.leave_in_order(frame, caller, (source, destination), value);
         }
         self.stack.pop_for_return();
-        self.registers.release_returned(start, frame.base());
+        if GUARDED {
+            self.registers.release_frame(self.ids, start, frame.base());
+        } else {
+            self.registers.release_returned(start, frame.base());
+        }
         self.registers
             .put_fast(caller.base() + destination.index(), value);
         Step::Switched(caller.ip())
@@ -509,7 +517,8 @@ impl Machine<'_> {
             Some(value)
         };
         self.stack.pop_for_return();
-        self.registers.release_frame(frame.start(), frame.base());
+        self.registers
+            .release_frame(self.ids, frame.start(), frame.base());
         if let Some(value) = value {
             self.registers
                 .put(caller.base() + destination.index(), value);
@@ -564,7 +573,7 @@ impl Machine<'_> {
         }
         let value = value.clone();
         self.stack.pop_for_return();
-        self.registers.release_frame(frame.start(), frame.base());
+        self.registers.release_returned(frame.start(), frame.base());
         self.stack.handed_back = Some(super::execution_loop::HandedBack::Native(value));
         Step::Yield
     }
@@ -614,7 +623,12 @@ impl Machine<'_> {
             None => Value::Null,
         };
         self.stack.pop_for_return();
-        self.registers.release_frame(frame.start(), frame.base());
+        if GUARDED {
+            self.registers
+                .release_frame(self.ids, frame.start(), frame.base());
+        } else {
+            self.registers.release_returned(frame.start(), frame.base());
+        }
         if !self.ids.has_doomed()
             && let Some(next_frame) = crate::calls::native_loops::try_continue_in_machine(
                 self.code,

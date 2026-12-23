@@ -354,6 +354,17 @@ function gen(array $items): \Generator {
             Err(ImageError::AbiMismatch { .. })
         ));
 
+        // An image of an older format is refused before anything in it is read.
+        let mut older = bytes.clone();
+        older[8..10].copy_from_slice(&1u16.to_le_bytes());
+        assert!(matches!(
+            AotImage::from_bytes(older.into(), None),
+            Err(ImageError::UnsupportedVersion {
+                found: 1,
+                expected: FORMAT_VERSION
+            })
+        ));
+
         // Flipping any body byte trips BLAKE2b checksum.
         let mut flipped = bytes.clone();
         let last = flipped.len() - 1;

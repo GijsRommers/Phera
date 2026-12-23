@@ -113,6 +113,7 @@ pub struct Parameter {
     pub declaration_type: Option<String>,
     pub by_reference: bool,
     pub variadic: bool,
+    pub line: usize,
 }
 /// One function of IR plus its constants, locals, source lines and scope requirements.
 #[derive(Debug, Clone, Default)]

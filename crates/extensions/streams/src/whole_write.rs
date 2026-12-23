@@ -3,7 +3,8 @@
 use std::io;
 
 use phera_extension_api::{
-    Context, LocalFuture, NativeError, NativeResult, Value, args, value::to_php_string,
+    Context, LocalFuture, NativeError, NativeResult, Value, args,
+    value::{PhpArray, PhpString, to_php_string},
 };
 use rustix::fs::{FlockOperation, flock};
 
@@ -112,6 +113,7 @@ pub fn file_put_contents(
                     context,
                     &file,
                     function,
+                    name,
                     data,
                     source.map(|stream| stream.as_ref()),
                 )
@@ -119,9 +121,9 @@ pub fn file_put_contents(
                 .map(Some)
             }
             .await;
-            let closed = file.close(context).await;
+            // PHP calls no method of the wrapper while an exception is thrown.
             let written = written?;
-            closed?;
+            file.close(context).await?;
             return match written {
                 Some(value) => Ok(value),
                 None => warn_false(
@@ -155,6 +157,7 @@ pub fn file_put_contents(
                 );
             }
         }
+        let mut failure = None;
         let bytes = if let Some(resource) = source {
             let input = if let Some(file) = crate::user_file::resource_file(resource) {
                 Ok(file.collect(context, function, None).await?)
@@ -169,14 +172,18 @@ pub fn file_put_contents(
                 }
             }
         } else {
-            let Some(bytes) = join_data(context, data)? else {
+            let Some(joined) = join_data(context, data).await? else {
                 return Ok(Value::Bool(false));
             };
-            bytes
+            failure = joined.failure;
+            joined.bytes
         };
         let size = bytes.len();
         let wrapper = stream.wrapper;
         let (bytes, result) = write_owned(stream, bytes).await?;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
         if let Ok(count) = result
             && count != size
         {
@@ -203,6 +210,7 @@ async fn write_request_filter(
         return Ok(stream);
     };
     let result = async {
+        let mut failure = None;
         let bytes = if let Some(source) = source {
             match crate::transfer::read_context(context, source, function, None, false).await? {
                 Ok(bytes) => bytes,
@@ -211,12 +219,14 @@ async fn write_request_filter(
                     return Ok(Value::Bool(false));
                 }
             }
-        } else if let Some(bytes) = join_data(context, data)? {
-            bytes
+        } else if let Some(joined) = join_data(context, data).await? {
+            failure = joined.failure;
+            joined.bytes
         } else {
             return Ok(Value::Bool(false));
         };
-        crate::transfer::write(context, resource, &bytes, function).await
+        let written = crate::transfer::write(context, resource, &bytes, function).await;
+        failure.map_or(written, Err)
     }
     .await;
     crate::filtered_files::close_after(context, stream, function, result).await
@@ -263,27 +273,112 @@ async fn write_owned(
         .await
 }
 
-fn join_data(context: &mut dyn Context, data: &Value) -> Result<Option<Vec<u8>>, NativeError> {
-    let mut bytes = Vec::new();
+/// What `file_put_contents()` writes, and what ended the conversion of an
+/// element. PHP writes the elements one by one, so those around an element
+/// that throws are written all the same.
+struct Joined {
+    bytes: Vec<u8>,
+    failure: Option<NativeError>,
+}
+
+async fn join_data(context: &mut dyn Context, data: &Value) -> Result<Option<Joined>, NativeError> {
+    let mut joined = Joined {
+        bytes: Vec::new(),
+        failure: None,
+    };
     match data {
         Value::Array(parts) => {
-            for (_, field) in parts.iter() {
-                bytes.extend_from_slice(to_php_string(field, context.diagnostics())?.as_bytes());
+            for part in parts.values() {
+                if let Some(text) = text_of_part(context, part, &mut joined.failure).await {
+                    joined.bytes.extend_from_slice(text.as_bytes());
+                }
             }
         }
+        Value::Object(object) if context.has_method(object, "__toString") => {
+            joined.bytes = context.stringify(data).await?.as_bytes().to_vec();
+        }
         Value::Object(_) => return Ok(None),
-        value => bytes.extend_from_slice(to_php_string(value, context.diagnostics())?.as_bytes()),
+        value => {
+            joined.bytes = to_php_string(value, context.diagnostics())?
+                .as_bytes()
+                .to_vec()
+        }
     }
-    Ok(Some(bytes))
+    Ok(Some(joined))
+}
+
+/// An element as text. After a failure PHP calls no `__toString()` any more.
+async fn text_of_part(
+    context: &mut dyn Context,
+    part: &Value,
+    failure: &mut Option<NativeError>,
+) -> Option<PhpString> {
+    if failure.is_some() && part.is_object() {
+        return None;
+    }
+    match context.stringify(part).await {
+        Ok(text) => Some(text),
+        Err(error) => {
+            failure.get_or_insert(error);
+            None
+        }
+    }
+}
+
+/// `file_put_contents('wrapper://name', ['a', 'b'])` calls `stream_write()`
+/// for every element that has text.
+async fn write_user_parts(
+    context: &mut dyn Context,
+    file: &crate::user_file::UserFile,
+    function: &str,
+    name: &[u8],
+    parts: &PhpArray,
+) -> NativeResult {
+    let mut total = 0;
+    let mut failure = None;
+    for part in parts.values() {
+        let Some(text) = text_of_part(context, part, &mut failure).await else {
+            continue;
+        };
+        let size = text.as_bytes().len();
+        if size == 0 {
+            continue;
+        }
+        let written = if failure.is_none() {
+            file.write(context, function, text.as_bytes()).await?
+        } else {
+            None
+        };
+        let problem = match written {
+            Some(count) if count == size => {
+                total += size as i64;
+                continue;
+            }
+            Some(count) => {
+                format!("Only {count} of {size} bytes written, possibly out of free disk space")
+            }
+            None => format!(
+                "Failed to write {size} bytes to {}",
+                String::from_utf8_lossy(name)
+            ),
+        };
+        let refused = warn_false(context, format!("{function}(): {problem}"));
+        return failure.map_or(refused, Err);
+    }
+    failure.map_or(Ok(Value::Int(total)), Err)
 }
 
 async fn write_user(
     context: &mut dyn Context,
     file: &crate::user_file::UserFile,
     function: &str,
+    name: &[u8],
     value: &Value,
     source: Option<&phera_extension_api::value::Resource>,
 ) -> NativeResult {
+    if let Value::Array(parts) = value {
+        return write_user_parts(context, file, function, name, parts).await;
+    }
     let bytes = if let Some(source) = source {
         if let Some(user) = crate::user_file::resource_file(source) {
             user.collect(context, function, None).await?
@@ -297,10 +392,10 @@ async fn write_user(
             }
         }
     } else {
-        let Some(bytes) = join_data(context, value)? else {
+        let Some(joined) = join_data(context, value).await? else {
             return Ok(Value::Bool(false));
         };
-        bytes
+        joined.bytes
     };
     let Some(count) = file.write(context, function, &bytes).await? else {
         return Ok(Value::Bool(false));
