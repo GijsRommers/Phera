@@ -26,6 +26,24 @@ impl PhpArray {
         self.live_from(self.pos as usize)
     }
 
+    /// The pointer of a copy. One that is past the end starts over there:
+    ///
+    /// ```php
+    /// $a = [1, 2];
+    /// end($a);
+    /// next($a);
+    /// $b = $a;
+    /// $b[] = 3;       // separates $b
+    /// current($b);    // 1
+    /// ```
+    pub(super) fn copied_pointer(&self) -> u32 {
+        if self.pointed().is_some() {
+            self.pos
+        } else {
+            0
+        }
+    }
+
     pub(super) fn set_pointer(&mut self, position: usize) {
         self.pos = u32::try_from(position).expect("array position fits u32");
     }
