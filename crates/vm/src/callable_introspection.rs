@@ -29,7 +29,20 @@ impl Vm {
         let valid = if syntax_only && !value.is_object() {
             shape.is_some()
         } else {
-            self.autoload_callable(&value).await?;
+            // A class that an autoloader has to find first.
+            let missing = shape
+                .as_ref()
+                .and_then(|shape| shape.split_once("::"))
+                .is_some_and(|(class, _)| self.classes.get(class).is_none());
+            if missing {
+                let trace = crate::error_traces::NativeTrace::new("is_callable", &arguments);
+                let entered = self.enter_native_trace(trace);
+                let loaded = self.autoload_callable(&value).await;
+                if entered {
+                    self.native_callback_sites.pop();
+                }
+                loaded?;
+            }
             self.resolve_callable(&value).is_ok()
         };
         if let Some(Value::Reference(reference)) = arguments.get(2) {

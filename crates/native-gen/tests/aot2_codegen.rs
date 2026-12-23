@@ -205,9 +205,11 @@ fn strings_arrays_and_regular_expressions() {
 #[test]
 fn call_benchmark() {
     let fixture = Fixture::new("bench_calls");
+    // Its calls take their temporaries over, so none has a receiver or an
+    // argument left to release when its result is ready.
     fixture.check(
         &bench_calls::registry(),
-        &[PLAIN, ShadowFrame::AWAIT_RESULT, ShadowFrame::RESULT_READY],
+        &[PLAIN, ShadowFrame::AWAIT_RESULT],
     );
     assert!(never_leaves(&fixture, &bench_calls::registry()));
 }

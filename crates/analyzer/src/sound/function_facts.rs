@@ -581,6 +581,7 @@ mod tests {
             by_reference,
             variadic: false,
             has_default: false,
+            line: 1,
         }
     }
 

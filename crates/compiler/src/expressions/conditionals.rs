@@ -149,7 +149,7 @@ impl Compiler<'_> {
         line: usize,
     ) -> Result<Reg, CompileError> {
         self.function.dynamic_scope = true;
-        let path = self.compile_expression(path)?;
+        let path = self.compiled_operand(path)?;
         let dst = self.allocate_register()?;
         self.emit(
             Instruction::Include {

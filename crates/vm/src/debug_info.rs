@@ -7,6 +7,7 @@ use phera_extension_api::{LocalFuture, NativeError, PropertyView};
 use phera_value::{Object, Value};
 
 use crate::Vm;
+use crate::request_end::Exit;
 
 const INVALID_RESULT: &str = "__debuginfo() must return an array";
 
@@ -50,11 +51,8 @@ impl Vm {
         };
         let qualified = format!("{}::{}()", method.declaring, method.name);
         self.debug_objects.push(object.id);
-        self.native_callback_sites
-            .push(crate::error_traces::NativeCallbackSite {
-                boundary: self.call_stack.depth(),
-                native: crate::error_traces::NativeCaller::Saved(native),
-            });
+        let entered = self.enter_native_trace(native);
+        let caller = self.location();
         let result = self
             .invoke_magic_method(method, class, object, [])
             .await
@@ -63,7 +61,9 @@ impl Vm {
             Ok(Value::Array(_) | Value::Null) | Err(_) => result,
             Ok(_) => Err(self.fatal_error(1, INVALID_RESULT, self.location())),
         };
-        self.native_callback_sites.pop();
+        if entered {
+            self.native_callback_sites.pop();
+        }
         self.debug_objects.pop();
         match result {
             Ok(Value::Array(properties)) => Ok(PropertyView::DebugInfo(properties)),
@@ -89,6 +89,9 @@ impl Vm {
                     let previous = std::mem::replace(&mut self.diagnostic_location, location);
                     self.warn(format!("Uncaught {text}\n  thrown"));
                     self.diagnostic_location = previous;
+                } else if matches!(&error, NativeError::Unwind(state) if state.0.is::<Exit>()) {
+                    // `exit` gives no array either. It has left all calls.
+                    self.diagnostic_location = Some(caller);
                 } else {
                     return Err(error);
                 }

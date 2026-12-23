@@ -325,6 +325,7 @@ impl<'ast> Compiler<'ast> {
                 declaration_type,
                 by_reference: parameter.by_reference,
                 variadic: parameter.variadic,
+                line: self.lines.line(parameter.declared_at),
             });
         }
         for name in captures {

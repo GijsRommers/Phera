@@ -167,6 +167,21 @@ fn compare_leaf(
         {
             return Ok(1);
         }
+        match (a, b) {
+            // A resource counts as true here: `true == STDERR`.
+            (Value::Null | Value::Boolean(_), _) => {
+                return compare_non_resource(a, &Value::Bool(true), comparison, d);
+            }
+            (_, Value::Null | Value::Boolean(_)) => {
+                return compare_non_resource(&Value::Bool(true), b, comparison, d);
+            }
+            // No object converts to a resource. An enum case cannot be
+            // compared; any other object is the greater one.
+            (Value::Object(object), _) if !object.class.is_enum() => return Ok(1),
+            (_, Value::Object(object)) if !object.class.is_enum() => return Ok(-1),
+            (Value::Object(_), _) | (_, Value::Object(_)) => return Ok(1),
+            _ => {}
+        }
         let ra = match a {
             Value::Resource(r) => Value::Int(r.id),
             other => silent_number(other),

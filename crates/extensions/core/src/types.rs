@@ -56,7 +56,11 @@ fn get_debug_type(_context: &mut dyn Context, arguments: &[Value]) -> NativeResu
     Ok(match args::value(arguments, 0) {
         Value::Resource(resource) if resource.is_closed() => Value::from("resource (closed)"),
         Value::Resource(resource) => Value::from(format!("resource ({})", resource.kind)),
-        other => Value::from(other.type_name()),
+        // An anonymous class without the file and line after its NUL byte.
+        other => {
+            let name = other.type_name();
+            Value::from(name.split('\0').next().unwrap_or(&name))
+        }
     })
 }
 

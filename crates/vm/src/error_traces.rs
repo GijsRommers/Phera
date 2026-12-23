@@ -297,6 +297,12 @@ pub(crate) struct NativeCallbackSite {
 pub(crate) enum NativeCaller {
     Saved(NativeTrace),
     ArrayMap(Vec<Value>),
+    /// `array_walk($values, $callback)`: a built-in with a body that can
+    /// wait, which holds the copies its call keeps anyway.
+    Waiting {
+        name: &'static str,
+        arguments: crate::calls::native_frames::NativeArguments,
+    },
     /// A built-in whose callbacks run on the frame stack
     /// (`calls::native_extension_loops`), with its arguments: its frame is
     /// built only when a trace shows it.
@@ -310,7 +316,20 @@ pub(crate) enum NativeCaller {
         arguments: Vec<Value>,
         declaration: Option<std::rc::Rc<phera_extension_api::reflection::AttributeSite>>,
     },
+    /// A PHP function whose arguments are converted before its frame is
+    /// made: `f($object)` of `function f(string $s)` is in the trace of the
+    /// object's `__toString()`, which PHP calls from inside `f()`.
+    Entering(Box<EnteredFunction>),
     Internal(Option<crate::diagnostics::SourceLocation>),
+}
+
+pub(crate) struct EnteredFunction {
+    pub(crate) name: String,
+    pub(crate) scope: Option<String>,
+    pub(crate) object: Option<std::rc::Rc<phera_value::Object>>,
+    pub(crate) arguments: Value,
+    /// Where its parameters are.
+    pub(crate) location: crate::diagnostics::SourceLocation,
 }
 
 impl NativeCaller {
@@ -319,7 +338,9 @@ impl NativeCaller {
             Self::Saved(trace) => Some(&trace.name),
             Self::Method { name, .. } => Some(name),
             Self::ArrayMap(_) => Some("array_map"),
+            Self::Waiting { name, .. } => Some(name),
             Self::Function { name, .. } => Some(name),
+            Self::Entering(function) => Some(&function.name),
             Self::Internal(_) => None,
         }
     }
@@ -327,9 +348,13 @@ impl NativeCaller {
     pub(crate) fn arguments(&self) -> Value {
         match self {
             Self::Saved(trace) => trace.arguments.clone(),
+            Self::Waiting { arguments, .. } => {
+                NativeTrace::snapshot_arguments(arguments.as_slice())
+            }
             Self::ArrayMap(arguments)
             | Self::Method { arguments, .. }
             | Self::Function { arguments, .. } => NativeTrace::snapshot_arguments(arguments),
+            Self::Entering(function) => function.arguments.clone(),
             Self::Internal(_) => Value::Null,
         }
     }
@@ -337,6 +362,7 @@ impl NativeCaller {
     pub(crate) fn object(&self) -> Option<&std::rc::Rc<phera_value::Object>> {
         match self {
             Self::Method { object, .. } => Some(object),
+            Self::Entering(function) => function.object.as_ref(),
             _ => None,
         }
     }
@@ -347,6 +373,7 @@ impl NativeCaller {
                 declaration: Some(site),
                 ..
             } => Some((&site.file, site.line)),
+            Self::Entering(function) => Some((&function.location.file, function.location.line)),
             Self::Internal(Some(location)) => Some((&location.file, location.line)),
             _ => None,
         }
@@ -354,6 +381,19 @@ impl NativeCaller {
 }
 
 impl Vm {
+    /// Puts a built-in that is about to run PHP code in its traces, unless
+    /// its call did so already. Whether it has to be taken out again.
+    pub(crate) fn enter_native_trace(&mut self, native: NativeTrace) -> bool {
+        let boundary = self.call_stack.depth();
+        let entered = self.native_callback_sites.last().is_none_or(|site| {
+            site.boundary != boundary || site.native.name() != Some(&native.name)
+        });
+        if entered {
+            self.push_native_callback(NativeCaller::Saved(native));
+        }
+        entered
+    }
+
     pub(crate) fn push_native_callback(&mut self, native: NativeCaller) {
         self.native_callback_sites.push(NativeCallbackSite {
             boundary: self.call_stack.depth(),

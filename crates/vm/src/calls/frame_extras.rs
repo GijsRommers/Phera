@@ -45,6 +45,9 @@ pub(crate) struct FrameExtras {
     /// or `??` of a property, and what its result becomes
     /// (`calls::fast_magic`).
     pub(crate) isset: IssetEntry,
+    /// The line of the parameter whose argument was refused, in a frame that
+    /// was entered only for the trace of that error.
+    pub(crate) refused_at: Option<u32>,
     /// A `__toString` entered for `$text . $object` (`crate::settled`).
     pub(crate) joined: Option<Joined>,
 }
@@ -116,6 +119,7 @@ impl FrameExtras {
             returns_this: false,
             isset: IssetEntry::None,
             joined: None,
+            refused_at: None,
         }
     }
 
@@ -207,6 +211,7 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             returns_this: false,
             isset: IssetEntry::None,
             joined: None,
+            refused_at: None,
         }
     }
 }

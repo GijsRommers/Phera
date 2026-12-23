@@ -531,6 +531,7 @@ fn encode_parameter(
         | (u8::from(param.variadic) << 1)
         | (u8::from(param.has_default) << 2);
     write_u8(out, flags);
+    write_u32(out, param.line);
     Ok(())
 }
 

@@ -201,6 +201,7 @@ impl Tables<'_> {
                     by_reference: parameter.by_reference,
                     variadic: parameter.variadic,
                     has_default: parameter.has_default,
+                    line: parameter.line as u32,
                 })
                 .collect(),
             captures: source.captures as u16,

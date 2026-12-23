@@ -131,11 +131,15 @@ impl Vm {
         &self,
         function: OutputFunction,
         callback: Option<&Value>,
+        size: Option<&Value>,
     ) -> bool {
         match function {
+            // A handler hears of `ob_start(null, null)` before the buffer
+            // starts, so that call waits for it.
             OutputFunction::Start => {
                 self.output_writer.buffers.running.is_none()
                     && matches!(callback, None | Some(Value::Null))
+                    && (size.is_none() || self.error_handlers.error.is_none())
             }
             OutputFunction::Flush => false,
             _ => function
@@ -204,7 +208,8 @@ impl Vm {
         let (name, callback) = if callable.is_null() {
             (DEFAULT_NAME.to_string(), None)
         } else {
-            match self.request_callable("ob_start", callable).await {
+            self.autoload_callable(callable).await?;
+            match self.resolve_native_callback("ob_start", 1, "callback", callable) {
                 Ok(callee) => (handler_name(callable, &callee.name), Some(callee)),
                 Err(NativeError::Throw { message, .. }) => {
                     let detail = message
@@ -217,6 +222,10 @@ impl Vm {
                 Err(error) => return Err(error),
             }
         };
+        // What the check reported is not for the new buffer.
+        if !self.error_handlers.pending.is_empty() {
+            self.drain_error_handlers().await?;
+        }
         Ok(self.push_buffer(name, callback, arguments))
     }
 

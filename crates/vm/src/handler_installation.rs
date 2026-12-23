@@ -7,13 +7,15 @@ use crate::{
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::Value;
 
+const NO_HANDLER: Value = Value::Null;
+
 impl Vm {
-    /// Null temporarily restores the built-in handler and remains restorable itself.
-    pub(crate) fn install_handler(
+    /// Refuses what is not a callback, before anything changes.
+    pub(crate) fn check_handler(
         &mut self,
         function: HandlerFunction,
         arguments: &[Value],
-    ) -> NativeResult {
+    ) -> Result<(), NativeError> {
         let name = if matches!(function, HandlerFunction::SetException) {
             "set_exception_handler"
         } else {
@@ -29,6 +31,17 @@ impl Vm {
                 self.invalid_callback(name, 1, "callback", callable, error, true)
             })?;
         }
+        Ok(())
+    }
+
+    /// Sets the handler [`Vm::check_handler`] let through. Null temporarily
+    /// restores the built-in handler and remains restorable itself.
+    pub(crate) fn install_handler(
+        &mut self,
+        function: HandlerFunction,
+        arguments: &[Value],
+    ) -> NativeResult {
+        let callable = arguments.first().unwrap_or(&NO_HANDLER);
         if matches!(function, HandlerFunction::SetException) {
             let previous = self.error_handlers.exception.take();
             self.error_handlers.exception_history.push(previous.clone());
@@ -37,7 +50,7 @@ impl Vm {
             } else {
                 Some(ExceptionHandler {
                     callable: callable.clone(),
-                    callee: self.resolve_callable(callable)?,
+                    callee: self.resolve_checked_callable(callable)?,
                 })
             };
             return Ok(previous.map(|handler| handler.callable).unwrap_or_default());

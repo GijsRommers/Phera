@@ -28,7 +28,7 @@ impl Vm {
     ) -> Result<(), NativeError> {
         let Some(name) = relative_scope(name).filter(|_| usage.allows_callback_syntax()) else {
             let class = self.classes.get(name).ok_or_else(|| match usage {
-                CallableUse::Callback | CallableUse::Type(_) => {
+                CallableUse::Callback | CallableUse::Checked | CallableUse::Type(_) => {
                     crate::unsupported_items::omitted_member(
                         phera_source::deprecations::ItemKind::Method,
                         name,
@@ -43,7 +43,9 @@ impl Vm {
                 ),
             })?;
             let receiver = match usage {
-                CallableUse::Callback => self.current().and_then(|frame| frame.this()),
+                CallableUse::Callback | CallableUse::Checked => {
+                    self.current().and_then(|frame| frame.this())
+                }
                 CallableUse::Type(context) => context.and_then(|context| context.receiver.as_ref()),
                 _ => None,
             }
@@ -67,10 +69,12 @@ impl Vm {
                 "Cannot access \"{name}\" when no class scope is active"
             ))
         })?;
-        self.diagnostic(
-            "Deprecated",
-            format!("Use of \"{name}\" in callables is deprecated"),
-        );
+        if !matches!(usage, CallableUse::Checked) {
+            self.diagnostic(
+                "Deprecated",
+                format!("Use of \"{name}\" in callables is deprecated"),
+            );
+        }
         let class = match name {
             "parent" => context.scope.parent.clone(),
             "static" => Some(context.called.clone()),

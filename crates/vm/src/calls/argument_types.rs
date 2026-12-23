@@ -114,9 +114,10 @@ impl Vm {
                 let file = &self.code.unit(caller.frame.function).file;
                 ArgumentOrigin::Php.location_suffix(file, caller.line())
             });
-            let function = self.code.function_name(entry);
-            let function = function.split('\0').next().unwrap_or(function);
-            argument_error(error, function, index, &unit.names[name.index()], &suffix)
+            let scope = self.current().and_then(|frame| frame.scope());
+            let scope = scope.map(|scope| scope.name.as_str());
+            let function = types::argument_function_name(self.code.function_name(entry), scope);
+            argument_error(error, &function, index, &unit.names[name.index()], &suffix)
         })
     }
 }

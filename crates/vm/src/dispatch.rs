@@ -277,6 +277,10 @@ impl Vm {
                 return self.exit_value(source).await.map(DispatchResult::Returned);
             }
             Instruction::Eval { dst, source } => self.eval(dst, source).await?,
+            Instruction::YieldFrom { src, .. } => {
+                self.refuse_missing_operand(src, crate::generators::not_delegable)
+                    .await?;
+            }
             Instruction::Include {
                 dst: destination,
                 path,

@@ -32,7 +32,7 @@ impl Vm {
             | Intrinsic::ErrorReporting
             | Intrinsic::Runtime(_) => true,
             Intrinsic::Define => !first.is_some_and(Value::is_object),
-            Intrinsic::Output(function) => self.output_runs_at_once(function, first),
+            Intrinsic::Output(function) => self.output_runs_at_once(function, first, second),
             Intrinsic::Handler(function) => self.handler_runs_at_once(function, first, second),
             _ => false,
         }

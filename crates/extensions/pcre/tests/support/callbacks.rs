@@ -60,6 +60,18 @@ impl Context for Harness {
     fn write(&mut self, bytes: &[u8]) {
         self.base.write(bytes);
     }
+    fn validate_callback(
+        &mut self,
+        _function: &str,
+        _number: usize,
+        _parameter: &str,
+        callable: &Value,
+    ) -> Result<(), NativeError> {
+        match callable {
+            Value::String(name) if CALLBACKS.contains(&name.to_string_lossy().as_ref()) => Ok(()),
+            _ => Err(NativeError::type_error("Invalid test callable")),
+        }
+    }
     fn call<'a>(
         &'a mut self,
         callable: &'a Value,
@@ -107,6 +119,17 @@ impl Context for Harness {
         })
     }
 }
+
+const CALLBACKS: &[&str] = &[
+    "identity",
+    "fail",
+    "null_result",
+    "array_result",
+    "inspect",
+    "upper",
+    "reverse",
+    "length",
+];
 
 impl phera_extension_api::NativeEnv for Harness {
     fn diagnostics(&mut self) -> &mut dyn Diagnostics {

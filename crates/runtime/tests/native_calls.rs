@@ -81,3 +81,8 @@ fn callback_loops() {
 fn defined_and_compacted() {
     check("t06-defined-and-compacted");
 }
+
+#[test]
+fn order_around_built_ins() {
+    check("t07-order-around-built-ins");
+}

@@ -48,8 +48,8 @@ impl Compiler<'_> {
         if let Some(kind) = callback_arguments
             && let [callback, arguments @ ..] = arguments.as_slice()
         {
-            let mut temporary_objects = Vec::new();
             if !self.start_scope_callback(&callback.value, line) {
+                let start = self.temporaries_start();
                 let callback_value = self.builtin_operand(&callback.value, line)?;
                 self.emit(
                     Instruction::InitUserCallback {
@@ -58,11 +58,10 @@ impl Compiler<'_> {
                     },
                     line,
                 );
-                if matches!(callback.value.kind, ExpressionKind::New { .. }) {
-                    temporary_objects.push(callback_value);
-                }
+                self.release_consumed(start, line);
             }
             for argument in arguments {
+                let start = self.temporaries_start();
                 let source = self.builtin_operand(&argument.value, line)?;
                 self.emit(
                     Instruction::SendUserCallback {
@@ -71,11 +70,9 @@ impl Compiler<'_> {
                     },
                     line,
                 );
-                if matches!(argument.value.kind, ExpressionKind::New { .. }) {
-                    temporary_objects.push(source);
-                }
+                self.release_consumed(start, line);
             }
-            return self.finish_call(temporary_objects, line).map(Some);
+            return self.finish_call(line).map(Some);
         }
         if let Some(operator) = self.frame_builtin(&name, arguments, enabled) {
             let destination = self.allocate_register()?;

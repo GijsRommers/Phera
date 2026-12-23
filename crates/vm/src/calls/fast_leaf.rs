@@ -254,7 +254,11 @@ impl Machine<'_> {
                         && let Some(dst) = frame.destination()
                         && let Some(caller) = self.stack.caller().copied()
                     {
-                        return self.finish_plain_return(frame, caller, dst, value);
+                        return if self.ids.has_due() {
+                            self.finish_plain_return::<true>(frame, caller, dst, value)
+                        } else {
+                            self.finish_plain_return::<false>(frame, caller, dst, value)
+                        };
                     }
                 }
                 _ => {}

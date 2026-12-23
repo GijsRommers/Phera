@@ -187,6 +187,11 @@ impl Vm {
         if let Some(arguments) = arguments {
             self.call_stack.current_extras_mut().arguments = arguments;
         }
+        if result.is_err() {
+            let parameters = &self.code.function(function).parameters;
+            let refused = parameters.get(self.bound_parameter as usize);
+            self.call_stack.current_extras_mut().refused_at = refused.map(|it| it.line);
+        }
         let body = self.code.function(function);
         if body.argument_layout == phera_bytecode::ArgumentLayout::Variadic
             && let Some(index) = body.parameters.len().checked_sub(1)
@@ -259,7 +264,7 @@ impl Vm {
         let function = frame.function();
         let mut first = frame.ip();
         if first == 0 && function.parameters.iter().any(|it| it.ty.is_some()) {
-            return Some(frame.line());
+            return function.parameters.first().map(|it| it.line as usize);
         }
         while let Some(Instruction::ReceiveDefault { param, passed }) =
             function.instructions.get(first)
