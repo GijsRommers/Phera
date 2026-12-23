@@ -143,6 +143,28 @@ function caught(int $i): string
     }
 }
 
+// The interpreter runs a function with a `finally`, here for compiled code.
+function grown($text, $object): string
+{
+    try {
+        $text .= $object;
+        $text .= $object;
+        return $text;
+    } finally {
+        $text = null;
+    }
+}
+function ahead($text, $object): string
+{
+    try {
+        $text = $object . $text;
+        return $text . $object;
+    } finally {
+        $text = null;
+    }
+}
+function sides($text, $object): string { return grown($text, $object) . '|' . ahead($text, $object); }
+
 function attempt(callable $do): void
 {
     try {
@@ -201,3 +223,10 @@ attempt(fn () => replaced(null));
 attempt(fn () => padded(new Name('7')));
 attempt(fn () => fail('last', 1));
 attempt(function () { $machine = new Reducer(); $machine->nested(1); });
+foreach ([12, -3, 0, PHP_INT_MIN, '12', '', 'ab', str_repeat('x', 40), 1.5, true, null] as $text) {
+    for ($i = 0; $i < 3; $i++) {
+        echo sides($text, $name), ' ', sides($text, new Name('')), "\n";
+    }
+    attempt(fn () => sides($text, $failing));
+}
+echo sides(12, $loud), "\n";

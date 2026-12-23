@@ -212,7 +212,7 @@ pub fn aot2_u0_f3_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 if !release(rt, r0) { break 'x (4, Aot2Exit::Return(t16)); }
                 r0 = t16;
                 'b4: {
-                    let t18 = rt.read_path(r0, (Lit(19), ()), 0);
+                    let t18 = rt.read_path(r0, (Lit(22), ()), 0);
                     if t18.declined() {
                         break 'd 5;
                     }
@@ -229,7 +229,7 @@ pub fn aot2_u0_f3_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                     if !t20 {
                         break 'd 8;
                     }
-                    let t21 = rt.read_path(r0, (Lit(21), ()), 1);
+                    let t21 = rt.read_path(r0, (Lit(24), ()), 1);
                     if t21.declined() {
                         break 'd 9;
                     }
@@ -272,7 +272,7 @@ static AOT2_U0_F3: Aot2Fn = Aot2Fn {
     params: 0,
     slots: &[0, 1, 3, 4, 8],
     sites: &[
-        Aot2Site::new(0, 18, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
+        Aot2Site::new(0, 21, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
         Aot2Site::new(1, 0, 0, 0, 1, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
         Aot2Site::new(22, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
         Aot2Site::new(24, 0, 0, 0, 3, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
@@ -293,11 +293,11 @@ static AOT2_U0_F3: Aot2Fn = Aot2Fn {
         RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x5), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x13), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x13), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 19)] },
-        RepSet { boxed: SlotMask::low(0x1b), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 19)] },
+        RepSet { boxed: SlotMask::low(0x13), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 22)] },
+        RepSet { boxed: SlotMask::low(0x1b), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 22)] },
         RepSet { boxed: SlotMask::low(0x1b), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x17), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x13), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 21)] },
+        RepSet { boxed: SlotMask::low(0x13), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 24)] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -421,7 +421,7 @@ static AOT2_U0_F5: Aot2Fn = Aot2Fn {
     slots: &[0, 1, 2, 3],
     sites: &[
         Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x5), SlotMask::low(0x0)),
-        Aot2Site::new(5, 21, 0, 0, 1, 1, SlotMask::low(0x5), SlotMask::low(0x0)),
+        Aot2Site::new(5, 24, 0, 0, 1, 1, SlotMask::low(0x5), SlotMask::low(0x0)),
         Aot2Site::new(5, 0, 4, 0, 1, 1, SlotMask::low(0x5), SlotMask::low(0x0)),
         Aot2Site::new(7, 0, 0, 0, 0, 0, SlotMask::low(0x5), SlotMask::low(0x0)),
     ],
@@ -726,7 +726,7 @@ pub fn aot2_u0_f13_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r2 = Aot2Val::UNDEF;
     let site: u32 = 'd: {
         {
-            r1 = rt.constant(26);
+            r1 = rt.constant(29);
             let t10 = rt.this_value(this);
             let t11 = rt.write_prop(t10, 27, r1, 13);
             if !t11 {
@@ -1189,7 +1189,7 @@ pub fn aot2_u0_f17_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         let site: u32 = 'd: {
             'm6: {
                 'q6: {
-                    let t10 = rt.change_prop_slot(22, this, 1, &[], 0);
+                    let t10 = rt.change_prop_slot(25, this, 1, &[], 0);
                     if t10.declined() {
                         break 'q6;
                     }
@@ -1306,7 +1306,7 @@ pub fn aot2_u0_f19_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         let site: u32 = 'd: {
             'm6: {
                 'q6: {
-                    let t10 = rt.change_prop_slot(24, this, 1, &[], 0);
+                    let t10 = rt.change_prop_slot(27, this, 1, &[], 0);
                     if t10.declined() {
                         break 'q6;
                     }
@@ -1365,7 +1365,7 @@ pub fn aot2_u0_f20_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         let site: u32 = 'd: {
             'm6: {
                 'q6: {
-                    let t10 = rt.change_prop_slot(25, this, 1, &[], 0);
+                    let t10 = rt.change_prop_slot(28, this, 1, &[], 0);
                     if t10.declined() {
                         break 'q6;
                     }
@@ -1496,7 +1496,7 @@ pub fn aot2_u0_f22_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
             'm22: {
                 'q22: {
                     let t26 = rt.constant(6);
-                    let t27 = rt.constant(27);
+                    let t27 = rt.constant(30);
                     let t28 = rt.write_prop_path(this, 2, &[t26, t27], r0);
                     if !t28 {
                         break 'q22;
@@ -2191,7 +2191,7 @@ pub fn aot2_u0_f34_a3<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
         let site: u32 = 'd: {
             r7 = own(rt, r0);
             r8 = own(rt, r1);
-            let t11 = rt.named_constant(29);
+            let t11 = rt.named_constant(32);
             if t11.declined() {
                 break 'd 0;
             }
@@ -2264,7 +2264,7 @@ static AOT2_U0_F34: Aot2Fn = Aot2Fn {
     sites: &[
         Aot2Site::new(2, 0, 0, 0, 0, 0, SlotMask::low(0x183), SlotMask::low(0x0)),
         Aot2Site::new(6, 0, 0, 0, 1, 0, SlotMask::low(0x393), SlotMask::low(0x0)),
-        Aot2Site::new(6, 28, 0, 11, 2, 0, SlotMask::low(0x38b), SlotMask::low(0x780)),
+        Aot2Site::new(6, 31, 0, 11, 2, 0, SlotMask::low(0x38b), SlotMask::low(0x780)),
         Aot2Site::new(2, 0, 0, 0, 2, 0, SlotMask::low(0x38b), SlotMask::low(0x0)),
         Aot2Site::new(13, 0, 0, 0, 3, 0, SlotMask::low(0x1b), SlotMask::low(0x0)),
         Aot2Site::new(8, 0, 0, 0, 4, 0, SlotMask::low(0x1b), SlotMask::low(0x0)),
@@ -2394,7 +2394,7 @@ pub fn aot2_u0_f36_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         let site: u32 = 'd: {
             r2 = own(rt, r0);
             i3 = 5;
-            let t7 = rt.named_constant(31);
+            let t7 = rt.named_constant(34);
             if t7.declined() {
                 break 'd 0;
             }
@@ -2437,11 +2437,11 @@ static AOT2_U0_F36: Aot2Fn = Aot2Fn {
     sites: &[
         Aot2Site::new(4, 0, 0, 0, 0, 0, SlotMask::low(0x5), SlotMask::low(0x0)),
         Aot2Site::new(6, 0, 0, 0, 1, 0, SlotMask::low(0x27), SlotMask::low(0x0)),
-        Aot2Site::new(6, 30, 0, 9, 2, 0, SlotMask::low(0x25), SlotMask::low(0x3c)),
+        Aot2Site::new(6, 33, 0, 9, 2, 0, SlotMask::low(0x25), SlotMask::low(0x3c)),
         Aot2Site::new(7, 0, 0, 0, 3, 0, SlotMask::low(0x3), SlotMask::low(0x2)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x5), int: SlotMask::low(0x8), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(4, 36)] },
+        RepSet { boxed: SlotMask::low(0x5), int: SlotMask::low(0x8), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(4, 38)] },
         RepSet { boxed: SlotMask::low(0x37), int: SlotMask::low(0x8), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x35), int: SlotMask::low(0x8), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
@@ -2496,7 +2496,7 @@ static AOT2_U0_F37: Aot2Fn = Aot2Fn {
     params: 1,
     slots: &[0, 1, 2, 3],
     sites: &[
-        Aot2Site::new(2, 32, 0, 1, 0, 0, SlotMask::low(0x5), SlotMask::low(0xc)),
+        Aot2Site::new(2, 35, 0, 1, 0, 0, SlotMask::low(0x5), SlotMask::low(0xc)),
         Aot2Site::new(3, 0, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
         Aot2Site::new(3, 0, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x2)),
     ],
@@ -2522,8 +2522,8 @@ pub fn aot2_u0_f38_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     }
     let (site, exit): (u32, Aot2Exit) = 'x: {
         {
-            r2 = rt.constant(37);
-            r3 = rt.constant(38);
+            r2 = rt.constant(39);
+            r3 = rt.constant(40);
             r4 = own(rt, r0);
             // tried
             let t5 = {
@@ -2553,7 +2553,7 @@ static AOT2_U0_F38: Aot2Fn = Aot2Fn {
     params: 1,
     slots: &[0, 1, 2, 3, 4],
     sites: &[
-        Aot2Site::new(3, 33, 0, 7, 0, 0, SlotMask::low(0x1d), SlotMask::low(0x1c)),
+        Aot2Site::new(3, 36, 0, 7, 0, 0, SlotMask::low(0x1d), SlotMask::low(0x1c)),
         Aot2Site::new(4, 0, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x2)),
     ],
     reps: &[
@@ -2934,9 +2934,262 @@ static AOT2_U0_F40: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
+/// `grown`
+#[inline(never)]
+pub fn aot2_u0_f41_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot2Val) -> Aot2Exit {
+    let mut r0 = a0;
+    let mut r1 = a1;
+    let mut r4 = Aot2Val::UNDEF;
+    let mut r5 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F41.func_id) {
+        let t = [a0, a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F41, this, &t) { return exit; }
+    }
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            'm11: {
+                'q11: {
+                    let t15 = rt.append(r0, r1);
+                    if t15.declined() {
+                        break 'q11;
+                    }
+                    r0 = t15.val();
+                    break 'm11;
+                }
+                // declined
+                let mut t12 = [r0, r1];
+                let t13 = bridge(rt, &AOT2_U0_F41, 0, this, 1, 1, &[0, 1], &mut t12, &[r0, r1]);
+                r0 = t12[0];
+                let t14 = match t13 {
+                    Aot2Exit::Return(t14) => t14,
+                    exit => break 'x (0, exit)
+                };
+            }
+            'm16: {
+                'q16: {
+                    let t20 = rt.append(r0, r1);
+                    if t20.declined() {
+                        break 'q16;
+                    }
+                    r0 = t20.val();
+                    break 'm16;
+                }
+                // declined
+                let mut t17 = [r0, r1];
+                let t18 = bridge(rt, &AOT2_U0_F41, 1, this, 2, 1, &[0, 1], &mut t17, &[r0, r1]);
+                r0 = t17[0];
+                let t19 = match t18 {
+                    Aot2Exit::Return(t19) => t19,
+                    exit => break 'x (1, exit)
+                };
+            }
+            r4 = own(rt, r0);
+            r5 = own(rt, r4);
+            break 'd 2;
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F41, site, this, exit, &[r0, r1, r4, r5])
+}
+pub fn aot2_u0_f41<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1] = args else { return Aot2Exit::DECLINED };
+    aot2_u0_f41_a2(rt, this, a0, a1)
+}
+static AOT2_U0_F41: Aot2Fn = Aot2Fn {
+    func_id: 41,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 4, 5],
+    sites: &[
+        Aot2Site::new(0, 0, 16, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(1, 0, 16, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(5, 0, 0, 0, 1, 0, SlotMask::low(0xf), SlotMask::low(0x0)),
+    ],
+    reps: &[
+        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0xf), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `ahead`
+#[inline(never)]
+pub fn aot2_u0_f42_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot2Val) -> Aot2Exit {
+    let mut r0 = a0;
+    let mut r1 = a1;
+    let mut r4 = Aot2Val::UNDEF;
+    let mut r5 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F42.func_id) {
+        let t = [a0, a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F42, this, &t) { return exit; }
+    }
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            'm11: {
+                'q11: {
+                    let t15 = rt.concat(r1, r0);
+                    if t15.declined() {
+                        break 'q11;
+                    }
+                    if !release(rt, r0) {
+                        let _ = release(rt, t15.val());
+                        break 'q11;
+                    }
+                    r0 = t15.val();
+                    break 'm11;
+                }
+                // declined
+                let mut t12 = [r0, r1];
+                let t13 = bridge(rt, &AOT2_U0_F42, 0, this, 1, 1, &[0, 1], &mut t12, &[r0, r1]);
+                r0 = t12[0];
+                let t14 = match t13 {
+                    Aot2Exit::Return(t14) => t14,
+                    exit => break 'x (0, exit)
+                };
+            }
+            'm16: {
+                'q16: {
+                    let t20 = rt.concat(r0, r1);
+                    if t20.declined() {
+                        break 'q16;
+                    }
+                    r4 = t20.val();
+                    break 'm16;
+                }
+                // declined
+                r4 = Aot2Val::UNDEF;
+                let mut t17 = [r4, r0, r1];
+                let t18 = bridge(rt, &AOT2_U0_F42, 1, this, 2, 1, &[4, 0, 1], &mut t17, &[r0, r1]);
+                r4 = t17[0];
+                let t19 = match t18 {
+                    Aot2Exit::Return(t19) => t19,
+                    exit => break 'x (1, exit)
+                };
+            }
+            r5 = own(rt, r4);
+            break 'd 2;
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F42, site, this, exit, &[r0, r1, r4, r5])
+}
+pub fn aot2_u0_f42<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1] = args else { return Aot2Exit::DECLINED };
+    aot2_u0_f42_a2(rt, this, a0, a1)
+}
+static AOT2_U0_F42: Aot2Fn = Aot2Fn {
+    func_id: 42,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 4, 5],
+    sites: &[
+        Aot2Site::new(0, 0, 16, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(1, 0, 16, 0, 1, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
+        Aot2Site::new(4, 0, 0, 0, 2, 0, SlotMask::low(0xf), SlotMask::low(0x0)),
+    ],
+    reps: &[
+        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x7), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0xf), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `sides`
+#[inline(never)]
+pub fn aot2_u0_f43_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot2Val) -> Aot2Exit {
+    let mut r0 = a0;
+    let mut r1 = a1;
+    let mut r2 = Aot2Val::UNDEF;
+    let mut r3 = Aot2Val::UNDEF;
+    let mut r4 = Aot2Val::UNDEF;
+    let mut r5 = Aot2Val::UNDEF;
+    if rt.is_switched_off(AOT2_U0_F43.func_id) {
+        let t = [a0, a1];
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F43, this, &t) { return exit; }
+    }
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            r4 = own(rt, r0);
+            r5 = own(rt, r1);
+            let t10 = {
+                if !enter(rt, &AOT2_U0_F43, 0, this, &[r0, r1]) { break 'd 0; }
+                let t11 = aot2_u0_f41_a2(rt, NO_THIS, r4, r5);
+                rt.pop_shadow();
+                t11
+            };
+            let t12 = match t10 {
+                Aot2Exit::Return(t12) => t12,
+                exit => break 'x (0, exit)
+            };
+            r2 = t12;
+            r3 = Aot2Val(0xfffb81000000007c);
+            let t13 = rt.append(r2, r3);
+            if t13.declined() {
+                break 'd 1;
+            }
+            r2 = t13.val();
+            r4 = own(rt, r0);
+            r5 = own(rt, r1);
+            let t14 = {
+                if !enter(rt, &AOT2_U0_F43, 2, this, &[r0, r1]) { break 'd 2; }
+                let t15 = aot2_u0_f42_a2(rt, NO_THIS, r4, r5);
+                rt.pop_shadow();
+                t15
+            };
+            let t16 = match t14 {
+                Aot2Exit::Return(t16) => t16,
+                exit => break 'x (2, exit)
+            };
+            r3 = t16;
+            let t17 = rt.append(r2, r3);
+            if t17.declined() {
+                break 'd 3;
+            }
+            r2 = t17.val();
+            let t18 = Aot2Exit::Return(r2);
+            if !release(rt, r0) { break 'x (4, t18); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (4, t18); }
+            r1 = Aot2Val::UNDEF;
+            if !release(rt, r3) { break 'x (4, t18); }
+            r3 = Aot2Val::UNDEF;
+            return t18;
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F43, site, this, exit, &[r0, r1, r2, r3, r4, r5])
+}
+pub fn aot2_u0_f43<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1] = args else { return Aot2Exit::DECLINED };
+    aot2_u0_f43_a2(rt, this, a0, a1)
+}
+static AOT2_U0_F43: Aot2Fn = Aot2Fn {
+    func_id: 43,
+    frame_flags: 0,
+    params: 2,
+    slots: &[0, 1, 2, 3, 4, 5],
+    sites: &[
+        Aot2Site::new(2, 41, 0, 3, 0, 0, SlotMask::low(0x33), SlotMask::low(0x30)),
+        Aot2Site::new(4, 0, 0, 0, 1, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
+        Aot2Site::new(7, 42, 0, 3, 2, 0, SlotMask::low(0x37), SlotMask::low(0x30)),
+        Aot2Site::new(8, 0, 0, 0, 1, 0, SlotMask::low(0xf), SlotMask::low(0x0)),
+        Aot2Site::new(9, 0, 0, 0, 1, 0, SlotMask::low(0xf), SlotMask::low(0x4)),
+    ],
+    reps: &[
+        RepSet { boxed: SlotMask::low(0x33), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0xf), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x37), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
 /// `attempt`
 #[inline(never)]
-pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f44_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
@@ -2946,23 +3199,23 @@ pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r8 = Aot2Val::UNDEF;
     let mut r9 = Aot2Val::UNDEF;
     let mut r10 = Aot2Val::UNDEF;
-    if rt.is_switched_off(AOT2_U0_F41.func_id) {
+    if rt.is_switched_off(AOT2_U0_F44.func_id) {
         let t = [a0];
-        if let Some(exit) = enter_off(rt, &AOT2_U0_F41, this, &t) { return exit; }
+        if let Some(exit) = enter_off(rt, &AOT2_U0_F44, this, &t) { return exit; }
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b6: {
                 r3 = own(rt, r0);
                 let t25 = {
-                    slow_value(rt, &AOT2_U0_F41, 0, this, r3, &[], &[r0])
+                    slow_value(rt, &AOT2_U0_F44, 0, this, r3, &[], &[r0])
                 };
                 let t26 = match t25 {
                     Aot2Exit::Return(t26) => t26,
                     Aot2Exit::Exception => {
                         if !release(rt, r3) { break 'd 1; }
                         r2 = rt.take_exception();
-                        r3 = Aot2Val::raw_bool(rt.catch_matches(r2, 36));
+                        r3 = Aot2Val::raw_bool(rt.catch_matches(r2, 41));
                         if r3.to_raw_bool() {
                             r1 = r2;
                             r5 = own(rt, r1);
@@ -2978,7 +3231,7 @@ pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                                 // declined
                                 r6 = Aot2Val::UNDEF;
                                 let mut t28 = [r6, r5];
-                                let t29 = bridge(rt, &AOT2_U0_F41, 2, this, 14, 1, &[6, 5], &mut t28, &[r0]);
+                                let t29 = bridge(rt, &AOT2_U0_F44, 2, this, 14, 1, &[6, 5], &mut t28, &[r0]);
                                 r6 = t28[0];
                                 let t30 = match t29 {
                                     Aot2Exit::Return(t30) => t30,
@@ -2999,7 +3252,7 @@ pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                                 break 'd 5;
                             }
                             let t34 = {
-                                slow_method(rt, &AOT2_U0_F41, 6, this, r1, &[], &[r0])
+                                slow_method(rt, &AOT2_U0_F44, 6, this, r1, &[], &[r0])
                             };
                             let t35 = match t34 {
                                 Aot2Exit::Return(t35) => t35,
@@ -3019,7 +3272,7 @@ pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                                 break 'd 9;
                             }
                             let t38 = {
-                                slow_method(rt, &AOT2_U0_F41, 10, this, r1, &[], &[r0])
+                                slow_method(rt, &AOT2_U0_F44, 10, this, r1, &[], &[r0])
                             };
                             let t39 = match t38 {
                                 Aot2Exit::Return(t39) => t39,
@@ -3039,18 +3292,18 @@ pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                                 break 'd 13;
                             }
                             let t42 = {
-                                slow_method(rt, &AOT2_U0_F41, 14, this, r1, &[], &[r0])
+                                slow_method(rt, &AOT2_U0_F44, 14, this, r1, &[], &[r0])
                             };
                             let t43 = match t42 {
                                 Aot2Exit::Return(t43) => t43,
                                 exit => break 'x (14, exit)
                             };
                             r10 = t43;
-                            r8 = rt.constant(45);
+                            r8 = rt.constant(47);
                             r9 = Aot2Val(0xfffb800000000000);
                             // native
                             let t44 = {
-                                slow_function(rt, &AOT2_U0_F41, 15, this, &[r8, r9, r10], &[r0])
+                                slow_function(rt, &AOT2_U0_F44, 15, this, &[r8, r9, r10], &[r0])
                             };
                             let t45 = match t44 {
                                 Aot2Exit::Return(t45) => t45,
@@ -3098,14 +3351,14 @@ pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F41, site, this, exit, &[r0, r1, r2, r3, r5, r6, r8, r9, r10])
+    leave(rt, &AOT2_U0_F44, site, this, exit, &[r0, r1, r2, r3, r5, r6, r8, r9, r10])
 }
-pub fn aot2_u0_f41<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f44<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f41_a1(rt, this, a0)
+    aot2_u0_f44_a1(rt, this, a0)
 }
-static AOT2_U0_F41: Aot2Fn = Aot2Fn {
-    func_id: 41,
+static AOT2_U0_F44: Aot2Fn = Aot2Fn {
+    func_id: 44,
     frame_flags: 0,
     params: 1,
     slots: &[0, 1, 2, 3, 5, 6, 8, 9, 10],
@@ -3124,8 +3377,8 @@ static AOT2_U0_F41: Aot2Fn = Aot2Fn {
         Aot2Site::new(30, 0, 0, 0, 2, 1, SlotMask::low(0x13), SlotMask::low(0x0)),
         Aot2Site::new(31, 0, 0, 0, 2, 1, SlotMask::low(0x13), SlotMask::low(0x0)),
         Aot2Site::new(33, 0, 0, 0, 2, 1, SlotMask::low(0x3), SlotMask::low(0x0)),
-        Aot2Site::new(37, 47, 0, 0, 4, 1, SlotMask::low(0x3), SlotMask::low(0x0)),
-        Aot2Site::new(40, 37, 0, 4, 5, 1, SlotMask::low(0x103), SlotMask::low(0x1c0)),
+        Aot2Site::new(37, 48, 0, 0, 4, 1, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(40, 42, 0, 4, 5, 1, SlotMask::low(0x103), SlotMask::low(0x1c0)),
         Aot2Site::new(41, 0, 0, 0, 2, 1, SlotMask::low(0x13), SlotMask::low(0x0)),
         Aot2Site::new(42, 0, 0, 0, 2, 1, SlotMask::low(0x13), SlotMask::low(0x0)),
         Aot2Site::new(44, 0, 0, 0, 2, 1, SlotMask::low(0x3), SlotMask::low(0x0)),
@@ -3140,7 +3393,7 @@ static AOT2_U0_F41: Aot2Fn = Aot2Fn {
         RepSet { boxed: SlotMask::low(0x33), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x13), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(6, 45), (7, 5)] },
+        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(6, 47), (7, 5)] },
         RepSet { boxed: SlotMask::low(0x1c3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x5), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
@@ -3148,9 +3401,9 @@ static AOT2_U0_F41: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:188}`
+/// `{closure:index.php:210}`
 #[inline(never)]
-pub fn aot2_u0_f42_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f45_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
@@ -3169,14 +3422,14 @@ pub fn aot2_u0_f42_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F42, site, this, exit, &[r0, r1])
+    leave(rt, &AOT2_U0_F45, site, this, exit, &[r0, r1])
 }
-pub fn aot2_u0_f42<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f45<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f42_a1(rt, this, a0)
+    aot2_u0_f45_a1(rt, this, a0)
 }
-static AOT2_U0_F42: Aot2Fn = Aot2Fn {
-    func_id: 42,
+static AOT2_U0_F45: Aot2Fn = Aot2Fn {
+    func_id: 45,
     frame_flags: 16,
     params: 0,
     slots: &[0, 1],
@@ -3193,9 +3446,9 @@ static AOT2_U0_F42: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:189}`
+/// `{closure:index.php:211}`
 #[inline(never)]
-pub fn aot2_u0_f43_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f46_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
@@ -3208,7 +3461,7 @@ pub fn aot2_u0_f43_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r2 = own(rt, r0);
             r3 = Aot2Val(0xfffb810000000078);
             let t5 = {
-                if !enter(rt, &AOT2_U0_F43, 1, this, &[]) { break 'd 1; }
+                if !enter(rt, &AOT2_U0_F46, 1, this, &[]) { break 'd 1; }
                 let t6 = aot2_u0_f30_a2(rt, NO_THIS, r2, r3);
                 rt.pop_shadow();
                 t6
@@ -3225,14 +3478,14 @@ pub fn aot2_u0_f43_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F43, site, this, exit, &[r0, r1, r2, r3])
+    leave(rt, &AOT2_U0_F46, site, this, exit, &[r0, r1, r2, r3])
 }
-pub fn aot2_u0_f43<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f46<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f43_a1(rt, this, a0)
+    aot2_u0_f46_a1(rt, this, a0)
 }
-static AOT2_U0_F43: Aot2Fn = Aot2Fn {
-    func_id: 43,
+static AOT2_U0_F46: Aot2Fn = Aot2Fn {
+    func_id: 46,
     frame_flags: 16,
     params: 0,
     slots: &[0, 1, 2, 3],
@@ -3250,9 +3503,9 @@ static AOT2_U0_F43: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:190}`
+/// `{closure:index.php:212}`
 #[inline(never)]
-pub fn aot2_u0_f44_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f47_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
@@ -3265,7 +3518,7 @@ pub fn aot2_u0_f44_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r4 = own(rt, r0);
             r3 = Aot2Val(0xfffb810000000078);
             let t5 = {
-                if !enter(rt, &AOT2_U0_F44, 1, this, &[]) { break 'd 1; }
+                if !enter(rt, &AOT2_U0_F47, 1, this, &[]) { break 'd 1; }
                 let t6 = aot2_u0_f30_a2(rt, NO_THIS, r3, r4);
                 rt.pop_shadow();
                 t6
@@ -3282,14 +3535,14 @@ pub fn aot2_u0_f44_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F44, site, this, exit, &[r0, r2, r3, r4])
+    leave(rt, &AOT2_U0_F47, site, this, exit, &[r0, r2, r3, r4])
 }
-pub fn aot2_u0_f44<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f47<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f44_a1(rt, this, a0)
+    aot2_u0_f47_a1(rt, this, a0)
 }
-static AOT2_U0_F44: Aot2Fn = Aot2Fn {
-    func_id: 44,
+static AOT2_U0_F47: Aot2Fn = Aot2Fn {
+    func_id: 47,
     frame_flags: 16,
     params: 0,
     slots: &[0, 2, 3, 4],
@@ -3299,7 +3552,7 @@ static AOT2_U0_F44: Aot2Fn = Aot2Fn {
         Aot2Site::new(3, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x2)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 30)] },
+        RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 21)] },
         RepSet { boxed: SlotMask::low(0xd), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
@@ -3307,9 +3560,9 @@ static AOT2_U0_F44: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:191}`
+/// `{closure:index.php:213}`
 #[inline(never)]
-pub fn aot2_u0_f45_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f48_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
@@ -3322,7 +3575,7 @@ pub fn aot2_u0_f45_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r4 = own(rt, r0);
             r3 = Aot2Val(0xfffb810000000078);
             let t5 = {
-                if !enter(rt, &AOT2_U0_F45, 1, this, &[]) { break 'd 1; }
+                if !enter(rt, &AOT2_U0_F48, 1, this, &[]) { break 'd 1; }
                 let t6 = aot2_u0_f31_a2(rt, NO_THIS, r3, r4);
                 rt.pop_shadow();
                 t6
@@ -3339,14 +3592,14 @@ pub fn aot2_u0_f45_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F45, site, this, exit, &[r0, r2, r3, r4])
+    leave(rt, &AOT2_U0_F48, site, this, exit, &[r0, r2, r3, r4])
 }
-pub fn aot2_u0_f45<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f48<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f45_a1(rt, this, a0)
+    aot2_u0_f48_a1(rt, this, a0)
 }
-static AOT2_U0_F45: Aot2Fn = Aot2Fn {
-    func_id: 45,
+static AOT2_U0_F48: Aot2Fn = Aot2Fn {
+    func_id: 48,
     frame_flags: 16,
     params: 0,
     slots: &[0, 2, 3, 4],
@@ -3356,7 +3609,7 @@ static AOT2_U0_F45: Aot2Fn = Aot2Fn {
         Aot2Site::new(3, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x2)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 30)] },
+        RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 21)] },
         RepSet { boxed: SlotMask::low(0xd), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
@@ -3364,9 +3617,9 @@ static AOT2_U0_F45: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:192}`
+/// `{closure:index.php:214}`
 #[inline(never)]
-pub fn aot2_u0_f46_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f49_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
@@ -3375,7 +3628,7 @@ pub fn aot2_u0_f46_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 break 'd 0;
             }
             let t6 = {
-                if !enter(rt, &AOT2_U0_F46, 1, this, &[]) { break 'd 1; }
+                if !enter(rt, &AOT2_U0_F49, 1, this, &[]) { break 'd 1; }
                 let t7 = own(rt, r0);
                 let t8 = aot2_u0_f32_a1(rt, NO_THIS, t7);
                 rt.pop_shadow();
@@ -3393,14 +3646,14 @@ pub fn aot2_u0_f46_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F46, site, this, exit, &[r0, r1])
+    leave(rt, &AOT2_U0_F49, site, this, exit, &[r0, r1])
 }
-pub fn aot2_u0_f46<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f49<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f46_a1(rt, this, a0)
+    aot2_u0_f49_a1(rt, this, a0)
 }
-static AOT2_U0_F46: Aot2Fn = Aot2Fn {
-    func_id: 46,
+static AOT2_U0_F49: Aot2Fn = Aot2Fn {
+    func_id: 49,
     frame_flags: 16,
     params: 0,
     slots: &[0, 1],
@@ -3417,9 +3670,9 @@ static AOT2_U0_F46: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:193}`
+/// `{closure:index.php:215}`
 #[inline(never)]
-pub fn aot2_u0_f47_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f50_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
@@ -3438,14 +3691,14 @@ pub fn aot2_u0_f47_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F47, site, this, exit, &[r0, r1])
+    leave(rt, &AOT2_U0_F50, site, this, exit, &[r0, r1])
 }
-pub fn aot2_u0_f47<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f50<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f47_a1(rt, this, a0)
+    aot2_u0_f50_a1(rt, this, a0)
 }
-static AOT2_U0_F47: Aot2Fn = Aot2Fn {
-    func_id: 47,
+static AOT2_U0_F50: Aot2Fn = Aot2Fn {
+    func_id: 50,
     frame_flags: 16,
     params: 0,
     slots: &[0, 1],
@@ -3462,9 +3715,9 @@ static AOT2_U0_F47: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:194}`
+/// `{closure:index.php:216}`
 #[inline(never)]
-pub fn aot2_u0_f48_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f51_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
     let mut r1 = Aot2Val::UNDEF;
     let site: u32 = 'd: {
@@ -3477,14 +3730,14 @@ pub fn aot2_u0_f48_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             return Aot2Exit::Return(r0);
         }
     };
-    deopt(rt, &AOT2_U0_F48, site, this, Aot2Exit::DECLINED, &[r1])
+    deopt(rt, &AOT2_U0_F51, site, this, Aot2Exit::DECLINED, &[r1])
 }
-pub fn aot2_u0_f48<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f51<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f48_a0(rt, this)
+    aot2_u0_f51_a0(rt, this)
 }
-static AOT2_U0_F48: Aot2Fn = Aot2Fn {
-    func_id: 48,
+static AOT2_U0_F51: Aot2Fn = Aot2Fn {
+    func_id: 51,
     frame_flags: 16,
     params: 0,
     slots: &[1],
@@ -3498,22 +3751,22 @@ static AOT2_U0_F48: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:195}`
+/// `{closure:index.php:217}`
 #[inline(never)]
-pub fn aot2_u0_f49_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f52_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r2 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r2 = Aot2Val::UNDEF;
             let mut t6 = [r2];
-            let t7 = bridge(rt, &AOT2_U0_F49, 0, this, 2, 1, &[2], &mut t6, &[]);
+            let t7 = bridge(rt, &AOT2_U0_F52, 0, this, 2, 1, &[2], &mut t6, &[]);
             r2 = t6[0];
             let t8 = match t7 {
                 Aot2Exit::Return(t8) => t8,
                 exit => break 'x (0, exit)
             };
             let t9 = {
-                if !enter(rt, &AOT2_U0_F49, 1, this, &[]) { break 'd 1; }
+                if !enter(rt, &AOT2_U0_F52, 1, this, &[]) { break 'd 1; }
                 let t10 = aot2_u0_f29_a1(rt, NO_THIS, r2);
                 rt.pop_shadow();
                 t10
@@ -3523,14 +3776,14 @@ pub fn aot2_u0_f49_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F49, site, this, exit, &[r2])
+    leave(rt, &AOT2_U0_F52, site, this, exit, &[r2])
 }
-pub fn aot2_u0_f49<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f52<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f49_a0(rt, this)
+    aot2_u0_f52_a0(rt, this)
 }
-static AOT2_U0_F49: Aot2Fn = Aot2Fn {
-    func_id: 49,
+static AOT2_U0_F52: Aot2Fn = Aot2Fn {
+    func_id: 52,
     frame_flags: 16,
     params: 0,
     slots: &[2],
@@ -3545,9 +3798,9 @@ static AOT2_U0_F49: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:196}`
+/// `{closure:index.php:218}`
 #[inline(never)]
-pub fn aot2_u0_f50_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+pub fn aot2_u0_f53_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
@@ -3557,12 +3810,12 @@ pub fn aot2_u0_f50_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             }
             let t7 = rt.class_of(r0);
             let t6 = if t7 == 99 {
-                if !enter(rt, &AOT2_U0_F50, 1, this, &[]) { break 'd 1; }
+                if !enter(rt, &AOT2_U0_F53, 1, this, &[]) { break 'd 1; }
                 let t8 = aot2_u0_f27_a0(rt, r0.handle());
                 rt.pop_shadow();
                 t8
             } else {
-                slow_method(rt, &AOT2_U0_F50, 1, this, r0, &[], &[])
+                slow_method(rt, &AOT2_U0_F53, 1, this, r0, &[], &[])
             };
             let t9 = match t6 {
                 Aot2Exit::Return(t9) => t9,
@@ -3576,69 +3829,14 @@ pub fn aot2_u0_f50_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F50, site, this, exit, &[r0, r1])
+    leave(rt, &AOT2_U0_F53, site, this, exit, &[r0, r1])
 }
-pub fn aot2_u0_f50<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f53<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f50_a1(rt, this, a0)
+    aot2_u0_f53_a1(rt, this, a0)
 }
-static AOT2_U0_F50: Aot2Fn = Aot2Fn {
-    func_id: 50,
-    frame_flags: 16,
-    params: 0,
-    slots: &[0, 1],
-    sites: &[
-        Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(0, 48, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(3, 0, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x2)),
-    ],
-    reps: &[
-        RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-    ],
-    pending: &[&[]],
-    statics: &[],
-};
-
-/// `{closure:index.php:197}`
-#[inline(never)]
-pub fn aot2_u0_f51_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
-    let mut r0 = a0;
-    let mut r1 = Aot2Val::UNDEF;
-    let (site, exit) = 'x: {
-        let site: u32 = 'd: {
-            if r0.is_undef() {
-                break 'd 0;
-            }
-            let t7 = rt.class_of(r0);
-            let t6 = if t7 == 99 {
-                if !enter(rt, &AOT2_U0_F51, 1, this, &[]) { break 'd 1; }
-                let t8 = aot2_u0_f28_a0(rt, r0.handle());
-                rt.pop_shadow();
-                t8
-            } else {
-                slow_method(rt, &AOT2_U0_F51, 1, this, r0, &[], &[])
-            };
-            let t9 = match t6 {
-                Aot2Exit::Return(t9) => t9,
-                exit => break 'x (1, exit)
-            };
-            r1 = t9;
-            let t10 = Aot2Exit::Return(r1);
-            if !release(rt, r0) { break 'x (2, t10); }
-            r0 = Aot2Val::UNDEF;
-            return t10;
-        };
-        (site, Aot2Exit::DECLINED)
-    };
-    leave(rt, &AOT2_U0_F51, site, this, exit, &[r0, r1])
-}
-pub fn aot2_u0_f51<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
-    let &[a0] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f51_a1(rt, this, a0)
-}
-static AOT2_U0_F51: Aot2Fn = Aot2Fn {
-    func_id: 51,
+static AOT2_U0_F53: Aot2Fn = Aot2Fn {
+    func_id: 53,
     frame_flags: 16,
     params: 0,
     slots: &[0, 1],
@@ -3655,9 +3853,64 @@ static AOT2_U0_F51: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:198}`
+/// `{closure:index.php:219}`
 #[inline(never)]
-pub fn aot2_u0_f52_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f54_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2Exit {
+    let mut r0 = a0;
+    let mut r1 = Aot2Val::UNDEF;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            if r0.is_undef() {
+                break 'd 0;
+            }
+            let t7 = rt.class_of(r0);
+            let t6 = if t7 == 99 {
+                if !enter(rt, &AOT2_U0_F54, 1, this, &[]) { break 'd 1; }
+                let t8 = aot2_u0_f28_a0(rt, r0.handle());
+                rt.pop_shadow();
+                t8
+            } else {
+                slow_method(rt, &AOT2_U0_F54, 1, this, r0, &[], &[])
+            };
+            let t9 = match t6 {
+                Aot2Exit::Return(t9) => t9,
+                exit => break 'x (1, exit)
+            };
+            r1 = t9;
+            let t10 = Aot2Exit::Return(r1);
+            if !release(rt, r0) { break 'x (2, t10); }
+            r0 = Aot2Val::UNDEF;
+            return t10;
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F54, site, this, exit, &[r0, r1])
+}
+pub fn aot2_u0_f54<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+    let &[a0] = args else { return Aot2Exit::DECLINED };
+    aot2_u0_f54_a1(rt, this, a0)
+}
+static AOT2_U0_F54: Aot2Fn = Aot2Fn {
+    func_id: 54,
+    frame_flags: 16,
+    params: 0,
+    slots: &[0, 1],
+    sites: &[
+        Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(0, 50, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(3, 0, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x2)),
+    ],
+    reps: &[
+        RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
+/// `{closure:index.php:220}`
+#[inline(never)]
+pub fn aot2_u0_f55_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut i0 = 0i64;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
@@ -3672,14 +3925,14 @@ pub fn aot2_u0_f52_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             return return_int(rt, i0);
         }
     };
-    deopt(rt, &AOT2_U0_F52, site, this, Aot2Exit::DECLINED, &[r1, r2])
+    deopt(rt, &AOT2_U0_F55, site, this, Aot2Exit::DECLINED, &[r1, r2])
 }
-pub fn aot2_u0_f52<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f55<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f52_a0(rt, this)
+    aot2_u0_f55_a0(rt, this)
 }
-static AOT2_U0_F52: Aot2Fn = Aot2Fn {
-    func_id: 52,
+static AOT2_U0_F55: Aot2Fn = Aot2Fn {
+    func_id: 55,
     frame_flags: 16,
     params: 0,
     slots: &[1, 2],
@@ -3693,9 +3946,9 @@ static AOT2_U0_F52: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:199}`
+/// `{closure:index.php:221}`
 #[inline(never)]
-pub fn aot2_u0_f53_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f56_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut i0 = 0i64;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
@@ -3710,14 +3963,14 @@ pub fn aot2_u0_f53_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             return return_int(rt, i0);
         }
     };
-    deopt(rt, &AOT2_U0_F53, site, this, Aot2Exit::DECLINED, &[r1, r2])
+    deopt(rt, &AOT2_U0_F56, site, this, Aot2Exit::DECLINED, &[r1, r2])
 }
-pub fn aot2_u0_f53<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f56<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f53_a0(rt, this)
+    aot2_u0_f56_a0(rt, this)
 }
-static AOT2_U0_F53: Aot2Fn = Aot2Fn {
-    func_id: 53,
+static AOT2_U0_F56: Aot2Fn = Aot2Fn {
+    func_id: 56,
     frame_flags: 16,
     params: 0,
     slots: &[1, 2],
@@ -3731,15 +3984,15 @@ static AOT2_U0_F53: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:200}`
+/// `{closure:index.php:222}`
 #[inline(never)]
-pub fn aot2_u0_f54_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f57_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r1 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r1 = Aot2Val::NULL;
             let t3 = {
-                if !enter(rt, &AOT2_U0_F54, 0, this, &[]) { break 'd 0; }
+                if !enter(rt, &AOT2_U0_F57, 0, this, &[]) { break 'd 0; }
                 let t4 = aot2_u0_f38_a1(rt, NO_THIS, r1);
                 rt.pop_shadow();
                 t4
@@ -3749,14 +4002,14 @@ pub fn aot2_u0_f54_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F54, site, this, exit, &[r1])
+    leave(rt, &AOT2_U0_F57, site, this, exit, &[r1])
 }
-pub fn aot2_u0_f54<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f57<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f54_a0(rt, this)
+    aot2_u0_f57_a0(rt, this)
 }
-static AOT2_U0_F54: Aot2Fn = Aot2Fn {
-    func_id: 54,
+static AOT2_U0_F57: Aot2Fn = Aot2Fn {
+    func_id: 57,
     frame_flags: 16,
     params: 0,
     slots: &[1],
@@ -3770,14 +4023,14 @@ static AOT2_U0_F54: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:201}`
+/// `{closure:index.php:223}`
 #[inline(never)]
-pub fn aot2_u0_f55_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f58_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t6 = rt.instantiate(DENSE_CLASS | 67, 55);
+            let t6 = rt.instantiate(DENSE_CLASS | 67, 58);
             if t6.declined() {
                 break 'd 0;
             }
@@ -3795,7 +4048,7 @@ pub fn aot2_u0_f55_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             };
             r2 = r3;
             let t9 = {
-                if !enter(rt, &AOT2_U0_F55, 2, this, &[]) { break 'd 2; }
+                if !enter(rt, &AOT2_U0_F58, 2, this, &[]) { break 'd 2; }
                 let t10 = aot2_u0_f36_a1(rt, NO_THIS, r2);
                 rt.pop_shadow();
                 t10
@@ -3805,14 +4058,14 @@ pub fn aot2_u0_f55_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F55, site, this, exit, &[r2, r3])
+    leave(rt, &AOT2_U0_F58, site, this, exit, &[r2, r3])
 }
-pub fn aot2_u0_f55<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f58<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f55_a0(rt, this)
+    aot2_u0_f58_a0(rt, this)
 }
-static AOT2_U0_F55: Aot2Fn = Aot2Fn {
-    func_id: 55,
+static AOT2_U0_F58: Aot2Fn = Aot2Fn {
+    func_id: 58,
     frame_flags: 16,
     params: 0,
     slots: &[2, 3],
@@ -3826,13 +4079,13 @@ static AOT2_U0_F55: Aot2Fn = Aot2Fn {
         RepSet { boxed: SlotMask::low(0x2), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
-    pending: &[&[], &[PendingCall { init_pc: 0, receiver: PendingValue::Slot(3), args: &[PendingValue::Constant(46)] }]],
+    pending: &[&[], &[PendingCall { init_pc: 0, receiver: PendingValue::Slot(3), args: &[PendingValue::Constant(48)] }]],
     statics: &[],
 };
 
-/// `{closure:index.php:202}`
+/// `{closure:index.php:224}`
 #[inline(never)]
-pub fn aot2_u0_f56_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f59_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r1 = Aot2Val::UNDEF;
     let mut i2 = 0i64;
     let (site, exit) = 'x: {
@@ -3840,7 +4093,7 @@ pub fn aot2_u0_f56_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             i2 = 1;
             r1 = Aot2Val(0xfffb84007473616c);
             let t3 = {
-                if !enter(rt, &AOT2_U0_F56, 0, this, &[]) { break 'd 0; }
+                if !enter(rt, &AOT2_U0_F59, 0, this, &[]) { break 'd 0; }
                 let t4 = aot2_u0_f39_a2(rt, NO_THIS, r1, i2);
                 rt.pop_shadow();
                 t4
@@ -3850,14 +4103,14 @@ pub fn aot2_u0_f56_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F56, site, this, exit, &[r1, Aot2Val::raw_int(i2)])
+    leave(rt, &AOT2_U0_F59, site, this, exit, &[r1, Aot2Val::raw_int(i2)])
 }
-pub fn aot2_u0_f56<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f59<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f56_a0(rt, this)
+    aot2_u0_f59_a0(rt, this)
 }
-static AOT2_U0_F56: Aot2Fn = Aot2Fn {
-    func_id: 56,
+static AOT2_U0_F59: Aot2Fn = Aot2Fn {
+    func_id: 59,
     frame_flags: 16,
     params: 0,
     slots: &[1, 2],
@@ -3871,15 +4124,15 @@ static AOT2_U0_F56: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
-/// `{closure:index.php:203}`
+/// `{closure:index.php:225}`
 #[inline(never)]
-pub fn aot2_u0_f57_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
+pub fn aot2_u0_f60_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t7 = rt.instantiate(DENSE_CLASS | 99, 57);
+            let t7 = rt.instantiate(DENSE_CLASS | 99, 60);
             if t7.declined() {
                 break 'd 0;
             }
@@ -3899,7 +4152,7 @@ pub fn aot2_u0_f57_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             r0 = r1;
             r1 = Aot2Val::raw_int(1);
             let t10 = {
-                if !enter(rt, &AOT2_U0_F57, 2, this, &[]) { break 'd 2; }
+                if !enter(rt, &AOT2_U0_F60, 2, this, &[]) { break 'd 2; }
                 let t11 = aot2_u0_f22_a1(rt, r0.handle(), r1.to_raw_int());
                 rt.pop_shadow();
                 t11
@@ -3915,14 +4168,14 @@ pub fn aot2_u0_f57_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F57, site, this, exit, &[r0, r1, r2])
+    leave(rt, &AOT2_U0_F60, site, this, exit, &[r0, r1, r2])
 }
-pub fn aot2_u0_f57<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+pub fn aot2_u0_f60<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
-    aot2_u0_f57_a0(rt, this)
+    aot2_u0_f60_a0(rt, this)
 }
-static AOT2_U0_F57: Aot2Fn = Aot2Fn {
-    func_id: 57,
+static AOT2_U0_F60: Aot2Fn = Aot2Fn {
+    func_id: 60,
     frame_flags: 16,
     params: 0,
     slots: &[0, 1, 2],
@@ -3942,6 +4195,71 @@ static AOT2_U0_F57: Aot2Fn = Aot2Fn {
     statics: &[],
 };
 
+/// `{closure:index.php:230}`
+#[inline(never)]
+pub fn aot2_u0_f61_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot2Val) -> Aot2Exit {
+    let mut r0 = a0;
+    let mut r1 = a1;
+    let mut r2 = Aot2Val::UNDEF;
+    let mut r3 = Aot2Val::UNDEF;
+    let mut r4 = Aot2Val::UNDEF;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            if r0.is_undef() {
+                break 'd 0;
+            }
+            r3 = own(rt, r0);
+            if r1.is_undef() {
+                break 'd 1;
+            }
+            r4 = own(rt, r1);
+            let t5 = {
+                if !enter(rt, &AOT2_U0_F61, 2, this, &[]) { break 'd 2; }
+                let t6 = aot2_u0_f43_a2(rt, NO_THIS, r3, r4);
+                rt.pop_shadow();
+                t6
+            };
+            let t7 = match t5 {
+                Aot2Exit::Return(t7) => t7,
+                exit => break 'x (2, exit)
+            };
+            r2 = t7;
+            let t8 = Aot2Exit::Return(r2);
+            if !release(rt, r0) { break 'x (3, t8); }
+            r0 = Aot2Val::UNDEF;
+            if !release(rt, r1) { break 'x (3, t8); }
+            r1 = Aot2Val::UNDEF;
+            return t8;
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F61, site, this, exit, &[r0, r1, r2, r3, r4])
+}
+pub fn aot2_u0_f61<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1] = args else { return Aot2Exit::DECLINED };
+    aot2_u0_f61_a2(rt, this, a0, a1)
+}
+static AOT2_U0_F61: Aot2Fn = Aot2Fn {
+    func_id: 61,
+    frame_flags: 16,
+    params: 0,
+    slots: &[0, 1, 2, 3, 4],
+    sites: &[
+        Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(1, 0, 0, 0, 1, 0, SlotMask::low(0xb), SlotMask::low(0x0)),
+        Aot2Site::new(2, 43, 0, 3, 2, 0, SlotMask::low(0x1b), SlotMask::low(0x18)),
+        Aot2Site::new(3, 0, 0, 0, 3, 0, SlotMask::low(0x7), SlotMask::low(0x4)),
+    ],
+    reps: &[
+        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0xb), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x1b), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x7), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+    ],
+    pending: &[&[]],
+    statics: &[],
+};
+
 /// `{main}`, from a loop on
 #[inline(never)]
 pub fn aot2_u0_f0_l28<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
@@ -3949,121 +4267,121 @@ pub fn aot2_u0_f0_l28<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
     let mut r0 = a0;
     let mut i1 = take_int(rt, a1);
     let mut i2 = take_int(rt, a2);
-    let mut r11 = Aot2Val::UNDEF;
     let mut r12 = Aot2Val::UNDEF;
-    let mut i13 = 0i64;
-    let mut r14 = Aot2Val::UNDEF;
+    let mut r13 = Aot2Val::UNDEF;
+    let mut i14 = 0i64;
     let mut r15 = Aot2Val::UNDEF;
-    let mut i16 = 0i64;
+    let mut r16 = Aot2Val::UNDEF;
+    let mut i17 = 0i64;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l1: loop {
-                let t356 = {
+                let t401 = {
                     if !enter(rt, &AOT2_U0_F0_L28, 0, this, &[]) { break 'd 0; }
-                    let t357 = aot2_u0_f22_a1(rt, r0.handle(), i2);
+                    let t402 = aot2_u0_f22_a1(rt, r0.handle(), i2);
                     rt.pop_shadow();
-                    t357
+                    t402
                 };
-                let t358 = match t356 {
-                    Aot2Exit::Return(t358) => t358,
+                let t403 = match t401 {
+                    Aot2Exit::Return(t403) => t403,
                     exit => break 'x (0, exit)
                 };
-                r11 = Aot2Val::raw_int(take_int(rt, t358));
-                let Some(t359) = i1.checked_add(r11.to_raw_int()) else {
+                r12 = Aot2Val::raw_int(take_int(rt, t403));
+                let Some(t404) = i1.checked_add(r12.to_raw_int()) else {
                     break 'd 1;
                 };
-                i1 = t359;
-                let t360 = {
+                i1 = t404;
+                let t405 = {
                     if !enter(rt, &AOT2_U0_F0_L28, 2, this, &[]) { break 'd 2; }
-                    let t361 = aot2_u0_f18_a1(rt, r0.handle(), i2);
+                    let t406 = aot2_u0_f18_a1(rt, r0.handle(), i2);
                     rt.pop_shadow();
-                    t361
+                    t406
                 };
-                let t362 = match t360 {
-                    Aot2Exit::Return(t362) => t362,
+                let t407 = match t405 {
+                    Aot2Exit::Return(t407) => t407,
                     exit => break 'x (2, exit)
                 };
-                drop_ref(rt, t362);
-                let t363 = {
+                drop_ref(rt, t407);
+                let t408 = {
                     if !enter(rt, &AOT2_U0_F0_L28, 3, this, &[]) { break 'd 3; }
-                    let t364 = aot2_u0_f17_a0(rt, r0.handle());
+                    let t409 = aot2_u0_f17_a0(rt, r0.handle());
                     rt.pop_shadow();
-                    t364
+                    t409
                 };
-                let t365 = match t363 {
-                    Aot2Exit::Return(t365) => t365,
+                let t410 = match t408 {
+                    Aot2Exit::Return(t410) => t410,
                     exit => break 'x (3, exit)
                 };
-                r11 = t365;
-                let t366 = rt.cast(4, r11);
-                if t366.declined() {
+                r12 = t410;
+                let t411 = rt.cast(4, r12);
+                if t411.declined() {
                     break 'd 4;
                 }
-                r12 = t366.val();
-                let t367 = rt.count(r12);
-                i13 = t367;
-                if !release(rt, r11) {
+                r13 = t411.val();
+                let t412 = rt.count(r13);
+                i14 = t412;
+                if !release(rt, r12) {
                     break 'd 5;
                 }
-                if !release(rt, r12) {
+                if !release(rt, r13) {
                     break 'd 6;
                 }
-                let t368 = {
+                let t413 = {
                     if !enter(rt, &AOT2_U0_F0_L28, 7, this, &[]) { break 'd 7; }
-                    let t369 = aot2_u0_f19_a0(rt, r0.handle());
+                    let t414 = aot2_u0_f19_a0(rt, r0.handle());
                     rt.pop_shadow();
-                    t369
+                    t414
                 };
-                let t370 = match t368 {
-                    Aot2Exit::Return(t370) => t370,
+                let t415 = match t413 {
+                    Aot2Exit::Return(t415) => t415,
                     exit => break 'x (7, exit)
                 };
-                r14 = t370;
-                let t371 = rt.cast(4, r14);
-                if t371.declined() {
+                r15 = t415;
+                let t416 = rt.cast(4, r15);
+                if t416.declined() {
                     break 'd 8;
                 }
-                r15 = t371.val();
-                let t372 = rt.count(r15);
-                i16 = t372;
-                if !release(rt, r14) {
+                r16 = t416.val();
+                let t417 = rt.count(r16);
+                i17 = t417;
+                if !release(rt, r15) {
                     break 'd 9;
                 }
-                if !release(rt, r15) {
+                if !release(rt, r16) {
                     break 'd 10;
                 }
-                let Some(t373) = i13.checked_add(i16) else {
+                let Some(t418) = i14.checked_add(i17) else {
                     break 'd 11;
                 };
-                i13 = t373;
-                let Some(t374) = i1.checked_add(i13) else {
+                i14 = t418;
+                let Some(t419) = i1.checked_add(i14) else {
                     break 'd 12;
                 };
-                i1 = t374;
-                let t375 = {
+                i1 = t419;
+                let t420 = {
                     if !enter(rt, &AOT2_U0_F0_L28, 13, this, &[]) { break 'd 13; }
-                    let t376 = aot2_u0_f20_a0(rt, r0.handle());
+                    let t421 = aot2_u0_f20_a0(rt, r0.handle());
                     rt.pop_shadow();
-                    t376
+                    t421
                 };
-                let t377 = match t375 {
-                    Aot2Exit::Return(t377) => t377,
+                let t422 = match t420 {
+                    Aot2Exit::Return(t422) => t422,
                     exit => break 'x (13, exit)
                 };
-                r11 = t377;
-                r12 = Aot2Val::raw_bool(r11.is_array());
-                if !release(rt, r11) {
+                r12 = t422;
+                r13 = Aot2Val::raw_bool(r12.is_array());
+                if !release(rt, r12) {
                     break 'd 14;
                 }
-                i13 = i64::from(r12.to_raw_bool());
-                let Some(t378) = i1.checked_add(i13) else {
+                i14 = i64::from(r13.to_raw_bool());
+                let Some(t423) = i1.checked_add(i14) else {
                     break 'd 15;
                 };
-                i1 = t378;
-                let Some(t379) = i2.checked_add(1i64) else {
+                i1 = t423;
+                let Some(t424) = i2.checked_add(1i64) else {
                     break 'd 16;
                 };
-                i2 = t379;
+                i2 = t424;
                 if i2 < 90i64 {
                     if rt.interrupted() {
                         break 'd 17;
@@ -4075,13 +4393,13 @@ pub fn aot2_u0_f0_l28<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F0_L28, site, this, exit, &[r0, Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), r11, r12, Aot2Val::raw_int(i13), r14, r15, Aot2Val::raw_int(i16)])
+    leave(rt, &AOT2_U0_F0_L28, site, this, exit, &[r0, Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), r12, r13, Aot2Val::raw_int(i14), r15, r16, Aot2Val::raw_int(i17)])
 }
 static AOT2_U0_F0_L28: Aot2Fn = Aot2Fn {
     func_id: 0,
     frame_flags: 0,
     params: 0,
-    slots: &[0, 1, 2, 11, 12, 13, 14, 15, 16],
+    slots: &[0, 1, 2, 12, 13, 14, 15, 16, 17],
     sites: &[
         Aot2Site::new(28, 22, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
         Aot2Site::new(32, 0, 0, 0, 1, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
@@ -4131,436 +4449,436 @@ pub fn aot2_u0_f0_l107<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
     let mut r3 = a3;
     let mut r4 = a4;
     let mut r5 = a5;
-    let mut r23 = Aot2Val::UNDEF;
     let mut r24 = Aot2Val::UNDEF;
-    let mut i25 = 0i64;
-    let mut r26 = Aot2Val::UNDEF;
+    let mut r25 = Aot2Val::UNDEF;
+    let mut i26 = 0i64;
     let mut r27 = Aot2Val::UNDEF;
-    let mut r32 = Aot2Val::UNDEF;
-    let mut r33 = Aot2Val::UNDEF;
-    let mut i34 = 0i64;
-    let mut r35 = Aot2Val::UNDEF;
+    let mut r28 = Aot2Val::UNDEF;
+    let mut r40 = Aot2Val::UNDEF;
+    let mut r41 = Aot2Val::UNDEF;
+    let mut i42 = 0i64;
+    let mut r43 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l6: loop {
                 'b8: {
-                    let Some(t428) = aot2_u0_f29_leaf(rt, NO_THIS, r4) else {
+                    let Some(t473) = aot2_u0_f29_leaf(rt, NO_THIS, r4) else {
                         break 'd 0;
                     };
-                    r23 = t428;
-                    r32 = own(rt, r4);
-                    r33 = own(rt, r4);
-                    let t429 = {
+                    r24 = t473;
+                    r40 = own(rt, r4);
+                    r41 = own(rt, r4);
+                    let t474 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 1, this, &[]) { break 'd 1; }
-                        let t430 = aot2_u0_f30_a2(rt, NO_THIS, r32, r33);
+                        let t475 = aot2_u0_f30_a2(rt, NO_THIS, r40, r41);
                         rt.pop_shadow();
-                        t430
+                        t475
                     };
-                    let t431 = match t429 {
-                        Aot2Exit::Return(t431) => t431,
+                    let t476 = match t474 {
+                        Aot2Exit::Return(t476) => t476,
                         exit => break 'x (1, exit)
                     };
-                    r24 = t431;
-                    let t432 = rt.append(r23, r24);
-                    if t432.declined() {
+                    r25 = t476;
+                    let t477 = rt.append(r24, r25);
+                    if t477.declined() {
                         break 'd 2;
                     }
-                    r23 = t432.val();
-                    r33 = own(rt, r4);
-                    r32 = Aot2Val(0xfffb810000000061);
-                    drop_ref(rt, r24);
-                    let t433 = {
+                    r24 = t477.val();
+                    r41 = own(rt, r4);
+                    r40 = Aot2Val(0xfffb810000000061);
+                    drop_ref(rt, r25);
+                    let t478 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 3, this, &[]) { break 'd 3; }
-                        let t434 = aot2_u0_f30_a2(rt, NO_THIS, r32, r33);
+                        let t479 = aot2_u0_f30_a2(rt, NO_THIS, r40, r41);
                         rt.pop_shadow();
-                        t434
+                        t479
                     };
-                    let t435 = match t433 {
-                        Aot2Exit::Return(t435) => t435,
+                    let t480 = match t478 {
+                        Aot2Exit::Return(t480) => t480,
                         exit => break 'x (3, exit)
                     };
-                    r24 = t435;
-                    let t436 = rt.append(r23, r24);
-                    if t436.declined() {
+                    r25 = t480;
+                    let t481 = rt.append(r24, r25);
+                    if t481.declined() {
                         break 'd 4;
                     }
-                    r23 = t436.val();
-                    r32 = own(rt, r4);
-                    r33 = Aot2Val(0xfffb810000000062);
-                    drop_ref(rt, r24);
-                    let t437 = {
+                    r24 = t481.val();
+                    r40 = own(rt, r4);
+                    r41 = Aot2Val(0xfffb810000000062);
+                    drop_ref(rt, r25);
+                    let t482 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 5, this, &[]) { break 'd 5; }
-                        let t438 = aot2_u0_f30_a2(rt, NO_THIS, r32, r33);
+                        let t483 = aot2_u0_f30_a2(rt, NO_THIS, r40, r41);
                         rt.pop_shadow();
-                        t438
+                        t483
                     };
-                    let t439 = match t437 {
-                        Aot2Exit::Return(t439) => t439,
+                    let t484 = match t482 {
+                        Aot2Exit::Return(t484) => t484,
                         exit => break 'x (5, exit)
                     };
-                    r24 = t439;
-                    let t440 = rt.append(r23, r24);
-                    if t440.declined() {
+                    r25 = t484;
+                    let t485 = rt.append(r24, r25);
+                    if t485.declined() {
                         break 'd 6;
                     }
-                    r23 = t440.val();
-                    r33 = own(rt, r4);
-                    r32 = Aot2Val(0xfffb810000000074);
-                    drop_ref(rt, r24);
-                    let t441 = {
+                    r24 = t485.val();
+                    r41 = own(rt, r4);
+                    r40 = Aot2Val(0xfffb810000000074);
+                    drop_ref(rt, r25);
+                    let t486 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 7, this, &[]) { break 'd 7; }
-                        let t442 = aot2_u0_f31_a2(rt, NO_THIS, r32, r33);
+                        let t487 = aot2_u0_f31_a2(rt, NO_THIS, r40, r41);
                         rt.pop_shadow();
-                        t442
+                        t487
                     };
-                    let t443 = match t441 {
-                        Aot2Exit::Return(t443) => t443,
+                    let t488 = match t486 {
+                        Aot2Exit::Return(t488) => t488,
                         exit => break 'x (7, exit)
                     };
-                    r24 = t443;
-                    let t444 = rt.append(r23, r24);
-                    if t444.declined() {
+                    r25 = t488;
+                    let t489 = rt.append(r24, r25);
+                    if t489.declined() {
                         break 'd 8;
                     }
-                    r23 = t444.val();
-                    drop_ref(rt, r24);
-                    let t445 = {
+                    r24 = t489.val();
+                    drop_ref(rt, r25);
+                    let t490 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 9, this, &[]) { break 'd 9; }
-                        let t446 = own(rt, r4);
-                        let t447 = aot2_u0_f32_a1(rt, NO_THIS, t446);
+                        let t491 = own(rt, r4);
+                        let t492 = aot2_u0_f32_a1(rt, NO_THIS, t491);
                         rt.pop_shadow();
-                        t447
+                        t492
                     };
-                    let t448 = match t445 {
-                        Aot2Exit::Return(t448) => t448,
+                    let t493 = match t490 {
+                        Aot2Exit::Return(t493) => t493,
                         exit => break 'x (9, exit)
                     };
-                    r24 = t448;
-                    let t449 = rt.append(r23, r24);
-                    if t449.declined() {
+                    r25 = t493;
+                    let t494 = rt.append(r24, r25);
+                    if t494.declined() {
                         break 'd 10;
                     }
-                    r23 = t449.val();
-                    drop_ref(rt, r24);
-                    let Some(t450) = aot2_u0_f33_leaf(rt, NO_THIS, r4) else {
+                    r24 = t494.val();
+                    drop_ref(rt, r25);
+                    let Some(t495) = aot2_u0_f33_leaf(rt, NO_THIS, r4) else {
                         break 'd 11;
                     };
-                    r24 = t450;
-                    let t451 = rt.append(r23, r24);
-                    if t451.declined() {
+                    r25 = t495;
+                    let t496 = rt.append(r24, r25);
+                    if t496.declined() {
                         break 'd 12;
                     }
-                    r23 = t451.val();
-                    drop_ref(rt, r24);
-                    let t452 = box_int(rt, i2);
-                    let Some(t453) = aot2_u0_f29_leaf(rt, NO_THIS, t452) else {
+                    r24 = t496.val();
+                    drop_ref(rt, r25);
+                    let t497 = box_int(rt, i2);
+                    let Some(t498) = aot2_u0_f29_leaf(rt, NO_THIS, t497) else {
                         break 'd 13;
                     };
-                    r24 = t453;
-                    let t454 = rt.append(r23, r24);
-                    if t454.declined() {
+                    r25 = t498;
+                    let t499 = rt.append(r24, r25);
+                    if t499.declined() {
                         break 'd 14;
                     }
-                    r23 = t454.val();
-                    r32 = Aot2Val::raw_float(f64::from_bits(0x3ff8000000000000));
-                    drop_ref(rt, r24);
-                    let Some(t455) = aot2_u0_f29_leaf(rt, NO_THIS, Aot2Val::float(r32.to_raw_float())) else {
+                    r24 = t499.val();
+                    r40 = Aot2Val::raw_float(f64::from_bits(0x3ff8000000000000));
+                    drop_ref(rt, r25);
+                    let Some(t500) = aot2_u0_f29_leaf(rt, NO_THIS, Aot2Val::float(r40.to_raw_float())) else {
                         break 'd 15;
                     };
-                    r24 = t455;
-                    let t456 = rt.append(r23, r24);
-                    if t456.declined() {
+                    r25 = t500;
+                    let t501 = rt.append(r24, r25);
+                    if t501.declined() {
                         break 'd 16;
                     }
-                    r23 = t456.val();
+                    r24 = t501.val();
                     drop_ref(rt, r5);
-                    r5 = r23;
-                    drop_ref(rt, r24);
-                    let t457 = {
+                    r5 = r24;
+                    drop_ref(rt, r25);
+                    let t502 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 17, this, &[]) { break 'd 17; }
-                        let t458 = aot2_u0_f40_a1(rt, NO_THIS, i2);
+                        let t503 = aot2_u0_f40_a1(rt, NO_THIS, i2);
                         rt.pop_shadow();
-                        t458
+                        t503
                     };
-                    let t459 = match t457 {
-                        Aot2Exit::Return(t459) => t459,
+                    let t504 = match t502 {
+                        Aot2Exit::Return(t504) => t504,
                         exit => break 'x (17, exit)
                     };
-                    r23 = t459;
-                    r33 = Aot2Val::raw_int(i2);
-                    r32 = Aot2Val(0xfffb830000636261);
-                    let t460 = box_int(rt, r33.to_raw_int());
-                    let Some(t461) = aot2_u0_f35_leaf(rt, NO_THIS, r32, t460) else {
+                    r24 = t504;
+                    r41 = Aot2Val::raw_int(i2);
+                    r40 = Aot2Val(0xfffb830000636261);
+                    let t505 = box_int(rt, r41.to_raw_int());
+                    let Some(t506) = aot2_u0_f35_leaf(rt, NO_THIS, r40, t505) else {
                         break 'd 18;
                     };
-                    r24 = Aot2Val::raw_int(t461);
-                    let t462 = box_int(rt, r24.to_raw_int());
-                    let t463 = rt.append(r23, t462);
-                    drop_ref(rt, t462);
-                    if t463.declined() {
+                    r25 = Aot2Val::raw_int(t506);
+                    let t507 = box_int(rt, r25.to_raw_int());
+                    let t508 = rt.append(r24, t507);
+                    drop_ref(rt, t507);
+                    if t508.declined() {
                         break 'd 19;
                     }
-                    r23 = t463.val();
-                    let t464 = {
+                    r24 = t508.val();
+                    let t509 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 20, this, &[]) { break 'd 20; }
-                        let t465 = box_int(rt, i2);
-                        let t466 = aot2_u0_f36_a1(rt, NO_THIS, t465);
+                        let t510 = box_int(rt, i2);
+                        let t511 = aot2_u0_f36_a1(rt, NO_THIS, t510);
                         rt.pop_shadow();
-                        t466
+                        t511
                     };
-                    let t467 = match t464 {
-                        Aot2Exit::Return(t467) => t467,
+                    let t512 = match t509 {
+                        Aot2Exit::Return(t512) => t512,
                         exit => break 'x (20, exit)
                     };
-                    r24 = t467;
-                    let t468 = rt.append(r23, r24);
-                    if t468.declined() {
+                    r25 = t512;
+                    let t513 = rt.append(r24, r25);
+                    if t513.declined() {
                         break 'd 21;
                     }
-                    r23 = t468.val();
-                    r32 = Aot2Val(0xfffb830000626163);
-                    drop_ref(rt, r24);
-                    let t469 = {
+                    r24 = t513.val();
+                    r40 = Aot2Val(0xfffb830000626163);
+                    drop_ref(rt, r25);
+                    let t514 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 22, this, &[]) { break 'd 22; }
-                        let t470 = aot2_u0_f38_a1(rt, NO_THIS, r32);
+                        let t515 = aot2_u0_f38_a1(rt, NO_THIS, r40);
                         rt.pop_shadow();
-                        t470
+                        t515
                     };
-                    let t471 = match t469 {
-                        Aot2Exit::Return(t471) => t471,
+                    let t516 = match t514 {
+                        Aot2Exit::Return(t516) => t516,
                         exit => break 'x (22, exit)
                     };
-                    r24 = t471;
-                    'm472: {
-                        'q472: {
-                            let t476 = rt.append(r23, r24);
-                            if t476.declined() {
-                                break 'q472;
+                    r25 = t516;
+                    'm517: {
+                        'q517: {
+                            let t521 = rt.append(r24, r25);
+                            if t521.declined() {
+                                break 'q517;
                             }
-                            r23 = t476.val();
-                            break 'm472;
+                            r24 = t521.val();
+                            break 'm517;
                         }
                         // declined
-                        let mut t473 = [r23, r24];
-                        let t474 = bridge(rt, &AOT2_U0_F0_L107, 23, this, 145, 1, &[23, 24], &mut t473, &[]);
-                        r23 = t473[0];
-                        let t475 = match t474 {
-                            Aot2Exit::Return(t475) => t475,
+                        let mut t518 = [r24, r25];
+                        let t519 = bridge(rt, &AOT2_U0_F0_L107, 23, this, 145, 1, &[24, 25], &mut t518, &[]);
+                        r24 = t518[0];
+                        let t520 = match t519 {
+                            Aot2Exit::Return(t520) => t520,
                             exit => break 'x (23, exit)
                         };
                     }
-                    r35 = rt.constant(13);
-                    let t477 = {
+                    r43 = rt.constant(13);
+                    let t522 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 24, this, &[]) { break 'd 24; }
-                        let t478 = aot2_u0_f38_a1(rt, NO_THIS, r35);
+                        let t523 = aot2_u0_f38_a1(rt, NO_THIS, r43);
                         rt.pop_shadow();
-                        t478
+                        t523
                     };
-                    let t479 = match t477 {
-                        Aot2Exit::Return(t479) => t479,
+                    let t524 = match t522 {
+                        Aot2Exit::Return(t524) => t524,
                         exit => break 'x (24, exit)
                     };
-                    r33 = t479;
-                    r32 = Aot2Val(0xfffb81000000007c);
+                    r41 = t524;
+                    r40 = Aot2Val(0xfffb81000000007c);
                     // tried
-                    if !release(rt, r24) {
+                    if !release(rt, r25) {
                         break 'd 25;
                     }
-                    let t480 = {
-                        let t481 = rt.call_frameless_2(48, r32, r33, 2);
-                        if t481.declined() { slow_function(rt, &AOT2_U0_F0_L107, 26, this, &[r32, r33], &[]) } else { Aot2Exit::Return(t481.val()) }
+                    let t525 = {
+                        let t526 = rt.call_frameless_2(48, r40, r41, 2);
+                        if t526.declined() { slow_function(rt, &AOT2_U0_F0_L107, 26, this, &[r40, r41], &[]) } else { Aot2Exit::Return(t526.val()) }
                     };
-                    let t482 = match t480 {
-                        Aot2Exit::Return(t482) => t482,
+                    let t527 = match t525 {
+                        Aot2Exit::Return(t527) => t527,
                         exit => break 'x (26, exit)
                     };
-                    r24 = t482;
-                    let t483 = rt.append(r23, r24);
-                    if t483.declined() {
+                    r25 = t527;
+                    let t528 = rt.append(r24, r25);
+                    if t528.declined() {
                         break 'd 27;
                     }
-                    r23 = t483.val();
-                    i34 = i2.wrapping_rem(4i64);
-                    r32 = Aot2Val(0xfffb84002f2b612f);
-                    r33 = Aot2Val(0xfffb840062616162);
-                    drop_ref(rt, r24);
-                    let t484 = {
+                    r24 = t528.val();
+                    i42 = i2.wrapping_rem(4i64);
+                    r40 = Aot2Val(0xfffb84002f2b612f);
+                    r41 = Aot2Val(0xfffb840062616162);
+                    drop_ref(rt, r25);
+                    let t529 = {
                         if !enter(rt, &AOT2_U0_F0_L107, 28, this, &[]) { break 'd 28; }
-                        let t485 = aot2_u0_f34_a3(rt, NO_THIS, r32, r33, i34);
+                        let t530 = aot2_u0_f34_a3(rt, NO_THIS, r40, r41, i42);
                         rt.pop_shadow();
-                        t485
+                        t530
                     };
-                    let t486 = match t484 {
-                        Aot2Exit::Return(t486) => t486,
+                    let t531 = match t529 {
+                        Aot2Exit::Return(t531) => t531,
                         exit => break 'x (28, exit)
                     };
-                    r24 = t486;
-                    i25 = 0;
-                    let Some(t487) = Aot2Val::int48(i25) else {
+                    r25 = t531;
+                    i26 = 0;
+                    let Some(t532) = Aot2Val::int48(i26) else {
                         break 'd 29;
                     };
-                    let t488 = rt.dim(r24, t487, 1);
-                    if t488.declined() {
+                    let t533 = rt.dim(r25, t532, 1);
+                    if t533.declined() {
                         break 'd 29;
                     }
-                    r26 = t488.val();
-                    if !release(rt, r24) {
+                    r27 = t533.val();
+                    if !release(rt, r25) {
                         break 'd 30;
                     }
-                    if r26.is_null() {
-                        r26 = rt.constant(16);
+                    if r27.is_null() {
+                        r27 = rt.constant(16);
                         break 'b8;
                     }
                     break 'b8;
                 }
-                'm489: {
-                    'q489: {
-                        let t493 = rt.append(r23, r26);
-                        if t493.declined() {
-                            break 'q489;
+                'm534: {
+                    'q534: {
+                        let t538 = rt.append(r24, r27);
+                        if t538.declined() {
+                            break 'q534;
                         }
-                        r23 = t493.val();
-                        break 'm489;
+                        r24 = t538.val();
+                        break 'm534;
                     }
                     // declined
-                    let mut t490 = [r23, r26];
-                    let t491 = bridge(rt, &AOT2_U0_F0_L107, 31, this, 161, 1, &[23, 26], &mut t490, &[]);
-                    r23 = t490[0];
-                    let t492 = match t491 {
-                        Aot2Exit::Return(t492) => t492,
+                    let mut t535 = [r24, r27];
+                    let t536 = bridge(rt, &AOT2_U0_F0_L107, 31, this, 161, 1, &[24, 27], &mut t535, &[]);
+                    r24 = t535[0];
+                    let t537 = match t536 {
+                        Aot2Exit::Return(t537) => t537,
                         exit => break 'x (31, exit)
                     };
                 }
-                let t494 = {
+                let t539 = {
                     if !enter(rt, &AOT2_U0_F0_L107, 32, this, &[]) { break 'd 32; }
-                    let t495 = box_int(rt, i2);
-                    let t496 = aot2_u0_f37_a1(rt, NO_THIS, t495);
+                    let t540 = box_int(rt, i2);
+                    let t541 = aot2_u0_f37_a1(rt, NO_THIS, t540);
                     rt.pop_shadow();
-                    t496
+                    t541
                 };
-                let t497 = match t494 {
-                    Aot2Exit::Return(t497) => t497,
+                let t542 = match t539 {
+                    Aot2Exit::Return(t542) => t542,
                     exit => break 'x (32, exit)
                 };
-                r24 = t497;
-                let t498 = rt.append(r23, r24);
-                if t498.declined() {
+                r25 = t542;
+                let t543 = rt.append(r24, r25);
+                if t543.declined() {
                     break 'd 33;
                 }
-                r23 = t498.val();
-                r32 = Aot2Val(0xfffb840073277469);
-                drop_ref(rt, r24);
-                let t499 = {
+                r24 = t543.val();
+                r40 = Aot2Val(0xfffb840073277469);
+                drop_ref(rt, r25);
+                let t544 = {
                     if !enter(rt, &AOT2_U0_F0_L107, 34, this, &[]) { break 'd 34; }
-                    let t500 = aot2_u0_f37_a1(rt, NO_THIS, r32);
+                    let t545 = aot2_u0_f37_a1(rt, NO_THIS, r40);
                     rt.pop_shadow();
-                    t500
+                    t545
                 };
-                let t501 = match t499 {
-                    Aot2Exit::Return(t501) => t501,
+                let t546 = match t544 {
+                    Aot2Exit::Return(t546) => t546,
                     exit => break 'x (34, exit)
                 };
-                r24 = t501;
-                let t502 = rt.append(r23, r24);
-                if t502.declined() {
+                r25 = t546;
+                let t547 = rt.append(r24, r25);
+                if t547.declined() {
                     break 'd 35;
                 }
-                r23 = t502.val();
-                r32 = Aot2Val::NULL;
-                drop_ref(rt, r24);
-                let t503 = {
+                r24 = t547.val();
+                r40 = Aot2Val::NULL;
+                drop_ref(rt, r25);
+                let t548 = {
                     if !enter(rt, &AOT2_U0_F0_L107, 36, this, &[]) { break 'd 36; }
-                    let t504 = aot2_u0_f37_a1(rt, NO_THIS, r32);
+                    let t549 = aot2_u0_f37_a1(rt, NO_THIS, r40);
                     rt.pop_shadow();
-                    t504
+                    t549
                 };
-                let t505 = match t503 {
-                    Aot2Exit::Return(t505) => t505,
+                let t550 = match t548 {
+                    Aot2Exit::Return(t550) => t550,
                     exit => break 'x (36, exit)
                 };
-                r24 = t505;
-                let t506 = rt.append(r23, r24);
-                if t506.declined() {
+                r25 = t550;
+                let t551 = rt.append(r24, r25);
+                if t551.declined() {
                     break 'd 37;
                 }
-                r23 = t506.val();
-                i25 = 5;
-                r32 = Aot2Val::raw_bool(i2 > i25);
-                drop_ref(rt, r24);
-                let t507 = {
+                r24 = t551.val();
+                i26 = 5;
+                r40 = Aot2Val::raw_bool(i2 > i26);
+                drop_ref(rt, r25);
+                let t552 = {
                     if !enter(rt, &AOT2_U0_F0_L107, 38, this, &[]) { break 'd 38; }
-                    let t508 = aot2_u0_f37_a1(rt, NO_THIS, Aot2Val::bool(r32.to_raw_bool()));
+                    let t553 = aot2_u0_f37_a1(rt, NO_THIS, Aot2Val::bool(r40.to_raw_bool()));
                     rt.pop_shadow();
-                    t508
+                    t553
                 };
-                let t509 = match t507 {
-                    Aot2Exit::Return(t509) => t509,
+                let t554 = match t552 {
+                    Aot2Exit::Return(t554) => t554,
                     exit => break 'x (38, exit)
                 };
-                r24 = t509;
-                let t510 = rt.append(r23, r24);
-                if t510.declined() {
+                r25 = t554;
+                let t555 = rt.append(r24, r25);
+                if t555.declined() {
                     break 'd 39;
                 }
-                r23 = t510.val();
-                drop_ref(rt, r24);
-                r24 = rt.new_array(3);
-                i25 = i2;
-                let t511 = box_int(rt, i25);
-                let t512 = rt.array_push(r24, t511);
-                drop_ref(rt, t511);
-                if t512.declined() {
+                r24 = t555.val();
+                drop_ref(rt, r25);
+                r25 = rt.new_array(3);
+                i26 = i2;
+                let t556 = box_int(rt, i26);
+                let t557 = rt.array_push(r25, t556);
+                drop_ref(rt, t556);
+                if t557.declined() {
                     break 'd 40;
                 }
-                r24 = t512.val();
-                i25 = 5;
-                let t513 = box_int(rt, i25);
-                let t514 = rt.array_push(r24, t513);
-                drop_ref(rt, t513);
-                if t514.declined() {
+                r25 = t557.val();
+                i26 = 5;
+                let t558 = box_int(rt, i26);
+                let t559 = rt.array_push(r25, t558);
+                drop_ref(rt, t558);
+                if t559.declined() {
                     break 'd 41;
                 }
-                r24 = t514.val();
-                i25 = 50;
-                let t515 = box_int(rt, i25);
-                let t516 = rt.array_push(r24, t515);
-                drop_ref(rt, t515);
-                if t516.declined() {
+                r25 = t559.val();
+                i26 = 50;
+                let t560 = box_int(rt, i26);
+                let t561 = rt.array_push(r25, t560);
+                drop_ref(rt, t560);
+                if t561.declined() {
                     break 'd 42;
                 }
-                r24 = t516.val();
-                let t517 = {
+                r25 = t561.val();
+                let t562 = {
                     if !enter(rt, &AOT2_U0_F0_L107, 43, this, &[]) { break 'd 43; }
-                    let t518 = own(rt, r24);
-                    let t519 = aot2_u0_f25_a1(rt, r0.handle(), t518);
+                    let t563 = own(rt, r25);
+                    let t564 = aot2_u0_f25_a1(rt, r0.handle(), t563);
                     rt.pop_shadow();
-                    t519
+                    t564
                 };
-                let t520 = match t517 {
-                    Aot2Exit::Return(t520) => t520,
+                let t565 = match t562 {
+                    Aot2Exit::Return(t565) => t565,
                     exit => break 'x (43, exit)
                 };
-                if !release(rt, r24) { break 'x (44, Aot2Exit::Return(t520)); }
-                r24 = t520;
-                let t521 = rt.append(r23, r24);
-                if t521.declined() {
+                if !release(rt, r25) { break 'x (44, Aot2Exit::Return(t565)); }
+                r25 = t565;
+                let t566 = rt.append(r24, r25);
+                if t566.declined() {
                     break 'd 45;
                 }
-                r23 = t521.val();
-                let t522 = rt.append(r5, r23);
-                if t522.declined() {
+                r24 = t566.val();
+                let t567 = rt.append(r5, r24);
+                if t567.declined() {
                     break 'd 46;
                 }
-                r5 = t522.val();
-                drop_ref(rt, r23);
+                r5 = t567.val();
                 drop_ref(rt, r24);
-                if !release(rt, r26) {
+                drop_ref(rt, r25);
+                if !release(rt, r27) {
                     break 'd 47;
                 }
-                let Some(t523) = i2.checked_add(1i64) else {
+                let Some(t568) = i2.checked_add(1i64) else {
                     break 'd 48;
                 };
-                i2 = t523;
+                i2 = t568;
                 if i2 < 90i64 {
                     if rt.interrupted() {
                         break 'd 0;
@@ -4572,13 +4890,13 @@ pub fn aot2_u0_f0_l107<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F0_L107, site, this, exit, &[r0, Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), r3, r4, r5, r23, r24, Aot2Val::raw_int(i25), r26, r32, r33, Aot2Val::raw_int(i34), r35])
+    leave(rt, &AOT2_U0_F0_L107, site, this, exit, &[r0, Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), r3, r4, r5, r24, r25, Aot2Val::raw_int(i26), r27, r40, r41, Aot2Val::raw_int(i42), r43])
 }
 static AOT2_U0_F0_L107: Aot2Fn = Aot2Fn {
     func_id: 0,
     frame_flags: 0,
     params: 0,
-    slots: &[0, 1, 2, 3, 4, 5, 23, 24, 25, 26, 32, 33, 34, 35],
+    slots: &[0, 1, 2, 3, 4, 5, 24, 25, 26, 27, 40, 41, 42, 43],
     sites: &[
         Aot2Site::new(107, 0, 0, 0, 0, 0, SlotMask::low(0x39), SlotMask::low(0x0)),
         Aot2Site::new(110, 30, 0, 3, 1, 0, SlotMask::low(0xc79), SlotMask::low(0xc00)),
@@ -4652,7 +4970,187 @@ static AOT2_U0_F0_L107: Aot2Fn = Aot2Fn {
         RepSet { boxed: SlotMask::low(0x239), int: SlotMask::low(0x106), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x39), int: SlotMask::low(0x106), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
-    pending: &[&[], &[PendingCall { init_pc: 173, receiver: PendingValue::Copy(0), args: &[] }], &[PendingCall { init_pc: 173, receiver: PendingValue::Copy(0), args: &[PendingValue::Copy(24)] }]],
+    pending: &[&[], &[PendingCall { init_pc: 173, receiver: PendingValue::Copy(0), args: &[] }], &[PendingCall { init_pc: 173, receiver: PendingValue::Copy(0), args: &[PendingValue::Copy(25)] }]],
+    statics: &[],
+};
+
+/// `{main}`, from a loop on
+#[inline(never)]
+pub fn aot2_u0_f0_l348<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -> Aot2Exit {
+    let &[a0, a1, a2, a3, a4, a5, a6, a7, a8, a78] = regs else { return Aot2Exit::DECLINED };
+    let mut r0 = a0;
+    let mut i1 = take_int(rt, a1);
+    let mut i2 = take_int(rt, a2);
+    let mut r3 = a3;
+    let mut r4 = a4;
+    let mut r5 = a5;
+    let mut r6 = a6;
+    let mut r7 = a7;
+    let mut r8 = a8;
+    let mut i35 = 0i64;
+    let mut r36 = Aot2Val::UNDEF;
+    let mut r37 = Aot2Val::UNDEF;
+    let mut r39 = Aot2Val::UNDEF;
+    let mut r40 = Aot2Val::UNDEF;
+    let mut r41 = Aot2Val::UNDEF;
+    let mut r78 = a78;
+    let mut r79 = Aot2Val::UNDEF;
+    let (site, exit) = 'x: {
+        let site: u32 = 'd: {
+            'l27: loop {
+                let t398 = rt.iter_next(r78);
+                if t398.is_undef() {
+                    break 'd 0;
+                }
+                if !release(rt, r8) { break 'x (1, Aot2Exit::Return(t398)); }
+                r8 = t398;
+                i35 = 0;
+                i2 = i35;
+                'l30: loop {
+                    if i2 < 3i64 {
+                        r40 = own(rt, r8);
+                        r41 = own(rt, r4);
+                        let t399 = {
+                            if !enter(rt, &AOT2_U0_F0_L348, 2, this, &[]) { break 'd 2; }
+                            let t400 = aot2_u0_f43_a2(rt, NO_THIS, r40, r41);
+                            rt.pop_shadow();
+                            t400
+                        };
+                        let t401 = match t399 {
+                            Aot2Exit::Return(t401) => t401,
+                            exit => break 'x (2, exit)
+                        };
+                        r36 = t401;
+                        let t402 = rt.echo(r36);
+                        if !t402 {
+                            break 'd 3;
+                        }
+                        drop_ref(rt, r36);
+                        r36 = Aot2Val(0xfffb810000000020);
+                        let t403 = rt.echo(r36);
+                        if !t403 {
+                            break 'd 4;
+                        }
+                        r40 = own(rt, r8);
+                        let t404 = rt.instantiate(DENSE_CLASS | 67, 0);
+                        if t404.declined() {
+                            break 'd 5;
+                        }
+                        r79 = t404.val();
+                        let t405 = {
+                            aot2_u0_f1_a1(rt, r79.handle(), Aot2Val(0xfffb800000000000))
+                        };
+                        let t406 = match t405 {
+                            Aot2Exit::Return(t406) => t406,
+                            Aot2Exit::Exception => {
+                                rt.constructor_failed(r79);
+                                break 'x (6, Aot2Exit::Exception);
+                            }
+                            exit => break 'x (6, exit)
+                        };
+                        r41 = r79;
+                        let t407 = {
+                            if !enter(rt, &AOT2_U0_F0_L348, 7, this, &[]) { break 'd 7; }
+                            let t408 = aot2_u0_f43_a2(rt, NO_THIS, r40, r41);
+                            rt.pop_shadow();
+                            t408
+                        };
+                        let t409 = match t407 {
+                            Aot2Exit::Return(t409) => t409,
+                            exit => break 'x (7, exit)
+                        };
+                        r37 = t409;
+                        let t410 = rt.echo(r37);
+                        if !t410 {
+                            break 'd 8;
+                        }
+                        drop_ref(rt, r37);
+                        r36 = Aot2Val(0xfffb81000000000a);
+                        let t411 = rt.echo(r36);
+                        if !t411 {
+                            break 'd 9;
+                        }
+                        let Some(t412) = i2.checked_add(1i64) else {
+                            break 'd 10;
+                        };
+                        i2 = t412;
+                        if rt.interrupted() {
+                            break 'd 11;
+                        }
+                        continue 'l30;
+                    }
+                    r39 = Aot2Val::UNDEF;
+                    let mut t413 = [r7, r8, r39];
+                    let t414 = bridge(rt, &AOT2_U0_F0_L348, 12, this, 376, 3, &[7, 8, 39], &mut t413, &[]);
+                    r7 = t413[0];
+                    r8 = t413[1];
+                    r39 = t413[2];
+                    let t415 = match t414 {
+                        Aot2Exit::Return(t415) => t415,
+                        exit => break 'x (12, exit)
+                    };
+                    r40 = own(rt, r39);
+                    if !release(rt, r39) {
+                        break 'd 13;
+                    }
+                    let t416 = {
+                        if !rt.type_matches(r40, 44) { break 'd 14; }
+                        if !enter(rt, &AOT2_U0_F0_L348, 14, this, &[]) { break 'd 14; }
+                        let t417 = aot2_u0_f44_a1(rt, NO_THIS, r40);
+                        rt.pop_shadow();
+                        t417
+                    };
+                    let t418 = match t416 {
+                        Aot2Exit::Return(t418) => t418,
+                        exit => break 'x (14, exit)
+                    };
+                    if !release(rt, t418) { break 'x (15, Aot2Exit::Return(t418)); }
+                    if rt.interrupted() {
+                        break 'd 16;
+                    }
+                    continue 'l27;
+                }
+            }
+        };
+        (site, Aot2Exit::DECLINED)
+    };
+    leave(rt, &AOT2_U0_F0_L348, site, this, exit, &[r0, Aot2Val::raw_int(i1), Aot2Val::raw_int(i2), r3, r4, r5, r6, r7, r8, r36, r37, r39, r40, r41, r78, r79])
+}
+static AOT2_U0_F0_L348: Aot2Fn = Aot2Fn {
+    func_id: 0,
+    frame_flags: 0,
+    params: 0,
+    slots: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 36, 37, 39, 40, 41, 78, 79],
+    sites: &[
+        Aot2Site::new(380, 0, 0, 0, 0, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+        Aot2Site::new(348, 0, 4, 0, 0, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+        Aot2Site::new(354, 43, 0, 3, 1, 0, SlotMask::low(0x71f9), SlotMask::low(0x3000)),
+        Aot2Site::new(355, 0, 0, 0, 2, 0, SlotMask::low(0x43f9), SlotMask::low(0x0)),
+        Aot2Site::new(358, 0, 0, 0, 2, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+        Aot2Site::new(361, 0, 0, 0, 3, 0, SlotMask::low(0x51f9), SlotMask::low(0x0)),
+        Aot2Site::new(363, 0, 0, 0, 4, 1, SlotMask::low(0xd1f9), SlotMask::low(0x0)),
+        Aot2Site::new(364, 43, 0, 3, 1, 0, SlotMask::low(0x71f9), SlotMask::low(0x3000)),
+        Aot2Site::new(366, 0, 0, 0, 5, 0, SlotMask::low(0x45f9), SlotMask::low(0x0)),
+        Aot2Site::new(369, 0, 0, 0, 2, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+        Aot2Site::new(371, 0, 0, 0, 0, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+        Aot2Site::new(372, 0, 0, 0, 0, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+        Aot2Site::new(373, 0, 0, 0, 6, 0, SlotMask::low(0x49f9), SlotMask::low(0x0)),
+        Aot2Site::new(377, 0, 0, 0, 7, 0, SlotMask::low(0x59f9), SlotMask::low(0x0)),
+        Aot2Site::new(377, 44, 0, 1, 3, 0, SlotMask::low(0x51f9), SlotMask::low(0x1000)),
+        Aot2Site::new(377, 0, 4, 0, 0, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+        Aot2Site::new(348, 0, 0, 0, 0, 0, SlotMask::low(0x41f9), SlotMask::low(0x0)),
+    ],
+    reps: &[
+        RepSet { boxed: SlotMask::low(0x41f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x71f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x43f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x51f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0xd1f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x45f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x49f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x59f9), int: SlotMask::low(0x6), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+    ],
+    pending: &[&[], &[PendingCall { init_pc: 361, receiver: PendingValue::Slot(79), args: &[PendingValue::Constant(5)] }]],
     statics: &[],
 };
 
@@ -4675,7 +5173,7 @@ pub fn aot2_u0_f3_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                 if !release(rt, r0) { break 'x (1, Aot2Exit::Return(t20)); }
                 r0 = t20;
                 'b4: {
-                    let t21 = rt.read_path(r0, (Lit(19), ()), 0);
+                    let t21 = rt.read_path(r0, (Lit(22), ()), 0);
                     if t21.declined() {
                         break 'd 2;
                     }
@@ -4692,7 +5190,7 @@ pub fn aot2_u0_f3_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     if !t23 {
                         break 'd 5;
                     }
-                    let t24 = rt.read_path(r0, (Lit(21), ()), 1);
+                    let t24 = rt.read_path(r0, (Lit(24), ()), 1);
                     if t24.declined() {
                         break 'd 6;
                     }
@@ -4745,11 +5243,11 @@ static AOT2_U0_F3_L2: Aot2Fn = Aot2Fn {
     ],
     reps: &[
         RepSet { boxed: SlotMask::low(0x9), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x9), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 19)] },
-        RepSet { boxed: SlotMask::low(0xd), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 19)] },
+        RepSet { boxed: SlotMask::low(0x9), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 22)] },
+        RepSet { boxed: SlotMask::low(0xd), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 22)] },
         RepSet { boxed: SlotMask::low(0xd), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0xb), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x9), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 21)] },
+        RepSet { boxed: SlotMask::low(0x9), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 24)] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -4965,7 +5463,7 @@ static AOT2_U0_F12_L3: Aot2Fn = Aot2Fn {
 pub type Aot2Entry<R> = fn(&mut R, u32, &[Aot2Val]) -> Aot2Exit;
 
 /// Every compiled function: its dense number and its entry.
-pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 51] {
+pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 55] {
     [
         (1, aot2_u0_f1::<R>),
         (2, aot2_u0_f2::<R>),
@@ -5018,6 +5516,10 @@ pub fn registry<R: Aot2Runtime>() -> [(u32, Aot2Entry<R>); 51] {
         (55, aot2_u0_f55::<R>),
         (56, aot2_u0_f56::<R>),
         (57, aot2_u0_f57::<R>),
+        (58, aot2_u0_f58::<R>),
+        (59, aot2_u0_f59::<R>),
+        (60, aot2_u0_f60::<R>),
+        (61, aot2_u0_f61::<R>),
     ]
 }
 
@@ -5026,9 +5528,9 @@ use phera_vm::Vm;
 
 pub static TABLES: ProgramTables = ProgramTables {
     units: &[
-        UnitRow { hash: [84, 190, 65, 169, 189, 225, 142, 231, 255, 30, 122, 48, 109, 136, 184, 232], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
+        UnitRow { hash: [231, 103, 248, 212, 174, 44, 87, 4, 10, 6, 164, 24, 210, 216, 22, 175], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
     ],
-    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 48, names: 52, symbols: 41, types: 51, functions: 58, sites: 0 },
+    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 50, names: 53, symbols: 46, types: 54, functions: 62, sites: 0 },
     sites: 0,
     classes: &[
         ClassRow { name: "appenditerator", unit: 4294967295, class: 0, layout: 0 },
@@ -5187,17 +5689,20 @@ pub static TABLES: ProgramTables = ProgramTables {
     ],
     functions: &[
         ("added", 0),
+        ("ahead", 0),
         ("attempt", 0),
         ("both", 0),
         ("caught", 0),
         ("exported", 0),
         ("fail", 0),
+        ("grown", 0),
         ("lengths", 0),
         ("lines", 0),
         ("match_all", 0),
         ("padded", 0),
         ("quoted", 0),
         ("replaced", 0),
+        ("sides", 0),
         ("text", 0),
     ],
     fallbacks: &[
@@ -5343,32 +5848,37 @@ pub static TABLES: ProgramTables = ProgramTables {
         (38, "replaced", aot2_u0_f38::<Vm>),
         (39, "fail", aot2_u0_f39::<Vm>),
         (40, "caught", aot2_u0_f40::<Vm>),
-        (41, "attempt", aot2_u0_f41::<Vm>),
-        (42, "{closure:index.php:188}", aot2_u0_f42::<Vm>),
-        (43, "{closure:index.php:189}", aot2_u0_f43::<Vm>),
-        (44, "{closure:index.php:190}", aot2_u0_f44::<Vm>),
-        (45, "{closure:index.php:191}", aot2_u0_f45::<Vm>),
-        (46, "{closure:index.php:192}", aot2_u0_f46::<Vm>),
-        (47, "{closure:index.php:193}", aot2_u0_f47::<Vm>),
-        (48, "{closure:index.php:194}", aot2_u0_f48::<Vm>),
-        (49, "{closure:index.php:195}", aot2_u0_f49::<Vm>),
-        (50, "{closure:index.php:196}", aot2_u0_f50::<Vm>),
-        (51, "{closure:index.php:197}", aot2_u0_f51::<Vm>),
-        (52, "{closure:index.php:198}", aot2_u0_f52::<Vm>),
-        (53, "{closure:index.php:199}", aot2_u0_f53::<Vm>),
-        (54, "{closure:index.php:200}", aot2_u0_f54::<Vm>),
-        (55, "{closure:index.php:201}", aot2_u0_f55::<Vm>),
-        (56, "{closure:index.php:202}", aot2_u0_f56::<Vm>),
-        (57, "{closure:index.php:203}", aot2_u0_f57::<Vm>),
+        (41, "grown", aot2_u0_f41::<Vm>),
+        (42, "ahead", aot2_u0_f42::<Vm>),
+        (43, "sides", aot2_u0_f43::<Vm>),
+        (44, "attempt", aot2_u0_f44::<Vm>),
+        (45, "{closure:index.php:210}", aot2_u0_f45::<Vm>),
+        (46, "{closure:index.php:211}", aot2_u0_f46::<Vm>),
+        (47, "{closure:index.php:212}", aot2_u0_f47::<Vm>),
+        (48, "{closure:index.php:213}", aot2_u0_f48::<Vm>),
+        (49, "{closure:index.php:214}", aot2_u0_f49::<Vm>),
+        (50, "{closure:index.php:215}", aot2_u0_f50::<Vm>),
+        (51, "{closure:index.php:216}", aot2_u0_f51::<Vm>),
+        (52, "{closure:index.php:217}", aot2_u0_f52::<Vm>),
+        (53, "{closure:index.php:218}", aot2_u0_f53::<Vm>),
+        (54, "{closure:index.php:219}", aot2_u0_f54::<Vm>),
+        (55, "{closure:index.php:220}", aot2_u0_f55::<Vm>),
+        (56, "{closure:index.php:221}", aot2_u0_f56::<Vm>),
+        (57, "{closure:index.php:222}", aot2_u0_f57::<Vm>),
+        (58, "{closure:index.php:223}", aot2_u0_f58::<Vm>),
+        (59, "{closure:index.php:224}", aot2_u0_f59::<Vm>),
+        (60, "{closure:index.php:225}", aot2_u0_f60::<Vm>),
+        (61, "{closure:index.php:230}", aot2_u0_f61::<Vm>),
     ],
     observers: &[
         3, 4, 5, 6, 12, 14, 15, 16, 17, 18, 19, 20, 22, 25, 27, 28,
-        29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 44, 45,
-        46, 49, 50, 51, 54, 55, 56, 57,
+        29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+        46, 47, 48, 49, 52, 53, 54, 57, 58, 59, 60, 61,
     ],
     loops: &[
         LoopRow { function: 0, pc: 28, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 99)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }], entry: aot2_u0_f0_l28::<Vm> },
         LoopRow { function: 0, pc: 107, wants: &[Wanted { slot: 0, mask: 0x80, class: Some((true, 99)) }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x80, class: Some((true, 99)) }, Wanted { slot: 4, mask: 0x80, class: Some((true, 67)) }, Wanted { slot: 5, mask: 0x20, class: None }], entry: aot2_u0_f0_l107::<Vm> },
+        LoopRow { function: 0, pc: 348, wants: &[Wanted { slot: 0, mask: 0x1ff, class: None }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }, Wanted { slot: 3, mask: 0x80, class: Some((true, 99)) }, Wanted { slot: 4, mask: 0x80, class: Some((true, 67)) }, Wanted { slot: 5, mask: 0x20, class: None }, Wanted { slot: 6, mask: 0x80, class: Some((true, 62)) }, Wanted { slot: 7, mask: 0x1ff, class: None }, Wanted { slot: 8, mask: 0x3ff, class: None }, Wanted { slot: 78, mask: 0x100, class: None }], entry: aot2_u0_f0_l348::<Vm> },
         LoopRow { function: 3, pc: 2, wants: &[Wanted { slot: 0, mask: 0x3ff, class: None }, Wanted { slot: 8, mask: 0x100, class: None }], entry: aot2_u0_f3_l2::<Vm> },
         LoopRow { function: 12, pc: 3, wants: &[Wanted { slot: 0, mask: 0x8, class: None }, Wanted { slot: 1, mask: 0x8, class: None }, Wanted { slot: 2, mask: 0x8, class: None }], entry: aot2_u0_f12_l3::<Vm> },
     ],
@@ -5381,9 +5891,6 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClosureRow { function: 15, scope: Some(99), is_static: true, references: 0x0 },
         ClosureRow { function: 16, scope: Some(99), is_static: true, references: 0x0 },
         ClosureRow { function: 26, scope: Some(99), is_static: true, references: 0x0 },
-        ClosureRow { function: 42, scope: None, is_static: false, references: 0x0 },
-        ClosureRow { function: 43, scope: None, is_static: false, references: 0x0 },
-        ClosureRow { function: 44, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 45, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 46, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 47, scope: None, is_static: false, references: 0x0 },
@@ -5397,5 +5904,9 @@ pub static TABLES: ProgramTables = ProgramTables {
         ClosureRow { function: 55, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 56, scope: None, is_static: false, references: 0x0 },
         ClosureRow { function: 57, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 58, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 59, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 60, scope: None, is_static: false, references: 0x0 },
+        ClosureRow { function: 61, scope: None, is_static: false, references: 0x0 },
     ],
 };

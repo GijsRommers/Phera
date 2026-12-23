@@ -241,17 +241,24 @@ impl Vm {
             .map(|frame| frame.base() + other.index())
             .ok_or_else(|| internal_error!("text joined without a caller"))?;
         let value = value.deref().clone();
-        // `$text .= $object` grows the text where it is.
-        let taken = (first && destination == Some(other))
-            .then(|| self.registers.take_defined(place))
-            .flatten();
-        let joined = match taken {
-            Some(mut text) => append_operand(&mut text, &value).then_some(text),
-            None => match (self.registers.one(place).as_slice(), first) {
-                ([Some(text)], true) => plain_binary(BinaryOp::Concat, text, &value),
-                ([Some(text)], false) => plain_binary(BinaryOp::Concat, &value, text),
-                _ => None,
-            },
+        // `$text .= $object` grows the text where it is. An integer has no
+        // room to grow in.
+        let grows = first
+            && destination == Some(other)
+            && matches!(
+                self.registers.one(place).as_slice(),
+                [Some(Value::String(_) | Value::InternedStr(_))]
+            );
+        if grows && let Some(mut text) = self.registers.take_defined(place) {
+            if append_operand(&mut text, &value) {
+                return Ok(text);
+            }
+            self.registers.put(place, text);
+        }
+        let joined = match (self.registers.one(place).as_slice(), first) {
+            ([Some(text)], true) => plain_binary(BinaryOp::Concat, text, &value),
+            ([Some(text)], false) => plain_binary(BinaryOp::Concat, &value, text),
+            _ => None,
         };
         joined.ok_or_else(|| internal_error!("text joined with another value"))
     }
