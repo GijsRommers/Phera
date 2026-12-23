@@ -2,48 +2,13 @@
 use std::rc::Rc;
 
 use phera_bytecode::{ClassKind, CompiledUnit, Parameter};
-use phera_extension_api::reflection::{AttributeValue, ConstructionArguments, ReflectorKind};
-use phera_value::{Object, Properties, Value};
+use phera_extension_api::reflection::{AttributeValue, ConstructionArguments};
+use phera_value::Value;
 
 use crate::Vm;
 use crate::classes::{MethodBody, class::ClassOrigin};
 
 impl Vm {
-    #[inline(never)]
-    pub(super) fn allocate_reflector(
-        &mut self,
-        kind: ReflectorKind,
-        names: &[Value],
-    ) -> Option<Rc<Object>> {
-        let (class_name, keys): (&str, &[&[u8]]) = match kind {
-            ReflectorKind::Property => ("reflectionproperty", &[b"name", b"class"]),
-            ReflectorKind::Attribute => ("reflectionattribute", &[b"name"]),
-        };
-        let class = self.classes.get_lowercase(class_name)?;
-        let layout = class.layout.as_ref()?;
-        if class.origin != ClassOrigin::Native
-            || names.len() != keys.len()
-            || layout.keys().len() != keys.len()
-            || !layout
-                .keys()
-                .iter()
-                .zip(keys)
-                .all(|(key, name)| key.as_str_bytes() == Some(*name))
-        {
-            return None;
-        }
-        let mut slots = [const { None }; 4];
-        for (slot, name) in slots.iter_mut().zip(names) {
-            *slot = Some(name.clone());
-        }
-        let properties =
-            Properties::from_inline_slots(Some(Rc::clone(layout)), names.len() as u8, slots);
-        Some(
-            self.classes
-                .allocate_with_properties(Rc::clone(class), properties),
-        )
-    }
-
     /// The existing promoted-constructor descriptor proves that the body only
     /// writes plain declared slots. Bind every parameter before allocating so
     /// all coercion, errors and PHP callbacks stay on the normal call path.

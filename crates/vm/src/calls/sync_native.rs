@@ -628,20 +628,8 @@ impl Vm {
                         _ => Some(BatchExit::NativeCall(destination)),
                     })
                 }
-                CallTarget::Intrinsic(crate::intrinsics::Intrinsic::GetDefinedVars)
-                    if call.is_plain()
-                        && call.sent == 0
-                        && !callee.argument_binding.is_dynamic()
-                        && self
-                            .call_stack
-                            .top_named()
-                            .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty) =>
-                {
-                    self.call_stack.pop_call()?;
-                    self.registers.truncate(call.start());
-                    let variables = self.defined_variables(Vec::new(), false)?;
-                    self.set(destination, variables);
-                    Ok(None)
+                CallTarget::Intrinsic(intrinsic) => {
+                    self.intrinsic_call(intrinsic, call, destination)
                 }
                 _ => Ok(Some(BatchExit::NativeCall(destination))),
             };

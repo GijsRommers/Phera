@@ -28,6 +28,9 @@ struct ReflectedClass {
     /// made when a `ReflectionMethod` of it is first made
     /// (`FunctionTarget::Member`).
     method_functions: Vec<Option<Rc<FunctionInfo>>>,
+    /// The reflected function of a method asked for by name, by its
+    /// lowercased name (`FunctionTarget::Method`).
+    named_methods: HashMap<Box<str>, Rc<FunctionInfo>>,
     properties: Option<Members>,
     constants: Option<Members>,
 }
@@ -35,7 +38,6 @@ struct ReflectedClass {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum FunctionKey {
     Named(String),
-    Method(u32, String),
     PropertyHook(PropertyHandle, PropertyHookKind),
 }
 
@@ -65,6 +67,19 @@ impl ReflectionCache {
         self.functions
             .get(&FunctionKey::Named(name.to_ascii_lowercase()))
             .cloned()
+    }
+    /// The method reflected before under this name, in any case.
+    pub(crate) fn named_method(&self, class: ClassIndex, name: &str) -> Option<&Rc<FunctionInfo>> {
+        let methods = &self.classes.get(&class)?.named_methods;
+        let mut buffer = [0; 64];
+        if let Some(bytes) = buffer.get_mut(..name.len()) {
+            bytes.copy_from_slice(name.as_bytes());
+            bytes.make_ascii_lowercase();
+            if let Ok(name) = std::str::from_utf8(bytes) {
+                return methods.get(name);
+            }
+        }
+        methods.get(name.to_ascii_lowercase().as_str())
     }
     pub(crate) fn properties(&self, index: ClassIndex) -> Option<Members> {
         self.classes.get(&index)?.properties.clone()
@@ -127,12 +142,13 @@ impl Vm {
             FunctionTarget::Method { class, name } => {
                 let class = self
                     .classes
-                    .get(class)
-                    .ok_or_else(|| super::exception(format!("Class \"{class}\" does not exist")))?;
-                FunctionKey::Method(class.index.number(), name.to_ascii_lowercase())
+                    .get_ref(class)
+                    .ok_or_else(|| super::exception(format!("Class \"{class}\" does not exist")))?
+                    .index;
+                return self.reflected_method(target, class, name);
             }
             FunctionTarget::LinkedMethod { class, name } => {
-                FunctionKey::Method(*class, name.to_ascii_lowercase())
+                return self.reflected_method(target, ClassIndex::from_number(*class), name);
             }
             FunctionTarget::PropertyHook { property, kind } => {
                 FunctionKey::PropertyHook(*property, *kind)
@@ -153,6 +169,26 @@ impl Vm {
         self.reflection_cache_mut()
             .functions
             .insert(key, info.clone());
+        Ok(info)
+    }
+
+    fn reflected_method(
+        &mut self,
+        target: &FunctionTarget,
+        class: ClassIndex,
+        name: &str,
+    ) -> Result<Rc<FunctionInfo>, NativeError> {
+        if let Some(info) = self
+            .reflection_cache
+            .as_deref()
+            .and_then(|cache| cache.named_method(class, name))
+        {
+            return Ok(info.clone());
+        }
+        let info = Rc::new(self.reflection_function(target)?);
+        self.reflected_class_cache_mut(class)
+            .named_methods
+            .insert(name.to_ascii_lowercase().into(), info.clone());
         Ok(info)
     }
 

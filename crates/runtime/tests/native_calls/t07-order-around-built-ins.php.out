@@ -1,0 +1,110 @@
+== handlers
+first: Callables of the form ["Child", "parent::heard"] are deprecated
+restored
+first: Callables of the form ["Child", "Base::heard"] are deprecated
+first: Callables of the form ["Child", "parent::heard"] are deprecated
+set_error_handler(): Argument #1 ($callback) must be a valid callback or null, class Child does not have a method "missing"
+set_error_handler(): Argument #1 ($callback) must be a valid callback or null, array callback must have exactly two members
+still the first
+== buffers
+heard: ob_start(): Passing null to parameter #2 ($chunk_size) of type int is deprecated
+[inside] 0
+[again]
+== frames
+0
+  thrower(2)
+  ReflectionFunction->invoke(2)
+  {closure:frames():77}(0)
+  frames(0)
+1
+  thrower(3)
+  ReflectionFunction->invokeArgs(1)
+  {closure:frames():78}(0)
+  frames(0)
+2
+  Throwing->run(1)
+  ReflectionMethod->invoke(2)
+  {closure:frames():79}(0)
+  frames(0)
+3
+  Throwing->run(2)
+  ReflectionMethod->invokeArgs(2)
+  {closure:frames():80}(0)
+  frames(0)
+4
+  thrower(2)
+  array_udiff(3)
+  {closure:frames():81}(0)
+  frames(0)
+5
+  thrower(2)
+  array_uintersect(3)
+  {closure:frames():82}(0)
+  frames(0)
+6
+  thrower(2)
+  array_diff_ukey(3)
+  {closure:frames():83}(0)
+  frames(0)
+7
+  thrower(2)
+  array_walk(2)
+  {closure:frames():84}(0)
+  frames(0)
+8
+  thrower(1)
+  {closure:frames():85}(0)
+  frames(0)
+9
+  thrower(2)
+  usort(2)
+  {closure:frames():86}(0)
+  frames(0)
+10
+  thrower(1)
+  array_map(2)
+  {closure:frames():87}(0)
+  frames(0)
+== extract
+~first
+~held
+~one
+~two
+3 extracted
+1 2 3
+~third
+1 extracted
+fourth
+~fourth
+1 extracted
+~result
+1 5
+== compact and define
+released
+2
+~compacted
+after
+~argument
+== method sites
+stored 0
+~set 0
+~in 0
+stored 1
+~set 1
+~in 1
+stored 2
+~old result
+set 2
+emptied
+~set 2
+~in 2
+value
+~listed 0
+1 replaced
+~temporary 0
+1
+~listed 1
+1 replaced
+~temporary 1
+1
+== the end

@@ -47,6 +47,19 @@ pub trait MethodEnv {
     fn native(&mut self) -> &mut dyn crate::NativeEnv;
     fn can_allocate(&self, class: &str) -> bool;
     fn allocate(&mut self, class: &str) -> Option<Rc<Object>>;
+    /// A new reflector with its properties' values (see [`ReflectorKind`]).
+    ///
+    /// [`ReflectorKind`]: crate::reflection::ReflectorKind
+    fn reflector(
+        &mut self,
+        kind: crate::reflection::ReflectorKind,
+        names: &[Value],
+    ) -> Option<Rc<Object>>;
+    /// A function reflected before in this request.
+    fn reflected_function(
+        &self,
+        target: &crate::reflection::FunctionTarget,
+    ) -> Option<Rc<crate::reflection::FunctionInfo>>;
     fn class_info(&self, name: &str) -> Option<Rc<crate::reflection::ClassInfo>>;
     fn properties(&self, class: u32) -> Option<crate::reflection::Members>;
     fn function_info(&self, value: &Value) -> Option<Rc<crate::reflection::FunctionInfo>>;

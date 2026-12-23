@@ -1,0 +1,33 @@
+[1,1,1,1,1][1,1,1,1,1][1,1,1,0,0][1,1,1,1,1][1,1,1,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][1,1,1,1,1]
+[0,1,0,1,0][0,1,0,1,0][0,1,0,0,0][0,1,0,1,0][0,1,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,1,0,1,0][0,1,0,1,0][0,1,0,0,0][0,1,0,1,0][0,1,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,1,0,1,0][0,1,0,1,0][0,1,0,0,0][0,1,0,1,0][0,1,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,1,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[load Missing][load Missing][0,0,0,0,0][load Missing][load Missing][0,0,0,0,0][load Missing][load Missing][0,0,0,0,0][load Missing][load Missing][0,0,0,0,0][load Missing][load Missing][0,0,0,0,0][load Missing][load Missing][0,0,0,0,0][load Missing][load Missing][0,0,0,0,0]
+[0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0][0,0,0,0,0]
+[load Late][load Never][true,true,false]
+string(4) "Base"
+bool(false)
+bool(false)
+string(6) "Circle"
+string(6) "Circle"
+bool(false)
+string(4) "Base"
+bool(false)
+[load Gone]get_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, string given
+get_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, int given
+get_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, null given
+[load Absent][load Absent][[true,true,true],[true,true,true],[true,true,true],[false,true,false],[true,true,true],[true,true,true],[false,true,false],[false,true,false],[true,true,true],[true,true,true],[true,true,true],[true,true,true],[false,true,false],[false,true,false],[false,true,false],[false,true,false],[false,true,false],[false,false,false],[false,false,false],[false,false,false],[false,false,false],[false,false,false],[true,true,true],[false,true,false],[true,true,true],[false,true,false],[false,false,false],[true,true,true],[false,false,false],[true,true,true],[true,true,true],[false,false,false],[false,false,false]]
+strlen
+truetruetruetruefalsefalsefalsefalsefalsefalsetrue
+function_exists(): Argument #1 ($function) must be of type string, array given
+function_exists() expects exactly 1 argument, 0 given
+[0,3,0,1,4,0,2,[2,[2,2]],[3,[3,2,3]],2,1,2,[1],[2,2],[2,2],1]
+func_num_args() must be called from a function context
+Cannot call func_num_args() dynamically

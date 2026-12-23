@@ -35,6 +35,12 @@ impl Vm {
                             None => continue,
                         }
                     }
+                    Some(HandedBack::Method(call)) => {
+                        match self.after_site_call::<true>(*call, work)? {
+                            Some(exit) => return Ok(Some(exit)),
+                            None => continue,
+                        }
+                    }
                     Some(_) => return Err(internal_error!("a return out of a range")),
                     None => {
                         *work = 0;

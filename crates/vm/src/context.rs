@@ -608,16 +608,20 @@ impl Context for Vm {
     ) -> LocalFuture<'_, NativeResult> {
         use crate::calls::call_state::CallTarget;
 
-        let call = self
-            .current()
-            .and_then(|frame| frame.called())
-            .ok_or_else(|| {
-                NativeError::error(format!(
-                    "Cannot call {function}() when no class scope is active"
-                ))
-            });
-        let resolved = call.and_then(|called| {
+        let called = self.current().and_then(|frame| frame.called());
+        // PHP asks for a class scope only in the form without an array.
+        let scoped = if called.is_some() || function == "forward_static_call_array" {
+            Ok(())
+        } else {
+            Err(NativeError::error(format!(
+                "Cannot call {function}() when no class scope is active"
+            )))
+        };
+        let resolved = scoped.and_then(|()| {
             let mut callee = self.resolve_checked_callable(callable)?;
+            let Some(called) = called else {
+                return Ok(callee);
+            };
             match &mut callee.target {
                 CallTarget::Method { context, .. }
                     if context.receiver.is_none()

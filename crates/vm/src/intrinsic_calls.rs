@@ -1,7 +1,7 @@
 //! Intrinsics inspect the caller scope and request state directly.
 
-use phera_extension_api::{NativeError, NativeResult};
-use phera_value::{Value, to_php_string};
+use phera_extension_api::{NativeError, NativeResult, Param, ParamType};
+use phera_value::{Flag, Value};
 
 use crate::{Vm, calls::callback_binding::ArgumentOrigin, intrinsics::Intrinsic};
 
@@ -29,8 +29,11 @@ impl Vm {
         origin: ArgumentOrigin,
         dynamic: bool,
     ) -> NativeResult {
+        if self.runs_at_once(intrinsic, arguments.first(), arguments.get(1)) {
+            return self.synchronous_intrinsic(intrinsic, arguments, origin, dynamic);
+        }
         let argument = arguments.first().cloned().unwrap_or_default();
-        let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
+        let diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         match intrinsic {
             Intrinsic::ParentProperty(operation) => {
                 diagnostics
@@ -66,10 +69,6 @@ impl Vm {
                 drop(diagnostics);
                 self.spl_autoload_intrinsic(function, arguments, origin)
                     .await
-            }
-            Intrinsic::Runtime(function) => {
-                drop(diagnostics);
-                self.runtime_function(function, arguments, origin)
             }
             Intrinsic::IsCallable => {
                 drop(diagnostics);
@@ -110,34 +109,22 @@ impl Vm {
                     .call_user_func_array(argument, arguments)
                     .await
             }
-            Intrinsic::GetDefinedVars => diagnostics.vm.defined_variables(arguments, dynamic),
-            Intrinsic::Compact => diagnostics.vm.compact_variables(arguments, dynamic),
-            Intrinsic::Extract => diagnostics.vm.extract_variables(arguments, dynamic),
             Intrinsic::Define => {
-                diagnostics
-                    .vm
-                    .define_argument(argument, arguments, &mut diagnostics.buffer)
+                drop(diagnostics);
+                Box::pin(self.define_named_by_object(arguments, origin)).await
             }
             Intrinsic::Defined | Intrinsic::Constant | Intrinsic::FunctionExists => {
                 drop(diagnostics);
                 Box::pin(self.name_intrinsic(intrinsic, arguments, origin)).await
             }
-            Intrinsic::FuncNumArgs => diagnostics.vm.argument_intrinsic(
-                crate::calls::argument_errors::ArgumentFunction::Count,
-                arguments,
-                dynamic,
-            ),
-            Intrinsic::FuncGetArgs => diagnostics.vm.argument_intrinsic(
-                crate::calls::argument_errors::ArgumentFunction::All,
-                arguments,
-                dynamic,
-            ),
-            Intrinsic::FuncGetArg => diagnostics.vm.argument_intrinsic(
-                crate::calls::argument_errors::ArgumentFunction::One,
-                arguments,
-                dynamic,
-            ),
-            Intrinsic::ErrorReporting => diagnostics.vm.error_reporting_intrinsic(arguments),
+            Intrinsic::Runtime(_)
+            | Intrinsic::GetDefinedVars
+            | Intrinsic::Compact
+            | Intrinsic::Extract
+            | Intrinsic::FuncNumArgs
+            | Intrinsic::FuncGetArgs
+            | Intrinsic::FuncGetArg
+            | Intrinsic::ErrorReporting => Err(internal_error!("synchronous intrinsic")),
         }
     }
 }
@@ -175,20 +162,41 @@ impl Vm {
     }
 }
 
+const DEFINE: &[Param] = &[
+    Param::new("constant_name", ParamType::String),
+    Param::new("value", ParamType::Mixed),
+    Param::new("case_insensitive", ParamType::Bool).optional(),
+];
+
 impl Vm {
     /// Duplicate define calls warn and leave the existing request constant unchanged.
-    fn define_argument(
+    pub(crate) fn define_constant(
         &mut self,
-        argument: Value,
-        arguments: Vec<Value>,
-        diagnostics: &mut phera_value::CollectDiagnostics,
+        mut arguments: Vec<Value>,
+        origin: ArgumentOrigin,
     ) -> NativeResult {
-        let name = to_php_string(&argument, diagnostics)?.to_string_lossy();
+        if let Err(error) = self.with_argument_origin(origin, |vm| {
+            vm.prepare_call_with_trace("define", DEFINE, &mut arguments)
+        }) {
+            self.failed_native = Some(crate::error_traces::NativeTrace::new("define", &arguments));
+            return Err(error);
+        }
+        let Some(name) = arguments.first().and_then(Value::str_ref) else {
+            return Err(internal_error!("constant name"));
+        };
+        let name = name.to_string_lossy();
         if name.contains("::") {
             self.failed_native = Some(crate::error_traces::NativeTrace::new("define", &arguments));
             return Err(NativeError::value_error(
                 "define(): Argument #1 ($constant_name) cannot be a class constant",
             ));
+        }
+        if matches!(arguments.get(2), Some(Value::Boolean(Flag::True))) {
+            self.warn(
+                "define(): Argument #3 ($case_insensitive) is ignored since declaration of \
+                 case-insensitive constants is no longer supported"
+                    .to_owned(),
+            );
         }
         if self.constants.contains_key(&name) {
             self.warn_duplicate_constant(&name);
@@ -204,5 +212,18 @@ impl Vm {
             None,
         );
         Ok(Value::Bool(true))
+    }
+
+    /// `define($object, ...)`: its `__toString()` gives the name.
+    async fn define_named_by_object(
+        &mut self,
+        mut arguments: Vec<Value>,
+        origin: ArgumentOrigin,
+    ) -> NativeResult {
+        if self.native_strings_needed(DEFINE, &arguments, origin) {
+            self.coerce_native_strings("define", DEFINE, &mut arguments, origin)
+                .await?;
+        }
+        self.traced_synchronous_intrinsic(Intrinsic::Define, "define", arguments, origin, false)
     }
 }
