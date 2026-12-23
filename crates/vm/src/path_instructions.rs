@@ -285,7 +285,7 @@ impl Vm {
         if place.steps()?.next().is_none()
             && let phera_bytecode::PathBase::Register(register) = place.base()?
         {
-            self.restart_subject_iterators(register);
+            self.restart_subject_iterators(register, &value);
         }
         if place.has_properties()?
             && !(self.classes.has_dimensions && self.prepare_dimension(&place)?)

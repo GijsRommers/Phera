@@ -226,3 +226,22 @@ impl crate::snapshot::ForkCopy for Iterators {
         }
     }
 }
+
+/// Whether `value` is the array that the reference holds already.
+///
+/// ```php
+/// foreach ($list as &$entry) {
+///     $list = $list;      // replaces nothing: the loop goes on
+/// }
+/// ```
+pub(crate) fn is_held(
+    cell: &std::cell::RefCell<phera_value::Value>,
+    value: &phera_value::Value,
+) -> bool {
+    use phera_value::Value;
+    let Ok(held) = cell.try_borrow() else {
+        return false;
+    };
+    matches!((&*held, &*value.deref()), (Value::Array(held), Value::Array(value))
+        if std::rc::Rc::ptr_eq(held, value))
+}
