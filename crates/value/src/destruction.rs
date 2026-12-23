@@ -373,7 +373,9 @@ impl ObjectIds {
 
     /// Moves what waits for the interpreter to `due`, the next one last.
     pub fn take_doomed_into(&self, due: &mut Vec<Doomed>) {
-        self.doomed.waiting.set(false);
+        if !self.doomed.waiting.replace(false) {
+            return;
+        }
         if let Ok(mut queue) = self.doomed.queue.try_borrow_mut() {
             due.extend(queue.drain(..).rev());
         }

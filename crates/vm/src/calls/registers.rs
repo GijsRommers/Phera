@@ -217,6 +217,9 @@ impl Registers {
     /// ([`phera_value::Unreleased`]).
     #[cold]
     pub(crate) fn release_frame(&mut self, ids: &ObjectIds, start: usize, base: usize) {
+        if !ids.has_due() && !ids.has_doomed() {
+            return self.release_returned(start, base);
+        }
         let mut order = (base..self.top).chain(start..base);
         while let Some(index) = order.next() {
             let Some(value) = self.take_defined(index) else {
