@@ -233,6 +233,7 @@ pub(crate) fn serve(
     }
     let mut config = ServerConfig {
         addr: listen,
+        worker_stack_bytes: phera_value::stack::PHP_STACK_BYTES,
         ..ServerConfig::default()
     };
     if let Some(workers) = options.workers {
@@ -450,6 +451,7 @@ struct SiteHandlerFactory {
 
 impl HandlerFactory for SiteHandlerFactory {
     fn create(&self, worker_index: usize) -> Rc<dyn Handler> {
+        phera_value::stack::prepare(phera_value::stack::PHP_STACK_BYTES);
         let compress = self.compress;
         let site = SiteHandler {
             runtime: self

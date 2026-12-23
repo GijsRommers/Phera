@@ -51,7 +51,7 @@ impl Vm {
                 .top_named()
                 .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
             && self.error_handlers.pending.is_empty();
-        if !plain {
+        if !plain || self.call_stack.nests_too_deep(&self.code) {
             return Ok(None);
         }
         let sent = call.sent as usize;

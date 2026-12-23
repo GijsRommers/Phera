@@ -1,5 +1,7 @@
 --TEST--
 var_export retains its place across deep getter calls
+--INI--
+zend.max_allowed_stack_size=-1
 --FILE--
 <?php
 class ViewChain {

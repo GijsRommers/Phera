@@ -535,6 +535,12 @@ pub trait Context: NativeEnv {
         false
     }
 
+    /// Says that the next method this calls is `levels` deep in a walk that
+    /// PHP does by recursion, such as `json_encode()` of an object whose
+    /// `jsonSerialize()` returns another such object. Too deep, the method
+    /// throws the `Error` for the native stack instead of running.
+    fn nested_call(&mut self, _levels: usize) {}
+
     fn call_serialization_method(
         &mut self,
         object: Rc<Object>,

@@ -82,6 +82,21 @@ impl Vm {
                 if !self.ini_quantity(entry.name, bytes) {
                     return Ok(false);
                 }
+                if entry.name == "memory_limit" {
+                    self.call_stack.memory.set_limit(parse_quantity(bytes).0);
+                }
+            }
+            "zend.max_allowed_stack_size" | "zend.reserved_stack_size" => {
+                let this = self.ini_number(entry.name, bytes);
+                let other = |name: &str| {
+                    let value = self.ini_get(name.as_bytes()).unwrap_or_default();
+                    parse_quantity(value.as_bytes()).0
+                };
+                let (maximum, reserved) = match entry.name {
+                    "zend.reserved_stack_size" => (other("zend.max_allowed_stack_size"), this),
+                    _ => (this, other("zend.reserved_stack_size")),
+                };
+                phera_value::stack::allow(maximum, reserved);
             }
             "auto_detect_line_endings" if boolean(bytes) => {
                 self.diagnostic(

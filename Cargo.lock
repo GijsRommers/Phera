@@ -2960,6 +2960,7 @@ dependencies = [
  "phera-phpt",
  "phera-runtime",
  "phera-server",
+ "phera-value",
  "phera-vm",
  "quick-xml",
  "rcgen",

@@ -36,6 +36,7 @@ impl Encoder {
             return Ok(None);
         }
         if context.has_serialization_method(object, "__serialize") {
+            context.nested_call(self.frames.len());
             let value = context
                 .call_serialization_method(object.clone(), "__serialize", Vec::new())
                 .await?;
@@ -79,6 +80,7 @@ impl Encoder {
                 }
             }
         } else if context.has_serialization_method(object, "__sleep") {
+            context.nested_call(self.frames.len());
             let names = context
                 .call_serialization_method(object.clone(), "__sleep", Vec::new())
                 .await?;

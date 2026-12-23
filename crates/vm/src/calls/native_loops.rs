@@ -184,7 +184,7 @@ impl Vm {
         let [Some(callback), values @ ..] = &self.registers.values(call.base(), sent)[..] else {
             return Ok(None);
         };
-        if !callable_ready_for_loop(callback) {
+        if !callable_ready_for_loop(callback) || self.call_stack.nests_too_deep(&self.code) {
             return Ok(None);
         }
         let mut arguments = smallvec::SmallVec::<[Value; 4]>::new();
@@ -263,7 +263,7 @@ impl Vm {
                 .top_named()
                 .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
             && self.error_handlers.pending.is_empty();
-        if !plain {
+        if !plain || self.call_stack.nests_too_deep(&self.code) {
             return Ok(None);
         }
         let sent = call.sent as usize;

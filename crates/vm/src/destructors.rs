@@ -135,7 +135,7 @@ impl Vm {
             };
             let failure = self.materialize_error(failure);
             if let (Some(previous), Some(object)) = (previous, thrown_object(&failure)) {
-                crate::exception_unwind::append_previous(&object, previous);
+                crate::exception_unwind::append_previous(&object, 2, previous);
             }
             // Back to where the first exception was thrown, and out of a
             // `finally` that it entered: the new exception takes its place.
@@ -231,18 +231,27 @@ impl Vm {
 
     /// The exception of a later destructor, with the earlier one as its
     /// previous. `exit` wins over any exception.
-    fn chain_exceptions(&mut self, earlier: NativeError, later: NativeError) -> NativeError {
+    pub(crate) fn chain_exceptions(
+        &mut self,
+        earlier: NativeError,
+        later: NativeError,
+    ) -> NativeError {
         let earlier = self.materialize_error(earlier);
         let later = self.materialize_error(later);
         match (thrown_object(&earlier), thrown_object(&later)) {
             (Some(previous), Some(object)) => {
-                crate::exception_unwind::append_previous(&object, previous);
+                crate::exception_unwind::append_previous(&object, 2, previous);
                 later
             }
             (None, _) => earlier,
             (Some(_), None) => later,
         }
     }
+}
+
+/// Whether `error` is a PHP exception, and not `exit` or a fatal error.
+pub(crate) fn is_thrown(error: &NativeError) -> bool {
+    matches!(error, NativeError::Unwind(payload) if payload.0.is::<Thrown>())
 }
 
 /// The exception object an error carries, if it is a PHP exception.

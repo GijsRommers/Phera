@@ -342,6 +342,7 @@ impl Machine<'_> {
             || (site.scope_flags & PropSite::SCOPE_MASK) != self.fast_frame_scope(position.frame)
             || (self.classes.has_lazy_objects && object.lazy().is_some())
             || self.stack.depth() >= self.frame_limit
+            || self.stack.nests_too_deep(self.code)
         {
             return None;
         }
@@ -381,6 +382,7 @@ impl Machine<'_> {
         if self.stack.depth() >= self.frame_limit
             || (self.classes.has_lazy_objects && object.lazy().is_some())
             || class.property_access.is_some()
+            || self.stack.nests_too_deep(self.code)
         {
             return None;
         }
@@ -536,7 +538,10 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let vm = (self.code, &mut *self.classes, self.unset_typed_properties);
-        let fits = |hook: Option<_>| hook.is_none() || self.stack.depth() < self.frame_limit;
+        let fits = |hook: Option<_>| {
+            hook.is_none()
+                || self.stack.depth() < self.frame_limit && !self.stack.nests_too_deep(self.code)
+        };
         let Some((cloned, hook)) = copy_plain(vm, original, fits) else {
             return Step::Slow;
         };

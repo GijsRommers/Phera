@@ -138,7 +138,10 @@ impl Vm {
                 }
                 Input::Begin | Input::Send(_) | Input::Complete(_) => {}
             }
-            let result = if self.debugger.is_some() {
+            let result = if self.has_no_room() {
+                let error = self.recursion_error_on_resume();
+                self.continue_execution(stop, 0, Some(Err(error))).await?
+            } else if self.debugger.is_some() {
                 self.interpret(stop).await?
             } else {
                 let mut work = 0;

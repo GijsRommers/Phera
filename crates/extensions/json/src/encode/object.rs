@@ -22,12 +22,12 @@ impl Encoder {
                 self.failure(Error::Recursion);
                 return Ok(None);
             };
+            context.nested_call(level + self.work.serializers());
             let value = context
                 .call_protocol_method(object.clone(), "jsonSerialize", Vec::new())
                 .await?;
             if !matches!(&*value.deref(), Value::Object(result) if Rc::ptr_eq(&object, result)) {
-                self.work.push(Work::ReleaseSerializer(guard));
-                self.work.push(Work::value(value, level));
+                self.work.push_serialized(guard, value, level);
                 return Ok(None);
             }
         } else if object.class.is_enum() {

@@ -202,6 +202,7 @@ impl Vm {
                 fast_stack: None,
                 constants,
                 frame_limit: self.frame_limit,
+                refuse_next_call: false,
                 status: 0,
                 error_handlers,
                 pending_callbacks: false,

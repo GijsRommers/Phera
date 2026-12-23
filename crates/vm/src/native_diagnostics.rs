@@ -40,9 +40,7 @@ impl Vm {
         arguments: &mut [Value],
         binding: ArgumentBinding,
     ) -> Result<(), NativeError> {
-        let traced = binding.has_native_frame()
-            && self.error_handlers.error.is_some()
-            && !self.error_handlers.active;
+        let traced = binding.has_native_frame() && self.error_handlers.error.is_some();
         let shape = Shape::of(parameters);
         if !shape.callbacks && !traced {
             return prepare_call(name, parameters, arguments, self);

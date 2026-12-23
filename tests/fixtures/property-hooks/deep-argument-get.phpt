@@ -1,5 +1,7 @@
 --TEST--
 Hook frames resume a property read into a pending argument after deep calls
+--INI--
+zend.max_allowed_stack_size=-1
 --FILE--
 <?php
 function identity(int $value): int { return $value; }

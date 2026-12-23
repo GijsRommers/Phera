@@ -5,6 +5,7 @@ mod scenarios {
     mod code_cache;
     mod compression;
     mod diagnostics;
+    mod endless_recursion;
     mod environment;
     mod execution_time;
     mod limits;

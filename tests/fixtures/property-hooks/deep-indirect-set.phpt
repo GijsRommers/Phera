@@ -1,5 +1,7 @@
 --TEST--
 Writing an offset suspends a by-reference getter at 50000 levels
+--INI--
+zend.max_allowed_stack_size=-1
 --FILE--
 <?php
 class Chain {

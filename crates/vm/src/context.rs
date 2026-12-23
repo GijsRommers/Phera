@@ -538,8 +538,7 @@ impl Context for Vm {
         };
         // Compile warnings bypass the PHP handler. If an earlier deprecation
         // queued a callback, publish later warnings only if that callback returns.
-        if calls_handler || (!self.error_handlers.active && !self.error_handlers.pending.is_empty())
-        {
+        if calls_handler || !self.error_handlers.pending.is_empty() {
             self.enqueue_diagnostic(event);
         } else {
             self.error_handlers.fatal_trace = None;
@@ -742,7 +741,7 @@ impl Context for Vm {
             return StepFuture::ready(result);
         }
         StepFuture::Pending(Box::pin(async move {
-            self.call_stack.enter_callback()?;
+            self.call_stack.enter_callback();
             self.generator_traces
                 .push(crate::generators::trace::Site::new(
                     self.call_stack.depth(),
@@ -806,6 +805,10 @@ impl Context for Vm {
         self.classes
             .for_object(object)
             .is_some_and(|class| Self::serialization_method(&class, name).is_some())
+    }
+
+    fn nested_call(&mut self, levels: usize) {
+        self.refuse_next_call = levels >= phera_value::stack::nested_calls();
     }
 
     fn call_serialization_method(

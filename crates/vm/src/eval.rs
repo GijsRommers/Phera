@@ -29,6 +29,11 @@ impl Vm {
             self.set(destination, phera_value::Value::Bool(false));
             return Ok(());
         }
+        if self.call_stack.takes_too_much_memory()
+            && let Some(error) = self.memory_error(self.location())
+        {
+            return Err(error);
+        }
         let location = self.location();
         let file = format!("{}({}) : eval()'d code", location.file, location.line);
         // Ordinary files count occurrences from zero. Give each evaluated
