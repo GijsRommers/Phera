@@ -1,0 +1,34 @@
+~b0 popped
+~a0 replaced
+~d0 nulled
+~c0 unset
+~e0 unset deep
+~f0 shifted
+~g0 emptied
+~h0 assigned
+~i0 swapped
+~b1 popped
+replaced
+nulled
+~c1 unset
+~e1 unset deep
+~f1 shifted
+~g1 emptied
+~h1 assigned
+~i1 swapped
+~b2 popped
+replaced
+nulled
+~c2 unset
+~e2 unset deep
+~f2 shifted
+~g2 emptied
+~h2 assigned
+~i2 swapped
+~d1 ~d2 ~a1 ~a2 R {"1":1,"2":"from destructor"}
+R {"1":1,"2":"from destructor","r":2,"3":"from destructor"}
+R {"1":1,"2":"from destructor"}
+R {"1":1,"2":"from destructor","r":2,"3":"from destructor"}
+R {"1":1,"2":"from destructor"}
+R {"1":1,"2":"from destructor","r":2,"3":"from destructor"}
+end

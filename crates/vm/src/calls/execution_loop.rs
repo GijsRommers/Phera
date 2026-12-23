@@ -160,7 +160,7 @@ pub(crate) struct Machine<'a> {
     /// Borrowed lazily only when `Assign` targets an actual PHP reference,
     /// avoiding a `RefCell::borrow()` on every `run_batch_loop` iteration.
     pub(super) property_references:
-        &'a std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
+        &'a std::rc::Rc<std::cell::RefCell<crate::reference_holders::ReferenceHolders>>,
     /// Active `finally` continuations for in-loop non-throwing `FinallyCall` /
     /// `FinallyReturn` / `FinallyDiscard` without exiting to `Vm::execute`.
     pub(super) finally_stack: &'a mut Vec<crate::finally::SavedFinally>,
@@ -1004,6 +1004,10 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Step::Slow => {
+                    if self.dissolve_operands(op, frame) {
+                        ip -= 1;
+                        continue 'frames;
+                    }
                     self.work = work;
                     self.publish(ip);
                     return LoopExit::Slow(*op);
@@ -1036,7 +1040,7 @@ impl<'a> Machine<'a> {
                 let slots = &mut self.registers.tail_mut(base);
                 match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
                     true => Step::Done(ip),
-                    false => Step::Slow,
+                    false => self.next_reference(position, iter, (None, value), end),
                 }
             }
             Instruction::IterNextKeyed {
@@ -1044,9 +1048,15 @@ impl<'a> Machine<'a> {
                 key,
                 value,
                 end,
-            } => self.next_keyed::<GUARDED>(position, (iter, key, value, end)),
+            } => match self.next_keyed::<GUARDED>(position, (iter, key, value, end)) {
+                Step::Slow => self.next_reference(position, iter, (Some(key), value), end),
+                done => done,
+            },
             Instruction::AppendLocal { local, src } => {
-                self.write_native_dimension(position, local, None, src)
+                match self.append_through_reference(position, local, src) {
+                    Step::Slow => self.write_native_dimension(position, local, None, src),
+                    done => done,
+                }
             }
             Instruction::StaticCall {
                 class,
@@ -1163,7 +1173,9 @@ impl<'a> Machine<'a> {
                     Some(literal) => {
                         let slots = &mut self.registers.tail_mut(base);
                         match assign_literal::<GUARDED, _>(slots, local, literal) {
-                            ScalarStep::Fallback => Step::Slow,
+                            ScalarStep::Fallback => {
+                                self.store_through_reference(position, local, literal.clone())
+                            }
                             _ => Step::Done(position.ip),
                         }
                     }
@@ -1371,6 +1383,9 @@ impl<'a> Machine<'a> {
                 Ok(self.switched_position(next_ip))
             }
             Step::Slow => {
+                if self.dissolve_operands(&instruction, frame) {
+                    return Ok(Position { frame, ip });
+                }
                 self.publish(next_ip);
                 Err(LoopExit::Slow(instruction))
             }
@@ -1724,10 +1739,17 @@ impl<'a> Machine<'a> {
             | Instruction::InstanceOfBranch { .. }
             | Instruction::InstanceOfBranchIf { .. }
             | Instruction::IterStart { .. }
+            | Instruction::IterStartReference { .. }
             | Instruction::IterEnd { .. }
             | Instruction::FetchNamedClassConstant { .. }
             | Instruction::FetchConstant { .. }
             | Instruction::BindGlobal { .. }
+            | Instruction::BuiltinUnary { .. }
+            | Instruction::NamespacedBuiltin { .. }
+            | Instruction::AssignTake { .. }
+            | Instruction::IncDecLocal { .. }
+            | Instruction::JumpIf { .. }
+            | Instruction::JumpIfNot { .. }
             | Instruction::Assign { .. } => self.further_step::<GUARDED>(instruction, position),
             _ => Step::Slow,
         }

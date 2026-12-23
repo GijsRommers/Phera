@@ -13,9 +13,8 @@
 //!
 //! Everything else answers [`Step::Slow`] having changed nothing: objects
 //! (their own iteration, hooks, `Traversable`), values that are not arrays
-//! (PHP's warning), undefined variables and PHP references, a slot still
-//! in use, a by-reference loop's state, and the guarded loop, where the
-//! array let go of at the end could leave a destructor due.
+//! (PHP's warning), undefined variables, a slot still in use and a
+//! by-reference loop's state (`fast_references`).
 
 use phera_bytecode::{IterId, Reg};
 use phera_value::Value;
@@ -34,10 +33,13 @@ impl Machine<'_> {
     ) -> Step {
         let slot = position.frame.base() + source.index();
         let operand = self.registers.one(slot);
-        let [Some(Value::Array(array))] = operand.as_slice() else {
+        let [Some(value)] = operand.as_slice() else {
             return Step::Slow;
         };
-        let array = array.clone();
+        let array = match value.try_deref().as_deref() {
+            Ok(Value::Array(array)) => array.clone(),
+            _ => return Step::Slow,
+        };
         let iterators = self.stack.current_iterators_mut();
         if !iterators.is_free(iterator.0) {
             return Step::Slow;
@@ -66,8 +68,9 @@ impl Machine<'_> {
         position: Position,
         iterator: IterId,
     ) -> Step {
+        // A `break` ends the loop before the end of the loop does again.
         if !position.frame.has_iterators() {
-            return Step::Slow;
+            return Step::Done(position.ip);
         }
         let Some(iterators) = self.stack.current_iterators_present() else {
             return Step::Slow;

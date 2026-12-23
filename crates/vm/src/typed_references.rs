@@ -40,18 +40,30 @@ pub(crate) fn dissolve(slot: &mut Value) -> bool {
     true
 }
 
-/// [`dissolve`] for a property slot of `object`. The binding that ties the
-/// cell to the property ends with it: from here on the declaration is checked
-/// as for any other property.
+/// [`dissolve`] for a property slot of `object`, whatever type the property
+/// has. The binding that ties the cell to the property ends with it: from here
+/// on the declaration is checked as for any other property. Other weak handles
+/// do not keep the cell: the search for reference cycles has one on every
+/// reference that an array has held.
 #[cold]
 pub(crate) fn dissolve_property(object: &phera_value::Object, slot: &mut Value) -> bool {
-    if let Value::Reference(cell) = slot
-        && Rc::strong_count(cell) == 1
-        && Rc::weak_count(cell) != 0
-    {
+    let Value::Reference(cell) = slot else {
+        return true;
+    };
+    if Rc::strong_count(cell) != 1 {
+        return false;
+    }
+    let Ok(value) = cell
+        .try_borrow_mut()
+        .map(|mut held| std::mem::take(&mut *held))
+    else {
+        return false;
+    };
+    if Rc::weak_count(cell) != 0 {
         crate::reference_holders::ReferenceHolders::untrack_reference(object, cell);
     }
-    dissolve(slot)
+    *slot = value;
+    true
 }
 
 /// Whether [`dissolve`] would.
@@ -180,19 +192,25 @@ impl Vm {
 impl Vm {
     /// A cell with no external aliases can collapse back into its owning property.
     pub(crate) fn release_property_reference(&self, reference: Rc<RefCell<Value>>) {
-        if Rc::strong_count(&reference) != 2 {
-            return;
-        }
-        let holder = self
-            .property_references
-            .borrow()
-            .sole_object_holder(&reference);
-        if let Some((object, key)) = holder
-            && let Ok(value) = reference.try_borrow()
-        {
-            crate::property_storage::write(&object, key.clone(), value.clone());
-            crate::reference_holders::ReferenceHolders::untrack_object(&object, &key);
-        }
+        release_property_reference(&self.property_references, reference);
+    }
+}
+
+/// Lets go of a handle on `reference`. When only the property that declares
+/// its type is left holding it, the property gets the value back.
+pub(crate) fn release_property_reference(
+    holders: &RefCell<crate::reference_holders::ReferenceHolders>,
+    reference: Rc<RefCell<Value>>,
+) {
+    if Rc::strong_count(&reference) != 2 {
+        return;
+    }
+    let holder = holders.borrow().sole_object_holder(&reference);
+    if let Some((object, key)) = holder
+        && let Ok(value) = reference.try_borrow()
+    {
+        crate::property_storage::write(&object, key.clone(), value.clone());
+        crate::reference_holders::ReferenceHolders::untrack_object(&object, &key);
     }
 }
 

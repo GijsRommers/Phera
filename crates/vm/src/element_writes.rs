@@ -60,19 +60,32 @@ pub(crate) fn writable(array: &PhpArray, keys: &[ArrayKey], target: Target) -> b
 
 /// Whether writing at `keys` of `array` is a plain assignment, allowing missing
 /// intermediate levels (`None`) to be auto-vivified as fresh arrays (silent in PHP).
+///
+/// A level can be a reference to an array: `array_pop($map[$group])` leaves
+/// one. The last element can be a reference that nothing else holds, which
+/// is a plain element to PHP code.
 pub(crate) fn writable_creating(array: &PhpArray, keys: &[ArrayKey], target: Target) -> bool {
     let Some((levels, last)) = split(keys, target) else {
         return false;
     };
     let mut current = array;
-    for key in levels {
+    for (level, key) in levels.iter().enumerate() {
         current = match current.get(key) {
             Some(Value::Array(inner)) => inner,
             None => return true,
+            Some(Value::Reference(cell)) => {
+                return cell.try_borrow().is_ok_and(|value| match &*value {
+                    Value::Array(inner) => writable_creating(inner, &keys[level + 1..], target),
+                    _ => false,
+                });
+            }
             _ => return false,
         };
     }
-    last.is_none_or(|last| !matches!(current.get(last), Some(Value::Reference(_))))
+    last.is_none_or(|last| match current.get(last) {
+        Some(Value::Reference(cell)) => crate::typed_references::is_sole(cell),
+        _ => true,
+    })
 }
 
 /// Stores `value` at `keys`, once [`writable`] has said yes. Gives what
@@ -109,12 +122,18 @@ pub(crate) fn write_creating(
 ) -> Option<Option<Value>> {
     let (levels, last) = split(keys, target)?;
     let mut current = Rc::make_mut(array);
-    for key in levels {
+    for (level, key) in levels.iter().enumerate() {
         if current.get(key).is_none() {
             current.insert(key.clone(), Value::Array(Rc::new(PhpArray::new())));
         }
         current = match current.get_mut(key) {
             Some(Value::Array(inner)) => Rc::make_mut(inner),
+            Some(Value::Reference(cell)) => {
+                let Value::Array(inner) = &mut *cell.try_borrow_mut().ok()? else {
+                    return None;
+                };
+                return write_creating(inner, &keys[level + 1..], target, value);
+            }
             _ => return None,
         };
     }

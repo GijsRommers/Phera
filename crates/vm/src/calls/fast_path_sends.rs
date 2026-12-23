@@ -16,13 +16,9 @@
 //! (`fast_calls`). A missing element (which warns) and anything the reads
 //! leave to the VM answer [`Step::Slow`] with nothing changed.
 //!
-//! A by-reference parameter of a lean native call, or an untyped one of a
-//! PHP function, takes a declared untyped property of an object as a
-//! reference (`array_pop($this->stack)`): the property's slot becomes the
-//! reference, as the general send makes it.
-
-use std::cell::RefCell;
-use std::rc::Rc;
+//! A by-reference parameter takes a reference to the place
+//! (`array_pop($this->stack)`): the property's slot or the element becomes
+//! the reference, as the general send makes it (`fast_places`).
 
 use phera_bytecode::{PathBase, PathId, Step as PathStep};
 use phera_value::Value;
@@ -47,7 +43,9 @@ impl Machine<'_> {
                 !call.flags.contains(CallFlags::SIDE_ENTRIES)
                     && self.code.facts(function).takes_value(index)
             }
-            PreparedCallee::General | PreparedCallee::Native(_) => true,
+            PreparedCallee::General | PreparedCallee::Native(_) => {
+                !self.takes_reference(&call, index)
+            }
             PreparedCallee::Constructed => false,
         };
         if !takes_value {
@@ -65,12 +63,7 @@ impl Machine<'_> {
         };
         if !accepted {
             drop(value);
-            // PHP parameters here already passed takes_value. Only a native
-            // callee can still require a property reference.
-            return match call.callee {
-                PreparedCallee::Native(_) => self.send_property_reference(position, path),
-                _ => Step::Slow,
-            };
+            return Step::Slow;
         }
         let Some(call) = self.stack.last_call_mut() else {
             return Step::Slow;
@@ -107,23 +100,15 @@ impl Machine<'_> {
         }
     }
 
-    /// `SendPath` of `$object->name`, a declared, untyped, initialized
-    /// property, to a parameter that takes a reference.
+    /// `SendPath` of a property or an element (see `fast_places`) to a
+    /// parameter that takes a reference.
     #[inline(never)]
     pub(super) fn send_property_reference(&mut self, position: Position, path: PathId) -> Step {
         let Some(call) = self.stack.last_call().copied() else {
             return Step::Slow;
         };
         let index = call.sent as usize;
-        let takes_reference = match call.callee {
-            PreparedCallee::Php(function) => {
-                let facts = self.code.facts(function);
-                self.code.takes_reference(function, index) && !facts.is_typed(index)
-            }
-            PreparedCallee::Native(id) => self.native_takes_reference(id, index),
-            PreparedCallee::General | PreparedCallee::Constructed => false,
-        };
-        if !takes_reference || call.flags != CallFlags::default() {
+        if !self.takes_reference(&call, index) {
             return Step::Slow;
         }
         let Some(body) = self
@@ -134,34 +119,18 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let [PathStep::Property(name)] = body.steps.as_slice() else {
-            return Step::Slow;
-        };
-        let Some(object) = self.property_object(position, body.base).cloned() else {
-            return Step::Slow;
-        };
-        let scope = self.caller_scope_index(position);
-        let Some((_, packed)) = self.resolve_prop(position, &object, *name, scope) else {
-            return Step::Slow;
-        };
-        if !packed.is_plain_writable() || !packed.is_untyped() {
+        if body.steps.is_empty() && !matches!(body.base, PathBase::NamedStaticProperty { .. }) {
             return Step::Slow;
         }
-        let reference = object
-            .update(|properties| {
-                properties.layout()?;
-                let slot = properties.slot_mut(packed.slot())?;
-                if let Value::Reference(cell) = slot {
-                    return Some(Value::Reference(cell.clone()));
-                }
-                let reference = Value::Reference(Rc::new(RefCell::new(std::mem::take(slot))));
-                *slot = reference.clone();
-                Some(reference)
-            })
-            .flatten();
-        let Some(reference) = reference else {
+        let Some(reference) = self.reference_at(position, body) else {
             return Step::Slow;
         };
+        if !reference
+            .try_deref()
+            .is_ok_and(|value| self.accepts_reference(call.callee, index, &value))
+        {
+            return Step::Slow;
+        }
         self.registers.put(call.base() + index, reference);
         if let Some(call) = self.stack.last_call_mut() {
             call.mark_sent(index, true);

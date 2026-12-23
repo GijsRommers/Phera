@@ -54,18 +54,16 @@ impl Machine<'_> {
                     return Step::Slow;
                 };
                 let slot = frame.base() + dst.index();
-                // Replacing a typed property's last alias may unwrap its slot.
-                if let Some(Some(Value::Reference(old))) = self.registers.slot_at(slot).as_deref()
-                    && std::rc::Rc::strong_count(old) == 2
-                    && self
-                        .property_references
-                        .borrow()
-                        .sole_object_holder(old)
-                        .is_some()
-                {
-                    return Step::Slow;
+                let value = value.clone();
+                // Replacing a typed property's last alias unwraps its slot.
+                let old = self.registers.slot_mut_at(slot).and_then(Option::take);
+                self.registers.put(slot, value);
+                if let Some(Value::Reference(old)) = old {
+                    crate::typed_references::release_property_reference(
+                        self.property_references,
+                        old,
+                    );
                 }
-                self.registers.put(slot, value.clone());
                 Step::Done(position.ip)
             }
             Instruction::DynamicInstanceOfBranch { src, class, target }
@@ -258,8 +256,30 @@ impl Machine<'_> {
                 self.fetch_known_constant::<GUARDED>(position, dst, constant)
             }
             Instruction::Assign { local, src } => {
-                self.assign_through_reference::<GUARDED>(position, local, src)
+                self.assign_through_reference(position, local, src, false)
             }
+            Instruction::AssignTake { local, src } => {
+                self.assign_through_reference(position, local, src, true)
+            }
+            Instruction::BuiltinUnary { op, dst, src }
+            | Instruction::NamespacedBuiltin { op, dst, src } => {
+                self.builtin_through_reference::<GUARDED>(position, (op, dst, src))
+            }
+            Instruction::IncDecLocal { .. } => {
+                self.operate_through_reference::<GUARDED>(instruction, position)
+            }
+            Instruction::JumpIf { condition, target } => {
+                self.branch_on_reference(position, condition, target, true)
+            }
+            Instruction::JumpIfNot { condition, target } => {
+                self.branch_on_reference(position, condition, target, false)
+            }
+            Instruction::IterStartReference {
+                subject,
+                iter,
+                path,
+                ..
+            } => self.start_reference_iteration(position, (iter, subject), path),
             Instruction::BindGlobal { local, name } => {
                 self.bind_known_global::<GUARDED>(position, local, name)
             }
@@ -271,7 +291,12 @@ impl Machine<'_> {
             Instruction::IterStart { iter, src, .. } => {
                 self.start_array_iteration::<GUARDED>(position, iter, src)
             }
-            Instruction::IterEnd { iter } => self.end_array_iteration::<GUARDED>(position, iter),
+            Instruction::IterEnd { iter } => {
+                match self.end_array_iteration::<GUARDED>(position, iter) {
+                    Step::Slow => self.end_reference_iteration(position, iter),
+                    done => done,
+                }
+            }
             Instruction::InstanceOf { dst, src, class } => {
                 self.instance_of::<GUARDED>(position, dst, src, class)
             }
@@ -341,14 +366,23 @@ impl Machine<'_> {
         }
     }
 
-    /// `UnsetPath`: an array element first, then a native `ArrayAccess` one.
+    /// `UnsetPath`: an array element first, then a whole variable, then a
+    /// native `ArrayAccess` element.
     #[inline(always)]
     pub(super) fn unset_path_step<const GUARDED: bool>(
         &mut self,
         position: Position,
         path: PathId,
     ) -> Step {
-        match self.unset_element::<GUARDED>(position, path) {
+        let step = match self.unset_element::<GUARDED>(position, path) {
+            Step::Slow => self.unset_element_at::<GUARDED>(position, path),
+            done => return done,
+        };
+        let step = match step {
+            Step::Slow => self.unset_variable(position, path),
+            done => return done,
+        };
+        match step {
             Step::Slow if self.classes.has_dimensions => self.unset_dimension_path(position, path),
             done => done,
         }
@@ -535,42 +569,6 @@ impl Machine<'_> {
         self.store_quiet::<GUARDED>(position, local, value)
     }
 
-    /// `$global = $scalar` where the local is a PHP reference that holds a
-    /// scalar or a string: the value goes into the shared cell, as the
-    /// VM's `Assign` writes it. Nothing is released that could run PHP
-    /// code, no typed property constrains the reference, and no `foreach`
-    /// of the frame can be iterating it (the frame has none running).
-    fn assign_through_reference<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        local: Reg,
-        source: Reg,
-    ) -> Step {
-        if GUARDED || position.frame.has_side_state() {
-            return Step::Slow;
-        }
-        let slots = &mut self.registers.tail_mut(position.frame.base());
-        let operand = slots.get(local.index());
-        let Some(Some(Value::Reference(cell))) = operand.as_deref() else {
-            return Step::Slow;
-        };
-        if !self.property_references.borrow().constraints.is_empty() {
-            return Step::Slow;
-        }
-        let value = match slots.get(source.index()).as_deref() {
-            Some(Some(value)) if is_plain_scalar(value) => value.clone(),
-            _ => return Step::Slow,
-        };
-        let Ok(mut target) = cell.try_borrow_mut() else {
-            return Step::Slow;
-        };
-        if !is_plain_scalar(&target) {
-            return Step::Slow;
-        }
-        *target = value;
-        Step::Done(position.ip)
-    }
-
     /// Stores what a quiet read found.
     pub(super) fn store_quiet<const GUARDED: bool>(
         &mut self,
@@ -598,7 +596,9 @@ impl Machine<'_> {
         let slots = &mut self.registers.tail_mut(position.frame.base());
         let (result, ip) = value_step_on_window::<GUARDED>(instruction, slots, position.ip);
         match result {
-            ScalarStep::Fallback => Step::Slow,
+            ScalarStep::Fallback => {
+                self.operate_through_reference::<GUARDED>(instruction, position)
+            }
             // A jump back is a loop round, like one in the inner loop.
             ScalarStep::Complete if ip < position.ip && self.spend_work() => {
                 self.publish(ip);
@@ -607,17 +607,4 @@ impl Machine<'_> {
             ScalarStep::Complete | ScalarStep::Released => Step::Done(ip),
         }
     }
-}
-
-/// A value whose release never runs PHP code: no array, object or resource.
-fn is_plain_scalar(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Null
-            | Value::Boolean(_)
-            | Value::Int(_)
-            | Value::Double(_)
-            | Value::InternedStr(_)
-            | Value::String(_)
-    )
 }

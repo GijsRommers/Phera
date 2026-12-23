@@ -184,9 +184,6 @@ pub(crate) fn fill_prop_site_fast(
     }
     let class = classes.class(ClassIndex::from_number(class_num));
     let table = class.property_table();
-    if table.has_native_props() {
-        return None;
-    }
     let key = code.unit_prop_key(function, prop_name);
     let packed = table.resolve(key, scope)?;
     if !packed.visible_to(scope, classes) || packed.slot() > u16::MAX as usize {
@@ -639,8 +636,7 @@ pub(crate) fn resolve_method_site_fast(
                             {
                                 let callee_body = code.function(callee_fn);
                                 let prop_table = class.property_table();
-                                if !prop_table.has_native_props()
-                                    && let Some(path_body) = callee_body.paths.get(path.index())
+                                if let Some(path_body) = callee_body.paths.get(path.index())
                                     && let [PathStep::Property(prop_name)] =
                                         path_body.steps.as_slice()
                                     && let Some(prop_packed) = prop_table.resolve(

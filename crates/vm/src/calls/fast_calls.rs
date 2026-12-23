@@ -969,10 +969,9 @@ impl Machine<'_> {
         }
     }
 
-    /// For a lean native call: a by-value parameter that is not variadic,
-    /// or any argument of a function whose parameters all take values,
-    /// its variadic one collecting arguments by position (their types are
-    /// the function's to check, at the call).
+    /// For a lean native call: a by-value parameter, or any argument past
+    /// the others when a by-value variadic one collects them by position
+    /// (their types are the function's to check, at the call).
     #[inline(never)]
     fn native_accepts(&self, id: phera_extension_api::NativeId, index: usize) -> bool {
         let Some(entry) = self.registry.function_at(id) else {
@@ -980,10 +979,10 @@ impl Machine<'_> {
         };
         match entry.params.get(index) {
             Some(parameter) if !parameter.variadic => !parameter.by_ref,
-            _ => {
-                entry.params.last().is_some_and(|last| last.variadic)
-                    && entry.params.iter().all(|parameter| !parameter.by_ref)
-            }
+            _ => entry
+                .params
+                .last()
+                .is_some_and(|last| last.variadic && !last.by_ref),
         }
     }
 
