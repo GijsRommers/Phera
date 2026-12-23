@@ -36,6 +36,9 @@ impl Vm {
                 self.frame_limit
             )));
         }
+        if self.call_stack.code_exceeds_limit(&self.code, &unit) {
+            return Err(self.memory_error());
+        }
         self.publish_declaration_warnings(&unit);
         self.declare_included_functions(&unit)?;
         let function = self.code.load(&unit);

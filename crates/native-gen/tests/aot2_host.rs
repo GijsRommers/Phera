@@ -53,6 +53,7 @@ code!(finish, "fixtures/aot2_host/finish.rs");
 code!(getters, "fixtures/aot2_host/getters.rs");
 code!(guards, "fixtures/aot2_host/guards.rs");
 code!(guesses, "fixtures/aot2_host/guesses.rs");
+code!(leaving, "fixtures/aot2_host/leaving.rs");
 code!(magic, "fixtures/aot2_host/magic.rs");
 code!(namespaces, "fixtures/aot2_host/namespaces.rs");
 code!(objects, "fixtures/aot2_host/objects.rs");
@@ -291,6 +292,21 @@ fn compiled_calls_keep_moved_strings_and_write_back_captures() {
 #[test]
 fn a_missing_property_is_asked_of_the_getter() {
     check("magic", magic::TABLES);
+}
+
+#[test]
+fn nested_bodies_leave_together() {
+    // As deep as in a script, which has a larger stack than a test.
+    let stack = phera_value::stack::PHP_STACK_BYTES;
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            phera_value::stack::prepare(stack);
+            check("leaving", leaving::TABLES);
+        })
+        .expect("start a thread")
+        .join()
+        .expect("the thread of the script");
 }
 
 #[test]

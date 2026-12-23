@@ -1,5 +1,7 @@
 --TEST--
 Compound writes suspend the setter after the getter at 50000 levels
+--INI--
+zend.max_allowed_stack_size=-1
 --FILE--
 <?php
 class Chain {

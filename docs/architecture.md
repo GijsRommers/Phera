@@ -1185,8 +1185,19 @@ The caller's stack and generator state remain live while a fiber runs.
 A fiber started in a generator can suspend back to it, and a generator
 resumed in a fiber can suspend the whole fiber through a native or PHP
 call. PHP recursion within either stack still occupies heap frames.
-Native callback depth is bounded across fiber switches because the Rust
-futures from both sides still occupy native stack space during a poll.
+A switch needs room on the native stack for what the parked side used,
+because the Rust futures from both sides occupy it during a poll. Without
+that room the switch raises `FiberError` and leaves the fiber suspended.
+
+PHP code that calls itself through native code, such as `usort()`, a magic
+method, or a destructor, ends with PHP's `Error` for the native stack, and
+never with an overflow, which would end every request of the process. A
+thread that runs PHP is made with a stack of 64 MB (`phera_value::stack`),
+and each call from native code compares its position with the limit. Calls
+that PHP nests on its stack and Phera keeps on the heap (`array_map()`,
+property hooks) are counted instead. Walks of nested data do not recurse.
+A recursion that is stopped by neither, or that keeps much data for each
+level, ends at `memory_limit`.
 `getCurrent()` returns the fiber associated with the active stack, including
 inside a native callback. On the request's main stack it returns null.
 

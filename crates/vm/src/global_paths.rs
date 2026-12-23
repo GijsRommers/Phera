@@ -16,9 +16,12 @@ use crate::{
 impl Vm {
     /// The innermost consecutive file-scope frame owns the active register window.
     pub(crate) fn global_frame(&self) -> Option<FrameView<'_>> {
-        self.frames()
-            .take_while(|frame| frame.function_id().is_none())
-            .last()
+        let frames = self.call_stack.frames();
+        let files = frames
+            .iter()
+            .take_while(|frame| self.code.local(frame.function).is_none())
+            .count();
+        self.frame_at(files.checked_sub(1)?)
     }
 
     pub(crate) fn in_global_scope(&self) -> bool {

@@ -162,9 +162,14 @@ impl Vm {
     }
 
     /// Creation, rather than throwing, fixes the source location and stack snapshot.
+    /// Fails when the traces of a recursion take more than `memory_limit`.
     #[cold]
     #[inline(never)]
-    pub(crate) fn initialize_throwable(&mut self, object: &Rc<Object>, origin: TraceOrigin) {
+    pub(crate) fn initialize_throwable(
+        &mut self,
+        object: &Rc<Object>,
+        origin: TraceOrigin,
+    ) -> Result<(), NativeError> {
         thread_local! {
             static FILE: ArrayKey = Object::protected_key("file");
             static LINE: ArrayKey = Object::protected_key("line");
@@ -189,8 +194,20 @@ impl Vm {
         });
         if installed != Some(true) {
             let trace = self.throwable_trace(origin, redact);
-            object.set(Object::private_key(throwable_root(object), "trace"), trace);
+            let held = crate::exception_traces::DeferredTrace::hold_array(self, &trace);
+            let key = Object::private_key(throwable_root(object), "trace");
+            object.set(key.clone(), trace);
+            if let Some(held) = held {
+                object.update(|properties| {
+                    let slot = properties.slot_for(&key, Some(5))?;
+                    Some(properties.defer_slot(slot, Box::new(held)))
+                });
+            }
         }
+        if self.call_stack.memory.traces_exceed_limit() {
+            return Err(self.memory_error());
+        }
+        Ok(())
     }
 
     fn redact_exception_arguments(&self, object: &Object, origin: TraceOrigin) -> bool {
@@ -275,7 +292,9 @@ impl Vm {
                 object.set(property.key.clone(), property.value.clone());
             }
         }
-        self.initialize_throwable(&object, TraceOrigin::Engine);
+        if let Err(error) = self.initialize_throwable(&object, TraceOrigin::Engine) {
+            return error;
+        }
         object.set(Object::protected_key("message"), Value::from(message));
         let public_code = phera_value::ArrayKey::str("code");
         let code_key = if object.has(&public_code) {

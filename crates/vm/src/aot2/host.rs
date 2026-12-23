@@ -542,7 +542,9 @@ impl Vm {
         let template = self.classes.template(&class)?.clone();
         self.flush_shadows();
         let object = self.classes.allocate_with_properties(class, template);
-        self.initialize_throwable(&object, TraceOrigin::Construction);
+        // The interpreter tries again, and reports it.
+        self.initialize_throwable(&object, TraceOrigin::Construction)
+            .ok()?;
         Some(Value::Object(object))
     }
 

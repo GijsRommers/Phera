@@ -116,6 +116,7 @@ fn run_supervisor(server: Server, with_signals: bool) -> io::Result<()> {
         let shutdown_rx = shutdown.subscribe();
         let worker = std::thread::Builder::new()
             .name("phera-worker-0".to_string())
+            .stack_size(config.worker_stack_bytes)
             .spawn(move || {
                 worker::run_direct(0, listener, factory, ws_hub, config, shutdown_rx);
             })
@@ -143,6 +144,7 @@ fn run_supervisor(server: Server, with_signals: bool) -> io::Result<()> {
         let shutdown_rx = shutdown.subscribe();
         let worker = std::thread::Builder::new()
             .name(format!("phera-worker-{index}"))
+            .stack_size(config.worker_stack_bytes)
             .spawn(move || {
                 worker::run_dispatched(
                     index,

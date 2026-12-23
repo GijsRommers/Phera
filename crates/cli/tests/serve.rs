@@ -5,6 +5,7 @@ mod scenarios {
     mod code_cache;
     mod compression;
     mod diagnostics;
+    mod endless_recursion;
     mod environment;
     mod execution_time;
     mod limits;
@@ -271,6 +272,53 @@ fn concurrent_requests_are_isolated() {
             let (id, response) = client.join().expect("client thread");
             assert_eq!(response, (200, format!("{id}:199990000")));
         }
+    });
+}
+
+/// `memory_limit` is about one request. While a deep recursion of one runs,
+/// another takes more memory than the first one may.
+#[test]
+fn a_recursion_does_not_answer_for_the_memory_of_another_request() {
+    let served = Served::start(
+        "recursion-memory",
+        &[
+            (
+                "deep.php",
+                r#"<?php
+                ini_set('memory_limit', '32M');
+                class Node {
+                    function __construct(public ?Node $next, public int $level) {}
+                    function __get($name) {
+                        if ($this->level === 1500) {
+                            touch(__DIR__ . '/deep');
+                            for ($i = 0; $i < 1000 && !file_exists(__DIR__ . '/large'); $i++) usleep(10000);
+                        }
+                        return $this->next === null ? 0 : 1 + $this->next->sum;
+                    }
+                }
+                $node = null;
+                for ($i = 0; $i < 3000; $i++) $node = new Node($node, $i);
+                echo $node->sum;
+                touch(__DIR__ . '/done');
+                "#,
+            ),
+            (
+                "large.php",
+                r#"<?php
+                for ($i = 0; $i < 1000 && !file_exists(__DIR__ . '/deep'); $i++) usleep(10000);
+                $text = str_repeat('x', 96 << 20);
+                touch(__DIR__ . '/large');
+                for ($i = 0; $i < 1000 && !file_exists(__DIR__ . '/done'); $i++) usleep(10000);
+                echo strlen($text);
+                "#,
+            ),
+        ],
+    );
+    std::thread::scope(|scope| {
+        let large = scope.spawn(|| served.get("/large.php"));
+        assert_eq!(served.get("/deep.php"), (200, "2999".to_string()));
+        let expected = (96 << 20).to_string();
+        assert_eq!(large.join().expect("client"), (200, expected));
     });
 }
 

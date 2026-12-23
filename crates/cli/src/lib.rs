@@ -19,8 +19,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use arguments::Command;
+use nix::sys::signal::{SigSet, SigmaskHow};
 use phera_aot::AotImage;
 pub use phera_aot::ImageTarget;
+use phera_value::stack;
 use phera_vm::native_aot::NativeAotRegistry;
 
 /// Runs the `phera` CLI with an optional process-linked [`NativeAotRegistry`].
@@ -73,11 +75,52 @@ fn dispatch(
     if let Some(bodies) = &bodies {
         bodies.record_leaves();
     }
-    let code = run_command(command, registry, embedded);
+    let code = match &command {
+        Ok(Command::Run(_)) => on_php_stack(|| run_command(command, registry, embedded)),
+        _ => run_command(command, registry, embedded),
+    };
     if let Some(bodies) = bodies {
         eprint!("{}", bodies.report());
     }
     code
+}
+
+/// Runs a script on a thread whose stack has room for PHP code that calls
+/// itself through built-in functions. The size of the first thread's stack
+/// is the user's choice (`ulimit -s`).
+///
+/// A signal for the process goes to any thread that does not block it. The
+/// first thread blocks them all while it waits, so that
+/// `pcntl_sigprocmask()`, which works on the script's thread, decides for
+/// the process.
+fn on_php_stack(run: impl FnOnce() -> ExitCode + Send) -> ExitCode {
+    let mask = SigSet::all().thread_swap_mask(SigmaskHow::SIG_SETMASK).ok();
+    let restore_mask = || {
+        if let Some(mask) = &mask {
+            // The system refuses only an unknown `how`.
+            let _ = mask.thread_set_mask();
+        }
+    };
+    let run_prepared = || {
+        restore_mask();
+        stack::prepare(stack::PHP_STACK_BYTES);
+        run()
+    };
+    let code = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("phera".into())
+            .stack_size(stack::PHP_STACK_BYTES)
+            .spawn_scoped(scope, run_prepared)
+            .map(|thread| thread.join())
+    });
+    restore_mask();
+    code.map_or_else(
+        |error| {
+            eprintln!("Cannot start the thread for the script: {error}");
+            ExitCode::FAILURE
+        },
+        |code| code.unwrap_or(ExitCode::from(101)),
+    )
 }
 
 fn run_command(

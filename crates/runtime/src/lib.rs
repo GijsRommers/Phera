@@ -920,9 +920,18 @@ impl Runtime {
     }
 }
 
+/// For a thread that only helps the one of the script: a signal for the
+/// process goes to any thread that does not block it, also when the script
+/// does (`pcntl_sigprocmask()`).
+fn leave_signals_to_script() {
+    // The system refuses only an unknown `how`.
+    let _ = nix::sys::signal::SigSet::all().thread_block();
+}
+
 fn single_threaded_executor() -> Result<tokio::runtime::Runtime, RuntimeError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .on_thread_start(leave_signals_to_script)
         .build()
         .map_err(|error| RuntimeError::Internal(error.to_string()))
 }

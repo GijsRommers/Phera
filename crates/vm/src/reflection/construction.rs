@@ -6,7 +6,6 @@ use phera_extension_api::reflection::{AttributeValue, ConstructionArguments, Ref
 use phera_value::{Object, Properties, Value};
 
 use crate::Vm;
-use crate::calls::call_stack::MAX_CALLBACK_DEPTH;
 use crate::classes::{MethodBody, class::ClassOrigin};
 
 impl Vm {
@@ -80,7 +79,7 @@ impl Vm {
                 self.classes.allocate_with_properties(class, properties),
             ));
         };
-        if self.call_stack.callback_depth() >= MAX_CALLBACK_DEPTH
+        if phera_value::stack::exhausted()
             || self.check_frame_limit().is_err()
             || constructor.is_static
         {

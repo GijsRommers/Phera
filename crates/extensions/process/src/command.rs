@@ -7,6 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use nix::sys::signal::{SigSet, SigmaskHow};
 use phera_ext_standard::environment::RequestEnvironment;
 use phera_ext_streams::wait_with_execution_limit;
 use phera_extension_api::{Context, NativeError, ProcessCancellation, Value, WorkingDirectory};
@@ -136,6 +137,8 @@ pub(crate) async fn configure(
 
 /// Tokio's spawn performs the exec handshake synchronously. Move that handshake
 /// off the request thread, then return the Tokio child to the caller's reactor.
+/// The child inherits the signal mask of the thread that starts it, and has to
+/// get that of the script: what `pcntl_sigprocmask()` blocked, and no more.
 pub(crate) async fn spawn(
     context: &mut dyn Context,
     command: Command,
@@ -146,10 +149,14 @@ pub(crate) async fn spawn(
         .state()
         .get_or_default::<ProcessCancellation>()
         .clone();
+    let script_mask = SigSet::thread_get_mask();
     wait_with_execution_limit(context, async move {
         tokio::task::spawn_blocking(move || {
             let _reactor = runtime.enter();
-            let child = tokio::process::Command::from(command).spawn()?;
+            let helper_mask = script_mask?.thread_swap_mask(SigmaskHow::SIG_SETMASK)?;
+            let child = tokio::process::Command::from(command).spawn();
+            helper_mask.thread_set_mask()?;
+            let child = child?;
             Ok(ManagedChild::new(child, web, cancelled))
         })
         .await

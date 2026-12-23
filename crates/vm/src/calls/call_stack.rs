@@ -1,5 +1,6 @@
 //! Request-local call stack state kept separate from register execution.
 
+use phera_bytecode::CompiledUnit;
 use phera_extension_api::NativeError;
 
 use crate::calls::call_state::Callee;
@@ -9,17 +10,20 @@ use crate::calls::prepared_call::{
     CallDetails, CallFlags, NamedArguments, PreparedCall, PreparedCallee,
 };
 use crate::classes::ClassIndex;
+use crate::code_table::CodeTable;
 use crate::iterators::Iterators;
+use crate::recursion_memory::RecursionMemory;
 
-/// How deeply native code may nest on the Rust stack: callbacks a built-in
-/// awaits, and fiber switches (each counts `fibers::switch::SWITCH_DEPTH`
-/// plus its entry call). Measured in a release build on 21 November 2026,
-/// one level of an awaited callback takes about 12 KB of Rust stack and one
-/// nested fiber about 16 KB (three counts), so 64 counts stay under about
-/// 1 MB of a worker thread's 2 MB. Callbacks that run on the frame stack
-/// (`calls::native_loops`) and plain PHP calls take no Rust stack and do
-/// not count.
-pub(crate) const MAX_CALLBACK_DEPTH: usize = 64;
+/// Nested so deep, files can be a recursion without end.
+const DEEP_FILES: usize = 512;
+
+/// Whether only PHP itself calls a function of this name, from native code:
+/// a property hook (`Point::$x::get`) or `Point::__toString`.
+fn is_entered_by_php(name: &str) -> bool {
+    name.split_once("::").is_some_and(|(_, method)| {
+        method.contains("::") || method.eq_ignore_ascii_case("__tostring")
+    })
+}
 
 /// The running PHP functions of a request, innermost last, and the calls
 /// whose arguments are being evaluated.
@@ -46,8 +50,12 @@ pub(crate) struct CallStack {
     /// The named arguments of the prepared calls that have some
     /// ([`CallFlags::NAMED_ENTRY`]), in the same order.
     named: Vec<NamedArguments>,
-    /// Native callbacks have an independent bound because they await Rust futures.
+    /// How many built-in functions wait for PHP code they called, each on the
+    /// native stack ([`phera_value::stack`] says when that is full).
     callback_depth: usize,
+    /// How many nested calls may begin before they are counted again.
+    nested_allowance: std::cell::Cell<u32>,
+    pub(crate) memory: RecursionMemory,
     /// Sync natives return their temporary API buffers to this request-local pool.
     native_arguments: Vec<Vec<phera_value::Value>>,
     /// The built-ins whose callbacks run on these frames (`array_map`), with
@@ -68,6 +76,8 @@ impl CallStack {
             iterators: Vec::new(),
             called: Vec::new(),
             callback_depth: 0,
+            nested_allowance: std::cell::Cell::new(1),
+            memory: RecursionMemory::new(),
             native_arguments: Vec::new(),
             native_loops: Vec::new(),
             handed_back: None,
@@ -525,27 +535,66 @@ impl CallStack {
         self.native_arguments.push(arguments);
     }
 
-    /// Native callbacks use Rust futures, so bound this nesting independently of PHP calls.
-    pub(crate) fn enter_callback(&mut self) -> Result<(), NativeError> {
-        if self.callback_depth >= MAX_CALLBACK_DEPTH {
-            return Err(NativeError::error("Maximum native callback depth exceeded"));
-        }
-        self.callback_depth += 1;
-        Ok(())
+    /// Whether one more call that PHP nests on the native stack is one too
+    /// many ([`phera_value::stack::nested_calls`]). Asked once for each such
+    /// call. Nothing is done when one ends: the frames are counted when
+    /// there can be enough.
+    #[inline]
+    pub(crate) fn nests_too_deep(&self, code: &CodeTable) -> bool {
+        let allowance = self.nested_allowance.get() - 1;
+        self.nested_allowance.set(allowance);
+        allowance == 0 && self.recount_nested_calls(code)
     }
 
-    /// Restore the native recursion budget after either callback outcome.
+    #[cold]
+    #[inline(never)]
+    fn recount_nested_calls(&self, code: &CodeTable) -> bool {
+        let is_nested = |(depth, frame): &(usize, &Frame)| {
+            frame.returns_to_native_loop()
+                || frame.has_extras()
+                    && self.extras.get(*depth).is_some_and(|extras| {
+                        extras.property_hook.is_some() || extras.holds_magic_entry()
+                    })
+                || is_entered_by_php(&code.function(frame.function).name)
+        };
+        let nested = self.frames.iter().enumerate().filter(is_nested).count() as u32;
+        let left = u32::try_from(phera_value::stack::nested_calls())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(nested);
+        // One of the calls that were refused can be asked about again.
+        self.nested_allowance.set(left.max(1));
+        left == 0
+    }
+
+    /// Whether `unit`, a file or the code of an `eval()`, may not start
+    /// because the ones that wait for it take too much memory with it. PHP
+    /// compiles a file again each time it is included, so each counts.
+    pub(crate) fn code_exceeds_limit(&self, code: &CodeTable, unit: &CompiledUnit) -> bool {
+        if self.depth() < DEEP_FILES {
+            return false;
+        }
+        let bytes = CodeTable::bytes_to_run(unit);
+        self.memory.code_exceeds_limit(bytes, || {
+            let files = self.frames.iter().map(|frame| frame.function);
+            files
+                .filter(|&function| code.local(function).is_none())
+                .map(|function| CodeTable::bytes_to_run(code.unit(function)))
+                .sum()
+        })
+    }
+
+    /// A built-in function starts PHP code on the native stack.
+    pub(crate) fn enter_callback(&mut self) {
+        self.callback_depth += 1;
+    }
+
+    /// The PHP code returned or threw.
     pub(crate) fn leave_callback(&mut self) {
         self.callback_depth -= 1;
     }
 
-    /// Include the native futures from a caller that is polling a fiber.
     pub(crate) fn callback_depth(&self) -> usize {
         self.callback_depth
-    }
-
-    pub(crate) fn set_callback_depth(&mut self, depth: usize) {
-        self.callback_depth = depth;
     }
 }
 
@@ -622,6 +671,8 @@ impl crate::snapshot::ForkCopy for CallStack {
                 .collect(),
             named: self.named.clone(),
             callback_depth: self.callback_depth,
+            nested_allowance: std::cell::Cell::new(1),
+            memory: self.memory.fresh(),
             native_arguments: Vec::new(),
             // A snapshot is taken from top-level code, never inside a
             // built-in's callback.

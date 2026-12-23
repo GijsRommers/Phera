@@ -138,7 +138,7 @@ impl Vm {
             .classes
             .allocate_with_properties(class.clone(), properties);
         if class.is_throwable {
-            self.initialize_throwable(&object, crate::exceptions::TraceOrigin::Construction);
+            self.initialize_throwable(&object, crate::exceptions::TraceOrigin::Construction)?;
         }
         let Some(constructor) = class.constructor.clone() else {
             self.prepare_constructed_object(object);

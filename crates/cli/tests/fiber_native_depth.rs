@@ -54,8 +54,8 @@ var_dump($parked->isTerminated());
 #[test]
 fn a_refused_switch_leaves_the_fiber_suspended() {
     // `array_map` over three arrays awaits its callback, which takes Rust
-    // stack. Just under the callback limit the callbacks still run, and the
-    // switch is the one refused.
+    // stack. A fiber that is suspended deep in such callbacks needs its part
+    // of the stack again where it goes on.
     let output = run(r#"<?php
 function down(int $depth, Closure $callback, mixed $_ = null) {
     if ($depth === 0) {
@@ -64,10 +64,21 @@ function down(int $depth, Closure $callback, mixed $_ = null) {
         array_map('down', [$depth - 1], [$callback], [null]);
     }
 }
-$parked = new Fiber(fn () => Fiber::suspend('parked'));
+function deepest(int $depth, mixed $_ = null) {
+    global $deepest;
+    $deepest = $depth;
+    array_map('deepest', [$depth + 1], [null], [null]);
+}
+try {
+    deepest(1);
+} catch (Error $error) {
+    echo get_class($error), "\n";
+}
+$most = intdiv($deepest * 2, 3);
+$parked = new Fiber(fn () => down($most, fn () => Fiber::suspend('parked')));
 echo $parked->start(), "\n";
 try {
-    down(63, fn () => $parked->resume('late'));
+    down($most, fn () => $parked->resume('late'));
 } catch (Error $error) {
     echo $error->getMessage(), "\n";
 }
@@ -78,7 +89,8 @@ var_dump($parked->isTerminated());
     assert!(output.status.success(), "{:?}", output);
     assert_eq!(
         output.stdout,
-        b"parked\n\
+        b"Error\n\
+          parked\n\
           Cannot switch fibers in current execution context\n\
           bool(true)\n\
           bool(true)\n"

@@ -37,6 +37,8 @@ pub struct ServerConfig {
     /// cleanly instead of exhausting file descriptors or memory.
     pub keepalive_shed_at: Option<usize>,
     pub shutdown_timeout: Duration,
+    /// The stack of each worker thread, which its handlers run on.
+    pub worker_stack_bytes: usize,
     /// WebSocket limits, timeouts, and Origin allowlist.
     pub websocket: WebSocketConfig,
 }
@@ -60,6 +62,7 @@ impl Default for ServerConfig {
             backlog: 4096,
             keepalive_shed_at: None,
             shutdown_timeout: Duration::from_secs(30),
+            worker_stack_bytes: 2 * 1024 * 1024,
             websocket: WebSocketConfig::default(),
         }
     }

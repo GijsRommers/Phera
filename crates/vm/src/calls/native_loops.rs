@@ -71,6 +71,9 @@ pub(crate) struct NativeLoop {
     sort: Option<Box<NativeSort>>,
     /// Or an extension's built-in, with its own state.
     pub(super) extension: Option<Box<ExtensionLoop>>,
+    /// The prepared call of the callback has an object for a `string`
+    /// parameter: its `__toString()` runs with the pending callbacks.
+    pub(super) converts_arguments: bool,
 }
 
 /// An extension's built-in in a native loop (`calls::native_extension_loops`).
@@ -110,6 +113,7 @@ impl NativeLoop {
             carry: Value::Null,
             sort: None,
             extension: Some(Box::new(extension)),
+            converts_arguments: false,
         }
     }
 }
@@ -184,7 +188,7 @@ impl Vm {
         let [Some(callback), values @ ..] = &self.registers.values(call.base(), sent)[..] else {
             return Ok(None);
         };
-        if !callable_ready_for_loop(callback) {
+        if !callable_ready_for_loop(callback) || self.call_stack.nests_too_deep(&self.code) {
             return Ok(None);
         }
         let mut arguments = smallvec::SmallVec::<[Value; 4]>::new();
@@ -243,6 +247,7 @@ impl Vm {
             carry: Value::Null,
             sort: None,
             extension: None,
+            converts_arguments: false,
         });
         if let Err(error) = self.enter_loop_callback_with(&mut arguments) {
             self.abandon_native_loop();
@@ -263,7 +268,7 @@ impl Vm {
                 .top_named()
                 .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
             && self.error_handlers.pending.is_empty();
-        if !plain {
+        if !plain || self.call_stack.nests_too_deep(&self.code) {
             return Ok(None);
         }
         let sent = call.sent as usize;
@@ -426,6 +431,7 @@ impl Vm {
             carry,
             sort: sort.map(Box::new),
             extension: None,
+            converts_arguments: false,
         });
         match kind {
             Kind::Stepped => self.sort_step(None)?,

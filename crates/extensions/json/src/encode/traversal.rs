@@ -96,6 +96,8 @@ pub(super) struct Stack {
     top: Option<Work>,
     parents: Vec<Work>,
     ancestors: Option<HashSet<usize>>,
+    /// How many [`Work::ReleaseSerializer`] there are.
+    serializers: usize,
 }
 
 /// Search short paths directly. Deep traversals index the active identities
@@ -107,6 +109,19 @@ impl Stack {
         if let Some(parent) = self.top.replace(work) {
             self.parents.push(parent);
         }
+    }
+
+    /// The value of an object whose `jsonSerialize()` made it. The object
+    /// stays open until `guard` is reached.
+    pub(super) fn push_serialized(&mut self, guard: Serializing, value: Value, level: usize) {
+        self.serializers += 1;
+        self.push(Work::ReleaseSerializer(guard));
+        self.push(Work::value(value, level));
+    }
+
+    /// How many `jsonSerialize()` results are being written.
+    pub(super) fn serializers(&self) -> usize {
+        self.serializers
     }
 
     pub(super) fn push_active(&mut self, identity: usize, work: Work) {
@@ -124,6 +139,9 @@ impl Stack {
     pub(super) fn pop(&mut self) -> Option<Work> {
         let top = self.top.take()?;
         self.top = self.parents.pop();
+        if matches!(top, Work::ReleaseSerializer(_)) {
+            self.serializers -= 1;
+        }
         Some(top)
     }
 

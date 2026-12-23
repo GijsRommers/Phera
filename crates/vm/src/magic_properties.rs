@@ -53,16 +53,23 @@ impl PropertyGuard {
 
 /// Whether a `hook` of `object` for `name` is running, so that the same
 /// access inside it reads or writes the property itself instead of calling
-/// the hook again.
+/// the hook again. Only with `proxies`, when the request has lazy objects,
+/// can the guard of another object, a proxy for this one, count.
 pub(crate) fn guarded(
     guards: &[PropertyGuard],
     object: &Object,
     name: &ArrayKey,
     hook: PropertyHook,
+    proxies: bool,
 ) -> bool {
-    guards
-        .iter()
-        .any(|guard| guard.hook == hook && guard.name == *name && guard.matches(object))
+    // A recursion has thousands of them, of as many objects: the address
+    // says the most and is compared first.
+    guards.iter().any(|guard| {
+        (proxies || std::ptr::eq(guard.object.as_ptr(), object))
+            && guard.hook == hook
+            && guard.name == *name
+            && guard.matches(object)
+    })
 }
 
 /// Whether `object` had a typed property `unset()`, which its clone keeps
@@ -188,7 +195,13 @@ impl Vm {
         name: &ArrayKey,
         hook: PropertyHook,
     ) -> bool {
-        guarded(&self.property_guards, object, name, hook)
+        guarded(
+            &self.property_guards,
+            object,
+            name,
+            hook,
+            self.classes.has_lazy_objects,
+        )
     }
 
     pub(crate) fn property_guarded_locally(
@@ -198,9 +211,9 @@ impl Vm {
         hook: PropertyHook,
     ) -> bool {
         self.property_guards.iter().any(|guard| {
-            guard.hook == hook
+            std::ptr::eq(guard.object.as_ptr(), Rc::as_ptr(object))
+                && guard.hook == hook
                 && guard.name == *name
-                && std::ptr::eq(guard.object.as_ptr(), Rc::as_ptr(object))
         })
     }
 

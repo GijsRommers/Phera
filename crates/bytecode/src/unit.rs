@@ -51,6 +51,25 @@ pub struct CompiledUnit {
     pub source_hash: Option<[u8; 16]>,
 }
 
+impl CompiledUnit {
+    /// Roughly what the code takes in memory: what grows with the source.
+    pub fn memory_bytes(&self) -> u64 {
+        let functions = std::iter::once(&self.main).chain(&self.functions);
+        let bytes = size_of::<Self>()
+            + functions.map(Function::memory_bytes).sum::<usize>()
+            + size_of_val(self.constants.as_slice())
+            + size_of_val(self.symbols.as_slice())
+            + size_of_val(self.types.as_slice())
+            + self
+                .names
+                .iter()
+                .map(|name| size_of::<String>() + name.len())
+                .sum::<usize>()
+            + self.reflection_source.as_ref().map_or(0, |it| it.len());
+        bytes as u64
+    }
+}
+
 /// A literal value. Converted to a PHP value by the VM when loaded.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Constant {

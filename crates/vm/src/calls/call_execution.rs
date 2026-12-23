@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{FunctionId, Reg};
+use phera_bytecode::{FunctionId, Instruction, Reg};
 use phera_extension_api::NativeError;
 use phera_value::{Object, Value};
 
@@ -20,6 +20,7 @@ use crate::calls::frame::Frame;
 use crate::calls::prepared_call::{CallDetails, CallFlags, CallKind, PreparedCall, PreparedCallee};
 use crate::calls::window_context::WindowContext;
 use crate::code_table::FunctionIndex;
+use crate::diagnostics::SourceLocation;
 
 pub(crate) enum CallEntry {
     Php,
@@ -74,6 +75,7 @@ impl Vm {
             base,
             destination,
         ));
+        self.check_nested_call()?;
         Ok(true)
     }
 
@@ -211,6 +213,64 @@ impl Vm {
             registers: &self.registers,
             classes: &self.classes,
         }
+    }
+
+    /// Whether the function just entered is one PHP calls from native code,
+    /// nested too deep. Its frame has not run an instruction, so the error
+    /// is raised where PHP raises it.
+    #[inline]
+    pub(crate) fn check_nested_call(&mut self) -> Result<(), NativeError> {
+        if std::mem::take(&mut self.refuse_next_call) || self.call_stack.nests_too_deep(&self.code)
+        {
+            return Err(self.recursion_error());
+        }
+        Ok(())
+    }
+
+    /// What ends a recursion that is too deep.
+    #[cold]
+    pub(crate) fn recursion_error(&mut self) -> NativeError {
+        let line = self.first_line();
+        let location = SourceLocation {
+            line: line.unwrap_or_default(),
+            ..self.location()
+        };
+        let error = NativeError::error(phera_value::stack::overflow_message());
+        let previous = self.diagnostic_location.replace(location);
+        let error = self.materialize_error(error);
+        self.diagnostic_location = previous;
+        error
+    }
+
+    /// The fatal error of a recursion that took more than `memory_limit`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn memory_error(&mut self) -> NativeError {
+        let message = self.call_stack.memory.message();
+        self.fatal_error(1, message, self.location())
+    }
+
+    /// The line the current function goes on at. For one that has just been
+    /// entered that is the first line PHP runs: the default of the first
+    /// parameter that was not passed, else the body, else, when PHP checks
+    /// the types of the arguments first, the declaration.
+    fn first_line(&self) -> Option<usize> {
+        let frame = self.current()?;
+        let function = frame.function();
+        let mut first = frame.ip();
+        if first == 0 && function.parameters.iter().any(|it| it.ty.is_some()) {
+            return Some(frame.line());
+        }
+        while let Some(Instruction::ReceiveDefault { param, passed }) =
+            function.instructions.get(first)
+            && self
+                .registers
+                .stored_at(frame.base() + param.0 as usize)
+                .is_some_and(Option::is_some)
+        {
+            first = passed.0 as usize;
+        }
+        function.lines.get(first).map(|&line| line as usize)
     }
 
     /// PHP frame depth is independent of the Rust stack and checked before committing entry.

@@ -102,7 +102,7 @@ impl Vm {
         mut object: Rc<Object>,
         by_reference: bool,
     ) -> TraversalResult {
-        for _ in 0..self.frame_limit {
+        for level in 0.. {
             let class = self
                 .classes
                 .for_object(&object)
@@ -142,6 +142,7 @@ impl Vm {
             if !class.operations.has(ClassOperations::AGGREGATE) {
                 return Err(invalid());
             }
+            self.nested_call(level, 0)?;
             let value = self
                 .call_protocol_method(object.clone(), "getIterator", Vec::new())
                 .await?;
@@ -153,8 +154,6 @@ impl Vm {
             }
             object = iterator;
         }
-        Err(NativeError::error(
-            "IteratorAggregate nesting limit exceeded",
-        ))
+        Err(internal_error!("end of an iterator chain"))
     }
 }

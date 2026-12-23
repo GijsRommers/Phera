@@ -55,6 +55,7 @@ phera-ext-streams.workspace = true
 phera-ext-process.workspace = true
 phera-value.workspace = true
 phera-vm.workspace = true
+nix = { workspace = true, features = ["signal"] }
 smallvec.workspace = true
 chrono.workspace = true
 bytes.workspace = true

@@ -182,7 +182,7 @@ impl Vm {
                             old.0.downcast::<Thrown>(),
                         )
                     {
-                        append_previous(&current.object, old.object);
+                        append_previous(&current.object, 1, old.object);
                     }
                     replacement
                 }

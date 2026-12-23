@@ -7,9 +7,9 @@ use std::task::Poll;
 
 use phera_extension_api::fiber::{FiberOperation, fiber_error};
 use phera_extension_api::{NativeError, NativeResult, Unwind};
-use phera_value::{Object, Value};
+use phera_value::{Object, Value, stack};
 
-use crate::{Vm, calls::call_stack::MAX_CALLBACK_DEPTH, exceptions::Thrown};
+use crate::{Vm, exceptions::Thrown};
 
 use super::{
     Fiber, State,
@@ -33,9 +33,6 @@ pub(super) enum Progress {
     Finished(NativeResult),
     Blocked,
 }
-
-// The switch and the new VM's interpreter poll also occupy the Rust stack.
-const SWITCH_DEPTH: usize = 2;
 
 impl Vm {
     pub(crate) async fn fiber_operation(
@@ -75,9 +72,6 @@ impl Vm {
         }
         let (mut suspended, input, method) = match operation {
             FiberOperation::Start(arguments) => {
-                if self.call_stack.callback_depth() + SWITCH_DEPTH >= MAX_CALLBACK_DEPTH {
-                    return Err(switch_depth_error());
-                }
                 self.check_fiber_stack_size()?;
                 let callee = with_state(&object, |fiber| match fiber.state {
                     State::Ready(_) => match std::mem::replace(&mut fiber.state, State::Running) {
@@ -157,11 +151,13 @@ impl Vm {
         input: Input,
     ) -> Result<Progress, NativeError> {
         let exchange = &suspended.exchange;
-        let depth = self.call_stack.callback_depth() + SWITCH_DEPTH;
-        if depth + exchange.parked_depth.get() > MAX_CALLBACK_DEPTH {
+        // What the fiber left on the stack comes back below this frame.
+        // A new one has nothing there, and its function finds out itself.
+        let parked = exchange.parked_stack.get();
+        if parked != 0 && !stack::has_room_for(parked) {
             return Ok(Progress::Blocked);
         }
-        exchange.caller_depth.set(depth);
+        exchange.caller_stack.set(stack::used());
         self.export_main_globals();
         exchange.input.set(Some(input));
         if let Err(error) = exchange.transfer(self) {
@@ -206,7 +202,7 @@ impl Vm {
         match progress {
             Progress::Blocked => {
                 with_state(&object, |fiber| fiber.state = State::Suspended(suspended))?;
-                Err(switch_depth_error())
+                Err(no_room_error())
             }
             Progress::Yielded(value) => {
                 with_state(&object, |fiber| fiber.state = State::Suspended(suspended))?;
@@ -318,7 +314,7 @@ impl Vm {
     }
 }
 
-fn switch_depth_error() -> NativeError {
+fn no_room_error() -> NativeError {
     fiber_error("Cannot switch fibers in current execution context")
 }
 

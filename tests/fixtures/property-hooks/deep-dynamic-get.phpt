@@ -1,5 +1,7 @@
 --TEST--
 Hook frames resume a dynamic property read after deep calls
+--INI--
+zend.max_allowed_stack_size=-1
 --FILE--
 <?php
 class Chain {

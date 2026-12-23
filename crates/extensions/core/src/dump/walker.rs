@@ -200,6 +200,7 @@ async fn enter(
         Container::Object(object) => {
             let purpose = style.property_purpose();
             if context.property_view_runs_code(object, purpose) {
+                context.nested_call(depth, out.len())?;
                 if style.before_debug(out, place) {
                     phera_extension_api::write_after_diagnostics(context, out).await?;
                     out.clear();

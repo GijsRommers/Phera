@@ -55,8 +55,10 @@ const SUPPORTED_INI: &[&str] = &[
     "intl.use_exceptions",
     "log_errors",
     "max_execution_time",
+    "memory_limit",
     "zend.exception_ignore_args",
     "zend.exception_string_param_max_len",
+    "zend.max_allowed_stack_size",
 ];
 
 enum Outcome {

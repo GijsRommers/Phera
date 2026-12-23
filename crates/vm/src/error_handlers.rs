@@ -40,7 +40,6 @@ pub(crate) struct ErrorHandlers {
     pub(crate) exception_history: Vec<Option<ExceptionHandler>>,
     pub(crate) error: Option<ErrorHandler>,
     pub(crate) error_history: Vec<Option<ErrorHandler>>,
-    pub(crate) active: bool,
     /// Native warning sites are retained only while PHP error handlers are installed.
     pub(crate) native_site: Option<crate::error_traces::NativeTrace>,
     /// Asynchronous native calls in progress that build a warning's frame
@@ -68,7 +67,6 @@ impl Default for ErrorHandlers {
             exception_history: Vec::new(),
             error: None,
             error_history: Vec::new(),
-            active: false,
             native_site: None,
             lazy_sites: Vec::new(),
             lazy_site_count: 0,
@@ -108,7 +106,7 @@ impl Vm {
         origin: crate::calls::callback_binding::ArgumentOrigin,
     ) -> NativeResult {
         let signature = function.signature();
-        let tracking = self.error_handlers.error.is_some() && !self.error_handlers.active;
+        let tracking = self.error_handlers.error.is_some();
         let previous = if tracking {
             self.error_handlers
                 .native_site
@@ -181,12 +179,12 @@ impl Vm {
         let stores = std::mem::take(&mut self.error_handlers.stores);
         self.refresh_pending_callbacks();
         for event in pending {
-            let handler = self.error_handlers.error.clone();
-            let handled = if let Some(handler) = handler.filter(|handler| {
+            // There is no handler while it runs, except one that it sets.
+            let handler = self.error_handlers.error.take_if(|handler| {
                 event.level != CompileDiagnosticKind::Warning.error_level()
                     && handler.levels & event.level != 0
-            }) {
-                self.error_handlers.active = true;
+            });
+            let handled = if let Some(handler) = handler {
                 let warning_site =
                     event
                         .native
@@ -212,7 +210,7 @@ impl Vm {
                         ],
                     )
                     .await;
-                self.error_handlers.active = false;
+                self.error_handlers.error.get_or_insert(handler);
                 self.error_handlers.warning_site = previous_site;
                 !matches!(result?, Value::Boolean(Flag::False))
             } else {
@@ -269,12 +267,10 @@ impl Vm {
     }
 
     pub(crate) fn handles_diagnostic(&self, level: i64) -> bool {
-        !self.error_handlers.active
-            && self
-                .error_handlers
-                .error
-                .as_ref()
-                .is_some_and(|handler| handler.levels & level != 0)
+        self.error_handlers
+            .error
+            .as_ref()
+            .is_some_and(|handler| handler.levels & level != 0)
     }
 
     /// Respect the reporting mask separately from whether a user callback was invoked.

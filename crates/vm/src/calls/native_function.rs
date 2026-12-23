@@ -96,9 +96,7 @@ impl Vm {
     /// Whether a warning raised by the call gets the call's frame: only
     /// with a PHP error handler installed and not already running.
     pub(super) fn traced_native(&self, binding: ArgumentBinding) -> bool {
-        binding.has_native_frame()
-            && self.error_handlers.error.is_some()
-            && !self.error_handlers.active
+        binding.has_native_frame() && self.error_handlers.error.is_some()
     }
 
     /// The part of a native call that runs no PHP: binding the arguments

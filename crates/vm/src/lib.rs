@@ -181,6 +181,7 @@ mod property_sites;
 mod property_storage;
 mod property_strings;
 mod property_targets;
+mod recursion_memory;
 mod reference_holders;
 mod references;
 mod reflection;
@@ -293,6 +294,9 @@ pub struct Vm {
     constants: constant_table::ConstantTable,
     /// PHP call depth limit, independent of the native Rust stack.
     pub frame_limit: usize,
+    /// The next PHP function that native code calls is nested too deep
+    /// (`Context::nested_call`).
+    refuse_next_call: bool,
     status: i32,
     error_handlers: error_handlers::ErrorHandlers,
     /// Whether output or a diagnostic needs to invoke a PHP callback.
@@ -418,6 +422,7 @@ impl Vm {
             fast_stack: None,
             constants: constant_table::ConstantTable::new(native.constants.clone()),
             frame_limit: DEFAULT_FRAME_LIMIT,
+            refuse_next_call: false,
             status: 0,
             error_handlers: error_handlers::ErrorHandlers::default(),
             pending_callbacks: false,

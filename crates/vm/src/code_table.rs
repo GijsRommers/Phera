@@ -751,7 +751,11 @@ impl CodeTable {
     /// Adds a compiled file and numbers its functions, or finds it when it
     /// was loaded before. Returns the number of its top-level code.
     pub(crate) fn load(&mut self, unit: &Arc<CompiledUnit>) -> FunctionIndex {
-        if let Some(loaded) = self.find(unit) {
+        // The table holds every unit it has: one with a single owner, the
+        // code of an `eval()`, is new.
+        if Arc::strong_count(unit) > 1
+            && let Some(loaded) = self.find(unit)
+        {
             return loaded.first;
         }
         let index = self.next_unit_index();
@@ -909,6 +913,7 @@ impl CodeTable {
             None => self
                 .units
                 .iter()
+                .rev()
                 .find(|loaded| Arc::ptr_eq(&loaded.unit, unit)),
         }
     }
@@ -1189,6 +1194,20 @@ impl CodeTable {
 
     fn loaded(&self, function: FunctionIndex) -> &LoadedUnit {
         &self.units[self.facts(function).unit.0 as usize]
+    }
+
+    /// Roughly what a request needs for a file it runs: the code, and the
+    /// request's own tables for it.
+    pub(crate) fn bytes_to_run(unit: &CompiledUnit) -> u64 {
+        let functions = std::iter::once(&unit.main).chain(&unit.functions);
+        let tables = functions
+            .map(|function| {
+                size_of::<FunctionFacts>()
+                    + size_of::<ColdFacts>()
+                    + function.instructions.len() * size_of::<CachedSite>()
+            })
+            .sum::<usize>();
+        unit.memory_bytes() + (size_of::<LoadedUnit>() + tables) as u64
     }
 
     /// The compiled file a function belongs to.

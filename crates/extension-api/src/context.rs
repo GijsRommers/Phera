@@ -535,6 +535,19 @@ pub trait Context: NativeEnv {
         false
     }
 
+    /// Says that the next method this calls is `levels` deep in a walk that
+    /// PHP does by recursion, such as `json_encode()` of an object whose
+    /// `jsonSerialize()` returns another such object. Too deep, the method
+    /// throws the `Error` for the native stack instead of running.
+    ///
+    /// `text` is the length of what the walk has written so far and still
+    /// holds. The indentation makes it grow with the square of the depth, so
+    /// it can take gigabytes first: the error is PHP's fatal one when it is
+    /// more than `memory_limit`.
+    fn nested_call(&mut self, _levels: usize, _text: usize) -> Result<(), NativeError> {
+        Ok(())
+    }
+
     fn call_serialization_method(
         &mut self,
         object: Rc<Object>,

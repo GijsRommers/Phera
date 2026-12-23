@@ -398,7 +398,7 @@ impl Vm {
         );
         self.push_php_frame(frame);
         self.call_stack.current_extras_mut().magic_guards = 1 + kept_guards;
-        Ok(())
+        self.check_nested_call()
     }
 
     /// Synchronous frame-stack entry into `__set(string $name, mixed $value)`
@@ -470,6 +470,7 @@ impl Vm {
         frame.discard_result();
         self.push_php_frame(frame);
         self.call_stack.current_extras_mut().magic_guards = 1;
+        self.check_nested_call()?;
         Ok(true)
     }
 
