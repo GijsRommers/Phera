@@ -863,7 +863,7 @@ impl<'p> Machine<'p> {
                 let text = parts?.join(&*glue);
                 heap.text(&text)
             }
-            ("max", &[a, b]) => {
+            ("max\0two", &[a, b]) => {
                 let less = heap.binary(BinaryOp::Less, a, b)?.is_true();
                 heap.own(if less { b } else { a })
             }
