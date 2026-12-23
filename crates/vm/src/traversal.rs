@@ -142,7 +142,7 @@ impl Vm {
             if !class.operations.has(ClassOperations::AGGREGATE) {
                 return Err(invalid());
             }
-            self.nested_call(level);
+            self.nested_call(level, 0)?;
             let value = self
                 .call_protocol_method(object.clone(), "getIterator", Vec::new())
                 .await?;

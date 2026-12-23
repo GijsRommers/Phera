@@ -7,10 +7,12 @@
 //!
 //! Each of these exceptions holds a trace of all calls so far, so they need
 //! gigabytes before the calls are too deep. PHP counts everything that a
-//! script allocates. Phera counts the two things that pile up with the
-//! depth of a recursion, whatever the script does in it: long traces, and
-//! the code of nested `eval()` and `include`. Both belong to one request, so
-//! that no request ends because of what another one takes.
+//! script allocates. Phera counts the things that pile up with the depth
+//! of a recursion, whatever the script does in it: long traces, the code of
+//! nested `eval()` and `include`, and the text that `print_r()` or
+//! `json_encode()` makes of objects whose methods return more objects. They
+//! belong to one request, so that no request ends because of what another
+//! one takes.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -87,6 +89,12 @@ impl RecursionMemory {
     #[inline]
     pub(crate) fn traces_exceed_limit(&self) -> bool {
         self.traces.get() > self.limit.get()
+    }
+
+    /// Whether the text of a walk through nested values, such as that of
+    /// `print_r()`, takes more than the limit.
+    pub(crate) fn is_less_than(&self, text: usize) -> bool {
+        self.limit.get() < text as u64
     }
 
     /// Whether `bytes` of code more would take more than the limit.

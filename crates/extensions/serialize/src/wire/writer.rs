@@ -8,6 +8,10 @@ impl Writer {
         self.0.extend_from_slice(bytes);
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn finish(self) -> Vec<u8> {
         self.0
     }

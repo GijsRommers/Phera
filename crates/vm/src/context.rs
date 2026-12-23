@@ -807,8 +807,12 @@ impl Context for Vm {
             .is_some_and(|class| Self::serialization_method(&class, name).is_some())
     }
 
-    fn nested_call(&mut self, levels: usize) {
+    fn nested_call(&mut self, levels: usize, text: usize) -> Result<(), NativeError> {
+        if self.call_stack.memory.is_less_than(text) {
+            return Err(self.memory_error());
+        }
         self.refuse_next_call = levels >= phera_value::stack::nested_calls();
+        Ok(())
     }
 
     fn call_serialization_method(

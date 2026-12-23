@@ -22,7 +22,7 @@ impl Encoder {
                 self.failure(Error::Recursion);
                 return Ok(None);
             };
-            context.nested_call(level + self.work.serializers());
+            context.nested_call(level + self.work.serializers(), self.output.len())?;
             let value = context
                 .call_protocol_method(object.clone(), "jsonSerialize", Vec::new())
                 .await?;
