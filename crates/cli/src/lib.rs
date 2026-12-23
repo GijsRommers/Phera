@@ -19,6 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use arguments::Command;
+use nix::sys::signal::{SigSet, SigmaskHow};
 use phera_aot::AotImage;
 pub use phera_aot::ImageTarget;
 use phera_value::stack;
@@ -87,19 +88,33 @@ fn dispatch(
 /// Runs a script on a thread whose stack has room for PHP code that calls
 /// itself through built-in functions. The size of the first thread's stack
 /// is the user's choice (`ulimit -s`).
+///
+/// A signal for the process goes to any thread that does not block it. The
+/// first thread blocks them all while it waits, so that
+/// `pcntl_sigprocmask()`, which works on the script's thread, decides for
+/// the process.
 fn on_php_stack(run: impl FnOnce() -> ExitCode + Send) -> ExitCode {
+    let mask = SigSet::all().thread_swap_mask(SigmaskHow::SIG_SETMASK).ok();
+    let restore_mask = || {
+        if let Some(mask) = &mask {
+            // The system refuses only an unknown `how`.
+            let _ = mask.thread_set_mask();
+        }
+    };
     let run_prepared = || {
+        restore_mask();
         stack::prepare(stack::PHP_STACK_BYTES);
         run()
     };
-    std::thread::scope(|scope| {
+    let code = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("phera".into())
             .stack_size(stack::PHP_STACK_BYTES)
             .spawn_scoped(scope, run_prepared)
             .map(|thread| thread.join())
-    })
-    .map_or_else(
+    });
+    restore_mask();
+    code.map_or_else(
         |error| {
             eprintln!("Cannot start the thread for the script: {error}");
             ExitCode::FAILURE

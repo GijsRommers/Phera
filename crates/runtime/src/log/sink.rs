@@ -93,7 +93,10 @@ impl FileSink {
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("phera-log-writer".into())
-            .spawn(move || write_lines(file, receiver))?;
+            .spawn(move || {
+                crate::leave_signals_to_script();
+                write_lines(file, receiver);
+            })?;
         writers.insert(path.clone(), sender.clone());
         Ok(FileSink::with_sender(path, sender))
     }

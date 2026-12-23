@@ -47,6 +47,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
+nix = { workspace = true, features = ["signal"] }
 phera-io-pool.workspace = true
 rustix.workspace = true
 semver = "1"
