@@ -110,7 +110,7 @@ impl Vm {
                 match (step, &operation) {
                     (Step::Index(index), PropertyMutation::Unset) => {
                         let Some(key) =
-                            self.unset_index_key(&current, index, steps.peek().copied())?
+                            self.unset_index_key(&cursor, index, steps.peek().copied())?
                         else {
                             return Ok(OverloadedMutation::Handled);
                         };

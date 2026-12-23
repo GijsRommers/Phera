@@ -8,8 +8,8 @@ use crate::{
 };
 use phera_bytecode::{PathBase, Step};
 use phera_extension_api::{NativeError, NativeResult};
-use phera_value::Flag;
 use phera_value::Value;
+use phera_value::{ArrayKey, Flag};
 use std::{cell::RefCell, rc::Rc};
 
 impl Vm {
@@ -326,7 +326,7 @@ impl Vm {
             let Some(key) = self.unset_index_key(&current, index, steps.peek().copied())? else {
                 return Ok(());
             };
-            current = self.read_path_index(current, &key, Missing::Silent)?;
+            current = stored_element(&current, &key);
             keys.push(PathKey::Index(Some(key)));
         }
         self.unset_resolved_place(register, &keys)
@@ -362,5 +362,13 @@ impl Vm {
         let updated = root;
         self.set(register, updated);
         Ok(())
+    }
+}
+
+/// The element of an array as it is stored, a reference included.
+pub(crate) fn stored_element(array: &Value, key: &ArrayKey) -> Value {
+    match &*array.deref() {
+        Value::Array(array) => array.get(key).cloned().unwrap_or_default(),
+        _ => Value::Null,
     }
 }
