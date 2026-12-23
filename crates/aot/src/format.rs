@@ -8,17 +8,20 @@ use crate::opcodes;
 /// newline-translation corruption immediately.
 pub const MAGIC: [u8; 8] = *b"\x89PHB\r\n\x1a\n";
 
-/// Wire format version for `.phb` files.
-pub const FORMAT_VERSION: u16 = 1;
+/// Wire format version for `.phb` files, raised with every change of the layout.
+/// Version 2 stores the line of each parameter.
+pub const FORMAT_VERSION: u16 = 2;
 
 /// Monotonic revision bumped whenever non-opcode bytecode semantics change.
 /// Native code must agree on temporary slots as well as resume offsets.
 /// Revisions 6 and 7 omit discarded compound results and distinguish typed
 /// fallthrough from null. Inline and split guarded calls have different PCs.
+/// Revisions 8 and 9 clear an operand's temporary right behind the instruction
+/// that consumed it.
 pub const BYTECODE_REVISION: u32 = if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
-    7
+    9
 } else {
-    6
+    8
 };
 
 /// Fixed header size in bytes.
