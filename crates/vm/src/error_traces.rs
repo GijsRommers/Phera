@@ -297,6 +297,12 @@ pub(crate) struct NativeCallbackSite {
 pub(crate) enum NativeCaller {
     Saved(NativeTrace),
     ArrayMap(Vec<Value>),
+    /// `array_walk($values, $callback)`: a built-in with a body that can
+    /// wait, which holds the copies its call keeps anyway.
+    Waiting {
+        name: &'static str,
+        arguments: crate::calls::native_frames::NativeArguments,
+    },
     /// A built-in whose callbacks run on the frame stack
     /// (`calls::native_extension_loops`), with its arguments: its frame is
     /// built only when a trace shows it.
@@ -332,6 +338,7 @@ impl NativeCaller {
             Self::Saved(trace) => Some(&trace.name),
             Self::Method { name, .. } => Some(name),
             Self::ArrayMap(_) => Some("array_map"),
+            Self::Waiting { name, .. } => Some(name),
             Self::Function { name, .. } => Some(name),
             Self::Entering(function) => Some(&function.name),
             Self::Internal(_) => None,
@@ -341,6 +348,9 @@ impl NativeCaller {
     pub(crate) fn arguments(&self) -> Value {
         match self {
             Self::Saved(trace) => trace.arguments.clone(),
+            Self::Waiting { arguments, .. } => {
+                NativeTrace::snapshot_arguments(arguments.as_slice())
+            }
             Self::ArrayMap(arguments)
             | Self::Method { arguments, .. }
             | Self::Function { arguments, .. } => NativeTrace::snapshot_arguments(arguments),
@@ -371,6 +381,19 @@ impl NativeCaller {
 }
 
 impl Vm {
+    /// Puts a built-in that is about to run PHP code in its traces, unless
+    /// its call did so already. Whether it has to be taken out again.
+    pub(crate) fn enter_native_trace(&mut self, native: NativeTrace) -> bool {
+        let boundary = self.call_stack.depth();
+        let entered = self.native_callback_sites.last().is_none_or(|site| {
+            site.boundary != boundary || site.native.name() != Some(&native.name)
+        });
+        if entered {
+            self.push_native_callback(NativeCaller::Saved(native));
+        }
+        entered
+    }
+
     pub(crate) fn push_native_callback(&mut self, native: NativeCaller) {
         self.native_callback_sites.push(NativeCallbackSite {
             boundary: self.call_stack.depth(),

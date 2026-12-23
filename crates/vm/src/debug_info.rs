@@ -50,11 +50,8 @@ impl Vm {
         };
         let qualified = format!("{}::{}()", method.declaring, method.name);
         self.debug_objects.push(object.id);
-        self.native_callback_sites
-            .push(crate::error_traces::NativeCallbackSite {
-                boundary: self.call_stack.depth(),
-                native: crate::error_traces::NativeCaller::Saved(native),
-            });
+        let entered = self.enter_native_trace(native);
+        let caller = self.location();
         let result = self
             .invoke_magic_method(method, class, object, [])
             .await
@@ -63,7 +60,9 @@ impl Vm {
             Ok(Value::Array(_) | Value::Null) | Err(_) => result,
             Ok(_) => Err(self.fatal_error(1, INVALID_RESULT, self.location())),
         };
-        self.native_callback_sites.pop();
+        if entered {
+            self.native_callback_sites.pop();
+        }
         self.debug_objects.pop();
         match result {
             Ok(Value::Array(properties)) => Ok(PropertyView::DebugInfo(properties)),

@@ -79,15 +79,13 @@ impl Vm {
         purpose: PropertyPurpose,
         native: crate::error_traces::NativeTrace,
     ) -> Result<PhpArray, NativeError> {
-        self.native_callback_sites
-            .push(crate::error_traces::NativeCallbackSite {
-                boundary: self.call_stack.depth(),
-                native: crate::error_traces::NativeCaller::Saved(native),
-            });
+        let entered = self.enter_native_trace(native);
         let result = self
             .enumerate_hooked_properties(object, class, purpose)
             .await;
-        self.native_callback_sites.pop();
+        if entered {
+            self.native_callback_sites.pop();
+        }
         result
     }
 

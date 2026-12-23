@@ -232,17 +232,11 @@ impl Vm {
         name: &str,
         origin: Option<(&str, &[Value])>,
     ) -> Result<(), NativeError> {
-        if let Some((function, arguments)) = origin {
-            self.native_callback_sites
-                .push(crate::error_traces::NativeCallbackSite {
-                    boundary: self.call_stack.depth(),
-                    native: crate::error_traces::NativeCaller::Saved(NativeTrace::new(
-                        function, arguments,
-                    )),
-                });
-        }
+        let entered = origin.is_some_and(|(function, arguments)| {
+            self.enter_native_trace(NativeTrace::new(function, arguments))
+        });
         let result = self.call_autoloaders_in_order(name).await;
-        if origin.is_some() {
+        if entered {
             self.native_callback_sites.pop();
         }
         result
