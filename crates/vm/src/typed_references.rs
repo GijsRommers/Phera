@@ -420,15 +420,25 @@ impl Vm {
         value: &Value,
         property: &PropertyDefault,
     ) -> NativeError {
+        self.with_previous(reference_type_error(&value.type_name(), property), error)
+    }
+
+    /// `error` with `previous` as its previous exception, or `previous` when
+    /// that is no exception.
+    pub(crate) fn with_previous(
+        &mut self,
+        error: NativeError,
+        previous: NativeError,
+    ) -> NativeError {
         use crate::exceptions::{Thrown, throwable_root};
-        let previous = self.materialize_error(error);
+        let previous = self.materialize_error(previous);
         let NativeError::Unwind(state) = &previous else {
             return previous;
         };
         let Some(thrown) = state.0.downcast_ref::<Thrown>() else {
             return previous;
         };
-        let error = self.materialize_error(reference_type_error(&value.type_name(), property));
+        let error = self.materialize_error(error);
         if let NativeError::Unwind(state) = &error
             && let Some(assignment) = state.0.downcast_ref::<Thrown>()
         {
@@ -462,7 +472,7 @@ pub(crate) fn path_reference(
     }
 }
 
-fn reference_type_error(actual: &str, property: &PropertyDefault) -> NativeError {
+pub(crate) fn reference_type_error(actual: &str, property: &PropertyDefault) -> NativeError {
     NativeError::type_error(format!(
         "Cannot assign {} to reference held by property {}",
         actual,
@@ -522,7 +532,7 @@ pub(crate) fn check_reference_array_promotion(
     Ok(())
 }
 
-fn conflicting_reference_types(
+pub(crate) fn conflicting_reference_types(
     value: &Value,
     first: &PropertyDefault,
     other: &PropertyDefault,

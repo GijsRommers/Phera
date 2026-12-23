@@ -140,7 +140,13 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        let value = value?;
+        let value = match value {
+            Ok(value) => value,
+            Err(error) => {
+                let error = error.into();
+                return Err(self.failed_indexed_update(&place, register, keys, operator, error));
+            }
+        };
         self.store_indexed(IndexedStore {
             place,
             register,
@@ -248,7 +254,12 @@ impl Vm {
         value: Value,
     ) -> Result<(), NativeError> {
         if keys.iter().next().is_none() {
-            self.write_place(place, value, Binding::ByValue)
+            let held = register.and_then(|register| self.held_by_type(&self.raw_local(register)));
+            let Some(held) = held else {
+                return self.write_place(place, value, Binding::ByValue);
+            };
+            self.write_place(place, value.clone(), Binding::ByValue)
+                .map_err(|error| self.refused_update(&held, value, error))
         } else {
             let register = match register {
                 Some(register) => register,

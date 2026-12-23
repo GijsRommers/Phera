@@ -167,7 +167,13 @@ impl Vm {
                     }
                     return Err(thrown);
                 }
-                let value = self.settled_binary(op, left, right).await?;
+                let value = match self.settled_binary(op, left, right).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let stored = self.raw_local(local);
+                        return Err(self.failed_element_update(&stored, op, error));
+                    }
+                };
                 self.assign_local(local, value)?;
                 if matches!(instruction, Instruction::AssignOpTake { .. }) {
                     self.clear_local(src)?;

@@ -639,7 +639,13 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.store_local(local, value?, None)?;
+        match value {
+            Ok(value) => self.store_local(local, value, None)?,
+            Err(error) => {
+                let stored = self.raw_local(local);
+                return Err(self.failed_element_update(&stored, operator, error.into()));
+            }
+        }
         Ok(None)
     }
 
