@@ -140,7 +140,7 @@ fn key_of(value: &Value) -> Option<usize> {
 /// Hashes the address of a value. Addresses are already spread out, so
 /// one multiplication does what the default hasher's rounds would.
 #[derive(Default)]
-struct AddressHasher(u64);
+pub(crate) struct AddressHasher(u64);
 
 impl Hasher for AddressHasher {
     fn write(&mut self, bytes: &[u8]) {

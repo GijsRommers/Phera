@@ -136,6 +136,7 @@ impl Vm {
                         retain_delegate_value(&parent, &object, value)?;
                         return Ok(parent);
                     }
+                    state(&parent, |parent| parent.keep_last_element_of(&object))?;
                     object = parent;
                     leave_delegate(&object, Input::Complete(value))?
                 }

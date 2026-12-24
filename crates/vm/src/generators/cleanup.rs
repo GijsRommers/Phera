@@ -158,7 +158,8 @@ impl Drop for Generator {
 
 impl State {
     /// What a generator holds, the first one to release last: a generator it
-    /// delegates to, its variables, its closure, and what it yielded.
+    /// delegates to, its variables, its closure, what it yielded, and what it
+    /// returned.
     fn into_values(
         self,
         activation: Activation,
@@ -182,7 +183,7 @@ impl State {
                     Delegate::Cursor { cursor, .. } => drop(cursor),
                 }
             }
-            State::Returned(value) => values.push(value),
+            State::Returned(value) => values.insert(0, value),
             State::Running | State::Failed => {}
         }
         values
@@ -336,7 +337,7 @@ impl Vm {
                             queue.push(close);
                             drop(delegate);
                         }
-                        _ => drop((state, close)),
+                        _ => drop((close, state)),
                     }
                 }
                 Some(Released::Close {

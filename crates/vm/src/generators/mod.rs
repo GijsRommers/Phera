@@ -81,9 +81,11 @@ enum Delegator {
     Many,
 }
 
+/// Released in this order, as PHP does.
+#[derive(Clone)]
 struct Item {
-    key: Value,
     value: Value,
+    key: Value,
 }
 
 /// The fork of a generator the boot made, for [`crate::snapshot`]: `None`
@@ -162,6 +164,24 @@ impl Generator {
         };
     }
 
+    /// A `yield from` of `child` has ended: its last element, if it had one,
+    /// is this generator's own until the next `yield`.
+    ///
+    /// ```php
+    /// function locks() { yield new Lock; }
+    /// function all() { yield from locks(); work(); yield null; }
+    /// ```
+    ///
+    /// The lock is released after `work()`.
+    fn keep_last_element_of(&mut self, child: &Object) {
+        let last = state(child, |child| {
+            matches!(child.state, State::Returned(_)).then(|| child.item.clone())
+        });
+        if let Ok(Some(last)) = last {
+            self.item = last;
+        }
+    }
+
     fn delegation_leaf(&self) -> Option<Rc<Object>> {
         if matches!(self.state, State::Delegating(_, Delegate::Generator(_))) {
             self.leaf.as_ref()?.upgrade()
@@ -185,8 +205,8 @@ impl Generator {
         };
         match &mut self.item {
             Some(item) => {
-                overwrite(&mut item.key, key);
                 overwrite(&mut item.value, value);
+                overwrite(&mut item.key, key);
             }
             None => self.item = Some(Item { key, value }),
         }

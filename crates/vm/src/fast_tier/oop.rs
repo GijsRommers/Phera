@@ -20,7 +20,7 @@ use crate::classes::class::ClassOrigin;
 use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
-use crate::fast_tier::stack::{FastFrame, FastStack, PendingNew};
+use crate::fast_tier::stack::{FastFrame, FastStack, FreeSlots, PendingNew};
 use crate::fast_tier::{
     FastEntry, FastFunction, FastOp, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL,
     TAG_UNINIT,
@@ -73,11 +73,11 @@ pub(crate) struct PropScope<'c, 'a> {
 
 /// The register window of the running frame, for the helpers that write a
 /// register out of line.
-pub(crate) struct Window<'w> {
+pub(crate) struct Window<'w, const DUE: bool> {
     pub(crate) t: &'w mut [u8; 256],
     pub(crate) v: &'w mut [u64; 256],
     pub(crate) heap: &'w mut Vec<Option<Value>>,
-    pub(crate) free_heap: &'w mut Vec<u32>,
+    pub(crate) free_heap: &'w mut FreeSlots<DUE>,
     /// How many registers are named variables: one of them holding a PHP
     /// reference is not overwritten here.
     pub(crate) local_count: u8,
@@ -85,10 +85,11 @@ pub(crate) struct Window<'w> {
     pub(crate) has_heap: &'w mut bool,
 }
 
-impl Window<'_> {
-    /// Whether register `dst` is a named variable holding a PHP reference.
+impl<const DUE: bool> Window<'_, DUE> {
+    /// Whether register `dst` is a named variable holding a PHP reference, or
+    /// holds a value whose release would run PHP code.
     #[inline(always)]
-    fn holds_reference(&self, dst: usize) -> bool {
+    pub(crate) fn is_kept(&self, dst: usize) -> bool {
         dst < self.local_count as usize
             && self.t[dst] == TAG_HEAP
             && self
@@ -96,12 +97,13 @@ impl Window<'_> {
                 .get(self.v[dst] as usize)
                 .and_then(Option::as_ref)
                 .is_some_and(Value::is_reference)
+            || DUE && self.t[dst] == TAG_HEAP && self.free_heap.keeps_slot(self.heap, self.v[dst])
     }
 
     /// Writes a scalar into register `dst`, releasing the heap value it held.
     #[inline(always)]
     fn write_scalar(&mut self, dst: usize, tag: u8, bit: u64) -> bool {
-        if self.holds_reference(dst) {
+        if self.is_kept(dst) {
             return false;
         }
         if self.t[dst] == TAG_HEAP {
@@ -119,7 +121,7 @@ impl Window<'_> {
     /// Writes a heap value into register `dst`, reusing the heap slot it held.
     #[inline(always)]
     fn write_heap(&mut self, dst: usize, value: Value) -> bool {
-        if self.holds_reference(dst) {
+        if self.is_kept(dst) {
             return false;
         }
         if self.t[dst] == TAG_HEAP
@@ -302,8 +304,8 @@ pub(crate) fn prop_add_assign_slow(
 /// value (string/array/object) or an uninitialized/missing slot.
 #[cold]
 #[inline(never)]
-pub(crate) fn fetch_prop_other_fast(
-    window: &mut Window<'_>,
+pub(crate) fn fetch_prop_other_fast<const DUE: bool>(
+    window: &mut Window<'_, DUE>,
     obj_heap_idx: usize,
     cached: PropSite,
     quiet: bool,
@@ -329,8 +331,8 @@ pub(crate) fn fetch_prop_other_fast(
 /// `return_mask` is the getter's declared return type, `None` when it has none.
 #[cold]
 #[inline(never)]
-pub(crate) fn prop_getter_other_fast(
-    window: &mut Window<'_>,
+pub(crate) fn prop_getter_other_fast<const DUE: bool>(
+    window: &mut Window<'_, DUE>,
     recv_heap_idx: u32,
     slot: usize,
     return_mask: Option<TypeMask>,
@@ -359,9 +361,9 @@ pub(crate) fn prop_getter_other_fast(
 /// The op's registers: `a` the destination, `b` the array, `c` the index;
 /// `imm` the property path in its low 24 bits, a quiet read (`??`) above.
 #[inline(never)]
-pub(crate) fn arr_prop_get_fast(
+pub(crate) fn arr_prop_get_fast<const DUE: bool>(
     at: PropScope<'_, '_>,
-    window: &mut Window<'_>,
+    window: &mut Window<'_, DUE>,
     op: FastOp,
 ) -> bool {
     let (classes, oop) = (at.classes, at.oop);
@@ -453,7 +455,8 @@ pub(crate) fn arr_prop_get_fast(
 /// objects including class-typed properties, bools, nulls, and int/float
 /// fallback when overwriting a slot holding a different variant).
 #[inline(never)]
-pub(crate) fn assign_prop_other_fast(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assign_prop_other_fast<const DUE: bool>(
     classes: &ClassTable,
     object: &Object,
     cached: PropSite,
@@ -499,6 +502,9 @@ pub(crate) fn assign_prop_other_fast(
                 return false;
             }
         }
+    }
+    if DUE && object.slot_release_runs_code(cached.slot as usize) {
+        return false;
     }
     let fill_missing = (cached.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
     object
@@ -952,11 +958,11 @@ struct Params<'c> {
 /// Validate and copy one argument `(tag, bit)` against parameter `index` of
 /// `callee`, supporting PHP `int -> float` widening and class parameter types.
 #[inline(always)]
-fn prepare_arg_fast(
+fn prepare_arg_fast<const DUE: bool>(
     params: Params<'_>,
     index: usize,
     (mut tag, mut bit): (u8, u64),
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     consts: &[Value],
 ) -> Option<(u8, u64, bool)> {
     let Params {
@@ -1046,7 +1052,12 @@ fn prepare_arg_fast(
 }
 
 #[inline(always)]
-fn dst_is_reference(fast_stack: &FastStack, base: usize, dst: usize, local_count: u8) -> bool {
+fn dst_is_kept<const DUE: bool>(
+    fast_stack: &FastStack<DUE>,
+    base: usize,
+    dst: usize,
+    local_count: u8,
+) -> bool {
     dst < local_count as usize
         && fast_stack.tags[base + dst] == TAG_HEAP
         && fast_stack
@@ -1054,18 +1065,23 @@ fn dst_is_reference(fast_stack: &FastStack, base: usize, dst: usize, local_count
             .get(fast_stack.bits[base + dst] as usize)
             .and_then(Option::as_ref)
             .is_some_and(Value::is_reference)
+        || DUE
+            && fast_stack.tags[base + dst] == TAG_HEAP
+            && fast_stack
+                .free_heap
+                .keeps_slot(&fast_stack.heap, fast_stack.bits[base + dst])
 }
 
 /// The caller has verified the receiver, scope and frame budget. As for an
 /// integer literal, consume the receiver only after the destination accepts
 /// the result. A miss resumes at the call instruction with all inputs live.
 #[inline(never)]
-pub(crate) fn integer_method(
+pub(crate) fn integer_method<const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     caller: &FrameOop<'_>,
     op: FastOp,
-    mut window: Window<'_>,
+    mut window: Window<'_, DUE>,
     function: FunctionIndex,
     expression: MethodExpression,
 ) -> bool {
@@ -1125,11 +1141,11 @@ pub(crate) fn integer_method(
 /// Enter a non-leaf `SiteOutcome::EnterPlain` PHP method directly in Tier 2.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn call_method_enter_fast<'a>(
+pub(crate) fn call_method_enter_fast<'a, const DUE: bool>(
     code: &CodeTable,
     classes: &ClassTable,
     fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     cur_fn_idx: FunctionIndex,
     cur_local_count: u8,
     cur_reg_count: u8,
@@ -1149,7 +1165,7 @@ pub(crate) fn call_method_enter_fast<'a>(
     max_fast_frames: usize,
 ) -> OopCallResult<'a> {
     if fast_stack.frames.len() >= max_fast_frames
-        || dst_is_reference(fast_stack, base, dst as usize, cur_local_count)
+        || dst_is_kept(fast_stack, base, dst as usize, cur_local_count)
     {
         return OopCallResult::Bail;
     }
@@ -1257,11 +1273,11 @@ pub(crate) fn call_method_enter_fast<'a>(
 /// filling `oop.cache.static0_sites_slice()` so subsequent leaf hits run inline.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn call_static0_fast<'a>(
+pub(crate) fn call_static0_fast<'a, const DUE: bool>(
     code: &CodeTable,
     classes: &ClassTable,
     fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     cur_fn_idx: FunctionIndex,
     cur_local_count: u8,
     cur_reg_count: u8,
@@ -1358,7 +1374,7 @@ pub(crate) fn call_static0_fast<'a>(
             }
         }
     }
-    if dst_is_reference(fast_stack, base, dst, cur_local_count) {
+    if dst_is_kept(fast_stack, base, dst, cur_local_count) {
         return OopCallResult::Bail;
     }
     // Full non-leaf Tier-2 method entry (when called class matches declaring class
@@ -1643,11 +1659,11 @@ fn allocate_plain_template(classes: &mut ClassTable, class_idx: ClassIndex) -> O
 /// Execute `Op::NewObj0` (`New { class } + Call { dst }`, 0 arguments) in Tier 2.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn new_obj0_fast<'a>(
+pub(crate) fn new_obj0_fast<'a, const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     cur_fn_idx: FunctionIndex,
     cur_local_count: u8,
     cur_reg_count: u8,
@@ -1695,7 +1711,7 @@ pub(crate) fn new_obj0_fast<'a>(
             }
         }
     };
-    if dst_is_reference(fast_stack, base, dst, cur_local_count) {
+    if dst_is_kept(fast_stack, base, dst, cur_local_count) {
         return OopCallResult::Bail;
     }
     match ctor_fn_opt {
@@ -1803,11 +1819,11 @@ pub(crate) fn begin_new_fast(
 /// Tier-2 constructor frame otherwise.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn finish_new_fast<'a>(
+pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     cur_fn_idx: FunctionIndex,
     cur_local_count: u8,
     cur_reg_count: u8,
@@ -1826,7 +1842,7 @@ pub(crate) fn finish_new_fast<'a>(
     let Some(&pending) = fast_stack.scratch.pending_news.last() else {
         return OopCallResult::Bail;
     };
-    if dst_is_reference(fast_stack, base, dst, cur_local_count) {
+    if dst_is_kept(fast_stack, base, dst, cur_local_count) {
         return OopCallResult::Bail;
     }
     let class_idx = pending.class;
@@ -2174,12 +2190,12 @@ fn populate_promoted_properties(
 /// if Tier 2 deopts mid-argument between `BeginNew` and `FinishNew`.
 #[cold]
 #[inline(never)]
-pub(crate) fn materialize_pending_news(
+pub(crate) fn materialize_pending_news<const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     stack: &mut CallStack,
     registers: &mut Registers,
-    fast_stack: &mut FastStack,
+    fast_stack: &mut FastStack<DUE>,
     consts: &[Value],
 ) {
     let pending_list = std::mem::take(&mut fast_stack.scratch.pending_news);
@@ -2233,8 +2249,8 @@ pub(crate) fn materialize_pending_news(
 }
 
 #[inline(always)]
-fn write_scalar_fast(
-    fast_stack: &mut FastStack,
+fn write_scalar_fast<const DUE: bool>(
+    fast_stack: &mut FastStack<DUE>,
     base: usize,
     dst: usize,
     tag: u8,
@@ -2244,13 +2260,7 @@ fn write_scalar_fast(
     let slot = base + dst;
     if fast_stack.tags[slot] == TAG_HEAP {
         let idx = fast_stack.bits[slot] as usize;
-        if dst < local_count as usize
-            && fast_stack
-                .heap
-                .get(idx)
-                .and_then(Option::as_ref)
-                .is_some_and(Value::is_reference)
-        {
+        if dst_is_kept(fast_stack, base, dst, local_count) {
             return false;
         }
         fast_stack.free_heap_slot(idx as u32);
@@ -2261,8 +2271,8 @@ fn write_scalar_fast(
 }
 
 #[inline(always)]
-fn write_heap_fast(
-    fast_stack: &mut FastStack,
+fn write_heap_fast<const DUE: bool>(
+    fast_stack: &mut FastStack<DUE>,
     classes: &mut ClassTable,
     base: usize,
     dst: usize,
@@ -2273,13 +2283,7 @@ fn write_heap_fast(
     let slot = base + dst;
     if fast_stack.tags[slot] == TAG_HEAP {
         let idx = fast_stack.bits[slot] as usize;
-        if dst < local_count as usize
-            && fast_stack
-                .heap
-                .get(idx)
-                .and_then(Option::as_ref)
-                .is_some_and(Value::is_reference)
-        {
+        if dst_is_kept(fast_stack, base, dst, local_count) {
             return false;
         }
         if let Some(entry) = fast_stack.heap.get_mut(idx) {

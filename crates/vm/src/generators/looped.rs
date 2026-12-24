@@ -602,22 +602,20 @@ impl Machine<'_> {
         if is_reference(value) || key.is_some_and(is_reference) {
             return Step::Slow;
         }
-        if running.started && self.echo.is_some() && !(GUARDED && self.ids.has_due()) {
+        if running.started && self.echo.is_some() {
             let mut executed = 0;
             let registers = &mut *self.registers;
-            let due = GUARDED.then_some(self.ids);
-            let progress = in_place::resume(
-                self.code,
-                object,
-                &Value::Null,
-                (due, &mut executed),
-                |item| {
-                    registers.put(base + value.index(), crate::fast::duplicate(&item.value));
-                    if let Some(key) = key {
-                        registers.put(base + key.index(), crate::fast::duplicate(&item.key));
-                    }
-                },
-            );
+            let take = |item: &Item| {
+                registers.put(base + value.index(), crate::fast::duplicate(&item.value));
+                if let Some(key) = key {
+                    registers.put(base + key.index(), crate::fast::duplicate(&item.key));
+                }
+            };
+            let input = &Value::Null;
+            let progress = match GUARDED && self.ids.has_due() {
+                true => in_place::resume::<true>(self.code, object, input, &mut executed, take),
+                false => in_place::resume::<false>(self.code, object, input, &mut executed, take),
+            };
             if self.count_instructions {
                 self.executed += executed;
             }
@@ -974,17 +972,21 @@ impl Machine<'_> {
                 })
                 .unwrap_or(None)
             }
-            MethodCall::Next | MethodCall::Send if !(GUARDED && self.ids.has_due()) => {
+            MethodCall::Next | MethodCall::Send => {
                 let mut executed = 0;
                 let input = sent.as_ref().unwrap_or(&Value::Null);
                 let mut result = Value::Null;
-                let due = GUARDED.then_some(self.ids);
-                let progress =
-                    in_place::resume(self.code, object, input, (due, &mut executed), |item| {
-                        if call == MethodCall::Send {
-                            result = item.value.deref().clone();
-                        }
-                    });
+                let take = |item: &Item| {
+                    if call == MethodCall::Send {
+                        result = item.value.deref().clone();
+                    }
+                };
+                let progress = match GUARDED && self.ids.has_due() {
+                    true => in_place::resume::<true>(self.code, object, input, &mut executed, take),
+                    false => {
+                        in_place::resume::<false>(self.code, object, input, &mut executed, take)
+                    }
+                };
                 if self.count_instructions {
                     self.executed += executed;
                 }
@@ -1116,7 +1118,12 @@ impl Generator {
     /// Ends the `yield from`: the register that receives its result.
     fn leave_delegate(&mut self) -> Option<Reg> {
         match std::mem::replace(&mut self.state, State::Running) {
-            State::Delegating(received, _) => Some(received),
+            State::Delegating(received, delegate) => {
+                if let Delegate::Generator(delegate) = &delegate {
+                    self.keep_last_element_of(delegate);
+                }
+                Some(received)
+            }
             _ => None,
         }
     }

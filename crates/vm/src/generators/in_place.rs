@@ -8,9 +8,9 @@
 //! instruction that needs the VM, the normal resume path installs the frame
 //! at that instruction, with the input to the preceding yield already bound.
 
-use phera_bytecode::{Instruction, Reg};
+use phera_bytecode::{Instruction, Reg, RegisterSet};
 use phera_extension_api::{GeneratorOperation, NativeError, NativeResult, traversal::IteratorStep};
-use phera_value::{Object, ObjectIds, Value};
+use phera_value::{Object, Value};
 
 use crate::{
     Vm,
@@ -100,17 +100,14 @@ impl Vm {
     /// The cached delegate can be shared. It qualifies only while it still has
     /// a local yield; finishing or delegating again requires the iterative driver.
     fn run_in_place(&mut self, generator: &mut Generator, sent: &Value) -> Option<()> {
-        // While a destructor is due somewhere, a simple instruction may
-        // release its object: the regular driver, whose loop looks, runs.
-        if generator.reference || generator.needs_frame || self.object_ids.has_due() {
+        if generator.reference || generator.needs_frame {
             return None;
         }
-        run(
-            &self.code,
-            generator,
-            sent,
-            (Some(&self.object_ids), &mut self.executed_instructions),
-        )
+        let executed = &mut self.executed_instructions;
+        match self.object_ids.has_due() {
+            true => run::<true>(&self.code, generator, sent, executed),
+            false => run::<false>(&self.code, generator, sent, executed),
+        }
     }
 }
 
@@ -123,20 +120,20 @@ pub(super) enum Progress {
 }
 
 /// Lets a generator, or the one it delegates to, go on in place. `take` gets
-/// the element that it yields.
+/// the element that it yields. `DUE` as for [`run`].
 #[inline]
-pub(super) fn resume(
+pub(super) fn resume<const DUE: bool>(
     code: &CodeTable,
     object: &Object,
     sent: &Value,
-    (due, executed): (Option<&ObjectIds>, &mut u64),
+    executed: &mut u64,
     take: impl FnOnce(&Item),
 ) -> Progress {
     let step = |generator: &mut Generator, executed: &mut u64| {
         if generator.needs_frame || generator.reference {
             return Progress::Stopped;
         }
-        if run(code, generator, sent, (due, executed)).is_some()
+        if run::<DUE>(code, generator, sent, executed).is_some()
             && let Some(item) = &generator.item
         {
             take(item);
@@ -165,13 +162,14 @@ pub(super) fn resume(
 
 /// Runs a generator that waits in a `yield` to its next one. `None` at an
 /// instruction that needs the VM: the generator goes on from there, with its
-/// frame on the stack, and has its input already. With `due` it also stops
-/// there after an instruction that released an object with a destructor.
-pub(super) fn run(
+/// frame on the stack, and has its input already. `DUE`: a destructor is due
+/// somewhere, so it also stops before an instruction whose release would run
+/// one.
+fn run<const DUE: bool>(
     code: &CodeTable,
     generator: &mut Generator,
     sent: &Value,
-    (due, executed): (Option<&ObjectIds>, &mut u64),
+    executed: &mut u64,
 ) -> Option<()> {
     let State::Yielded(received) = &mut generator.state else {
         return None;
@@ -185,6 +183,9 @@ pub(super) fn run(
     // it, so clearing the destination directly has the same lifetime as
     // first duplicating the input and immediately dropping that copy.
     let destination = registers.get_mut(received.index())?;
+    if DUE && destination.as_ref().is_some_and(Value::release_runs_code) {
+        return None;
+    }
     if matches!(instructions.get(ip), Some(Instruction::Clear { reg }) if reg == received) {
         *destination = None;
         ip += 1;
@@ -198,6 +199,15 @@ pub(super) fn run(
         };
         let mut next = ip + 1;
         if let &Instruction::Yield { dst, key, value } = instruction {
+            // The element before this one goes now.
+            if DUE
+                && generator
+                    .item
+                    .as_ref()
+                    .is_some_and(|item| phera_value::releases_run_code([&item.key, &item.value]))
+            {
+                break None;
+            }
             let Some(key) = read_operand(key, registers) else {
                 break None;
             };
@@ -207,6 +217,9 @@ pub(super) fn run(
             *executed += 1;
             ip = next;
             break Some((dst, key, value.unwrap_or_default()));
+        }
+        if DUE && release_runs_code(instruction, registers) {
+            break None;
         }
         let complete = match *instruction {
             Instruction::IterNext { iter, value, end } => {
@@ -237,9 +250,6 @@ pub(super) fn run(
             *executed += 1;
             let backward = next <= ip;
             ip = next;
-            if due.is_some_and(ObjectIds::has_due) {
-                break None;
-            }
             if backward {
                 work += 1;
                 if work >= YIELD_AFTER_STEPS {
@@ -268,6 +278,71 @@ pub(super) fn run(
     } else {
         generator.state = State::Ready;
         None
+    }
+}
+
+/// Whether what one of the instructions that run in place gives up would run
+/// PHP code; the ones not listed here count as if it did.
+fn release_runs_code(
+    instruction: &Instruction,
+    registers: &crate::calls::registers::Tail<'_>,
+) -> bool {
+    use Instruction as I;
+    let runs = |register: Reg| {
+        let old = registers.get(register.index());
+        old.as_deref()
+            .and_then(Option::as_ref)
+            .is_some_and(Value::release_runs_code)
+    };
+    match *instruction {
+        I::LoadInt { dst, .. }
+        | I::LoadNull { dst }
+        | I::LoadBool { dst, .. }
+        | I::BuiltinUnary { dst, .. }
+        | I::NamespacedBuiltin { dst, .. }
+        | I::Unary { dst, .. }
+        | I::Move { dst, .. }
+        | I::Binary { dst, .. }
+        | I::BinaryInt { dst, .. }
+        | I::Cast { dst, .. }
+        | I::NewArray { dst, .. }
+        | I::ArrayKeyExists { dst, .. }
+        | I::FetchIndex { dst, .. } => runs(dst),
+        I::Assign { local, .. } | I::AssignTake { local, .. } => runs(local),
+        // `$all += [new Lock]` drops the elements that `$all` has already.
+        I::AssignOp { local, src, .. } | I::AssignOpTake { local, src, .. } => {
+            runs(local) || runs(src)
+        }
+        I::Clear { reg } => runs(reg),
+        I::IterNext { value, .. } => runs(value),
+        I::IterNextKeyed { key, value, .. } => runs(key) || runs(value),
+        // Two registers may hold the last two owners of one value.
+        I::ClearSet { registers: cleared } => {
+            let others = (0..RegisterSet::SPAN)
+                .filter(|&offset| cleared.others >> offset & 1 != 0)
+                .map(|offset| Reg(cleared.first.0 + 1 + offset));
+            let held: smallvec::SmallVec<[_; 8]> = std::iter::once(cleared.first)
+                .chain(others)
+                .filter_map(|register| registers.get(register.index()))
+                .collect();
+            phera_value::releases_run_code(held.iter().filter_map(|value| (**value).as_ref()))
+        }
+        // These release numbers and strings at most.
+        I::Nop
+        | I::Jump { .. }
+        | I::JumpIf { .. }
+        | I::JumpIfNot { .. }
+        | I::JumpIfNull { .. }
+        | I::JumpIfNotNull { .. }
+        | I::BinaryIntBranch { .. }
+        | I::BinaryIntBranchIf { .. }
+        | I::BinaryBranch { .. }
+        | I::BinaryBranchIf { .. }
+        | I::IncLocalJump { .. }
+        | I::IncDecLocal { .. }
+        | I::AppendLocal { .. }
+        | I::UnsetLocal { .. } => false,
+        _ => true,
     }
 }
 
