@@ -90,14 +90,14 @@ impl<const DUE: bool> Window<'_, DUE> {
     /// holds a value whose release would run PHP code.
     #[inline(always)]
     pub(crate) fn is_kept(&self, dst: usize) -> bool {
-        self.t[dst] == TAG_HEAP
-            && (dst < self.local_count as usize
-                && self
-                    .heap
-                    .get(self.v[dst] as usize)
-                    .and_then(Option::as_ref)
-                    .is_some_and(Value::is_reference)
-                || self.free_heap.keeps_slot(self.heap, self.v[dst]))
+        dst < self.local_count as usize
+            && self.t[dst] == TAG_HEAP
+            && self
+                .heap
+                .get(self.v[dst] as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(Value::is_reference)
+            || DUE && self.t[dst] == TAG_HEAP && self.free_heap.keeps_slot(self.heap, self.v[dst])
     }
 
     /// Writes a scalar into register `dst`, releasing the heap value it held.
@@ -1058,15 +1058,18 @@ fn dst_is_kept<const DUE: bool>(
     dst: usize,
     local_count: u8,
 ) -> bool {
-    let slot = fast_stack.bits[base + dst];
-    fast_stack.tags[base + dst] == TAG_HEAP
-        && (dst < local_count as usize
+    dst < local_count as usize
+        && fast_stack.tags[base + dst] == TAG_HEAP
+        && fast_stack
+            .heap
+            .get(fast_stack.bits[base + dst] as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(Value::is_reference)
+        || DUE
+            && fast_stack.tags[base + dst] == TAG_HEAP
             && fast_stack
-                .heap
-                .get(slot as usize)
-                .and_then(Option::as_ref)
-                .is_some_and(Value::is_reference)
-            || fast_stack.free_heap.keeps_slot(&fast_stack.heap, slot))
+                .free_heap
+                .keeps_slot(&fast_stack.heap, fast_stack.bits[base + dst])
 }
 
 /// The caller has verified the receiver, scope and frame budget. As for an
