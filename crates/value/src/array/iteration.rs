@@ -176,6 +176,15 @@ impl PhpArray {
         }
     }
 
+    /// The bytes of the string key at a physical position; `None` for an
+    /// integer key.
+    pub fn key_bytes_at(&self, pos: usize) -> Option<&[u8]> {
+        match &self.storage {
+            Storage::List(_) => None,
+            Storage::Map(map) => map.entries.get(pos)?.key.as_str_bytes(),
+        }
+    }
+
     /// Fetches the value at a physical position without copying its key.
     #[inline]
     pub fn value_at(&self, pos: usize) -> Option<&Value> {

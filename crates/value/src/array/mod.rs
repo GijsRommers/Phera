@@ -101,6 +101,40 @@ impl PhpArray {
         }
     }
 
+    /// Room for `capacity` entries of which `first` is the key of the first,
+    /// if there is one. A list that gets a string key is allocated again as
+    /// a map, so an array that starts with one is a map at once.
+    pub fn with_capacity_for_key(capacity: usize, first: Option<&Value>) -> Self {
+        let is_string_key = match first {
+            Some(Value::InternedStr(key)) => numeric_string_key(key.as_bytes()).is_none(),
+            Some(Value::String(key)) => numeric_string_key(key.as_bytes()).is_none(),
+            _ => false,
+        };
+        Self::with_capacity_for(capacity, is_string_key)
+    }
+
+    /// Room for `capacity` entries taken from this array: a map when this
+    /// array starts with a string key, as in [`Self::with_capacity_for_key`].
+    pub fn with_capacity_like(&self, capacity: usize) -> Self {
+        let is_string_key = match &self.storage {
+            Storage::List(_) => false,
+            Storage::Map(map) => map
+                .entries
+                .iter()
+                .find(|entry| entry.value.is_some())
+                .is_some_and(storage::Entry::has_string_key),
+        };
+        Self::with_capacity_for(capacity, is_string_key)
+    }
+
+    fn with_capacity_for(capacity: usize, is_string_key: bool) -> Self {
+        if is_string_key {
+            Self::with_map_capacity(capacity)
+        } else {
+            Self::with_capacity(capacity)
+        }
+    }
+
     /// Builds a packed list, reserving the caller's known length up front.
     pub fn from_values(values: impl IntoIterator<Item = Value>, capacity: usize) -> Self {
         let mut slots = Vec::with_capacity(capacity);
@@ -108,8 +142,9 @@ impl PhpArray {
         Self::from_list_slots(slots)
     }
 
-    /// The caller has established that every slot contains a value.
-    fn from_list_slots(slots: Vec<Option<Value>>) -> Self {
+    /// A list of these slots. The caller has established that every slot
+    /// contains a value.
+    pub fn from_list_slots(slots: Vec<Option<Value>>) -> Self {
         debug_assert!(slots.iter().all(Option::is_some));
         let has_next_free = !slots.is_empty();
         let next_free = slots.len() as i64;

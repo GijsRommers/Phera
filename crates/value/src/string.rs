@@ -251,6 +251,35 @@ impl PhpString {
         }))
     }
 
+    /// A string of `length` bytes that `fill` writes, starting from zeros:
+    /// the bytes go straight to where the string keeps them. `None` when the
+    /// memory for it cannot be had.
+    ///
+    /// ```
+    /// use phera_value::PhpString;
+    ///
+    /// let text = PhpString::filled(3, |bytes| bytes.copy_from_slice(b"abc"));
+    /// assert_eq!(text.unwrap().as_bytes(), b"abc");
+    /// ```
+    #[inline]
+    pub fn filled(length: usize, fill: impl FnOnce(&mut [u8])) -> Option<Self> {
+        let bytes = if length <= INLINE_CAPACITY {
+            let mut buffer = [0; INLINE_CAPACITY];
+            fill(&mut buffer[..length]);
+            Bytes::Inline {
+                len: length as u8,
+                buffer,
+            }
+        } else {
+            let mut vec = Vec::new();
+            vec.try_reserve_exact(length).ok()?;
+            vec.resize(length, 0);
+            fill(&mut vec);
+            Bytes::Heap(vec)
+        };
+        Some(Self::from_bytes(bytes))
+    }
+
     /// `left` followed by `right`, in one allocation when they fit inline.
     #[inline]
     pub fn concat(left: &[u8], right: &[u8]) -> Self {
