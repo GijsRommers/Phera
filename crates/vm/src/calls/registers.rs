@@ -243,29 +243,41 @@ impl Registers {
         self.top = start;
         values
     }
+    /// Moves the window from `start` to the end of `out`, whose buffer has
+    /// only empty slots past its end, as this one has: the slots change
+    /// places, so that nothing is dropped or looked at.
+    #[inline]
     pub(crate) fn detach(&mut self, start: usize, out: &mut Registers) -> Result<(), NativeError> {
-        if start > self.top {
+        let Some(count) = self.top.checked_sub(start) else {
             return Err(internal_error!("generator register window"));
-        }
+        };
         let dest = out.top;
-        out.grow_to(dest + self.top - start);
-        for i in start..self.top {
-            if let Some(value) = self.take_defined(i) {
-                out.put(dest + i - start, value);
-            }
-        }
+        out.grow_exact(dest + count);
+        out.slots[dest..dest + count].swap_with_slice(&mut self.slots[start..start + count]);
         self.top = start;
         Ok(())
     }
+    /// Moves the window that [`Registers::detach`] kept in `src` to the end.
+    #[inline]
     pub(crate) fn attach(&mut self, src: &mut Registers) {
-        let start = self.top;
-        self.grow_to(start + src.top);
-        for i in 0..src.top {
-            if let Some(value) = src.take_defined(i) {
-                self.put(start + i, value);
-            }
-        }
+        let (start, count) = (self.top, src.top);
+        self.grow_to(start + count);
+        debug_assert!(
+            self.slots[start..start + count].iter().all(Option::is_none),
+            "a slot past the end of the registers is defined"
+        );
+        self.slots[start..start + count].swap_with_slice(&mut src.slots[..count]);
         src.top = 0;
+    }
+    /// [`Registers::grow_to`] without room to spare: a detached window
+    /// keeps its size.
+    #[inline]
+    fn grow_exact(&mut self, end: usize) {
+        if self.slots.len() < end {
+            self.slots.reserve_exact(end - self.slots.len());
+            self.slots.resize(end, Slot::default());
+        }
+        self.top = self.top.max(end);
     }
     #[inline(always)]
     pub(crate) fn move_slot(&mut self, from: usize, to: usize) {

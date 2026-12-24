@@ -789,7 +789,7 @@ pub(crate) fn resolve_method_site_fast(
                 _ => SiteOutcome::Vm,
             },
             MethodKind::Native if class.name == "Closure" || class.name == "Generator" => {
-                SiteOutcome::Vm
+                crate::generators::MethodCall::site_outcome(class, table.extra(packed), site)
             }
             MethodKind::Native => match table.extra(packed) {
                 Some(extra) => match extra.method.body {

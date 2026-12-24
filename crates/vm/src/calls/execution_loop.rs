@@ -130,7 +130,7 @@ pub(crate) struct Machine<'a> {
     pub(crate) code: &'a CodeTable,
     pub(crate) classes: &'a mut ClassTable,
     pub(crate) stack: &'a mut CallStack,
-    pub(super) captures: &'a mut Vec<crate::closures::PendingCapture>,
+    pub(crate) captures: &'a mut Vec<crate::closures::PendingCapture>,
     pub(crate) registers: &'a mut Registers,
     pub(super) fast_stack: &'a mut Option<Box<crate::fast_tier::FastStack>>,
     /// Loop rounds and calls since the last hand-over.
@@ -139,9 +139,9 @@ pub(crate) struct Machine<'a> {
     skip_aot2: bool,
     /// Instructions run, for `Vm::executed_instructions`: counted by the
     /// loop only when `Vm::count_instructions` is set (`run`'s `COUNT`).
-    executed: u64,
+    pub(crate) executed: u64,
     /// The depth at which the function that native code called returns.
-    pub(super) stop: usize,
+    pub(crate) stop: usize,
     pub(crate) frame_limit: usize,
     /// The request's object ids, which say whether a destructor is due.
     pub(crate) ids: &'a phera_value::ObjectIds,
@@ -166,7 +166,7 @@ pub(crate) struct Machine<'a> {
         &'a std::rc::Rc<std::cell::RefCell<crate::reference_holders::ReferenceHolders>>,
     /// Active `finally` continuations for in-loop non-throwing `FinallyCall` /
     /// `FinallyReturn` / `FinallyDiscard` without exiting to `Vm::execute`.
-    pub(super) finally_stack: &'a mut Vec<crate::finally::SavedFinally>,
+    pub(crate) finally_stack: &'a mut Vec<crate::finally::SavedFinally>,
     /// The request's `__get`/`__set`/`__isset`/`__unset` recursion guards:
     /// a `__get` the loop enters pushes one, its return pops it (see
     /// `calls::fast_magic`).
@@ -183,13 +183,15 @@ pub(crate) struct Machine<'a> {
     pub(super) prop_sites: Option<(FunctionIndex, &'a [Cell<PropSite>])>,
     /// What decides whether `echo` in Tier 2 may collect its output; `None`
     /// under the debugger, which sees every write.
-    pub(super) echo: Option<crate::output::EchoGate<'a>>,
+    pub(crate) echo: Option<crate::output::EchoGate<'a>>,
     /// The method sites of the function the last method call ran in, kept
     /// as [`Machine::prop_sites`] is.
     pub(super) method_sites: Option<MethodSiteTables<'a>>,
     /// Explicit error staged by a native AOT [`CompiledBody`] before returning
     /// `CompiledExit::Unwind`.
     pub(crate) pending_error: Option<Box<NativeError>>,
+    /// What the generators of the request share, once it has made one.
+    pub(crate) generator_releases: Option<&'a std::rc::Rc<crate::generators::cleanup::Releases>>,
     /// The request's extension state, for a lean native call
     /// (`calls::lean_natives`).
     pub(super) reflection: Option<&'a crate::reflection::ReflectionCache>,
@@ -198,7 +200,7 @@ pub(crate) struct Machine<'a> {
     pub(super) ini_overrides: &'a crate::ini::IniOverrides,
     /// Whether lean native calls run here (see [`Machine::runs_lean`]).
     pub(super) lean: bool,
-    pub(super) count_instructions: bool,
+    pub(crate) count_instructions: bool,
 }
 
 /// A function's method call sites, their arguments and their records.
@@ -343,6 +345,7 @@ impl Vm {
                 prop_sites: None,
                 method_sites: None,
                 pending_error: None,
+                generator_releases: self.generator_releases.as_ref(),
                 reflection: self.reflection_cache.as_deref(),
                 state: &mut self.state,
                 ini_overrides: &self.ini_overrides,
@@ -1049,7 +1052,12 @@ impl<'a> Machine<'a> {
                 let slots = &mut self.registers.tail_mut(base);
                 match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
                     true => Step::Done(ip),
-                    false => self.next_reference(position, iter, (None, value), end),
+                    false => {
+                        match self.next_generated::<GUARDED>(position, iter, (None, value), end) {
+                            Step::Slow => self.next_reference(position, iter, (None, value), end),
+                            done => done,
+                        }
+                    }
                 }
             }
             Instruction::IterNextKeyed {
@@ -1590,6 +1598,15 @@ impl<'a> Machine<'a> {
                 *work = self.work;
                 step
             }
+            Instruction::Yield { .. }
+            | Instruction::YieldFrom { .. }
+            | Instruction::GeneratorStart
+            | Instruction::GeneratorReturn { .. } => {
+                self.work = *work;
+                let step = self.generator_step::<GUARDED>(*instruction, position);
+                *work = self.work;
+                step
+            }
             Instruction::InitStaticCall {
                 class,
                 method,
@@ -1814,7 +1831,7 @@ impl<'a> Machine<'a> {
         }
         match crate::iteration::keyed_step((key, value), end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => Step::Slow,
+            false => self.next_generated::<GUARDED>(position, iter, (Some(key), value), end),
         }
     }
 

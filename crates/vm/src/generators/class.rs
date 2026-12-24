@@ -120,14 +120,15 @@ fn debug_info(cx: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) ->
 }
 
 fn properties(
-    _: &mut dyn Context,
+    cx: &mut dyn Context,
     object: &Object,
     purpose: PropertyPurpose,
 ) -> Result<PhpArray, NativeError> {
     let mut properties = PhpArray::new();
-    if matches!(purpose, PropertyPurpose::Debug) {
-        let name = state(object, |generator| generator.name.clone())?;
-        properties.insert(ArrayKey::str("function"), name);
+    if matches!(purpose, PropertyPurpose::Debug)
+        && let Some(name) = cx.generator_ready(object, &GeneratorOperation::Name)
+    {
+        properties.insert(ArrayKey::str("function"), name?);
     }
     if matches!(purpose, PropertyPurpose::Serialize) {
         return Err(NativeError::throw(

@@ -529,6 +529,9 @@ pub(crate) enum SiteOutcome {
     /// (`$class->getConstructor()`): the batch loop calls it at the site
     /// (`crate::calls::native_sites`).
     Sync,
+    /// A method of a generator that the loop answers or resumes the
+    /// generator for (`crate::generators::looped`).
+    Generator(crate::generators::MethodCall),
     /// Any other native method: the general sequence that follows prepares
     /// and calls it.
     Native,

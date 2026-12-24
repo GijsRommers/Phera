@@ -371,7 +371,7 @@ impl Machine<'_> {
 
     /// `IterNext` over an array snapshot in a frame with a loop running.
     #[inline(always)]
-    pub(crate) fn aot_iter_next(
+    pub(crate) fn aot_iter_next<const GUARDED: bool>(
         &mut self,
         position: Position,
         (iter, value, end): (IterId, Reg, Target),
@@ -386,7 +386,7 @@ impl Machine<'_> {
         let slots = &mut self.registers.tail_mut(position.frame.base());
         match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
             true => Step::Done(ip),
-            false => Step::Slow,
+            false => self.next_generated::<GUARDED>(position, iter, (None, value), end),
         }
     }
 

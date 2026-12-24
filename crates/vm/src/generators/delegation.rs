@@ -45,6 +45,20 @@ pub(crate) fn not_delegable() -> NativeError {
     NativeError::error("Can use \"yield from\" only with arrays and Traversables")
 }
 
+/// The next element of an array that `yield from` walks.
+pub(super) fn next_array_item(values: &PhpArray, position: &mut Option<usize>) -> Option<Item> {
+    let index = (*position)?;
+    *position = values.next_position(index);
+    values.entry_at(index).map(|(key, value)| Item {
+        key: match key {
+            ArrayKey::Int(key) => Value::Int(key),
+            ArrayKey::Interned(key) => Value::InternedStr(key),
+            ArrayKey::String(key) => Value::String(key),
+        },
+        value: value.clone(),
+    })
+}
+
 pub(super) enum CursorPosition {
     First,
     Next,
@@ -78,20 +92,7 @@ impl Vm {
         delegate: &mut Delegate,
     ) -> Result<Option<Item>, NativeError> {
         match delegate {
-            Delegate::Array { values, position } => {
-                let Some(index) = *position else {
-                    return Ok(None);
-                };
-                *position = values.next_position(index);
-                Ok(values.entry_at(index).map(|(key, value)| Item {
-                    key: match key {
-                        ArrayKey::Int(key) => Value::Int(key),
-                        ArrayKey::Interned(key) => Value::InternedStr(key),
-                        ArrayKey::String(key) => Value::String(key),
-                    },
-                    value: value.clone(),
-                }))
-            }
+            Delegate::Array { values, position } => Ok(next_array_item(values, position)),
             Delegate::Cursor { cursor, operation } => {
                 if matches!(operation, CursorPosition::Next) {
                     cursor.step(self, IteratorStep::Advance).await?;

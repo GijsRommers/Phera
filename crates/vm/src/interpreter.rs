@@ -160,7 +160,10 @@ impl Vm {
                         Box::pin(self.drain_released_generators()).await?;
                     }
                     self.generator_suspension = suspension;
-                    return Ok(phera_value::Value::Null);
+                    if !self.runs_looped_generator() {
+                        return Ok(phera_value::Value::Null);
+                    }
+                    self.land_suspension()?;
                 }
                 BatchExit::Yield => tokio::task::yield_now().await,
                 BatchExit::Handlers => {}

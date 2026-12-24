@@ -10,15 +10,18 @@
 
 use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::{GeneratorOperation, NativeError, NativeResult, traversal::IteratorStep};
-use phera_value::{Object, Value};
+use phera_value::{Object, ObjectIds, Value};
 
 use crate::{
     Vm,
     calls::execution_loop::YIELD_AFTER_STEPS,
+    code_table::CodeTable,
     fast::{ScalarStep, clear_set, scalar_step},
+    fast_values::value_step_on_window,
+    iteration::{keyed_step, snapshot_step},
 };
 
-use super::{Generator, State, state};
+use super::{Generator, Item, State, delegation::Delegate, state};
 
 pub(crate) type Element = (Value, Option<Value>);
 
@@ -99,86 +102,177 @@ impl Vm {
     fn run_in_place(&mut self, generator: &mut Generator, sent: &Value) -> Option<()> {
         // While a destructor is due somewhere, a simple instruction may
         // release its object: the regular driver, whose loop looks, runs.
-        if generator.reference || self.object_ids.has_due() {
+        if generator.reference || generator.needs_frame || self.object_ids.has_due() {
             return None;
         }
-        let State::Yielded(frame, received) = &mut generator.state else {
-            return None;
+        run(
+            &self.code,
+            generator,
+            sent,
+            (Some(&self.object_ids), &mut self.executed_instructions),
+        )
+    }
+}
+
+/// How far a generator came without its frame on the stack.
+pub(super) enum Progress {
+    /// To its next `yield`.
+    Yielded,
+    /// To an instruction that needs the frame, or not at all.
+    Stopped,
+}
+
+/// Lets a generator, or the one it delegates to, go on in place. `take` gets
+/// the element that it yields.
+#[inline]
+pub(super) fn resume(
+    code: &CodeTable,
+    object: &Object,
+    sent: &Value,
+    (due, executed): (Option<&ObjectIds>, &mut u64),
+    take: impl FnOnce(&Item),
+) -> Progress {
+    let step = |generator: &mut Generator, executed: &mut u64| {
+        if generator.needs_frame || generator.reference {
+            return Progress::Stopped;
+        }
+        if run(code, generator, sent, (due, executed)).is_some()
+            && let Some(item) = &generator.item
+        {
+            take(item);
+            return Progress::Yielded;
+        }
+        Progress::Stopped
+    };
+    state(object, |generator| {
+        let progress = match &generator.state {
+            State::Yielded(_) => step(generator, executed),
+            State::Delegating(_, Delegate::Generator(_)) => match generator.delegation_leaf() {
+                Some(leaf) => {
+                    state(&leaf, |leaf| step(leaf, executed)).unwrap_or(Progress::Stopped)
+                }
+                None => Progress::Stopped,
+            },
+            _ => Progress::Stopped,
         };
-        let instructions = self.code.instructions(frame.frame.function);
-        let mut ip = frame.frame.ip();
-        let registers = &mut frame.local_registers()?;
-        let mut work = 0;
-        let mut executed = 0;
-        // A yield statement discards the send result. The caller still owns
-        // it, so clearing the destination directly has the same lifetime as
-        // first duplicating the input and immediately dropping that copy.
-        let destination = registers.get_mut(received.index())?;
-        if matches!(instructions.get(ip), Some(Instruction::Clear { reg }) if reg == received) {
-            *destination = None;
-            ip += 1;
-            executed += 1;
-        } else {
-            *destination = Some(crate::fast::duplicate(sent));
+        if matches!(progress, Progress::Yielded) {
+            generator.first_yield = false;
         }
-        let yielded = loop {
-            let Some(instruction) = instructions.get(ip) else {
-                break None;
-            };
-            let mut next = ip + 1;
-            if let &Instruction::Yield { dst, key, value } = instruction {
-                let Some(key) = read_operand(key, registers) else {
-                    break None;
-                };
-                let Some(value) = read_operand(value, registers) else {
-                    break None;
-                };
-                if self.generator_releases_pending() {
-                    break None;
-                }
-                executed += 1;
-                ip = next;
-                break Some((dst, key, value.unwrap_or_default()));
-            }
-            if scalar_step::<false, _>(instruction, registers, &mut next) == ScalarStep::Complete {
-                executed += 1;
-                let backward = next <= ip;
-                ip = next;
-                if backward {
-                    work += 1;
-                    if work >= YIELD_AFTER_STEPS {
-                        break None;
-                    }
-                }
-                continue;
-            }
-            if let &Instruction::ClearSet { registers: cleared } = instruction {
-                if clear_set::<false, _>(cleared, registers, &mut next) != ScalarStep::Complete {
-                    break None;
-                }
-                executed += 1;
-                ip = next;
-                continue;
-            }
+        progress
+    })
+    .unwrap_or(Progress::Stopped)
+}
+
+/// Runs a generator that waits in a `yield` to its next one. `None` at an
+/// instruction that needs the VM: the generator goes on from there, with its
+/// frame on the stack, and has its input already. With `due` it also stops
+/// there after an instruction that released an object with a destructor.
+pub(super) fn run(
+    code: &CodeTable,
+    generator: &mut Generator,
+    sent: &Value,
+    (due, executed): (Option<&ObjectIds>, &mut u64),
+) -> Option<()> {
+    let State::Yielded(received) = &mut generator.state else {
+        return None;
+    };
+    let instructions = code.instructions(generator.activation.frame.function);
+    let mut ip = generator.activation.frame.ip();
+    let (registers, iterators) = generator.activation.window()?;
+    let registers = &mut { registers };
+    let mut work = 0;
+    // A yield statement discards the send result. The caller still owns
+    // it, so clearing the destination directly has the same lifetime as
+    // first duplicating the input and immediately dropping that copy.
+    let destination = registers.get_mut(received.index())?;
+    if matches!(instructions.get(ip), Some(Instruction::Clear { reg }) if reg == received) {
+        *destination = None;
+        ip += 1;
+        *executed += 1;
+    } else {
+        *destination = Some(crate::fast::duplicate(sent));
+    }
+    let yielded = loop {
+        let Some(instruction) = instructions.get(ip) else {
             break None;
         };
-        self.executed_instructions += executed;
-        frame.frame.set_ip(ip);
-        if let Some((destination, key, value)) = yielded {
-            *received = destination;
-            generator.publish(key, value);
-            Some(())
-        } else {
-            let old = std::mem::replace(&mut generator.state, State::Running);
-            if let State::Yielded(frame, _) = old {
-                generator.state = State::Ready(frame);
-            }
-            None
+        let mut next = ip + 1;
+        if let &Instruction::Yield { dst, key, value } = instruction {
+            let Some(key) = read_operand(key, registers) else {
+                break None;
+            };
+            let Some(value) = read_operand(value, registers) else {
+                break None;
+            };
+            *executed += 1;
+            ip = next;
+            break Some((dst, key, value.unwrap_or_default()));
         }
+        let complete = match *instruction {
+            Instruction::IterNext { iter, value, end } => {
+                snapshot_step(iter, value, end, iterators, registers, &mut next)
+            }
+            Instruction::IterNextKeyed {
+                iter,
+                key,
+                value,
+                end,
+            } => iterators.get_mut(iter.0).is_some_and(|running| {
+                keyed_step((key, value), end, running, registers, &mut next)
+            }),
+            Instruction::ClearSet { registers: cleared } => {
+                clear_set::<false, _>(cleared, registers, &mut next) == ScalarStep::Complete
+            }
+            _ => {
+                scalar_step::<false, _>(instruction, registers, &mut next) == ScalarStep::Complete
+                    || {
+                        let (step, after) =
+                            value_step_on_window::<false>(instruction, registers, ip + 1);
+                        next = after;
+                        step == ScalarStep::Complete
+                    }
+            }
+        };
+        if complete {
+            *executed += 1;
+            let backward = next <= ip;
+            ip = next;
+            if due.is_some_and(ObjectIds::has_due) {
+                break None;
+            }
+            if backward {
+                work += 1;
+                if work >= YIELD_AFTER_STEPS {
+                    break None;
+                }
+            }
+            continue;
+        }
+        // A body with other work than this between its yields will meet it
+        // again on the next round. The start of a loop runs once for many.
+        if !matches!(
+            instruction,
+            Instruction::GeneratorReturn { .. }
+                | Instruction::IterStart { .. }
+                | Instruction::IterEnd { .. }
+        ) {
+            generator.needs_frame = true;
+        }
+        break None;
+    };
+    generator.activation.frame.set_ip(ip);
+    if let Some((destination, key, value)) = yielded {
+        *received = destination;
+        generator.publish(key, value);
+        Some(())
+    } else {
+        generator.state = State::Ready;
+        None
     }
 }
 
 /// Absent operands are distinct from operands referring to an undefined local.
+#[inline(always)]
 fn read_operand(
     operand: Option<Reg>,
     registers: &crate::calls::registers::Tail<'_>,
