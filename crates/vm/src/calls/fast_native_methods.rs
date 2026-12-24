@@ -434,6 +434,11 @@ impl Vm {
     }
 }
 
+fn has_destructor(class: &crate::classes::Class) -> bool {
+    let magic = class.magic.as_ref();
+    magic.is_some_and(|magic| magic.destruct.is_some())
+}
+
 pub(crate) struct QuietEnv<'a> {
     pub(super) native: super::lean_natives::LoopEnv<'a>,
     pub(super) code: &'a crate::code_table::CodeTable,
@@ -496,6 +501,11 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         class: u32,
         arguments: phera_extension_api::reflection::ConstructionArguments<'_>,
     ) -> Option<Value> {
+        // The first object with a destructor has to be made outside the
+        // loop, so that the next batch looks for due destructors.
+        if has_destructor(self.classes.by_number(class)?) {
+            return None;
+        }
         let state = self.native.request_state();
         crate::reflection::construct_plain((self.code, self.classes, state), class, arguments)
     }
@@ -557,10 +567,7 @@ impl QuietEnv<'_> {
         if class.is_abstract
             || class.is_throwable
             || class.property_template.is_none()
-            || class
-                .magic
-                .as_ref()
-                .is_some_and(|magic| magic.destruct.is_some())
+            || has_destructor(&class)
             || class
                 .defaults
                 .iter()
