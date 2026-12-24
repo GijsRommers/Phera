@@ -273,6 +273,8 @@ impl Vm {
         let sent = call.sent as usize;
         let window = &self.registers.values(call.base(), sent)[..];
         let name = entry.map(|entry| entry.name);
+        let ends_in_php =
+            self.object_ids.has_due() && phera_value::releases_run_code(window.iter().flatten());
         let mut sort = None;
         let (kind, callback, input, second, carry) = match (name, window) {
             (None, [Some(callback), Some(Value::Array(input))])
@@ -344,11 +346,13 @@ impl Vm {
         let Ok(callee) = self.resolve_callable(&callback) else {
             return Ok(None);
         };
-        if matches!(
-            kind,
-            Kind::Map | Kind::Filter(FilterArguments::Value) | Kind::Reduce | Kind::Stepped
-        ) && let Some(result) =
-            self.binary_loop(&callee, kind, &input, &carry, sort.as_ref().map(|s| s.0))
+        if !ends_in_php
+            && matches!(
+                kind,
+                Kind::Map | Kind::Filter(FilterArguments::Value) | Kind::Reduce | Kind::Stepped
+            )
+            && let Some(result) =
+                self.binary_loop(&callee, kind, &input, &carry, sort.as_ref().map(|s| s.0))
         {
             let result = if let Some((_, variable)) = &sort {
                 *variable
@@ -462,8 +466,7 @@ impl Vm {
         use crate::classes::{Invocation, MethodBody};
         use crate::closures::{ClosureOrigin, ClosureState};
 
-        if self.object_ids.has_due()
-            || self.debugger.is_some()
+        if self.debugger.is_some()
             || self.count_instructions
             || self.call_stack.depth() >= self.frame_limit
             || input.len() > super::execution_loop::YIELD_AFTER_STEPS

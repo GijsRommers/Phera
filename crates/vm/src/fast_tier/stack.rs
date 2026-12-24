@@ -63,13 +63,51 @@ pub(crate) struct FastScratch {
     pub(crate) echo_open: bool,
 }
 
+/// The vacant slots of [`FastStack::heap`], and whether a release has to be
+/// looked at first.
+///
+/// `DUE`: some live object has its destructor due. Tier 2 makes no such
+/// object, so that holds for as long as it runs, and it has a copy for each
+/// case, as the interpreter's loop does.
+#[derive(Default)]
+pub(crate) struct FreeSlots<const DUE: bool> {
+    slots: Vec<u32>,
+}
+
+impl<const DUE: bool> FreeSlots<DUE> {
+    #[inline(always)]
+    pub(crate) fn pop(&mut self) -> Option<u32> {
+        self.slots.pop()
+    }
+
+    #[inline(always)]
+    pub(crate) fn push(&mut self, slot: u32) {
+        self.slots.push(slot);
+    }
+
+    /// Whether releasing `value` would run PHP code: then the op leaves
+    /// Tier 2, with nothing done, and the interpreter releases it.
+    #[inline(always)]
+    pub(crate) fn keeps(&self, value: &Option<Value>) -> bool {
+        DUE && value.as_ref().is_some_and(Value::release_runs_code)
+    }
+
+    /// The same for a value in the heap.
+    #[inline(always)]
+    pub(crate) fn keeps_slot(&self, heap: &[Option<Value>], slot: u64) -> bool {
+        DUE && heap
+            .get(slot as usize)
+            .is_some_and(|value| self.keeps(value))
+    }
+}
+
 /// Reusable per-VM Tier-2 register and frame storage. Lazily boxed inside
 /// `Vm::fast_stack` (`None` on every HTTP request and non-Tier-2 script).
-pub(crate) struct FastStack {
+pub(crate) struct FastStack<const DUE: bool = false> {
     pub(crate) tags: Vec<u8>,
     pub(crate) bits: Vec<u64>,
     pub(crate) heap: Vec<Option<Value>>,
-    pub(crate) free_heap: Vec<u32>,
+    pub(crate) free_heap: FreeSlots<DUE>,
     pub(crate) frames: Vec<FastFrame>,
     /// Reusable flat raw-`i64` register stack for `int_rec::run_int_rec`.
     pub(crate) rec_regs: Vec<i64>,
@@ -79,13 +117,13 @@ pub(crate) struct FastStack {
     pub(crate) scratch: FastScratch,
 }
 
-impl FastStack {
+impl<const DUE: bool> FastStack<DUE> {
     pub(crate) fn new() -> Self {
         Self {
             tags: Vec::new(),
             bits: Vec::new(),
             heap: Vec::new(),
-            free_heap: Vec::new(),
+            free_heap: FreeSlots::default(),
             frames: Vec::new(),
             rec_regs: Vec::new(),
             rec_frames: Vec::new(),
@@ -174,6 +212,38 @@ impl FastStack {
         val
     }
 
+    /// The same storage for the other copy of Tier 2.
+    #[inline]
+    pub(crate) fn with_due<const NOW: bool>(self) -> FastStack<NOW> {
+        FastStack {
+            tags: self.tags,
+            bits: self.bits,
+            heap: self.heap,
+            free_heap: FreeSlots {
+                slots: self.free_heap.slots,
+            },
+            frames: self.frames,
+            rec_regs: self.rec_regs,
+            rec_frames: self.rec_frames,
+            scratch: self.scratch,
+        }
+    }
+
+    /// Whether giving up what these registers hold, and `others` with it,
+    /// would run PHP code.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn release_runs_code<'a>(
+        &'a self,
+        registers: impl Iterator<Item = usize>,
+        others: impl Iterator<Item = &'a Value>,
+    ) -> bool {
+        let held = registers
+            .filter(|&register| self.tags[register] == TAG_HEAP)
+            .filter_map(|register| self.heap.get(self.bits[register] as usize)?.as_ref());
+        phera_value::releases_run_code(held.chain(others))
+    }
+
     /// Clear all state after leaving `FastVm` (return or deopt).
     #[inline]
     pub(crate) fn reset(&mut self) {
@@ -183,7 +253,7 @@ impl FastStack {
         }
         if !self.heap.is_empty() {
             self.heap.clear();
-            self.free_heap.clear();
+            self.free_heap.slots.clear();
         }
     }
 

@@ -8,7 +8,7 @@
 //! instruction that needs the VM, the normal resume path installs the frame
 //! at that instruction, with the input to the preceding yield already bound.
 
-use phera_bytecode::{Instruction, Reg};
+use phera_bytecode::{Instruction, Reg, RegisterSet};
 use phera_extension_api::{GeneratorOperation, NativeError, NativeResult, traversal::IteratorStep};
 use phera_value::{Object, Value};
 
@@ -75,14 +75,14 @@ impl Vm {
         match state(object, |generator| {
             if let Some(leaf) = generator.delegation_leaf() {
                 let outcome = state(&leaf, |leaf| {
-                    self.run_in_place(leaf, sent).map(|()| result(leaf))
+                    self.resume_window(leaf, sent).map(|()| result(leaf))
                 })?;
                 if outcome.is_some() {
                     generator.first_yield = false;
                 }
                 return Ok(outcome);
             }
-            Ok(self.run_in_place(generator, sent).map(|()| {
+            Ok(self.resume_window(generator, sent).map(|()| {
                 generator.first_yield = false;
                 result(generator)
             }))
@@ -94,12 +94,24 @@ impl Vm {
         }
     }
 
+    #[inline]
+    fn resume_window(&mut self, generator: &mut Generator, sent: &Value) -> Option<()> {
+        match self.object_ids.has_due() {
+            true => self.run_in_place::<true>(generator, sent),
+            false => self.run_in_place::<false>(generator, sent),
+        }
+    }
+
     /// The cached delegate can be shared. It qualifies only while it still has
     /// a local yield; finishing or delegating again requires the iterative driver.
-    fn run_in_place(&mut self, generator: &mut Generator, sent: &Value) -> Option<()> {
-        // While a destructor is due somewhere, a simple instruction may
-        // release its object: the regular driver, whose loop looks, runs.
-        if generator.reference || self.object_ids.has_due() {
+    /// `DUE`: a destructor is due somewhere, so an instruction whose release
+    /// would run one is left to the regular driver.
+    fn run_in_place<const DUE: bool>(
+        &mut self,
+        generator: &mut Generator,
+        sent: &Value,
+    ) -> Option<()> {
+        if generator.reference {
             return None;
         }
         let State::Yielded(frame, received) = &mut generator.state else {
@@ -114,6 +126,9 @@ impl Vm {
         // it, so clearing the destination directly has the same lifetime as
         // first duplicating the input and immediately dropping that copy.
         let destination = registers.get_mut(received.index())?;
+        if DUE && destination.as_ref().is_some_and(Value::release_runs_code) {
+            return None;
+        }
         if matches!(instructions.get(ip), Some(Instruction::Clear { reg }) if reg == received) {
             *destination = None;
             ip += 1;
@@ -139,6 +154,9 @@ impl Vm {
                 executed += 1;
                 ip = next;
                 break Some((dst, key, value.unwrap_or_default()));
+            }
+            if DUE && release_runs_code(instruction, registers) {
+                break None;
             }
             if scalar_step::<false, _>(instruction, registers, &mut next) == ScalarStep::Complete {
                 executed += 1;
@@ -175,6 +193,63 @@ impl Vm {
             }
             None
         }
+    }
+}
+
+/// Whether what one of the instructions `scalar_step` and `clear_set` know
+/// gives up would run PHP code.
+fn release_runs_code(
+    instruction: &Instruction,
+    registers: &crate::calls::registers::Tail<'_>,
+) -> bool {
+    use Instruction as I;
+    let runs = |register: Reg| {
+        let old = registers.get(register.index());
+        old.as_deref()
+            .and_then(Option::as_ref)
+            .is_some_and(Value::release_runs_code)
+    };
+    match *instruction {
+        I::LoadInt { dst, .. }
+        | I::LoadNull { dst }
+        | I::LoadBool { dst, .. }
+        | I::BuiltinUnary { dst, .. }
+        | I::NamespacedBuiltin { dst, .. }
+        | I::Unary { dst, .. }
+        | I::Move { dst, .. }
+        | I::Binary { dst, .. }
+        | I::BinaryInt { dst, .. } => runs(dst),
+        I::Assign { local, .. } | I::AssignTake { local, .. } => runs(local),
+        I::Clear { reg } => runs(reg),
+        // Two registers may hold the last two owners of one value.
+        I::ClearSet { registers: cleared } => {
+            let others = (0..RegisterSet::SPAN)
+                .filter(|&offset| cleared.others >> offset & 1 != 0)
+                .map(|offset| Reg(cleared.first.0 + 1 + offset));
+            let held: smallvec::SmallVec<[_; 8]> = std::iter::once(cleared.first)
+                .chain(others)
+                .filter_map(|register| registers.get(register.index()))
+                .collect();
+            phera_value::releases_run_code(held.iter().filter_map(|value| (**value).as_ref()))
+        }
+        // These release numbers and strings at most.
+        I::Nop
+        | I::Jump { .. }
+        | I::JumpIf { .. }
+        | I::JumpIfNot { .. }
+        | I::JumpIfNull { .. }
+        | I::JumpIfNotNull { .. }
+        | I::BinaryIntBranch { .. }
+        | I::BinaryIntBranchIf { .. }
+        | I::BinaryBranch { .. }
+        | I::BinaryBranchIf { .. }
+        | I::AssignOp { .. }
+        | I::AssignOpTake { .. }
+        | I::IncLocalJump { .. }
+        | I::IncDecLocal { .. }
+        | I::AppendLocal { .. }
+        | I::UnsetLocal { .. } => false,
+        _ => true,
     }
 }
 

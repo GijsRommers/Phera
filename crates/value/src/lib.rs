@@ -16,6 +16,7 @@ mod lazy_object;
 mod object;
 mod ops;
 mod properties;
+mod release_check;
 mod scalar;
 pub mod stack;
 mod string;
@@ -57,6 +58,7 @@ pub use ops::{
     try_identical_leaf, unary_plus,
 };
 pub use properties::{DeferredProperty, Properties, PropertyLayout};
+pub use release_check::releases_run_code;
 pub use scalar::{Double, Flag};
 pub use string::{PhpString, StringBuilder, TextKind};
 pub use value::{Value, ValueRef};

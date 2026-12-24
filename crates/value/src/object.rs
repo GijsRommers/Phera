@@ -427,6 +427,15 @@ impl Object {
         }
     }
 
+    /// Whether overwriting declared slot `slot` would run PHP code, because the
+    /// value it holds goes.
+    pub fn slot_release_runs_code(&self, slot: usize) -> bool {
+        let Ok(properties) = self.properties.try_borrow() else {
+            return true;
+        };
+        properties.slot(slot).is_some_and(Value::release_runs_code)
+    }
+
     /// Increment or decrement an integer declared property slot in place.
     #[inline(always)]
     pub fn inc_dec_slot_int_fast(&self, slot: usize, delta: i64, post: bool) -> Option<i64> {

@@ -410,6 +410,11 @@ impl Registers {
         }
     }
 
+    /// The value in one slot, if there is one.
+    #[inline(always)]
+    pub(crate) fn value_at(&self, index: usize) -> Option<&phera_value::Value> {
+        self.slots.get(index)?.as_ref()
+    }
     #[inline(always)]
     pub(crate) fn slot_at(&self, index: usize) -> Option<Operand<'_>> {
         self.slots.get(index).map(Operand)
