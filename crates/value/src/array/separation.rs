@@ -36,7 +36,7 @@ impl Clone for PhpArray {
             storage,
             next_free: self.next_free,
             dead: self.dead,
-            pos: self.pos,
+            pos: self.copied_pointer(),
             list_start: self.list_start,
             has_next_free: self.has_next_free,
         }
@@ -143,7 +143,7 @@ impl PhpArray {
             storage,
             next_free: self.next_free,
             dead: self.dead,
-            pos: self.pos,
+            pos: self.copied_pointer(),
             list_start: self.list_start,
             has_next_free: self.has_next_free,
         }

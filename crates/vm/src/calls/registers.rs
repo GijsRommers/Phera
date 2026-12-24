@@ -78,7 +78,7 @@ impl Vm {
     }
 
     /// Only replacing a whole subject restarts foreach; array copy-on-write keeps its cursor.
-    pub(crate) fn restart_subject_iterators(&mut self, register: Reg) {
+    pub(crate) fn restart_subject_iterators(&mut self, register: Reg, value: &Value) {
         let Some(frame) = self.current() else {
             return;
         };
@@ -87,6 +87,11 @@ impl Vm {
         }
         let slots = self.registers.window(frame.base(), frame.count());
         if let Some(Some(subject)) = slots.get(register.index()).as_deref() {
+            if let Value::Reference(cell) = subject
+                && crate::iterators::is_held(cell, value)
+            {
+                return;
+            }
             let iterators = self.call_stack.current_iterators_mut();
             iterators.restart_for(subject, slots);
         }
@@ -212,6 +217,9 @@ impl Registers {
     /// ([`phera_value::Unreleased`]).
     #[cold]
     pub(crate) fn release_frame(&mut self, ids: &ObjectIds, start: usize, base: usize) {
+        if !ids.has_due() && !ids.has_doomed() {
+            return self.release_returned(start, base);
+        }
         let mut order = (base..self.top).chain(start..base);
         while let Some(index) = order.next() {
             let Some(value) = self.take_defined(index) else {

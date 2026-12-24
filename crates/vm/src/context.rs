@@ -432,6 +432,22 @@ impl Context for Vm {
             .is_ok_and(|key| object.has(&key))
     }
 
+    fn assign_reference(
+        &mut self,
+        reference: &std::rc::Rc<std::cell::RefCell<Value>>,
+        value: Value,
+    ) -> Result<(), NativeError> {
+        let value = self.check_reference_assignment(reference, value)?;
+        *reference
+            .try_borrow_mut()
+            .map_err(|_| internal_error!("borrowed reference"))? = value;
+        Ok(())
+    }
+
+    fn to_object(&mut self, value: Value) -> phera_extension_api::NativeResult {
+        self.cast_to_object(value)
+    }
+
     fn column_property(
         &mut self,
         object: &std::rc::Rc<phera_value::Object>,

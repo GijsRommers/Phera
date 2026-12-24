@@ -297,10 +297,7 @@ impl Vm {
                 .downcast_ref::<crate::classes::Class>()
             && let Some(property) = class.default_keyed(&key, |property| property.ty.is_some())
         {
-            return Err(NativeError::error(format!(
-                "Typed property {}::${name} must not be accessed before initialization",
-                phera_value::class_display_name(&property.declaring)
-            )));
+            return Err(uninitialized_error(&property.declaring, name));
         }
         if missing == Missing::Warn {
             self.warn(format!(
@@ -510,4 +507,12 @@ enum NamedStatic {
     Found(std::rc::Rc<crate::classes::Class>, String),
     /// The class is not declared yet: the string path autoloads it.
     NotDeclared,
+}
+
+/// `class C { public int $n; }`: reading `$n` before it has a value.
+pub(crate) fn uninitialized_error(declaring: &str, name: &str) -> NativeError {
+    NativeError::error(format!(
+        "Typed property {}::${name} must not be accessed before initialization",
+        phera_value::class_display_name(declaring)
+    ))
 }

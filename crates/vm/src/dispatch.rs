@@ -167,7 +167,13 @@ impl Vm {
                     }
                     return Err(thrown);
                 }
-                let value = self.settled_binary(op, left, right).await?;
+                let value = match self.settled_binary(op, left, right).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let stored = self.raw_local(local);
+                        return Err(self.failed_element_update(&stored, op, error));
+                    }
+                };
                 self.assign_local(local, value)?;
                 if matches!(instruction, Instruction::AssignOpTake { .. }) {
                     self.clear_local(src)?;
@@ -175,7 +181,7 @@ impl Vm {
             }
             Instruction::Assign { local, src } => {
                 let value = self.coerce_stringable(self.get(src)).await?;
-                self.restart_subject_iterators(local);
+                self.restart_subject_iterators(local, &value);
                 self.assign_local(local, value.clone())?;
                 self.set_cast_assignment_result(src, value);
             }

@@ -209,7 +209,7 @@ impl Vm {
             self.set(register, value);
             return Ok(());
         }
-        self.restart_subject_iterators(register);
+        self.restart_subject_iterators(register, &value);
         self.assign_local(register, value)
     }
 

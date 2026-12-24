@@ -244,7 +244,17 @@ async fn convert_type(context: &mut dyn Context, arguments: Vec<Value>) -> Nativ
     let converted = match name.as_slice() {
         b"int" | b"integer" => Value::Int(to_int(&current, context.diagnostics())?),
         b"float" | b"double" => Value::Float(to_float(&current, context.diagnostics())?),
-        b"string" => Value::String(context.stringify(&current).await?),
+        b"string" => match context.stringify(&current).await {
+            Ok(string) => Value::String(string),
+            Err(error) => {
+                // The exception's trace shows the object, not what follows.
+                let error = context.native_call_error("settype", arguments, error);
+                // The variable is an empty string when `__toString()` throws.
+                // A type that refuses it leaves the variable as it was.
+                let _ = context.assign_reference(variable, Value::from(""));
+                return Err(error);
+            }
+        },
         b"array" => Value::from(to_array(&current, context.diagnostics())),
         b"bool" | b"boolean" => Value::Bool(cast_to_bool(&current, context.diagnostics())),
         b"null" => {
@@ -253,12 +263,7 @@ async fn convert_type(context: &mut dyn Context, arguments: Vec<Value>) -> Nativ
             }
             Value::Null
         }
-        b"object" if current.is_object() => current,
-        b"object" => {
-            return Err(NativeError::error(
-                "settype(): Converting to object is not supported yet",
-            ));
-        }
+        b"object" => context.to_object(current)?,
         b"resource" => {
             return Err(NativeError::value_error("Cannot convert to resource type"));
         }
@@ -268,6 +273,6 @@ async fn convert_type(context: &mut dyn Context, arguments: Vec<Value>) -> Nativ
             ));
         }
     };
-    *variable.borrow_mut() = converted;
+    context.assign_reference(variable, converted)?;
     Ok(Value::Bool(true))
 }

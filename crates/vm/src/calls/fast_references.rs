@@ -262,7 +262,7 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        if position.frame.has_iterators() {
+        if position.frame.has_iterators() && !crate::iterators::is_held(&cell, &old) {
             let subject = Value::Reference(cell);
             let count = self.code.facts(position.frame.function).registers as usize;
             let registers = self.registers.window(position.frame.base(), count);

@@ -96,6 +96,7 @@ mod exceptions;
 mod execution_time;
 mod extract;
 mod failed_construction;
+mod failed_updates;
 mod fast;
 mod fast_tier;
 mod fast_values;

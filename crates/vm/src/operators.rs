@@ -2,7 +2,7 @@
 
 use crate::calls::execution_loop::BatchExit;
 use phera_bytecode::{BinaryOp, CastKind, IncDec, Instruction, Reg, UnaryOp};
-use phera_extension_api::{Context, NativeError, PropertyPurpose};
+use phera_extension_api::{Context, NativeError, NativeResult, PropertyPurpose};
 use phera_value::{StringComparisonStep, Value, to_string_value};
 
 use crate::integer_arithmetic::{OverflowOperation, overflow_value};
@@ -436,36 +436,7 @@ impl Vm {
                 _ => phera_value::to_array(&value, &mut diagnostics.buffer),
             }),
             CastKind::Void => Value::Null,
-            CastKind::Object => {
-                if value.is_object() {
-                    value
-                } else {
-                    let class = diagnostics
-                        .vm
-                        .classes
-                        .get("stdClass")
-                        .ok_or_else(|| internal_error!("stdClass"))?;
-                    let object = diagnostics.vm.classes.allocate(class);
-                    match value {
-                        Value::Null => {}
-                        Value::Array(array) => {
-                            for (key, value) in array.iter() {
-                                let key = match key {
-                                    phera_value::ArrayKey::Int(index) => {
-                                        phera_value::ArrayKey::str(index.to_string())
-                                    }
-                                    key => key,
-                                };
-                                object.set(key, value.clone());
-                            }
-                        }
-                        value => {
-                            object.set(phera_value::ArrayKey::str("scalar"), value);
-                        }
-                    }
-                    Value::Object(object)
-                }
-            }
+            CastKind::Object => diagnostics.vm.cast_to_object(value)?,
         };
         drop(diagnostics);
         self.store_result(destination, result);
@@ -639,8 +610,45 @@ impl Vm {
             &mut diagnostics.buffer,
         );
         drop(diagnostics);
-        self.store_local(local, value?, None)?;
+        match value {
+            Ok(value) => self.store_local(local, value, None)?,
+            Err(error) => {
+                let stored = self.raw_local(local);
+                return Err(self.failed_element_update(&stored, operator, error.into()));
+            }
+        }
         Ok(None)
+    }
+
+    /// `(object) ['a' => 1]` has a property for each key, `(object) 5` has
+    /// the property `scalar`.
+    pub(crate) fn cast_to_object(&mut self, value: Value) -> NativeResult {
+        if value.is_object() {
+            return Ok(value);
+        }
+        let class = self
+            .classes
+            .get("stdClass")
+            .ok_or_else(|| internal_error!("stdClass"))?;
+        let object = self.classes.allocate(class);
+        match value {
+            Value::Null => {}
+            Value::Array(array) => {
+                for (key, value) in array.iter() {
+                    let key = match key {
+                        phera_value::ArrayKey::Int(index) => {
+                            phera_value::ArrayKey::str(index.to_string())
+                        }
+                        key => key,
+                    };
+                    object.set(key, value.clone());
+                }
+            }
+            value => {
+                object.set(phera_value::ArrayKey::str("scalar"), value);
+            }
+        }
+        Ok(Value::Object(object))
     }
 
     /// Implements PHP Unary semantics outside the dispatch loop.
