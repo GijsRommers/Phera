@@ -85,6 +85,9 @@ impl Tools {
             .args(["--no-plugins", "--no-interaction"])
             .env("COMPOSER_HOME", self.work.join("composer-home"))
             .env("COMPOSER_CACHE_DIR", self.work.join("composer-cache"))
+            // The projects are pinned to old commits, so a new advisory for one of
+            // their packages must not stop the comparison.
+            .env("COMPOSER_POLICY_ADVISORIES_BLOCK", "0")
             .env("COMPOSER_ROOT_VERSION", &fixture.source.root_version)
             .current_dir(project);
         php

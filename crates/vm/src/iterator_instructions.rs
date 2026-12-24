@@ -16,11 +16,27 @@ impl Vm {
     ) -> Result<bool, NativeError> {
         let place = self.path(path)?;
         // A missing element becomes null, as in any other reference to it.
-        let missing = match place.steps()?.next() {
-            Some(_) => crate::access_mode::Missing::Silent,
-            None => crate::access_mode::Missing::Warn,
+        // A missing variable stays missing.
+        let base = place.base()?;
+        let variable = place.steps()?.next().is_none()
+            && !matches!(base, phera_bytecode::PathBase::GlobalNamed { .. });
+        let missing = if variable {
+            crate::access_mode::Missing::Warn
+        } else {
+            crate::access_mode::Missing::Silent
         };
         let value = self.read_place(&place, missing)?;
+        if variable
+            && let phera_bytecode::PathBase::Register(register) = base
+            && self
+                .current()
+                .and_then(|frame| frame.slots(&self.registers).get(register.index()))
+                .is_some_and(|slot| slot.is_none())
+        {
+            self.set(subject, Value::Null);
+            self.iter_start_reference(iterator, crate::AccessPath::local(subject))?;
+            return Ok(true);
+        }
         if let phera_value::Value::Object(ref object) = value {
             if object.class.is_traversable() || object.lazy().is_some() {
                 self.set(subject, value);

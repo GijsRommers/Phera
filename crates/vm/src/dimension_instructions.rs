@@ -252,6 +252,9 @@ impl Vm {
             if !returned.is_reference() && !returned.is_object() {
                 self.indirect_dimension_notice(&path.object);
             }
+            if matches!(write, Write::Bind(_)) {
+                self.check_bound_element(&returned, path.suffix.iter().copied())?;
+            }
             let Some((returned, suffix)) = self
                 .write_native_properties(returned, &path.suffix, &write)
                 .await?

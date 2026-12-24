@@ -114,11 +114,8 @@ impl PhpArray {
         }
     }
 
-    pub(crate) fn release_entries(values: impl Iterator<Item = Value>) {
+    pub(crate) fn release_entries(mut values: impl Iterator<Item = Value>) {
         let mut work = Vec::new();
-        let mut values = values;
-        // Whether an object already said that no release waits.
-        let mut free = false;
         while let Some(value) = values.next() {
             match value {
                 Value::Null
@@ -127,17 +124,16 @@ impl PhpArray {
                 | Value::Double(_)
                 | Value::InternedStr(_) => {}
                 Value::String(string) => drop(string),
-                // An object with another owner only loses this one.
-                Value::Object(owner)
-                    if Rc::strong_count(&owner) > 1 && (free || !owner.waits_for_releases()) =>
-                {
-                    free = true;
+                // Most objects have another owner or hold nothing that has
+                // to be released before them, so they need no work list.
+                Value::Object(owner) if !owner.waits_for_releases() && goes_at_once(&owner) => {
                     drop(owner);
                 }
                 nested => {
-                    free = false;
-                    let stopped = Self::release_value(nested, &mut work)
-                        .or_else(|| Self::drain_values(&mut work));
+                    let mut stopped = Self::release_value(nested, &mut work);
+                    if stopped.is_none() && !work.is_empty() {
+                        stopped = Self::drain_values(&mut work);
+                    }
                     if let Some(pool) = stopped {
                         let mut rest: Vec<Value> = Vec::new();
                         push_owners(&mut rest, values);
@@ -160,6 +156,14 @@ impl PhpArray {
             }
         }
     }
+}
+
+/// Whether dropping this handle runs no destructor of the object itself and
+/// frees no other values that could: it has another owner, or holds none.
+#[inline]
+fn goes_at_once(owner: &Rc<Object>) -> bool {
+    Rc::strong_count(owner) > 1
+        || owner.destruction() != Destruction::Due && owner.holds_no_owners()
 }
 
 /// Pushes the values that can own others or run code when freed (arrays,

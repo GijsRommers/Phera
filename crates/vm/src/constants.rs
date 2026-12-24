@@ -35,7 +35,7 @@ impl Vm {
         constant: ConstId,
     ) -> Result<(), NativeError> {
         let value = self.literal(constant)?;
-        self.restart_subject_iterators(local);
+        self.restart_subject_iterators(local, &value);
         self.assign_local(local, value)
     }
 

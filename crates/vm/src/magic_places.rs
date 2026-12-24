@@ -12,6 +12,7 @@ use crate::code_table::FunctionIndex;
 use crate::inline_stack::InlineStack;
 use crate::magic_properties::{PropertyRead, PropertyReadSource, PropertyReadStep};
 use crate::path_update::{PathKey, PropertyWrite};
+use crate::property_set_visibility::PropertyChange;
 use crate::{AccessPath, Vm};
 
 pub(crate) struct ReadPlace {
@@ -286,14 +287,28 @@ impl Vm {
                         && matches!(steps.peek(), Some(Step::Index(_) | Step::Append))
                         && let Some(class) = self.classes.for_object(object)
                         && class.property_access.is_none()
-                        && let (Some(_), Some(slot)) =
+                        && let (stored, Some(slot)) =
                             self.property_slot(object, &crate::path_update::property_name(&key))
                     {
-                        value = self
-                            .prepare_property_dimension(object, &slot, Mutation::Assign)?
-                            .deref()
-                            .clone();
-                        continue;
+                        if stored.is_some() {
+                            value = self
+                                .prepare_property_dimension(object, &slot, Mutation::Assign)?
+                                .deref()
+                                .clone();
+                            continue;
+                        }
+                        // PHP reads the property where code may not write it.
+                        if let Some(property) = class.default_keyed(&slot, |property| {
+                            property.ty.is_some() && property.set_visibility.is_some()
+                        }) && self
+                            .check_set_visibility(property, PropertyChange::Indirect)
+                            .is_err()
+                        {
+                            return Err(crate::properties::uninitialized_error(
+                                &property.declaring,
+                                &property.name,
+                            ));
+                        }
                     }
                     let result = match self.plan_property_read(value, key, read).await? {
                         PropertyReadStep::Value(result) => result,

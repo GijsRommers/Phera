@@ -8,6 +8,7 @@ use phera_value::Value;
 use crate::access_mode::{Binding, Mutation};
 use crate::magic_mutations::{PropertyMutation, WriteValue};
 use crate::magic_places::{ReadPlace, UpdateTarget};
+use crate::path_update::property_name;
 use crate::property_hook_continuation::{HookContinuation, WriteCompletion};
 use crate::{AccessPath, Vm};
 
@@ -32,9 +33,17 @@ impl Vm {
         source: Reg,
     ) -> Result<(), NativeError> {
         let raised = self.raised_by_place(place)?;
-        let value = self
+        let calculated = self
             .binary_with_strings(operator, left.value, self.get(source))
-            .await?;
+            .await;
+        let value = match calculated {
+            Ok(value) => value,
+            Err(error) => {
+                return Err(self
+                    .failed_place_update(place, left.target, operator, error)
+                    .await);
+            }
+        };
         if self.error_handlers.pending.len() > raised {
             self.drain_error_handlers().await?;
         }
@@ -56,15 +65,21 @@ impl Vm {
     ) -> Result<(), NativeError> {
         let old = target.value;
         let raised = self.raised_by_place(place)?;
-        let value = {
+        let counted = {
             let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
             match mode {
                 IncDec::PreIncrement | IncDec::PostIncrement => {
-                    phera_value::increment(&old, &mut diagnostics.buffer)?
+                    phera_value::increment(&old, &mut diagnostics.buffer)
                 }
                 IncDec::PreDecrement | IncDec::PostDecrement => {
-                    phera_value::decrement(&old, &mut diagnostics.buffer)?
+                    phera_value::decrement(&old, &mut diagnostics.buffer)
                 }
+            }
+        };
+        let value = match counted {
+            Ok(value) => value,
+            Err(error) => {
+                return Err(self.failed_increment(target.target.as_ref(), error.into()));
             }
         };
         if self.error_handlers.pending.len() > raised {
@@ -122,6 +137,11 @@ impl Vm {
     ) -> Result<(), NativeError> {
         match target {
             Some(UpdateTarget::Resolved { register, keys }) => {
+                if keys.is_empty() {
+                    self.finish_indexed_update(place, Some(register), *keys, value)?;
+                    completion.finish(self, None);
+                    return Ok(());
+                }
                 let current = self.read_root(register, crate::access_mode::Missing::Silent);
                 let mut value = value;
                 if !self.validate_property_mutation(current, &keys, &mut value, Mutation::Assign)? {
@@ -140,9 +160,21 @@ impl Vm {
                 let updating_at = noticed.then(|| self.call_stack.depth());
                 let outer =
                     std::mem::replace(&mut self.diagnostic_reporter.updating_at, updating_at);
+                let held = self
+                    .has_typed_references()
+                    .then(|| self.property_slot(&object, &property_name(&key)).0)
+                    .flatten()
+                    .and_then(|stored| self.held_by_type(&stored))
+                    .map(|held| (held, value.clone()));
                 let setter = self.plan_selected_property_write(object, key, value).await;
                 self.diagnostic_reporter.updating_at = outer;
-                if let Some(setter) = setter? {
+                let setter = match (setter, held) {
+                    (Err(error), Some((held, value))) => {
+                        return Err(self.refused_update(&held, value, error));
+                    }
+                    (setter, _) => setter?,
+                };
+                if let Some(setter) = setter {
                     return self
                         .suspend_for_hook(
                             setter.function,

@@ -276,25 +276,16 @@ impl Vm {
                     }
                 }
                 (Value::Array(array), PathKey::Index(Some(key))) => {
-                    let value = array.get(&key).cloned().unwrap_or_default();
+                    let value = if steps.peek().is_none() {
+                        array.get_for_reference_binding(&key)
+                    } else {
+                        array.get(&key).cloned()
+                    }
+                    .unwrap_or_default();
                     (PathKey::Index(Some(key)), value)
                 }
                 (Value::InternedStr(_) | Value::String(_), PathKey::Index(key)) => {
-                    return Err(match (key, steps.peek()) {
-                        (None, _) => NativeError::error("[] operator not supported for strings"),
-                        (Some(ArrayKey::Interned(_) | ArrayKey::String(_)), _) => {
-                            NativeError::type_error("Cannot access offset of type string on string")
-                        }
-                        (Some(ArrayKey::Int(_)), Some(step)) => {
-                            crate::path_update::string_offset_parent(matches!(
-                                step,
-                                Step::Property(_) | Step::DynamicProperty(_)
-                            ))
-                        }
-                        (Some(ArrayKey::Int(_)), None) => {
-                            NativeError::error("Cannot create references to/from string offsets")
-                        }
-                    });
+                    return Err(string_reference(key.as_ref(), steps.peek().copied()));
                 }
                 (_, key) => (key, Value::Null),
             };
@@ -343,5 +334,23 @@ impl Vm {
             &diagnostics.vm.property_references,
         )?;
         Ok(reference)
+    }
+}
+
+/// `&$text[0]`, `&$text[]`, `&$text['key']`, `&$text[0][1]`.
+#[cold]
+pub(crate) fn string_reference(key: Option<&ArrayKey>, next: Option<Step>) -> NativeError {
+    match (key, next) {
+        (None, _) => NativeError::error("[] operator not supported for strings"),
+        (Some(ArrayKey::Interned(_) | ArrayKey::String(_)), _) => {
+            NativeError::type_error("Cannot access offset of type string on string")
+        }
+        (Some(ArrayKey::Int(_)), Some(step)) => crate::path_update::string_offset_parent(matches!(
+            step,
+            Step::Property(_) | Step::DynamicProperty(_)
+        )),
+        (Some(ArrayKey::Int(_)), None) => {
+            NativeError::error("Cannot create references to/from string offsets")
+        }
     }
 }

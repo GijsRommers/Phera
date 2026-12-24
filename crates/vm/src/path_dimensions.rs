@@ -11,6 +11,7 @@ use crate::{
     access_mode::{Missing, Mutation},
     path_update::PropertyWrite,
     places::display_key,
+    property_set_visibility::PropertyChange,
 };
 
 impl Vm {
@@ -324,6 +325,16 @@ impl Vm {
             && !stored.as_ref().is_some_and(Value::is_object)
         {
             self.check_readonly_property_write(object, property, true, mutation)?;
+        }
+        if let Some(property) =
+            property.filter(|property| !property.is_readonly && property.set_visibility.is_some())
+            && stored
+                .as_ref()
+                .map_or(mutation != Mutation::Unset, |value| {
+                    !value.deref().is_object()
+                })
+        {
+            self.check_set_visibility(property, PropertyChange::Indirect)?;
         }
         let name = crate::path_update::property_name(key);
         if let Some(property) = property

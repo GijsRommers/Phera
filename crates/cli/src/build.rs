@@ -664,6 +664,11 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 aot2.module.selection.total(),
                 aot2.module.skipped.len()
             );
+            for name in &aot2.broken {
+                eprintln!(
+                    "warning: AOT2 left {name} to the interpreter: its generated code jumped to a label it is not inside (a bug in the generator)"
+                );
+            }
             if std::env::var_os("PHERA_AOT2_STATISTICS").is_some() {
                 for (work, name, reason) in aot2.missing.iter().take(400) {
                     eprintln!("aot2: no body {work:>10} {name}: {reason}");

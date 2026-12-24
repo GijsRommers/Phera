@@ -75,12 +75,14 @@ fn push_last_first(pending: &mut Vec<Value>, values: impl Iterator<Item = Value>
 fn drain_state(state: &mut ClosureState, pending: &mut Vec<Value>) {
     // A captured value can be the last other owner of `$this`. Without one,
     // an object that has other owners needs no place in the list.
-    let alone = !state.captures.iter().flatten().any(is_owner)
-        && state
-            .statics
-            .as_ref()
-            .is_none_or(|statics| Rc::strong_count(statics) > 1);
-    let waits = |receiver: &Rc<Object>| !alone || Rc::strong_count(receiver) == 1;
+    let (captures, statics) = (&state.captures, &state.statics);
+    let waits = |receiver: &Rc<Object>| {
+        Rc::strong_count(receiver) == 1
+            || captures.iter().flatten().any(is_owner)
+            || statics
+                .as_ref()
+                .is_some_and(|statics| Rc::strong_count(statics) == 1)
+    };
     if let Some(callee) = Rc::get_mut(&mut state.callee)
         && let CallTarget::Method { context, .. } = &mut callee.target
         && let Some(receiver) = context.receiver.take()
