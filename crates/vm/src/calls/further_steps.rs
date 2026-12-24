@@ -289,7 +289,7 @@ impl Machine<'_> {
             Instruction::SendPath { path } => self.send_path_value(position, path),
             Instruction::SendSpread { src } => self.send_array_spread(position, src),
             Instruction::IterStart { iter, src, .. } => {
-                match self.start_array_iteration::<GUARDED>(position, iter, src) {
+                match self.start_array_iteration::<GUARDED>(position, iter, src, true) {
                     Step::Slow => self.start_generated(position, iter, src),
                     done => done,
                 }
