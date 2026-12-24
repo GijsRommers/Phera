@@ -9,11 +9,12 @@
 //! uniqid('id');       // "id" and 13 hexadecimal digits of the time
 //! ```
 
+use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
-    Value, args, prepare_call,
+    Context, FunctionEntry, LocalFuture, MethodEnv, NativeEnv, NativeError, NativeResult, Param,
+    ParamType, RequestState, Value, args, prepare_call,
 };
 
 use crate::engines::{self, Engine};
@@ -44,7 +45,7 @@ pub(crate) struct RequestRandom {
 }
 
 /// The request's Mt19937, seeded at random on first use.
-pub fn generator(context: &mut dyn Context) -> Result<&mut Engine, NativeError> {
+pub fn generator(context: &mut dyn NativeEnv) -> Result<&mut Engine, NativeError> {
     let state = context.state().get_or_default::<RequestRandom>();
     if state.engine.is_none() {
         let seed = engines::secure_u64()? as u32;
@@ -54,10 +55,10 @@ pub fn generator(context: &mut dyn Context) -> Result<&mut Engine, NativeError> 
 }
 
 /// `mt_srand(?int $seed = null, int $mode = MT_RAND_MT19937): void`
-const MT_SRAND: FunctionEntry = FunctionEntry::sync("mt_srand", SEED, seed);
+const MT_SRAND: FunctionEntry = FunctionEntry::lean("mt_srand", SEED, seed);
 
 /// `srand(?int $seed = null, int $mode = MT_RAND_MT19937): void`, the same.
-const SRAND: FunctionEntry = FunctionEntry::sync("srand", SEED, seed);
+const SRAND: FunctionEntry = FunctionEntry::lean("srand", SEED, seed);
 
 const SEED: &[Param] = &[
     Param::new("seed", ParamType::Int).nullable().optional(),
@@ -66,7 +67,7 @@ const SEED: &[Param] = &[
 
 /// A null seed is random, and only the low 32 bits count. Unlike the
 /// engine's constructor, an unknown mode means the standard one.
-fn seed(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn seed(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     reject_legacy_mode(args::int(arguments, 1).unwrap_or_default())?;
     let seed = match args::int(arguments, 0) {
         Some(seed) => seed as u32,
@@ -117,7 +118,7 @@ fn bounds(
 }
 
 /// Without arguments, a draw shifted down to 31 bits.
-fn unbounded(context: &mut dyn Context) -> NativeResult {
+fn unbounded(context: &mut dyn NativeEnv) -> NativeResult {
     let (draw, _) = generator(context)?.generate()?;
     Ok(Value::Int((draw >> 1) as i64))
 }
@@ -223,30 +224,56 @@ const UNIQID: FunctionEntry = FunctionEntry::asynchronous(
 /// next microsecond, and Phera yields to other requests until then.
 fn uniqid(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        let now = loop {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| NativeError::error(error.to_string()))?;
-            let state = context.state().get_or_default::<RequestRandom>();
-            if state.last_id != now.as_micros() {
-                state.last_id = now.as_micros();
-                break now;
+        let more_entropy = args::bool(&arguments, 1).unwrap_or(false);
+        loop {
+            let id = new_id(context.state(), args::bytes(&arguments, 0), more_entropy)?;
+            if let Some(id) = id {
+                return Ok(id);
             }
             tokio::task::yield_now().await;
-        };
-        // The prefix ends at a NUL byte, as a C string does.
-        let prefix = args::bytes(&arguments, 0);
-        let mut id = prefix
-            .split(|&byte| byte == 0)
-            .next()
-            .unwrap_or_default()
-            .to_vec();
-        let time = format!("{:08x}{:05x}", now.as_secs() as u32, now.subsec_micros());
-        id.extend_from_slice(time.as_bytes());
-        if args::bool(&arguments, 1).unwrap_or(false) {
-            let fraction = f64::from(engines::secure_u64()? as u32) / f64::from(u32::MAX);
-            id.extend_from_slice(format!("{:.8}", fraction * 10.0).as_bytes());
         }
-        Ok(Value::from(id))
     })
+}
+
+/// `uniqid()` with arguments of the declared types, unless it has to wait.
+pub(crate) fn quiet_uniqid(env: &mut dyn MethodEnv, slots: &[Option<Value>]) -> Option<Value> {
+    let (prefix, more_entropy) = match slots {
+        [] => (&b""[..], false),
+        [Some(prefix)] => (prefix.as_str_bytes()?, false),
+        [Some(prefix), Some(Value::Boolean(more))] => (prefix.as_str_bytes()?, more.get()),
+        _ => return None,
+    };
+    new_id(env.native().state(), prefix, more_entropy).ok()?
+}
+
+/// An id for this microsecond, or `None` when the request already has one.
+fn new_id(
+    state: &mut RequestState,
+    prefix: &[u8],
+    more_entropy: bool,
+) -> Result<Option<Value>, NativeError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| NativeError::error(error.to_string()))?;
+    let state = state.get_or_default::<RequestRandom>();
+    if state.last_id == now.as_micros() {
+        return Ok(None);
+    }
+    state.last_id = now.as_micros();
+    // The prefix ends at a NUL byte, as a C string does.
+    let prefix = prefix.split(|&byte| byte == 0).next().unwrap_or_default();
+    let mut id = Vec::with_capacity(prefix.len() + 24);
+    id.extend_from_slice(prefix);
+    // Writing to a Vec cannot fail.
+    let _ = write!(
+        id,
+        "{:08x}{:05x}",
+        now.as_secs() as u32,
+        now.subsec_micros()
+    );
+    if more_entropy {
+        let fraction = f64::from(engines::secure_u64()? as u32) / f64::from(u32::MAX);
+        let _ = write!(id, "{:.8}", fraction * 10.0);
+    }
+    Ok(Some(Value::from(id)))
 }

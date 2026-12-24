@@ -54,6 +54,7 @@ impl Extension for Serialize {
             },
         );
         registry.register_quiet("serialize", encode::quiet);
+        registry.register_quiet("unserialize", decode::quiet);
         registry.class(SERIALIZABLE);
         registry.class(incomplete::CLASS);
     }

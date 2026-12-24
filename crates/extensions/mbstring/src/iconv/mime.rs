@@ -15,7 +15,7 @@ use std::collections::hash_map::Entry;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Registry, Value,
+    ArrayKey, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Registry, Value,
     args,
 };
 
@@ -24,17 +24,17 @@ use super::settings::{encoding_argument, internal_encoding};
 use crate::mime::Scheme;
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "iconv_mime_encode",
         ICONV_MIME_ENCODE,
         iconv_mime_encode,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "iconv_mime_decode",
         ICONV_MIME_DECODE,
         iconv_mime_decode,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "iconv_mime_decode_headers",
         ICONV_MIME_DECODE_HEADERS,
         iconv_mime_decode_headers,
@@ -72,7 +72,7 @@ const ICONV_MIME_ENCODE: &[Param] = &[
 /// `iconv_mime_encode(string $field_name, string $field_value, array $options = []): string|false`.
 /// The options are `scheme`, `input-charset`, `output-charset`,
 /// `line-length` and `line-break-chars`.
-fn iconv_mime_encode(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn iconv_mime_encode(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let function = "iconv_mime_encode";
     let options = args::array(a, 2);
     let option = |key: &str| options.and_then(|options| options.get(&ArrayKey::str(key)));
@@ -127,7 +127,7 @@ fn iconv_mime_encode(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 /// with its byte order mark) converts differently character by character;
 /// for those this is `None`, and the bytes are split anywhere.
 fn output_characters(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     value: &[u8],
     input: &str,
     output: &str,
@@ -278,7 +278,7 @@ const ICONV_MIME_DECODE: &[Param] = &[
 ];
 
 /// `iconv_mime_decode(string $string, int $mode = 0, ?string $encoding = null): string|false`
-fn iconv_mime_decode(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn iconv_mime_decode(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let target = encoding_argument(ctx, a, 2);
     let mode = Mode::from_flags(args::int(a, 1).unwrap_or(0));
     let decoded = decode(ctx, args::bytes(a, 0), &target, &mode, "iconv_mime_decode");
@@ -294,7 +294,7 @@ const ICONV_MIME_DECODE_HEADERS: &[Param] = &[
 /// `iconv_mime_decode_headers(string $headers, int $mode = 0, ?string $encoding = null): array|false`:
 /// the fields up to the first empty line, a repeated field as a list. Each
 /// field is decoded whole, name included, and then split at its colon.
-fn iconv_mime_decode_headers(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn iconv_mime_decode_headers(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let target = encoding_argument(ctx, a, 2);
     let mode = Mode::from_flags(args::int(a, 1).unwrap_or(0));
     let mut result = PhpArray::new();
@@ -430,7 +430,7 @@ fn gap(input: &[u8], start: usize) -> Gap {
 ///   nothing right after an encoded word;
 /// - a line break that is not folded ends the header.
 fn decode(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     input: &[u8],
     target: &str,
     mode: &Mode,
@@ -440,7 +440,7 @@ fn decode(
     let mut index = 0;
     let mut after_word = false;
     let ascii =
-        |ctx: &mut dyn Context, bytes: &[u8]| convert(ctx, bytes, "ASCII", target, function);
+        |ctx: &mut dyn NativeEnv, bytes: &[u8]| convert(ctx, bytes, "ASCII", target, function);
     while index < input.len() {
         if let Some(word) = word(&input[index..]) {
             let end = index + word.length;

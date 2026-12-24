@@ -12,8 +12,8 @@
 //! [`crate::state`] holds them for the length of a request.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
-    PhpArray, Registry, Value, args,
+    ArrayKey, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
+    Registry, Value, args,
 };
 
 use crate::codec::{Substitute, decode, encode};
@@ -22,35 +22,35 @@ use crate::names::list;
 use crate::state::{Language, Settings};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_internal_encoding",
         ONE_ENCODING,
         mb_internal_encoding,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_http_output",
         ONE_ENCODING,
         mb_http_output,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_regex_encoding",
         ONE_ENCODING,
         mb_regex_encoding,
     ));
     registry.describe_function("mb_regex_encoding", "string|bool", None);
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_substitute_character",
         MB_SUBSTITUTE_CHARACTER,
         mb_substitute_character,
     ));
-    registry.function(FunctionEntry::sync("mb_language", MB_LANGUAGE, mb_language));
+    registry.function(FunctionEntry::lean("mb_language", MB_LANGUAGE, mb_language));
     registry.function(FunctionEntry::lean(
         "mb_http_input",
         MB_HTTP_INPUT,
         mb_http_input,
     ));
-    registry.function(FunctionEntry::sync("mb_get_info", MB_GET_INFO, mb_get_info));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean("mb_get_info", MB_GET_INFO, mb_get_info));
+    registry.function(FunctionEntry::lean(
         "mb_output_handler",
         MB_OUTPUT_HANDLER,
         mb_output_handler,
@@ -63,7 +63,7 @@ const ONE_ENCODING: &[Param] = &[Param::new("encoding", ParamType::String)
 
 /// `mb_internal_encoding(?string $encoding = null): string|bool`: the
 /// encoding of strings when a function is not given one.
-fn mb_internal_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_internal_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
         let current = ctx.state().slot_or_default::<Settings>().internal;
         return Ok(Value::from(current.name()));
@@ -80,7 +80,7 @@ fn mb_internal_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 
 /// `mb_http_output(?string $encoding = null): string|bool`: what
 /// `mb_output_handler` converts to; `"pass"` leaves output alone.
-fn mb_http_output(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_http_output(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
         let current = ctx.state().slot_or_default::<Settings>().output;
         return Ok(Value::from(current.map_or("pass", Encoding::name)));
@@ -128,7 +128,7 @@ fn regex_encoding(name: &str) -> Option<Encoding> {
     })
 }
 
-fn mb_regex_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_regex_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
         let current = ctx.state().slot_or_default::<Settings>().regex;
         return Ok(Value::from(regex_name(current)));
@@ -149,7 +149,7 @@ const MB_SUBSTITUTE_CHARACTER: &[Param] =
 /// `mb_substitute_character(string|int|null $substitute_character = null): string|int|bool`:
 /// a code point, `"none"`, `"long"` or `"entity"`. The last code point set
 /// stays in use for invalid bytes under `"long"` and `"entity"`.
-fn mb_substitute_character(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_substitute_character(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let state = ctx.state().slot_or_default::<Settings>();
     if let Some(point) = args::int(a, 0) {
         let Some(character) = u32::try_from(point).ok().and_then(char::from_u32) else {
@@ -189,7 +189,7 @@ const MB_LANGUAGE: &[Param] = &[Param::new("language", ParamType::String)
     .optional()];
 
 /// `mb_language(?string $language = null): string|bool`
-fn mb_language(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_language(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let Some(name) = args::string(a, 0) else {
         let current = ctx.state().slot_or_default::<Settings>().language;
         return Ok(Value::from(current.name()));
@@ -224,7 +224,7 @@ fn mb_http_input(_: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
 const MB_GET_INFO: &[Param] = &[Param::new("type", ParamType::String).optional()];
 
 /// `mb_get_info(string $type = "all"): array|string|int|false`
-fn mb_get_info(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_get_info(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let settings = ctx.state().slot_or_default::<Settings>().clone();
     let substitute = mb_substitute_character(ctx, &[])?;
     let detect_order = list(
@@ -278,7 +278,7 @@ const MB_OUTPUT_HANDLER: &[Param] = &[
 /// `mb_output_handler(string $string, int $status): string`: an output
 /// buffer callback converting from the internal encoding to the HTTP output
 /// encoding.
-fn mb_output_handler(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_output_handler(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let settings = ctx.state().slot_or_default::<Settings>();
     let Some(output) = settings.output else {
         return Ok(args::value(a, 0).clone());

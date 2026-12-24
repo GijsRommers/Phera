@@ -15,7 +15,7 @@ use crate::scan::Scanner;
 use crate::{cache, errors, matches, replacement};
 use phera_extension_api::value::StringBuilder;
 use phera_extension_api::{
-    Context, LeanFn, LocalFuture, NativeEnv, NativeError, NativeResult, PhpArray, Value, args,
+    Context, LeanPair, LocalFuture, NativeEnv, NativeError, NativeResult, PhpArray, Value, args,
 };
 use smallvec::SmallVec;
 use std::rc::Rc;
@@ -95,13 +95,19 @@ fn replacing(
 /// preg_replace('/\s+/', ' ', $text, -1, $count);   // synchronous
 /// preg_replace('/x/', 'y', $stringable);           // the general body
 /// ```
-pub(crate) fn select_replace(slots: &[Option<Value>]) -> Option<LeanFn> {
-    texts_window(slots).then_some(replace_texts)
+pub(crate) fn select_replace(slots: &[Option<Value>]) -> Option<LeanPair> {
+    texts_window(slots).then_some(LeanPair {
+        values: replace_texts,
+        window: replace_texts,
+    })
 }
 
 /// [`select_replace`] for `preg_filter`.
-pub(crate) fn select_filter(slots: &[Option<Value>]) -> Option<LeanFn> {
-    texts_window(slots).then_some(filter_texts)
+pub(crate) fn select_filter(slots: &[Option<Value>]) -> Option<LeanPair> {
+    texts_window(slots).then_some(LeanPair {
+        values: filter_texts,
+        window: filter_texts,
+    })
 }
 
 /// Pattern, replacement and subject are texts, then maybe `$limit` and
@@ -130,26 +136,31 @@ fn is_texts(value: &Value) -> bool {
     }
 }
 
-fn replace_texts(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn replace_texts(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     replace_texts_as(context, arguments, Function::Replace)
 }
 
-fn filter_texts(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn filter_texts(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     replace_texts_as(context, arguments, Function::Filter)
 }
 
 fn replace_texts_as(
     context: &mut dyn NativeEnv,
-    arguments: &[Value],
+    arguments: &[impl args::Slot],
     function: Function,
 ) -> NativeResult {
-    run_texts(context, arguments, function)
-        .map_err(|error| context.native_call_error(function.name(), arguments, error))
+    run_texts(context, arguments, function).map_err(|error| {
+        context.native_call_error(function.name(), &args::to_values(arguments), error)
+    })
 }
 
-fn run_texts(context: &mut dyn NativeEnv, arguments: &[Value], function: Function) -> NativeResult {
-    if let [pattern, template, subject, ..] = arguments
-        && pattern.as_str_bytes().is_some()
+fn run_texts(
+    context: &mut dyn NativeEnv,
+    arguments: &[impl args::Slot],
+    function: Function,
+) -> NativeResult {
+    let [pattern, template, subject] = [0, 1, 2].map(|index| args::value(arguments, index));
+    if pattern.as_str_bytes().is_some()
         && let Some(template) = template.as_str_bytes()
         && let Some(bytes) = subject.as_str_bytes()
     {
@@ -209,7 +220,7 @@ async fn run(context: &mut dyn Context, arguments: &[Value], function: Function)
 }
 
 impl Operation {
-    fn new(arguments: &[Value], function: Function) -> Result<Self, NativeError> {
+    fn new(arguments: &[impl args::Slot], function: Function) -> Result<Self, NativeError> {
         if args::array(arguments, 0).is_none() && args::array(arguments, 1).is_some() {
             return Err(NativeError::type_error(format!(
                 "{}(): Argument #1 ($pattern) must be of type array when argument #2 \

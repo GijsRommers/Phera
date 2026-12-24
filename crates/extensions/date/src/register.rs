@@ -30,12 +30,12 @@ pub fn functions(registry: &mut Registry) {
             .nullable()
             .optional(),
     ];
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "date_parse",
         STRING,
         crate::parse::date_parse,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "strtotime",
         STRTOTIME,
         crate::parse::strtotime,
@@ -44,7 +44,7 @@ pub fn functions(registry: &mut Registry) {
         Param::new("format", ParamType::String),
         Param::new("datetime", ParamType::String),
     ];
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "date_parse_from_format",
         PARSE,
         crate::parse_format::function,
@@ -83,15 +83,15 @@ pub fn functions(registry: &mut Registry) {
         Param::new("longitude", ParamType::Float),
     ];
     for entry in [
-        FunctionEntry::sync("date_sun_info", SUN, crate::sun::info),
-        FunctionEntry::sync("date", FORMAT, functions::date),
-        FunctionEntry::sync("gmdate", FORMAT, functions::gmdate),
-        FunctionEntry::sync("idate", FORMAT, functions::idate),
-        FunctionEntry::sync("getdate", TIMESTAMP, functions::getdate),
-        FunctionEntry::sync("localtime", LOCAL, functions::localtime),
-        FunctionEntry::sync("checkdate", CHECK, functions::checkdate),
-        FunctionEntry::sync("mktime", MAKE, functions::mktime),
-        FunctionEntry::sync("gmmktime", MAKE, functions::gmmktime),
+        FunctionEntry::lean("date_sun_info", SUN, crate::sun::info),
+        FunctionEntry::lean("date", FORMAT, functions::date),
+        FunctionEntry::lean("gmdate", FORMAT, functions::gmdate),
+        FunctionEntry::lean("idate", FORMAT, functions::idate),
+        FunctionEntry::lean("getdate", TIMESTAMP, functions::getdate),
+        FunctionEntry::lean("localtime", LOCAL, functions::localtime),
+        FunctionEntry::lean("checkdate", CHECK, functions::checkdate),
+        FunctionEntry::lean("mktime", MAKE, functions::mktime),
+        FunctionEntry::lean("gmmktime", MAKE, functions::gmmktime),
     ] {
         registry.function(entry);
     }

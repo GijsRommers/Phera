@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-use phera_extension_api::{Context, NativeResult, Value, args};
+use phera_extension_api::{Context, NativeEnv, NativeResult, Value, args};
 use tz::{LocalTimeType, TimeZoneRef};
 
 use crate::calendar::Civil;
@@ -323,11 +323,11 @@ pub fn current(context: &mut dyn phera_extension_api::NativeEnv) -> Zone {
         .unwrap_or_default()
 }
 
-pub fn get(context: &mut dyn Context, _: &[Value]) -> NativeResult {
+pub fn get(context: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::from(current(context).name()))
 }
 
-pub fn set(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn set(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let bytes = args::bytes(arguments, 0);
     if let Some(zone) = Zone::named(bytes) {
         *context.state().slot_or_default::<Zone>() = zone;
@@ -342,7 +342,7 @@ pub fn set(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     }
 }
 
-pub fn version(_: &mut dyn Context, _: &[Value]) -> NativeResult {
+pub fn version(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::from("2026.6"))
 }
 

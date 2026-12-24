@@ -12,7 +12,7 @@
 pub mod frameless;
 
 use phera_extension_api::{
-    Context, Extension, FunctionEntry, NativeResult, Param, ParamType, Registry, Value,
+    Extension, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Registry, Value,
 };
 
 pub struct Ctype;
@@ -26,7 +26,7 @@ impl Extension for Ctype {
 
     fn register(&self, registry: &mut Registry) {
         for &(name, function) in frameless::FUNCTIONS {
-            registry.function(FunctionEntry::sync(name, CTYPE_PARAMS, function));
+            registry.function(FunctionEntry::lean(name, CTYPE_PARAMS, function));
         }
     }
 }
@@ -36,7 +36,7 @@ impl Extension for Ctype {
 /// checked as one byte (a negative one plus 256), a larger int as its
 /// decimal digits (with a `-` when negative), and other types are false.
 fn check(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     arguments: &[Value],
     name: &str,
     in_class: fn(&[u8]) -> bool,

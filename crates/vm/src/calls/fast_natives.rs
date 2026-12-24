@@ -14,12 +14,11 @@
 //! PHP semantics.
 
 use phera_value::Flag;
-use std::rc::Rc;
 
 use phera_bytecode::{ConstId, Reg, SymbolId};
 use phera_value::{NoDiagnostics, PhpArray, Value, power_of_two_digits};
 
-use phera_extension_api::{NativeFn, SyncBody};
+use phera_extension_api::NativeFn;
 
 use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -38,10 +37,10 @@ fn select_lean(
 ) -> Option<Selected> {
     match registry.sync_selector_at(id)? {
         phera_extension_api::Selector::Quiet(handler, _) => Some(Selected::Quiet(handler)),
-        selector => match selector.select(values)? {
-            SyncBody::Lean(body) => Some(Selected::Body(LeanBody::of(registry, id, body))),
-            _ => None,
-        },
+        phera_extension_api::Selector::Lean(select) => {
+            Some(Selected::Body(LeanBody::Window(select(values)?.window)))
+        }
+        phera_extension_api::Selector::Full(_) => None,
     }
 }
 
@@ -230,10 +229,15 @@ impl Machine<'_> {
         }
         let base = position.frame.base();
         let arg_base = base + args.index();
-        let Some(pure) = link.pure else {
-            return self.lean_direct(position, link, (arg_base, count), destination);
-        };
-        let Some(result) = self.eval_registers(pure, arg_base, count) else {
+        let answer = link
+            .pure
+            .and_then(|pure| self.eval_registers(pure, arg_base, count));
+        let Some(result) = answer else {
+            // What a pure built-in declines, such as `str_replace()` with
+            // arrays, may still have a body of its own.
+            if link.pure.is_none() || link.selects() {
+                return self.lean_direct(position, link, (arg_base, count), destination);
+            }
             return Step::Slow;
         };
         if base + destination.index() >= self.registers.len() {
@@ -592,16 +596,45 @@ fn map_native_scalars(
     }
     let pure = PureNative::for_name(entry.name)?;
     let mask = super::native_signature::exact_types(entry.params.first()?);
-    let mut result = PhpArray::with_capacity(input.len());
-    for (key, value) in input.iter() {
+    let map = |value: &Value| {
         if matches!(value, Value::Array(_) | Value::Object(_))
             || !mask.intersects(crate::types::own_type(value))
         {
             return None;
         }
-        result.insert(key, eval_one(pure, value)?);
+        eval_one(pure, value)
+    };
+    if let Some((0, slots)) = input.dense_slots() {
+        let mut result = Vec::with_capacity(slots.len());
+        for value in slots {
+            result.push(Some(map(value.as_ref()?)?));
+        }
+        return Some(Value::from(PhpArray::from_list_slots(result)));
+    }
+    let mut result = input.with_capacity_like(input.len());
+    for (key, value) in input.iter() {
+        result.insert(key, map(value)?);
     }
     Some(Value::from(result))
+}
+
+/// A string of the same length as `bytes`: these bytes after `edit`.
+fn edited(bytes: &[u8], edit: impl Fn(&mut [u8])) -> Value {
+    if let [byte] = bytes {
+        let mut byte = [*byte];
+        edit(&mut byte);
+        return Value::from(&byte[..]);
+    }
+    let text = phera_value::PhpString::filled(bytes.len(), |text| {
+        text.copy_from_slice(bytes);
+        edit(text);
+    });
+    Value::from(text.unwrap_or_else(|| {
+        // Without the memory, the ordinary allocation reports that.
+        let mut text = bytes.to_vec();
+        edit(&mut text);
+        text.into()
+    }))
 }
 
 fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
@@ -623,7 +656,7 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
             if !(0..=255).contains(&codepoint) {
                 return None;
             }
-            Some(Value::from(vec![codepoint as u8]))
+            Some(Value::from(&[codepoint as u8][..]))
         }
         // An int argument only: a float or numeric string is coerced, with
         // possible deprecations, by the general handler.
@@ -666,14 +699,14 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
             if !bytes.iter().any(u8::is_ascii_lowercase) {
                 return Some(value.clone());
             }
-            Some(Value::from(bytes.to_ascii_uppercase()))
+            Some(edited(bytes, <[u8]>::make_ascii_uppercase))
         }
         PureNative::Strtolower => {
             let bytes = value.as_str_bytes()?;
             if !bytes.iter().any(u8::is_ascii_uppercase) {
                 return Some(value.clone());
             }
-            Some(Value::from(bytes.to_ascii_lowercase()))
+            Some(edited(bytes, <[u8]>::make_ascii_lowercase))
         }
         PureNative::Ucfirst | PureNative::Lcfirst => {
             let bytes = value.as_str_bytes()?;
@@ -687,15 +720,9 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
             if changed == first {
                 return Some(value.clone());
             }
-            let mut out = bytes.to_vec();
-            out[0] = changed;
-            Some(Value::from(out))
+            Some(edited(bytes, |text| text[0] = changed))
         }
-        PureNative::Strrev => {
-            let mut out = value.as_str_bytes()?.to_vec();
-            out.reverse();
-            Some(Value::from(out))
-        }
+        PureNative::Strrev => Some(edited(value.as_str_bytes()?, <[u8]>::reverse)),
         PureNative::IsNull
         | PureNative::IsBool
         | PureNative::IsInt
@@ -826,26 +853,7 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
             let (Value::Array(a), Value::Array(b)) = (first, second) else {
                 return None;
             };
-            if let Some(result) = a.merge_lists(b) {
-                return Some(Value::from(result));
-            }
-            let mut result = PhpArray::with_capacity(a.len() + b.len());
-            for array in [a, b] {
-                for (key, value) in array.iter() {
-                    if value.is_reference() {
-                        return None;
-                    }
-                    match key {
-                        phera_value::ArrayKey::Int(_) => {
-                            result.push(value.clone()).ok()?;
-                        }
-                        phera_value::ArrayKey::Interned(_) | phera_value::ArrayKey::String(_) => {
-                            result.insert(key, value.clone());
-                        }
-                    }
-                }
-            }
-            Some(Value::Array(Rc::new(result)))
+            Some(Value::Array(PhpArray::merged([a, b].into_iter())))
         }
         PureNative::StrRepeat => {
             let bytes = first.as_str_bytes()?;
@@ -963,16 +971,26 @@ fn eval_explode(sep: &[u8], subject: &[u8], limit: usize) -> Option<Value> {
     if sep.is_empty() {
         return None;
     }
-    let mut array = PhpArray::new();
+    let parts = match sep {
+        [byte] => 1 + subject.iter().filter(|other| *other == byte).count(),
+        _ => 4,
+    };
     let mut rest = subject;
-    while array.len() + 1 < limit
-        && let Some(pos) = find_bytes(rest, sep)
-    {
-        array.push(Value::from(&rest[..pos])).ok()?;
+    let mut done = 0;
+    let before_last = std::iter::from_fn(|| {
+        if done + 1 >= limit {
+            return None;
+        }
+        let pos = find_bytes(rest, sep)?;
+        done += 1;
+        let part = &rest[..pos];
         rest = &rest[pos + sep.len()..];
-    }
-    array.push(Value::from(rest)).ok()?;
-    Some(Value::Array(Rc::new(array)))
+        Some(Value::from(part))
+    });
+    let mut slots = Vec::with_capacity(parts.min(limit));
+    slots.extend(before_last.map(Some));
+    slots.push(Some(Value::from(rest)));
+    Some(Value::from(PhpArray::from_list_slots(slots)))
 }
 
 /// Exact argument types are already known. Loose comparisons involving an
@@ -1218,7 +1236,7 @@ mod tests {
 
     #[test]
     fn undefined_and_reference_arguments_decline_without_reading_the_cell() {
-        let cell = Rc::new(std::cell::RefCell::new(Value::Int(1)));
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Int(1)));
         let _writer = cell.borrow_mut();
         for length in [None, Some(Value::Reference(cell.clone()))] {
             let args = [Some(Value::from("abc")), Some(Value::Int(1)), length];

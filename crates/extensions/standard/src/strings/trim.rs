@@ -4,7 +4,7 @@
 //! [`character_mask`] reads such a list, for `addcslashes` and
 //! `str_word_count` as well.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[TRIM, LTRIM, RTRIM, CHOP];
 
@@ -29,7 +29,7 @@ impl CharMask {
 /// `x..y` with `x <= y` is the range of bytes from `x` to `y`. Any other
 /// `..` warns (PHP tries to say what is wrong with it) and then counts as
 /// characters: `"z..a"` names `z`, `.` and `a`.
-pub(super) fn character_mask(context: &mut dyn Context, function: &str, list: &[u8]) -> CharMask {
+pub(super) fn character_mask(context: &mut dyn NativeEnv, function: &str, list: &[u8]) -> CharMask {
     charmask(list, |reason| {
         context.warning(format!("{function}(): Invalid '..'-range{reason}"))
     })
@@ -80,7 +80,7 @@ enum Side {
 
 /// The string without the listed characters at the start, the end or both.
 fn trim_with(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     arguments: &[Value],
     function: &str,
     side: Side,
@@ -110,7 +110,7 @@ fn trim_with(
 /// trim("[hello]", "[]");   // "hello"
 /// trim("abcba", "a..b");   // "c"
 /// ```
-const TRIM: FunctionEntry = FunctionEntry::sync(
+const TRIM: FunctionEntry = FunctionEntry::lean(
     "trim",
     &[
         Param::new("string", ParamType::String),
@@ -119,7 +119,7 @@ const TRIM: FunctionEntry = FunctionEntry::sync(
     trim,
 );
 
-fn trim(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn trim(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     trim_with(context, arguments, "trim", Side::Both)
 }
 
@@ -129,7 +129,7 @@ fn trim(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// ltrim("0012", "0"); // "12"
 /// ```
-const LTRIM: FunctionEntry = FunctionEntry::sync(
+const LTRIM: FunctionEntry = FunctionEntry::lean(
     "ltrim",
     &[
         Param::new("string", ParamType::String),
@@ -138,7 +138,7 @@ const LTRIM: FunctionEntry = FunctionEntry::sync(
     ltrim,
 );
 
-fn ltrim(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn ltrim(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     trim_with(context, arguments, "ltrim", Side::Left)
 }
 
@@ -148,7 +148,7 @@ fn ltrim(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// rtrim("line\r\n"); // "line"
 /// ```
-const RTRIM: FunctionEntry = FunctionEntry::sync(
+const RTRIM: FunctionEntry = FunctionEntry::lean(
     "rtrim",
     &[
         Param::new("string", ParamType::String),
@@ -157,12 +157,12 @@ const RTRIM: FunctionEntry = FunctionEntry::sync(
     rtrim,
 );
 
-fn rtrim(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn rtrim(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     trim_with(context, arguments, "rtrim", Side::Right)
 }
 
 /// `chop()`, another name for `rtrim()`; its warnings name `chop()`.
-const CHOP: FunctionEntry = FunctionEntry::sync(
+const CHOP: FunctionEntry = FunctionEntry::lean(
     "chop",
     &[
         Param::new("string", ParamType::String),
@@ -171,6 +171,6 @@ const CHOP: FunctionEntry = FunctionEntry::sync(
     chop,
 );
 
-fn chop(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn chop(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     trim_with(context, arguments, "chop", Side::Right)
 }
