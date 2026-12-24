@@ -16,7 +16,9 @@ use crate::{
 
 #[derive(Default, Clone)]
 pub(crate) struct ReflectionCache {
-    classes: HashMap<ClassIndex, ReflectedClass>,
+    /// By the class's number, up to the highest one that was reflected.
+    /// Each is shared with the snapshots of a request that reflected it.
+    classes: Vec<Option<Rc<ReflectedClass>>>,
     functions: HashMap<FunctionKey, Rc<FunctionInfo>>,
 }
 
@@ -60,8 +62,12 @@ impl ReflectedClass {
 }
 
 impl ReflectionCache {
+    fn class(&self, index: ClassIndex) -> Option<&ReflectedClass> {
+        self.classes.get(index.number() as usize)?.as_deref()
+    }
+
     pub(crate) fn info(&self, index: ClassIndex) -> Option<Rc<ClassInfo>> {
-        self.classes.get(&index)?.info.clone()
+        self.class(index)?.info.clone()
     }
     pub(crate) fn named_function(&self, name: &str) -> Option<Rc<FunctionInfo>> {
         self.functions
@@ -70,7 +76,7 @@ impl ReflectionCache {
     }
     /// The method reflected before under this name, in any case.
     pub(crate) fn named_method(&self, class: ClassIndex, name: &str) -> Option<&Rc<FunctionInfo>> {
-        let methods = &self.classes.get(&class)?.named_methods;
+        let methods = &self.class(class)?.named_methods;
         let mut buffer = [0; 64];
         if let Some(bytes) = buffer.get_mut(..name.len()) {
             bytes.copy_from_slice(name.as_bytes());
@@ -82,7 +88,7 @@ impl ReflectionCache {
         methods.get(name.to_ascii_lowercase().as_str())
     }
     pub(crate) fn properties(&self, index: ClassIndex) -> Option<Members> {
-        self.classes.get(&index)?.properties.clone()
+        self.class(index)?.properties.clone()
     }
 }
 
@@ -92,17 +98,19 @@ impl Vm {
     }
 
     fn reflected_class_cache_mut(&mut self, index: ClassIndex) -> &mut ReflectedClass {
-        self.reflection_cache_mut()
-            .classes
-            .entry(index)
-            .or_default()
+        let classes = &mut self.reflection_cache_mut().classes;
+        let number = index.number() as usize;
+        if classes.len() <= number {
+            classes.resize(number + 1, None);
+        }
+        Rc::make_mut(classes[number].get_or_insert_default())
     }
 
     pub(super) fn cached_class_info(&mut self, class: &Class) -> Rc<ClassInfo> {
         if let Some(info) = self
             .reflection_cache
             .as_deref()
-            .and_then(|cache| cache.classes.get(&class.index))
+            .and_then(|cache| cache.class(class.index))
             .and_then(|entry| entry.info.as_ref())
         {
             return info.clone();
@@ -116,7 +124,7 @@ impl Vm {
         if let Some(members) = self
             .reflection_cache
             .as_deref()
-            .and_then(|cache| cache.classes.get(&class.index))
+            .and_then(|cache| cache.class(class.index))
             .and_then(|entry| entry.members(kind))
         {
             return members.clone();
@@ -203,7 +211,7 @@ impl Vm {
         if let Some(Some(info)) = self
             .reflection_cache
             .as_deref()
-            .and_then(|cache| cache.classes.get(&class.index))
+            .and_then(|cache| cache.class(class.index))
             .and_then(|entry| entry.method_functions.get(index))
         {
             return Ok(info.clone());

@@ -86,20 +86,26 @@ impl Machine<'_> {
                 {
                     Some(function)
                 }
-                MethodBody::Native(_)
+                MethodBody::Native(entry)
                     if method.visibility == Visibility::Public
                         && !method.is_abstract
                         && !method.is_static =>
                 {
+                    let template = template.clone();
+                    let object = self
+                        .classes
+                        .allocate_with_properties(class.clone(), template);
+                    if (entry.quiet.is_some() || entry.direct.is_some())
+                        && let Some(ip) = self.construct_directly(position, entry, &object)
+                    {
+                        return Step::Done(ip);
+                    }
                     let Some(scope) =
                         crate::classes::method_lookup::declaring_class(&class, method)
                     else {
                         return Step::Slow;
                     };
                     let method = method.clone();
-                    let object = self
-                        .classes
-                        .allocate_with_properties(class.clone(), template.clone());
                     let context = crate::classes::MethodContext {
                         scope,
                         called: class,
@@ -159,6 +165,79 @@ impl Machine<'_> {
         }
         // The constructor's arguments, and its `Call`, run here too.
         self.continue_call::<GUARDED>(position, true)
+    }
+
+    /// `new ReflectionClass($name)` with arguments that are at hand: runs
+    /// the built-in constructor on them, and answers where the function goes
+    /// on. `None` with nothing changed when an argument has to be evaluated
+    /// or converted first, or the constructor needs the VM.
+    #[inline(never)]
+    fn construct_directly(
+        &mut self,
+        position: Position,
+        entry: phera_extension_api::MethodEntry,
+        object: &Rc<phera_value::Object>,
+    ) -> Option<usize> {
+        use super::native_signature::{
+            DIRECT_SITE_ARGUMENTS, direct_site, fits_positional, run_direct,
+        };
+        use Instruction as I;
+        if !self.runs_lean() {
+            return None;
+        }
+        let function = position.frame.function;
+        let base = position.frame.base();
+        let table = self.code;
+        let code = table.instructions(function);
+        let mut ip = position.ip;
+        let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
+        let mut count = 0;
+        let destination = loop {
+            let instruction = code.get(ip)?;
+            ip += 1;
+            let value = match instruction {
+                &(I::SendLocal { local: src }
+                | I::SendValue { src, .. }
+                | I::SendTake { src, .. }) => match self.registers.stored_at(base + src.index()) {
+                    Some(Some(value)) if !value.is_reference() => value.clone(),
+                    _ => return None,
+                },
+                I::SendConst { constant } => table
+                    .cache(function)
+                    .constants
+                    .get(constant.index())?
+                    .clone(),
+                &I::Call { dst, .. } => break dst,
+                // A load that runs no code: the general sequence can do it
+                // again when the constructor declines.
+                load => {
+                    let (register, value) = self.operand(Position { ip, ..position }, load)?;
+                    self.registers.put(base + register.index(), value);
+                    continue;
+                }
+            };
+            *arguments.get_mut(count)? = Some(value);
+            count += 1;
+        };
+        let sent = &arguments[..count];
+        match entry.quiet {
+            Some(handler) if fits_positional(entry, count) => {
+                let mut env = super::fast_native_methods::quiet_env!(self, function);
+                handler(&mut env, Some(object), object.class.name(), sent)?;
+            }
+            _ => {
+                let (handler, masks) = direct_site(entry, count)?;
+                run_direct((handler, &masks), object, sent)?;
+            }
+        }
+        for instruction in &code[position.ip..ip] {
+            if let &I::SendTake { src, .. } = instruction {
+                drop(self.registers.take_defined(base + src.index()));
+            }
+        }
+        self.registers
+            .put(base + destination.index(), Value::Object(object.clone()));
+        Some(ip)
     }
 
     /// `InitDynamicCall` of a closure written in PHP: when immediately followed

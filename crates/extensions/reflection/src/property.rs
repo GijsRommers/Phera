@@ -55,7 +55,8 @@ pub(crate) fn register(registry: &mut Registry) {
                 )
                 .with_ready(|c, o, a| {
                     crate::member::construct_loaded(c, o, a, MemberKind::Property)
-                }),
+                })
+                .with_quiet(crate::member::construct_known_property),
                 getter!("getName", |m: &Rc<MemberInfo>| Value::from(m.name.as_str())),
                 MethodEntry::public("getMangledName", &[], |_, o, _| {
                     data(o, |m| {
@@ -228,7 +229,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public_async("getAttributes", crate::attribute::FILTER, |c, o, a| {
                     attributes(c, o, a, "ReflectionProperty")
                 })
-                .with_direct(crate::member::direct_no_attributes),
+                .with_quiet(crate::member::quiet_attributes),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     data(o, |m| Value::from(format!("Property [ ${} ]\n", m.name)))
                 })

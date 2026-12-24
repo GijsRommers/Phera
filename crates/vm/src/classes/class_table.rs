@@ -571,11 +571,10 @@ impl ClassTable {
             .magic
             .as_ref()
             .is_some_and(|magic| magic.destruct.is_some());
-        let object = Object::allocate_with(&self.ids, class, properties);
+        let object = Rc::new(Object::allocate_with(&self.ids, class, properties));
         if has_destructor {
             object.expect_destructor();
         }
-        let object = Rc::new(object);
         self.track(&object);
         self.count_allocation();
         object

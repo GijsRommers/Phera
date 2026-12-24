@@ -31,6 +31,8 @@ mod properties;
 mod property_hooks;
 
 pub(crate) use cache::ReflectionCache;
+pub(crate) use construction::construct_plain;
+pub(crate) use initializers::cached_literal;
 
 enum Construction {
     Reflection,
@@ -727,6 +729,7 @@ impl crate::code_table::CodeTable {
                         strict_types: attribute.strict_types,
                     }),
                     name: attribute.name.clone(),
+                    name_value: Value::from(attribute.name.as_str()),
                     arguments: attribute
                         .arguments
                         .iter()

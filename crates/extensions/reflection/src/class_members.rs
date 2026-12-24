@@ -66,7 +66,7 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     MethodEntry::public("getMethods", FILTER, |c, o, a| {
         all(c, o, a, MemberKind::Method)
     }),
-    MethodEntry::public("getProperties", FILTER, properties),
+    MethodEntry::public("getProperties", FILTER, properties).with_quiet(quiet_properties),
     MethodEntry::public("getReflectionConstants", FILTER, |c, o, a| {
         all(c, o, a, MemberKind::Constant)
     }),
@@ -423,6 +423,34 @@ fn quiet_property(
         &name,
         MemberKind::Property,
     ))
+}
+
+/// `getProperties()` of a class whose properties were reflected before.
+fn quiet_properties(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let filter = match args {
+        [] | [Some(Value::Null)] => None,
+        [Some(Value::Int(filter))] => Some(*filter),
+        _ => return None,
+    };
+    let class = inspect(this, |class: &ReflectedClass| {
+        class.object.is_none().then_some(class.info.id)
+    });
+    let declared = env.properties(class.ok()??)?;
+    let mut result = PhpArray::with_capacity(declared.len());
+    for member in declared.iter() {
+        if filter.is_none_or(|filter| member.modifiers & filter != 0) {
+            let names = member.property_names.as_ref()?;
+            let property =
+                crate::quiet_reflector(env, ReflectorKind::Property, names, member.clone())?;
+            result.push(property).ok()?;
+        }
+    }
+    Some(result.into())
 }
 
 fn argument_name(args: &[Value]) -> String {
