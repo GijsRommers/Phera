@@ -155,10 +155,16 @@ impl<'a> CallView<'a> {
     /// argument its parameter's (or past the last for a variadic one).
     pub(crate) fn argument_index(&self) -> Result<usize, NativeError> {
         let sent = self.call.sent as usize;
-        let Some(name) = self.next_name() else {
-            return Ok(sent);
-        };
         let parameters = self.parameters();
+        let Some(name) = self.next_name() else {
+            // Names a variadic parameter collected leave the parameters
+            // before it open: `f(...['x' => 1], ...[2])`.
+            let counted = self.call.counted as usize;
+            return Ok(match counted < sent {
+                true if parameters.variadic().is_some_and(|it| counted < it) => counted,
+                _ => sent,
+            });
+        };
         if let Some(index) = parameters.position_of(name.as_bytes()) {
             return Ok(index);
         }

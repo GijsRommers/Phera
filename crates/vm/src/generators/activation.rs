@@ -271,13 +271,7 @@ impl Stacks<'_> {
             let (call, details) = self.calls.pop_call()?;
             calls.push((call.moved_to(call.base() - start), details));
         }
-        let mut extras = self.calls.take_extras();
-        if let Some(saved) = extras
-            .as_mut()
-            .and_then(|extras| extras.arguments.saved.as_mut())
-        {
-            *saved -= start;
-        }
+        let extras = self.calls.take_extras();
         let finally = self
             .finally
             .partition_point(|entry| entry.frame_base < base);
@@ -311,10 +305,7 @@ impl Stacks<'_> {
     #[cold]
     #[inline(never)]
     fn resume_rest(&mut self, mut rest: Rest, start: usize, base: usize) {
-        if let Some(mut extras) = rest.extras {
-            if let Some(saved) = &mut extras.arguments.saved {
-                *saved += start;
-            }
+        if let Some(extras) = rest.extras {
             *self.calls.current_extras_mut() = extras;
         }
         while let Some((call, details)) = rest.calls.pop() {

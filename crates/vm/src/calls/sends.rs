@@ -191,7 +191,14 @@ impl Vm {
             self.finish_named_send(index, extra)?;
         }
         let call = self.call_stack.top_call_mut()?;
+        let counted = call.counted;
+        let collected = call.sent > counted;
         call.mark_sent(index, !extra);
+        if collected && !extra && !was_named {
+            // After names that a variadic parameter collected, which PHP
+            // does not count.
+            call.counted = counted + 1;
+        }
         if let Some(string_argument) = deferred {
             call.flags.insert(CallFlags::DEFERRED_CHECKS);
             if string_argument {

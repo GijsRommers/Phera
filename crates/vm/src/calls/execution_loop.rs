@@ -1105,11 +1105,26 @@ impl<'a> Machine<'a> {
                 with: None,
             } if !GUARDED => self.clone_object(position, dst, src),
             Instruction::InitDynamicCall { callee } => {
-                self.prepare_closure::<GUARDED>(position, callee)
+                self.init_dynamic_call::<GUARDED>(position, callee)
+            }
+            Instruction::InitUserCallback { callback, .. } => {
+                self.prepare_callable::<GUARDED>(position, callback)
+            }
+            Instruction::MakeCallable { dst } => self.make_callable(position, dst),
+            Instruction::SendUserCallback { src, arguments } => {
+                self.send_user_callback::<GUARDED>(position, (src, arguments))
             }
             Instruction::DynamicMethodCall { receiver, method } => {
                 self.prepare_dynamic_method::<GUARDED>(position, receiver, method)
             }
+            Instruction::NameArgument { .. } => {
+                let name = Position {
+                    ip: ip - 1,
+                    ..position
+                };
+                self.continue_wide::<GUARDED>(name, self.runs_lean())
+            }
+            Instruction::BuiltinFrame { op, dst } => self.frame_arguments(position, op, dst),
             Instruction::BindStatic {
                 local,
                 variable,
@@ -1624,8 +1639,13 @@ impl<'a> Machine<'a> {
             | Instruction::New { .. }
             | Instruction::Clone { with: None, .. }
             | Instruction::InitDynamicCall { .. }
+            | Instruction::InitUserCallback { .. }
+            | Instruction::SendUserCallback { .. }
+            | Instruction::MakeCallable { .. }
             | Instruction::DynamicMethodCall { .. }
             | Instruction::BindStatic { .. }
+            | Instruction::NameArgument { .. }
+            | Instruction::BuiltinFrame { .. }
             | Instruction::FinallyCall { .. }
             | Instruction::FinallyReturn { .. }
             | Instruction::FinallyDiscard { .. } => {

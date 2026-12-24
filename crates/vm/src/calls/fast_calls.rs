@@ -245,9 +245,9 @@ impl Machine<'_> {
                 };
                 value
             };
-            // The registers go in PHP's order below; only an unused
-            // temporary result that is the last handle on its value is freed
-            // before them, the slower way out.
+            // The registers go in PHP's order below; an unused result that is
+            // the last handle on its value goes with them, the slower way
+            // out.
             if GUARDED
                 && frees_on_drop(&value)
                 && self.discards_result(frame, caller, source, destination)
@@ -467,11 +467,7 @@ impl Machine<'_> {
     #[inline]
     fn releases_on_return<const GUARDED: bool>(&self, frame: Frame, depth: usize) -> bool {
         (!self.stack.current_iterates() || (!GUARDED && self.stack.current_iterates_only_arrays()))
-            && (!frame.has_extras()
-                || self
-                    .stack
-                    .extras(depth - 1)
-                    .loop_return_can_release(!GUARDED))
+            && (!frame.has_extras() || self.stack.extras(depth - 1).loop_return_can_release())
     }
 
     /// The side state a frame the loop entered for a magic method holds:
@@ -501,9 +497,10 @@ impl Machine<'_> {
         Some(result)
     }
 
-    /// A plain return whose unused temporary result is the last handle on
-    /// its value: the result is freed first (see `discarded_results`), then
-    /// the variables, then `$this` and the closure.
+    /// A plain return whose unused result is the last handle on its value: a
+    /// temporary is freed first (see `discarded_results`), then the
+    /// variables, a returned one in its own place, then `$this` and the
+    /// closure.
     #[cold]
     #[inline(never)]
     fn leave_in_order(
@@ -514,7 +511,14 @@ impl Machine<'_> {
         value: Value,
     ) -> Step {
         let value = if self.discards_result(frame, caller, source, destination) {
-            drop(value);
+            match source {
+                Some(source)
+                    if source.index() < self.code.function(frame.function).locals.len() =>
+                {
+                    self.registers.put(frame.base() + source.index(), value);
+                }
+                _ => drop(value),
+            }
             None
         } else {
             Some(value)
@@ -703,7 +707,7 @@ impl Machine<'_> {
         Step::Switched(caller.ip())
     }
 
-    /// Whether the caller throws away the temporary that `frame` returns.
+    /// Whether the caller throws away what `frame` returns.
     #[inline(never)]
     fn discards_result(
         &self,
@@ -715,8 +719,7 @@ impl Machine<'_> {
         matches!(
             frame.kind(),
             CallKind::Function | CallKind::Method | CallKind::Closure
-        ) && source
-            .is_some_and(|source| source.index() >= self.code.function(frame.function).locals.len())
+        ) && source.is_some()
             && result_discarded(
                 self.code.instructions(caller.function),
                 caller.ip(),
@@ -921,12 +924,19 @@ impl Machine<'_> {
                 .parameters
                 .get(index)
                 .and_then(|parameter| parameter.ty)
-                .is_some_and(|declared| {
-                    crate::types::closure_for_callable(
-                        value,
-                        &self.code.unit(function).types[declared.index()],
-                    ) || self.class_type_matches(function, declared, value)
-                })
+                .is_some_and(|declared| self.accepts_declared_object(function, declared, value))
+    }
+
+    /// Whether object `value` has the type `declared` of `function` by its
+    /// class.
+    pub(super) fn accepts_declared_object(
+        &self,
+        function: FunctionIndex,
+        declared: phera_bytecode::TypeId,
+        value: &Value,
+    ) -> bool {
+        crate::types::closure_for_callable(value, &self.code.unit(function).types[declared.index()])
+            || self.class_type_matches(function, declared, value)
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,
@@ -1055,7 +1065,7 @@ impl Machine<'_> {
             || facts.shape != FunctionShape::Plain
             || self.stack.depth() >= self.frame_limit
         {
-            return Step::Slow;
+            return self.enter_wide(position, destination, call, function);
         }
         if !GUARDED && call.kind == CallKind::Method {
             let value = match facts.leaf {

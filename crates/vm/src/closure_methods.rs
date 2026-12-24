@@ -239,33 +239,28 @@ impl Vm {
         ) {
             callee.argument_binding = crate::calls::callback_binding::ArgumentBinding::Dynamic;
         }
-        let (context, binding) = match &callee.target {
-            crate::calls::call_state::CallTarget::Method { context, method } => (
-                Some(context.clone()),
-                if method.is_static {
-                    phera_bytecode::ClosureBinding::Static
-                } else {
-                    phera_bytecode::ClosureBinding::Bound
-                },
-            ),
-            crate::calls::call_state::CallTarget::Magic(magic) => (
-                Some(magic.context.clone()),
-                if magic.method.is_static {
-                    phera_bytecode::ClosureBinding::Static
-                } else {
-                    phera_bytecode::ClosureBinding::Bound
-                },
-            ),
-            _ => (None, phera_bytecode::ClosureBinding::Bound),
-        };
-        self.allocate_closure(ClosureState {
-            callee: Rc::new(callee),
-            context,
-            binding,
-            origin: ClosureOrigin::Callable,
-            captures: Default::default(),
-            statics: None,
-        })
+        self.allocate_closure(callable_state(Rc::new(callee)))
+    }
+}
+
+/// The state of a closure made of a function or method.
+pub(crate) fn callable_state(callee: Rc<crate::calls::call_state::Callee>) -> ClosureState {
+    use crate::calls::call_state::CallTarget;
+    let (context, is_static) = match &callee.target {
+        CallTarget::Method { context, method } => (Some(context.clone()), method.is_static),
+        CallTarget::Magic(magic) => (Some(magic.context.clone()), magic.method.is_static),
+        _ => (None, false),
+    };
+    ClosureState {
+        callee,
+        context,
+        binding: match is_static {
+            true => phera_bytecode::ClosureBinding::Static,
+            false => phera_bytecode::ClosureBinding::Bound,
+        },
+        origin: ClosureOrigin::Callable,
+        captures: Default::default(),
+        statics: None,
     }
 }
 

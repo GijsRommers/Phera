@@ -2011,8 +2011,8 @@ The loop knows from the entry: `CallNativeDirect` (and the function form of the 
 #### What stays on the general path
 
 - Generators and fibers: their frames live outside the stack.
-- `__call`, `__get` and the other magic.
-- By-reference parameters, named and spread arguments, variadics.
+- Magic methods with coerced or by-reference parameters (the plain ones run in the loop, see 10.15).
+- Arguments to convert, and names that a variadic parameter collects (10.15).
 - Every native that needs the VM.
 - Exceptions: unwinding starts from the published position.
 - Includes.
@@ -2065,6 +2065,35 @@ copies the instruction when it needs to carry it out of the loop.
 - Every fixture, `make test`, both php-src trees on both machines, the 34 destructor timing cases, the three gates at twelve pairs, and all benchmarks pass, with no route rising.
 - At every daily push: the four shapes, and the three routes at twelve pairs each.
 - The count of loop exits per request by instruction kind, before and after. It should fall sharply; what remains is the list of what to move in next.
+
+### 10.15 Calls that are not written as plain calls
+
+PHP code often calls PHP code without a plain call: `$collection[$key]`,
+`$model->name = $value`, `$handler($event)`, `$this->target->$method(...$parameters)`.
+Each of these used to leave the loop for the VM, often for a boxed future, and
+cost 2,000 to 10,000 machine instructions. The loop now enters them itself:
+
+- **Magic methods and `ArrayAccess`** (`calls/fast_magic.rs`,
+  `calls/fast_offsets.rs`). A class knows its four offset methods
+  (`classes/offsets.rs`), and a property site remembers the `__get`, `__set` or
+  `__unset` it calls. Their frames are ordinary ones. What the result becomes
+  (`isset`, `??`, a guard to pop) is in the frame's side-table entry. PHP nests
+  such calls on its native stack, so `CallStack::recount_nested_calls` counts
+  them.
+- **Arguments that are not one per parameter** (`calls/fast_wide_calls.rs`):
+  variadics, surplus and named arguments, and unpacked arrays. They use the
+  prepared window of any other call. `f(...$list)` into an untyped `...$rest`
+  shares the caller's list instead of copying it.
+- **Callable values** (`calls/fast_callables.rs`): `[$object, 'method']`,
+  `'Class::method'`, function names, `strlen(...)` and `call_user_func`. The
+  loop finds what a value calls in the class table, without a `Callee`, and
+  prepares the same call as if it were written out.
+- **`Closure::bind`, `bindTo`, `fromCallable`** and `f(...)`
+  (`calls/fast_closures.rs`).
+
+All of it is out of line, behind a step that has already declined, so a plain
+call does not pay for it. What PHP reports or converts still goes to the VM,
+from the start of the instruction: nothing has changed by then.
 
 ## 11. Tools built into the runtime
 

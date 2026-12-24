@@ -936,10 +936,7 @@ impl Vm {
                 frame.return_to(destination, instantiates);
             }
             self.call_stack.push(frame.moved_to(frame.base() + moved));
-            if let Some(mut extras) = extras {
-                if let Some(saved) = &mut extras.arguments.saved {
-                    *saved += moved;
-                }
+            if let Some(extras) = extras {
                 self.call_stack.attach_extras(extras);
             }
         }

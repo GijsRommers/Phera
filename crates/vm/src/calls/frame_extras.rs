@@ -91,15 +91,12 @@ pub(crate) struct ArgumentFacts {
     pub(crate) count: Option<usize>,
     /// Arguments past the declared parameters, stored after the frame's registers.
     pub(crate) extra: usize,
-    /// Where a copy of the original arguments starts, for a variadic
-    /// function that calls `func_get_args()`.
-    pub(crate) saved: Option<usize>,
 }
 
 impl ArgumentFacts {
-    /// One argument per parameter, nothing saved.
+    /// One argument per parameter.
     fn is_default(&self) -> bool {
-        self.supplied.is_none() && self.count.is_none() && self.extra == 0 && self.saved.is_none()
+        self.supplied.is_none() && self.count.is_none() && self.extra == 0
     }
 }
 
@@ -171,18 +168,12 @@ impl FrameExtras {
     /// may release this entry. It pops a `__get` guard and hands a
     /// `__clone`'s `$this` back itself, so those two do not stop it.
     ///
-    /// `unguarded` says that no live object has a destructor, so that what
-    /// the return releases, and in which order, runs no PHP code. Then one
-    /// more case is allowed: a frame called with more arguments than it
-    /// declares, as `array_filter($items, $fn, ARRAY_FILTER_USE_BOTH)` calls
-    /// `fn ($item) => ...` with a key as well. The surplus arguments sit
-    /// above the frame's registers, so releasing the window releases them
-    /// too.
-    pub(crate) fn loop_return_can_release(&self, unguarded: bool) -> bool {
-        self.dynamic_count.is_none()
-            && self.dynamic.is_empty()
-            && (self.arguments.is_default() || (unguarded && self.arguments.saved.is_none()))
-            && self.variadic.is_none()
+    /// How many arguments the call passed does not matter. A variadic
+    /// function's list goes with this entry, before the registers, as in the
+    /// VM's return; surplus arguments sit above the registers, and go when
+    /// the window does.
+    pub(crate) fn loop_return_can_release(&self) -> bool {
+        self.dynamic_count.is_none() && self.dynamic.is_empty()
     }
 
     /// Releases what the frame owned, keeping the storage for the next frame

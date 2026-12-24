@@ -1,7 +1,6 @@
 //! Array unpacking routes string keys by name and preserves writable element cells.
 
 use crate::calls::call_view::CallView;
-use crate::calls::prepared_call::CallFlags;
 use crate::traversable_unpack::SpreadTarget;
 use crate::{AccessPath, Vm};
 use phera_bytecode::Reg;
@@ -51,13 +50,18 @@ impl Vm {
                 return Err(not_unpackable(&source, SpreadTarget::Arguments));
             }
         };
+        // A by-reference parameter binds the element of a list of its own.
+        if Rc::strong_count(&array) > 2 && self.spread_binds_references(array.len())? {
+            array = Rc::new((*array).clone());
+        }
         let snapshot = array.clone();
+        let mut named = false;
         for (key, value) in snapshot.iter() {
             let entry = UnpackedEntry {
                 key,
                 value: value.clone(),
             };
-            let value = self.unpack_entry(&entry)?;
+            let value = self.unpack_entry(&entry, &mut named)?;
             if value.is_reference() {
                 Rc::make_mut(&mut array).insert(entry.key, value);
             }
@@ -70,9 +74,25 @@ impl Vm {
         Ok(true)
     }
 
-    /// PHP binds integer keys positionally and rejects them after any string key.
-    fn unpack_entry(&mut self, entry: &UnpackedEntry) -> Result<Value, NativeError> {
-        let index = self.unpack_index(&entry.key)?;
+    /// Whether one of the next `count` arguments goes to a by-reference
+    /// parameter, as PHP asks before it unpacks a variable's array.
+    fn spread_binds_references(&self, count: usize) -> Result<bool, NativeError> {
+        let view = CallView::top(&self.code, &self.call_stack)?;
+        let parameters = view.parameters();
+        let first = view.call.sent as usize;
+        Ok((first..first + count)
+            .map_while(|index| parameters.receiving(index))
+            .any(|parameter| parameters.by_reference(parameter)))
+    }
+
+    /// PHP binds integer keys positionally and rejects them after a string key
+    /// of the same unpacked list, which `named` remembers.
+    fn unpack_entry(
+        &mut self,
+        entry: &UnpackedEntry,
+        named: &mut bool,
+    ) -> Result<Value, NativeError> {
+        let index = self.unpack_index(&entry.key, named)?;
         let view = CallView::top(&self.code, &self.call_stack)?;
         let parameters = view.parameters();
         let by_reference = parameters
@@ -91,19 +111,24 @@ impl Vm {
         Ok(value)
     }
 
-    pub(crate) fn unpack_index(&mut self, key: &ArrayKey) -> Result<usize, NativeError> {
+    pub(crate) fn unpack_index(
+        &mut self,
+        key: &ArrayKey,
+        named: &mut bool,
+    ) -> Result<usize, NativeError> {
         match key {
             ArrayKey::Interned(name) => {
                 self.call_stack.top_named_mut()?.next = Some(name.to_php_string())
             }
             ArrayKey::String(name) => self.call_stack.top_named_mut()?.next = Some(name.clone()),
-            ArrayKey::Int(_) if self.call_stack.top_call()?.flags.contains(CallFlags::NAMED) => {
+            ArrayKey::Int(_) if *named => {
                 return Err(NativeError::error(
                     "Cannot use positional argument after named argument during unpacking",
                 ));
             }
             ArrayKey::Int(_) => {}
         }
+        *named |= !matches!(key, ArrayKey::Int(_));
         CallView::top(&self.code, &self.call_stack)?.argument_index()
     }
 }

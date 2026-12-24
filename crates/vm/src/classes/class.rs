@@ -445,6 +445,23 @@ impl ClassAncestry {
     }
 }
 
+impl Class {
+    /// The method of this class whose body is `function`.
+    pub(crate) fn method_running(
+        &self,
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<&Rc<Method>> {
+        let runs = |method: &&Rc<Method>| matches!(method.body, MethodBody::User(body) if body == function);
+        let mut buffer = [0; 64];
+        crate::class_member_queries::lowercase_method(&code.function(function).name, &mut buffer)
+            .and_then(|lower| self.methods.get(lower))
+            .filter(runs)
+            // A trait's method can have another name here.
+            .or_else(|| self.methods.values().find(runs))
+    }
+}
+
 impl Method {
     /// Build receiver-independent argument metadata once for an immutable linked method.
     pub(crate) fn signature(&self, code: &crate::code_table::CodeTable) -> &MethodSignature {

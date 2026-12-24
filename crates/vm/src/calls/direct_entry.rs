@@ -103,6 +103,9 @@ impl Machine<'_> {
         let caller_base = position.frame.base();
         let code = table.instructions(caller);
         let facts = table.facts(function);
+        if facts.shape != FunctionShape::Plain {
+            return self.stop_filling(position, call, recorded);
+        }
         // Empty, and the cold record not read, when no parameter has a type.
         let masks: &[TypeMask] = if facts.typed_parameters() == 0 {
             &[]
@@ -207,8 +210,7 @@ impl Machine<'_> {
                     continue;
                 }
                 I::Call { dst, .. }
-                    if facts.shape == FunctionShape::Plain
-                        && sent >= usize::from(facts.required)
+                    if sent >= usize::from(facts.required)
                         && sent <= usize::from(facts.parameters)
                         && self.stack.depth() < self.frame_limit =>
                 {
@@ -323,7 +325,8 @@ impl Machine<'_> {
 
     /// Records the call whose window [`Self::fill_window`] could not finish,
     /// and goes on at the instruction it stopped at: a send that binds a
-    /// reference or spreads an array runs here too. The loop then comes
+    /// reference, spreads an array or has no parameter of its own runs here
+    /// too (`calls::fast_wide_calls`). The loop then comes
     /// back for what follows it.
     #[inline(never)]
     fn stop_filling(&mut self, position: Position, call: PreparedCall, recorded: bool) -> Step {
@@ -343,10 +346,47 @@ impl Machine<'_> {
             ip: position.ip + 1,
             ..position
         };
-        match self.send_one(after, instruction) {
+        // Most often an argument has to be computed first.
+        if !matches!(
+            instruction,
+            Instruction::SendLocal { .. }
+                | Instruction::SendTake { .. }
+                | Instruction::SendValue { .. }
+                | Instruction::SendConst { .. }
+                | Instruction::SendPath { .. }
+                | Instruction::SendSpread { .. }
+                | Instruction::SendUserCallback { .. }
+                | Instruction::NameArgument { .. }
+                | Instruction::Call { .. }
+        ) {
+            return Step::Done(position.ip);
+        }
+        // A plain function's sends stop at a reference, more than any other.
+        let binds = self.takes_one_more(&call);
+        let mut step = match binds {
+            true => self.send_one(after, instruction),
+            false => Step::Slow,
+        };
+        if matches!(step, Step::Slow) {
+            step = self.continue_wide::<false>(position, true);
+        }
+        if !binds && matches!(step, Step::Slow) {
+            step = self.send_one(after, instruction);
+        }
+        match step {
             Step::Slow => Step::Done(position.ip),
             step => step,
         }
+    }
+
+    /// Whether the function is a plain one with a parameter for the next
+    /// argument by position.
+    fn takes_one_more(&self, call: &PreparedCall) -> bool {
+        let PreparedCallee::Php(function) = call.callee else {
+            return true;
+        };
+        let facts = self.code.facts(function);
+        facts.shape == FunctionShape::Plain && call.sent < u32::from(facts.parameters)
     }
 
     /// The result of a call that needs no frame. Its window starts at
