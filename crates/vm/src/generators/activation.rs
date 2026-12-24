@@ -12,54 +12,86 @@ use phera_value::Value;
 use crate::{
     Vm,
     calls::{
+        call_stack::CallStack,
+        execution_loop::Machine,
         frame::Frame,
         frame_extras::FrameExtras,
         prepared_call::{CallDetails, PreparedCall},
+        registers::Registers,
     },
     closures::PendingCapture,
     finally::SavedFinally,
+    iterators::Iterators,
 };
 
+/// A suspended generator's frame. It stays in its generator: resuming swaps
+/// the values it holds onto the stacks, and a `yield` swaps them back into the
+/// same buffers. While the generator runs, and once it has ended, only the
+/// buffers are left here.
 pub(super) struct Activation {
+    /// Its base is where the window starts in `registers`.
     pub(super) frame: Frame,
-    pub(super) silence: Vec<i64>,
-    storage: Storage,
+    registers: Registers,
+    /// The running `foreach` loops, when `frame` is marked as having some.
+    iterators: Iterators,
+    /// What few generators have when they yield.
+    rest: Option<Box<Rest>>,
 }
 
-#[derive(Default)]
-pub(super) struct Storage {
-    registers: crate::calls::registers::Registers,
-    extras: Option<Box<FrameExtras>>,
+/// The unfinished work of a generator that yielded in the middle of it.
+/// Positions are relative to the start of its window.
+struct Rest {
+    extras: Option<FrameExtras>,
     calls: Vec<(PreparedCall, Option<CallDetails>)>,
     finally: Vec<SavedFinally>,
     captures: Vec<PendingCapture>,
+    /// The error reporting masks of the `@` it yielded in.
+    silence: Vec<i64>,
 }
 
 impl Activation {
+    /// The place for the frame of a generator that is about to be suspended
+    /// for the first time.
+    pub(super) fn new(frame: Frame) -> Self {
+        Self {
+            frame,
+            registers: Registers::new(),
+            iterators: Iterators::new(0),
+            rest: None,
+        }
+    }
+
+    /// Takes the frame out of a generator that is being released.
+    pub(super) fn take(&mut self) -> Self {
+        let empty = Self::new(self.frame);
+        std::mem::replace(self, empty)
+    }
+
+    /// Whether the generator yielded inside `@`.
+    pub(super) fn is_silenced(&self) -> bool {
+        self.rest
+            .as_ref()
+            .is_some_and(|rest| !rest.silence.is_empty())
+    }
+
     /// The copy for a fork of a snapshot: the generator's own register
     /// window and the calls it was preparing, with every value copied.
     pub(super) fn forked(&self, fork: &mut phera_value::Fork<'_>) -> Result<Self, String> {
         use crate::snapshot::ForkCopy;
-        if !self.storage.finally.is_empty() {
-            return Err("it is suspended inside a finally block".into());
-        }
-        let storage = &self.storage;
-        Ok(Activation {
-            frame: self.frame,
-            silence: self.silence.clone(),
-            storage: Storage {
-                registers: storage.registers.fork_copy(fork),
-                extras: storage
-                    .extras
-                    .as_ref()
-                    .map(|extras| Box::new(extras.fork_copy(fork))),
-                calls: storage
+        let rest = match &self.rest {
+            None => None,
+            Some(rest) if !rest.finally.is_empty() => {
+                return Err("it is suspended inside a finally block".into());
+            }
+            Some(rest) => Some(Box::new(Rest {
+                extras: rest.extras.as_ref().map(|extras| extras.fork_copy(fork)),
+                calls: rest
                     .calls
                     .iter()
                     .map(|(call, details)| (*call, details.fork_copy(fork)))
                     .collect(),
                 finally: Vec::new(),
-                captures: storage
+                captures: rest
                     .captures
                     .iter()
                     .map(|capture| PendingCapture {
@@ -67,37 +99,41 @@ impl Activation {
                         value: capture.value.fork_copy(fork),
                     })
                     .collect(),
-            },
+                silence: rest.silence.clone(),
+            })),
+        };
+        Ok(Activation {
+            frame: self.frame,
+            registers: self.registers.fork_copy(fork),
+            iterators: self.iterators.fork_copy(fork),
+            rest,
         })
     }
 
     /// What an abandoned generator still holds, the first one to release
     /// last: its unfinished expressions go here, before its variables.
     pub(super) fn into_values(mut self) -> Vec<Value> {
-        let storage = &mut self.storage;
-        storage.calls.clear();
-        storage.captures.clear();
-        storage.finally.clear();
-        storage.extras = None;
-        storage.registers.take_frame(0, self.frame.kind().prefix())
+        self.rest = None;
+        self.iterators.clear();
+        self.registers.take_frame(0, self.frame.base())
     }
 
-    /// The scalar interpreter has no access to the VM side tables.
-    pub(super) fn local_registers(&mut self) -> Option<crate::calls::registers::Tail<'_>> {
-        if !self.silence.is_empty()
-            || self.frame.has_extras()
-            || !self.storage.calls.is_empty()
-            || !self.storage.finally.is_empty()
-            || !self.storage.captures.is_empty()
-        {
+    /// The registers and the running `foreach` loops, for the instructions
+    /// that need no more than those.
+    #[inline(always)]
+    pub(super) fn window(&mut self) -> Option<(crate::calls::registers::Tail<'_>, &mut Iterators)> {
+        if self.rest.is_some() || self.frame.has_extras() {
             return None;
         }
-        Some(self.storage.registers.tail_mut(self.frame.kind().prefix()))
+        Some((
+            self.registers.tail_mut(self.frame.base()),
+            &mut self.iterators,
+        ))
     }
 
     pub(super) fn receiver(&self) -> Option<&std::rc::Rc<phera_value::Object>> {
-        let slot = self.frame.kind().prefix().checked_sub(1)?;
-        match self.storage.registers.stored_at(slot)?.as_ref()? {
+        let slot = self.frame.base().checked_sub(1)?;
+        match self.registers.stored_at(slot)?.as_ref()? {
             Value::Object(object) => Some(object),
             _ => None,
         }
@@ -108,17 +144,12 @@ impl Activation {
         code: &crate::code_table::CodeTable,
     ) -> crate::exception_traces::TraceArguments {
         let function = code.function(self.frame.function);
-        let base = self.frame.kind().prefix();
+        let base = self.frame.base();
         let slots = self
-            .storage
             .registers
-            .values(base, self.storage.registers.len() - base);
-        let arguments = self
-            .storage
-            .extras
-            .as_ref()
-            .map(|extras| extras.arguments)
-            .unwrap_or_default();
+            .values(base, self.registers.len().saturating_sub(base));
+        let extras = self.rest.as_ref().and_then(|rest| rest.extras.as_ref());
+        let arguments = extras.map(|extras| extras.arguments).unwrap_or_default();
         let passed = if function.argument_layout == phera_bytecode::ArgumentLayout::Variadic {
             arguments.count
         } else {
@@ -127,10 +158,7 @@ impl Activation {
         let supplied = passed
             .or(self.frame.passed())
             .unwrap_or(function.parameters.len());
-        let count = self
-            .storage
-            .extras
-            .as_ref()
+        let count = extras
             .and_then(|extras| extras.dynamic_count)
             .unwrap_or(function.registers as usize);
         let extra = slots
@@ -142,11 +170,19 @@ impl Activation {
             supplied,
             &slots,
             extra,
-            self.storage
-                .extras
-                .as_ref()
-                .and_then(|extras| extras.variadic.as_deref()),
+            extras.and_then(|extras| extras.variadic.as_deref()),
         )
+    }
+
+    /// Empties the register that receives what a `yield` evaluates to.
+    #[inline]
+    pub(super) fn clear_result(&mut self, destination: phera_bytecode::Reg) {
+        if let Some(slot) = self
+            .registers
+            .slot_mut_at(self.frame.base() + destination.index())
+        {
+            *slot = None;
+        }
     }
 
     pub(super) fn set_result(
@@ -155,85 +191,179 @@ impl Activation {
         value: Value,
     ) -> Result<(), NativeError> {
         let slot = self
-            .storage
             .registers
-            .slot_mut_at(self.frame.kind().prefix() + destination.index())
+            .slot_mut_at(self.frame.base() + destination.index())
             .ok_or_else(|| internal_error!("generator result register"))?;
         *slot = Some(value);
         Ok(())
     }
 }
 
+/// The stacks a running frame has its state on, borrowed from the VM or from
+/// its interpreter loop.
+pub(super) struct Stacks<'a> {
+    pub(super) calls: &'a mut CallStack,
+    pub(super) registers: &'a mut Registers,
+    finally: &'a mut Vec<SavedFinally>,
+    captures: &'a mut Vec<PendingCapture>,
+}
+
 impl Vm {
-    pub(super) fn suspend_generator_frame(
-        &mut self,
-        mut storage: Storage,
-    ) -> Result<Activation, NativeError> {
-        let (frame, extras) = self
-            .call_stack
-            .detach_frame()
+    pub(super) fn stacks(&mut self) -> Stacks<'_> {
+        Stacks {
+            calls: &mut self.call_stack,
+            registers: &mut self.registers,
+            finally: &mut self.finally_stack,
+            captures: &mut self.closure_captures,
+        }
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn stacks(&mut self) -> Stacks<'_> {
+        Stacks {
+            calls: self.stack,
+            registers: self.registers,
+            finally: self.finally_stack,
+            captures: self.captures,
+        }
+    }
+}
+
+impl Stacks<'_> {
+    /// Moves the frame on top into `activation`, with everything it holds.
+    /// The masks of an open `@` are the caller's to add
+    /// ([`Vm::suspend_generator_frame`]).
+    #[inline]
+    pub(super) fn suspend(&mut self, activation: &mut Activation) -> Result<(), NativeError> {
+        let frame = *self
+            .calls
+            .current()
             .ok_or_else(|| internal_error!("generator frame"))?;
-        let start = frame.start();
-        let base = frame.base();
-        while self.call_stack.has_calls_from(start) {
-            storage.calls.push(self.call_stack.pop_call()?);
+        let (start, base) = (frame.start(), frame.base());
+        if frame.has_extras()
+            || frame.has_called()
+            || self.calls.has_calls_from(start)
+            || self
+                .finally
+                .last()
+                .is_some_and(|entry| entry.frame_base >= base)
+            || self
+                .captures
+                .last()
+                .is_some_and(|capture| capture.base >= base)
+        {
+            activation.rest = Some(self.suspend_rest(start, base)?);
         }
-        if let Some(extras) = extras {
-            if let Some(recycled) = &mut storage.extras {
-                **recycled = extras;
-            } else {
-                storage.extras = Some(Box::new(extras));
-            }
-        }
-        let finally_start = self
-            .finally_stack
-            .partition_point(|entry| entry.frame_base < base);
-        let capture_start = self
-            .closure_captures
-            .partition_point(|entry| entry.base < base);
-        storage
-            .finally
-            .extend(self.finally_stack.drain(finally_start..));
-        storage
-            .captures
-            .extend(self.closure_captures.drain(capture_start..));
-        self.registers.detach(start, &mut storage.registers)?;
-        Ok(Activation {
-            frame,
-            silence: Vec::new(),
-            storage,
-        })
+        activation.frame = self
+            .calls
+            .park_frame(&mut activation.iterators)
+            .ok_or_else(|| internal_error!("generator frame"))?
+            .moved_to(base - start);
+        self.registers.detach(start, &mut activation.registers)
     }
 
-    pub(super) fn restore_generator_frame(&mut self, activation: Activation) -> Storage {
-        self.diagnostic_reporter.resume_silence(activation.silence);
-        let old_start = activation.frame.start();
+    #[cold]
+    #[inline(never)]
+    fn suspend_rest(&mut self, start: usize, base: usize) -> Result<Box<Rest>, NativeError> {
+        let mut calls = Vec::new();
+        while self.calls.has_calls_from(start) {
+            let (call, details) = self.calls.pop_call()?;
+            calls.push((call.moved_to(call.base() - start), details));
+        }
+        let mut extras = self.calls.take_extras();
+        if let Some(saved) = extras
+            .as_mut()
+            .and_then(|extras| extras.arguments.saved.as_mut())
+        {
+            *saved -= start;
+        }
+        let finally = self
+            .finally
+            .partition_point(|entry| entry.frame_base < base);
+        let captures = self.captures.partition_point(|entry| entry.base < base);
+        Ok(Box::new(Rest {
+            extras,
+            calls,
+            finally: self.finally.drain(finally..).collect(),
+            captures: self.captures.drain(captures..).collect(),
+            silence: Vec::new(),
+        }))
+    }
+
+    /// Puts the frame of `activation` on top, to run from where it is. The
+    /// masks of the `@` it was suspended in are the caller's to put back
+    /// ([`Activation::is_silenced`]).
+    #[inline]
+    pub(super) fn resume(&mut self, activation: &mut Activation) {
         let start = self.registers.len();
-        let base = start + activation.frame.kind().prefix();
-        let mut storage = activation.storage;
-        self.registers.attach(&mut storage.registers);
-        self.call_stack
-            .push(activation.frame.moved_to(base).as_callback());
-        if let Some(extras) = &mut storage.extras {
-            let mut restored = std::mem::replace(extras.as_mut(), FrameExtras::new());
-            if let Some(saved) = &mut restored.arguments.saved {
-                *saved = start + (*saved - old_start);
+        let base = start + activation.frame.base();
+        self.registers.attach(&mut activation.registers);
+        self.calls.restore_frame(
+            activation.frame.moved_to(base).as_callback(),
+            &mut activation.iterators,
+        );
+        if let Some(rest) = activation.rest.take() {
+            self.resume_rest(*rest, start, base);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resume_rest(&mut self, mut rest: Rest, start: usize, base: usize) {
+        if let Some(mut extras) = rest.extras {
+            if let Some(saved) = &mut extras.arguments.saved {
+                *saved += start;
             }
-            self.call_stack.attach_extras(restored);
+            *self.calls.current_extras_mut() = extras;
         }
-        while let Some((call, details)) = storage.calls.pop() {
-            let destination = start + (call.base() - old_start);
-            self.call_stack
-                .restore_call(call.moved_to(destination), details);
+        while let Some((call, details)) = rest.calls.pop() {
+            self.calls
+                .restore_call(call.moved_to(call.base() + start), details);
         }
-        for mut entry in storage.finally.drain(..) {
+        for mut entry in rest.finally {
             entry.frame_base = base;
-            self.finally_stack.push(entry);
+            self.finally.push(entry);
         }
-        for mut capture in storage.captures.drain(..) {
+        for mut capture in rest.captures {
             capture.base = base;
-            self.closure_captures.push(capture);
+            self.captures.push(capture);
         }
-        storage
+    }
+}
+
+impl Vm {
+    /// Suspends the generator frame on top. The masks of an open `@`, those
+    /// past `silence`, go with it.
+    pub(super) fn suspend_generator_frame(
+        &mut self,
+        activation: &mut Activation,
+        silence: usize,
+    ) -> Result<(), NativeError> {
+        let silence = self.diagnostic_reporter.suspend_silence(silence);
+        self.stacks().suspend(activation)?;
+        if !silence.is_empty() {
+            activation
+                .rest
+                .get_or_insert_with(|| {
+                    Box::new(Rest {
+                        extras: None,
+                        calls: Vec::new(),
+                        finally: Vec::new(),
+                        captures: Vec::new(),
+                        silence: Vec::new(),
+                    })
+                })
+                .silence = silence;
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_generator_frame(&mut self, activation: &mut Activation) {
+        if let Some(rest) = &mut activation.rest {
+            self.diagnostic_reporter
+                .resume_silence(std::mem::take(&mut rest.silence));
+        }
+        self.stacks().resume(activation);
     }
 }

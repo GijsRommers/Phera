@@ -15,7 +15,6 @@ use crate::{Vm, calls::execution_loop::YIELD_AFTER_STEPS, inline_stack::InlineSt
 
 use super::{Generator, Item, State, state};
 use super::{
-    activation::Activation,
     delegation::Delegate,
     execution::{Input, Progress},
 };
@@ -102,14 +101,14 @@ impl Vm {
         };
         loop {
             let position = state(&object, |generator| match &generator.state {
-                State::Delegating(_, _, Delegate::Generator(delegate)) => {
+                State::Delegating(_, Delegate::Generator(delegate)) => {
                     Position::Delegates(delegate.clone())
                 }
                 State::Returned(value) => Position::Returned(value.clone()),
                 State::Failed => Position::Failed,
                 _ => Position::Local,
             })?;
-            let (activation, input) = match position {
+            let input = match position {
                 Position::Delegates(delegate) => {
                     if drive.ancestors.len() >= self.frame_limit {
                         let error = NativeError::error(format!(
@@ -137,6 +136,7 @@ impl Vm {
                         retain_delegate_value(&parent, &object, value)?;
                         return Ok(parent);
                     }
+                    state(&parent, |parent| parent.keep_last_element_of(&object))?;
                     object = parent;
                     leave_delegate(&object, Input::Complete(value))?
                 }
@@ -170,7 +170,7 @@ impl Vm {
             };
 
             let mut outcome = self
-                .run_generator_frame(&object, activation, input, &mut drive.ancestors)
+                .run_generator_frame(&object, input, &mut drive.ancestors)
                 .await;
             let progress = loop {
                 match outcome {
@@ -180,9 +180,9 @@ impl Vm {
                             return Err(error);
                         };
                         object = parent;
-                        let (activation, input) = leave_delegate(&object, Input::Throw(error))?;
+                        let input = leave_delegate(&object, Input::Throw(error))?;
                         outcome = self
-                            .run_generator_frame(&object, activation, input, &mut drive.ancestors)
+                            .run_generator_frame(&object, input, &mut drive.ancestors)
                             .await;
                     }
                 }
@@ -214,22 +214,22 @@ impl Drive {
     }
 }
 
-fn claim(object: &Object, input: Input) -> Result<Option<(Activation, Input)>, NativeError> {
+/// Marks the generator as running and answers what its frame, which the
+/// caller must put on the stack, goes on with. `None` when it has ended.
+fn claim(object: &Object, input: Input) -> Result<Option<Input>, NativeError> {
     state(object, |generator| {
         let previous = std::mem::replace(&mut generator.state, State::Running);
         match previous {
-            State::Created(activation) => Ok(Some((activation, Input::Begin))),
-            State::Ready(activation) => Ok(Some((activation, input))),
-            State::Yielded(activation, destination) => {
-                Ok(Some((activation, input.at_yield(destination))))
-            }
-            State::Delegating(activation, destination, delegate) => {
+            State::Created => Ok(Some(Input::Begin)),
+            State::Ready => Ok(Some(input)),
+            State::Yielded(destination) => Ok(Some(input.at_yield(destination))),
+            State::Delegating(destination, delegate) => {
                 let input = match input {
                     Input::Throw(_) => input,
                     Input::Complete(value) => Input::Receive(destination, value),
                     _ => Input::Poll(destination, delegate),
                 };
-                Ok(Some((activation, input)))
+                Ok(Some(input))
             }
             other => {
                 let running = matches!(other, State::Running);
@@ -246,7 +246,7 @@ fn claim(object: &Object, input: Input) -> Result<Option<(Activation, Input)>, N
     })?
 }
 
-fn leave_delegate(object: &Object, input: Input) -> Result<(Activation, Input), NativeError> {
+fn leave_delegate(object: &Object, input: Input) -> Result<Input, NativeError> {
     claim(object, input)?.ok_or_else(|| internal_error!("return to a generator delegate"))
 }
 
@@ -256,12 +256,12 @@ fn retain_delegate_value(parent: &Object, child: &Object, value: Value) -> Resul
     })?;
     state(parent, |parent| {
         let previous = std::mem::replace(&mut parent.state, State::Failed);
-        let State::Delegating(mut activation, destination, _) = previous else {
+        let State::Delegating(destination, _) = previous else {
             parent.state = previous;
             return Err(internal_error!("closed generator delegate"));
         };
-        activation.set_result(destination, value)?;
-        parent.state = State::Ready(activation);
+        parent.activation.set_result(destination, value)?;
+        parent.state = State::Ready;
         if let Some(value) = last {
             let key = parent.item.take().map(|item| item.key).unwrap_or_default();
             parent.item = Some(Item { key, value });
@@ -275,7 +275,7 @@ pub(super) fn is_open(generator: &Generator) -> bool {
 }
 
 pub(super) fn needs_priming(generator: &mut Generator) -> bool {
-    matches!(generator.state, State::Created(_) | State::Running) && generator.item.is_none()
+    matches!(generator.state, State::Created | State::Running) && generator.item.is_none()
 }
 
 pub(super) fn impossible_delegation() -> NativeError {

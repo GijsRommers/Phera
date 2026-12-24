@@ -105,6 +105,7 @@ impl Vm {
             self.registers
                 .release_frame(&self.object_ids, frame.start(), frame.base());
         }
+        self.call_stack.forget_looped();
     }
 
     /// Ends the request in PHP's order; `end` says how the script's code

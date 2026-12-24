@@ -23,6 +23,8 @@ pub enum GeneratorOperation {
     Send(Value),
     Throw(Value),
     GetReturn,
+    /// The name of its function, which never runs PHP code.
+    Name,
 }
 
 /// When a callback registered by PHP runs.

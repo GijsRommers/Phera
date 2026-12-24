@@ -139,7 +139,7 @@ impl Vm {
         trace: PhpArray,
         options: TraceOptions,
     ) -> PhpArray {
-        if self.generator_traces.is_empty() {
+        if self.generator_traces.is_empty() && !self.call_stack.has_looped_sites() {
             self.trace_frames::<false>(trace, options)
         } else {
             self.trace_frames::<true>(trace, options)
@@ -252,11 +252,21 @@ impl Vm {
             } else {
                 None
             };
-            if GENERATORS
+            let looped = if GENERATORS {
+                self.call_stack.looped_site(depth)
+            } else {
+                None
+            };
+            let site = if GENERATORS
                 && generators != 0
                 && self.generator_traces[generators - 1].boundary == depth
             {
                 generators -= 1;
+                Some(&self.generator_traces[generators])
+            } else {
+                looped.as_ref()
+            };
+            if let Some(site) = site {
                 let caller = depth
                     .checked_sub(1)
                     .and_then(|index| self.frame_at(index))
@@ -267,7 +277,7 @@ impl Vm {
                             frame.line(),
                         )
                     });
-                self.generator_traces[generators].append_generator_trace(
+                site.append_generator_trace(
                     &self.code,
                     &mut self.classes,
                     &mut trace,

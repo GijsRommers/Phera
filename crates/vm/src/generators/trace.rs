@@ -39,7 +39,7 @@ impl Site {
         receiver: &Rc<Object>,
     ) -> Self {
         let method = match operation {
-            GeneratorOperation::Cursor { .. } => None,
+            GeneratorOperation::Cursor { .. } | GeneratorOperation::Name => None,
             GeneratorOperation::Send(value) => Some(Method {
                 name: "send",
                 argument: Some(value.clone()),
@@ -106,9 +106,10 @@ impl Site {
         for ancestor in self.ancestors.iter().rev() {
             let last = trace.len().saturating_add(1) >= options.limit;
             let suspended = state(ancestor, |generator| {
-                let State::Delegating(activation, ..) = &generator.state else {
+                if !matches!(generator.state, State::Delegating(..)) {
                     return None;
-                };
+                }
+                let activation = &generator.activation;
                 let frame = activation.frame;
                 let function = code.function(frame.function);
                 let file = &code.unit(frame.function).file;

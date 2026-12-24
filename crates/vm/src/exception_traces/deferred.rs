@@ -31,6 +31,7 @@ impl DeferredTrace {
         if depth <= 1
             || vm.active_fiber.is_some()
             || !vm.generator_traces.is_empty()
+            || vm.call_stack.has_looped_sites()
             || !vm.native_callback_sites.is_empty()
             || vm.error_handlers.warning_site.is_some()
             || vm.request_end.shutting_down

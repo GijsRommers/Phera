@@ -90,6 +90,7 @@ impl Vm {
             prop_sites: None,
             method_sites: None,
             pending_error: None,
+            generator_releases: None,
             reflection: self.reflection_cache.as_deref(),
             state: &mut self.state,
             ini_overrides: &self.ini_overrides,

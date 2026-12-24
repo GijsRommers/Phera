@@ -83,10 +83,9 @@ impl Vm {
         arguments: bool,
     ) -> Result<TraceFrame, NativeError> {
         state(object, |generator| match &generator.state {
-            State::Created(frame)
-            | State::Ready(frame)
-            | State::Yielded(frame, _)
-            | State::Delegating(frame, ..) => Ok(self.suspended_reflection_frame(frame, arguments)),
+            State::Created | State::Ready | State::Yielded(_) | State::Delegating(..) => {
+                Ok(self.suspended_reflection_frame(&generator.activation, arguments))
+            }
             State::Running => {
                 let depth = self
                     .generator_traces
@@ -95,6 +94,7 @@ impl Vm {
                     .find_map(|site| {
                         (site.active == Some(std::ptr::from_ref(object))).then_some(site.boundary)
                     })
+                    .or_else(|| self.call_stack.looped_frame(object))
                     .ok_or_else(|| internal_error!("running generator reflection frame"))?;
                 let frame = self
                     .frame_at(depth)
@@ -204,7 +204,7 @@ pub(super) fn closure_scope(closure: &Rc<Object>) -> Option<String> {
 
 fn open_delegate(object: &Object) -> Result<Option<Rc<Object>>, NativeError> {
     let delegate = state(object, |generator| match &generator.state {
-        State::Delegating(_, _, Delegate::Generator(child)) => Some(child.clone()),
+        State::Delegating(_, Delegate::Generator(child)) => Some(child.clone()),
         _ => None,
     })?;
     match delegate {

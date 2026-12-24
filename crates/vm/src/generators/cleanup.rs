@@ -16,14 +16,15 @@ use phera_extension_api::{LocalFuture, NativeError, Unwind};
 use phera_value::{Object, Value};
 
 use crate::{
-    Vm, diagnostics::SourceLocation, error_traces::NativeCaller, exception_unwind::append_previous,
-    exceptions::Thrown, finally::Continuation,
+    Vm, classes::Class, diagnostics::SourceLocation, error_traces::NativeCaller,
+    exception_unwind::append_previous, exceptions::Thrown, finally::Continuation,
 };
 
 use super::{Generator, Item, State, activation::Activation, delegation::Delegate};
 
-#[derive(Default)]
 pub(crate) struct Releases {
+    /// `Generator`, for the generators that the interpreter loop makes.
+    pub(super) class: Rc<Class>,
     pending: Cell<bool>,
     /// How many generators are being released inside each other.
     depth: Cell<u8>,
@@ -31,6 +32,20 @@ pub(crate) struct Releases {
 }
 
 impl Releases {
+    fn new(class: Rc<Class>) -> Self {
+        Self {
+            class,
+            pending: Cell::new(false),
+            depth: Cell::new(0),
+            queue: RefCell::default(),
+        }
+    }
+
+    /// The same for a fork, which has released nothing yet.
+    pub(crate) fn fresh(&self) -> Self {
+        Self::new(self.class.clone())
+    }
+
     #[inline]
     fn push(&self, item: Released) {
         self.queue.borrow_mut().push(item);
@@ -56,11 +71,17 @@ pub(crate) type ReleaseQueue = Weak<Releases>;
 
 enum Released {
     Owners {
+        activation: Activation,
         state: State,
         item: Option<Item>,
         closure: Option<Rc<Object>>,
     },
-    Close(Activation),
+    /// Its `finally` blocks run, and then what it yielded is released.
+    Close {
+        activation: Activation,
+        item: Option<Item>,
+        closure: Option<Rc<Object>>,
+    },
 }
 
 struct ClosingComplete;
@@ -68,6 +89,30 @@ struct ClosingComplete;
 /// FINALLY_RETURN ends the forced close subroutine without executing its normal successor.
 pub(crate) fn close_complete() -> NativeError {
     NativeError::Unwind(Unwind(Box::new(ClosingComplete)))
+}
+
+impl Generator {
+    /// Whether it has ended, and left nothing that has an order of release.
+    #[inline]
+    fn owns_nothing(&self) -> bool {
+        let plain = |value: &Value| {
+            matches!(
+                value,
+                Value::Null | Value::Boolean(_) | Value::Int(_) | Value::Double(_)
+            )
+        };
+        let ended = match &self.state {
+            State::Returned(value) => plain(value),
+            State::Failed => true,
+            _ => false,
+        };
+        ended
+            && self.closure.is_none()
+            && self
+                .item
+                .as_ref()
+                .is_none_or(|item| plain(&item.key) && plain(&item.value))
+    }
 }
 
 impl Drop for Generator {
@@ -78,10 +123,14 @@ impl Drop for Generator {
         {
             pool.no_longer_expect_close();
         }
+        if self.owns_nothing() {
+            return;
+        }
         let Some(queue) = self.releases.upgrade() else {
             return;
         };
         let state = std::mem::replace(&mut self.state, State::Failed);
+        let activation = self.activation.take();
         let (item, closure) = (self.item.take(), self.closure.take());
         let depth = queue.depth.get();
         // Without a `finally` block there is no PHP code to run, so the
@@ -91,11 +140,12 @@ impl Drop for Generator {
             && depth < NESTED_RELEASES
         {
             queue.depth.set(depth + 1);
-            pool.release_later(state.into_values(item, closure));
+            pool.release_later(state.into_values(activation, item, closure));
             queue.depth.set(depth);
             return;
         }
         queue.push(Released::Owners {
+            activation,
             state,
             item,
             closure,
@@ -108,18 +158,24 @@ impl Drop for Generator {
 
 impl State {
     /// What a generator holds, the first one to release last: a generator it
-    /// delegates to, its variables, its closure, and what it yielded.
-    fn into_values(self, item: Option<Item>, closure: Option<Rc<Object>>) -> Vec<Value> {
+    /// delegates to, its variables, its closure, what it yielded, and what it
+    /// returned.
+    fn into_values(
+        self,
+        activation: Activation,
+        item: Option<Item>,
+        closure: Option<Rc<Object>>,
+    ) -> Vec<Value> {
         let mut values = Vec::new();
         if let Some(Item { key, value }) = item {
             values.extend([key, value]);
         }
         values.extend(closure.map(Value::Object));
         match self {
-            State::Created(activation)
-            | State::Ready(activation)
-            | State::Yielded(activation, _) => values.extend(activation.into_values()),
-            State::Delegating(activation, _, delegate) => {
+            State::Created | State::Ready | State::Yielded(_) => {
+                values.extend(activation.into_values());
+            }
+            State::Delegating(_, delegate) => {
                 values.extend(activation.into_values());
                 match delegate {
                     Delegate::Array { values: array, .. } => values.push(Value::Array(array)),
@@ -127,7 +183,7 @@ impl State {
                     Delegate::Cursor { cursor, .. } => drop(cursor),
                 }
             }
-            State::Returned(value) => values.push(value),
+            State::Returned(value) => values.insert(0, value),
             State::Running | State::Failed => {}
         }
         values
@@ -135,8 +191,18 @@ impl State {
 }
 
 impl Vm {
-    pub(super) fn generator_release_queue(&mut self) -> ReleaseQueue {
-        Rc::downgrade(self.generator_releases.get_or_insert_with(Rc::default))
+    /// The releases of the request, made for its first generator.
+    pub(super) fn generator_releases(&mut self) -> Result<&Rc<Releases>, NativeError> {
+        if self.generator_releases.is_none() {
+            let class = self
+                .classes
+                .get("Generator")
+                .ok_or_else(|| internal_error!("Generator class"))?;
+            self.generator_releases = Some(Rc::new(Releases::new(class)));
+        }
+        self.generator_releases
+            .as_ref()
+            .ok_or_else(|| internal_error!("generator releases"))
     }
 
     #[inline(always)]
@@ -167,6 +233,7 @@ impl Vm {
             return Ok(());
         }
         let Ok(released) = super::state(object, |generator| Released::Owners {
+            activation: generator.activation.take(),
             state: std::mem::replace(&mut generator.state, State::Returned(Value::Null)),
             item: generator.item.take(),
             closure: generator.closure.take(),
@@ -254,25 +321,33 @@ impl Vm {
             let released = queue.pop();
             match released {
                 Some(Released::Owners {
+                    activation,
                     state,
                     item,
                     closure,
                 }) => {
+                    let close = Released::Close {
+                        activation,
+                        item,
+                        closure,
+                    };
                     match state {
-                        State::Yielded(activation, _) | State::Ready(activation) => {
-                            queue.push(Released::Close(activation));
-                        }
-                        State::Delegating(activation, _, delegate) => {
-                            queue.push(Released::Close(activation));
+                        State::Yielded(_) | State::Ready => queue.push(close),
+                        State::Delegating(_, delegate) => {
+                            queue.push(close);
                             drop(delegate);
                         }
-                        _ => drop(state),
+                        _ => drop((close, state)),
                     }
-                    drop(item);
-                    drop(closure);
                 }
-                Some(Released::Close(activation)) => {
-                    self.close_generator(activation, caller).await?
+                Some(Released::Close {
+                    activation,
+                    item,
+                    closure,
+                }) => {
+                    let closed = self.close_generator(activation, caller).await;
+                    drop((item, closure));
+                    closed?;
                 }
                 None => return Ok(()),
             }
@@ -281,7 +356,7 @@ impl Vm {
 
     async fn close_generator(
         &mut self,
-        activation: Activation,
+        mut activation: Activation,
         caller: Option<&SourceLocation>,
     ) -> Result<(), NativeError> {
         if self.fiber_bailout {
@@ -306,7 +381,7 @@ impl Vm {
         if let Some(caller) = caller {
             self.push_native_callback(NativeCaller::Internal(Some(caller.clone())));
         }
-        self.restore_generator_frame(activation);
+        self.restore_generator_frame(&mut activation);
         // The suspended expression's unfinished arguments cannot enter the cleanup.
         if let Some(frame) = self.current() {
             let end = frame.end();
@@ -351,7 +426,7 @@ fn chain_is_running(object: &Object) -> bool {
             current.as_deref().unwrap_or(object),
             |generator| match &generator.state {
                 State::Running => Err(true),
-                State::Delegating(_, _, super::delegation::Delegate::Generator(delegate)) => {
+                State::Delegating(_, super::delegation::Delegate::Generator(delegate)) => {
                     Ok(delegate.clone())
                 }
                 _ => Err(false),

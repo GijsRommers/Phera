@@ -39,10 +39,10 @@ impl Vm {
             return Ok(false);
         };
         let (element, index) = next?;
+        self.set_iteration_target(destination, element)?;
         if let Some((key, index)) = key.zip(index) {
-            self.set(key, index.deref().clone());
+            self.set_iteration_target(key, index.deref().clone())?;
         }
-        self.set(destination, element);
         Ok(true)
     }
 
@@ -110,21 +110,21 @@ impl Vm {
             }
         }
         let (value, index) = traversal::current(cursor, self, key.is_some()).await?;
-        if let Some((key, index)) = key.zip(index) {
-            self.set(key, index.deref().clone());
-        }
-        if state.traversal_mode == TraversalMode::Reference {
-            if !value.is_reference() {
-                return Err(crate::traversal::reference_error());
-            }
-            self.set(destination, value);
-        } else {
-            self.set(destination, value.deref().clone());
-        }
+        let by_reference = state.traversal_mode == TraversalMode::Reference;
         state.started = true;
         self.call_stack
             .current_iterators_mut()
             .insert(iterator.0, state);
+        if !by_reference {
+            self.set_iteration_target(destination, value.deref().clone())?;
+        } else if value.is_reference() {
+            self.set(destination, value);
+        } else {
+            return Err(crate::traversal::reference_error());
+        }
+        if let Some((key, index)) = key.zip(index) {
+            self.set_iteration_target(key, index.deref().clone())?;
+        }
         Ok(())
     }
 }

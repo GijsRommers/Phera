@@ -429,7 +429,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     ) -> Result<u32, CompiledExit> {
         let step = self
             .machine
-            .aot_iter_next(self.position(ip), (iter, value, end));
+            .aot_iter_next::<G>(self.position(ip), (iter, value, end));
         self.finish_at(ip, step)
     }
 

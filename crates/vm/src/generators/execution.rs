@@ -15,9 +15,7 @@ use std::rc::Rc;
 
 use crate::{Vm, calls::execution_loop::BatchExit};
 
-use super::{
-    Item, State, Suspension, activation::Activation, delegation::Delegate, resume::Ancestors, state,
-};
+use super::{Item, State, Suspension, delegation::Delegate, resume::Ancestors, state};
 
 pub(super) enum Input {
     Begin,
@@ -53,7 +51,6 @@ impl Vm {
     pub(super) async fn run_generator_frame(
         &mut self,
         object: &Rc<Object>,
-        activation: Activation,
         input: Input,
         ancestors: &mut Ancestors,
     ) -> Result<Progress, NativeError> {
@@ -64,7 +61,7 @@ impl Vm {
                 std::mem::swap(&mut site.ancestors, ancestors);
             }
         }
-        let result = self.run_traced_generator(object, activation, input).await;
+        let result = self.run_traced_generator(object, input).await;
         if let Some(site) = self.generator_traces.last_mut() {
             site.active = None;
             if delegated {
@@ -77,21 +74,20 @@ impl Vm {
     async fn run_traced_generator(
         &mut self,
         object: &Rc<Object>,
-        activation: Activation,
         input: Input,
     ) -> Result<Progress, NativeError> {
         let stop = self.call_stack.depth();
         // The caller has already claimed the frame. Return it on every suspension.
         let caller_silence = self.diagnostic_reporter.silence();
-        let storage = self.restore_generator_frame(activation);
+        state(object, |generator| {
+            self.restore_generator_frame(&mut generator.activation);
+        })?;
         let outcome = self.run_generator_instructions(object, input, stop).await;
-        let generator_silence = self.diagnostic_reporter.suspend_silence(caller_silence);
         state(object, |generator| match outcome {
             Ok(Pause::Value(destination, key, value)) => {
                 generator.publish(key, value);
-                let mut activation = self.suspend_generator_frame(storage)?;
-                activation.silence = generator_silence;
-                generator.state = State::Yielded(activation, destination);
+                self.suspend_generator_frame(&mut generator.activation, caller_silence)?;
+                generator.state = State::Yielded(destination);
                 Ok(Progress::Visible)
             }
             Ok(Pause::Delegating(destination, delegate, item)) => {
@@ -101,16 +97,17 @@ impl Vm {
                 } else {
                     Progress::Delegated
                 };
-                let mut activation = self.suspend_generator_frame(storage)?;
-                activation.silence = generator_silence;
-                generator.state = State::Delegating(activation, destination, delegate);
+                self.suspend_generator_frame(&mut generator.activation, caller_silence)?;
+                generator.state = State::Delegating(destination, delegate);
                 Ok(progress)
             }
             Ok(Pause::Return(value)) => {
+                self.diagnostic_reporter.suspend_silence(caller_silence);
                 generator.state = State::Returned(value);
                 Ok(Progress::Complete)
             }
             Err(error) => {
+                self.diagnostic_reporter.suspend_silence(caller_silence);
                 generator.state = State::Failed;
                 Err(error)
             }
@@ -174,7 +171,7 @@ impl Vm {
                     source,
                 } => match self.generator_delegate_source(source).await {
                     Ok(Delegate::Generator(delegate)) => {
-                        input = match validate_new_delegate(object, &delegate) {
+                        input = match accept_delegate(object, &delegate) {
                             Ok(()) => {
                                 return Ok(Pause::Delegating(
                                     destination,
@@ -193,7 +190,11 @@ impl Vm {
     }
 }
 
-fn validate_new_delegate(object: &Rc<Object>, delegate: &Rc<Object>) -> Result<(), NativeError> {
+/// Checks that `object` can delegate to `delegate`, and notes that it does.
+pub(super) fn accept_delegate(
+    object: &Rc<Object>,
+    delegate: &Rc<Object>,
+) -> Result<(), NativeError> {
     if Rc::ptr_eq(object, delegate) {
         return Err(super::resume::impossible_delegation());
     }
@@ -202,6 +203,9 @@ fn validate_new_delegate(object: &Rc<Object>, delegate: &Rc<Object>) -> Result<(
         State::Returned(_) | State::Failed => Err(NativeError::error(
             "Generator passed to yield from was aborted without proper return and is unable to continue",
         )),
-        _ => Ok(()),
+        _ => {
+            delegate.delegated_by(object);
+            Ok(())
+        }
     })?
 }

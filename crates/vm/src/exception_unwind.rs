@@ -203,6 +203,7 @@ impl Vm {
             self.registers
                 .release_frame(&self.object_ids, frame.start(), frame.base());
         }
+        self.fail_looped_generator()?;
         self.restore_lexical_silence(None);
         Ok(())
     }

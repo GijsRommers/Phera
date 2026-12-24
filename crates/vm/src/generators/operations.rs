@@ -43,7 +43,7 @@ pub(crate) fn local_observation(
         if needs_priming(generator)
             || matches!(
                 generator.state,
-                State::Delegating(_, _, Delegate::Generator(_))
+                State::Delegating(_, Delegate::Generator(_))
             )
         {
             return None;
@@ -107,6 +107,7 @@ impl Vm {
                     .await
                     .map(|leaf| current(&leaf, false))?
             }
+            GeneratorOperation::Name => self.generator_name(&object),
             _ => match step {
                 Some(IteratorStep::Advance) => {
                     self.advance_generator(object, Input::Send(Value::Null))

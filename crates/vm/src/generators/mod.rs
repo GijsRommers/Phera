@@ -1,4 +1,5 @@
-//! Calling a generator packages its frame. Resuming owns that frame until the next yield.
+//! Calling a generator packages its frame, which stays in the generator.
+//! Resuming swaps its values onto the stacks until the next yield.
 //!
 //! ```php
 //! function receive() { $reply = yield 'ready'; return $reply; }
@@ -12,9 +13,11 @@ pub(crate) mod cleanup;
 mod delegation;
 mod execution;
 mod in_place;
+mod looped;
 mod operations;
 mod reflection;
 mod resume;
+pub(crate) use looped::{MethodCall, Resumed};
 pub(crate) use operations::local_observation;
 pub(crate) mod trace;
 
@@ -33,38 +36,56 @@ use delegation::Delegate;
 pub(crate) use delegation::not_delegable;
 
 struct Generator {
+    /// Its frame, while it is suspended.
+    activation: Activation,
+    state: State,
+    item: Option<Item>,
+    largest_key: i64,
+    first_yield: bool,
+    reference: bool,
+    /// Whether its function has a `finally` block, which can have to run
+    /// when the generator is released.
+    has_finally: bool,
+    /// Whether its body met an instruction between two yields that needs its
+    /// frame on the stack (see [`in_place`]).
+    needs_frame: bool,
+    leaf: Option<Weak<Object>>,
+    delegator: Delegator,
     releases: cleanup::ReleaseQueue,
     /// The request's object pool: a released generator wakes the
     /// interpreter's destructor check, so that it is closed (and its
     /// variables destructed) before the next instruction.
     pool: Weak<phera_value::ObjectIds>,
-    name: Value,
     function: crate::code_table::FunctionIndex,
     closure: Option<Rc<Object>>,
-    /// Whether its function has a `finally` block, which can have to run
-    /// when the generator is released.
-    has_finally: bool,
-    reference: bool,
-    state: State,
-    leaf: Option<Weak<Object>>,
-    item: Option<Item>,
-    first_yield: bool,
-    largest_key: i64,
 }
 
+/// Where a generator is. The registers receive what `yield` and `yield from`
+/// evaluate to.
 enum State {
-    Created(Activation),
-    Ready(Activation),
-    Yielded(Activation, Reg),
-    Delegating(Activation, Reg, Delegate),
+    Created,
+    /// Stopped between two yields, to go on with its frame on the stack.
+    Ready,
+    Yielded(Reg),
+    Delegating(Reg, Delegate),
     Running,
     Returned(Value),
     Failed,
 }
 
+/// Which generator waits in a `yield from` of this one. Several can share
+/// it, and then each request walks down from the generator it asked.
+enum Delegator {
+    None,
+    One(Weak<Object>),
+    Many,
+}
+
+/// Released in this order, as PHP does.
+#[derive(Clone)]
 struct Item {
-    key: Value,
     value: Value,
+    key: Value,
 }
 
 /// The fork of a generator the boot made, for [`crate::snapshot`]: `None`
@@ -97,16 +118,12 @@ impl Generator {
         releases: cleanup::ReleaseQueue,
     ) -> Result<Self, String> {
         let state = match &self.state {
-            State::Created(activation) => State::Created(activation.forked(fork)?),
-            State::Ready(activation) => State::Ready(activation.forked(fork)?),
-            State::Yielded(activation, destination) => {
-                State::Yielded(activation.forked(fork)?, *destination)
+            State::Created => State::Created,
+            State::Ready => State::Ready,
+            State::Yielded(destination) => State::Yielded(*destination),
+            State::Delegating(destination, delegate) => {
+                State::Delegating(*destination, delegate.forked(fork)?)
             }
-            State::Delegating(activation, destination, delegate) => State::Delegating(
-                activation.forked(fork)?,
-                *destination,
-                delegate.forked(fork)?,
-            ),
             State::Returned(value) => State::Returned(fork.value(value)),
             State::Failed => State::Failed,
             State::Running => return Err("it is running".into()),
@@ -115,10 +132,11 @@ impl Generator {
             fork.ids().expect_close();
         }
         Ok(Generator {
+            activation: self.activation.forked(fork)?,
+            needs_frame: self.needs_frame,
             releases,
             has_finally: self.has_finally,
             pool: Rc::downgrade(fork.ids()),
-            name: fork.value(&self.name),
             function: self.function,
             closure: self.closure.as_ref().map(|closure| fork.object(closure)),
             reference: self.reference,
@@ -128,6 +146,7 @@ impl Generator {
                 .as_ref()
                 .and_then(Weak::upgrade)
                 .map(|leaf| Rc::downgrade(&fork.object(&leaf))),
+            delegator: Delegator::Many,
             item: self.item.as_ref().map(|item| Item {
                 key: fork.value(&item.key),
                 value: fork.value(&item.value),
@@ -137,14 +156,41 @@ impl Generator {
         })
     }
 
+    /// `parent` delegates to this generator from now on.
+    fn delegated_by(&mut self, parent: &Rc<Object>) {
+        self.delegator = match self.delegator {
+            Delegator::None => Delegator::One(Rc::downgrade(parent)),
+            _ => Delegator::Many,
+        };
+    }
+
+    /// A `yield from` of `child` has ended: its last element, if it had one,
+    /// is this generator's own until the next `yield`.
+    ///
+    /// ```php
+    /// function locks() { yield new Lock; }
+    /// function all() { yield from locks(); work(); yield null; }
+    /// ```
+    ///
+    /// The lock is released after `work()`.
+    fn keep_last_element_of(&mut self, child: &Object) {
+        let last = state(child, |child| {
+            matches!(child.state, State::Returned(_)).then(|| child.item.clone())
+        });
+        if let Ok(Some(last)) = last {
+            self.item = last;
+        }
+    }
+
     fn delegation_leaf(&self) -> Option<Rc<Object>> {
-        if matches!(self.state, State::Delegating(_, _, Delegate::Generator(_))) {
+        if matches!(self.state, State::Delegating(_, Delegate::Generator(_))) {
             self.leaf.as_ref()?.upgrade()
         } else {
             None
         }
     }
 
+    #[inline]
     fn publish(&mut self, key: Option<Value>, value: Value) {
         let key = match key {
             Some(Value::Int(key)) => {
@@ -157,8 +203,70 @@ impl Generator {
                 Value::Int(self.largest_key)
             }
         };
-        self.item = Some(Item { key, value });
+        match &mut self.item {
+            Some(item) => {
+                overwrite(&mut item.value, value);
+                overwrite(&mut item.key, key);
+            }
+            None => self.item = Some(Item { key, value }),
+        }
     }
+}
+
+/// An assignment that calls no drop glue where there is nothing to release,
+/// as [`crate::fast::write_slot`] does for a register.
+#[inline(always)]
+fn overwrite(place: &mut Value, value: Value) {
+    if matches!(
+        place,
+        Value::Null | Value::Boolean(_) | Value::Int(_) | Value::Double(_) | Value::InternedStr(_)
+    ) {
+        std::mem::forget(std::mem::replace(place, value));
+    } else {
+        *place = value;
+    }
+}
+
+fn has_finally(function: &phera_bytecode::Function) -> bool {
+    function
+        .handlers
+        .iter()
+        .any(|handler| handler.finally.is_some())
+}
+
+/// The generator object for the frame in `activation`, which has not started.
+fn create(
+    code: &crate::code_table::CodeTable,
+    classes: &mut crate::classes::ClassTable,
+    releases: &Rc<cleanup::Releases>,
+    activation: Activation,
+    closure: Option<Rc<Object>>,
+) -> Rc<Object> {
+    let function = activation.frame.function;
+    let body = code.function(function);
+    let has_finally = has_finally(body);
+    let ids = classes.ids_handle();
+    if has_finally {
+        ids.expect_close();
+    }
+    let object = classes.allocate(releases.class.clone());
+    *object.native.borrow_mut() = Some(Box::new(Generator {
+        activation,
+        needs_frame: false,
+        has_finally,
+        releases: Rc::downgrade(releases),
+        pool: Rc::downgrade(&ids),
+        function,
+        closure,
+        reference: body.returns_reference,
+        state: State::Created,
+        leaf: None,
+        delegator: Delegator::None,
+        item: None,
+        first_yield: false,
+        largest_key: -1,
+    }));
+    object
 }
 
 pub(crate) enum Suspension {
@@ -189,9 +297,18 @@ impl Vm {
                 NativeError::error("Cannot use \"yield from\" in a force-closed generator"),
             ),
             Instruction::Yield { dst, key, value } => {
-                Ok(Some(self.generator_yield(dst, key, value)))
+                let exit = self.generator_yield(dst, key, value);
+                if self.runs_looped_generator()
+                    && !self.pending_callbacks
+                    && !self.generator_releases_pending()
+                {
+                    return self.land_suspension().map(|()| None);
+                }
+                Ok(Some(exit))
             }
-            Instruction::YieldFrom { src, .. } if self.is_missing_operand(src) => {
+            Instruction::YieldFrom { src, .. }
+                if self.is_missing_operand(src) || self.runs_looped_generator() =>
+            {
                 Ok(Some(BatchExit::Instruction(instruction)))
             }
             Instruction::YieldFrom { dst, src } => Ok(Some(self.generator_delegate(dst, src))),
@@ -199,7 +316,7 @@ impl Vm {
                 let Some(value) = self.read_defined_local(src) else {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 };
-                self.finish_return_value(value, stop)
+                self.finish_generator(value, stop)
                     .map(|value| value.map(BatchExit::Returned))
             }
             _ => Err(internal_error!("generator instruction")),
@@ -212,20 +329,10 @@ impl Vm {
         &mut self,
         stop: usize,
     ) -> Result<Option<BatchExit>, NativeError> {
-        let class = self
-            .classes
-            .get("Generator")
-            .ok_or_else(|| internal_error!("Generator class"))?;
         let frame = self
             .current()
             .ok_or_else(|| internal_error!("generator frame"))?;
-        let name = Value::from(frame.function().name.clone());
-        let function = frame.frame.function;
         let closure = frame.closure().cloned();
-        let handlers = &frame.function().handlers;
-        let has_finally = handlers.iter().any(|handler| handler.finally.is_some());
-        let destination = frame.frame.destination();
-        let reference = frame.function().returns_reference;
         let constructed = if frame.frame.kind() == CallKind::Constructor {
             Some(
                 frame
@@ -236,33 +343,26 @@ impl Vm {
         } else {
             None
         };
+        let frame = frame.frame;
+        let destination = frame.destination();
         // The property operation receives the generator immediately. Its
         // continuation belongs to the caller, outside the detached activation.
-        let continuation = if frame.frame.has_extras() && destination.is_none() {
+        let continuation = if frame.has_extras() && destination.is_none() {
             self.call_stack.current_extras_mut().property_hook.take()
         } else {
             None
         };
-        let object = self.classes.allocate(class);
-        let activation = self.suspend_generator_frame(activation::Storage::default())?;
         let first_generator = self.generator_releases.is_none();
-        if has_finally {
-            self.object_ids.expect_close();
-        }
-        *object.native.borrow_mut() = Some(Box::new(Generator {
-            has_finally,
-            releases: self.generator_release_queue(),
-            pool: Rc::downgrade(&self.object_ids),
-            name,
-            function,
+        let releases = self.generator_releases()?.clone();
+        let mut activation = Activation::new(frame);
+        self.stacks().suspend(&mut activation)?;
+        let object = create(
+            &self.code,
+            &mut self.classes,
+            &releases,
+            activation,
             closure,
-            reference,
-            state: State::Created(activation),
-            leaf: None,
-            item: None,
-            first_yield: false,
-            largest_key: -1,
-        }));
+        );
         // new returns its receiver even when its constructor call returns a generator.
         let value = Value::Object(constructed.unwrap_or(object));
         if self.call_stack.depth() == stop {
@@ -279,6 +379,12 @@ impl Vm {
             return Ok(Some(BatchExit::Handlers));
         }
         Ok(first_generator.then_some(BatchExit::GeneratorTracking))
+    }
+
+    /// What `var_dump($generator)` shows as its function.
+    pub(crate) fn generator_name(&self, object: &Object) -> phera_extension_api::NativeResult {
+        let function = state(object, |generator| generator.function)?;
+        Ok(Value::from(self.code.function(function).name.as_str()))
     }
 
     #[cold]

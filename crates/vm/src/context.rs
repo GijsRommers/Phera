@@ -762,6 +762,9 @@ impl Context for Vm {
         object: &phera_value::Object,
         operation: &phera_extension_api::GeneratorOperation,
     ) -> Option<NativeResult> {
+        if matches!(operation, phera_extension_api::GeneratorOperation::Name) {
+            return Some(self.generator_name(object));
+        }
         crate::generators::local_observation(object, operation)
             .or_else(|| self.resume_generator_operation(object, operation))
     }

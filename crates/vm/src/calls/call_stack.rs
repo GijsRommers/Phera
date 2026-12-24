@@ -58,6 +58,9 @@ pub(crate) struct CallStack {
     pub(crate) memory: RecursionMemory,
     /// Sync natives return their temporary API buffers to this request-local pool.
     native_arguments: Vec<Vec<phera_value::Value>>,
+    /// The generators the interpreter loop resumed on these frames, the
+    /// innermost last (see `generators::looped`).
+    pub(crate) resumed: Vec<crate::generators::Resumed>,
     /// The built-ins whose callbacks run on these frames (`array_map`), with
     /// what each has done so far (see `calls::native_loops`).
     pub(crate) native_loops: Vec<super::native_loops::NativeLoop>,
@@ -79,6 +82,7 @@ impl CallStack {
             nested_allowance: std::cell::Cell::new(1),
             memory: RecursionMemory::new(),
             native_arguments: Vec::new(),
+            resumed: Vec::new(),
             native_loops: Vec::new(),
             handed_back: None,
             preparing: Vec::new(),
@@ -192,6 +196,49 @@ impl CallStack {
         Some((frame, extras))
     }
 
+    /// Takes a generator's frame off the stack at a `yield`. Its running
+    /// loops go to `loops`, which holds none, and stay marked in the frame.
+    /// Its side-table entry must be gone ([`CallStack::take_extras`]).
+    #[inline]
+    pub(crate) fn park_frame(&mut self, loops: &mut Iterators) -> Option<Frame> {
+        let frame = self.frames.pop()?;
+        if frame.has_iterators()
+            && let Some(running) = self.iterators.get_mut(self.frames.len())
+        {
+            std::mem::swap(running, loops);
+        }
+        Some(frame)
+    }
+
+    /// Puts a frame that [`CallStack::park_frame`] took off back on top,
+    /// with its loops.
+    #[inline]
+    pub(crate) fn restore_frame(&mut self, frame: Frame, loops: &mut Iterators) {
+        self.frames.push(frame);
+        if frame.has_iterators() {
+            std::mem::swap(self.current_iterators_mut(), loops);
+        }
+    }
+
+    /// Takes the side-table entry of the innermost frame out, with the
+    /// called class kept beside the frame, if it has either.
+    pub(crate) fn take_extras(&mut self) -> Option<FrameExtras> {
+        let depth = self.frames.len().checked_sub(1)?;
+        let frame = &mut self.frames[depth];
+        let mut extras = if frame.has_extras() {
+            self.extras
+                .get_mut(depth)
+                .map(|entry| std::mem::replace(entry, FrameExtras::new()))
+        } else {
+            None
+        };
+        if frame.has_called() {
+            extras.get_or_insert_with(FrameExtras::new).called = self.called.get(depth).copied();
+            frame.called_to_extras();
+        }
+        extras
+    }
+
     /// Puts back the side state that [`CallStack::detach_frame`] took off
     /// with the innermost frame, a resumed generator's.
     pub(crate) fn attach_extras(&mut self, mut extras: FrameExtras) {
@@ -300,6 +347,7 @@ impl CallStack {
     pub(crate) fn clear(&mut self) {
         self.truncate_calls(0);
         while self.pop().is_some() {}
+        self.forget_looped();
     }
 
     /// Drop the prepared calls whose windows start at or above `base`: a
@@ -674,6 +722,7 @@ impl crate::snapshot::ForkCopy for CallStack {
             nested_allowance: std::cell::Cell::new(1),
             memory: self.memory.fresh(),
             native_arguments: Vec::new(),
+            resumed: Vec::new(),
             // A snapshot is taken from top-level code, never inside a
             // built-in's callback.
             native_loops: Vec::new(),
