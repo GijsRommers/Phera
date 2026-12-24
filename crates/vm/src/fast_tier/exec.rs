@@ -2005,7 +2005,7 @@ pub(crate) fn run_fast<const DUE: bool>(
 
     'frame_loop: loop {
         fast_stack.ensure_window(base);
-        let t: &mut [u8; 256] = (&mut fast_stack.tags[base..base + 256])
+        let mut t: &mut [u8; 256] = (&mut fast_stack.tags[base..base + 256])
             .try_into()
             .expect("256-tag window");
         let v: &mut [u64; 256] = (&mut fast_stack.bits[base..base + 256])
@@ -4476,8 +4476,8 @@ pub(crate) fn run_fast<const DUE: bool>(
                         break 'frame_loop;
                     }
 
-                    if DUE
-                        && return_runs_code(
+                    if DUE {
+                        if return_runs_code(
                             fast_stack,
                             (stack, registers),
                             (entry_frame, entry_vm_base),
@@ -4490,9 +4490,12 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 this_borrowed: cur_this_borrowed,
                                 is_constructor: cur_is_constructor,
                             },
-                        )
-                    {
-                        break 'frame_loop;
+                        ) {
+                            break 'frame_loop;
+                        }
+                        t = (&mut fast_stack.tags[base..base + 256])
+                            .try_into()
+                            .expect("256-tag window");
                     }
 
                     if let Some(caller_fast) = fast_stack.frames.pop() {
@@ -4507,7 +4510,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                             (TAG_HEAP, u64::from(cur_this_slot))
                         } else {
                             if ret_t == TAG_HEAP && op.op == Op::ReturnReg {
-                                fast_stack.tags[base + op.a as usize] = TAG_UNINIT;
+                                t[op.a as usize] = TAG_UNINIT;
                             }
                             if cur_has_heap {
                                 fast_stack.release_frame_heap_recycling(
@@ -4571,7 +4574,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         break 'frame_loop;
                     };
                     if ret_t == TAG_HEAP && op.op == Op::ReturnReg {
-                        fast_stack.tags[base + op.a as usize] = TAG_UNINIT;
+                        t[op.a as usize] = TAG_UNINIT;
                     }
                     let Some(ret_value) = fast_stack.take_value(ret_t, ret_b, cur_oop.consts)
                     else {
@@ -4817,7 +4820,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::IncDecProp => {
-                    if window!().is_kept(op.a as usize) {
+                    if DUE && window!().is_kept(op.a as usize) {
                         break 'frame_loop;
                     }
                     let mode = op.c & 3;
