@@ -20,7 +20,7 @@
 //!
 //! - A property site ([`PropSite`]) that found no property the reading scope
 //!   may read, on a class with a plain PHP `__get`, holds that `__get`
-//!   ([`PropSite::PROP_MAGIC_GET`]). A read at the site then enters
+//!   ([`PropSite::PROP_MAGIC`]). A read at the site then enters
 //!   `__get($name)` with the recursion guard PHP keeps per object and name
 //!   (`magic_properties::PropertyGuard`); the frame's side-table entry says
 //!   so (`FrameExtras::magic_guards`), and whichever way the frame ends (the
@@ -47,6 +47,7 @@ use crate::calls::frame::Frame;
 use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::class::ClassOrigin;
+use crate::classes::offsets::plain_engine_method;
 use crate::classes::property_facts::PropertyFacts;
 use crate::classes::{Class, ClassTable, Method, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
@@ -65,6 +66,24 @@ pub(crate) fn plain_magic_get(code: &CodeTable, class: &Class) -> Option<Functio
 /// `empty()` or `??` of a property: a method as [`plain_magic_get`] takes.
 fn plain_magic_isset(code: &CodeTable, class: &Class) -> Option<FunctionIndex> {
     plain_property_method(code, class.magic.as_deref()?.isset.as_ref()?)
+}
+
+/// The `__set` or `__unset` of `class` when the loop may enter it: a public
+/// PHP method, not a generator, that takes the name (and for `__set` the
+/// value, whose type is still to be checked) by value.
+fn plain_magic_write(code: &CodeTable, class: &Class, hook: PropertyHook) -> Option<FunctionIndex> {
+    let magic = class.magic.as_deref()?;
+    let function = match hook {
+        PropertyHook::Set => plain_engine_method(code, magic.set.as_ref()?, 2)?,
+        PropertyHook::Unset => plain_engine_method(code, magic.unset.as_ref()?, 1)?,
+        PropertyHook::Get | PropertyHook::Isset => return None,
+    };
+    let takes_name = !code.facts(function).is_typed(0)
+        || code
+            .parameter_masks(function)
+            .first()
+            .is_some_and(|mask| mask.intersects(phera_bytecode::TypeMask::STRING));
+    takes_name.then_some(function)
 }
 
 /// A magic property method (`__get`, `__isset`) the loop may enter with
@@ -227,7 +246,7 @@ impl Machine<'_> {
         if let Some(step) = self.enter_magic_get(position, destination, path) {
             return step;
         }
-        if self.fill_magic_get_site(position, path)
+        if self.fill_magic_site(position, path, PropertyHook::Get)
             && let Some(step) = self.enter_magic_get(position, destination, path)
         {
             return step;
@@ -250,7 +269,7 @@ impl Machine<'_> {
         if let Some(step) = self.enter_magic_isset::<GUARDED>(position, destination, path, mode) {
             return step;
         }
-        if self.fill_magic_get_site(position, path)
+        if self.fill_magic_site(position, path, PropertyHook::Get)
             && let Some(step) = self.enter_magic_isset::<GUARDED>(position, destination, path, mode)
         {
             return step;
@@ -258,12 +277,12 @@ impl Machine<'_> {
         Step::Slow
     }
 
-    /// Fills the site of read path `path` with the `__get` of the object its
-    /// last step reads, when PHP calls that for the read: the class has no
-    /// native property handler, and the name is no property the scope may
-    /// access (undeclared, or private or protected out of scope) and no
-    /// static property. Says whether the site changed.
-    fn fill_magic_get_site(&mut self, position: Position, path: PathId) -> bool {
+    /// Fills the site of path `path` with the magic method `hook` of the
+    /// object its last step accesses, when PHP calls that for the access:
+    /// the class has no native property handler, and the name is no property
+    /// the scope may access (undeclared, or private or protected out of
+    /// scope) and no static property. Says whether the site changed.
+    fn fill_magic_site(&mut self, position: Position, path: PathId, hook: PropertyHook) -> bool {
         let Some((object, name)) = self.magic_get_receiver(position, path) else {
             return false;
         };
@@ -281,7 +300,8 @@ impl Machine<'_> {
         };
         let address = SiteRecord::address(&object.class);
         let filled = cell.get();
-        if (filled.class == address && filled.scope_flags == scope_bits | PropSite::PROP_MAGIC_GET)
+        if (filled.class == address
+            && filled.scope_flags == scope_bits | PropSite::magic_bits(hook))
             || (self.classes.has_lazy_objects && object.lazy().is_some())
         {
             return false;
@@ -292,7 +312,18 @@ impl Machine<'_> {
         if class.property_access.is_some() {
             return false;
         }
-        let Some(function) = plain_magic_get(self.code, class) else {
+        let function = match hook {
+            PropertyHook::Get => plain_magic_get(self.code, class),
+            PropertyHook::Isset => plain_magic_isset(self.code, class),
+            PropertyHook::Set | PropertyHook::Unset
+                if phera_value::ClassHandle::has_native_properties(class) =>
+            {
+                None
+            }
+            PropertyHook::Set => plain_magic_write(self.code, class, PropertyHook::Set),
+            PropertyHook::Unset => plain_magic_write(self.code, class, PropertyHook::Unset),
+        };
+        let Some(function) = function else {
             return false;
         };
         let Some(name) = self
@@ -318,23 +349,24 @@ impl Machine<'_> {
             // A declared property this scope may access: read, never `__get`.
             return false;
         }
-        cell.set(PropSite::magic_get(address, scope_bits, function));
+        cell.set(PropSite::magic(address, scope_bits, hook, function));
         true
     }
 
-    /// The receiver and name of a read at a `__get` site, when PHP would
-    /// call a magic method for it now: the site holds that `__get` for
-    /// this receiver and scope, the object has no dynamic property of that
-    /// name (which is read instead) and is not lazy, and the frame limit
-    /// leaves room.
+    /// The receiver and name of an access at a site that holds magic method
+    /// `hook`, when PHP would call a magic method for it now: the site is
+    /// for this receiver and scope, the object has no dynamic property of
+    /// that name (which is accessed instead) and is not lazy, and the frame
+    /// limit leaves room.
     fn magic_site_target(
         &mut self,
         position: Position,
         path: PathId,
+        hook: PropertyHook,
     ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
         let function = position.frame.function;
         let site = self.prop_sites_of(function).get(path.index())?.get();
-        if site.scope_flags & PropSite::PROP_MAGIC_GET == 0 {
+        if site.scope_flags & !PropSite::SCOPE_MASK != PropSite::magic_bits(hook) {
             return None;
         }
         let (object, name) = self.magic_get_receiver(position, path)?;
@@ -420,7 +452,7 @@ impl Machine<'_> {
         path: PathId,
     ) -> Option<Step> {
         let (object, key, callee) = self
-            .magic_site_target(position, path)
+            .magic_site_target(position, path, PropertyHook::Get)
             .or_else(|| self.dynamic_magic_target(position, path))?;
         if !self.property_guards.is_empty()
             && crate::magic_properties::guarded(
@@ -462,7 +494,7 @@ impl Machine<'_> {
         path: PathId,
         mode: FetchMode,
     ) -> Option<Step> {
-        let (object, key, _) = self.magic_site_target(position, path)?;
+        let (object, key, _) = self.magic_site_target(position, path, PropertyHook::Get)?;
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let Some(callee) = plain_magic_isset(self.code, class) else {
             if mode == FetchMode::Quiet {
@@ -506,19 +538,255 @@ impl Machine<'_> {
         (object, name): (Rc<Object>, ArrayKey),
         destination: Reg,
     ) -> Step {
-        let registers = (self.code.facts(callee).registers as usize).max(1);
-        let start = self.registers.len();
-        let first = start + CallKind::Method.prefix();
-        self.registers.grow_to(first + registers);
-        self.registers.put(first, name.to_name_value());
+        let argument = name.to_name_value();
         self.property_guards.push(PropertyGuard {
             object: Rc::downgrade(&object),
             name,
             hook,
         });
-        self.registers.put(start, Value::Object(object));
+        let kind = MagicFrame::Property(isset, 1);
+        self.enter_engine_method(
+            position,
+            callee,
+            (object, argument, None),
+            kind,
+            Some(destination),
+        )
+    }
+
+    /// Enters `callee`, a method PHP itself calls (`__get`, `__set`,
+    /// `offsetGet`), with its one or two arguments, whose types it takes.
+    #[inline(always)]
+    pub(super) fn enter_engine_method(
+        &mut self,
+        position: Position,
+        callee: FunctionIndex,
+        (object, argument, second): (Rc<Object>, Value, Option<Value>),
+        kind: MagicFrame,
+        destination: Option<Reg>,
+    ) -> Step {
+        let registers = (self.code.facts(callee).registers as usize).max(2);
+        let start = self.registers.len();
+        let first = start + CallKind::Method.prefix();
+        self.registers.grow_to(first + registers);
+        self.registers.put_empty(start, Value::Object(object));
+        self.registers.put_empty(first, argument);
+        if let Some(second) = second {
+            self.registers.put_empty(first + 1, second);
+        }
         self.publish(position.ip);
-        self.enter_magic_frame(callee, first, destination, MagicFrame::Property(isset))
+        self.enter_magic_frame(callee, first, destination, kind)
+    }
+
+    /// Whether one more frame of a method PHP itself calls fits.
+    pub(super) fn may_enter_engine_method(&self) -> bool {
+        self.stack.depth() < self.frame_limit && !self.stack.nests_too_deep(self.code)
+    }
+
+    /// Whether `function` takes `value` as argument `index` as it is.
+    pub(super) fn takes_engine_argument(
+        &self,
+        function: FunctionIndex,
+        index: usize,
+        value: &Value,
+    ) -> bool {
+        self.accepts_argument(function, index, value)
+            || (value.is_object() && self.accepts_object_argument(function, index, value))
+    }
+
+    /// `$object->name = $value` that no plain write took: enters
+    /// `__set($name, $value)` when PHP calls that for it. The caller has
+    /// seen to the register the assignment gives its value to.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn enter_magic_set(
+        &mut self,
+        position: Position,
+        path: PathId,
+        source: Reg,
+    ) -> Option<Step> {
+        let (object, name, callee) = self.magic_write_target(position, path, PropertyHook::Set)?;
+        let operand = self
+            .registers
+            .slot_at(position.frame.base() + source.index());
+        let value = operand.as_deref()?.as_ref()?.try_deref().ok()?.clone();
+        if !self.takes_engine_argument(callee, 1, &value) {
+            return None;
+        }
+        Some(self.enter_magic_write(
+            position,
+            callee,
+            (object, name),
+            PropertyHook::Set,
+            Some(value),
+        ))
+    }
+
+    /// `unset($object->name)` that no plain step took: enters
+    /// `__unset($name)` when PHP calls that for it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn enter_magic_unset(&mut self, position: Position, path: PathId) -> Option<Step> {
+        let (object, name, callee) =
+            self.magic_write_target(position, path, PropertyHook::Unset)?;
+        Some(self.enter_magic_write(position, callee, (object, name), PropertyHook::Unset, None))
+    }
+
+    /// The receiver, name and method of a write that `hook` takes, unless
+    /// that method already runs for the same object and name.
+    fn magic_write_target(
+        &mut self,
+        position: Position,
+        path: PathId,
+        hook: PropertyHook,
+    ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
+        let target = match self.magic_site_target(position, path, hook) {
+            Some(target) => target,
+            None if self.fill_magic_site(position, path, hook) => {
+                self.magic_site_target(position, path, hook)?
+            }
+            None => return None,
+        };
+        let guarded = crate::magic_properties::guarded(
+            self.property_guards,
+            &target.0,
+            &target.1,
+            hook,
+            self.classes.has_lazy_objects,
+        );
+        (!guarded).then_some(target)
+    }
+
+    fn enter_magic_write(
+        &mut self,
+        position: Position,
+        callee: FunctionIndex,
+        (object, name): (Rc<Object>, ArrayKey),
+        hook: PropertyHook,
+        value: Option<Value>,
+    ) -> Step {
+        let argument = name.to_name_value();
+        self.property_guards.push(PropertyGuard {
+            object: Rc::downgrade(&object),
+            name,
+            hook,
+        });
+        let kind = MagicFrame::Property(IssetEntry::None, 1);
+        self.enter_engine_method(position, callee, (object, argument, value), kind, None)
+    }
+
+    /// The return of an `__isset` or `offsetExists` that the loop entered
+    /// for `empty()` or `??`: null when its result is falsy, otherwise
+    /// `__get` or `offsetGet` runs next and gives the value.
+    /// `Vm::finish_return_value` does the same for a frame that ends there.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn leave_isset<const GUARDED: bool>(
+        &mut self,
+        frame: Frame,
+        caller: Frame,
+        (source, destination): (Option<Reg>, Reg),
+    ) -> Step {
+        let set = match source {
+            Some(source) => {
+                let result = self.registers.take(frame.base() + source.index());
+                phera_value::to_bool(&result)
+            }
+            None => false,
+        };
+        let this = match self.registers.stored_at(frame.start()) {
+            Some(Some(Value::Object(this))) => Some(this.clone()),
+            _ => None,
+        };
+        let extras = self.stack.current_extras_mut();
+        let isset = std::mem::take(&mut extras.isset);
+        let offset = extras.offset.take();
+        let guards = extras.take_magic_guards();
+        // `empty()` keeps the `__isset` guard while `__get` runs.
+        let kept = usize::from(set && isset == IssetEntry::Empty).min(guards);
+        let guard = (guards > 0)
+            .then(|| self.property_guards.last().map(|guard| guard.name.clone()))
+            .flatten();
+        self.pop_guards(guards - kept);
+        self.stack.pop_for_return();
+        if GUARDED {
+            self.registers
+                .release_frame(self.ids, frame.start(), frame.base());
+        } else {
+            self.registers.release_returned(frame.start(), frame.base());
+        }
+        let position = Position {
+            frame: caller,
+            ip: caller.ip(),
+        };
+        let next = match this {
+            Some(this) if set => match (offset, guard) {
+                (Some(offset), _) => self.offset_get_target(&this).map(|callee| {
+                    let arguments = (this, offset, None);
+                    self.enter_engine_method(
+                        position,
+                        callee,
+                        arguments,
+                        MagicFrame::Plain,
+                        Some(destination),
+                    )
+                }),
+                (None, Some(name)) => {
+                    self.enter_get_after_isset(position, (this, name), kept, destination)
+                }
+                (None, None) => None,
+            },
+            _ => None,
+        };
+        next.unwrap_or_else(|| {
+            self.pop_guards(kept);
+            self.registers
+                .put_fast(caller.base() + destination.index(), Value::Null);
+            Step::Switched(caller.ip())
+        })
+    }
+
+    /// `__get($name)` after an `__isset($name)` that said yes, unless that
+    /// `__get` already runs: then the property is read, and is not there.
+    fn enter_get_after_isset(
+        &mut self,
+        position: Position,
+        (object, name): (Rc<Object>, ArrayKey),
+        kept: usize,
+        destination: Reg,
+    ) -> Option<Step> {
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let callee = plain_magic_get(self.code, class)?;
+        if crate::magic_properties::guarded(
+            self.property_guards,
+            &object,
+            &name,
+            PropertyHook::Get,
+            self.classes.has_lazy_objects,
+        ) {
+            return None;
+        }
+        let argument = name.to_name_value();
+        self.property_guards.push(PropertyGuard {
+            object: Rc::downgrade(&object),
+            name,
+            hook: PropertyHook::Get,
+        });
+        let guards = 1 + u8::try_from(kept).unwrap_or(u8::MAX - 1);
+        let kind = MagicFrame::Property(IssetEntry::None, guards);
+        Some(self.enter_engine_method(
+            position,
+            callee,
+            (object, argument, None),
+            kind,
+            Some(destination),
+        ))
+    }
+
+    /// Pops the last `count` property guards.
+    pub(super) fn pop_guards(&mut self, count: usize) {
+        let kept = self.property_guards.len().saturating_sub(count);
+        self.property_guards.truncate(kept);
     }
 
     /// `clone $object` (no properties to set): copies the object as the VM
@@ -558,34 +826,39 @@ impl Machine<'_> {
         self.registers.grow_to(first + registers);
         self.registers.put(start, Value::Object(cloned));
         self.publish(position.ip);
-        self.enter_magic_frame(callee, first, destination, MagicFrame::Clone)
+        self.enter_magic_frame(callee, first, Some(destination), MagicFrame::Clone)
     }
 
     /// Pushes the frame of a magic method whose window (`$this` at
-    /// `first - 1`, the arguments from `first`) is ready, and marks its
-    /// side-table entry: a `__get` or `__isset` guard to pop (and what an
-    /// `__isset`'s result becomes), or a `__clone` whose result is its
-    /// `$this`.
+    /// `first - 1`, the arguments from `first`) is ready, and marks what
+    /// its side-table entry holds, if `kind` needs one. Without a
+    /// `destination` the frame's result is thrown away.
+    #[inline(always)]
     fn enter_magic_frame(
         &mut self,
         function: FunctionIndex,
         first: usize,
-        destination: Reg,
+        destination: Option<Reg>,
         kind: MagicFrame,
     ) -> Step {
-        self.stack.push(Frame::of_kind(
-            function,
-            CallKind::Method,
-            first,
-            Some(destination),
-        ));
-        let extras = self.stack.current_extras_mut();
+        let mut frame = Frame::of_kind(function, CallKind::Method, first, destination);
+        if destination.is_none() {
+            frame.discard_result();
+        }
+        self.stack.push(frame);
         match kind {
-            MagicFrame::Property(isset) => {
-                extras.magic_guards = 1;
+            MagicFrame::Plain => {}
+            MagicFrame::Property(isset, guards) => {
+                let extras = self.stack.current_extras_mut();
+                extras.magic_guards = guards;
                 extras.isset = isset;
             }
-            MagicFrame::Clone => extras.returns_this = true,
+            MagicFrame::OffsetExists(isset, offset) => {
+                let extras = self.stack.current_extras_mut();
+                extras.isset = isset;
+                extras.offset = offset;
+            }
+            MagicFrame::Clone => self.stack.current_extras_mut().returns_this = true,
         }
         if self.spend_work() {
             return Step::Yield;
@@ -595,10 +868,15 @@ impl Machine<'_> {
 }
 
 /// What kind of magic method frame the loop enters.
-#[derive(Clone, Copy)]
-enum MagicFrame {
-    /// `__get` or `__isset`, with its guard.
-    Property(IssetEntry),
+pub(super) enum MagicFrame {
+    /// `offsetGet`, `offsetSet` or `offsetUnset`: an ordinary call.
+    Plain,
+    /// `__get`, `__set`, `__unset` or `__isset`, with the number of guards
+    /// it pops, and what an `__isset`'s result becomes.
+    Property(IssetEntry, u8),
+    /// `offsetExists`, what its result becomes, and the offset for the
+    /// `offsetGet` that may follow.
+    OffsetExists(IssetEntry, Option<Value>),
     /// `__clone`, whose result is the copy.
     Clone,
 }

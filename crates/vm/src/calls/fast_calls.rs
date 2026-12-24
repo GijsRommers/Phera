@@ -346,7 +346,7 @@ impl Machine<'_> {
     ) -> Step {
         let Some(destination) = frame.destination() else {
             return if frame.discards_result() {
-                self.leave_discarded(frame, source)
+                self.leave_discarded::<GUARDED>(frame, source)
             } else if frame.returns_to_native_loop() {
                 self.leave_to_native_loop::<GUARDED>(frame, source)
             } else if !GUARDED && self.stack.depth() == self.stop + 1 {
@@ -409,6 +409,9 @@ impl Machine<'_> {
         let result = if kind == CallKind::Constructor {
             MagicResult::This
         } else if frame.has_extras() && self.stack.extras(depth - 1).holds_magic_entry() {
+            if self.stack.extras(depth - 1).reads_after_isset() {
+                return self.leave_isset::<GUARDED>(frame, caller, (source, destination));
+            }
             match self.release_magic_extras(depth) {
                 Some(result) => result,
                 None => return Step::Slow,
@@ -476,8 +479,9 @@ impl Machine<'_> {
     /// frame's result becomes. Only once the return can no longer fall
     /// back to the VM, which would pop the guard again; `None`, with
     /// nothing changed, for what the VM's return does
-    /// (`Vm::finish_return_value`): enter the `__get` that follows an
-    /// `__isset`, or join a `__toString` with the text beside it.
+    /// (`Vm::finish_return_value`): join a `__toString` with the text
+    /// beside it. ([`Machine::leave_isset`] has taken the `__isset` that a
+    /// `__get` follows.)
     #[cold]
     #[inline(never)]
     fn release_magic_extras(&mut self, depth: usize) -> Option<MagicResult> {
@@ -493,8 +497,7 @@ impl Machine<'_> {
         };
         extras.isset = IssetEntry::None;
         let guards = extras.take_magic_guards();
-        let kept = self.property_guards.len().saturating_sub(guards);
-        self.property_guards.truncate(kept);
+        self.pop_guards(guards);
         Some(result)
     }
 
@@ -649,11 +652,16 @@ impl Machine<'_> {
         Step::Yield
     }
 
-    /// A setter with no suspended caller action returns without publishing a result.
+    /// A setter with no suspended caller action returns without publishing
+    /// a result: a property hook, `__set`, `__unset` (whose guard goes),
+    /// `offsetSet` or `offsetUnset`.
     #[inline(never)]
-    fn leave_discarded(&mut self, frame: Frame, source: Option<Reg>) -> Step {
-        if self.stack.depth() <= self.stop + 1
-            || frame.has_side_state()
+    fn leave_discarded<const GUARDED: bool>(&mut self, frame: Frame, source: Option<Reg>) -> Step {
+        let depth = self.stack.depth();
+        if depth <= self.stop + 1
+            || (frame.has_side_state()
+                && (!self.releases_on_return::<GUARDED>(frame, depth)
+                    || self.stack.extras(depth - 1).property_hook.is_some()))
             || self.stack.has_calls_from(frame.start())
         {
             return Step::Slow;
@@ -677,8 +685,21 @@ impl Machine<'_> {
         let Some(caller) = self.stack.caller().copied() else {
             return Step::Slow;
         };
+        // The result goes last, as the VM drops it.
+        let unused =
+            source.and_then(|source| self.registers.take_defined(frame.base() + source.index()));
+        if frame.has_extras() {
+            let guards = self.stack.current_extras_mut().take_magic_guards();
+            self.pop_guards(guards);
+        }
         self.stack.pop_for_return();
-        self.registers.truncate(frame.start());
+        if GUARDED {
+            self.registers
+                .release_frame(self.ids, frame.start(), frame.base());
+        } else {
+            self.registers.release_returned(frame.start(), frame.base());
+        }
+        drop(unused);
         Step::Switched(caller.ip())
     }
 

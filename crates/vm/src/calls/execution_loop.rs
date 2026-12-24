@@ -1082,7 +1082,13 @@ impl<'a> Machine<'a> {
             },
             Instruction::AppendLocal { local, src } => {
                 match self.append_through_reference(position, local, src) {
-                    Step::Slow => self.write_native_dimension(position, local, None, src),
+                    Step::Slow => {}
+                    done => return done,
+                }
+                match self.write_native_dimension(position, local, None, src) {
+                    Step::Slow => self
+                        .enter_offset_set(position, local, None, src)
+                        .unwrap_or(Step::Slow),
                     done => done,
                 }
             }

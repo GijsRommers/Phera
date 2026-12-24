@@ -1083,7 +1083,13 @@ impl Machine<'_> {
             .unit_name_key(position.frame.function, site.method);
         let table = self.classes.method_table(class);
         let Some(packed) = table.get(key) else {
-            return self.resolve_magic_call_site(position, key, class);
+            return crate::classes::magic::missing_method_site(
+                self.code,
+                self.classes,
+                class,
+                self.caller_scope(position),
+                key,
+            );
         };
         if packed.is_abstract() || packed.is_static() {
             return SiteOutcome::Vm;
@@ -1423,40 +1429,6 @@ impl Machine<'_> {
             return Step::Yield;
         }
         Step::Switched(0)
-    }
-
-    /// Resolves a missing method on `class` to `SiteOutcome::MagicCall` when
-    /// `class` has a plain public PHP `__call($name, $arguments)` handler and
-    /// no private method in the caller's scope shadows it.
-    #[cold]
-    #[inline(never)]
-    fn resolve_magic_call_site(
-        &self,
-        position: Position,
-        key: NameKey,
-        class: &Class,
-    ) -> SiteOutcome {
-        if class.name == phera_extension_api::serialization::INCOMPLETE_CLASS
-            || class
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.forward_method)
-                .is_some()
-        {
-            return SiteOutcome::Vm;
-        }
-        if let Some(scope) = self.caller_scope(position)
-            && self.classes.method_table(scope).private(key).is_some()
-        {
-            return SiteOutcome::Vm;
-        }
-        let Some(magic) = class.magic.as_deref().and_then(|magic| magic.call.as_ref()) else {
-            return SiteOutcome::Vm;
-        };
-        let Some(function) = crate::classes::magic::plain_handler(self.code, magic) else {
-            return SiteOutcome::Vm;
-        };
-        SiteOutcome::MagicCall(function)
     }
 
     /// Collapse a missing method, its positional sends and Call into the

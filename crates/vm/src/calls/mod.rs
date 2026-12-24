@@ -48,6 +48,7 @@ mod fast_named_calls;
 mod fast_native_methods;
 pub(crate) mod fast_natives;
 mod fast_objects;
+mod fast_offsets;
 mod fast_path_sends;
 mod fast_places;
 pub(crate) mod fast_properties;

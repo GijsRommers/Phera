@@ -355,6 +355,32 @@ impl Vm {
         Ok(true)
     }
 
+    /// `offsetGet($offset)` once the `offsetExists($offset)` that the
+    /// interpreter loop entered for `empty()` or `??` returned a truthy
+    /// result (`calls::fast_offsets`), which checked that the method takes
+    /// the offset as it is.
+    pub(crate) fn enter_offset_get(
+        &mut self,
+        function: crate::code_table::FunctionIndex,
+        object: Rc<Object>,
+        offset: Value,
+        destination: Reg,
+    ) -> Result<(), NativeError> {
+        self.check_frame_limit()?;
+        let base = self.registers.len() + 1;
+        let registers = self.code.facts(function).registers as usize;
+        self.registers.grow_to(base + registers.max(1));
+        self.registers.put(base - 1, Value::Object(object));
+        self.registers.put(base, offset);
+        self.push_php_frame(crate::calls::frame::Frame::of_kind(
+            function,
+            crate::calls::prepared_call::CallKind::Method,
+            base,
+            Some(destination),
+        ));
+        self.check_nested_call()
+    }
+
     /// Pops the last `count` property guards.
     pub(crate) fn pop_property_guards(&mut self, count: usize) {
         let kept = self.property_guards.len().saturating_sub(count);

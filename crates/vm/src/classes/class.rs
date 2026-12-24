@@ -45,6 +45,8 @@ pub(crate) struct Class {
     /// once the rest of the class is linked.
     pub(crate) property_facts: std::cell::OnceCell<super::property_facts::PropertyFacts>,
     pub(crate) magic: Option<Box<super::magic::MagicMethods>>,
+    /// The `ArrayAccess` methods, for a class that has them.
+    pub(crate) offsets: Option<Box<super::offsets::OffsetMethods>>,
     pub(crate) methods: HashMap<String, Rc<Method>>,
     /// The same methods by name key, built on first use by a fast call.
     /// Name keys are numbers of the request's code table; a class shared by

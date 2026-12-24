@@ -323,7 +323,7 @@ impl Machine<'_> {
         path: PathId,
         src: Reg,
     ) -> Step {
-        match self.assign_property::<GUARDED>(position, path, (src, None)) {
+        let step = match self.assign_property::<GUARDED>(position, path, (src, None)) {
             Step::Slow => {
                 let written = if self.classes.has_dimensions {
                     self.write_dimension_path(position, path, src)
@@ -337,12 +337,16 @@ impl Machine<'_> {
                     done => done,
                 }
             }
+            done => return done,
+        };
+        match step {
+            Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, None)),
             done => done,
         }
     }
 
-    /// `AssignPathFromLocal`: only arrays are written here, so an
-    /// `ArrayAccess` object on the path is left to the VM as well.
+    /// `AssignPathFromLocal`: a declared property, then an array element,
+    /// then what a method of the object writes.
     #[inline(always)]
     pub(super) fn assign_path_from_local_step<const GUARDED: bool>(
         &mut self,
@@ -350,7 +354,11 @@ impl Machine<'_> {
         (path, src, dst): (PathId, Reg, Reg),
     ) -> Step {
         match self.assign_property::<GUARDED>(position, path, (src, Some(dst))) {
-            Step::Slow => self.assign_element::<GUARDED>(position, path, (src, Some(dst))),
+            Step::Slow => {}
+            done => return done,
+        }
+        match self.assign_element::<GUARDED>(position, path, (src, Some(dst))) {
+            Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, Some(dst))),
             done => done,
         }
     }
@@ -385,8 +393,12 @@ impl Machine<'_> {
             Step::Slow => self.unset_variable(position, path),
             done => return done,
         };
-        match step {
+        let step = match step {
             Step::Slow if self.classes.has_dimensions => self.unset_dimension_path(position, path),
+            done => done,
+        };
+        match step {
+            Step::Slow => self.unset_through_method(position, path),
             done => done,
         }
     }

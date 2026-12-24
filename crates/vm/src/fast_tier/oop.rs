@@ -614,7 +614,7 @@ pub(crate) fn resolve_method_site_fast(
     let table = classes.method_table(class);
     let scope = scope_index.map(|idx| classes.class(idx));
     let outcome = match table.get(key) {
-        None => SiteOutcome::Vm,
+        None => crate::classes::magic::missing_method_site(code, classes, class, scope, key),
         Some(packed) if packed.is_abstract() || packed.is_static() => SiteOutcome::Vm,
         Some(packed) => match packed.kind() {
             MethodKind::User => match packed.user_function() {

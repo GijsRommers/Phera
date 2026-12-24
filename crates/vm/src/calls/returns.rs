@@ -227,6 +227,7 @@ impl Vm {
                 .ok_or_else(|| internal_error!("include return without frame"))?;
         }
         let mut then_get = None;
+        let mut then_offset = None;
         let property_hook = if frame.has_extras() {
             let take_hook = frame.destination().is_none() && self.call_stack.depth() > stop + 1;
             let extras = self.call_stack.current_extras_mut();
@@ -240,6 +241,10 @@ impl Vm {
                 IssetEntry::Isset => value = crate::calls::fast_calls::isset_result(value),
                 IssetEntry::Empty | IssetEntry::Coalesce if !phera_value::to_bool(&value) => {
                     value = Value::Null;
+                }
+                // `offsetExists`: `offsetGet` of the same object follows.
+                IssetEntry::Empty | IssetEntry::Coalesce if extras.offset.is_some() => {
+                    then_offset = extras.offset.take();
                 }
                 IssetEntry::Empty | IssetEntry::Coalesce => {
                     let kept = usize::from(isset == IssetEntry::Empty).min(guards);
@@ -272,6 +277,11 @@ impl Vm {
         } else {
             None
         };
+        let then_offset =
+            then_offset.and_then(|offset| match self.registers.stored_at(frame.start()) {
+                Some(Some(Value::Object(this))) => Some((this.clone(), offset)),
+                _ => None,
+            });
         self.call_stack.pop_for_return();
         self.call_stack.abandon_calls_from(frame.start());
         if frame.has_iterators() {
@@ -306,6 +316,19 @@ impl Vm {
                     return Ok(None);
                 }
                 self.pop_property_guards(kept);
+            }
+            if let Some((object, offset)) = then_offset {
+                value = Value::Null;
+                if let Some(class) = self.classes.for_object(&object)
+                    && let Some(function) = crate::classes::offsets::plain_offset_method(
+                        &self.code,
+                        &class,
+                        crate::classes::operations::NativeDimension::Get,
+                    )
+                {
+                    self.enter_offset_get(function, object, offset, destination)?;
+                    return Ok(None);
+                }
             }
             self.set(destination, value);
         } else if let Some(continuation) = property_hook {

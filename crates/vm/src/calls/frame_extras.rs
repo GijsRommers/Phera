@@ -45,6 +45,10 @@ pub(crate) struct FrameExtras {
     /// or `??` of a property, and what its result becomes
     /// (`calls::fast_magic`).
     pub(crate) isset: IssetEntry,
+    /// The offset of an `offsetExists` the interpreter loop entered for
+    /// `empty()` or `??` of an element: what `offsetGet` gets next. The
+    /// callee may have changed its own parameter by then.
+    pub(crate) offset: Option<phera_value::Value>,
     /// The line of the parameter whose argument was refused, in a frame that
     /// was entered only for the trace of that error.
     pub(crate) refused_at: Option<u32>,
@@ -69,8 +73,8 @@ pub(crate) enum IssetEntry {
     /// `isset($object->name)`: `true` when the result is truthy, else null.
     Isset,
     /// `empty($object->name)`: null when the result is falsy, else what
-    /// `__get($name)` returns, which the VM enters next
-    /// (`Vm::finish_return_value`) with the `__isset` guard still set.
+    /// `__get($name)` returns, which runs next with the `__isset` guard
+    /// still set. For an element: `offsetExists`, then `offsetGet`.
     Empty,
     /// `$object->name ?? $default`: as `Empty`, but `__get` runs once the
     /// `__isset` guard is gone.
@@ -118,6 +122,7 @@ impl FrameExtras {
             magic_guards: 0,
             returns_this: false,
             isset: IssetEntry::None,
+            offset: None,
             joined: None,
             refused_at: None,
         }
@@ -156,6 +161,12 @@ impl FrameExtras {
             || self.joined.is_some()
     }
 
+    /// Whether the frame's result decides if `__get` or `offsetGet` runs
+    /// next (`Machine::leave_isset`).
+    pub(crate) fn reads_after_isset(&self) -> bool {
+        matches!(self.isset, IssetEntry::Empty | IssetEntry::Coalesce) && self.joined.is_none()
+    }
+
     /// Whether the interpreter loop's own return (`Machine::leave_plain`)
     /// may release this entry. It pops a `__get` guard and hands a
     /// `__clone`'s `$this` back itself, so those two do not stop it.
@@ -187,6 +198,7 @@ impl FrameExtras {
         self.magic_guards = 0;
         self.returns_this = false;
         self.isset = IssetEntry::None;
+        self.offset = None;
         self.joined = None;
     }
 }
@@ -210,6 +222,7 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             magic_guards: 0,
             returns_this: false,
             isset: IssetEntry::None,
+            offset: None,
             joined: None,
             refused_at: None,
         }

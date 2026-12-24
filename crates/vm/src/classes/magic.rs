@@ -32,6 +32,39 @@ pub(crate) fn plain_handler(code: &CodeTable, handler: &Method) -> Option<Functi
     .then_some(function)
 }
 
+/// What a call site of an instance method that `class` does not let `scope`
+/// call does instead: enter the class's plain PHP `__call`, or leave the call
+/// to the VM (no `__call`, one that needs more than its two arguments
+/// written down, or a private method of the scope that PHP calls first).
+/// Both tiers fill the same site records, so both ask this.
+#[cold]
+#[inline(never)]
+pub(crate) fn missing_method_site(
+    code: &CodeTable,
+    classes: &super::ClassTable,
+    class: &super::Class,
+    scope: Option<&Rc<super::Class>>,
+    key: phera_bytecode::NameKey,
+) -> crate::unit_caches::SiteOutcome {
+    use crate::unit_caches::SiteOutcome;
+    let forwards = class
+        .hooks
+        .as_ref()
+        .is_some_and(|hooks| hooks.forward_method.is_some());
+    if class.name == phera_extension_api::serialization::INCOMPLETE_CLASS
+        || forwards
+        || scope.is_some_and(|scope| classes.method_table(scope).private(key).is_some())
+    {
+        return SiteOutcome::Vm;
+    }
+    class
+        .magic
+        .as_deref()
+        .and_then(|magic| magic.call.as_ref())
+        .and_then(|handler| plain_handler(code, handler))
+        .map_or(SiteOutcome::Vm, SiteOutcome::MagicCall)
+}
+
 /// Classes without magic methods carry only an empty option.
 #[derive(Default)]
 pub(crate) struct MagicMethods {
