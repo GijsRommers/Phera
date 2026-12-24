@@ -94,14 +94,16 @@ impl CodeRecycle {
         {
             return;
         }
-        let dirty_symbols_or_classes = classes.declared_len() != self.declared_classes
-            || classes.aliases_len() != self.aliases_len
-            || function_table.user_len() != self.user_functions;
         code.rollback_to_snapshot(
             self.units_len,
             self.functions_len,
             &self.trait_names,
-            dirty_symbols_or_classes,
+            (
+                self.user_functions,
+                function_table.user_len() != self.user_functions,
+            ),
+            classes,
+            classes.aliases_len() != self.aliases_len,
         );
         let placeholder = code.detached();
         let recycled_code = std::mem::replace(code, placeholder);

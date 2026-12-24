@@ -177,7 +177,15 @@ impl Vm {
             }
             return Ok(callee);
         }
-        let linked = self.resolve_function_symbol(&self.function_symbol(symbol)?)?;
+        let settled = self
+            .code
+            .names_are_settled(self.function_table.user_len())
+            .then(|| self.code.settled_function(function, ip))
+            .flatten();
+        let linked = match settled {
+            Some(linked) => linked,
+            None => self.resolve_function_symbol(&self.function_symbol(symbol)?)?,
+        };
         self.code
             .write_site(function, ip, CachedSite::Function(Box::new(linked.clone())));
         if let Some(at) = at {
@@ -194,9 +202,12 @@ impl Vm {
         use crate::unit_caches::CachedSite;
         use phera_bytecode::Instruction;
         let ip = at + 1;
-        let is_bound = self
-            .code
-            .read_site(function, ip, |site| !matches!(site, CachedSite::Empty));
+        let is_bound = self.code.read_site(function, ip, |site| {
+            !matches!(
+                site,
+                CachedSite::Empty | CachedSite::GlobalBuiltin | CachedSite::Settled(_)
+            )
+        });
         if is_bound == Some(true) {
             return;
         }
