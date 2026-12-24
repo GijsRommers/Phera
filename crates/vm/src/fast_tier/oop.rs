@@ -946,11 +946,12 @@ pub(crate) enum OopCallResult<'a> {
 }
 
 /// The parameters a Tier-2 call checks its arguments against: those of
-/// `function`, compiled as `func`.
+/// `function`, compiled as `func`, which `caller` calls.
 #[derive(Clone, Copy)]
 struct Params<'c> {
     code: &'c CodeTable,
     classes: &'c ClassTable,
+    caller: FunctionIndex,
     function: FunctionIndex,
     func: &'c FastFunction,
 }
@@ -968,6 +969,7 @@ fn prepare_arg_fast<const DUE: bool>(
     let Params {
         code,
         classes,
+        caller,
         function: callee_idx,
         func: callee,
     } = params;
@@ -1047,6 +1049,10 @@ fn prepare_arg_fast<const DUE: bool>(
         if !matches {
             return None;
         }
+    }
+    if tag == TAG_CONST && !code.same_file(caller, callee_idx) {
+        let slot = fast_stack.alloc_heap(consts.get(bit as usize)?.clone());
+        return Some((TAG_HEAP, u64::from(slot), true));
     }
     Some((tag, bit, false))
 }
@@ -1208,6 +1214,7 @@ pub(crate) fn call_method_enter_fast<'a, const DUE: bool>(
         let params = Params {
             code,
             classes,
+            caller: cur_fn_idx,
             function: callee_idx,
             func: callee,
         };
@@ -1995,6 +2002,7 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         let params = Params {
             code,
             classes,
+            caller: cur_fn_idx,
             function: ctor_fn,
             func: callee,
         };

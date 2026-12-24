@@ -1232,6 +1232,13 @@ impl CodeTable {
         &self.units[facts.unit.0 as usize].cache
     }
 
+    /// Whether two functions are written in the same file, so that both count
+    /// the same literals, names and types.
+    #[inline]
+    pub(crate) fn same_file(&self, one: FunctionIndex, other: FunctionIndex) -> bool {
+        self.facts(one).unit == self.facts(other).unit
+    }
+
     /// The function's number within its file; `None` for top-level code.
     pub(crate) fn local(&self, function: FunctionIndex) -> Option<usize> {
         self.facts(function).local().map(|local| local as usize)

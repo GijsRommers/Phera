@@ -33,6 +33,8 @@ pub(crate) const TAG_BOOL: u8 = 2;
 pub(crate) const TAG_INT: u8 = 3;
 pub(crate) const TAG_FLOAT: u8 = 4;
 /// Immutable unit constant by `(unit_cache_const_id: u32)` — zero alloc/drop!
+/// The number counts the literals of the running function's file: a literal
+/// that a call or a return takes to a function of another file goes as a value.
 pub(crate) const TAG_CONST: u8 = 5;
 /// Heap slot index (`u32`) into `FastStack::heap` — ONLY tag that may own
 /// memory or hold a PHP reference!

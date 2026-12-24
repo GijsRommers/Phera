@@ -76,6 +76,19 @@ fn tag_type_mask(tag: u8, bit: u64, heap: &[Option<Value>], consts: &[Value]) ->
     }
 }
 
+/// A literal as a value on Tier 2's heap: its number says nothing in another
+/// file.
+#[cold]
+#[inline(never)]
+fn literal_value<const DUE: bool>(
+    fast_stack: &mut FastStack<DUE>,
+    consts: &[Value],
+    number: u64,
+) -> Option<u64> {
+    let literal = consts.get(number as usize)?.clone();
+    Some(u64::from(fast_stack.alloc_heap(literal)))
+}
+
 #[inline(always)]
 fn return_mask_fits(
     mask: TypeMask,
@@ -4499,7 +4512,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     }
 
                     if let Some(caller_fast) = fast_stack.frames.pop() {
-                        let (final_t, final_b) = if cur_is_constructor {
+                        let (mut final_t, mut final_b) = if cur_is_constructor {
                             if cur_has_heap {
                                 fast_stack.release_frame_heap_recycling(
                                     base,
@@ -4527,6 +4540,16 @@ pub(crate) fn run_fast<const DUE: bool>(
                         let caller_base = caller_fast.base as usize;
                         let caller_dst = caller_fast.return_dst as usize;
                         let mut caller_has_heap = caller_fast.has_heap;
+                        if final_t >= TAG_CONST {
+                            if final_t == TAG_CONST
+                                && !code.same_file(cur_fn_idx, caller_fast.function)
+                                && let Some(value) =
+                                    literal_value(fast_stack, cur_oop.consts, final_b)
+                            {
+                                (final_t, final_b) = (TAG_HEAP, value);
+                            }
+                            caller_has_heap |= final_t == TAG_HEAP;
+                        }
 
                         if fast_stack.tags[caller_base + caller_dst] == TAG_HEAP {
                             let old_idx = fast_stack.bits[caller_base + caller_dst] as u32;
@@ -4534,9 +4557,6 @@ pub(crate) fn run_fast<const DUE: bool>(
                         }
                         fast_stack.tags[caller_base + caller_dst] = final_t;
                         fast_stack.bits[caller_base + caller_dst] = final_b;
-                        if final_t == TAG_HEAP {
-                            caller_has_heap = true;
-                        }
 
                         if caller_fast.function != cur_fn_idx {
                             cur_fn_idx = caller_fast.function;
@@ -5390,8 +5410,12 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     if at == TAG_UNINIT {
                                         None
                                     } else if untyped {
-                                        if at != TAG_HEAP {
+                                        if at < TAG_CONST {
                                             Some((at, ab, false))
+                                        } else if at == TAG_CONST {
+                                            // To another file it goes as a value.
+                                            code.same_file(cur_fn_idx, callee_idx)
+                                                .then_some((at, ab, false))
                                         } else if let Some(Some(val)) = heap.get(ab as usize)
                                             && !val.is_reference()
                                         {
