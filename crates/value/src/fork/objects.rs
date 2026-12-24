@@ -47,6 +47,7 @@ impl Fork<'_> {
             properties: RefCell::new(crate::Properties::default()),
             native: RefCell::new(None),
             intact: Cell::new(false),
+            of_snapshot: dense,
             destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
             pool: Some(PoolHold {
@@ -55,11 +56,7 @@ impl Fork<'_> {
                 incarnated: false,
             }),
         });
-        match original.destruction() {
-            Destruction::Due => copy.expect_destructor(),
-            Destruction::Done => copy.mark_destructed(),
-            Destruction::Never => {}
-        }
+        copy.stand_as(original.destruction());
         if dense {
             self.object_copies[index] = Some(copy.clone());
         } else {

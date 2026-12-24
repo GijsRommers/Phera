@@ -512,4 +512,125 @@ mod tests {
         let fourth = snapshot.fork().unwrap();
         assert_ne!(weak.as_ptr(), fourth.classes.objects[0].as_ptr());
     }
+
+    /// The snapshot of `source`, which `boot` may add state of the host to.
+    async fn snapshot_of(source: &str, boot: impl FnOnce(&mut Vm)) -> Box<Snapshot> {
+        let unit = Arc::new(phera_compiler::compile(source, "reuse.php").unwrap());
+        let mut vm = Vm::new(Arc::new(Registry::new()));
+        boot(&mut vm);
+        let BootOutcome::Snapshot(snapshot) = vm.boot(unit).await else {
+            panic!("expected snapshot");
+        };
+        snapshot
+    }
+
+    fn pointers(vm: &Vm) -> Vec<*const phera_value::Object> {
+        vm.classes.objects.iter().map(Weak::as_ptr).collect()
+    }
+
+    fn holds_graph(snapshot: &Snapshot) -> bool {
+        let pool = snapshot.recycled.borrow();
+        let slot = pool[0].graph.as_ref().unwrap();
+        let graph = slot.take();
+        let held = graph.is_some();
+        slot.set(graph);
+        held
+    }
+
+    #[tokio::test]
+    async fn a_request_leaves_the_objects_it_did_not_change() {
+        let source = r#"<?php
+            class Part { public $n = 1; public $of; public $list = []; }
+            class Closes { public $n = 1; function __destruct() { echo '~'; } }
+            $whole = new Part;                      // #1
+            $whole->of = new Part;                  // #2
+            $whole->list = [new Part, [new Part]];  // #3 #4
+            $whole->of->of = $whole;
+            $closes = new Closes;                   // #5
+            $whole->of->list = function () use ($whole) { return $whole->n; };  // #6
+            Phera\snapshot();
+            $change = $GLOBALS['CHANGE'] ?? '';
+            if ($change === 'child') $whole->of->n = 'changed';
+            if ($change === 'array') $whole->list[1][] = 'more';
+            if ($change === 'gone') $whole->list = null;
+            if ($change === 'number') $whole->n = 7;
+            $new = new Part;
+            echo $whole->n, $whole->of->n, isset($whole->list) ? 2 : 0,
+                isset($whole->list[1][1]) ? 2 : (isset($whole->list[1][0]) ? 1 : 0),
+                $closes->n, ($whole->of->list)(), $whole->of->of === $whole ? 'y' : 'n';
+        "#;
+        let snapshot = snapshot_of(source, |_| {}).await;
+        let mut vm = snapshot.fork().unwrap();
+        let first = pointers(&vm);
+        for (change, output) in [
+            ("child", "1changed2111y~"),
+            ("array", "112211y~"),
+            ("", "112111y~"),
+            ("gone", "110011y~"),
+            ("number", "712117y~"),
+            ("", "112111y~"),
+        ] {
+            // The two that nothing let go of; #3 is new after "gone".
+            assert_eq!(pointers(&vm)[..2], first[..2], "before {change}");
+            if change == "child" || change == "array" {
+                assert_eq!(pointers(&vm), first, "before {change}");
+            }
+            vm.set_global("CHANGE", Value::from(change));
+            assert_eq!(vm.resume().await, 0);
+            assert_eq!(String::from_utf8_lossy(&vm.output), output, "{change}");
+            vm.recycle();
+            drop(vm);
+            assert!(holds_graph(&snapshot), "after {change}");
+            vm = snapshot.fork().unwrap();
+        }
+    }
+
+    /// The host keeps a value of its own beside the script's, which is
+    /// dropped with the VM and must not look like a handle that got away.
+    #[tokio::test]
+    async fn the_hosts_own_handles_end_with_the_vm() {
+        let source = r#"<?php
+            $resolver = function () { return 1; };
+            Phera\snapshot();
+            echo $resolver();
+        "#;
+        let mut snapshot = snapshot_of(source, |_| {}).await;
+        snapshot.frozen.websocket_resolver = snapshot.global("resolver");
+        for _ in 0..3 {
+            let mut vm = snapshot.fork().unwrap();
+            assert_eq!(vm.resume().await, 0);
+            assert_eq!(vm.output, b"1");
+            vm.recycle();
+            drop(vm);
+            assert!(holds_graph(&snapshot));
+        }
+    }
+
+    /// An array inside an unchanged object that something still holds.
+    #[tokio::test]
+    async fn an_array_that_outlives_the_request_is_not_used_again() {
+        let source = r#"<?php
+            class Row { public $cells; public $n = 1; }
+            $row = new Row;
+            $row->cells = ['deep' => [new Row]];
+            Phera\snapshot();
+            $cells = $row->cells['deep'];
+            echo $row->cells['deep'][0]->n;
+        "#;
+        let snapshot = snapshot_of(source, |_| {}).await;
+        let mut vm = snapshot.fork().unwrap();
+        assert_eq!(vm.resume().await, 0);
+        let escaped = vm.global("cells").unwrap();
+        vm.recycle();
+        drop(vm);
+        assert!(!holds_graph(&snapshot));
+        let Value::Array(cells) = &escaped else {
+            panic!()
+        };
+        let Some(Value::Object(row)) = cells.values().next() else {
+            panic!()
+        };
+        let next = snapshot.fork().unwrap();
+        assert!(!pointers(&next).contains(&Rc::as_ptr(row)));
+    }
 }

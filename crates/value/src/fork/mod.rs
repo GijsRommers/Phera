@@ -64,6 +64,13 @@ pub trait NativeFork {
         self.fork_native(object, state, fork).map(Some)
     }
 
+    /// Whether `state` never changes once it is made, so that a request's
+    /// copy of it can serve the next request. Passes every value it holds
+    /// to `visit`, until one is refused.
+    fn trace_immutable(&self, _state: &dyn Any, _visit: &mut dyn FnMut(&Value) -> bool) -> bool {
+        false
+    }
+
     /// A copy of an open resource (a stream), or why it cannot be copied.
     fn fork_resource(&self, resource: &Resource, fork: &mut Fork<'_>) -> Result<Resource, String>;
 }
@@ -210,6 +217,7 @@ impl<'n> Fork<'n> {
             &pure_arrays,
             other_objects,
             &self.arrays,
+            self.natives,
         );
         SnapshotLayout {
             recycle,
@@ -218,7 +226,7 @@ impl<'n> Fork<'n> {
             other_objects,
             references: self.references.len(),
             resources: self.resources.len(),
-            arrays: self.arrays.len() - pure_arrays.len(),
+            arrays: self.arrays.len().saturating_sub(pure_arrays.len()),
             native_copies: self.native_copies.as_ref().map_or(0, HashMap::len),
             pure_arrays,
         }
@@ -243,14 +251,24 @@ impl<'n> Fork<'n> {
         }
     }
 
-    /// Every `Rc<PhpArray>` address encountered during this fork whose result
-    /// shared the original allocation unchanged (transitively free of objects,
-    /// references, and resources).
+    /// The arrays of the copy that hold no object, reference or resource,
+    /// also in nested arrays, by address: a fork of the copy shares them.
+    ///
+    /// Most are the original's own arrays. An array whose reference had no
+    /// other owner is a new one, which holds the plain value:
+    ///
+    /// ```php
+    /// foreach ($options as &$option) { $option = trim($option); }
+    /// unset($option);      // each $options[...] is a reference of one owner
+    /// ```
     fn pure_arrays_seen(&self) -> HashMap<usize, Weak<PhpArray>> {
+        let mut known = HashMap::default();
         self.arrays
             .iter()
-            .filter(|&(&address, copy)| Rc::as_ptr(copy) as usize == address)
-            .map(|(&address, copy)| (address, Rc::downgrade(copy)))
+            .filter(|&(&address, copy)| {
+                Rc::as_ptr(copy) as usize == address || arrays::is_pure(copy, &mut known, 0)
+            })
+            .map(|(_, copy)| (Rc::as_ptr(copy) as usize, Rc::downgrade(copy)))
             .collect()
     }
 
