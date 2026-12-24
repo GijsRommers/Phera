@@ -25,6 +25,11 @@ pub fn month_days(year: i64, month: i64) -> i64 {
 
 /// Count complete March-based 400-year eras, including before year zero.
 pub fn days(year: i64, month: i64, day: i64) -> i128 {
+    // Divisions of 128 bits are library calls, and any usual date fits less.
+    let usual = -(1 << 40)..1 << 40;
+    if (1..=12).contains(&month) && usual.contains(&year) && usual.contains(&day) {
+        return i128::from(narrow_days(year, month, day));
+    }
     let year = i128::from(year) + (i128::from(month) - 1).div_euclid(12);
     let month = (i128::from(month) - 1).rem_euclid(12) + 1;
     let year = year - i128::from(month <= 2);
@@ -33,6 +38,25 @@ pub fn days(year: i64, month: i64, day: i64) -> i128 {
     let march_month = month + if month > 2 { -3 } else { 9 };
     let day_of_year = (153 * march_month + 2) / 5 + i128::from(day) - 1;
     era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468
+}
+
+/// [`days`] of a month from 1 to 12, for years and days far from the limits
+/// of an `i64`.
+pub(crate) fn narrow_days(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let march_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * march_month + 2) / 5 + day - 1;
+    era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468
+}
+
+/// The day of the week (0 is Sunday) of a day number that [`days`] gives.
+fn weekday_of(day: i128) -> i64 {
+    match i64::try_from(day) {
+        Ok(day) if day < i64::MAX - 4 => (day + 4).rem_euclid(7),
+        _ => (day + 4).rem_euclid(7) as i64,
+    }
 }
 
 impl Civil {
@@ -69,7 +93,7 @@ impl Civil {
     }
 
     pub fn weekday(self) -> i64 {
-        (days(self.year, self.month, self.day) + 4).rem_euclid(7) as i64
+        weekday_of(days(self.year, self.month, self.day))
     }
 
     pub fn yearday(self) -> i64 {
@@ -78,13 +102,14 @@ impl Civil {
 
     pub fn iso_week(self) -> (i64, i64) {
         let day = days(self.year, self.month, self.day);
-        let thursday = day + 3 - i128::from((self.weekday() + 6) % 7);
+        let thursday = day + 3 - i128::from((weekday_of(day) + 6) % 7);
         let mut year = self.year;
         if thursday < days(year, 1, 1) {
             year -= 1;
         } else if thursday >= days(year + 1, 1, 1) {
             year += 1;
         }
-        (year, ((thursday - days(year, 1, 1)) / 7 + 1) as i64)
+        // Less than a year: the difference fits.
+        (year, (thursday - days(year, 1, 1)) as i64 / 7 + 1)
     }
 }
