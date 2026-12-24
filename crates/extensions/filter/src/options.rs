@@ -92,6 +92,10 @@ impl Failure {
 pub struct Flags(i64);
 
 impl Flags {
+    pub fn new(flags: i64) -> Self {
+        Self(flags)
+    }
+
     pub fn has(self, flag: i64) -> bool {
         self.0 & flag != 0
     }

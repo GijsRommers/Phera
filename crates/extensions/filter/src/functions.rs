@@ -14,8 +14,13 @@ use phera_extension_api::{
 };
 
 use crate::apply;
-use crate::constants::{CALLBACK, DEFAULT, REQUIRE_ARRAY, REQUIRE_SCALAR, SANITIZE_ADD_SLASHES};
-use crate::options::{Call, Options};
+use crate::constants::{
+    CALLBACK, DEFAULT, FORCE_ARRAY, HOSTNAME, NULL_ON_FAILURE, REQUIRE_ARRAY, REQUIRE_SCALAR,
+    SANITIZE_ADD_SLASHES, THROW_ON_FAILURE, VALIDATE_BOOL, VALIDATE_DOMAIN, VALIDATE_EMAIL,
+    VALIDATE_FLOAT, VALIDATE_INT, VALIDATE_IP, VALIDATE_URL,
+};
+use crate::options::{Call, Failure, Flags, Options};
+use crate::{domain, email, ip, numbers, url};
 
 const VAR: &[Param] = &[
     Param::new("value", ParamType::Mixed),
@@ -35,6 +40,7 @@ pub fn register(registry: &mut Registry) {
             finish_now(filter(context, arguments[0].clone(), &arguments[1..]))
         })
     });
+    registry.register_quiet("filter_var", |_, slots| quiet_var(slots));
     registry.function(FunctionEntry::asynchronous(
         "filter_var_array",
         ARRAY,
@@ -54,6 +60,48 @@ fn is_plain(slots: &[Option<Value>]) -> bool {
         None => DEFAULT,
     };
     !matches!(value, Value::Object(_) | Value::Array(_)) && filter != CALLBACK
+}
+
+/// `filter_var()` that validates a string or an integer by a filter without
+/// options. Declines everything that can warn, convert or throw.
+fn quiet_var(slots: &[Option<Value>]) -> Option<Value> {
+    let (value, id, flags) = match slots {
+        [Some(value), Some(Value::Int(id))] => (value, *id, 0),
+        [Some(value), Some(Value::Int(id)), Some(Value::Int(flags))] => (value, *id, *flags),
+        _ => return None,
+    };
+    if flags & (REQUIRE_ARRAY | FORCE_ARRAY | THROW_ON_FAILURE) != 0 {
+        return None;
+    }
+    let digits;
+    let bytes = match value {
+        Value::Int(number) => {
+            digits = number.to_string();
+            digits.as_bytes()
+        }
+        value => value.as_str_bytes()?,
+    };
+    let text = || match value {
+        Value::Int(_) => Value::from(bytes),
+        value => value.clone(),
+    };
+    let set = Flags::new(flags);
+    let result = match id {
+        VALIDATE_INT => numbers::plain_integer(bytes, set).map(Value::Int),
+        VALIDATE_BOOL => numbers::boolean(bytes).map(Value::Bool),
+        VALIDATE_FLOAT => numbers::plain_float(bytes, set).map(Value::Float),
+        VALIDATE_DOMAIN => domain::valid(bytes, set.has(HOSTNAME)).then(text),
+        VALIDATE_EMAIL => email::valid(bytes, set).then(text),
+        VALIDATE_IP => ip::valid(bytes, set).then(text),
+        VALIDATE_URL => url::plain(bytes, set).then(text),
+        _ => return None,
+    };
+    let failure = if set.has(NULL_ON_FAILURE) {
+        Failure::Null
+    } else {
+        Failure::False
+    };
+    Some(result.unwrap_or_else(|| failure.value()))
 }
 
 fn var(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {

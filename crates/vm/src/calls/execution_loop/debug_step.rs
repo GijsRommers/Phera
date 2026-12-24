@@ -61,7 +61,6 @@ impl Vm {
 
     /// A machine for single instructions, where no site tables are at hand.
     pub(super) fn stepping_machine(&mut self, stop: usize, work: usize, lean: bool) -> Machine<'_> {
-        let constant_epoch = self.constants.epoch();
         Machine {
             code: &self.code,
             classes: &mut self.classes,
@@ -82,7 +81,7 @@ impl Vm {
             enum_cases: &self.enum_cases,
             globals: &self.globals,
             static_variables: &self.static_variables,
-            constant_epoch,
+            constants: &self.constants,
             property_references: &self.property_references,
             finally_stack: &mut self.finally_stack,
             property_guards: &mut self.property_guards,

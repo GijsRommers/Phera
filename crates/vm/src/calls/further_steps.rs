@@ -18,7 +18,8 @@
 //! case is not the plain one, and the VM runs the instruction.
 
 use phera_bytecode::{
-    FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, StaticId, SymbolId, Target,
+    BuiltinFrame, FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, StaticId,
+    SymbolId, Target,
 };
 use phera_value::Value;
 
@@ -145,6 +146,19 @@ impl Machine<'_> {
                 self.captures
                     .push(crate::closures::PendingCapture { base, value });
                 Step::Done(position.ip)
+            }
+            Instruction::BuiltinFrame { op, dst } => {
+                let frame = self.frame_view(position.frame);
+                let value = match op {
+                    BuiltinFrame::ArgumentCount => Value::Int(frame.argument_count() as i64),
+                    BuiltinFrame::ArgumentsFrom(first) => frame.arguments_from(first as usize),
+                    BuiltinFrame::CalledClass => match frame.called() {
+                        Some(class) => class.name_value.clone(),
+                        None => return Step::Slow,
+                    },
+                    BuiltinFrame::AssertionsDisabled => return Step::Slow,
+                };
+                self.store_quiet::<GUARDED>(position, dst, value)
             }
             Instruction::MakeClosure {
                 dst,
@@ -507,7 +521,7 @@ impl Machine<'_> {
         let Some(value) = self
             .code
             .cache(position.frame.function)
-            .known_constant(constant.index(), self.constant_epoch)
+            .known_constant(constant.index(), self.constants.epoch())
         else {
             return Step::Slow;
         };

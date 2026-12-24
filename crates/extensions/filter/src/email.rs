@@ -27,11 +27,16 @@ pub fn valid(input: &[u8], flags: Flags) -> bool {
 static ASCII: LazyLock<Regex> = LazyLock::new(|| compile(ASCII_PATTERN, false));
 static UNICODE: LazyLock<Regex> = LazyLock::new(|| compile(UNICODE_PATTERN, true));
 
+/// PHP's limit, as for the patterns of `preg_match()`.
+const JIT_STACK_MAX_SIZE: usize = 192 * 1024;
+
 fn compile(pattern: &str, unicode: bool) -> Regex {
     RegexBuilder::new()
         .caseless(true)
         .utf(unicode)
         .ucp(unicode)
+        .jit_if_available(true)
+        .max_jit_stack_size(Some(JIT_STACK_MAX_SIZE))
         .build(pattern)
         .expect("PHP's fixed e-mail pattern compiles")
 }
