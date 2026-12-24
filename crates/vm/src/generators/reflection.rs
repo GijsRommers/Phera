@@ -103,7 +103,7 @@ impl Vm {
                     function: frame.frame.function,
                     line: frame.line(),
                     receiver: frame.this().cloned(),
-                    arguments: arguments.then(|| self.frame_trace_arguments(frame)),
+                    arguments: arguments.then(|| self.frame_trace_arguments(frame, true)),
                 })
             }
             State::Returned(_) | State::Failed => Err(closed()),

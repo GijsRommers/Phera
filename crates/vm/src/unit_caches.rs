@@ -38,6 +38,9 @@ impl UnitName {
 pub(crate) struct UnitCache {
     /// Throwable properties and trace entries share the unit's immutable filename.
     trace_file: OnceCell<phera_value::Value>,
+    /// What a trace shows of each function of the file, made when the first
+    /// exception passes one of them.
+    trace_names: OnceCell<Box<[OnceCell<TraceName>]>>,
     /// The file's names, literals and class names as PHP values: made once
     /// when the file is loaded, never changed, and shared by every fork of
     /// a snapshot that holds the file.
@@ -898,6 +901,56 @@ pub(crate) enum CachedSite {
 
 const _: () = assert!(std::mem::size_of::<CachedSite>() == 16);
 
+/// What every trace shows of a function that is not a closure.
+pub(crate) struct TraceName {
+    pub(crate) function: Value,
+    pub(crate) class: Option<Value>,
+    /// Whether a parameter is `#[SensitiveParameter]`.
+    pub(crate) sensitive: bool,
+}
+
+impl TraceName {
+    /// The names of `function`. `None` for a closure, whose class is the
+    /// object's, and for a method that a trait gave a class, whose name
+    /// belongs to that class.
+    #[inline]
+    pub(crate) fn of(
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<&Self> {
+        let local = code.local(function)?;
+        let names = code
+            .cache(function)
+            .trace_name(code.unit(function).functions.len(), local)?;
+        let name = match names.get() {
+            Some(name) => name,
+            None => {
+                let made = Self::make(code, function)?;
+                names.get_or_init(|| made)
+            }
+        };
+        (!code.has_trait_name(function)).then_some(name)
+    }
+
+    #[cold]
+    fn make(
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<Self> {
+        let body = code.function(function);
+        if body.name.starts_with("{closure:") {
+            return None;
+        }
+        let (class, name) = crate::exception_traces::split_method(&body.name);
+        Some(Self {
+            function: Value::interned(name.as_bytes()),
+            class: class.map(|class| Value::interned(class.as_bytes())),
+            sensitive: (0..body.parameters.len())
+                .any(|index| crate::sensitive_parameters::is_sensitive_at(code, function, index)),
+        })
+    }
+}
+
 impl UnitCache {
     /// What a fork's copy of this cache holds on the heap, in bytes: the
     /// per-symbol and closure resolution slots. The shared literal tables
@@ -916,6 +969,14 @@ impl UnitCache {
         self.trace_file
             .get_or_init(|| Value::interned(unit.file.as_bytes()))
             .clone()
+    }
+
+    /// The entry for function `local` of the file, for [`TraceName::of`].
+    #[inline]
+    fn trace_name(&self, functions: usize, local: usize) -> Option<&OnceCell<TraceName>> {
+        self.trace_names
+            .get_or_init(|| (0..functions).map(|_| OnceCell::new()).collect())
+            .get(local)
     }
 
     /// A registry attached after execution may replace a previously elided
@@ -1282,6 +1343,7 @@ impl UnitCache {
     pub(crate) fn new(unit: &CompiledUnit) -> Self {
         Self {
             trace_file: OnceCell::new(),
+            trace_names: OnceCell::new(),
             names: unit.names.iter().map(|name| UnitName::new(name)).collect(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: unit.symbols.len(),
@@ -1414,6 +1476,7 @@ impl UnitCache {
     pub(crate) fn without_cells(&self) -> Self {
         UnitCache {
             trace_file: self.trace_file.clone(),
+            trace_names: OnceCell::new(),
             names: self.names.clone(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: self.symbol_count,

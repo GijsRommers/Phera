@@ -445,3 +445,28 @@ pub enum Instruction {
         source: Reg,
     },
 }
+
+impl Instruction {
+    /// The other instruction that this one can go on at.
+    pub(crate) fn target_mut(&mut self) -> Option<&mut Target> {
+        match self {
+            Self::FinallyCall { target, .. }
+            | Self::DefaultCheck { passed: target, .. }
+            | Self::StaticCheck {
+                initialized: target,
+                ..
+            }
+            | Self::Jump(target)
+            | Self::GuardBuiltin { call: target, .. }
+            | Self::Branch { target, .. }
+            | Self::BranchNull { target, .. }
+            | Self::BranchNotNull { target, .. }
+            | Self::BranchCompare { target, .. }
+            | Self::BranchCompareInt { target, .. }
+            | Self::BranchInstanceOf { target, .. }
+            | Self::BranchDynamicInstanceOf { target, .. }
+            | Self::IterNext { end: target, .. } => Some(target),
+            _ => None,
+        }
+    }
+}

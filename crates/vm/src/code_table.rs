@@ -986,6 +986,16 @@ impl CodeTable {
         }
     }
 
+    /// Whether `function` is a copy of a trait's method, with a name of its own.
+    #[inline]
+    pub(crate) fn has_trait_name(&self, function: FunctionIndex) -> bool {
+        !self.trait_method_names.is_empty()
+            && self
+                .trait_method_names
+                .binary_search_by_key(&function.0, |(method, _)| *method)
+                .is_ok()
+    }
+
     /// Composed methods reached through multiple traits can share the original body.
     pub(crate) fn original_function(&self, source: FunctionIndex) -> FunctionIndex {
         let facts = self.facts(source);

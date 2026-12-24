@@ -316,15 +316,10 @@ impl Vm {
     /// Render native accessors from VM snapshots, including named arguments and escaped bytes.
     pub(crate) fn throwable_method_result(&self, name: &str, object: &Rc<Object>) -> Option<Value> {
         match name.to_ascii_lowercase().as_str() {
-            "gettraceasstring" => {
-                let trace = object
-                    .get(&Object::private_key(throwable_root(object), "trace"))
-                    .unwrap_or_default();
-                Some(Value::from(crate::exception_rendering::render_trace(
-                    &trace,
-                    self.error_handlers.trace_string_limit,
-                )))
-            }
+            "gettraceasstring" => Some(Value::from(crate::exception_rendering::render_trace_of(
+                object,
+                self.error_handlers.trace_string_limit,
+            ))),
             "__tostring" => {
                 let text = Value::from(crate::exception_rendering::describe_chain(
                     object,

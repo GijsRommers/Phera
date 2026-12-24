@@ -3815,6 +3815,7 @@ dependencies = [
  "chrono",
  "foldhash",
  "indexmap",
+ "itoa",
  "phera-bytecode",
  "phera-compiler",
  "phera-ext-core",
