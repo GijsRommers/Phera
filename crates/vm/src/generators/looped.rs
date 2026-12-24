@@ -254,6 +254,13 @@ impl CallStack {
         self.resumed.iter().any(Resumed::shows_site)
     }
 
+    /// Whether the frame at `depth` is a generator that the loop resumed.
+    pub(crate) fn resumed_at(&self, depth: usize) -> bool {
+        self.resumed
+            .binary_search_by_key(&depth, |resumed| resumed.frame)
+            .is_ok()
+    }
+
     /// What a trace shows for the looped generator at `depth` beside its frame.
     pub(crate) fn looped_site(&self, depth: usize) -> Option<Site> {
         let index = self

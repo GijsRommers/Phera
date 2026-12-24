@@ -547,12 +547,16 @@ impl<'a> Machine<'a> {
 
     /// The caller can yield immediately after pushing a frame, before the
     /// callee's first opcode. Returns never re-count the caller or a native
-    /// loop's next callback (that path records its own entries).
+    /// loop's next callback (that path records its own entries). Nor is a
+    /// generator that goes on: its call was counted.
     #[cold]
     #[inline(never)]
     pub(super) fn record_new_frames(&self, previous_depth: usize) {
-        for frame in self.stack.frames().iter().skip(previous_depth) {
-            self.code.record_hot(frame.function);
+        let new = self.stack.frames().iter().enumerate().skip(previous_depth);
+        for (depth, frame) in new {
+            if !self.stack.resumed_at(depth) {
+                self.code.record_hot(frame.function);
+            }
         }
     }
 
