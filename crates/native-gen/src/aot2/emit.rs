@@ -44,6 +44,9 @@ pub struct Emitted {
     /// The functions of the profile that cannot have a body, most called
     /// first: the calls, the name and the reason.
     pub missing: Vec<(u64, String, String)>,
+    /// The functions and loops the generator wrote wrong, which the
+    /// interpreter runs instead: [`Aot2Module::broken`], by name.
+    pub broken: Vec<String>,
 }
 
 /// Generates the AOT 2.0 module of a build, or `None` when no function gets
@@ -177,8 +180,28 @@ pub fn emit(build: &Build<'_>) -> Option<Emitted> {
         })
         .collect();
     missing.sort_by_key(|&(weight, ..)| std::cmp::Reverse(weight));
+    let broken = module
+        .broken
+        .iter()
+        .map(|&(function, start)| {
+            let function = module.source_of(function).unwrap_or(function);
+            let unit = build.units.get(function.unit.0 as usize);
+            let name = match function.function {
+                0 => unit.map(|unit| format!("{{main}} of {}", unit.file)),
+                index => unit
+                    .and_then(|unit| unit.functions.get(index as usize - 1))
+                    .map(|f| f.name.clone()),
+            };
+            let name = name.unwrap_or_else(|| format!("{function:?}"));
+            match start {
+                Some(pc) => format!("{name}, the loop at instruction {pc}"),
+                None => name,
+            }
+        })
+        .collect();
     Some(Emitted {
         missing,
+        broken,
         source,
         compiled,
         module,
