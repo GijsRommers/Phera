@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -55,8 +56,12 @@ impl ExecutionTime {
         }
     }
 
-    pub(crate) async fn track<T>(self: Rc<Self>, future: impl Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
+    /// Takes the future pinned: one passed by value is copied, and has a
+    /// place in this future as well as in the caller's.
+    pub(crate) async fn track<T>(
+        self: Rc<Self>,
+        mut future: Pin<&mut impl Future<Output = T>>,
+    ) -> T {
         poll_fn(|context| {
             self.polling.set(true);
             self.started
