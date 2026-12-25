@@ -1139,7 +1139,6 @@ impl<'a> Machine<'a> {
                 };
                 self.continue_wide::<GUARDED>(name, self.runs_lean())
             }
-            Instruction::BuiltinFrame { op, dst } => self.frame_arguments(position, op, dst),
             Instruction::BindStatic {
                 local,
                 variable,
@@ -1700,7 +1699,6 @@ impl<'a> Machine<'a> {
             | Instruction::DynamicMethodCall { .. }
             | Instruction::BindStatic { .. }
             | Instruction::NameArgument { .. }
-            | Instruction::BuiltinFrame { .. }
             | Instruction::FinallyCall { .. }
             | Instruction::FinallyReturn { .. }
             | Instruction::FinallyDiscard { .. } => {
