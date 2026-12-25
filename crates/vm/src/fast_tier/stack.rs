@@ -9,25 +9,114 @@ use crate::code_table::FunctionIndex;
 use crate::fast_tier::int_rec::{RecFrame, WaitingCall};
 use crate::fast_tier::{TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT};
 
-/// One active nested caller frame inside `FastVm` (above the entry frame already
-/// on `CallStack`). Compact `Copy`, zero heap allocation.
+/// How many registers the loop can index from the base of the running frame
+/// without a bounds check: its own (at most 255), and as many above them for
+/// the frame of a function that it calls.
+pub(crate) const WINDOW: usize = 512;
+
+/// The tags of a [`WINDOW`] of registers.
+pub(crate) type Tags = [u8; WINDOW];
+/// The bits of a [`WINDOW`] of registers.
+pub(crate) type Bits = [u64; WINDOW];
+
+/// How a frame was entered, in one byte: its [`CallKind`], whether it owns
+/// its `$this`, and, while it waits for a call, whether one of its registers
+/// may hold a heap value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Entered(u8);
+
+impl Entered {
+    /// A function: there is no `$this`.
+    pub(crate) const FUNCTION: Self = Self(CallKind::Function as u8);
+    /// A method whose `$this` stays in the heap slot of a frame below it, or
+    /// a static method, whose slot number is `u32::MAX`.
+    pub(crate) const METHOD: Self = Self(CallKind::Method as u8);
+    const KIND: u8 = 3;
+    const OWNS_THIS: u8 = 1 << 2;
+    const HAS_HEAP: u8 = 1 << 3;
+
+    /// A frame of `kind` that has the only use of the slot of its `$this`.
+    #[inline(always)]
+    pub(crate) const fn owning_this(kind: CallKind) -> Self {
+        Self(kind as u8 | Self::OWNS_THIS)
+    }
+
+    #[inline(always)]
+    pub(crate) fn owns_this(self) -> bool {
+        self.0 & Self::OWNS_THIS != 0
+    }
+
+    /// The frame of a `new`, which evaluates to `$this`.
+    #[inline(always)]
+    pub(crate) fn is_constructor(self) -> bool {
+        self.0 & Self::KIND == CallKind::Constructor as u8
+    }
+
+    pub(crate) fn kind(self) -> CallKind {
+        match self.0 & Self::KIND {
+            0 => CallKind::Function,
+            1 => CallKind::Method,
+            2 => CallKind::Constructor,
+            _ => CallKind::Closure,
+        }
+    }
+
+    #[inline(always)]
+    fn waiting(self, has_heap: bool) -> Self {
+        Self(self.0 | if has_heap { Self::HAS_HEAP } else { 0 })
+    }
+
+    /// The frame as it was before it waited, and whether it has heap values.
+    #[inline(always)]
+    pub(crate) fn resumed(self) -> (Self, bool) {
+        (Self(self.0 & !Self::HAS_HEAP), self.0 & Self::HAS_HEAP != 0)
+    }
+}
+
+/// A frame as the loop runs it: what a call saves of it and a return restores.
+#[derive(Clone, Copy)]
+pub(crate) struct Running {
+    pub(crate) function: FunctionIndex,
+    pub(crate) base: usize,
+    /// Heap slot holding `$this` (`u32::MAX` for frames without `$this`).
+    pub(crate) this_slot: u32,
+    pub(crate) entered: Entered,
+    pub(crate) has_heap: bool,
+}
+
+/// One frame that waits for the call it made, above the entry frame already on
+/// `CallStack`. What the bytecode says of it, such as the instruction it goes
+/// on at in the interpreter, is looked up when Tier 2 is left.
 #[derive(Clone, Copy)]
 pub(crate) struct FastFrame {
     pub(crate) function: FunctionIndex,
     pub(crate) base: u32,
-    /// Heap slot holding `$this` (`u32::MAX` for frames without `$this`).
+    /// As in [`Running`].
     pub(crate) this_slot: u32,
-    /// Whether `this_slot` is borrowed from a suspended caller frame (so return
-    /// must NOT free it, and deopt must clone rather than take it).
-    pub(crate) this_borrowed: bool,
-    pub(crate) reg_count: u8,
-    pub(crate) has_heap: bool,
-    pub(crate) kind: CallKind,
-    pub(crate) is_constructor: bool,
+    /// The op after the call.
+    pub(crate) return_fast_ip: u16,
+    pub(crate) entered: Entered,
+    /// How many arguments the call passed.
     pub(crate) passed: u8,
     pub(crate) return_dst: u8,
-    pub(crate) return_fast_ip: u16,
-    pub(crate) return_bc_ip: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<FastFrame>() == 20);
+
+impl FastFrame {
+    /// `caller`, which waits for the call that its op at `ip` made.
+    #[inline(always)]
+    pub(crate) fn waiting(caller: Running, ip: usize, passed: usize, return_dst: u8) -> Self {
+        Self {
+            function: caller.function,
+            base: caller.base as u32,
+            this_slot: caller.this_slot,
+            return_fast_ip: (ip + 1) as u16,
+            entered: caller.entered.waiting(caller.has_heap),
+            passed: passed as u8,
+            return_dst,
+        }
+    }
 }
 
 /// A pending `new Class(...)` expression being constructed inside Tier 2 while
@@ -138,26 +227,13 @@ impl<const DUE: bool> FastStack<DUE> {
         }
     }
 
-    /// Ensure `[base..base + 256]` is addressable so fixed-array indexing
+    /// Ensure `[base..base + WINDOW]` is addressable so fixed-array indexing
     /// needs zero bounds checks inside the hot dispatch loop.
     #[inline(always)]
     pub(crate) fn ensure_window(&mut self, base: usize) {
-        let needed = base + 256;
+        let needed = base + WINDOW;
         if self.tags.len() < needed {
             self.grow_regs(needed);
-        }
-    }
-
-    /// Marks the `regs` registers of a callee's window at `base` empty,
-    /// before its arguments are written. A small window is cleared with one
-    /// 8-byte store instead of a `memset` call: the tags above the callee's
-    /// registers belong to no frame yet. `ensure_window(base)` must hold.
-    #[inline(always)]
-    pub(crate) fn clear_window(&mut self, base: usize, regs: usize) {
-        if regs <= 8 {
-            self.tags[base..base + 8].fill(TAG_UNINIT);
-        } else {
-            self.tags[base..base + regs].fill(TAG_UNINIT);
         }
     }
 
@@ -178,14 +254,6 @@ impl<const DUE: bool> FastStack<DUE> {
             let slot = self.heap.len() as u32;
             self.heap.push(Some(value));
             slot
-        }
-    }
-
-    #[inline(always)]
-    pub(crate) fn free_heap_slot(&mut self, idx: u32) {
-        if let Some(entry) = self.heap.get_mut(idx as usize) {
-            *entry = None;
-            self.free_heap.push(idx);
         }
     }
 
@@ -259,15 +327,18 @@ impl<const DUE: bool> FastStack<DUE> {
 
     /// Load `reg_count` registers from `Registers[vm_base..]` into
     /// `FastStack[0..reg_count]` by moving ownership out of `Registers`.
-    /// Returns whether any loaded register holds a heap value.
+    /// Returns whether any loaded register holds a heap value. The tags from
+    /// there up to `clean` are made empty.
     #[inline]
     pub(crate) fn load_entry_from_vm(
         &mut self,
         registers: &mut Registers,
         vm_base: usize,
         reg_count: usize,
+        clean: usize,
     ) -> bool {
         self.ensure_window(0);
+        self.tags[reg_count..clean].fill(TAG_UNINIT);
         let mut has_heap = false;
         for r in 0..reg_count {
             match registers.take_defined(vm_base + r) {

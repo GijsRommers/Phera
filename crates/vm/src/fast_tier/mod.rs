@@ -2,7 +2,7 @@
 //!
 //! Hot PHP functions (functions with a Tier-2-clean loop or clean direct
 //! recursion) are lazily lowered from 16-byte general bytecode into 8-byte
-//! `Copy` [`FastOp`] instructions running on raw `(tags: [u8; 256], bits: [u64; 256])`
+//! `Copy` [`FastOp`] instructions running on raw `(tags: [u8; 512], bits: [u64; 512])`
 //! register windows (zero bounds checks, raw 64-bit `i64`/`f64`, zero-alloc
 //! `TAG_CONST` constants). Pure-scalar inner loops are further specialized into
 //! tagless stack-array [`scalar_loop::ScalarLoop`] kernels, and pure-integer
@@ -206,7 +206,7 @@ pub(crate) enum Op {
     ArrPropGet,
     FetchThis,
     CallMethod,
-    CallStatic0,
+    CallStatic,
     NewObj0,
     BeginNew,
     SendNew,
@@ -217,7 +217,7 @@ pub(crate) enum Op {
 }
 
 /// Compact descriptor for a pure straight-line scalar leaf function that
-/// `Op::CallFast` can evaluate inline without pushing a `FastFrame`.
+/// a call can evaluate without pushing a `FastFrame`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LeafBody {
     /// `[ReturnReg(param)]` (`param < param_count`).
@@ -232,8 +232,33 @@ pub(crate) enum LeafBody {
     BinParamImm { kind: u8, lhs: u8, imm: i32 },
 }
 
+/// A static call by name whose arguments the loop can work out in its own
+/// frame: its `InitStaticCall` up to its `Call` are one [`Op::CallStatic`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StaticCall {
+    /// The bytecode IP of the `InitStaticCall`.
+    pub(crate) init: u32,
+    /// The bytecode IP to go on at after the call.
+    pub(crate) after: u32,
+    /// The first of its arguments in [`FastFunction::argument_registers`].
+    pub(crate) first_argument: u32,
+    pub(crate) arguments: u8,
+    /// One bit per argument that leaves its register.
+    pub(crate) taken: u16,
+}
+
+/// The most arguments of a call that Tier 2 makes.
+pub(crate) const MAX_ARGUMENTS: usize = 16;
+
+/// Above the argument count in `FastOp::c` of [`Op::CallFast`]: the arguments
+/// stay in the caller's registers.
+pub(crate) const CALL_COPIES: u8 = 1 << 7;
+/// The same: the op also does the `AssignTake` that follows the call.
+pub(crate) const CALL_ASSIGNS: u8 = 1 << 6;
+
 /// Lazily compiled Tier-2 representation of a single PHP function.
 pub(crate) struct FastFunction {
+    pub(crate) index: FunctionIndex,
     pub(crate) ops: Box<[FastOp]>,
     /// Original bytecode IP for each `FastOp`, consulted only on deopt/yield.
     pub(crate) bc_ip: Box<[u32]>,
@@ -247,19 +272,53 @@ pub(crate) struct FastFunction {
     pub(crate) list_loops: Box<[list_loop::ListLoop]>,
     /// Optional pure-`i64` self-recursion kernel (`fibo_r`, `Ack`, etc.).
     pub(crate) int_rec: Option<int_rec::IntRecFunc>,
-    /// Optional pure straight-line scalar leaf body for zero-frame `Op::CallFast`.
+    /// Optional pure straight-line scalar leaf body for a call without a frame.
     pub(crate) leaf_body: Option<LeafBody>,
     /// Count of runtime type-deopts; after 2 strikes the function is disabled.
     pub(crate) type_deopts: AtomicU8,
     pub(crate) reg_count: u8,
     pub(crate) local_count: u8,
-    pub(crate) param_count: u8,
     pub(crate) typed_params: u64,
     pub(crate) param_masks: Arc<[TypeMask]>,
     pub(crate) return_mask: Option<TypeMask>,
-    pub(crate) takes_values_only: bool,
-    pub(crate) is_plain: bool,
-    pub(crate) is_empty_return_null: bool,
+    /// Per parameter, one bit for each tag of which it takes every value as
+    /// it is. Heap values have none: those are looked at out of line.
+    pub(crate) accepts: Box<[u8]>,
+    /// The same for the declared return type.
+    pub(crate) returns: u8,
+    /// How many arguments a call must pass at least, and how many more it
+    /// may. A function that Tier 2 cannot enter asks for 255.
+    pub(crate) required: u8,
+    pub(crate) optional: u8,
+    /// How many tags from its base on have to be empty when it starts, other
+    /// than those of its arguments: its registers and, above those, the ones
+    /// in which it puts arguments for a static call.
+    pub(crate) clean: u16,
+    /// The first function of the file it is in: `TAG_CONST` counts the
+    /// literals of one file.
+    pub(crate) unit: FunctionIndex,
+    /// The registers of the arguments of its calls: those of its method sites
+    /// (the same places as in `Function::site_arguments`), then those of
+    /// `static_calls`.
+    pub(crate) argument_registers: Box<[u8]>,
+    pub(crate) static_calls: Box<[StaticCall]>,
+}
+
+impl FastFunction {
+    /// The registers of `count` arguments from `first` on.
+    #[inline(always)]
+    pub(crate) fn arguments(&self, first: u32, count: usize) -> &[u8] {
+        let first = first as usize;
+        self.argument_registers
+            .get(first..first + count)
+            .unwrap_or_default()
+    }
+
+    /// Whether a call with `count` arguments can run here.
+    #[inline(always)]
+    pub(crate) fn takes(&self, count: usize) -> bool {
+        (count as u8).wrapping_sub(self.required) <= self.optional
+    }
 }
 
 /// What Tier 2 has for a function beyond its ordinary instructions.

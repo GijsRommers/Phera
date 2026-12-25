@@ -1,6 +1,6 @@
 //! Tier-2 compact register VM execution engine (100% safe Rust).
 //!
-//! Runs 8-byte [`FastOp`] streams over raw `(tags: &mut [u8; 256], bits: &mut [u64; 256])`
+//! Runs 8-byte [`FastOp`] streams over raw `(tags: &mut Tags, bits: &mut Bits)`
 //! windows (zero bounds checks, raw 64-bit `i64`/`f64`, zero-alloc `TAG_CONST`),
 //! dispatching pure-scalar inner loops to [`scalar_loop::try_run_scalar_loop`]
 //! and pure-integer self-recursion to [`int_rec::run_int_rec_entry`].
@@ -21,14 +21,17 @@ use crate::calls::registers::Registers;
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast_tier::int_rec::run_int_rec_entry;
-use crate::fast_tier::oop::{self, FrameOop, OopCallResult};
+use crate::fast_tier::oop::{self, NewResult, StaticEntry};
 use crate::fast_tier::scalar_loop::{ScalarExit, try_run_scalar_loop};
-use crate::fast_tier::stack::{FastFrame, FastStack, FreeSlots};
-use crate::fast_tier::{
-    CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastEntry, FastExit,
-    FastFunction, Op, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+use crate::fast_tier::stack::{
+    Bits, Entered, FastFrame, FastStack, FreeSlots, Running, Tags, WINDOW,
 };
-use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord, StaticCallMode};
+use crate::fast_tier::{
+    CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
+    CMP_NOT_IDENT, FastEntry, FastExit, FastFunction, LeafBody, MAX_ARGUMENTS, Op, TAG_BOOL,
+    TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+};
+use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord, StaticSlot};
 
 const NUM_ADD: u8 = 0;
 const NUM_SUB: u8 = 1;
@@ -74,19 +77,6 @@ fn tag_type_mask(tag: u8, bit: u64, heap: &[Option<Value>], consts: &[Value]) ->
         }
         _ => None,
     }
-}
-
-/// A literal as a value on Tier 2's heap: its number says nothing in another
-/// file.
-#[cold]
-#[inline(never)]
-fn literal_value<const DUE: bool>(
-    fast_stack: &mut FastStack<DUE>,
-    consts: &[Value],
-    number: u64,
-) -> Option<u64> {
-    let literal = consts.get(number as usize)?.clone();
-    Some(u64::from(fast_stack.alloc_heap(literal)))
 }
 
 #[inline(always)]
@@ -211,8 +201,8 @@ fn release_dst_slot<const DUE: bool>(
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn write_scalar<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     tag: u8,
     bit: u64,
@@ -233,7 +223,7 @@ fn write_scalar<const DUE: bool>(
 /// method-call arm of the loop stays small.
 #[inline(never)]
 fn write_leaf_literal<const DUE: bool>(
-    (t, v): (&mut [u8; 256], &mut [u64; 256]),
+    (t, v): (&mut Tags, &mut Bits),
     dst: usize,
     value: Option<Value>,
     local_count: u8,
@@ -255,8 +245,8 @@ fn write_leaf_literal<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn write_heap<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     value: Value,
     local_count: u8,
@@ -381,8 +371,8 @@ fn num_binary_slow(kind: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<(u8, u6
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn move_heap_slow<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     src_idx: u64,
     local_count: u8,
@@ -415,8 +405,8 @@ fn move_heap_slow<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn assign_take_heap_slow<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     src: usize,
     local_count: u8,
@@ -465,8 +455,8 @@ fn assign_take_heap_slow<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn str_append_helper<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     loc: usize,
     src: usize,
     has_heap: &mut bool,
@@ -524,8 +514,8 @@ fn str_append_helper<const DUE: bool>(
 
 #[allow(clippy::too_many_arguments)]
 fn str_append_owned_bytes<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     loc: usize,
     rhs_bytes: &[u8],
     has_heap: &mut bool,
@@ -582,8 +572,8 @@ fn str_append_owned_bytes<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn new_array_helper<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     cap: i32,
     local_count: u8,
@@ -619,8 +609,8 @@ fn array_get_int_fast(arr: &PhpArray, key: i64) -> Option<&Value> {
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_get_int_helper<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     arr_r: usize,
     idx_r: usize,
@@ -712,8 +702,8 @@ fn arr_get_int_helper<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_2d_get_int_helper<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     arr_r: usize,
     idx1_r: usize,
@@ -770,8 +760,8 @@ fn element_is_kept(array: &PhpArray, key: i64) -> bool {
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_set_int_helper<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     arr_r: usize,
     idx_r: usize,
     src_r: usize,
@@ -849,8 +839,8 @@ fn arr_set_int_helper<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_2d_set_int_helper<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     arr_r: usize,
     i1_r: usize,
     i2_r: usize,
@@ -945,8 +935,8 @@ fn arr_2d_set_int_helper<const DUE: bool>(
 
 #[inline(never)]
 fn arr_add_assign_int_helper(
-    t: &[u8; 256],
-    v: &[u64; 256],
+    t: &Tags,
+    v: &Bits,
     arr_r: usize,
     idx_r: usize,
     src_r: usize,
@@ -1007,8 +997,8 @@ fn arr_add_assign_int_helper(
 
 #[inline(never)]
 fn arr_add_from_arr_helper(
-    t: &[u8; 256],
-    v: &[u64; 256],
+    t: &Tags,
+    v: &Bits,
     dst_arr_r: usize,
     src_arr_r: usize,
     idx_r: usize,
@@ -1083,8 +1073,8 @@ enum ArrayLoopExit {
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_add_from_arr_loop_helper(
-    t: &[u8; 256],
-    v: &mut [u64; 256],
+    t: &Tags,
+    v: &mut Bits,
     dst_arr_r: usize,
     src_arr_r: usize,
     idx_r: usize,
@@ -1194,8 +1184,8 @@ fn arr_add_from_arr_loop_helper(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_unset_step_loop_helper<const DUE: bool>(
-    t: &[u8; 256],
-    v: &mut [u64; 256],
+    t: &Tags,
+    v: &mut Bits,
     arr_r: usize,
     k_r: usize,
     step_r: usize,
@@ -1250,8 +1240,8 @@ fn arr_unset_step_loop_helper<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_set_reg_step_loop_helper<const DUE: bool>(
-    t: &[u8; 256],
-    v: &mut [u64; 256],
+    t: &Tags,
+    v: &mut Bits,
     arr_r: usize,
     k_r: usize,
     step_r: usize,
@@ -1323,8 +1313,8 @@ fn arr_set_reg_step_loop_helper<const DUE: bool>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn arr_2d_mul_add_loop_helper(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     acc_r: usize,
     k_r: usize,
     cols_r: usize,
@@ -1423,8 +1413,8 @@ fn arr_2d_mul_add_loop_helper(
 
 #[inline(never)]
 fn arr_push_helper(
-    t: &[u8; 256],
-    v: &[u64; 256],
+    t: &Tags,
+    v: &Bits,
     arr_r: usize,
     src_r: usize,
     heap: &mut [Option<Value>],
@@ -1446,8 +1436,8 @@ fn arr_push_helper(
 /// `Rc::clone`/`Rc::drop`, and `Op::Clear` (hot in merge-sort loops!).
 #[inline(never)]
 fn arr_push_from_arr_helper(
-    t: &[u8; 256],
-    v: &[u64; 256],
+    t: &Tags,
+    v: &Bits,
     dst_arr_r: usize,
     src_arr_r: usize,
     idx_r: usize,
@@ -1494,8 +1484,8 @@ fn arr_push_from_arr_helper(
 
 #[inline(never)]
 fn arr_unset_int_helper<const DUE: bool>(
-    t: &[u8; 256],
-    v: &[u64; 256],
+    t: &Tags,
+    v: &Bits,
     arr_r: usize,
     idx_r: usize,
     heap: &mut [Option<Value>],
@@ -1534,180 +1524,99 @@ fn arr_unset_int_helper<const DUE: bool>(
     }
 }
 
-enum CallSetup<'a> {
-    Enter {
-        callee_idx: FunctionIndex,
-        callee: &'a FastFunction,
-        new_base: usize,
-        callee_has_heap: bool,
-    },
-    EmptyDone,
-    Bail,
+/// A call that the loop makes in the same way for every kind of callee. Its
+/// arguments are still in the caller's registers.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    callee: &'a FastFunction,
+    arguments: &'a [u8],
+    /// One bit per argument that leaves its register.
+    taken: u16,
+    /// The register to empty when the callee owns its `$this`.
+    receiver: u8,
+    this_slot: u32,
+    entered: Entered,
+    dst: u8,
 }
 
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn call_fast_setup<'a, const DUE: bool>(
-    fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack<DUE>,
-    cur_fn_idx: FunctionIndex,
-    cur_fn: &'a FastFunction,
-    cur_has_heap: bool,
-    cur_this_slot: u32,
-    cur_this_borrowed: bool,
-    cur_kind: CallKind,
-    cur_is_constructor: bool,
-    base: usize,
-    ip: usize,
-    dst: u8,
-    args_base: usize,
-    count: usize,
-    by_copy: bool,
-    callee_idx: FunctionIndex,
-    entry_depth: usize,
-    frame_limit: usize,
-    consts: &[Value],
-) -> CallSetup<'a> {
-    let callee: &'a FastFunction = if callee_idx == cur_fn_idx {
-        cur_fn
-    } else {
-        match fast_table.get(callee_idx.index()) {
-            Some(FastEntry::Compiled(func)) => func.as_ref(),
-            _ => return CallSetup::Bail,
-        }
+/// Every register, in order: the arguments of a call that has them side by
+/// side are a part of it.
+static REGISTERS: [u8; 256 + MAX_ARGUMENTS] = {
+    let mut registers = [0; 256 + MAX_ARGUMENTS];
+    let mut register = 0;
+    while register < 256 {
+        registers[register] = register as u8;
+        register += 1;
+    }
+    registers
+};
+
+/// What a function without a frame of its own answers, with its arguments in
+/// the window from `first` on.
+#[inline(always)]
+fn leaf_value(leaf: LeafBody, t: &Tags, v: &Bits, first: usize) -> Option<(u8, u64)> {
+    let at = |parameter: u8| (first + parameter as usize) & (WINDOW - 1);
+    let arithmetic = |kind: u8, a: i64, b: i64| {
+        let value = match kind {
+            0 => a.checked_add(b),
+            1 => a.checked_sub(b),
+            _ => a.checked_mul(b),
+        };
+        value.map(|value| (TAG_INT, value as u64))
     };
-
-    if !callee.is_plain
-        || !callee.takes_values_only
-        || count != callee.param_count as usize
-        || entry_depth + fast_stack.frames.len() >= frame_limit
-    {
-        return CallSetup::Bail;
-    }
-
-    let mut typed = callee.typed_params;
-    let mut callee_has_heap = false;
-    for i in 0..count {
-        let at = fast_stack.tags[base + args_base + i];
-        let ab = fast_stack.bits[base + args_base + i];
-        if at == TAG_UNINIT {
-            return CallSetup::Bail;
-        }
-        if at == TAG_HEAP {
-            let is_ref = fast_stack
-                .heap
-                .get(ab as usize)
-                .and_then(Option::as_ref)
-                .is_none_or(Value::is_reference);
-            if is_ref {
-                return CallSetup::Bail;
+    match leaf {
+        LeafBody::ReturnParam { param } => Some((t[at(param)], v[at(param)])),
+        LeafBody::ReturnInt(value) => Some((TAG_INT, i64::from(value) as u64)),
+        LeafBody::ReturnNull => Some((TAG_NULL, 0)),
+        LeafBody::BinParamParam { kind, lhs, rhs } => {
+            if t[at(lhs)] != TAG_INT || t[at(rhs)] != TAG_INT {
+                return None;
             }
-            callee_has_heap = true;
+            arithmetic(kind, v[at(lhs)] as i64, v[at(rhs)] as i64)
         }
-        if (typed & 1) != 0 {
-            let mask = callee.param_masks[i];
-            if !tag_type_mask(at, ab, &fast_stack.heap, consts)
-                .is_some_and(|own| mask.intersects(own))
-            {
-                return CallSetup::Bail;
+        LeafBody::BinParamImm { kind, lhs, imm } => {
+            if t[at(lhs)] != TAG_INT {
+                return None;
             }
-        }
-        typed >>= 1;
-    }
-
-    if callee.is_empty_return_null
-        && callee
-            .return_mask
-            .is_none_or(|m| return_mask_fits(m, TAG_NULL, 0, &fast_stack.heap, consts))
-    {
-        let arguments = base + args_base..base + args_base + count;
-        if DUE
-            && fast_stack.release_runs_code(
-                arguments.filter(|_| !by_copy).chain([base + dst as usize]),
-                std::iter::empty(),
-            )
-        {
-            return CallSetup::Bail;
-        }
-        if fast_stack.tags[base + dst as usize] == TAG_HEAP
-            && !release_dst_slot(
-                fast_stack.bits[base + dst as usize] as u32,
-                dst as usize,
-                cur_fn.local_count,
-                &mut fast_stack.heap,
-                &mut fast_stack.free_heap,
-            )
-        {
-            return CallSetup::Bail;
-        }
-        if !by_copy {
-            for i in 0..count {
-                if fast_stack.tags[base + args_base + i] == TAG_HEAP {
-                    let idx = fast_stack.bits[base + args_base + i] as u32;
-                    fast_stack.free_heap_slot(idx);
-                }
-                fast_stack.tags[base + args_base + i] = TAG_UNINIT;
-            }
-        }
-        fast_stack.tags[base + dst as usize] = TAG_NULL;
-        fast_stack.bits[base + dst as usize] = 0;
-        return CallSetup::EmptyDone;
-    }
-
-    let new_base = base + cur_fn.reg_count as usize;
-    fast_stack.ensure_window(new_base);
-
-    let mut arg_tags = [TAG_UNINIT; 16];
-    let mut arg_bits = [0u64; 16];
-    for i in 0..count {
-        let at = fast_stack.tags[base + args_base + i];
-        let ab = fast_stack.bits[base + args_base + i];
-        arg_tags[i] = at;
-        if by_copy {
-            if at == TAG_HEAP {
-                let Some(cloned) = fast_stack
-                    .heap
-                    .get(ab as usize)
-                    .and_then(Option::as_ref)
-                    .map(crate::fast::duplicate)
-                else {
-                    return CallSetup::Bail;
-                };
-                arg_bits[i] = u64::from(fast_stack.alloc_heap(cloned));
-            } else {
-                arg_bits[i] = ab;
-            }
-        } else {
-            arg_bits[i] = ab;
-            fast_stack.tags[base + args_base + i] = TAG_UNINIT;
+            arithmetic(kind, v[at(lhs)] as i64, i64::from(imm))
         }
     }
+}
 
-    fast_stack.frames.push(FastFrame {
-        function: cur_fn_idx,
-        base: base as u32,
-        this_slot: cur_this_slot,
-        this_borrowed: cur_this_borrowed,
-        reg_count: cur_fn.reg_count,
-        has_heap: cur_has_heap,
-        kind: cur_kind,
-        is_constructor: cur_is_constructor,
-        passed: count as u8,
-        return_dst: dst,
-        return_fast_ip: (ip + 1) as u16,
-        return_bc_ip: cur_fn.bc_ip[ip] + 1,
-    });
-
-    fast_stack.clear_window(new_base, callee.reg_count as usize);
-    fast_stack.tags[new_base..new_base + count].copy_from_slice(&arg_tags[..count]);
-    fast_stack.bits[new_base..new_base + count].copy_from_slice(&arg_bits[..count]);
-
-    CallSetup::Enter {
-        callee_idx,
-        callee,
-        new_base,
-        callee_has_heap,
+/// The compiled form of `function`, the function of a frame in Tier 2.
+#[inline(always)]
+fn compiled(table: &[FastEntry], function: FunctionIndex) -> &FastFunction {
+    match &table[function.index()] {
+        FastEntry::Compiled(function) => function.as_ref(),
+        _ => unreachable!("caller frame must be compiled"),
     }
+}
+
+/// Whether the declared return type of `callee` takes a value that is not
+/// one of the scalars in `FastFunction::returns`.
+#[inline(never)]
+fn return_fits(
+    code: &CodeTable,
+    classes: &ClassTable,
+    callee: &FastFunction,
+    (tag, bit): (u8, u64),
+    this_slot: u32,
+    heap: &[Option<Value>],
+) -> bool {
+    let Some(mask) = callee.return_mask else {
+        return true;
+    };
+    return_mask_fits(mask, tag, bit, heap, &code.cache(callee.index).constants)
+        || oop::return_class_fits_fast(code, classes, callee.index, tag, bit, this_slot, heap)
+}
+
+/// The value of literal `constant` in the file of `function`, for a register
+/// of a function in another file.
+#[cold]
+#[inline(never)]
+fn foreign_literal(code: &CodeTable, function: FunctionIndex, constant: u64) -> Option<Value> {
+    let constants = &code.cache(function).constants;
+    constants.get(constant as usize).cloned()
 }
 
 /// The frame that a return leaves.
@@ -1718,8 +1627,7 @@ struct Returning {
     /// The register that is returned.
     result: Option<u8>,
     this_slot: u32,
-    this_borrowed: bool,
-    is_constructor: bool,
+    entered: Entered,
 }
 
 /// Whether a return would run PHP code: the frame gives up its registers and
@@ -1738,7 +1646,7 @@ fn return_runs_code<const DUE: bool>(
     let caller = fast_stack.frames.last();
     let result = frame
         .result
-        .filter(|_| !frame.is_constructor)
+        .filter(|_| !frame.entered.is_constructor())
         .map(|register| frame.base + register as usize);
     let count = match frame.has_heap || caller.is_none() {
         true => frame.registers as usize,
@@ -1751,7 +1659,7 @@ fn return_runs_code<const DUE: bool>(
         .and_then(Option::as_ref);
     if let Some(caller) = caller {
         let destination = caller.base as usize + caller.return_dst as usize;
-        let this = this.filter(|_| !frame.is_constructor && !frame.this_borrowed);
+        let this = this.filter(|_| !frame.entered.is_constructor() && frame.entered.owns_this());
         return fast_stack.release_runs_code(held.chain([destination]), this.into_iter());
     }
     let destination = stack
@@ -1768,7 +1676,7 @@ fn return_runs_code<const DUE: bool>(
 #[cold]
 #[inline(never)]
 fn registers_run_code(
-    (t, v): (&[u8; 256], &[u64; 256]),
+    (t, v): (&Tags, &Bits),
     heap: &[Option<Value>],
     registers: impl IntoIterator<Item = Option<usize>>,
 ) -> bool {
@@ -1783,8 +1691,8 @@ fn registers_run_code(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn call_noop_slow<const DUE: bool>(
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     dst: usize,
     args_base: usize,
     count: usize,
@@ -1861,15 +1769,15 @@ fn exec_fast_echo(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_fast<const DUE: bool>(
+pub(crate) fn run_fast<'a, const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
-    fast_table: &[FastEntry],
+    fast_table: &'a [FastEntry],
     stack: &mut CallStack,
     registers: &mut Registers,
     fast_stack: &mut FastStack<DUE>,
     position: Position,
-    entry_fast: &FastFunction,
+    entry_fast: &'a FastFunction,
     entry_fast_ip: usize,
     stop: usize,
     frame_limit: usize,
@@ -1934,26 +1842,22 @@ pub(crate) fn run_fast<const DUE: bool>(
 
     fast_stack.reset();
     debug_assert_eq!(DUE, classes.ids().has_due());
-    let mut cur_has_heap =
-        fast_stack.load_entry_from_vm(registers, entry_vm_base, entry_fast.reg_count as usize);
+    let mut cur_has_heap = fast_stack.load_entry_from_vm(
+        registers,
+        entry_vm_base,
+        entry_fast.reg_count as usize,
+        entry_fast.clean as usize,
+    );
 
-    let mut cur_fn_idx = entry_frame.function;
-    let mut cur_fn: &FastFunction = entry_fast;
+    let mut cur_fn: &'a FastFunction = entry_fast;
     let mut cur_ops = &cur_fn.ops[..];
-    let mut cur_f64 = &cur_fn.f64_consts[..];
-    let mut cur_local_count = cur_fn.local_count;
-    let mut cur_reg_count = cur_fn.reg_count;
-    // Per-function OOP metadata, cached by function number: a call or a
-    // return loads the running function's entry from here, so frames keep
-    // no copy of their own.
-    let mut cur_oop = FrameOop::for_function(code, cur_fn_idx);
-    let mut oop_fns = [FunctionIndex(u32::MAX); OOP_SLOTS];
-    let mut oop_cache: [FrameOop<'_>; OOP_SLOTS] = [cur_oop; OOP_SLOTS];
-    oop_fns[cur_fn_idx.0 as usize & (OOP_SLOTS - 1)] = cur_fn_idx;
-    let mut cur_kind = entry_frame.kind();
-    let mut cur_is_constructor = false;
-    let mut cur_this_borrowed = false;
-    let mut cur_this_slot: u32 = if cur_kind == CallKind::Method {
+    // Everything else about the running function is read from `cur_fn` where
+    // an op needs it, so that a call and a return change nothing but these.
+    let mut oop_tables = oop::OopTables::new(code, cur_fn.index);
+    let mut cur_tables = oop::OopTables::UNKNOWN;
+    let mut cur_entered = Entered::FUNCTION;
+    let mut cur_this_slot: u32 = if entry_frame.kind() == CallKind::Method {
+        cur_entered = Entered::owning_this(CallKind::Method);
         match registers.slot_at(entry_vm_base - 1).as_deref() {
             Some(Some(Value::Object(this))) => {
                 fast_stack.alloc_heap(Value::Object(Rc::clone(this)))
@@ -1976,69 +1880,84 @@ pub(crate) fn run_fast<const DUE: bool>(
     let mut callee_unsupported = false;
     let mut compile_callee: Option<FunctionIndex> = None;
 
-    // Switches the loop to the code of `callee`, loading its OOP tables
-    // through the direct-mapped `oop_cache`.
-    macro_rules! switch_function {
-        ($callee_idx:expr, $callee:expr) => {{
-            cur_fn_idx = $callee_idx;
-            cur_fn = $callee;
-            cur_ops = &cur_fn.ops[..];
-            cur_f64 = &cur_fn.f64_consts[..];
-            cur_local_count = cur_fn.local_count;
-            cur_reg_count = cur_fn.reg_count;
-            cur_oop = oop_load(code, &mut oop_fns, &mut oop_cache, cur_fn_idx);
-        }};
+    // The OOP tables of the running function.
+    macro_rules! cur_oop {
+        () => {
+            oop_tables.of(code, cur_fn.index, &mut cur_tables)
+        };
     }
 
-    // Continues in the callee frame a call set up at `new_base`: its state,
-    // then one unit of work, and a yield once `limit` units are done.
-    macro_rules! enter_frame {
-        (
-            $frame_loop:lifetime,
-            $new_base:expr,
-            $limit:expr,
-            has_heap: $has_heap:expr,
-            this: ($this_slot:expr, $this_borrowed:expr),
-            kind: $kind:expr,
-            constructor: $constructor:expr,
-        ) => {{
-            cur_has_heap = $has_heap;
-            cur_this_slot = $this_slot;
-            cur_this_borrowed = $this_borrowed;
-            cur_kind = $kind;
-            cur_is_constructor = $constructor;
-            base = $new_base;
-            ip = 0;
-            work += 1;
-            if work >= $limit {
-                work = 0;
-                yield_now = true;
-                break $frame_loop;
+    // The running frame, for a call that makes it wait.
+    macro_rules! running {
+        () => {
+            Running {
+                function: cur_fn.index,
+                base,
+                this_slot: cur_this_slot,
+                entered: cur_entered,
+                has_heap: cur_has_heap,
             }
-            continue $frame_loop;
-        }};
+        };
     }
 
     // The function whose property sites the current op uses.
     macro_rules! prop_scope {
-        () => {
+        ($tables:expr) => {
             oop::PropScope {
                 code,
                 classes: &*classes,
-                function: cur_fn_idx,
-                oop: &cur_oop,
+                function: cur_fn.index,
+                oop: $tables,
             }
         };
     }
 
     'frame_loop: loop {
+        // Continues in the callee frame that a call set up above this one: its
+        // state, then one unit of work, and a yield once enough units are done.
+        macro_rules! enter_frame {
+            ($callee:expr, $has_heap:expr, $this_slot:expr, $entered:expr) => {{
+                base += cur_fn.reg_count as usize;
+                cur_fn = $callee;
+                cur_tables = oop::OopTables::UNKNOWN;
+                cur_ops = &cur_fn.ops[..];
+                cur_has_heap = $has_heap;
+                cur_this_slot = $this_slot;
+                cur_entered = $entered;
+                ip = 0;
+                work += 1;
+                if work >= YIELD_AFTER_STEPS * 4 {
+                    work = 0;
+                    yield_now = true;
+                    break 'frame_loop;
+                }
+                continue 'frame_loop;
+            }};
+        }
+
+        // The compiled callee of a call. The first call of a function Tier 2 has
+        // not looked at leaves, to compile it.
+        macro_rules! callee {
+            ($function:expr) => {
+                match fast_table.get($function.index()) {
+                    Some(FastEntry::Compiled(callee)) => callee.as_ref(),
+                    None | Some(FastEntry::Unchecked) => {
+                        compile_callee = Some($function);
+                        structural_deopt = true;
+                        break 'frame_loop;
+                    }
+                    Some(FastEntry::Ineligible) => break 'frame_loop,
+                }
+            };
+        }
+
         fast_stack.ensure_window(base);
-        let mut t: &mut [u8; 256] = (&mut fast_stack.tags[base..base + 256])
+        let mut t: &mut Tags = (&mut fast_stack.tags[base..base + WINDOW])
             .try_into()
-            .expect("256-tag window");
-        let v: &mut [u64; 256] = (&mut fast_stack.bits[base..base + 256])
+            .expect("window of tags");
+        let v: &mut Bits = (&mut fast_stack.bits[base..base + WINDOW])
             .try_into()
-            .expect("256-bit window");
+            .expect("window of bits");
         let heap = &mut fast_stack.heap;
         let free_heap = &mut fast_stack.free_heap;
         let scratch = &mut fast_stack.scratch;
@@ -2051,14 +1970,16 @@ pub(crate) fn run_fast<const DUE: bool>(
                     v: &mut *v,
                     heap: &mut *heap,
                     free_heap: &mut *free_heap,
-                    local_count: cur_local_count,
+                    local_count: cur_fn.local_count,
                     has_heap: &mut cur_has_heap,
                 }
             };
         }
 
-        loop {
-            let Some(&op) = cur_ops.get(ip) else {
+        // Every op but a call goes on with the next one from inside this loop.
+        // It ends with a call, which the code below it makes.
+        let call = 'ops: loop {
+            let Some(op) = cur_ops.get(ip) else {
                 break 'frame_loop;
             };
 
@@ -2350,7 +2271,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2377,7 +2298,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2404,7 +2325,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2432,7 +2353,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2457,7 +2378,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2482,7 +2403,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2507,7 +2428,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2546,7 +2467,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2581,7 +2502,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2616,7 +2537,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2640,7 +2561,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2663,7 +2584,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2682,7 +2603,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2701,7 +2622,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2720,7 +2641,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2747,7 +2668,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2771,7 +2692,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2806,7 +2727,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2837,7 +2758,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2868,7 +2789,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2887,7 +2808,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2906,7 +2827,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2925,7 +2846,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2944,7 +2865,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2967,7 +2888,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -2991,7 +2912,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3115,7 +3036,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         &mut cur_has_heap,
                         heap,
                         free_heap,
-                        cur_oop.consts,
+                        cur_oop!().consts,
                     ) {
                         break 'frame_loop;
                     }
@@ -3132,7 +3053,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         i64::from(op.imm) as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3141,14 +3062,14 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::LoadF64 => {
-                    let bits = cur_f64[op.imm as usize].to_bits();
+                    let bits = cur_fn.f64_consts[op.imm as usize].to_bits();
                     if !write_scalar(
                         t,
                         v,
                         op.a as usize,
                         TAG_FLOAT,
                         bits,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3163,7 +3084,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_BOOL,
                         u64::from(op.b),
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3178,7 +3099,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_NULL,
                         0,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3193,7 +3114,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_CONST,
                         op.imm as u32 as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3207,7 +3128,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         v,
                         op.a as usize,
                         op.imm,
-                        cur_local_count,
+                        cur_fn.local_count,
                         &mut cur_has_heap,
                         heap,
                         free_heap,
@@ -3224,7 +3145,8 @@ pub(crate) fn run_fast<const DUE: bool>(
                         break 'frame_loop;
                     }
                     if st != TAG_HEAP {
-                        if !write_scalar(t, v, dst, st, v[src], cur_local_count, heap, free_heap) {
+                        if !write_scalar(t, v, dst, st, v[src], cur_fn.local_count, heap, free_heap)
+                        {
                             break 'frame_loop;
                         }
                     } else if !move_heap_slow(
@@ -3232,7 +3154,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         v,
                         dst,
                         v[src],
-                        cur_local_count,
+                        cur_fn.local_count,
                         &mut cur_has_heap,
                         heap,
                         free_heap,
@@ -3249,7 +3171,8 @@ pub(crate) fn run_fast<const DUE: bool>(
                         break 'frame_loop;
                     }
                     if st != TAG_HEAP {
-                        if !write_scalar(t, v, dst, st, v[src], cur_local_count, heap, free_heap) {
+                        if !write_scalar(t, v, dst, st, v[src], cur_fn.local_count, heap, free_heap)
+                        {
                             break 'frame_loop;
                         }
                         if dst != src {
@@ -3260,7 +3183,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         v,
                         dst,
                         src,
-                        cur_local_count,
+                        cur_fn.local_count,
                         &mut cur_has_heap,
                         heap,
                         free_heap,
@@ -3310,7 +3233,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         dt,
                         db,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3328,7 +3251,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_BOOL,
                         u64::from(!truthy),
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3346,7 +3269,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         !v[op.b as usize],
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3379,7 +3302,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         res,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3403,7 +3326,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_FLOAT,
                         bits,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3421,7 +3344,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_BOOL,
                         u64::from(truthy),
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3432,7 +3355,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                 Op::StrLen => {
                     let st = t[op.b as usize];
                     let len = if st == TAG_CONST {
-                        match cur_oop.consts.get(v[op.b as usize] as usize) {
+                        match cur_oop!().consts.get(v[op.b as usize] as usize) {
                             Some(Value::InternedStr(s)) => s.len(),
                             Some(Value::String(s)) => s.len(),
                             _ => break 'frame_loop,
@@ -3452,7 +3375,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         len as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3468,7 +3391,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         scratch,
                         t[op.a as usize],
                         v[op.a as usize] as usize,
-                        cur_oop.consts,
+                        cur_oop!().consts,
                         heap,
                     ) {
                         structural_deopt = true;
@@ -3544,7 +3467,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     } else {
                         (old_t, old_b)
                     };
-                    if !write_scalar(t, v, dst, rt, rb, cur_local_count, heap, free_heap) {
+                    if !write_scalar(t, v, dst, rt, rb, cur_fn.local_count, heap, free_heap) {
                         break 'frame_loop;
                     }
                     t[loc] = new_t;
@@ -3571,7 +3494,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_BOOL,
                         u64::from(res),
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -3618,7 +3541,9 @@ pub(crate) fn run_fast<const DUE: bool>(
                         TAG_UNINIT => break 'frame_loop,
                         TAG_NULL => true,
                         TAG_HEAP => match heap.get(v[op.a as usize] as usize) {
-                            Some(Some(val)) if !val.is_reference() => matches!(val, Value::Null),
+                            Some(Some(val)) if !val.is_reference() => {
+                                matches!(val, Value::Null)
+                            }
                             _ => break 'frame_loop,
                         },
                         _ => false,
@@ -3744,11 +3669,11 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.b as usize,
                         op.c as usize,
                         op.imm != 0,
-                        cur_local_count,
+                        cur_fn.local_count,
                         &mut cur_has_heap,
                         heap,
                         free_heap,
-                        cur_oop.consts,
+                        cur_oop!().consts,
                     ) {
                         break 'frame_loop;
                     }
@@ -3763,7 +3688,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.c as usize,
                         (op.imm & 0xff) as usize,
                         (op.imm >> 8) != 0,
-                        cur_local_count,
+                        cur_fn.local_count,
                         &mut cur_has_heap,
                         heap,
                         free_heap,
@@ -3782,7 +3707,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         &mut cur_has_heap,
                         heap,
                         free_heap,
-                        cur_oop.consts,
+                        cur_oop!().consts,
                     ) {
                         break 'frame_loop;
                     }
@@ -3799,7 +3724,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         &mut cur_has_heap,
                         heap,
                         free_heap,
-                        cur_oop.consts,
+                        cur_oop!().consts,
                     ) {
                         break 'frame_loop;
                     }
@@ -3922,7 +3847,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.c as usize,
                         op.imm,
                         heap,
-                        cur_oop.consts,
+                        cur_oop!().consts,
                         budget,
                     ) {
                         ArrayLoopExit::Done(spent) => {
@@ -3941,7 +3866,8 @@ pub(crate) fn run_fast<const DUE: bool>(
                     }
                 }
                 Op::ArrPush => {
-                    if !arr_push_helper(t, v, op.a as usize, op.b as usize, heap, cur_oop.consts) {
+                    if !arr_push_helper(t, v, op.a as usize, op.b as usize, heap, cur_oop!().consts)
+                    {
                         break 'frame_loop;
                     }
                     ip += 1;
@@ -3994,7 +3920,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         args_base,
                         count,
                         by_copy,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -4025,85 +3951,15 @@ pub(crate) fn run_fast<const DUE: bool>(
                         ip += 1;
                         continue;
                     }
-                    if at != TAG_UNINIT
-                        && at != TAG_HEAP
-                        && fast_stack.frames.len() < max_fast_frames
-                    {
-                        let ab = v[arg_r];
-                        if !by_copy {
-                            t[arg_r] = TAG_UNINIT;
-                        }
-                        let new_base = base + cur_reg_count as usize;
-                        fast_stack.frames.push(FastFrame {
-                            function: cur_fn_idx,
-                            base: base as u32,
-                            this_slot: cur_this_slot,
-                            this_borrowed: cur_this_borrowed,
-                            reg_count: cur_reg_count,
-                            has_heap: cur_has_heap,
-                            kind: cur_kind,
-                            is_constructor: cur_is_constructor,
-                            passed: 1,
-                            return_dst: op.a,
-                            return_fast_ip: (ip + 1) as u16,
-                            return_bc_ip: cur_fn.bc_ip[ip] + 1,
-                        });
-                        fast_stack.ensure_window(new_base);
-                        fast_stack.clear_window(new_base, cur_reg_count as usize);
-                        fast_stack.tags[new_base] = at;
-                        fast_stack.bits[new_base] = ab;
-                        enter_frame!(
-                            'frame_loop,
-                            new_base,
-                            YIELD_AFTER_STEPS,
-                            has_heap: false,
-                            this: (u32::MAX, false),
-                            kind: CallKind::Function,
-                            constructor: false,
-                        );
-                    }
-                    match call_fast_setup(
-                        fast_table,
-                        fast_stack,
-                        cur_fn_idx,
-                        cur_fn,
-                        cur_has_heap,
-                        cur_this_slot,
-                        cur_this_borrowed,
-                        cur_kind,
-                        cur_is_constructor,
-                        base,
-                        ip,
-                        op.a,
-                        op.b as usize,
-                        1,
-                        by_copy,
-                        cur_fn_idx,
-                        entry_depth,
-                        frame_limit,
-                        cur_oop.consts,
-                    ) {
-                        CallSetup::Enter {
-                            new_base,
-                            callee_has_heap,
-                            ..
-                        } => {
-                            enter_frame!(
-                                'frame_loop,
-                                new_base,
-                                YIELD_AFTER_STEPS,
-                                has_heap: callee_has_heap,
-                                this: (u32::MAX, false),
-                                kind: CallKind::Function,
-                                constructor: false,
-                            );
-                        }
-                        CallSetup::EmptyDone => {
-                            ip += 1;
-                            continue 'frame_loop;
-                        }
-                        CallSetup::Bail => break 'frame_loop,
-                    }
+                    break 'ops Call {
+                        callee: cur_fn,
+                        arguments: &REGISTERS[arg_r..arg_r + 1],
+                        taken: u16::from(!by_copy),
+                        receiver: 0,
+                        this_slot: u32::MAX,
+                        entered: Entered::FUNCTION,
+                        dst: op.a,
+                    };
                 }
                 Op::CallSelf2 => {
                     let a0 = op.b as usize;
@@ -4130,338 +3986,29 @@ pub(crate) fn run_fast<const DUE: bool>(
                         ip += 1;
                         continue;
                     }
-                    if t0 != TAG_UNINIT
-                        && t0 != TAG_HEAP
-                        && t1 != TAG_UNINIT
-                        && t1 != TAG_HEAP
-                        && fast_stack.frames.len() < max_fast_frames
-                    {
-                        let (b0, b1) = (v[a0], v[a1]);
-                        t[a0] = TAG_UNINIT;
-                        t[a1] = TAG_UNINIT;
-                        let new_base = base + cur_reg_count as usize;
-                        fast_stack.frames.push(FastFrame {
-                            function: cur_fn_idx,
-                            base: base as u32,
-                            this_slot: cur_this_slot,
-                            this_borrowed: cur_this_borrowed,
-                            reg_count: cur_reg_count,
-                            has_heap: cur_has_heap,
-                            kind: cur_kind,
-                            is_constructor: cur_is_constructor,
-                            passed: 2,
-                            return_dst: op.a,
-                            return_fast_ip: (ip + 1) as u16,
-                            return_bc_ip: cur_fn.bc_ip[ip] + 1,
-                        });
-                        fast_stack.ensure_window(new_base);
-                        fast_stack.clear_window(new_base, cur_reg_count as usize);
-                        fast_stack.tags[new_base] = t0;
-                        fast_stack.bits[new_base] = b0;
-                        fast_stack.tags[new_base + 1] = t1;
-                        fast_stack.bits[new_base + 1] = b1;
-                        enter_frame!(
-                            'frame_loop,
-                            new_base,
-                            YIELD_AFTER_STEPS,
-                            has_heap: false,
-                            this: (u32::MAX, false),
-                            kind: CallKind::Function,
-                            constructor: false,
-                        );
-                    }
-                    match call_fast_setup(
-                        fast_table,
-                        fast_stack,
-                        cur_fn_idx,
-                        cur_fn,
-                        cur_has_heap,
-                        cur_this_slot,
-                        cur_this_borrowed,
-                        cur_kind,
-                        cur_is_constructor,
-                        base,
-                        ip,
-                        op.a,
-                        op.b as usize,
-                        2,
-                        false,
-                        cur_fn_idx,
-                        entry_depth,
-                        frame_limit,
-                        cur_oop.consts,
-                    ) {
-                        CallSetup::Enter {
-                            new_base,
-                            callee_has_heap,
-                            ..
-                        } => {
-                            enter_frame!(
-                                'frame_loop,
-                                new_base,
-                                YIELD_AFTER_STEPS,
-                                has_heap: callee_has_heap,
-                                this: (u32::MAX, false),
-                                kind: CallKind::Function,
-                                constructor: false,
-                            );
-                        }
-                        CallSetup::EmptyDone => {
-                            ip += 1;
-                            continue 'frame_loop;
-                        }
-                        CallSetup::Bail => break 'frame_loop,
-                    }
+                    break 'ops Call {
+                        callee: cur_fn,
+                        arguments: &REGISTERS[a0..a0 + 2],
+                        taken: 0b11,
+                        receiver: 0,
+                        this_slot: u32::MAX,
+                        entered: Entered::FUNCTION,
+                        dst: op.a,
+                    };
                 }
                 Op::CallFast => {
-                    let callee_idx = FunctionIndex(op.imm as u32);
-                    let by_copy = (op.c & 0x80) != 0;
-                    let count = (op.c & 0x7f) as usize;
-                    if fast_stack.frames.len() < max_fast_frames
-                        && let Some(FastEntry::Compiled(callee)) =
-                            fast_table.get(callee_idx.index())
-                    {
-                        // Zero-frame evaluation for pure straight-line scalar leaf
-                        // callees (`return $x`, `return 42`, `return $a + $b`, etc.).
-                        if let Some(leaf) = callee.leaf_body
-                            && count == callee.param_count as usize
-                            && t[op.a as usize] != TAG_HEAP
-                        {
-                            let arg_r = op.b as usize;
-                            let args_ok = match count {
-                                0 => true,
-                                1 => {
-                                    let t0 = t[arg_r];
-                                    t0 != TAG_UNINIT
-                                        && t0 != TAG_HEAP
-                                        && ((callee.typed_params & 1) == 0
-                                            || tag_type_mask(t0, v[arg_r], heap, cur_oop.consts)
-                                                .is_some_and(|m| {
-                                                    callee.param_masks[0].intersects(m)
-                                                }))
-                                }
-                                2 => {
-                                    let (t0, t1) = (t[arg_r], t[arg_r + 1]);
-                                    t0 != TAG_UNINIT
-                                        && t0 != TAG_HEAP
-                                        && t1 != TAG_UNINIT
-                                        && t1 != TAG_HEAP
-                                        && ((callee.typed_params & 1) == 0
-                                            || tag_type_mask(t0, v[arg_r], heap, cur_oop.consts)
-                                                .is_some_and(|m| {
-                                                    callee.param_masks[0].intersects(m)
-                                                }))
-                                        && ((callee.typed_params & 2) == 0
-                                            || tag_type_mask(
-                                                t1,
-                                                v[arg_r + 1],
-                                                heap,
-                                                cur_oop.consts,
-                                            )
-                                            .is_some_and(|m| callee.param_masks[1].intersects(m)))
-                                }
-                                _ => false,
-                            };
-                            if args_ok {
-                                let res: Option<(u8, u64)> = match leaf {
-                                    crate::fast_tier::LeafBody::ReturnParam { param } => {
-                                        let p = arg_r + param as usize;
-                                        Some((t[p], v[p]))
-                                    }
-                                    crate::fast_tier::LeafBody::ReturnInt(val) => {
-                                        Some((TAG_INT, i64::from(val) as u64))
-                                    }
-                                    crate::fast_tier::LeafBody::ReturnNull => Some((TAG_NULL, 0)),
-                                    crate::fast_tier::LeafBody::BinParamParam {
-                                        kind,
-                                        lhs,
-                                        rhs,
-                                    } => {
-                                        let (l, r) = (arg_r + lhs as usize, arg_r + rhs as usize);
-                                        if t[l] == TAG_INT && t[r] == TAG_INT {
-                                            let (a, b) = (v[l] as i64, v[r] as i64);
-                                            match kind {
-                                                0 => a.checked_add(b).map(|x| (TAG_INT, x as u64)),
-                                                1 => a.checked_sub(b).map(|x| (TAG_INT, x as u64)),
-                                                2 => a.checked_mul(b).map(|x| (TAG_INT, x as u64)),
-                                                _ => None,
-                                            }
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                    crate::fast_tier::LeafBody::BinParamImm { kind, lhs, imm } => {
-                                        let l = arg_r + lhs as usize;
-                                        if t[l] == TAG_INT {
-                                            let (a, b) = (v[l] as i64, i64::from(imm));
-                                            match kind {
-                                                0 => a.checked_add(b).map(|x| (TAG_INT, x as u64)),
-                                                1 => a.checked_sub(b).map(|x| (TAG_INT, x as u64)),
-                                                2 => a.checked_mul(b).map(|x| (TAG_INT, x as u64)),
-                                                _ => None,
-                                            }
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                };
-                                if let Some((rt, rb)) = res
-                                    && callee.return_mask.is_none_or(|mask| {
-                                        return_mask_fits(mask, rt, rb, heap, cur_oop.consts)
-                                    })
-                                {
-                                    if !by_copy {
-                                        if count >= 1 {
-                                            t[arg_r] = TAG_UNINIT;
-                                        }
-                                        if count == 2 {
-                                            t[arg_r + 1] = TAG_UNINIT;
-                                        }
-                                    }
-                                    let dst = op.a as usize;
-                                    t[dst] = rt;
-                                    v[dst] = rb;
-                                    ip += 1;
-                                    work += 1;
-                                    if work >= YIELD_AFTER_STEPS {
-                                        work = 0;
-                                        yield_now = true;
-                                        break 'frame_loop;
-                                    }
-                                    continue;
-                                }
-                            }
-                        }
-
-                        // Inline 0-arg, 1-arg, and 2-arg untyped scalar fast path.
-                        if count <= 2
-                            && callee.is_plain
-                            && callee.takes_values_only
-                            && callee.typed_params == 0
-                            && !callee.is_empty_return_null
-                            && count == callee.param_count as usize
-                        {
-                            let arg_r = op.b as usize;
-                            let scalars_ok = match count {
-                                0 => true,
-                                1 => t[arg_r] != TAG_UNINIT && t[arg_r] != TAG_HEAP,
-                                2 => {
-                                    t[arg_r] != TAG_UNINIT
-                                        && t[arg_r] != TAG_HEAP
-                                        && t[arg_r + 1] != TAG_UNINIT
-                                        && t[arg_r + 1] != TAG_HEAP
-                                }
-                                _ => false,
-                            };
-                            if scalars_ok {
-                                let (t0, b0) = if count >= 1 {
-                                    let pair = (t[arg_r], v[arg_r]);
-                                    if !by_copy {
-                                        t[arg_r] = TAG_UNINIT;
-                                    }
-                                    pair
-                                } else {
-                                    (TAG_UNINIT, 0)
-                                };
-                                let (t1, b1) = if count == 2 {
-                                    let pair = (t[arg_r + 1], v[arg_r + 1]);
-                                    if !by_copy {
-                                        t[arg_r + 1] = TAG_UNINIT;
-                                    }
-                                    pair
-                                } else {
-                                    (TAG_UNINIT, 0)
-                                };
-                                let new_base = base + cur_reg_count as usize;
-                                fast_stack.frames.push(FastFrame {
-                                    function: cur_fn_idx,
-                                    base: base as u32,
-                                    this_slot: cur_this_slot,
-                                    this_borrowed: cur_this_borrowed,
-                                    reg_count: cur_reg_count,
-                                    has_heap: cur_has_heap,
-                                    kind: cur_kind,
-                                    is_constructor: cur_is_constructor,
-                                    passed: count as u8,
-                                    return_dst: op.a,
-                                    return_fast_ip: (ip + 1) as u16,
-                                    return_bc_ip: cur_fn.bc_ip[ip] + 1,
-                                });
-                                fast_stack.ensure_window(new_base);
-                                if count >= 1 {
-                                    fast_stack.tags[new_base] = t0;
-                                    fast_stack.bits[new_base] = b0;
-                                }
-                                if count == 2 {
-                                    fast_stack.tags[new_base + 1] = t1;
-                                    fast_stack.bits[new_base + 1] = b1;
-                                }
-                                let regs_n = callee.reg_count as usize;
-                                if regs_n > count {
-                                    fast_stack.tags[new_base + count..new_base + regs_n]
-                                        .fill(TAG_UNINIT);
-                                }
-                                if callee_idx != cur_fn_idx {
-                                    switch_function!(callee_idx, callee.as_ref());
-                                }
-                                enter_frame!(
-                                    'frame_loop,
-                                    new_base,
-                                    YIELD_AFTER_STEPS,
-                                    has_heap: false,
-                                    this: (u32::MAX, false),
-                                    kind: CallKind::Function,
-                                    constructor: false,
-                                );
-                            }
-                        }
-                    }
-                    match call_fast_setup(
-                        fast_table,
-                        fast_stack,
-                        cur_fn_idx,
-                        cur_fn,
-                        cur_has_heap,
-                        cur_this_slot,
-                        cur_this_borrowed,
-                        cur_kind,
-                        cur_is_constructor,
-                        base,
-                        ip,
-                        op.a,
-                        op.b as usize,
-                        count,
-                        by_copy,
-                        callee_idx,
-                        entry_depth,
-                        frame_limit,
-                        cur_oop.consts,
-                    ) {
-                        CallSetup::Enter {
-                            callee_idx,
-                            callee,
-                            new_base,
-                            callee_has_heap,
-                        } => {
-                            if callee_idx != cur_fn_idx {
-                                switch_function!(callee_idx, callee);
-                            }
-                            enter_frame!(
-                                'frame_loop,
-                                new_base,
-                                YIELD_AFTER_STEPS,
-                                has_heap: callee_has_heap,
-                                this: (u32::MAX, false),
-                                kind: CallKind::Function,
-                                constructor: false,
-                            );
-                        }
-                        CallSetup::EmptyDone => {
-                            ip += 1;
-                            continue 'frame_loop;
-                        }
-                        CallSetup::Bail => break 'frame_loop,
-                    }
+                    let function = FunctionIndex(op.imm as u32);
+                    let first = op.b as usize;
+                    let count = (op.c & !(CALL_COPIES | CALL_ASSIGNS)) as usize;
+                    break 'ops Call {
+                        callee: callee!(function),
+                        arguments: &REGISTERS[first..first + count],
+                        taken: if op.c & CALL_COPIES == 0 { u16::MAX } else { 0 },
+                        receiver: 0,
+                        this_slot: u32::MAX,
+                        entered: Entered::FUNCTION,
+                        dst: op.a,
+                    };
                 }
                 Op::RetIntImm | Op::ReturnReg | Op::ReturnNull => {
                     let (ret_t, ret_b) = match op.op {
@@ -4487,18 +4034,9 @@ pub(crate) fn run_fast<const DUE: bool>(
                         _ => unreachable!(),
                     };
 
-                    if !cur_is_constructor
-                        && let Some(mask) = cur_fn.return_mask
-                        && !return_mask_fits(mask, ret_t, ret_b, heap, cur_oop.consts)
-                        && !oop::return_class_fits_fast(
-                            code,
-                            classes,
-                            cur_fn_idx,
-                            ret_t,
-                            ret_b,
-                            cur_this_slot,
-                            heap,
-                        )
+                    if cur_fn.returns >> ret_t & 1 == 0
+                        && !cur_entered.is_constructor()
+                        && !return_fits(code, classes, cur_fn, (ret_t, ret_b), cur_this_slot, heap)
                     {
                         break 'frame_loop;
                     }
@@ -4510,87 +4048,69 @@ pub(crate) fn run_fast<const DUE: bool>(
                             (entry_frame, entry_vm_base),
                             Returning {
                                 base,
-                                registers: cur_reg_count,
+                                registers: cur_fn.reg_count,
                                 has_heap: cur_has_heap,
                                 result: (op.op == Op::ReturnReg).then_some(op.a),
                                 this_slot: cur_this_slot,
-                                this_borrowed: cur_this_borrowed,
-                                is_constructor: cur_is_constructor,
+                                entered: cur_entered,
                             },
                         ) {
                             break 'frame_loop;
                         }
-                        t = (&mut fast_stack.tags[base..base + 256])
+                        t = (&mut fast_stack.tags[base..base + WINDOW])
                             .try_into()
-                            .expect("256-tag window");
+                            .expect("window of tags");
                     }
 
-                    if let Some(caller_fast) = fast_stack.frames.pop() {
-                        let (mut final_t, mut final_b) = if cur_is_constructor {
+                    if let Some(caller) = fast_stack.frames.pop() {
+                        let (mut result_t, mut result_b) = (ret_t, ret_b);
+                        if cur_has_heap || cur_entered.owns_this() {
+                            if cur_entered.is_constructor() {
+                                (result_t, result_b) = (TAG_HEAP, u64::from(cur_this_slot));
+                            } else {
+                                if ret_t == TAG_HEAP {
+                                    t[op.a as usize] = TAG_UNINIT;
+                                }
+                                if cur_entered.owns_this() {
+                                    fast_stack.free_heap_slot_recycling(cur_this_slot, classes);
+                                }
+                            }
                             if cur_has_heap {
                                 fast_stack.release_frame_heap_recycling(
                                     base,
-                                    cur_reg_count as usize,
+                                    cur_fn.reg_count as usize,
                                     classes,
                                 );
                             }
-                            (TAG_HEAP, u64::from(cur_this_slot))
-                        } else {
-                            if ret_t == TAG_HEAP && op.op == Op::ReturnReg {
-                                t[op.a as usize] = TAG_UNINIT;
-                            }
-                            if cur_has_heap {
-                                fast_stack.release_frame_heap_recycling(
-                                    base,
-                                    cur_reg_count as usize,
-                                    classes,
-                                );
-                            }
-                            if cur_this_slot != u32::MAX && !cur_this_borrowed {
-                                fast_stack.free_heap_slot_recycling(cur_this_slot, classes);
-                            }
-                            (ret_t, ret_b)
-                        };
-                        let caller_base = caller_fast.base as usize;
-                        let caller_dst = caller_fast.return_dst as usize;
-                        let mut caller_has_heap = caller_fast.has_heap;
-                        if final_t >= TAG_CONST {
-                            if final_t == TAG_CONST
-                                && !code.same_file(cur_fn_idx, caller_fast.function)
-                                && let Some(value) =
-                                    literal_value(fast_stack, cur_oop.consts, final_b)
-                            {
-                                (final_t, final_b) = (TAG_HEAP, value);
-                            }
-                            caller_has_heap |= final_t == TAG_HEAP;
                         }
-
-                        if fast_stack.tags[caller_base + caller_dst] == TAG_HEAP {
-                            let old_idx = fast_stack.bits[caller_base + caller_dst] as u32;
-                            fast_stack.free_heap_slot_recycling(old_idx, classes);
+                        debug_assert!(
+                            !fast_stack.tags[base..base + cur_fn.reg_count as usize]
+                                .contains(&TAG_HEAP),
+                            "a frame that returned holds no heap value"
+                        );
+                        base = caller.base as usize;
+                        ip = caller.return_fast_ip as usize;
+                        cur_this_slot = caller.this_slot;
+                        (cur_entered, cur_has_heap) = caller.entered.resumed();
+                        let returned = cur_fn;
+                        cur_fn = compiled(fast_table, caller.function);
+                        cur_tables = oop::OopTables::UNKNOWN;
+                        cur_ops = &cur_fn.ops[..];
+                        if result_t == TAG_CONST
+                            && cur_fn.unit != returned.unit
+                            && let Some(value) = foreign_literal(code, returned.index, result_b)
+                        {
+                            result_t = TAG_HEAP;
+                            result_b = u64::from(fast_stack.alloc_heap(value));
                         }
-                        fast_stack.tags[caller_base + caller_dst] = final_t;
-                        fast_stack.bits[caller_base + caller_dst] = final_b;
-
-                        if caller_fast.function != cur_fn_idx {
-                            cur_fn_idx = caller_fast.function;
-                            cur_fn = match &fast_table[cur_fn_idx.index()] {
-                                FastEntry::Compiled(f) => f.as_ref(),
-                                _ => unreachable!("caller frame must be compiled"),
-                            };
-                            cur_ops = &cur_fn.ops[..];
-                            cur_f64 = &cur_fn.f64_consts[..];
-                            cur_local_count = cur_fn.local_count;
-                            cur_reg_count = cur_fn.reg_count;
-                            cur_oop = oop_load(code, &mut oop_fns, &mut oop_cache, cur_fn_idx);
+                        cur_has_heap |= result_t == TAG_HEAP;
+                        let dst = base + caller.return_dst as usize;
+                        if fast_stack.tags[dst] == TAG_HEAP {
+                            let old = fast_stack.bits[dst] as u32;
+                            fast_stack.free_heap_slot_recycling(old, classes);
                         }
-                        cur_has_heap = caller_has_heap;
-                        cur_this_slot = caller_fast.this_slot;
-                        cur_this_borrowed = caller_fast.this_borrowed;
-                        cur_kind = caller_fast.kind;
-                        cur_is_constructor = caller_fast.is_constructor;
-                        base = caller_base;
-                        ip = caller_fast.return_fast_ip as usize;
+                        fast_stack.tags[dst] = result_t;
+                        fast_stack.bits[dst] = result_b;
                         continue 'frame_loop;
                     }
 
@@ -4610,7 +4130,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     if ret_t == TAG_HEAP && op.op == Op::ReturnReg {
                         t[op.a as usize] = TAG_UNINIT;
                     }
-                    let Some(ret_value) = fast_stack.take_value(ret_t, ret_b, cur_oop.consts)
+                    let Some(ret_value) = fast_stack.take_value(ret_t, ret_b, cur_oop!().consts)
                     else {
                         break 'frame_loop;
                     };
@@ -4631,6 +4151,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                 // IN-LOOP OOP: PROPERTIES, METHODS, STATIC CALLS, AND `new`
                 // =============================================================
                 Op::FetchProp => {
+                    let tables = cur_oop!();
                     let is_this = (op.c & 1) != 0;
                     let obj_heap_idx = if is_this {
                         if cur_this_slot == u32::MAX {
@@ -4652,10 +4173,10 @@ pub(crate) fn run_fast<const DUE: bool>(
                             break 'frame_loop;
                         }
                         let path_idx = op.imm as usize;
-                        let Some(site_cell) = cur_oop.prop_sites.get(path_idx) else {
+                        let Some(site_cell) = tables.prop_sites.get(path_idx) else {
                             break 'frame_loop;
                         };
-                        let expected = cur_oop.scope_bits | PropSite::PROP_READABLE;
+                        let expected = tables.scope_bits | PropSite::PROP_READABLE;
                         let addr = SiteRecord::address(&object.class);
                         let mut cached = site_cell.get();
                         if cached.class != addr
@@ -4664,7 +4185,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 != expected
                         {
                             let Some(filled) = oop::fill_prop_site_fast(
-                                prop_scope!(),
+                                prop_scope!(tables),
                                 path_idx,
                                 object,
                                 site_cell,
@@ -4682,7 +4203,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     };
                     let dst = op.a as usize;
                     if rt != 0 {
-                        if !write_scalar(t, v, dst, rt, rb, cur_local_count, heap, free_heap) {
+                        if !write_scalar(t, v, dst, rt, rb, cur_fn.local_count, heap, free_heap) {
                             break 'frame_loop;
                         }
                     } else if !oop::fetch_prop_other_fast(
@@ -4697,6 +4218,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::PropAddAssign => {
+                    let tables = cur_oop!();
                     let loc = op.a as usize;
                     let obj_heap_idx = if op.c != 0 {
                         if cur_this_slot == u32::MAX {
@@ -4714,13 +4236,13 @@ pub(crate) fn run_fast<const DUE: bool>(
                     if t[loc] == TAG_INT
                         && let Some(Some(Value::Object(object))) = heap.get(obj_heap_idx)
                         && (!classes.has_lazy_objects || object.lazy().is_none())
-                        && let Some(site_cell) = cur_oop.prop_sites.get(path_idx)
+                        && let Some(site_cell) = tables.prop_sites.get(path_idx)
                     {
                         let cached = site_cell.get();
                         if cached.class == SiteRecord::address(&object.class)
                             && (cached.scope_flags
                                 & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE))
-                                == (cur_oop.scope_bits | PropSite::PROP_READABLE)
+                                == (tables.scope_bits | PropSite::PROP_READABLE)
                             && let Some(rhs) = object.read_slot_int_fast(cached.slot as usize)
                             && let Some(sum) = (v[loc] as i64).checked_add(rhs)
                         {
@@ -4730,7 +4252,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         }
                     }
                     if !oop::prop_add_assign_slow(
-                        prop_scope!(),
+                        prop_scope!(tables),
                         (obj_heap_idx, path_idx),
                         loc,
                         t,
@@ -4742,6 +4264,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::AssignProp => {
+                    let tables = cur_oop!();
                     let src = op.b as usize;
                     let st = t[src];
                     if st == TAG_UNINIT {
@@ -4766,10 +4289,10 @@ pub(crate) fn run_fast<const DUE: bool>(
                         break 'frame_loop;
                     }
                     let path_idx = op.imm as usize;
-                    let Some(site_cell) = cur_oop.prop_sites.get(path_idx) else {
+                    let Some(site_cell) = tables.prop_sites.get(path_idx) else {
                         break 'frame_loop;
                     };
-                    let expected = cur_oop.scope_bits | PropSite::PROP_WRITABLE;
+                    let expected = tables.scope_bits | PropSite::PROP_WRITABLE;
                     let addr = SiteRecord::address(&object.class);
                     let mut cached = site_cell.get();
                     if cached.class != addr
@@ -4777,7 +4300,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                             != expected
                     {
                         let Some(filled) = oop::fill_prop_site_fast(
-                            prop_scope!(),
+                            prop_scope!(tables),
                             path_idx,
                             object,
                             site_cell,
@@ -4814,7 +4337,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 st,
                                 v[src],
                                 heap,
-                                cur_oop.consts,
+                                tables.consts,
                             )
                     } else if st == TAG_FLOAT {
                         if ((cached.scope_flags & PropSite::PROP_UNTYPED) != 0
@@ -4834,7 +4357,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 st,
                                 v[src],
                                 heap,
-                                cur_oop.consts,
+                                tables.consts,
                             )
                         }
                     } else {
@@ -4845,7 +4368,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                             st,
                             v[src],
                             heap,
-                            cur_oop.consts,
+                            tables.consts,
                         )
                     };
                     if !ok {
@@ -4854,6 +4377,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::IncDecProp => {
+                    let tables = cur_oop!();
                     if DUE && window!().is_kept(op.a as usize) {
                         break 'frame_loop;
                     }
@@ -4879,10 +4403,10 @@ pub(crate) fn run_fast<const DUE: bool>(
                             break 'frame_loop;
                         }
                         let path_idx = op.imm as usize;
-                        let Some(site_cell) = cur_oop.prop_sites.get(path_idx) else {
+                        let Some(site_cell) = tables.prop_sites.get(path_idx) else {
                             break 'frame_loop;
                         };
-                        let expected = cur_oop.scope_bits | PropSite::PROP_WRITABLE;
+                        let expected = tables.scope_bits | PropSite::PROP_WRITABLE;
                         let addr = SiteRecord::address(&object.class);
                         let mut cached = site_cell.get();
                         if cached.class != addr
@@ -4891,7 +4415,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 != expected
                         {
                             let Some(filled) = oop::fill_prop_site_fast(
-                                prop_scope!(),
+                                prop_scope!(tables),
                                 path_idx,
                                 object,
                                 site_cell,
@@ -4925,7 +4449,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         op.a as usize,
                         TAG_INT,
                         result as u64,
-                        cur_local_count,
+                        cur_fn.local_count,
                         heap,
                         free_heap,
                     ) {
@@ -4934,13 +4458,20 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::PropArrPush => {
-                    if !oop::prop_arr_push_fast(prop_scope!(), cur_this_slot, op, t, v, heap) {
+                    if !oop::prop_arr_push_fast(
+                        prop_scope!(cur_oop!()),
+                        cur_this_slot,
+                        *op,
+                        t,
+                        v,
+                        heap,
+                    ) {
                         break 'frame_loop;
                     }
                     ip += 1;
                 }
                 Op::ArrPropGet => {
-                    if !oop::arr_prop_get_fast(prop_scope!(), &mut window!(), op) {
+                    if !oop::arr_prop_get_fast(prop_scope!(cur_oop!()), &mut window!(), *op) {
                         break 'frame_loop;
                     }
                     ip += 1;
@@ -4958,7 +4489,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                         v,
                         op.a as usize,
                         cloned,
-                        cur_local_count,
+                        cur_fn.local_count,
                         &mut cur_has_heap,
                         heap,
                         free_heap,
@@ -4968,12 +4499,12 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::CallMethod => {
+                    let tables = cur_oop!();
                     let dst = op.a as usize;
                     let recv_r = op.b as usize;
                     let receiver_taken = (op.c & 1) != 0;
-                    let fused_assign = (op.c & 2) != 0;
                     let site_idx = op.imm as usize;
-                    let Some(site) = cur_oop.method_sites.get(site_idx) else {
+                    let Some(site) = tables.method_sites.get(site_idx) else {
                         break 'frame_loop;
                     };
                     if t[recv_r] != TAG_HEAP {
@@ -4999,19 +4530,19 @@ pub(crate) fn run_fast<const DUE: bool>(
                         else {
                             break 'frame_loop;
                         };
-                        let Some(record_cell) = cur_oop.site_records.get(site_idx) else {
+                        let Some(record_cell) = tables.site_records.get(site_idx) else {
                             break 'frame_loop;
                         };
                         let addr = SiteRecord::address(&object.class);
                         let record = record_cell.get();
-                        let out = if record.class == addr && record.scope == cur_oop.scope_index {
+                        let out = if record.class == addr && record.scope == tables.scope_index {
                             record.outcome
                         } else {
                             oop::resolve_method_site_fast(
                                 code,
                                 classes,
-                                cur_fn_idx,
-                                cur_oop.scope_index,
+                                cur_fn.index,
+                                tables.scope_index,
                                 site,
                                 object,
                                 record_cell,
@@ -5061,7 +4592,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                         dst,
                                         rt,
                                         rb,
-                                        cur_local_count,
+                                        cur_fn.local_count,
                                         heap,
                                         free_heap,
                                     )
@@ -5098,7 +4629,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                             if site.arguments != 1 {
                                 break 'frame_loop;
                             }
-                            let Some(arg0) = cur_oop.site_args.get(site.first_argument as usize)
+                            let Some(arg0) = tables.site_args.get(site.first_argument as usize)
                             else {
                                 break 'frame_loop;
                             };
@@ -5124,7 +4655,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                         break 'frame_loop;
                                     }
                                 } else {
-                                    let Some(own) = tag_type_mask(at, ab, heap, cur_oop.consts)
+                                    let Some(own) = tag_type_mask(at, ab, heap, tables.consts)
                                     else {
                                         break 'frame_loop;
                                     };
@@ -5141,7 +4672,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     dst,
                                     rt,
                                     rb,
-                                    cur_local_count,
+                                    cur_fn.local_count,
                                     heap,
                                     free_heap,
                                 ) {
@@ -5191,7 +4722,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     v,
                                     dst,
                                     cloned,
-                                    cur_local_count,
+                                    cur_fn.local_count,
                                     &mut cur_has_heap,
                                     heap,
                                     free_heap,
@@ -5228,7 +4759,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 dst,
                                 TAG_INT,
                                 i64::from(value) as u64,
-                                cur_local_count,
+                                cur_fn.local_count,
                                 heap,
                                 free_heap,
                             ) {
@@ -5258,8 +4789,8 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 || !oop::integer_method(
                                     code,
                                     classes,
-                                    &cur_oop,
-                                    op,
+                                    tables,
+                                    *op,
                                     window!(),
                                     function,
                                     expression,
@@ -5280,7 +4811,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                 (t, v),
                                 dst,
                                 literal.value(&code.cache(function).constants),
-                                cur_local_count,
+                                cur_fn.local_count,
                                 &mut cur_has_heap,
                                 heap,
                                 free_heap,
@@ -5321,7 +4852,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     dst,
                                     TAG_INT,
                                     i as u64,
-                                    cur_local_count,
+                                    cur_fn.local_count,
                                     heap,
                                     free_heap,
                                 ),
@@ -5331,7 +4862,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     dst,
                                     TAG_FLOAT,
                                     f.get().to_bits(),
-                                    cur_local_count,
+                                    cur_fn.local_count,
                                     heap,
                                     free_heap,
                                 ),
@@ -5341,7 +4872,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     dst,
                                     TAG_BOOL,
                                     u64::from(b.get()),
-                                    cur_local_count,
+                                    cur_fn.local_count,
                                     heap,
                                     free_heap,
                                 ),
@@ -5351,7 +4882,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     dst,
                                     TAG_NULL,
                                     0,
-                                    cur_local_count,
+                                    cur_fn.local_count,
                                     heap,
                                     free_heap,
                                 ),
@@ -5360,7 +4891,7 @@ pub(crate) fn run_fast<const DUE: bool>(
                                     v,
                                     dst,
                                     other,
-                                    cur_local_count,
+                                    cur_fn.local_count,
                                     &mut cur_has_heap,
                                     heap,
                                     free_heap,
@@ -5380,288 +4911,113 @@ pub(crate) fn run_fast<const DUE: bool>(
                             }
                             ip += 1;
                         }
-                        SiteOutcome::EnterPlain {
-                            function: callee_idx,
-                            param0_mask,
-                            required,
-                            flags,
-                            ..
-                        } => {
-                            let return_bc_ip = site.after.index() as u32 + u32::from(fused_assign);
-                            let count = site.arguments as usize;
-                            let untyped = (flags & SiteOutcome::PLAIN_UNTYPED) != 0;
-                            // Inline 0-arg and 1-arg (untyped or scalar-typed) plain method entry
-                            // with borrowed `$this` and the per-function `oop_cache`.
-                            if count <= 1
-                                && count >= required as usize
-                                && (flags & SiteOutcome::PLAIN_VALUES_ONLY) != 0
-                                && fast_stack.frames.len() < max_fast_frames
-                                && let Some(FastEntry::Compiled(callee)) =
-                                    fast_table.get(callee_idx.index())
-                                && callee.is_plain
-                                && count <= callee.param_count as usize
-                                && (dst >= cur_local_count as usize
-                                    || t[dst] != TAG_HEAP
-                                    || heap
-                                        .get(v[dst] as usize)
-                                        .and_then(Option::as_ref)
-                                        .is_none_or(|val| !val.is_reference()))
+                        SiteOutcome::EnterPlain { function, .. } => {
+                            if classes.has_lazy_objects
+                                && matches!(
+                                    heap.get(recv_heap_idx as usize),
+                                    Some(Some(Value::Object(object))) if object.lazy().is_some()
+                                )
                             {
-                                let lazy = classes.has_lazy_objects
-                                    && matches!(
-                                        heap.get(recv_heap_idx as usize),
-                                        Some(Some(Value::Object(obj))) if obj.lazy().is_some()
-                                    );
-                                let arg0_prepared = if lazy {
-                                    None
-                                } else if count == 0 {
-                                    Some((TAG_UNINIT, 0u64, false))
-                                } else if let Some(arg0) =
-                                    cur_oop.site_args.get(site.first_argument as usize)
-                                {
-                                    let arg_r = arg0.register().index();
-                                    let (at, ab) = (t[arg_r], v[arg_r]);
-                                    if at == TAG_UNINIT {
-                                        None
-                                    } else if untyped {
-                                        if at < TAG_CONST {
-                                            Some((at, ab, false))
-                                        } else if at == TAG_CONST {
-                                            // To another file it goes as a value.
-                                            code.same_file(cur_fn_idx, callee_idx)
-                                                .then_some((at, ab, false))
-                                        } else if let Some(Some(val)) = heap.get(ab as usize)
-                                            && !val.is_reference()
-                                        {
-                                            let cloned = crate::fast::duplicate(val);
-                                            let new_slot = if let Some(slot) = free_heap.pop() {
-                                                heap[slot as usize] = Some(cloned);
-                                                slot
-                                            } else {
-                                                let slot = heap.len() as u32;
-                                                heap.push(Some(cloned));
-                                                slot
-                                            };
-                                            Some((TAG_HEAP, u64::from(new_slot), true))
-                                        } else {
-                                            None
-                                        }
-                                    } else if at == TAG_INT {
-                                        if param0_mask.intersects(TypeMask::INT) {
-                                            Some((TAG_INT, ab, false))
-                                        } else if param0_mask.intersects(TypeMask::FLOAT) {
-                                            Some((TAG_FLOAT, ((ab as i64) as f64).to_bits(), false))
-                                        } else {
-                                            None
-                                        }
-                                    } else if at == TAG_FLOAT
-                                        && param0_mask.intersects(TypeMask::FLOAT)
-                                    {
-                                        Some((TAG_FLOAT, ab, false))
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                };
-                                if let Some((a0_t, a0_b, callee_has_heap_arg)) = arg0_prepared {
-                                    let (callee_this_slot, callee_this_borrowed) = if receiver_taken
-                                    {
-                                        t[recv_r] = TAG_UNINIT;
-                                        (recv_heap_idx, false)
-                                    } else {
-                                        (recv_heap_idx, true)
-                                    };
-                                    let new_base = base + cur_reg_count as usize;
-                                    fast_stack.frames.push(FastFrame {
-                                        function: cur_fn_idx,
-                                        base: base as u32,
-                                        this_slot: cur_this_slot,
-                                        this_borrowed: cur_this_borrowed,
-                                        reg_count: cur_reg_count,
-                                        has_heap: cur_has_heap,
-                                        kind: cur_kind,
-                                        is_constructor: cur_is_constructor,
-                                        passed: count as u8,
-                                        return_dst: op.a,
-                                        return_fast_ip: (ip + 1) as u16,
-                                        return_bc_ip,
-                                    });
-                                    fast_stack.ensure_window(new_base);
-                                    if count == 1 {
-                                        fast_stack.tags[new_base] = a0_t;
-                                        fast_stack.bits[new_base] = a0_b;
-                                    }
-                                    let regs_n = callee.reg_count as usize;
-                                    if regs_n > count {
-                                        fast_stack.tags[new_base + count..new_base + regs_n]
-                                            .fill(TAG_UNINIT);
-                                    }
-                                    if callee_idx != cur_fn_idx {
-                                        switch_function!(callee_idx, callee.as_ref());
-                                    }
-                                    enter_frame!(
-                                        'frame_loop,
-                                        new_base,
-                                        YIELD_AFTER_STEPS * 4,
-                                        has_heap: callee_has_heap_arg,
-                                        this: (callee_this_slot, callee_this_borrowed),
-                                        kind: CallKind::Method,
-                                        constructor: false,
-                                    );
-                                }
+                                break 'frame_loop;
                             }
-                            match oop::call_method_enter_fast(
-                                code,
-                                classes,
-                                fast_table,
-                                fast_stack,
-                                cur_fn_idx,
-                                cur_local_count,
-                                cur_reg_count,
-                                cur_has_heap,
-                                cur_this_slot,
-                                cur_this_borrowed,
-                                cur_kind,
-                                cur_is_constructor,
-                                base,
-                                ip,
-                                op.a,
-                                return_bc_ip,
-                                site,
-                                cur_oop.site_args,
-                                cur_oop.consts,
-                                callee_idx,
-                                max_fast_frames,
-                            ) {
-                                OopCallResult::Enter {
-                                    callee_idx,
-                                    callee,
-                                    new_base,
-                                    callee_has_heap,
-                                    callee_this_slot,
-                                    callee_this_borrowed,
-                                    callee_is_constructor,
-                                } => {
-                                    if callee_idx != cur_fn_idx {
-                                        switch_function!(callee_idx, callee);
-                                    }
-                                    enter_frame!(
-                                        'frame_loop,
-                                        new_base,
-                                        YIELD_AFTER_STEPS * 4,
-                                        has_heap: callee_has_heap,
-                                        this: (callee_this_slot, callee_this_borrowed),
-                                        kind: CallKind::Method,
-                                        constructor: callee_is_constructor,
-                                    );
-                                }
-                                OopCallResult::CompileCallee(fn_idx) => {
-                                    compile_callee = Some(fn_idx);
-                                    structural_deopt = true;
-                                    break 'frame_loop;
-                                }
-                                OopCallResult::InlineDone => {
-                                    ip += 1;
-                                    continue 'frame_loop;
-                                }
-                                OopCallResult::Bail => break 'frame_loop,
-                            }
+                            // `$this` is the slot of a receiver that the call
+                            // takes, or else borrowed from the caller, which
+                            // keeps it until the callee returns.
+                            let entered = if receiver_taken {
+                                Entered::owning_this(CallKind::Method)
+                            } else {
+                                Entered::METHOD
+                            };
+                            break 'ops Call {
+                                callee: callee!(function),
+                                arguments: cur_fn
+                                    .arguments(site.first_argument, site.arguments as usize),
+                                taken: 0,
+                                receiver: op.b,
+                                this_slot: recv_heap_idx,
+                                entered,
+                                dst: op.a,
+                            };
                         }
                         _ => break 'frame_loop,
                     }
                 }
-                Op::CallStatic0 => {
-                    let init_bc_ip = op.imm as usize;
-                    if let Some(slots) = cur_oop.cache.static0_sites.get() {
-                        let key = ((cur_fn_idx.0 as u64) << 32) | (init_bc_ip as u64);
-                        let slot = slots[(cur_fn_idx.0 as usize ^ init_bc_ip) & 15].get();
-                        if slot.key == key
-                            && slot.leaf_kind != 0
-                            && (slot.cache.mode != StaticCallMode::Instance
-                                || cur_this_slot != u32::MAX)
+                Op::CallStatic => {
+                    let tables = cur_oop!();
+                    let Some(call) = cur_fn.static_calls.get(op.imm as usize) else {
+                        break 'frame_loop;
+                    };
+                    let key = StaticSlot::key(cur_fn.index, call.init as usize);
+                    let slot = tables
+                        .cache
+                        .static_slots
+                        .get()
+                        .map(|slots| slots[StaticSlot::place(key)].get());
+                    let (function, entry) = match slot {
+                        Some(slot)
+                            if slot.key == key
+                                && (slot.class == 0
+                                    || matches!(
+                                        heap.get(cur_this_slot as usize),
+                                        Some(Some(Value::Object(this)))
+                                            if SiteRecord::address(&this.class) == slot.class
+                                    )) =>
                         {
-                            let (rt, rb) = if slot.leaf_kind == 1 {
-                                (TAG_INT, i64::from(slot.leaf_int) as u64)
-                            } else {
-                                (TAG_NULL, 0)
-                            };
-                            if !write_scalar(
-                                t,
-                                v,
-                                op.a as usize,
-                                rt,
-                                rb,
-                                cur_local_count,
+                            (slot.function, slot.entry)
+                        }
+                        _ => {
+                            let Some(found) = oop::resolve_static_call(
+                                code,
+                                classes,
+                                tables,
                                 heap,
-                                free_heap,
+                                (cur_fn.index, cur_this_slot),
+                                (call.init as usize, call.arguments),
+                            ) else {
+                                break 'frame_loop;
+                            };
+                            found
+                        }
+                    };
+                    let this_slot = match entry {
+                        StaticEntry::Static => u32::MAX,
+                        StaticEntry::Instance => cur_this_slot,
+                        StaticEntry::Int(value) => {
+                            if !window!().write_scalar(
+                                op.a as usize,
+                                TAG_INT,
+                                i64::from(value) as u64,
                             ) {
                                 break 'frame_loop;
                             }
                             ip += 1;
                             continue;
                         }
-                    }
-                    match oop::call_static0_fast(
-                        code,
-                        classes,
-                        fast_table,
-                        fast_stack,
-                        cur_fn_idx,
-                        cur_local_count,
-                        cur_reg_count,
-                        cur_has_heap,
-                        cur_this_slot,
-                        cur_this_borrowed,
-                        cur_kind,
-                        cur_is_constructor,
-                        &cur_oop,
-                        base,
-                        ip,
-                        op.a as usize,
-                        init_bc_ip,
-                        max_fast_frames,
-                    ) {
-                        OopCallResult::InlineDone => {
-                            ip += 1;
-                            continue 'frame_loop;
-                        }
-                        OopCallResult::Enter {
-                            callee_idx,
-                            callee,
-                            new_base,
-                            callee_has_heap,
-                            callee_this_slot,
-                            callee_this_borrowed,
-                            callee_is_constructor,
-                        } => {
-                            if callee_idx != cur_fn_idx {
-                                switch_function!(callee_idx, callee);
+                        StaticEntry::Null => {
+                            if !window!().write_scalar(op.a as usize, TAG_NULL, 0) {
+                                break 'frame_loop;
                             }
-                            enter_frame!(
-                                'frame_loop,
-                                new_base,
-                                YIELD_AFTER_STEPS * 4,
-                                has_heap: callee_has_heap,
-                                this: (callee_this_slot, callee_this_borrowed),
-                                kind: CallKind::Method,
-                                constructor: callee_is_constructor,
-                            );
+                            ip += 1;
+                            continue;
                         }
-                        OopCallResult::CompileCallee(fn_idx) => {
-                            compile_callee = Some(fn_idx);
-                            structural_deopt = true;
-                            break 'frame_loop;
-                        }
-                        OopCallResult::Bail => break 'frame_loop,
-                    }
+                    };
+                    break 'ops Call {
+                        callee: callee!(function),
+                        arguments: cur_fn.arguments(call.first_argument, call.arguments as usize),
+                        taken: call.taken,
+                        receiver: 0,
+                        this_slot,
+                        entered: Entered::METHOD,
+                        dst: op.a,
+                    };
                 }
                 Op::NewObj0 => {
+                    let tables = cur_oop!();
                     let sym = SymbolId(op.imm as u32);
                     // Ultra-fast inline hit for no-constructor plain classes when
                     // a recycled same-class shell is waiting (zero call, zero
                     // `'frame_loop` reload, zero malloc/free!).
-                    if let Some(cells) = cur_oop.cache.resolved_new_classes.get()
+                    if let Some(cells) = tables.cache.resolved_new_classes.get()
                         && let Some(cell) = cells.get(sym.index())
                     {
                         let cached = cell.get();
@@ -5707,65 +5063,46 @@ pub(crate) fn run_fast<const DUE: bool>(
                             }
                         }
                     }
-                    let bc_after = cur_fn.bc_ip[ip] + 2 + u32::from(op.c != 0);
                     match oop::new_obj0_fast(
                         code,
                         classes,
                         fast_table,
                         fast_stack,
-                        cur_fn_idx,
-                        cur_local_count,
-                        cur_reg_count,
+                        running!(),
+                        cur_fn,
                         &mut cur_has_heap,
-                        cur_this_slot,
-                        cur_this_borrowed,
-                        cur_kind,
-                        cur_is_constructor,
-                        &cur_oop,
-                        base,
+                        tables,
                         ip,
                         op.a as usize,
                         sym,
-                        bc_after,
                         max_fast_frames,
                     ) {
-                        OopCallResult::InlineDone => {
+                        NewResult::Done => {
                             ip += 1;
                             continue 'frame_loop;
                         }
-                        OopCallResult::Enter {
-                            callee_idx,
+                        NewResult::Enter {
                             callee,
-                            new_base,
-                            callee_has_heap,
-                            callee_this_slot,
-                            callee_this_borrowed,
-                            callee_is_constructor,
-                        } => {
-                            if callee_idx != cur_fn_idx {
-                                switch_function!(callee_idx, callee);
-                            }
-                            enter_frame!(
-                                'frame_loop,
-                                new_base,
-                                YIELD_AFTER_STEPS * 4,
-                                has_heap: callee_has_heap,
-                                this: (callee_this_slot, callee_this_borrowed),
-                                kind: CallKind::Constructor,
-                                constructor: callee_is_constructor,
-                            );
-                        }
-                        OopCallResult::CompileCallee(fn_idx) => {
-                            compile_callee = Some(fn_idx);
+                            has_heap,
+                            this_slot,
+                        } => enter_frame!(
+                            callee,
+                            has_heap,
+                            this_slot,
+                            Entered::owning_this(CallKind::Constructor)
+                        ),
+                        NewResult::Compile(function) => {
+                            compile_callee = Some(function);
                             structural_deopt = true;
                             break 'frame_loop;
                         }
-                        OopCallResult::Bail => break 'frame_loop,
+                        NewResult::Bail => break 'frame_loop,
                     }
                 }
                 Op::BeginNew => {
+                    let tables = cur_oop!();
                     let sym = SymbolId(op.imm as u32);
-                    if let Some(cells) = cur_oop.cache.resolved_new_classes.get()
+                    if let Some(cells) = tables.cache.resolved_new_classes.get()
                         && let Some(cell) = cells.get(sym.index())
                     {
                         let cached = cell.get();
@@ -5785,8 +5122,8 @@ pub(crate) fn run_fast<const DUE: bool>(
                         }
                     }
                     let scope = oop::NewScope {
-                        function: cur_fn_idx,
-                        oop: &cur_oop,
+                        function: cur_fn.index,
+                        oop: tables,
                         this_slot: cur_this_slot,
                     };
                     if !oop::begin_new_fast(
@@ -5857,59 +5194,39 @@ pub(crate) fn run_fast<const DUE: bool>(
                     ip += 1;
                 }
                 Op::FinishNew => {
-                    let bc_after = cur_fn.bc_ip[ip] + 1 + u32::from(op.c != 0);
                     match oop::finish_new_fast(
                         code,
                         classes,
                         fast_table,
                         fast_stack,
-                        cur_fn_idx,
-                        cur_local_count,
-                        cur_reg_count,
+                        running!(),
+                        cur_fn,
                         &mut cur_has_heap,
-                        cur_this_slot,
-                        cur_this_borrowed,
-                        cur_kind,
-                        cur_is_constructor,
-                        cur_oop.consts,
-                        base,
+                        cur_oop!().consts,
                         ip,
                         op.a as usize,
-                        bc_after,
                         max_fast_frames,
                     ) {
-                        OopCallResult::InlineDone => {
+                        NewResult::Done => {
                             ip += 1;
                             continue 'frame_loop;
                         }
-                        OopCallResult::Enter {
-                            callee_idx,
+                        NewResult::Enter {
                             callee,
-                            new_base,
-                            callee_has_heap,
-                            callee_this_slot,
-                            callee_this_borrowed,
-                            callee_is_constructor,
-                        } => {
-                            if callee_idx != cur_fn_idx {
-                                switch_function!(callee_idx, callee);
-                            }
-                            enter_frame!(
-                                'frame_loop,
-                                new_base,
-                                YIELD_AFTER_STEPS * 4,
-                                has_heap: callee_has_heap,
-                                this: (callee_this_slot, callee_this_borrowed),
-                                kind: CallKind::Constructor,
-                                constructor: callee_is_constructor,
-                            );
-                        }
-                        OopCallResult::CompileCallee(fn_idx) => {
-                            compile_callee = Some(fn_idx);
+                            has_heap,
+                            this_slot,
+                        } => enter_frame!(
+                            callee,
+                            has_heap,
+                            this_slot,
+                            Entered::owning_this(CallKind::Constructor)
+                        ),
+                        NewResult::Compile(function) => {
+                            compile_callee = Some(function);
                             structural_deopt = true;
                             break 'frame_loop;
                         }
-                        OopCallResult::Bail => break 'frame_loop,
+                        NewResult::Bail => break 'frame_loop,
                     }
                 }
 
@@ -5922,7 +5239,103 @@ pub(crate) fn run_fast<const DUE: bool>(
                     break 'frame_loop;
                 }
             }
+        };
+
+        let count = call.arguments.len();
+        let dst = call.dst as usize;
+        if fast_stack.frames.len() >= max_fast_frames
+            || !call.callee.takes(count)
+            || (t[dst] == TAG_HEAP && window!().is_kept(dst))
+        {
+            break 'frame_loop;
         }
+        // The arguments go straight into the callee's registers, which
+        // start where the caller's end. A scalar that its parameter takes
+        // as it is needs one test.
+        let first = cur_fn.reg_count as usize;
+        let foreign = call.callee.unit != cur_fn.unit;
+        let as_is = if foreign { !(1 << TAG_CONST) } else { u8::MAX };
+        let mut scalars = true;
+        let mut index = 0;
+        while index < count {
+            let from = call.arguments[index] as usize;
+            let to = (first + index) & (WINDOW - 1);
+            let tag = t[from];
+            if (call.callee.accepts[index] & as_is) >> (tag & 7) & 1 == 0 {
+                scalars = false;
+                break;
+            }
+            t[to] = tag;
+            v[to] = v[from];
+            index += 1;
+        }
+        let mut has_heap = false;
+        if !scalars {
+            let params = oop::Params {
+                code,
+                classes,
+                func: call.callee,
+                consts: cur_oop!().consts,
+                foreign,
+            };
+            let Some(passed) =
+                oop::pass_arguments(params, window!(), call.arguments, call.taken, first)
+            else {
+                break 'frame_loop;
+            };
+            has_heap = passed;
+        }
+
+        // A body that only answers a scalar needs no frame.
+        if let Some(leaf) = call.callee.leaf_body
+            && !has_heap
+            && !call.entered.owns_this()
+            && t[dst] != TAG_HEAP
+            && let Some((tag, bit)) = leaf_value(leaf, t, v, first)
+            && call.callee.returns >> (tag & 7) & 1 != 0
+            && !(foreign && tag == TAG_CONST)
+        {
+            if call.taken != 0 {
+                for (index, &register) in call.arguments.iter().enumerate() {
+                    if call.taken >> (index & 15) & 1 != 0 {
+                        t[register as usize] = TAG_UNINIT;
+                    }
+                }
+            }
+            t[dst] = tag;
+            v[dst] = bit;
+            ip += 1;
+            work += 1;
+            if work >= YIELD_AFTER_STEPS {
+                work = 0;
+                yield_now = true;
+                break 'frame_loop;
+            }
+            continue 'frame_loop;
+        }
+
+        if call.taken != 0 {
+            for (index, &register) in call.arguments.iter().enumerate() {
+                // One that was put there already is where it goes.
+                if call.taken >> (index & 15) & 1 != 0 && register as usize != first + index {
+                    t[register as usize] = TAG_UNINIT;
+                }
+            }
+        }
+        if call.entered.owns_this() {
+            t[call.receiver as usize] = TAG_UNINIT;
+        }
+        // Few callees need more empty registers than one fixed store
+        // covers: no frame uses the tags above them yet.
+        let (from, clean) = (first + count, first + call.callee.clean as usize);
+        t[from..from + CLEARED].fill(TAG_UNINIT);
+        if clean > from + CLEARED {
+            t[from + CLEARED..clean].fill(TAG_UNINIT);
+        }
+        fast_stack
+            .frames
+            .push(FastFrame::waiting(running!(), ip, count, call.dst));
+        enter_frame!(call.callee, has_heap, call.this_slot, call.entered);
     }
 
     // Track runtime type-deopts (ignore yields and the entry frame's
@@ -5935,7 +5348,7 @@ pub(crate) fn run_fast<const DUE: bool>(
     let disable_fn =
         if !yield_now && (!structural_deopt || callee_unsupported) && compile_callee.is_none() {
             let prev = cur_fn.type_deopts.fetch_add(1, Ordering::Relaxed);
-            (prev >= 1).then_some(cur_fn_idx)
+            (prev >= 1).then_some(cur_fn.index)
         } else {
             None
         };
@@ -5946,14 +5359,11 @@ pub(crate) fn run_fast<const DUE: bool>(
         stack,
         registers,
         fast_stack,
+        fast_table,
         entry_frame,
         entry_fast.reg_count as usize,
-        cur_fn_idx,
+        running!(),
         cur_fn,
-        cur_this_slot,
-        cur_this_borrowed,
-        cur_kind,
-        base,
         ip,
         yield_now,
         disable_fn,
@@ -5965,25 +5375,25 @@ pub(crate) fn run_fast<const DUE: bool>(
     )
 }
 
-/// Entries of `run_fast`'s per-function [`FrameOop`] cache (a power of two).
-const OOP_SLOTS: usize = 4;
+/// How many of a callee's registers every call empties, with one store.
+const CLEARED: usize = 32;
 
-/// `function`'s [`FrameOop`] from the cache, loading it when another
-/// function had its slot. Loading is cheap and gives the same entry every
-/// time, so an evicted caller simply loads again when it is returned to.
-#[inline(always)]
-fn oop_load<'a>(
-    code: &'a CodeTable,
-    functions: &mut [FunctionIndex; OOP_SLOTS],
-    cache: &mut [FrameOop<'a>; OOP_SLOTS],
-    function: FunctionIndex,
-) -> FrameOop<'a> {
-    let slot = function.0 as usize & (OOP_SLOTS - 1);
-    if functions[slot] != function {
-        cache[slot] = FrameOop::for_function(code, function);
-        functions[slot] = function;
+/// Where the interpreter goes on in `function` after the call that its op at
+/// `at` made.
+fn resume_at(code: &CodeTable, function: FunctionIndex, fast: &FastFunction, at: usize) -> usize {
+    let op = fast.ops[at];
+    let start = fast.bc_ip[at] as usize;
+    match op.op {
+        Op::CallMethod => {
+            let site = &code.function(function).method_sites[op.imm as usize];
+            site.after.index() + usize::from(op.c & 2 != 0)
+        }
+        Op::CallStatic => fast.static_calls[op.imm as usize].after as usize,
+        Op::CallFast => start + 1 + usize::from(op.c & CALL_ASSIGNS != 0),
+        Op::NewObj0 => start + 2 + usize::from(op.c != 0),
+        Op::FinishNew => start + 1 + usize::from(op.c != 0),
+        _ => start + 1,
     }
-    cache[slot]
 }
 
 #[cold]
@@ -5995,14 +5405,11 @@ fn materialize_deopt<const DUE: bool>(
     stack: &mut CallStack,
     registers: &mut Registers,
     fast_stack: &mut FastStack<DUE>,
+    fast_table: &[FastEntry],
     entry_frame: Frame,
     entry_reg_count: usize,
-    cur_fn_idx: FunctionIndex,
+    running: Running,
     cur_fn: &FastFunction,
-    cur_this_slot: u32,
-    cur_this_borrowed: bool,
-    cur_kind: CallKind,
-    cur_base: usize,
     cur_fast_ip: usize,
     yield_now: bool,
     disable_fn: Option<FunctionIndex>,
@@ -6012,6 +5419,11 @@ fn materialize_deopt<const DUE: bool>(
     work: usize,
     executed: u64,
 ) -> FastExit {
+    let cur_fn_idx = running.function;
+    let cur_this_slot = running.this_slot;
+    let cur_this_borrowed = !running.entered.owns_this();
+    let cur_kind = running.entered.kind();
+    let cur_base = running.base;
     classes.flush_recycled();
     let cur_bc_ip = cur_fn
         .bc_ip
@@ -6031,7 +5443,7 @@ fn materialize_deopt<const DUE: bool>(
         for k in 1..saved.len() {
             let f = saved[k];
             if f.this_slot != u32::MAX
-                && f.this_borrowed
+                && !f.entered.owns_this()
                 && let Some(Some(Value::Object(obj))) = fast_stack.heap.get(f.this_slot as usize)
             {
                 saved_this[k] = Some(Value::Object(Rc::clone(obj)));
@@ -6045,7 +5457,7 @@ fn materialize_deopt<const DUE: bool>(
         }
         for k in 1..saved.len() {
             let f = saved[k];
-            if f.this_slot != u32::MAX && !f.this_borrowed {
+            if f.this_slot != u32::MAX && f.entered.owns_this() {
                 saved_this[k] = fast_stack.take_heap_slot(f.this_slot);
             }
         }
@@ -6071,37 +5483,38 @@ fn materialize_deopt<const DUE: bool>(
         }
         frame
     } else {
+        let resume_ip = |frame: &FastFrame| {
+            let fast = compiled(fast_table, frame.function);
+            let call = frame.return_fast_ip as usize - 1;
+            resume_at(code, frame.function, fast, call)
+        };
         if let Some(current) = stack.current_mut() {
-            current.set_ip(saved[0].return_bc_ip as usize);
+            current.set_ip(resume_ip(&saved[0]));
         }
         for k in 1..saved.len() {
             let f = saved[k];
             let prev = saved[k - 1];
-            let prefix = f.kind.prefix();
+            let kind = f.entered.kind();
+            let registers_of = compiled(fast_table, f.function).reg_count as usize;
+            let prefix = kind.prefix();
             let start = registers.len();
             let vm_base = start + prefix;
-            registers.grow_to(vm_base + f.reg_count as usize);
+            registers.grow_to(vm_base + registers_of);
             if let Some(this_val) = saved_this[k].take() {
                 registers.put_empty(start, this_val);
             }
             let consts = &code.cache(f.function).constants;
-            fast_stack.store_frame_to_vm(
-                registers,
-                consts,
-                f.base as usize,
-                vm_base,
-                f.reg_count as usize,
-            );
+            fast_stack.store_frame_to_vm(registers, consts, f.base as usize, vm_base, registers_of);
             let mut vm_frame = Frame::of_kind(
                 f.function,
-                f.kind,
+                kind,
                 vm_base,
                 Some(Reg(u16::from(prev.return_dst))),
             );
             if u16::from(prev.passed) < code.facts(f.function).parameters {
                 vm_frame = vm_frame.with_passed(prev.passed as usize);
             }
-            vm_frame.set_ip(f.return_bc_ip as usize);
+            vm_frame.set_ip(resume_ip(&f));
             stack.push(vm_frame);
         }
         let last = saved.last().expect("non-empty saved frames");
