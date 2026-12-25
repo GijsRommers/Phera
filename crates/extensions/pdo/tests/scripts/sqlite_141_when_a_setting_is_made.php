@@ -1,6 +1,7 @@
 <?php
 // SQLite makes a setting when it compiles the statement, and again when it
 // runs a statement that has expired since.
+// Not after VACUUM: whether that expires statements depends on the version.
 require __DIR__ . '/sqlite_helpers.inc';
 $between = [
     'nothing' => fn($p) => null,
@@ -17,7 +18,6 @@ $between = [
     'a new table' => fn($p) => $p->exec('CREATE TABLE foreign_keys(a)'),
     'a write' => fn($p) => $p->exec('DELETE FROM t WHERE a = 1'),
     'a long query' => fn($p) => $p->query('WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 90000) SELECT max(x) FROM n')->fetchAll(),
-    'VACUUM' => fn($p) => $p->exec('VACUUM'),
     'a rollback' => fn($p) => $p->exec('BEGIN; CREATE TABLE two(a); ROLLBACK'),
     'an error' => fn($p) => t(fn() => $p->query('SELECT * FROM nothing')),
     'user_version' => fn($p) => $p->query('PRAGMA user_version = 5')->fetchAll(),
