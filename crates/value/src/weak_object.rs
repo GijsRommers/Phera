@@ -59,6 +59,11 @@ impl WeakObject {
         (self.id.saturating_sub(1) as usize, self.object.as_ptr())
     }
 
+    /// Whether this handle never referred to an object.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pool.ptr_eq(&Weak::new()) && self.object.ptr_eq(&Weak::new())
+    }
+
     /// The object, while PHP still considers it alive.
     pub fn upgrade(&self) -> Option<Rc<Object>> {
         if let Some(object) = self.object.upgrade() {

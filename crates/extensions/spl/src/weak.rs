@@ -285,6 +285,7 @@ const NO_DYNAMIC_PROPERTIES: NativePropertyAccess = NativePropertyAccess {
 const MAP_HOOKS: ClassHooks = ClassHooks {
     trace_native: Some(|_, _| true),
     fork: Some(crate::native_state::fork_spl),
+    keep: Some(crate::native_state::keep_spl),
     clone: Some(NativeClone::Copy(clone_map)),
     properties: Some(view),
     property_access: Some(&NO_DYNAMIC_PROPERTIES),
@@ -307,6 +308,7 @@ const MAP_HOOKS: ClassHooks = ClassHooks {
 const REFERENCE_HOOKS: ClassHooks = ClassHooks {
     trace_native: Some(|_, _| true),
     fork: Some(crate::native_state::fork_spl),
+    keep: Some(crate::native_state::keep_spl),
     clone: Some(NativeClone::Forbidden),
     properties: Some(reference_view),
     property_access: Some(&NO_DYNAMIC_PROPERTIES),
@@ -386,7 +388,7 @@ fn fork_references(
     Some(Box::new(References(copies)))
 }
 
-pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::fork_as::<Map>;
+pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::stored::<Map>();
 
 /// A `WeakReference` in a fork refers to the fork's copy of its object.
 impl crate::native_state::ForkValues for phera_extension_api::value::WeakObject {
@@ -397,7 +399,11 @@ impl crate::native_state::ForkValues for phera_extension_api::value::WeakObject 
         *self = fork.weak(self);
         Ok(())
     }
+
+    fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
+        visit(crate::native_state::Held::Weak(self))
+    }
 }
 
 pub(crate) const REFERENCE_FORK: crate::native_state::StoredFork =
-    crate::native_state::fork_as::<phera_extension_api::value::WeakObject>;
+    crate::native_state::stored::<phera_extension_api::value::WeakObject>();

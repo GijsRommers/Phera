@@ -22,6 +22,7 @@ const PRESERVE: Param =
 
 const HOOKS: ClassHooks = ClassHooks {
     fork: Some(crate::native_state::fork_spl),
+    keep: Some(crate::native_state::keep_spl),
     clone: Some(NativeClone::Copy(super::clone_array)),
     properties: Some(super::view),
     iterator: Some(iteration::cursor),

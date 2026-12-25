@@ -276,6 +276,14 @@ impl Object {
         Some(change(&mut properties))
     }
 
+    /// Must be called for every write to native state whose class says what
+    /// it holds (`ClassHooks::keep`): a request's copy of an object that was
+    /// not written to serves the next request as it is.
+    #[inline]
+    pub fn note_native_write(&self) {
+        self.intact.set(false);
+    }
+
     /// Ultra-tight single-variant integer read of declared slot `slot`.
     #[inline(always)]
     pub fn read_slot_int_fast(&self, slot: usize) -> Option<i64> {

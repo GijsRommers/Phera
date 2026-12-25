@@ -138,6 +138,16 @@ impl crate::native_state::ForkValues for Heap {
         }
         Ok(())
     }
+
+    fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
+        self.items.iter().all(|entry| {
+            visit(crate::native_state::Held::Value(&entry.data))
+                && entry
+                    .priority
+                    .as_ref()
+                    .is_none_or(|priority| visit(crate::native_state::Held::Value(priority)))
+        })
+    }
 }
 
-pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::fork_as::<Heap>;
+pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::stored::<Heap>();

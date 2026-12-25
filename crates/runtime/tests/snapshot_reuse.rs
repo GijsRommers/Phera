@@ -13,8 +13,27 @@ use std::process::Command;
 
 use phera_runtime::{BootReport, HttpRequest, Runtime};
 
-/// Every change comes after an unchanged request, itself, and the others.
-const ORDER: [u8; 14] = [0, 0, 1, 0, 2, 0, 3, 1, 1, 2, 2, 3, 3, 0];
+/// The requests for a script whose changes go up to `last`: every change
+/// comes after an unchanged request, itself, and another.
+fn order(last: u8) -> Vec<u8> {
+    let after_unchanged = (1..=last).flat_map(|n| [0, n]);
+    let after_itself = (1..=last).flat_map(|n| [n, n]);
+    let backwards = (1..=last).rev();
+    std::iter::once(0)
+        .chain(after_unchanged)
+        .chain(after_itself)
+        .chain(backwards)
+        .chain([0])
+        .collect()
+}
+
+/// The highest `n` a script knows: 3, or as its second line says (`// n <= 9`).
+fn last_change(script: &Path) -> u8 {
+    let source = std::fs::read_to_string(script).expect("read the script");
+    let mut lines = source.lines().skip(1);
+    let declared = lines.next().and_then(|line| line.strip_prefix("// n <= "));
+    declared.map_or(3, |last| last.parse().expect("a number"))
+}
 
 fn request(n: u8) -> HttpRequest {
     HttpRequest {
@@ -32,9 +51,9 @@ fn request(n: u8) -> HttpRequest {
 }
 
 /// What PHP prints for each `n`; `None` without a PHP to ask.
-fn php_answers(script: &Path, prelude: &Path) -> Option<Vec<String>> {
+fn php_answers(script: &Path, prelude: &Path, last: u8) -> Option<Vec<String>> {
     let php = std::env::var_os("PHERA_PHP")?;
-    let answers = (0..=3).map(|n| {
+    let answers = (0..=last).map(|n| {
         let output = Command::new(&php)
             .args(["-d", "display_errors=0", "-d", "log_errors=0", "-d"])
             .arg(format!("auto_prepend_file={}", prelude.display()))
@@ -47,7 +66,7 @@ fn php_answers(script: &Path, prelude: &Path) -> Option<Vec<String>> {
     Some(answers.collect())
 }
 
-async fn phera_answers(script: &Path, root: &Path) -> Vec<String> {
+async fn phera_answers(script: &Path, root: &Path, order: &[u8]) -> Vec<String> {
     let worker = Runtime::new().web_worker(0);
     match worker.boot(script, root).await {
         BootReport::Snapshot { .. } => {}
@@ -55,7 +74,7 @@ async fn phera_answers(script: &Path, root: &Path) -> Vec<String> {
         BootReport::Failed(message) => panic!("{}: {message}", script.display()),
     }
     let mut answers = Vec::new();
-    for n in ORDER {
+    for &n in order {
         let response = worker.handle_request(script, root, request(n)).await;
         answers.push(String::from_utf8_lossy(&response.body).into_owned());
     }
@@ -84,11 +103,13 @@ async fn every_request_prints_what_php_prints() {
         .run_until(async {
             for script in &scripts {
                 let name = script.file_name().unwrap().to_string_lossy();
-                let answers = phera_answers(script, &root).await;
-                let expected = php_answers(script, &prelude);
-                for (position, (&n, answer)) in ORDER.iter().zip(&answers).enumerate() {
+                let last = last_change(script);
+                let order = order(last);
+                let answers = phera_answers(script, &root, &order).await;
+                let expected = php_answers(script, &prelude, last);
+                for (position, (&n, answer)) in order.iter().zip(&answers).enumerate() {
                     // Without PHP: at least what the first such request printed.
-                    let first = ORDER.iter().position(|&other| other == n).unwrap();
+                    let first = order.iter().position(|&other| other == n).unwrap();
                     let expected = match &expected {
                         Some(expected) => &expected[usize::from(n)],
                         None => &answers[first],

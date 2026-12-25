@@ -39,7 +39,7 @@ pub use error::{
 pub use float_format::{
     float_repr, float_repr_with_precision, float_to_string_precision14, with_float_repr,
 };
-pub use fork::{Fork, NativeFork, PreparedGraph, RecyclePlan, Refusal, SnapshotLayout};
+pub use fork::{Fork, Held, NativeFork, PreparedGraph, RecyclePlan, Refusal, SnapshotLayout};
 pub use integer_text::{integer_digits, integer_string, power_of_two_digits, push_integer};
 pub use intern::{InternedStr, ShortStr, StrRef};
 pub use key_hashes::{Candidates, KeyHashes, key_hash};
