@@ -2237,7 +2237,7 @@ pub fn aot2_u0_f26_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i6
                 break 'd 38;
             }
             r2 = t120.val();
-            let t121 = rt.call_frameless_2(48, Aot2Val(0xfffb81000000003b), r2, 0);
+            let t121 = rt.call_frameless_2(52, Aot2Val(0xfffb81000000003b), r2, 0);
             if t121.declined() {
                 break 'd 39;
             }
