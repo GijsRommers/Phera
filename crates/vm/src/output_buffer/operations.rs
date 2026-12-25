@@ -325,7 +325,7 @@ impl Vm {
                 .get_mut(index)
                 .ok_or_else(|| internal_error!("output buffer index after callback"))?;
             if result.is_ok() && std::mem::take(&mut buffer.produced_output) {
-                deprecation = self.report_handler_output(index, operation).await;
+                deprecation = Box::pin(self.report_handler_output(index, operation)).await;
             }
             let buffers = &mut self.output_writer.buffers;
             buffers.running = previous;

@@ -87,7 +87,9 @@ pub(crate) struct LazyNativeSite {
 
 /// Exception traces label arrays and objects without recursively dumping their contents.
 fn argument(value: &Value) -> String {
-    crate::error_values::trace_argument(value, 15)
+    let mut text = String::new();
+    crate::error_values::write_trace_argument(&mut text, value, 15);
+    text
 }
 
 /// Read user parameter slots after coercion, as PHP's stack traces do.

@@ -446,6 +446,14 @@ fn add_function(entry: &mut impl FrameFields, callee: FrameView<'_>, objects: bo
     add_trace_function(entry, function, scope, callee.this(), objects);
 }
 
+/// The class and the name in the name of a function that is no closure.
+pub(crate) fn split_method(function: &str) -> (Option<&str>, &str) {
+    match split_name(function, "::") {
+        Some((class, name)) => (Some(class), name),
+        None => (None, function),
+    }
+}
+
 /// Receiver and declaring scope are independent when a closure is bound.
 pub(crate) fn add_trace_function(
     entry: &mut impl FrameFields,
@@ -459,10 +467,9 @@ pub(crate) fn add_trace_function(
             function,
             scope.or_else(|| object.map(|object| object.class.name())),
         )
-    } else if let Some((class, name)) = split_name(function, "::") {
-        (name, Some(class))
     } else {
-        (function, None)
+        let (class, name) = split_method(function);
+        (name, class)
     };
     entry.put(Field::Function, name_value(name));
     if let Some(class) = class {
@@ -549,7 +556,7 @@ impl Field {
     ];
 
     /// The key, interned once for the process.
-    fn key(self) -> ArrayKey {
+    pub(crate) fn key(self) -> ArrayKey {
         static KEYS: LazyLock<[Option<&'static InternedStr>; 7]> =
             LazyLock::new(|| Field::NAMES.map(|name| InternedStr::try_intern(name.as_bytes())));
         match KEYS[self as usize] {

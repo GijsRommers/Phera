@@ -5,10 +5,13 @@
 
 use std::rc::Rc;
 
-use phera_extension_api::value::{class_display_name, float_to_string_precision14, to_php_string};
+use phera_extension_api::value::{
+    Properties, class_display_name, float_to_string_precision14, to_php_string,
+};
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, MethodEntry, NativeResult, Object,
-    Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
+    ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, DirectMethod, LocalFuture,
+    MethodEntry, NativeError, NativeResult, Object, Param, ParamType, PhpArray, PropertyEntry,
+    PropertyType, Registry, SyncMethod, Value, Visibility, args,
 };
 
 /// The two classes that declare the private properties. A method inherited
@@ -79,17 +82,35 @@ const STRINGABLE_METHODS: &[MethodEntry] = &[MethodEntry::required("__toString",
 /// PHP makes the getters final so that code catching an exception can rely
 /// on them.
 const METHODS: &[MethodEntry] = &[
-    MethodEntry::public("__construct", CONSTRUCT_PARAMS, construct),
-    MethodEntry::public("getMessage", NO_PARAMS, get_message).final_(),
-    MethodEntry::public("getCode", NO_PARAMS, get_code).final_(),
-    MethodEntry::public("getFile", NO_PARAMS, get_file).final_(),
-    MethodEntry::public("getLine", NO_PARAMS, get_line).final_(),
-    MethodEntry::public("getTrace", NO_PARAMS, get_trace).final_(),
-    MethodEntry::public("getPrevious", NO_PARAMS, get_previous).final_(),
+    MethodEntry::public("__construct", CONSTRUCT_PARAMS, construct).with_direct(construct_direct),
+    MethodEntry::public_async("getMessage", NO_PARAMS, get_message)
+        .with_reading_direct(|object, _| Field::Message.read(object).filter(is_text))
+        .final_(),
+    getter("getCode", get_code, |object, _| Field::Code.read(object)),
+    getter("getFile", get_file, |object, _| {
+        Field::File.read(object).filter(is_text)
+    }),
+    getter("getLine", get_line, |object, _| {
+        Field::Line
+            .read(object)
+            .filter(|line| matches!(line, Value::Int(_)))
+    }),
+    getter("getTrace", get_trace, |object, _| Field::Trace.read(object)),
+    getter("getPrevious", get_previous, |object, _| {
+        Field::Previous.read(object)
+    }),
     MethodEntry::public("getTraceAsString", NO_PARAMS, get_trace_as_string).final_(),
     MethodEntry::public("__toString", NO_PARAMS, to_string),
     MethodEntry::public("__wakeup", NO_PARAMS, wakeup).tentative_return("void"),
 ];
+
+/// A getter that reads one field; the direct form declines when the field is
+/// not there, or is a reference.
+const fn getter(name: &'static str, method: SyncMethod, direct: DirectMethod) -> MethodEntry {
+    MethodEntry::public(name, NO_PARAMS, method)
+        .with_reading_direct(direct)
+        .final_()
+}
 
 const ERROR_EXCEPTION_METHODS: &[MethodEntry] = &[
     MethodEntry::public(
@@ -173,7 +194,7 @@ fn wakeup(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Native
         }) {
             object.remove(&message);
         }
-        let code = code_key(object);
+        let code = field_key(object, "code");
         if object
             .get(&code)
             .is_some_and(|value| !matches!(value, Value::Int(_) | Value::Null))
@@ -184,19 +205,134 @@ fn wakeup(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Native
     Ok(Value::Null)
 }
 
-fn code_key(object: &Object) -> ArrayKey {
-    let public = ArrayKey::str("code");
+fn is_error(object: &Object) -> bool {
+    object.class.is_instance_of("Error")
+}
+
+/// The key of a field that a subclass may have declared anew as public.
+fn field_key(object: &Object, name: &str) -> ArrayKey {
+    let public = ArrayKey::str(name);
     if object.has(&public) {
         public
     } else {
-        Object::protected_key("code")
+        Object::protected_key(name)
     }
 }
 
-/// Reads a protected property.
-fn protected(this: Option<&Rc<Object>>, name: &str) -> Value {
-    this.and_then(|object| object.get(&Object::protected_key(name)))
+/// A property that every exception has, by its slot in [`PROPERTIES`].
+#[derive(Clone, Copy)]
+enum Field {
+    Message = 0,
+    Code = 2,
+    File = 3,
+    Line = 4,
+    Trace = 5,
+    Previous = 6,
+}
+
+/// The keys of each [`Field`]: one for a protected property, one per root
+/// for a private one.
+struct FieldKeys([[ArrayKey; 2]; PROPERTIES.len()]);
+
+thread_local! {
+    static FIELD_KEYS: FieldKeys = FieldKeys(std::array::from_fn(|slot| {
+        let property = &PROPERTIES[slot];
+        ROOTS.map(|root| match property.visibility {
+            Visibility::Private => Object::private_key(root, property.name),
+            _ => Object::protected_key(property.name),
+        })
+    }));
+}
+
+impl Field {
+    /// The slot in which `properties` keeps the field. `None` for an object
+    /// whose class declares it anew as public.
+    #[inline]
+    fn slot(self, properties: &Properties) -> Option<usize> {
+        let slot = self as usize;
+        let declared = properties.layout()?.keys().get(slot)?;
+        FIELD_KEYS.with(|keys| keys.0[slot].contains(declared).then_some(slot))
+    }
+
+    #[inline]
+    fn read(self, object: &Object) -> Option<Value> {
+        object.with_properties(|properties| {
+            properties
+                .slot(self.slot(properties)?)
+                .filter(|value| !value.is_reference())
+                .cloned()
+        })?
+    }
+}
+
+/// [`construct`] for arguments of the declared types and an object that
+/// keeps its fields where [`PROPERTIES`] has them.
+fn construct_direct(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    let argument = |index: usize| arguments.get(index).and_then(Option::as_ref);
+    let previous = argument(2).filter(|previous| !previous.is_null());
+    if let Some(Value::Object(previous)) = previous
+        && !previous.class.is_instance_of("Throwable")
+    {
+        return None;
+    }
+    let fields = [
+        (Field::Message, argument(0)),
+        (Field::Code, argument(1).filter(|code| is_code(code))),
+        (Field::Previous, previous),
+    ];
+    object.update(|properties| {
+        let mut slots = [None; 3];
+        for (slot, (field, value)) in slots.iter_mut().zip(fields) {
+            if value.is_none() {
+                continue;
+            }
+            let place = field.slot(properties)?;
+            // What it replaces is dropped here, so it must own nothing.
+            let old = properties.slot(place)?;
+            if !(old.is_null() || matches!(old, Value::Int(_)) || old.as_str_bytes().is_some()) {
+                return None;
+            }
+            *slot = Some(place);
+        }
+        for (slot, (_, value)) in slots.into_iter().zip(fields) {
+            if let (Some(slot), Some(value)) = (slot, value) {
+                properties.set_slot(slot, value.clone());
+            }
+        }
+        Some(Value::Null)
+    })?
+}
+
+/// Reads a field that is not private.
+fn field(this: Option<&Rc<Object>>, name: &str) -> Value {
+    this.and_then(|object| object.get(&field_key(object, name)))
         .unwrap_or(Value::Null)
+}
+
+/// Reads such a field for its getter: PHP reports one that was unset, and
+/// throws for a typed one.
+fn read_field(context: &mut dyn Context, this: Option<&Rc<Object>>, name: &str) -> NativeResult {
+    let Some(object) = this else {
+        return Ok(Value::Null);
+    };
+    if let Some(value) = object.get(&field_key(object, name)) {
+        return Ok(value.deref().clone());
+    }
+    if matches!(name, "file" | "line") {
+        let class = if is_error(object) {
+            "Error"
+        } else {
+            "Exception"
+        };
+        return Err(NativeError::error(format!(
+            "Typed property {class}::${name} must not be accessed before initialization"
+        )));
+    }
+    context.warning(format!(
+        "Undefined property: {}::${name}",
+        object.class.name()
+    ));
+    Ok(Value::Null)
 }
 
 /// Reads a private property, stored under the key of the class that
@@ -220,6 +356,17 @@ fn set_private(object: &Object, name: &str, value: Value) {
     object.set(key, value);
 }
 
+/// Whether a constructor stores this argument for `$code`. PHP leaves out 0,
+/// also when the caller passed it.
+///
+/// ```php
+/// class NotFound extends Exception { protected $code = 404; }
+/// (new NotFound('gone', 0))->getCode(); // 404
+/// ```
+fn is_code(argument: &Value) -> bool {
+    !matches!(argument, Value::Int(0))
+}
+
 /// Only what the caller passed is stored: a subclass may have declared its
 /// own default for `$message` or `$code`.
 fn construct(
@@ -231,10 +378,10 @@ fn construct(
         return Ok(Value::Null);
     };
     if let Some(message) = args::string(arguments, 0) {
-        object.set(Object::protected_key("message"), message.to_value());
+        object.set(field_key(object, "message"), message.to_value());
     }
-    if let Some(code) = args::int(arguments, 1) {
-        object.set(code_key(object), Value::Int(code));
+    if let Some(code) = args::int(arguments, 1).filter(|code| *code != 0) {
+        object.set(field_key(object, "code"), Value::Int(code));
     }
     if let Some(previous) = args::object(arguments, 2) {
         set_private(object, "previous", Value::Object(previous.clone()));
@@ -250,22 +397,23 @@ fn construct_error_exception(
     let Some(object) = this else {
         return Ok(Value::Null);
     };
-    let fields = [
-        (0, "message"),
-        (1, "code"),
-        (2, "severity"),
-        (3, "file"),
-        (4, "line"),
-    ];
-    for (index, name) in fields {
+    let given = |index| {
         let value = args::value(arguments, index);
-        if args::given(arguments, index) && !value.is_null() {
-            let key = if name == "code" {
-                code_key(object)
-            } else {
-                Object::protected_key(name)
-            };
-            object.set(key, value.clone());
+        (args::given(arguments, index) && !value.is_null()).then(|| value.clone())
+    };
+    let file = given(3);
+    // A file without a line gets line 0, not the line of the `new`.
+    let line = given(4).or_else(|| file.is_some().then_some(Value::Int(0)));
+    let fields = [
+        ("message", given(0)),
+        ("code", given(1).filter(is_code)),
+        ("severity", Some(given(2).unwrap_or(Value::Int(1)))),
+        ("file", file),
+        ("line", line),
+    ];
+    for (name, value) in fields {
+        if let Some(value) = value {
+            object.set(field_key(object, name), value);
         }
     }
     if let Some(previous) = args::object(arguments, 5) {
@@ -274,12 +422,44 @@ fn construct_error_exception(
     Ok(Value::Null)
 }
 
+fn is_text(value: &Value) -> bool {
+    value.as_str_bytes().is_some()
+}
+
+/// A field that a getter returns as text, whatever a subclass put there.
+///
+/// ```php
+/// class Failure extends Exception { protected $message = ['a']; }
+/// (new Failure)->getMessage(); // "Array", with a warning
+/// ```
+fn text_field(context: &mut dyn Context, this: Option<&Rc<Object>>, name: &str) -> NativeResult {
+    let value = read_field(context, this, name)?;
+    if is_text(&value) || value.is_object() {
+        return Ok(value);
+    }
+    Ok(Value::from(to_php_string(&value, context.diagnostics())?))
+}
+
+/// The message of a subclass can be an object with a `__toString()`.
 fn get_message(
-    _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
-    _arguments: &[Value],
-) -> NativeResult {
-    Ok(protected(this, "message"))
+    context: &mut dyn Context,
+    this: Option<Rc<Object>>,
+    _arguments: Vec<Value>,
+) -> LocalFuture<'_, NativeResult> {
+    Box::pin(async move {
+        let value = read_field(context, this.as_ref(), "message")?;
+        if is_text(&value) {
+            return Ok(value);
+        }
+        let name = match this.as_deref() {
+            Some(object) if is_error(object) => "Error->getMessage",
+            _ => "Exception->getMessage",
+        };
+        context.push_callback_frame(name, this, Vec::new());
+        let text = context.stringify(&value).await;
+        context.pop_callback_frame();
+        Ok(Value::String(text?))
+    })
 }
 
 /// PDO can store a SQLSTATE string: `$exception->getCode()` must preserve `"42P01"`.
@@ -288,33 +468,23 @@ fn get_code(
     this: Option<&Rc<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
-    let Some(object) = this else {
-        return Ok(Value::Null);
-    };
-    if let Some(code) = object.get(&code_key(object)) {
-        return Ok(code);
-    }
-    context.warning(format!(
-        "Undefined property: {}::$code",
-        object.class.name()
-    ));
-    Ok(Value::Null)
+    read_field(context, this, "code")
 }
 
 fn get_file(
-    _context: &mut dyn Context,
+    context: &mut dyn Context,
     this: Option<&Rc<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
-    Ok(protected(this, "file"))
+    text_field(context, this, "file")
 }
 
 fn get_line(
-    _context: &mut dyn Context,
+    context: &mut dyn Context,
     this: Option<&Rc<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
-    Ok(protected(this, "line"))
+    read_field(context, this, "line")
 }
 
 fn get_severity(
@@ -322,7 +492,7 @@ fn get_severity(
     this: Option<&Rc<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
-    Ok(protected(this, "severity"))
+    Ok(field(this, "severity"))
 }
 
 fn get_trace(
@@ -389,15 +559,15 @@ fn to_string(
 fn describe(object: &Rc<Object>) -> Vec<u8> {
     let this = Some(object);
     let mut text = object.class.name().as_bytes().to_vec();
-    let message = display(&protected(this, "message"));
+    let message = display(&field(this, "message"));
     if !message.is_empty() {
         text.extend_from_slice(b": ");
         text.extend_from_slice(&message);
     }
     text.extend_from_slice(b" in ");
-    text.extend_from_slice(&display(&protected(this, "file")));
+    text.extend_from_slice(&display(&field(this, "file")));
     text.push(b':');
-    text.extend_from_slice(&display(&protected(this, "line")));
+    text.extend_from_slice(&display(&field(this, "line")));
     text.extend_from_slice(b"\nStack trace:\n");
     text.extend_from_slice(&trace_as_string(&private(this, "trace")));
     text

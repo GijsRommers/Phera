@@ -255,22 +255,13 @@ impl<'ast> Compiler<'ast> {
 
     /// Resolve a previously emitted control-flow edge to its destination.
     pub(super) fn patch(&mut self, i: usize, to: usize) {
-        if let Some(
-            Instruction::DefaultCheck { passed: t, .. }
-            | Instruction::StaticCheck { initialized: t, .. }
-            | Instruction::Jump(t)
-            | Instruction::Branch { target: t, .. }
-            | Instruction::BranchNull { target: t, .. }
-            | Instruction::BranchNotNull { target: t, .. }
-            | Instruction::GuardBuiltin { call: t, .. }
-            | Instruction::BranchCompare { target: t, .. }
-            | Instruction::BranchCompareInt { target: t, .. }
-            | Instruction::BranchInstanceOf { target: t, .. }
-            | Instruction::BranchDynamicInstanceOf { target: t, .. }
-            | Instruction::IterNext { end: t, .. },
-        ) = self.function.instructions.get_mut(i)
+        if let Some(target) = self
+            .function
+            .instructions
+            .get_mut(i)
+            .and_then(Instruction::target_mut)
         {
-            *t = Target(to)
+            *target = Target(to);
         }
     }
 
