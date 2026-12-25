@@ -2,12 +2,14 @@
 //! forms. Merging appends integer keys and overwrites string keys;
 //! replacing overwrites both.
 
+use std::rc::Rc;
+
 use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
+    Context, FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
+    args,
 };
 
 use super::combine_recursive::combine_pair;
-use super::{IntegerKeys, append_copy};
 use crate::arguments::required_array;
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
@@ -15,6 +17,12 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     ARRAY_REPLACE,
     ARRAY_MERGE_RECURSIVE,
     ARRAY_REPLACE_RECURSIVE,
+];
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("array_merge", array_merge),
+    ("array_replace", array_replace),
 ];
 
 /// What happens when two arrays have the same key.
@@ -38,33 +46,18 @@ const ARRAY_MERGE: FunctionEntry = FunctionEntry::lean(
     array_merge,
 );
 
-fn array_merge(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    if let [Value::Array(a), Value::Array(b)] = arguments {
-        return merge_pair(a, b).map(Value::from);
-    }
-    merge((0..arguments.len()).map(|i| &**required_array(arguments, i))).map(Value::from)
+fn array_merge(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    Ok(Value::Array(PhpArray::merged(arrays(arguments))))
 }
 
-pub fn merge_pair(
-    a: &PhpArray,
-    b: &PhpArray,
-) -> Result<PhpArray, phera_extension_api::NativeError> {
-    if let Some(result) = a.merge_lists(b) {
-        return Ok(result);
-    }
-    merge([a, b])
-}
-
-fn merge<'a>(
-    arrays: impl IntoIterator<Item = &'a PhpArray>,
-) -> Result<PhpArray, phera_extension_api::NativeError> {
-    let mut result = PhpArray::new();
-    for array in arrays {
-        for (key, value) in array.iter() {
-            append_copy(array, &mut result, key, value, IntegerKeys::Renumber)?;
-        }
-    }
-    Ok(result)
+/// The checked array arguments.
+fn arrays(arguments: &[impl args::Slot]) -> impl Iterator<Item = &Rc<PhpArray>> + Clone {
+    arguments
+        .iter()
+        .filter_map(|argument| match argument.argument() {
+            Value::Array(array) => Some(array),
+            _ => None,
+        })
 }
 
 /// `array_replace(array $array, array ...$replacements): array`
@@ -81,14 +74,12 @@ const ARRAY_REPLACE: FunctionEntry = FunctionEntry::lean(
     array_replace,
 );
 
-fn array_replace(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let mut result = (**required_array(arguments, 0)).clone();
-    for index in 1..arguments.len() {
-        for (key, value) in required_array(arguments, index).iter() {
-            result.insert(key, value.clone());
-        }
-    }
-    Ok(Value::from(result))
+fn array_replace(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    let mut arrays = arrays(arguments);
+    let Some(first) = arrays.next() else {
+        return Ok(Value::empty_array());
+    };
+    Ok(Value::from(first.replaced(arrays)))
 }
 
 /// `array_merge_recursive(array ...$arrays): array`: values under the same
@@ -128,6 +119,11 @@ fn array_replace_recursive(context: &mut dyn Context, arguments: &[Value]) -> Na
 }
 
 fn combine(context: &mut dyn Context, arguments: &[Value], collision: Collision) -> NativeResult {
+    if collision == Collision::Merge
+        && let Some(only) = PhpArray::merged_with_empty(arrays(arguments))
+    {
+        return Ok(Value::Array(only));
+    }
     // Replacing starts from a copy of the first array, which keeps its next
     // free integer key; merging starts empty and numbers from 0.
     let (mut result, sources) = match collision {

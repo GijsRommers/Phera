@@ -5,13 +5,18 @@
 //! it tracks quotes, nested `<`, comments, `<?php … ?>` and `<!…>`, and gets
 //! the same answers as PHP for broken markup too.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, args,
+};
 
 use super::buffer;
 
 mod allowlist;
 
 use allowlist::{allowed_tags, permitted};
+
+/// It reads its arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("strip_tags", strip_tags)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[STRIP_TAGS];
 
@@ -24,7 +29,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[STRIP_TAGS];
 /// strip_tags("<p>Hi <b class=x>you</b></p>", "<b>");  // "Hi <b class=x>you</b>"
 /// strip_tags("<p>Hi <b>you</b></p>", ["p"]);          // "<p>Hi you</p>"
 /// ```
-const STRIP_TAGS: FunctionEntry = FunctionEntry::sync(
+const STRIP_TAGS: FunctionEntry = FunctionEntry::lean(
     "strip_tags",
     &[
         Param::new("string", ParamType::String),
@@ -35,14 +40,18 @@ const STRIP_TAGS: FunctionEntry = FunctionEntry::sync(
     strip_tags,
 );
 
-fn strip_tags(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn strip_tags(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     let allowed = allowed_tags(context, arguments)?;
+    // Outside a tag only NUL and `<` do not stay as they are.
+    let Some(start) = memchr::memchr2(b'<', 0, input) else {
+        return Ok(args::value(arguments, 0).clone());
+    };
     let mut stripper = TagStripper {
         input,
         allowed: &allowed,
         output: buffer(input.len())?,
-        tag: buffer(input.len())?,
+        tag: Vec::new(),
         state: State::Text,
         quote: None,
         significant: None,
@@ -50,10 +59,14 @@ fn strip_tags(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
         brackets: 0,
         kind: TagKind::Html,
     };
-    for (cursor, &byte) in input.iter().enumerate() {
+    stripper.output.extend_from_slice(&input[..start]);
+    let mut cursor = start;
+    while let Some(&byte) = input.get(cursor) {
         stripper.consume(cursor, byte);
+        cursor += 1;
+        cursor += stripper.plain(&input[cursor..]);
     }
-    Ok(Value::from(stripper.output))
+    Ok(super::compact(stripper.output))
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +105,26 @@ struct TagStripper<'a> {
 }
 
 impl TagStripper<'_> {
+    /// Handles the bytes at the start of `rest` that change no state, all at
+    /// once, and says how many there were.
+    fn plain(&mut self, rest: &[u8]) -> usize {
+        let mut bytes = rest.iter();
+        let stop = match self.state {
+            State::Text => bytes.position(|byte| matches!(byte, 0 | b'<' | b'>')),
+            State::Tag => {
+                bytes.position(|byte| matches!(byte, 0 | b'<' | b'>' | b'\'' | b'"' | b'!' | b'?'))
+            }
+            _ => return 0,
+        };
+        let length = stop.unwrap_or(rest.len());
+        if matches!(self.state, State::Text) {
+            self.output.extend_from_slice(&rest[..length]);
+        } else if !self.allowed.is_empty() {
+            self.tag.extend_from_slice(&rest[..length]);
+        }
+        length
+    }
+
     /// Dispatch by PHP's lexical state, rather than interpreting HTML structure.
     fn consume(&mut self, cursor: usize, byte: u8) {
         // Before the first byte, PHP's `lc` is NUL.

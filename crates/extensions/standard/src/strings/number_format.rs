@@ -1,11 +1,17 @@
 //! `number_format(1234567.891, 2)` is `"1,234,567.89"`.
 
+use phera_extension_api::value::integer_string;
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpString,
+    Value, args,
 };
 
-use super::{buffer, check_size, decimal::FixedDigits};
+use super::decimal::{FixedDigits, exact_places};
+use super::{Cursor, check_size, filled};
 use crate::math::rounding::{RoundingMode, round_to_places};
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("number_format", number_format)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[NUMBER_FORMAT];
 
@@ -41,7 +47,7 @@ const NUMBER_FORMAT: FunctionEntry = FunctionEntry::lean(
     number_format,
 );
 
-fn number_format(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn number_format(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let places = args::int(arguments, 1).unwrap_or(0);
     if i32::try_from(places).is_err() {
         return Err(NativeError::value_error(
@@ -67,79 +73,87 @@ fn number_format(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
             .saturating_add(point.len())
             .saturating_add(thousands.len().saturating_mul(110)),
     )?;
-    let result = if let Some(integer) = integer {
+    if let Some(integer) = integer {
         let magnitude = rounded_magnitude(integer, places);
-        let whole = integer_digits(magnitude);
-        let fraction = std::iter::repeat_n(b'0', precision);
-        group_thousands(
-            whole,
-            fraction,
+        return grouped(
+            whole_digits(magnitude).as_bytes(),
+            std::iter::repeat_n(b'0', precision),
             integer < 0 && magnitude != 0,
             point,
             thousands,
-        )?
-    } else {
-        if !number.is_finite() {
-            return Ok(Value::from(if number.is_nan() { "nan" } else { "inf" }));
+        );
+    }
+    if !number.is_finite() {
+        return Ok(Value::from(if number.is_nan() { "nan" } else { "inf" }));
+    }
+    let rounded = round_to_places(number.abs(), places, RoundingMode::HalfUp);
+    let negative = number < 0.0 && rounded != 0.0;
+    if let Some((whole, mut fraction)) = exact_places(rounded, precision) {
+        let mut decimals = [b'0'; 16];
+        for digit in decimals[..precision].iter_mut().rev() {
+            *digit = b'0' + (fraction % 10) as u8;
+            fraction /= 10;
         }
-        let rounded = round_to_places(number.abs(), places, RoundingMode::HalfUp);
-        let digits = FixedDigits::new(rounded, precision);
-        group_thousands(
-            digits.whole(),
-            digits.fraction(precision),
-            number < 0.0 && rounded != 0.0,
+        return grouped(
+            whole_digits(whole).as_bytes(),
+            decimals[..precision].iter().copied(),
+            negative,
             point,
             thousands,
-        )?
-    };
-    Ok(Value::from(result))
+        );
+    }
+    let digits = FixedDigits::new(rounded, precision);
+    let whole: Vec<u8> = digits.whole().collect();
+    grouped(
+        &whole,
+        digits.fraction(precision),
+        negative,
+        point,
+        thousands,
+    )
 }
 
-fn group_thousands(
-    whole: impl ExactSizeIterator<Item = u8>,
+fn grouped(
+    whole: &[u8],
     fraction: impl ExactSizeIterator<Item = u8>,
     negative: bool,
     point: &[u8],
     thousands: &[u8],
-) -> Result<Vec<u8>, NativeError> {
-    let whole_length = whole.len();
-    let groups = (whole_length - 1) / 3;
+) -> NativeResult {
+    let groups = (whole.len() - 1) / 3;
     let has_fraction = fraction.len() > 0;
-    let length = whole_length
+    let length = whole
+        .len()
         .saturating_add(groups.saturating_mul(thousands.len()))
         .saturating_add(usize::from(negative))
-        .saturating_add(fraction.len());
-    let mut result = buffer(if has_fraction {
-        length.saturating_add(point.len())
-    } else {
-        length
-    })?;
-    if negative {
-        result.push(b'-');
-    }
-    for (index, digit) in whole.enumerate() {
-        if index > 0 && (whole_length - index).is_multiple_of(3) {
-            result.extend_from_slice(thousands);
+        .saturating_add(fraction.len())
+        .saturating_add(if has_fraction { point.len() } else { 0 });
+    filled(length, |result| {
+        let mut result = Cursor::new(result);
+        if negative {
+            result.push(b'-');
         }
-        result.push(digit);
-    }
-    if has_fraction {
-        result.extend_from_slice(point);
-        result.extend(fraction);
-    }
-    Ok(result)
+        let (first, rest) = whole.split_at(whole.len() - groups * 3);
+        result.extend(first);
+        for group in rest.as_chunks::<3>().0 {
+            result.extend(thousands);
+            result.extend(group);
+        }
+        if has_fraction {
+            result.extend(point);
+            for digit in fraction {
+                result.push(digit);
+            }
+        }
+    })
 }
 
-/// Yield an integer's decimal bytes from its highest place to its units.
-fn integer_digits(mut magnitude: u64) -> impl ExactSizeIterator<Item = u8> {
-    let exponent = magnitude.checked_ilog10().unwrap_or(0);
-    let mut place = 10u64.pow(exponent);
-    (0..exponent as usize + 1).map(move |_| {
-        let digit = (magnitude / place) as u8;
-        magnitude %= place;
-        place /= 10;
-        b'0' + digit
-    })
+/// The decimal digits of an integer's magnitude, up to that of `PHP_INT_MIN`.
+fn whole_digits(magnitude: u64) -> PhpString {
+    match i64::try_from(magnitude) {
+        Ok(number) => integer_string(number),
+        Err(_) => PhpString::from(magnitude.to_string()),
+    }
 }
 
 /// Round an integer half up at a negative number of decimal places.

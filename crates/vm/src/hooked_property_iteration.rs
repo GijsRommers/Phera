@@ -9,7 +9,7 @@ use phera_value::{ArrayKey, Object, Value};
 
 use crate::Vm;
 use crate::access_mode::Binding;
-use crate::calls::frame::IteratorState;
+use crate::calls::frame::{IteratorState, Walked};
 use crate::classes::{
     Class,
     property_hooks::{HookRead, property_error},
@@ -200,18 +200,9 @@ impl Vm {
     ) {
         self.call_stack.current_iterators_mut().insert(
             iterator.0,
-            IteratorState {
-                snapshot: None,
-                traversal: None,
-                traversal_mode: crate::calls::frame::TraversalMode::Value,
-                property_hooks: Some(Box::new(HookedPropertyIterator::new(
-                    object, class, binding,
-                ))),
-                source: None,
-                position: None,
-                started: false,
-                bulk_resume: false,
-            },
+            IteratorState::over(Walked::Hooks(Box::new(HookedPropertyIterator::new(
+                object, class, binding,
+            )))),
         );
     }
 
@@ -222,8 +213,15 @@ impl Vm {
         destination: Reg,
         end: Target,
     ) -> Result<bool, NativeError> {
-        let iterator_state = self.call_stack.current_iterators_mut().get_mut(iterator.0);
-        let Some(mut cursor) = iterator_state.and_then(|state| state.property_hooks.take()) else {
+        let Some(state) = self.call_stack.current_iterators_mut().get_mut(iterator.0) else {
+            return Ok(false);
+        };
+        if !matches!(state.walked, Walked::Hooks(_)) {
+            return Ok(false);
+        }
+        // The cursor is out while a getter runs.
+        let Walked::Hooks(mut cursor) = std::mem::replace(&mut state.walked, Walked::Nothing)
+        else {
             return Ok(false);
         };
         let entry = cursor.next(self, PropertyPurpose::Foreach)?;
@@ -305,7 +303,7 @@ impl Vm {
             self.release_property_reference(reference);
         }
         if let Some(state) = self.call_stack.current_iterators_mut().get_mut(iterator.0) {
-            state.property_hooks = Some(cursor);
+            state.walked = Walked::Hooks(cursor);
         }
     }
 }

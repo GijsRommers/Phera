@@ -25,7 +25,7 @@ impl Vm {
                     .current()
                     .ok_or_else(|| internal_error!("builtin caller frame"))?;
                 if let BuiltinFrame::ArgumentsFrom(first) = operation {
-                    self.argument_array(frame, first as usize)?
+                    frame.arguments_from(first as usize)
                 } else {
                     Value::Int(frame.argument_count() as i64)
                 }

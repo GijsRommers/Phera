@@ -4,7 +4,7 @@
 
 use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
-use super::buffer;
+use super::{Cursor, buffer, filled};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[URLENCODE, RAWURLENCODE, URLDECODE, RAWURLDECODE];
 
@@ -34,7 +34,7 @@ const URLENCODE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn urlencode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    crate::frameless::urlencode(args::bytes(arguments, 0)).map(Value::from)
+    encoded(args::value(arguments, 0), Encoding::Form)
 }
 
 /// `rawurlencode(string $string): string`, for a URL path.
@@ -49,7 +49,7 @@ const RAWURLENCODE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn rawurlencode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    crate::frameless::rawurlencode(args::bytes(arguments, 0)).map(Value::from)
+    encoded(args::value(arguments, 0), Encoding::Raw)
 }
 
 /// `urldecode(string $string): string`
@@ -66,7 +66,7 @@ const URLDECODE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn urldecode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    decode(args::bytes(arguments, 0), Encoding::Form)
+    decode(args::value(arguments, 0), Encoding::Form)
 }
 
 /// `rawurldecode(string $string): string`, which leaves `+` alone.
@@ -81,7 +81,7 @@ const RAWURLDECODE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn rawurldecode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    decode(args::bytes(arguments, 0), Encoding::Raw)
+    decode(args::value(arguments, 0), Encoding::Raw)
 }
 
 pub(crate) fn encode(
@@ -94,26 +94,82 @@ pub(crate) fn encode(
 }
 
 pub(crate) fn encode_into(result: &mut Vec<u8>, string: &[u8], encoding: Encoding) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for &byte in string {
-        if byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.')
-            || (encoding == Encoding::Raw && byte == b'~')
-        {
+        if encoding.keeps(byte) {
             result.push(byte);
         } else if encoding == Encoding::Form && byte == b' ' {
             result.push(b'+');
         } else {
-            result.extend_from_slice(&[
-                b'%',
-                HEX[usize::from(byte >> 4)],
-                HEX[usize::from(byte & 0xf)],
-            ]);
+            result.extend_from_slice(&percent(byte));
         }
     }
 }
 
-fn decode(string: &[u8], encoding: Encoding) -> NativeResult {
+impl Encoding {
+    /// Whether `byte` stands for itself.
+    #[inline(always)]
+    fn keeps(self, byte: u8) -> bool {
+        PLAIN[usize::from(byte)] || (self == Self::Raw && byte == b'~')
+    }
+}
+
+/// The bytes both encodings leave alone.
+const PLAIN: [bool; 256] = {
+    let mut plain = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        plain[byte] =
+            (byte as u8).is_ascii_alphanumeric() || matches!(byte as u8, b'-' | b'_' | b'.');
+        byte += 1;
+    }
+    plain
+};
+
+fn percent(byte: u8) -> [u8; 3] {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    [
+        b'%',
+        HEX[usize::from(byte >> 4)],
+        HEX[usize::from(byte & 0xf)],
+    ]
+}
+
+/// `urlencode()` of a string argument; one that needs no change is returned
+/// as it is.
+fn encoded(string: &Value, encoding: Encoding) -> NativeResult {
+    let bytes = string.as_str_bytes().unwrap_or_default();
+    let kept = bytes.iter().filter(|&&byte| encoding.keeps(byte)).count();
+    if kept == bytes.len() {
+        return Ok(string.clone());
+    }
+    let short = if encoding == Encoding::Form {
+        bytes.iter().filter(|&&byte| byte == b' ').count()
+    } else {
+        0
+    };
+    let length = bytes
+        .len()
+        .saturating_add((bytes.len() - kept - short).saturating_mul(2));
+    filled(length, |result| {
+        let mut result = Cursor::new(result);
+        for &byte in bytes {
+            if encoding.keeps(byte) {
+                result.push(byte);
+            } else if encoding == Encoding::Form && byte == b' ' {
+                result.push(b'+');
+            } else {
+                result.extend(&percent(byte));
+            }
+        }
+    })
+}
+
+fn decode(argument: &Value, encoding: Encoding) -> NativeResult {
+    let string = argument.as_str_bytes().unwrap_or_default();
+    let changes = |byte: &u8| *byte == b'%' || (encoding == Encoding::Form && *byte == b'+');
+    if !string.iter().any(changes) {
+        return Ok(argument.clone());
+    }
     let mut result = buffer(string.len())?;
     let mut cursor = 0;
     while cursor < string.len() {

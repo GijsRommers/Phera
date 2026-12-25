@@ -32,6 +32,7 @@ use std::rc::{Rc, Weak};
 use foldhash::{HashMap, HashMapExt};
 
 use super::{Fork, NativeFork};
+use crate::properties::Number;
 use crate::{Destruction, Object, ObjectIds, PhpArray, Value};
 
 /// An object's contents may stay when it was not written to.
@@ -75,6 +76,9 @@ const OTHERS: u32 = u32::MAX;
 /// minus one; the arrays' nodes follow the objects'.
 pub struct RecyclePlan {
     flags: Box<[u8]>,
+    /// The numbers of the `NUMERIC` objects, by object in `number_spans`.
+    numbers: Box<[Number]>,
+    number_spans: Box<[Span]>,
     /// By node, for objects and then arrays.
     spans: Box<[Span]>,
     /// The nodes that each node refers to, once for each reference.
@@ -91,6 +95,8 @@ pub struct RecyclePlan {
     identities: Box<[u32]>,
     /// The objects that keep attached values, and the maps' objects.
     attached: Box<[(u32, u32)]>,
+    /// The maps' objects of `attached`, once each.
+    maps: Box<[u32]>,
 }
 
 /// Detached from the VM it was made for, and complete again once
@@ -250,6 +256,8 @@ impl RecyclePlan {
         let mut destructors = Vec::new();
         let mut identities = Vec::new();
         let mut attached = Vec::new();
+        let mut numbers = Vec::new();
+        let mut number_spans = vec![Span::default(); objects].into_boxed_slice();
         let mut native_arrays = foldhash::HashSet::default();
         for (index, source) in sources.iter().enumerate() {
             let Some(source) = source else { continue };
@@ -299,9 +307,13 @@ impl RecyclePlan {
             }
             if keeps {
                 flags[index] |= KEEPS;
-            }
-            if props.has_numeric_slots() {
-                flags[index] |= NUMERIC;
+                let start = numbers.len() as u32;
+                numbers.extend(props.numbers());
+                let end = numbers.len() as u32;
+                if start != end {
+                    flags[index] |= NUMERIC;
+                    number_spans[index] = Span { start, end };
+                }
             }
         }
         // Which copied arrays belong to one container that is kept.
@@ -394,8 +406,13 @@ impl RecyclePlan {
         for &edge in &list.edges {
             owners[edge as usize] += 1;
         }
+        let mut maps: Vec<u32> = attached.iter().map(|&(_, map)| map).collect();
+        maps.sort_unstable();
+        maps.dedup();
         Some(Rc::new(Self {
             flags,
+            numbers: numbers.into(),
+            number_spans,
             spans: spans.into(),
             edges: list.edges.into(),
             owners,
@@ -404,6 +421,7 @@ impl RecyclePlan {
             destructors: destructors.into(),
             identities: identities.into(),
             attached: attached.into(),
+            maps: maps.into(),
         }))
     }
 
@@ -420,35 +438,35 @@ impl RecyclePlan {
         if arrays.len() != self.arrays.len() {
             return None;
         }
-        let mut objects = Vec::with_capacity(registry.len());
         let mut emptied = Vec::new();
         let mut owners = self.owners.to_vec();
-        for (index, (slot, &flags)) in registry.iter_mut().zip(&self.flags).enumerate() {
-            // An object of the request can have the id of one that is gone.
-            let object = (flags & PRESENT != 0)
-                .then(|| slot.upgrade())
-                .flatten()
-                .filter(|object| {
-                    object.of_snapshot
-                        && object
-                            .pool
-                            .as_ref()
-                            .is_some_and(|hold| Rc::ptr_eq(&hold.pool, &ids))
-                });
-            let kept = object
-                .as_ref()
-                .is_some_and(|object| flags & KEEPS != 0 && object.is_unchanged(flags));
-            if !kept {
-                self.forget_edges(index, &mut owners);
-                if object.is_some() {
-                    emptied.push(index as u32);
-                }
-            }
-            if object.is_some() {
+        let mut attachments = Vec::with_capacity(self.attached.len());
+        // One pass, since most objects need nothing but this look at them.
+        let slots = registry.iter_mut().zip(&self.flags).enumerate();
+        let objects = slots
+            .map(|(index, (slot, &flags))| {
+                let object = if flags & PRESENT != 0 {
+                    slot.upgrade().filter(|object| object.is_copy_in(&ids))
+                } else {
+                    None
+                };
+                let Some(object) = object else {
+                    self.forget_edges(index, &mut owners);
+                    return None;
+                };
                 *slot = Weak::new();
-            }
-            objects.push(object);
-        }
+                object.destruction.set(Destruction::Never);
+                if !self.is_unchanged(&object, index, flags) {
+                    self.forget_edges(index, &mut owners);
+                    emptied.push(index as u32);
+                } else if flags & ATTACHED != 0
+                    && let Some(list) = object.attachments.take()
+                {
+                    attachments.push((index as u32, list));
+                }
+                Some(object)
+            })
+            .collect();
         let arrays: Vec<_> = arrays.iter().map(Weak::upgrade).collect();
         for (index, array) in arrays.iter().enumerate() {
             if array.is_none() {
@@ -463,10 +481,29 @@ impl RecyclePlan {
             arrays,
             emptied,
             owners,
-            attachments: Vec::new(),
+            attachments,
         };
         graph.empty_changed()?;
         Some(graph)
+    }
+
+    /// Whether an object still has the contents its request started with.
+    #[inline]
+    fn is_unchanged(&self, object: &Object, index: usize, flags: u8) -> bool {
+        flags & KEEPS != 0
+            && object.intact.get()
+            && object
+                .native
+                .try_borrow()
+                .is_ok_and(|native| native.is_some() == (flags & NATIVE != 0))
+            && (flags & NUMERIC == 0 || {
+                let Span { start, end } = self.number_spans[index];
+                let numbers = &self.numbers[start as usize..end as usize];
+                object
+                    .properties
+                    .try_borrow()
+                    .is_ok_and(|properties| properties.has_numbers(numbers))
+            })
     }
 
     fn forget_edges(&self, node: usize, owners: &mut [u32]) {
@@ -478,35 +515,30 @@ impl RecyclePlan {
 }
 
 impl Object {
-    /// Whether an object that the snapshot has with these flags still has
-    /// the contents it was given.
-    fn is_unchanged(&self, flags: u8) -> bool {
-        self.intact.get()
+    /// Whether this is the copy of a snapshot's object in the request of
+    /// `ids`. An object of the request can have the id of one that is gone.
+    #[inline]
+    fn is_copy_in(&self, ids: &Rc<ObjectIds>) -> bool {
+        self.of_snapshot
             && self
-                .native
-                .try_borrow()
-                .is_ok_and(|native| native.is_some() == (flags & NATIVE != 0))
+                .pool
+                .as_ref()
+                .is_some_and(|hold| Rc::ptr_eq(&hold.pool, ids))
     }
 }
 
 impl PreparedGraph {
     fn empty_changed(&mut self) -> Option<()> {
-        let mut last = u32::MAX;
-        for &(index, owner) in &self.plan.attached {
-            if self.emptied.binary_search(&index).is_ok() {
-                continue;
-            }
-            let Some(object) = &self.objects[index as usize] else {
-                continue;
-            };
-            // A map that is gone took its values with it.
-            self.objects[owner as usize].as_ref()?;
-            if index != last
-                && let Some(list) = object.attachments.take()
-            {
-                self.attachments.push((index, list));
-            }
-            last = index;
+        // A map that is gone took its values with it.
+        let is_gone = |map: u32| self.objects[map as usize].is_none();
+        if self.plan.maps.iter().any(|&map| is_gone(map))
+            && self.plan.attached.iter().any(|&(key, map)| {
+                is_gone(map)
+                    && self.objects[key as usize].is_some()
+                    && self.emptied.binary_search(&key).is_err()
+            })
+        {
+            return None;
         }
         for &index in &self.emptied {
             let object = self.objects[index as usize].as_ref()?;
@@ -515,9 +547,6 @@ impl PreparedGraph {
             drop(object.attachments.take());
             drop((properties, native));
             object.intact.set(true);
-        }
-        for object in self.objects.iter().flatten() {
-            object.destruction.set(Destruction::Never);
         }
         Some(())
     }
@@ -597,38 +626,6 @@ fn nested_array(array: &PhpArray, position: u32) -> Option<Rc<PhpArray>> {
     }
 }
 
-impl Fork<'_> {
-    /// The objects of which only a number was changed, which a fast write
-    /// does not record (see [`NUMERIC`]).
-    fn numeric_changes(&self, plan: &RecyclePlan, emptied: &[u32]) -> Vec<u32> {
-        let Some(layout) = self.layout else {
-            return Vec::new();
-        };
-        let mut changed = Vec::new();
-        for (index, &flags) in plan.flags.iter().enumerate() {
-            if flags & (NUMERIC | KEEPS) != NUMERIC | KEEPS {
-                continue;
-            }
-            let (Some(copy), Some(source)) = (
-                &self.object_copies[index],
-                layout.indexed_objects[index]
-                    .as_ref()
-                    .and_then(Weak::upgrade),
-            ) else {
-                continue;
-            };
-            let same = match (copy.properties.try_borrow(), source.properties.try_borrow()) {
-                (Ok(copy), Ok(source)) => copy.numeric_slots_match(&source),
-                _ => false,
-            };
-            if !same && emptied.binary_search(&(index as u32)).is_err() {
-                changed.push(index as u32);
-            }
-        }
-        changed
-    }
-}
-
 impl Drop for PreparedGraph {
     /// The objects refer to each other, so one that is not used again is
     /// taken apart, as a VM does with its objects.
@@ -698,15 +695,6 @@ impl Fork<'_> {
                 && let Some(copy) = &self.object_copies[index as usize]
             {
                 self.identities.insert(original.identity(), copy.identity());
-            }
-        }
-        for index in self.numeric_changes(plan, &prepared.emptied) {
-            if let Some(original) = original(index)
-                && let Some(copy) = self.object_copies[index as usize].clone()
-                && let Ok(source) = original.properties.try_borrow()
-            {
-                let properties = source.fork_with(self);
-                *copy.properties.borrow_mut() = properties;
             }
         }
         for &index in &prepared.emptied {

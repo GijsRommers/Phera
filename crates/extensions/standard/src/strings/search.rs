@@ -6,11 +6,14 @@
 //! than returning `false`. The functions with an `i` fold ASCII case only.
 
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::{CaseSensitivity, find};
 use crate::offsets::{clamped_range, contained_offset};
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("stripos", stripos), ("substr_count", substr_count)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     STRPOS,
@@ -77,7 +80,7 @@ const STRIPOS: FunctionEntry = FunctionEntry::lean(
     stripos,
 );
 
-fn stripos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn stripos(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     crate::frameless::stripos(
         args::bytes(arguments, 0),
         args::bytes(arguments, 1),
@@ -264,7 +267,7 @@ const SUBSTR_COUNT: FunctionEntry = FunctionEntry::lean(
     substr_count,
 );
 
-fn substr_count(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn substr_count(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let needle = args::bytes(arguments, 1);
     if needle.is_empty() {

@@ -61,6 +61,13 @@ pub(super) struct Entry {
     pub value: Option<Value>,
 }
 
+impl Entry {
+    #[inline(always)]
+    pub fn has_string_key(&self) -> bool {
+        !matches!(self.key, ArrayKey::Int(_))
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Storage {
     /// Consecutive integer keys `list_start, list_start + 1, ...` stored without keys.

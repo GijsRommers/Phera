@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, args};
+use phera_extension_api::{ArrayKey, NativeEnv, NativeError, NativeResult, PhpArray, Value, args};
 
 use crate::{calendar::Civil, normalize, zone};
 
@@ -11,7 +11,7 @@ const RADIANS: f64 = PI / 180.0;
 const DEGREES: f64 = 180.0 / PI;
 const REVOLUTION: f64 = 1.0 / 360.0;
 
-pub fn info(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn info(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let timestamp = args::int(arguments, 0).expect("timestamp");
     let latitude = args::float(arguments, 1).expect("latitude");
     let longitude = args::float(arguments, 2).expect("longitude");

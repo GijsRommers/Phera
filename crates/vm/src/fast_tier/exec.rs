@@ -389,12 +389,27 @@ fn move_heap_slow<const DUE: bool>(
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
     free_heap: &mut FreeSlots<DUE>,
-    consts: &[Value],
 ) -> bool {
-    let Some(val) = read_owned_value(TAG_HEAP, src_idx, heap, consts) else {
+    let Some(Some(value)) = heap.get(src_idx as usize) else {
         return false;
     };
-    write_heap(t, v, dst, val, local_count, has_heap, heap, free_heap)
+    if value.is_reference() {
+        return false;
+    }
+    let value = value.clone();
+    // A register that holds a value keeps its slot: only the owner changes.
+    if t[dst] == TAG_HEAP && !free_heap.keeps_slot(heap, v[dst]) {
+        let Some(Some(old)) = heap.get_mut(v[dst] as usize) else {
+            return write_heap(t, v, dst, value, local_count, has_heap, heap, free_heap);
+        };
+        if dst < local_count as usize && old.is_reference() {
+            return false;
+        }
+        *old = value;
+        *has_heap = true;
+        return true;
+    }
+    write_heap(t, v, dst, value, local_count, has_heap, heap, free_heap)
 }
 
 #[inline(never)]
@@ -3221,7 +3236,6 @@ pub(crate) fn run_fast<const DUE: bool>(
                         &mut cur_has_heap,
                         heap,
                         free_heap,
-                        cur_oop.consts,
                     ) {
                         break 'frame_loop;
                     }

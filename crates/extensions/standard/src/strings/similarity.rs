@@ -3,10 +3,13 @@
 //! levenshtein.c and soundex.c.
 
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::{buffer, check_size};
+
+/// It reads its arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("levenshtein", levenshtein)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[SIMILAR_TEXT, LEVENSHTEIN, SOUNDEX];
 
@@ -119,7 +122,7 @@ const LEVENSHTEIN: FunctionEntry = FunctionEntry::lean(
     levenshtein,
 );
 
-fn levenshtein(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn levenshtein(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let mut left = args::bytes(arguments, 0);
     let mut right = args::bytes(arguments, 1);
     let insert = args::int(arguments, 2).unwrap_or(1);

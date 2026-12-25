@@ -8,14 +8,11 @@
 use phera_extension_api::NativeError;
 
 use crate::constants::{PATH_REQUIRED, QUERY_REQUIRED};
-use crate::options::Options;
+use crate::options::{Flags, Options};
 use crate::{domain, ip, sanitize};
 
 pub fn valid(input: &[u8], options: &Options) -> Result<bool, NativeError> {
-    if !input.iter().copied().all(sanitize::url_byte) {
-        return Ok(false);
-    }
-    let Ok(text) = std::str::from_utf8(input) else {
+    let Some(text) = url_text(input) else {
         return Ok(false);
     };
     let parser = options.string("uri_parser_class");
@@ -41,11 +38,21 @@ pub fn valid(input: &[u8], options: &Options) -> Result<bool, NativeError> {
         Some(_) => return Err(options.invalid("\"uri_parser_class\" option has invalid value")),
     };
 
-    Ok(components.is_some_and(|parts| {
-        (parts.host || parts.host_optional)
-            && (parts.path || !options.flags.has(PATH_REQUIRED))
-            && (parts.query || !options.flags.has(QUERY_REQUIRED))
-    }))
+    Ok(components.is_some_and(|parts| parts.satisfy(options.flags)))
+}
+
+/// [`valid`] without options.
+pub fn plain(input: &[u8], flags: Flags) -> bool {
+    url_text(input)
+        .and_then(legacy)
+        .is_some_and(|parts| parts.satisfy(flags))
+}
+
+fn url_text(input: &[u8]) -> Option<&str> {
+    if !input.iter().copied().all(sanitize::url_byte) {
+        return None;
+    }
+    std::str::from_utf8(input).ok()
 }
 
 struct Components {
@@ -53,6 +60,14 @@ struct Components {
     path: bool,
     query: bool,
     host_optional: bool,
+}
+
+impl Components {
+    fn satisfy(&self, flags: Flags) -> bool {
+        (self.host || self.host_optional)
+            && (self.path || !flags.has(PATH_REQUIRED))
+            && (self.query || !flags.has(QUERY_REQUIRED))
+    }
 }
 
 fn optional_host(scheme: &str) -> bool {

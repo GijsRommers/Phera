@@ -23,12 +23,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{BuiltinUnary, Instruction, IterId, PathBase, PathId, Reg, Target};
-use phera_value::{ArrayKey, Value};
+use phera_value::Value;
 
-use crate::AccessPath;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_places::as_reference;
-use crate::calls::frame::{Frame, IteratorState, TraversalMode};
+use crate::calls::frame::{Frame, IteratorState, Walked};
 use crate::fast::{ScalarStep, duplicate, scalar_step};
 use crate::fast_values::value_step_on_window;
 use crate::typed_references::{dissolve, is_sole, release_property_reference};
@@ -342,19 +341,9 @@ impl Machine<'_> {
         }
         self.registers
             .put(position.frame.base() + subject.index(), reference);
-        self.stack.current_iterators_mut().insert(
-            iterator.0,
-            IteratorState {
-                snapshot: None,
-                traversal: None,
-                traversal_mode: TraversalMode::Value,
-                property_hooks: None,
-                source: Some(AccessPath::local(subject)),
-                position: None,
-                started: false,
-                bulk_resume: false,
-            },
-        );
+        self.stack
+            .current_iterators_mut()
+            .insert(iterator.0, IteratorState::over(Walked::Reference(subject)));
         Step::Switched(position.ip)
     }
 
@@ -382,10 +371,7 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        if state.traversal.is_some() || state.property_hooks.is_some() {
-            return Step::Slow;
-        }
-        let Some(subject) = state.source.as_ref().and_then(AccessPath::local_register) else {
+        let Walked::Reference(subject) = state.walked else {
             return Step::Slow;
         };
         let subject = base + subject.index();
@@ -399,30 +385,20 @@ impl Machine<'_> {
             let Value::Array(array) = &mut *held else {
                 return Step::Slow;
             };
-            let next = match (state.started, state.position) {
-                (true, Some(at)) => array.next_position(at),
-                (true, None) => None,
-                (false, _) => array.first_position(),
-            };
-            state.started = true;
-            state.position = next;
-            next.and_then(|at| {
-                let (key, element) = Rc::make_mut(array).entry_at_mut(at)?;
+            let position = array.live_from(state.next);
+            state.next = position.map_or(IteratorState::END, |position| position + 1);
+            position.and_then(|position| {
+                let (key, element) = Rc::make_mut(array).entry_at_mut(position)?;
                 Some((key, as_reference(element)))
             })
         };
         let Some((element_key, element)) = entry else {
-            state.source = None;
+            state.walked = Walked::Nothing;
             self.release_register(subject);
             return Step::Done(end.index());
         };
         if let Some(key) = key {
-            let element_key = match element_key {
-                ArrayKey::Int(integer) => Value::Int(integer),
-                ArrayKey::Interned(string) => Value::InternedStr(string),
-                ArrayKey::String(string) => Value::String(string),
-            };
-            self.registers.put(base + key.index(), element_key);
+            self.registers.put(base + key.index(), element_key.into());
         }
         self.registers.put(base + value.index(), element);
         Step::Done(position.ip)
@@ -433,12 +409,11 @@ impl Machine<'_> {
         let Some(iterators) = self.stack.current_iterators_present() else {
             return Step::Slow;
         };
-        let Some(subject) = iterators.get_mut(iterator.0).and_then(|state| {
-            if state.traversal.is_some() || state.property_hooks.is_some() {
-                return None;
-            }
-            state.source.as_ref()?.local_register()
-        }) else {
+        let Some(&mut IteratorState {
+            walked: Walked::Reference(subject),
+            ..
+        }) = iterators.get_mut(iterator.0)
+        else {
             return Step::Slow;
         };
         iterators.remove(&iterator.0);

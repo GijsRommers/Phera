@@ -25,6 +25,11 @@ impl<'a> Reader<'a> {
         self.offset
     }
 
+    /// Whether a string is next.
+    pub fn at_string(&self) -> bool {
+        matches!(self.input.get(self.offset), Some(b's' | b'S'))
+    }
+
     pub fn take_diagnostic(&mut self) -> Option<Diagnostic> {
         self.diagnostic.take()
     }

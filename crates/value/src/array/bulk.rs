@@ -1,9 +1,11 @@
 //! Operations on whole ranges of integer-keyed arrays. A packed array can
 //! start at a nonzero key and can contain holes left by unset.
 
+use super::storage::{Entry, OrderedMap};
 use super::{ArrayKey, PhpArray, Storage};
 use crate::Value;
 use std::ops::Range;
+use std::rc::Rc;
 
 impl PhpArray {
     /// The start key and slots when ordinal and physical positions agree.
@@ -39,7 +41,6 @@ impl PhpArray {
     /// when the sorted integer keys happen to be consecutive. The caller
     /// supplies a permutation of this array's live physical positions.
     pub fn reordered(&self, positions: impl Iterator<Item = usize>) -> Self {
-        use super::storage::{Entry, OrderedMap};
         let entries = positions
             .map(|pos| {
                 let (key, value) = self.entry_at(pos).expect("live sort position");
@@ -55,6 +56,44 @@ impl PhpArray {
             has_next_free: self.has_next_free,
             ..Self::default()
         }
+    }
+
+    /// Puts the live entries in the order of `positions`, a permutation of
+    /// their physical positions, as [`PhpArray::reordered`] does, or with
+    /// `renumber` as a list. The entries move: an array with one owner is
+    /// sorted without touching the reference count of any element.
+    pub fn reorder(&mut self, positions: impl ExactSizeIterator<Item = usize>, renumber: bool) {
+        let start = self.list_start;
+        let mut old = std::mem::take(&mut self.storage);
+        let count = positions.len();
+        let mut take = |position: usize| match &mut old {
+            Storage::List(slots) => (
+                ArrayKey::Int(super::storage::list_key(start, position)),
+                slots[position].take(),
+            ),
+            Storage::Map(map) => {
+                let entry = &mut map.entries[position];
+                let key = std::mem::replace(&mut entry.key, ArrayKey::Int(0));
+                (key, entry.value.take())
+            }
+        };
+        if renumber {
+            let mut slots = Vec::with_capacity(count);
+            slots.extend(positions.map(|position| take(position).1));
+            *self = Self::from_list_slots(slots);
+            return;
+        }
+        let mut entries = Vec::with_capacity(count);
+        entries.extend(positions.map(|position| {
+            let (key, value) = take(position);
+            Entry { key, value }
+        }));
+        *self = Self {
+            storage: Storage::Map(OrderedMap::new(entries)),
+            next_free: self.next_free,
+            has_next_free: self.has_next_free,
+            ..Self::default()
+        };
     }
 
     /// Copy a dense run with consecutive output keys. The first key must
@@ -78,21 +117,147 @@ impl PhpArray {
         })
     }
 
-    /// Integer keys are renumbered, so no key or index needs to be copied.
-    /// Preserve real aliases while separating sole-owner reference cells.
-    pub fn merge_lists(&self, other: &Self) -> Option<Self> {
-        let (_, left) = self.dense_slots()?;
-        let (_, right) = other.dense_slots()?;
-        if left.is_empty() && other.list_start == 0 {
-            return Some(other.clone());
+    /// `array_merge()`: the entries of all arrays in order, integer keys
+    /// renumbered from 0 and a string key's later value in its first place.
+    /// A sole-owner reference cell becomes its value in the copy. As in PHP,
+    /// two arrays of which one is empty give the other one itself, with its
+    /// internal pointer, when its keys stay as they are.
+    pub fn merged<'a>(arrays: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Rc<Self> {
+        let total = arrays.clone().map(|array| array.len()).sum();
+        if total == 0 {
+            return Self::empty_rc();
         }
-        if right.is_empty() && self.list_start == 0 {
-            return Some(self.clone());
+        if let Some(only) = Self::merged_with_empty(arrays.clone()) {
+            return only;
         }
-        let mut slots = Vec::with_capacity(left.len() + right.len());
-        slots.extend(left.iter().map(|slot| self.copy_slot(slot)));
-        slots.extend(right.iter().map(|slot| other.copy_slot(slot)));
-        Some(Self::from_list_slots(slots))
+        let mut slots = Vec::with_capacity(total);
+        let mut arrays = arrays;
+        // Without a string key so far, the result is a list.
+        while let Some(array) = arrays.next() {
+            match &array.storage {
+                Storage::List(values) if array.dead == 0 => {
+                    slots.extend(values.iter().map(|slot| array.copy_slot(slot)));
+                }
+                Storage::List(values) => {
+                    slots.extend(
+                        values
+                            .iter()
+                            .filter(|slot| slot.is_some())
+                            .map(|slot| array.copy_slot(slot)),
+                    );
+                }
+                Storage::Map(map) if !map.entries.iter().any(Entry::has_string_key) => {
+                    slots.extend(
+                        map.entries
+                            .iter()
+                            .filter(|entry| entry.value.is_some())
+                            .map(|entry| array.copy_slot(&entry.value)),
+                    );
+                }
+                Storage::Map(_) => return Rc::new(Self::merged_map(slots, total, array, arrays)),
+            }
+        }
+        Rc::new(Self::from_list_slots(slots))
+    }
+
+    /// The other of two arrays of which one is empty, when a merge would not
+    /// change its keys.
+    pub fn merged_with_empty<'a>(
+        mut arrays: impl Iterator<Item = &'a Rc<Self>>,
+    ) -> Option<Rc<Self>> {
+        let (first, second) = (arrays.next()?, arrays.next()?);
+        if arrays.next().is_some() {
+            return None;
+        }
+        let other = match (first.is_empty(), second.is_empty()) {
+            (true, false) => second,
+            (false, true) => first,
+            _ => return None,
+        };
+        other.keeps_its_keys_in_a_merge().then(|| Rc::clone(other))
+    }
+
+    /// Whether renumbering this array's integer keys would change nothing.
+    /// Holes after the last value are none to PHP, which shortens the array
+    /// when its last value is unset.
+    fn keeps_its_keys_in_a_merge(&self) -> bool {
+        match &self.storage {
+            Storage::List(values) => {
+                self.list_start == 0
+                    && (self.dead == 0 || values[..self.len()].iter().all(Option::is_some))
+            }
+            Storage::Map(map) => map
+                .entries
+                .iter()
+                .all(|entry| entry.value.is_none() || entry.has_string_key()),
+        }
+    }
+
+    /// The rest of [`PhpArray::merged`] from `first`, the first array with
+    /// a string key, on; `slots` holds what came before it. Room for all
+    /// entries is made once.
+    fn merged_map<'a>(
+        slots: Vec<Option<Value>>,
+        total: usize,
+        first: &'a Rc<Self>,
+        rest: impl Iterator<Item = &'a Rc<Self>>,
+    ) -> Self {
+        let mut result = OrderedMap::with_capacity(total);
+        let mut next = 0;
+        for value in slots.into_iter().flatten() {
+            result.append(ArrayKey::Int(next), value);
+            next += 1;
+        }
+        // The keys of one array differ, so the first array with string keys
+        // is appended without looking for them.
+        let mut appending = true;
+        for array in std::iter::once(first).chain(rest) {
+            match &array.storage {
+                Storage::List(values) => {
+                    for value in values.iter().flatten() {
+                        result.append(ArrayKey::Int(next), array.copy_element(value));
+                        next += 1;
+                    }
+                }
+                Storage::Map(map) => {
+                    for entry in &map.entries {
+                        let Some(value) = &entry.value else { continue };
+                        let value = array.copy_element(value);
+                        if !entry.has_string_key() {
+                            result.append(ArrayKey::Int(next), value);
+                            next += 1;
+                        } else if appending {
+                            result.append(entry.key.clone(), value);
+                        } else {
+                            result.insert(entry.key.clone(), value);
+                        }
+                    }
+                }
+            }
+            appending = false;
+        }
+        Self {
+            storage: Storage::Map(result),
+            next_free: next,
+            has_next_free: next > 0,
+            ..Self::default()
+        }
+    }
+
+    /// `array_replace()`: a copy of this array in which each entry of
+    /// `others`, in order, replaces the value of its key or is added.
+    pub fn replaced<'a>(&self, others: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Self {
+        let mut result = self.clone();
+        if let Storage::Map(map) = &mut result.storage {
+            map.entries
+                .reserve(others.clone().map(|other| other.len()).sum());
+        }
+        for other in others {
+            for (key, value) in other.iter() {
+                result.insert(key, other.copy_element(value));
+            }
+        }
+        result
     }
 
     /// `array_pad()` of a list, which keeps every reference, also one that

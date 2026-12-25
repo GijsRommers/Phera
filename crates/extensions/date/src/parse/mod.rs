@@ -11,15 +11,15 @@ mod time;
 pub(crate) mod token;
 mod words;
 
-use phera_extension_api::{Context, NativeResult, Value, args};
+use phera_extension_api::{NativeEnv, NativeResult, Value, args};
 use scan::{Cursor, offer};
 use state::State;
 use token::Action;
 
-pub fn date_parse(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn date_parse(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(parse(args::bytes(arguments, 0)).array())
 }
-pub fn strtotime(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn strtotime(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     let base = args::int(arguments, 1).unwrap_or_else(crate::functions::now);
     Ok(

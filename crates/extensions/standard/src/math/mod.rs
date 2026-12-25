@@ -26,6 +26,9 @@ pub(crate) fn register(registry: &mut Registry) {
     for entry in modules.into_iter().flatten() {
         registry.function(*entry);
     }
+    for functions in [base::IN_PLACE, misc::IN_PLACE, rounding::IN_PLACE] {
+        registry.read_in_place(functions);
+    }
 }
 
 /// `function` of a function's one float argument, as a PHP float.

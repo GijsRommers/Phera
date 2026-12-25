@@ -1010,7 +1010,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         self.machine
             .code
             .cache(function.0)
-            .known_constant(constant.index(), self.machine.constant_epoch)
+            .known_constant(constant.index(), self.machine.constants.epoch())
     }
 
     /// `Foo::class`, `self::class`, `static::class`, `parent::class`.

@@ -8,7 +8,6 @@ use crate::{
     flags::CaptureFlags,
     matches::{self, Subject},
     replace,
-    scan::Scanner,
 };
 pub use crate::{errors::Error, settings::Settings};
 use phera_extension_api::{PhpArray, PhpString};
@@ -63,40 +62,32 @@ pub(crate) fn single(
     capture: bool,
     retry: bool,
 ) -> Result<(bool, Option<PhpArray>), Error> {
-    if capture {
-        // Only the first match is observed. No retry state is needed, even
-        // for an empty match. Return the scratch buffer on every outcome.
-        crate::scan::Cursor::validate(compiled, subject.bytes, position)?;
-        let mut locations = compiled.take_locations();
-        let found = compiled
-            .regex
-            .captures_read_at(&mut locations, subject.bytes, position);
-        let result = match found {
-            Ok(Some(m)) if m.end() < m.start() => Err(Error::Internal),
-            Ok(Some(m)) => {
-                let mark = compiled.marks.as_deref().and_then(|marks| {
-                    marks.find(subject.bytes, position, false, (m.start(), m.end()))
-                });
-                Ok((
-                    true,
-                    Some(matches::row_array(
-                        subject, &locations, compiled, flags, mark,
-                    )),
-                ))
-            }
-            Ok(None) => Ok((false, None)),
-            Err(error) => Err(error.into()),
-        };
-        compiled.put_back_locations(locations);
-        result
-    } else {
-        let mut scanner = Scanner::new(compiled, subject.bytes, position);
-        let count = scanner.count_up_to(1)?;
-        if retry {
-            scanner.check_empty_retry()?;
+    // Only the first match is observed. No scan state is needed, even for
+    // an empty match. Return the scratch buffer on every outcome.
+    crate::scan::Cursor::validate(compiled, subject.bytes, position)?;
+    let mut locations = compiled.take_locations();
+    let found = compiled
+        .regex
+        .captures_read_at(&mut locations, subject.bytes, position)
+        .map(|found| found.map(|found| (found.start(), found.end())));
+    let result = match found {
+        Ok(Some((start, end))) if end < start => Err(Error::Internal),
+        Ok(Some(span)) if capture => {
+            let mark = compiled
+                .marks
+                .as_deref()
+                .and_then(|marks| marks.find(subject.bytes, position, false, span));
+            let row = matches::row_array(subject, &locations, compiled, flags, mark);
+            Ok((true, Some(row)))
         }
-        Ok((count != 0, None))
-    }
+        Ok(Some((start, end))) if retry && start == end => compiled
+            .check_retry(subject.bytes, end)
+            .map(|()| (true, None)),
+        Ok(found) => Ok((found.is_some(), None)),
+        Err(error) => Err(error.into()),
+    };
+    compiled.put_back_locations(locations);
+    result
 }
 
 /// None reuses the subject. Count is incremented even on partial failure.
