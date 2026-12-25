@@ -41,7 +41,24 @@ impl Vm {
                             None => continue,
                         }
                     }
-                    Some(_) => return Err(internal_error!("a return out of a range")),
+                    // A built-in with callbacks that the loop started: this
+                    // frame called it, so it goes on here once that is done.
+                    Some(HandedBack::NativeLoop(turn)) => {
+                        self.continue_native_loop(turn)?;
+                        if self.native_loop_waits() {
+                            return Ok(Some(BatchExit::Handlers));
+                        }
+                        if self.destructors_due() {
+                            return Ok(Some(BatchExit::Destructors));
+                        }
+                        if self.pending_callbacks || self.generator_releases_pending() {
+                            return Ok(Some(BatchExit::Handlers));
+                        }
+                        continue;
+                    }
+                    Some(HandedBack::Native(_)) => {
+                        return Err(internal_error!("a return out of a range"));
+                    }
                     None => {
                         *work = 0;
                         return Ok(Some(BatchExit::Yield));
