@@ -1500,18 +1500,7 @@ pub(crate) fn value(constant: &Constant) -> Value {
         Constant::Array(entries) => {
             let mut array = PhpArray::new();
             for (key, constant) in entries {
-                let value = value(constant);
-                match key {
-                    phera_bytecode::ConstantKey::Next => {
-                        let _ = array.push(value);
-                    }
-                    phera_bytecode::ConstantKey::Int(key) => {
-                        array.insert(phera_value::ArrayKey::Int(*key), value);
-                    }
-                    phera_bytecode::ConstantKey::String(key) => {
-                        array.insert(phera_value::ArrayKey::interned(key), value);
-                    }
-                }
+                insert_literal(&mut array, key, value(constant));
             }
             Value::Array(Rc::new(array))
         }
@@ -1519,6 +1508,25 @@ pub(crate) fn value(constant: &Constant) -> Value {
         Constant::Int(value) => Value::Int(*value),
         Constant::Float(value) => Value::Float(*value),
         Constant::String(value) => Value::interned(value),
+    }
+}
+
+/// Adds an element under a key the compiler accepted for a constant array.
+pub(crate) fn insert_literal(
+    array: &mut PhpArray,
+    key: &phera_bytecode::ConstantKey,
+    value: Value,
+) {
+    match key {
+        phera_bytecode::ConstantKey::Next => {
+            let _ = array.push(value);
+        }
+        phera_bytecode::ConstantKey::Int(key) => {
+            array.insert(phera_value::ArrayKey::Int(*key), value);
+        }
+        phera_bytecode::ConstantKey::String(key) => {
+            array.insert(phera_value::ArrayKey::interned(key), value);
+        }
     }
 }
 

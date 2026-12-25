@@ -78,6 +78,10 @@ impl ConstantValue {
     }
 }
 
+pub(crate) fn bytecode_constant(constant: &ir::Constant) -> Constant {
+    ConstantValue::from_ir(constant).to_bytecode()
+}
+
 impl Tables<'_> {
     pub(crate) fn literal_array(&mut self, values: Vec<Constant>) -> ConstId {
         let index = ConstId(self.unit.constants.len() as u32);

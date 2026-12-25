@@ -59,6 +59,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     })
                 })
                 .with_reading_direct(literal_arguments)
+                .with_quiet(quiet_arguments)
                 .returning("array"),
                 MethodEntry::public_async("newInstance", &[], instantiate)
                     .with_ready(instantiate_ready)
@@ -430,20 +431,39 @@ async fn argument_value(context: &mut dyn Context, argument: &AttributeValue) ->
     }
 }
 
-/// Literal arguments need only a fresh PHP array. An expression can run PHP,
-/// so leave the entire list to the evaluator on encountering one.
+/// Literal arguments need only a fresh PHP array.
 fn literal_arguments(object: &Object, args: &[Option<Value>]) -> Option<Value> {
     if !args.is_empty() {
         return None;
     }
+    known_arguments(object, |_| None)
+}
+
+/// The same with the expressions that this request found to be literals.
+fn quiet_arguments(
+    env: &mut dyn MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    _: &[Option<Value>],
+) -> Option<Value> {
+    known_arguments(this?, |initializer| env.initializer_literal(initializer))
+}
+
+/// Any other expression can run PHP, so leave the entire list to the
+/// evaluator on encountering one.
+fn known_arguments<'a>(
+    object: &Object,
+    literal: impl Fn(&Initializer) -> Option<&'a Value>,
+) -> Option<Value> {
     let native = object.native.try_borrow().ok()?;
     let attribute = native.as_ref()?.downcast_ref::<ReflectedAttribute>()?;
     let mut result = PhpArray::with_capacity(attribute.info.arguments.len());
     for (name, value) in &attribute.info.arguments {
-        let AttributeValue::Literal(value) = value else {
-            return None;
+        let value = match value {
+            AttributeValue::Literal(value) => value.clone(),
+            AttributeValue::Expression(initializer) => literal(initializer)?.clone(),
         };
-        append_argument(&mut result, name.as_deref(), value.clone()).ok()?;
+        append_argument(&mut result, name.as_deref(), value).ok()?;
     }
     Some(result.into())
 }
