@@ -144,7 +144,7 @@ impl Vm {
                 self.warn(format!(
                     "Failed to set memory limit to {number} bytes (Current memory usage is {current} bytes)"
                 ));
-                return Ok(false);
+                return false;
             }
         }
         true

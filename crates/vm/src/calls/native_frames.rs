@@ -116,13 +116,15 @@ impl Vm {
         arguments: NativeArguments,
     ) -> NativeResult {
         if let Err(error) = &result {
+            let function_name = match &frame {
+                NativeFrame::Function(name) => Some(*name),
+                _ => None,
+            };
             self.record_native_failure(error, frame, arguments.as_slice());
             if self.call_stack.memory.is_exceeded() {
-                let error = match frame {
-                    NativeFrame::Function(name) => {
-                        self.memory_native_error(name, arguments.as_slice())
-                    }
-                    _ => self.memory_error(),
+                let error = match function_name {
+                    Some(name) => self.memory_native_error(name, arguments.as_slice()),
+                    None => self.memory_error(),
                 };
                 if let NativeArguments::Many(arguments) = arguments {
                     self.call_stack.recycle_native_arguments(arguments);
