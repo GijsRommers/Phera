@@ -162,3 +162,24 @@ pub(super) fn needs_copy(value: &Value) -> bool {
 fn address(array: &Rc<PhpArray>) -> usize {
     Rc::as_ptr(array) as usize
 }
+
+/// Nested arrays deeper than this are taken to hold something with identity.
+const MAX_DEPTH: usize = 64;
+
+/// Whether an array holds nothing with identity, also in nested arrays.
+/// `known` remembers the answers by address.
+pub(super) fn is_pure(array: &PhpArray, known: &mut HashMap<usize, bool>, depth: usize) -> bool {
+    depth < MAX_DEPTH
+        && array.values().all(|value| match value {
+            Value::Object(_) | Value::Reference(_) | Value::Resource(_) => false,
+            Value::Array(child) => match known.get(&address(child)) {
+                Some(&pure) => pure,
+                None => {
+                    let pure = is_pure(child, known, depth + 1);
+                    known.insert(address(child), pure);
+                    pure
+                }
+            },
+            _ => true,
+        })
+}

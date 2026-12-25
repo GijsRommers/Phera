@@ -226,9 +226,10 @@ mod tests {
         let first = make_unit("<?php echo 1;", "first.php");
         let second = make_unit("<?php echo 2;", "second.php");
         let trait_names = code.trait_method_names();
+        let classes = crate::Vm::new(Default::default()).classes;
         let first_main = code.load(&first);
         code.record_hot(first_main);
-        code.rollback_to_snapshot(0, 0, &trait_names, false);
+        code.rollback_to_snapshot(0, 0, &trait_names, (0, false), &classes, false);
         let second_main = code.load(&second);
         assert_eq!(first_main, second_main);
         code.record_hot(second_main);
