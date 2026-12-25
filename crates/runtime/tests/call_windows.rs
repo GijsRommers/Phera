@@ -68,3 +68,8 @@ fn arguments_are_the_values_php_passes() {
 fn abandoned_calls_and_loops_release_in_order() {
     check("loops");
 }
+
+#[test]
+fn calls_leave_destructors_where_they_were() {
+    check("destructors");
+}

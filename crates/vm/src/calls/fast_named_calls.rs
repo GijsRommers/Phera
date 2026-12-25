@@ -23,7 +23,6 @@ use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::pending::{LinkedFunction, prepare_general};
-use crate::calls::php_windows::push_php_call;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
 use crate::code_table::FunctionIndex;
@@ -66,23 +65,13 @@ impl Machine<'_> {
 
         match call {
             NamedCall::Php(function) => {
-                if !GUARDED {
-                    return self.enter_with_sends(
-                        position,
-                        function,
-                        CallKind::Function,
-                        None,
-                        None,
-                    );
-                }
-                push_php_call(
-                    self.code,
-                    (self.stack, self.registers),
+                return self.enter_with_sends::<GUARDED>(
+                    position,
                     function,
                     CallKind::Function,
-                    [],
+                    None,
+                    None,
                 );
-                return self.continue_call::<GUARDED>(position, true);
             }
             // A lean record (see `calls::native_calls`).
             NamedCall::Native(id, slots) => {
