@@ -11,7 +11,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeResult, Param, ParamType, Registry, Value, args,
+    FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::codec::{decode, encode, hex_byte};
@@ -20,12 +20,12 @@ use crate::state::Settings;
 use crate::text::encode_result;
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_encode_mimeheader",
         MB_ENCODE_MIMEHEADER,
         mb_encode_mimeheader,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_decode_mimeheader",
         MB_DECODE_MIMEHEADER,
         mb_decode_mimeheader,
@@ -124,7 +124,7 @@ const MB_ENCODE_MIMEHEADER: &[Param] = &[
 /// ?string $transfer_encoding = null, string $newline = "\r\n", int $indent = 0): string`:
 /// plain ASCII stays as it is; from the word with the first other byte on,
 /// the rest is encoded and folded into lines.
-fn mb_encode_mimeheader(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_encode_mimeheader(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let settings = ctx.state().slot_or_default::<Settings>().clone();
     // Without a charset or a scheme, the language's mail defaults decide.
     let mail = settings.language.mail();
@@ -206,7 +206,7 @@ const MB_DECODE_MIMEHEADER: &[Param] = &[Param::new("string", ParamType::String)
 /// `mb_decode_mimeheader(string $string): string`: into the internal
 /// encoding, with folded lines joined and the space between two encoded
 /// words dropped.
-fn mb_decode_mimeheader(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_decode_mimeheader(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let target = ctx.state().slot_or_default::<Settings>().internal;
     let points = decode_header(args::bytes(a, 0));
     Ok(Value::from(encode_result(ctx, &points, target)))

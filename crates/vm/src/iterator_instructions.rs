@@ -34,7 +34,7 @@ impl Vm {
                 .is_some_and(|slot| slot.is_none())
         {
             self.set(subject, Value::Null);
-            self.iter_start_reference(iterator, crate::AccessPath::local(subject))?;
+            self.iter_start_reference(iterator, subject)?;
             return Ok(true);
         }
         if let phera_value::Value::Object(ref object) = value {
@@ -55,7 +55,7 @@ impl Vm {
         drop(value);
         let reference = self.reference(&place)?;
         self.set(subject, reference);
-        self.iter_start_reference(iterator, crate::AccessPath::local(subject))?;
+        self.iter_start_reference(iterator, subject)?;
         Ok(true)
     }
 
@@ -91,7 +91,7 @@ impl Vm {
             }
         }
         self.set(subject, value);
-        self.iter_start_reference(iterator, crate::AccessPath::local(subject))
+        self.iter_start_reference(iterator, subject)
     }
 
     /// Implements PHP IterEnd semantics outside the dispatch loop.

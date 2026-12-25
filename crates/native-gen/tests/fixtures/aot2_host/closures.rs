@@ -1594,29 +1594,29 @@ pub fn aot2_u0_f20_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Va
         let site: u32 = 'd: {
             r0 = box_int(rt, r0.to_raw_int());
             r3 = Aot2Val::UNDEF;
-            let mut t19 = [r0, r1, r3];
-            let t20 = bridge(rt, &AOT2_U0_F20, 0, this, 3, 3, &[0, 1, 3], &mut t19, &[r0]);
-            r0 = t19[0];
-            r1 = t19[1];
-            r3 = t19[2];
-            let t21 = match t20 {
-                Aot2Exit::Return(t21) => t21,
+            let mut t20 = [r0, r1, r3];
+            let t21 = bridge(rt, &AOT2_U0_F20, 0, this, 3, 3, &[0, 1, 3], &mut t20, &[r0]);
+            r0 = t20[0];
+            r1 = t20[1];
+            r3 = t20[2];
+            let t22 = match t21 {
+                Aot2Exit::Return(t22) => t22,
                 exit => break 'x (0, exit)
             };
             r2 = r3;
             r3 = own(rt, r2);
             r4 = Aot2Val::raw_int(3);
-            let t22 = {
-                let t23 = box_int(rt, r4.to_raw_int());
-                let t24 = slow_value(rt, &AOT2_U0_F20, 1, this, r3, &[t23], &[r0]);
-                drop_ref(rt, t23);
-                t24
+            let t23 = {
+                let t24 = box_int(rt, r4.to_raw_int());
+                let t25 = slow_value(rt, &AOT2_U0_F20, 1, this, r3, &[t24], &[r0]);
+                drop_ref(rt, t24);
+                t25
             };
-            let t25 = match t22 {
-                Aot2Exit::Return(t25) => t25,
+            let t26 = match t23 {
+                Aot2Exit::Return(t26) => t26,
                 exit => break 'x (1, exit)
             };
-            r4 = t25;
+            r4 = t26;
             if !release(rt, r3) {
                 break 'd 2;
             }
@@ -1624,46 +1624,47 @@ pub fn aot2_u0_f20_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Va
                 break 'd 3;
             }
             r5 = Aot2Val::UNDEF;
-            let mut t26 = [r0, r1, r5];
-            let t27 = bridge(rt, &AOT2_U0_F20, 4, this, 14, 3, &[0, 1, 5], &mut t26, &[r0]);
-            r0 = t26[0];
-            r1 = t26[1];
-            r5 = t26[2];
-            let t28 = match t27 {
-                Aot2Exit::Return(t28) => t28,
+            let mut t27 = [r0, r1, r5];
+            let t28 = bridge(rt, &AOT2_U0_F20, 4, this, 14, 3, &[0, 1, 5], &mut t27, &[r0]);
+            r0 = t27[0];
+            r1 = t27[1];
+            r5 = t27[2];
+            let t29 = match t28 {
+                Aot2Exit::Return(t29) => t29,
                 exit => break 'x (4, exit)
             };
-            let t29 = {
-                let t30 = rt.constant(13);
-                let t31 = slow_function(rt, &AOT2_U0_F20, 5, this, &[r5, t30], &[r0]);
-                drop_ref(rt, t30);
-                t31
+            let t30 = {
+                let t31 = rt.constant(13);
+                let t32 = slow_function(rt, &AOT2_U0_F20, 5, this, &[r5, t31], &[r0]);
+                drop_ref(rt, t31);
+                t32
             };
-            let t32 = match t29 {
-                Aot2Exit::Return(t32) => t32,
+            let t33 = match t30 {
+                Aot2Exit::Return(t33) => t33,
                 exit => break 'x (5, exit)
             };
-            r6 = t32;
-            // native
-            let t33 = {
-                slow_function(rt, &AOT2_U0_F20, 6, this, &[r6], &[r0])
+            r6 = t33;
+            // tried
+            let t34 = {
+                let t35 = rt.call_frameless_1(21, r6, 1);
+                if t35.declined() { slow_function(rt, &AOT2_U0_F20, 6, this, &[r6], &[r0]) } else { Aot2Exit::Return(t35.val()) }
             };
-            let t34 = match t33 {
-                Aot2Exit::Return(t34) => t34,
+            let t36 = match t34 {
+                Aot2Exit::Return(t36) => t36,
                 exit => break 'x (6, exit)
             };
-            r5 = t34;
-            let t35 = add(rt, r4, r5);
-            if t35.declined() {
+            r5 = t36;
+            let t37 = add(rt, r4, r5);
+            if t37.declined() {
                 break 'd 7;
             }
             if !release(rt, r4) {
-                let _ = release(rt, t35.val());
+                let _ = release(rt, t37.val());
                 break 'd 7;
             }
-            r4 = t35.val();
-            let t36 = Aot2Exit::Return(r4);
-            break 'x (8, t36);
+            r4 = t37.val();
+            let t38 = Aot2Exit::Return(r4);
+            break 'x (8, t38);
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -3327,7 +3328,7 @@ pub fn aot2_u0_f43_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
             r5 = Aot2Val(0xfffb830000203c20);
             // tried
             let t46 = {
-                let t47 = rt.call_frameless_2(48, r5, r6, 2);
+                let t47 = rt.call_frameless_2(52, r5, r6, 2);
                 if t47.declined() { slow_function(rt, &AOT2_U0_F43, 10, this, &[r5, r6], &[r0]) } else { Aot2Exit::Return(t47.val()) }
             };
             let t48 = match t46 {
@@ -4604,7 +4605,7 @@ pub fn aot2_u0_f0_l260<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                         r62 = Aot2Val(0xfffb81000000002c);
                         // tried
                         let t762 = {
-                            let t763 = rt.call_frameless_2(48, r62, r63, 2);
+                            let t763 = rt.call_frameless_2(52, r62, r63, 2);
                             if t763.declined() { slow_function(rt, &AOT2_U0_F0_L260, 5, this, &[r62, r63], &[]) } else { Aot2Exit::Return(t763.val()) }
                         };
                         let t764 = match t762 {
@@ -4659,7 +4660,7 @@ pub fn aot2_u0_f0_l260<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                         };
                         r63 = t772;
                         r62 = Aot2Val(0xfffb81000000002c);
-                        let t773 = rt.call_frameless_2(48, r62, r63, 2);
+                        let t773 = rt.call_frameless_2(52, r62, r63, 2);
                         if t773.declined() {
                             break 'd 10;
                         }
@@ -5826,6 +5827,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -5839,9 +5841,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -5870,6 +5874,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -5892,6 +5897,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",

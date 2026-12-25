@@ -3,8 +3,11 @@
 
 use phera_extension_api::value::power_of_two_digits;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("fpow", fpow)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     DECHEX,
@@ -71,13 +74,13 @@ fn decoct(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 /// hexdec("0xff"); // 255
 /// hexdec("fg");  // 15, with a deprecation for the "g"
 /// ```
-const HEXDEC: FunctionEntry = FunctionEntry::sync(
+const HEXDEC: FunctionEntry = FunctionEntry::lean(
     "hexdec",
     &[Param::new("hex_string", ParamType::String)],
     hexdec,
 );
 
-fn hexdec(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hexdec(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(parse(context, args::bytes(arguments, 0), 16))
 }
 
@@ -87,13 +90,13 @@ fn hexdec(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// bindec("101"); // 5
 /// ```
-const BINDEC: FunctionEntry = FunctionEntry::sync(
+const BINDEC: FunctionEntry = FunctionEntry::lean(
     "bindec",
     &[Param::new("binary_string", ParamType::String)],
     bindec,
 );
 
-fn bindec(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn bindec(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(parse(context, args::bytes(arguments, 0), 2))
 }
 
@@ -103,13 +106,13 @@ fn bindec(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// octdec("777"); // 511
 /// ```
-const OCTDEC: FunctionEntry = FunctionEntry::sync(
+const OCTDEC: FunctionEntry = FunctionEntry::lean(
     "octdec",
     &[Param::new("octal_string", ParamType::String)],
     octdec,
 );
 
-fn octdec(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn octdec(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(parse(context, args::bytes(arguments, 0), 8))
 }
 
@@ -120,7 +123,7 @@ fn octdec(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// ```php
 /// base_convert("ff", 16, 2); // "11111111"
 /// ```
-const BASE_CONVERT: FunctionEntry = FunctionEntry::sync(
+const BASE_CONVERT: FunctionEntry = FunctionEntry::lean(
     "base_convert",
     &[
         Param::new("num", ParamType::String),
@@ -145,7 +148,7 @@ const FPOW: FunctionEntry = FunctionEntry::lean(
     fpow,
 );
 
-fn fpow(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn fpow(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let base = args::float(arguments, 0).unwrap_or_default();
     let exponent = args::float(arguments, 1).unwrap_or_default();
     Ok(Value::Float(base.powf(exponent)))
@@ -200,7 +203,7 @@ fn integer_digits(number: u64, base: u64) -> String {
 
 /// Invalid characters are skipped but cause one deprecation per conversion.
 /// Overflow intentionally switches to floating arithmetic, matching the runtime.
-fn parse(context: &mut dyn Context, string: &[u8], base: i64) -> Value {
+fn parse(context: &mut dyn NativeEnv, string: &[u8], base: i64) -> Value {
     let string = strip_prefix(string, base);
     let mut number = ParsedNumber::Integer(0);
     let mut invalid = false;
@@ -223,7 +226,7 @@ fn parse(context: &mut dyn Context, string: &[u8], base: i64) -> Value {
 }
 
 /// Overflow uses floating radix division, intentionally retaining PHP precision loss.
-fn base_convert(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn base_convert(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let from = args::int(arguments, 1).unwrap_or_default();
     let to = args::int(arguments, 2).unwrap_or_default();
     for (base, index, name) in [(from, 2, "from_base"), (to, 3, "to_base")] {

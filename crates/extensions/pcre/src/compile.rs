@@ -9,6 +9,7 @@
 //! The source PCRE2 compiles is the pattern body after `transform`, with
 //! PHP's match limits put in front of it as `(*LIMIT_...)` directives.
 
+use crate::errors::Error;
 use crate::mark::Marks;
 use crate::settings::Settings;
 use crate::transform::{self, Source};
@@ -79,6 +80,15 @@ impl Compiled {
             .get_or_init(|| self.builder.build(&self.retry_source))
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// Runs the retry that would follow an empty match at `position`, for
+    /// its error only. `preg_match` without `$matches` does this in PHP: a
+    /// backtrack limit hit there makes it return false.
+    pub(crate) fn check_retry(&self, subject: &[u8], position: usize) -> Result<(), Error> {
+        let retry = self.retry()?;
+        retry.captures_read_at(&mut retry.capture_locations(), subject, position)?;
+        Ok(())
     }
 }
 

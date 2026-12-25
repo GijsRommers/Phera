@@ -6,10 +6,10 @@ pub(crate) mod result;
 mod text;
 pub(crate) mod zone;
 
-use phera_extension_api::{Context, NativeError, NativeResult, Value, args};
+use phera_extension_api::{NativeEnv, NativeError, NativeResult, Value, args};
 use result::Parsed;
 
-pub fn function(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn function(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 1);
     if input.contains(&0) {
         return Err(NativeError::value_error(

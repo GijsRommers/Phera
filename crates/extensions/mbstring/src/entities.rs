@@ -10,19 +10,19 @@
 //! ```
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::text::{decode_argument, encode_result};
 use crate::{ENCODING, STRING};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_encode_numericentity",
         MB_ENCODE_NUMERICENTITY,
         mb_encode_numericentity,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_decode_numericentity",
         MB_DECODE_NUMERICENTITY,
         mb_decode_numericentity,
@@ -40,7 +40,7 @@ const MB_ENCODE_NUMERICENTITY: &[Param] = &[
 
 /// `mb_encode_numericentity(string $string, array $map, ?string $encoding = null,
 /// bool $hex = false): string`
-fn mb_encode_numericentity(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_encode_numericentity(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let function = "mb_encode_numericentity";
     let ranges = ranges(a, function)?;
     let (points, encoding) = decode_argument(ctx, a, 2, function)?;
@@ -69,7 +69,7 @@ const MB_DECODE_NUMERICENTITY: &[Param] = &[STRING, MAP, ENCODING];
 
 /// `mb_decode_numericentity(string $string, array $map, ?string $encoding = null): string`:
 /// an entity is decoded when the number minus a range's offset falls in it.
-fn mb_decode_numericentity(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_decode_numericentity(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let function = "mb_decode_numericentity";
     let ranges = ranges(a, function)?;
     let (points, encoding) = decode_argument(ctx, a, 2, function)?;

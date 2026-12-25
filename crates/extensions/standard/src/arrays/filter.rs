@@ -1,6 +1,6 @@
 //! `array_filter` and `array_reduce`.
 
-use phera_extension_api::value::cast_to_bool;
+use phera_extension_api::value::{cast_to_bool, to_bool};
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray, Registry, Value,
     args,
@@ -23,6 +23,29 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
         ] => Some(array_filter_truthy),
         _ => None,
     });
+    registry.register_quiet("array_filter", |_, slots| match slots {
+        [Some(Value::Array(array))] | [Some(Value::Array(array)), Some(Value::Null)] => {
+            filter_plain(array)
+        }
+        _ => None,
+    });
+}
+
+/// The truthy entries of an array whose values say so by themselves:
+/// `None` when one is an object, a reference or NAN, which warns.
+fn filter_plain(array: &PhpArray) -> Option<Value> {
+    let mut result = array.with_capacity_like(array.len().min(8));
+    for (key, value) in array.iter() {
+        match value {
+            Value::Object(_) | Value::Reference(_) => return None,
+            Value::Double(number) if number.get().is_nan() => return None,
+            value if to_bool(value) => {
+                result.insert(key, value.clone());
+            }
+            _ => {}
+        }
+    }
+    Some(Value::from(result))
 }
 
 fn array_filter_truthy(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {

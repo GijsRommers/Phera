@@ -5,7 +5,9 @@
 //! encodings and how PHP steps over invalid bytes in each are in
 //! [`encoding`].
 
-use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, Value, args,
+};
 
 use super::buffer;
 use super::url::hex_digit;
@@ -20,6 +22,13 @@ mod options;
 
 use encoding::{Decoded, Encoding};
 use options::{Document, InvalidInput, Options};
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("htmlspecialchars", htmlspecialchars),
+    ("htmlspecialchars_decode", htmlspecialchars_decode),
+    ("html_entity_decode", decode::html_entity_decode),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     HTMLSPECIALCHARS,
@@ -68,13 +77,13 @@ enum SubstituteEntities {
     All,
 }
 
-fn htmlspecialchars(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn htmlspecialchars(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     encode(context, arguments, SubstituteEntities::Special)
 }
 
 fn encode(
     context: &mut dyn NativeEnv,
-    arguments: &[Value],
+    arguments: &[impl args::Slot],
     entities: SubstituteEntities,
 ) -> NativeResult {
     let function = match entities {
@@ -102,18 +111,13 @@ fn encode(
         full = false;
     }
     let double_encode = args::bool(arguments, 3).unwrap_or(true);
-    // Fast path: a pure-ASCII string with no bytes the flags would escape,
-    // under UTF-8 with double_encode and without ENT_DISALLOWED, is returned
-    // unchanged. Every byte is a valid one-byte UTF-8 character, no entity
-    // pre-exists to preserve, and no disallowed code point can appear.
+    // Text that is valid UTF-8 has no byte to replace but the special ones.
     if !full
-        && double_encode
         && !options.replace_disallowed
         && matches!(encoding, Encoding::Utf8)
-        && string.is_ascii()
-        && !has_special_bytes(string, options)
+        && std::str::from_utf8(string).is_ok()
     {
-        return Ok(arguments[0].clone());
+        return escape_text(args::value(arguments, 0), string, options, double_encode);
     }
     let table = full
         .then(|| self::entities::translation(options.document, options.document != Document::Xml1));
@@ -167,15 +171,76 @@ fn encode(
     Ok(Value::from(result))
 }
 
-/// Whether any byte in `string` would be escaped or otherwise transformed
-/// under these options. Used by the zero-allocation fast path: when no byte
-/// qualifies, the input is returned as-is.
-fn has_special_bytes(string: &[u8], options: Options) -> bool {
-    string.iter().any(|&byte| match byte {
-        b'&' | b'<' | b'>' => true,
-        b'"' | b'\'' => options.quotes.includes(byte),
-        _ => false,
-    })
+/// The bytes [`escape`] turns into an entity: always, or as a double or a
+/// single quote.
+const SPECIAL: [u8; 256] = {
+    let mut special = [0; 256];
+    special[b'&' as usize] = 1;
+    special[b'<' as usize] = 1;
+    special[b'>' as usize] = 1;
+    special[b'"' as usize] = 2;
+    special[b'\'' as usize] = 4;
+    special
+};
+
+/// How many bytes at the start of `string` are surely not in [`SPECIAL`]:
+/// whole blocks, each tested at once.
+fn clean_prefix(string: &[u8]) -> usize {
+    let (blocks, _) = string.as_chunks::<16>();
+    let clean = blocks.iter().take_while(|block| {
+        block.iter().fold(true, |clean, &byte| {
+            clean
+                & (byte != b'&')
+                & (byte != b'<')
+                & (byte != b'>')
+                & (byte != b'"')
+                & (byte != b'\'')
+        })
+    });
+    clean.count() * 16
+}
+
+/// `htmlspecialchars` of `string`, the bytes of `text`, when it is valid in
+/// its encoding: the text between two special characters is copied whole,
+/// and a text without any is returned as it is.
+fn escape_text(text: &Value, string: &[u8], options: Options, double_encode: bool) -> NativeResult {
+    let mut wanted = 1;
+    for (quote, class) in [(b'"', 2), (b'\'', 4)] {
+        if options.quotes.includes(quote) {
+            wanted |= class;
+        }
+    }
+    let mut result = Vec::new();
+    let mut copied = 0;
+    let clean = clean_prefix(string);
+    for (at, &byte) in (clean..).zip(&string[clean..]) {
+        if SPECIAL[usize::from(byte)] & wanted == 0 {
+            continue;
+        }
+        if byte == b'&'
+            && !double_encode
+            && entity_at(&string[at..]).is_some_and(|entity| is_valid_entity(entity, options))
+        {
+            // The rest of the entity has no special character.
+            continue;
+        }
+        let Some(entity) = escape(byte, options) else {
+            continue;
+        };
+        if result.capacity() == 0 {
+            result = buffer(string.len().saturating_add(32))?;
+        }
+        super::reserve(&mut result, at - copied + entity.len())?;
+        result.extend_from_slice(&string[copied..at]);
+        result.extend_from_slice(entity);
+        copied = at + 1;
+    }
+    if copied == 0 {
+        return Ok(text.clone());
+    }
+    super::reserve(&mut result, string.len() - copied)?;
+    result.extend_from_slice(&string[copied..]);
+    Ok(Value::from(result))
 }
 
 /// The entity a special character becomes, if it is one. HTML 4.01 has no
@@ -214,13 +279,13 @@ const HTMLSPECIALCHARS_DECODE: FunctionEntry = FunctionEntry::lean(
     htmlspecialchars_decode,
 );
 
-fn htmlspecialchars_decode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn htmlspecialchars_decode(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let options = Options::from_flags(args::int(arguments, 1).unwrap_or(DEFAULT_FLAGS));
     // Fast path: without an ampersand no entity can start, so the string is
     // returned unchanged.
     if !string.contains(&b'&') {
-        return Ok(arguments[0].clone());
+        return Ok(args::value(arguments, 0).clone());
     }
     let mut result = buffer(string.len())?;
     let mut cursor = 0;
@@ -240,11 +305,14 @@ fn htmlspecialchars_decode(_: &mut dyn NativeEnv, arguments: &[Value]) -> Native
     Ok(Value::from(result))
 }
 
-/// The name of an entity at the start of `rest`, between `&` and `;`.
+/// The name of an entity at the start of `rest`, between `&` and `;`:
+/// letters, digits and `#`, which is all that any entity has.
 fn entity_at(rest: &[u8]) -> Option<&[u8]> {
     let name = rest.strip_prefix(b"&")?;
-    let end = name.iter().position(|&byte| byte == b';')?;
-    Some(&name[..end])
+    let end = name
+        .iter()
+        .position(|&byte| !byte.is_ascii_alphanumeric() && byte != b'#')?;
+    (name[end] == b';').then(|| &name[..end])
 }
 
 /// The code point of a numeric entity name such as `#39` or `#x27`; no

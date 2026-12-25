@@ -6,10 +6,21 @@ use std::f64::consts::{E, PI};
 
 use phera_extension_api::value;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    Context, FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value,
+    args,
 };
 
 use super::of_float;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("fdiv", fdiv),
+    ("fmod", fmod),
+    ("hypot", hypot),
+    ("atan2", atan2),
+    ("intdiv", intdiv),
+    ("log", log),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     IS_NAN,
@@ -29,7 +40,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
 ];
 
 /// The two float arguments of `fdiv`, `fmod`, `hypot` and `atan2`.
-fn two_floats(arguments: &[Value]) -> (f64, f64) {
+fn two_floats(arguments: &[impl args::Slot]) -> (f64, f64) {
     (
         args::float(arguments, 0).unwrap_or_default(),
         args::float(arguments, 1).unwrap_or_default(),
@@ -108,7 +119,7 @@ const FDIV: FunctionEntry = FunctionEntry::lean(
     fdiv,
 );
 
-fn fdiv(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn fdiv(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let (dividend, divisor) = two_floats(arguments);
     Ok(Value::Float(dividend / divisor))
 }
@@ -128,7 +139,7 @@ const FMOD: FunctionEntry = FunctionEntry::lean(
     fmod,
 );
 
-fn fmod(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn fmod(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let (dividend, divisor) = two_floats(arguments);
     Ok(Value::Float(dividend % divisor))
 }
@@ -144,7 +155,7 @@ const HYPOT: FunctionEntry = FunctionEntry::lean(
     hypot,
 );
 
-fn hypot(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn hypot(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let (x, y) = two_floats(arguments);
     Ok(Value::Float(x.hypot(y)))
 }
@@ -159,7 +170,7 @@ const ATAN2: FunctionEntry = FunctionEntry::lean(
     atan2,
 );
 
-fn atan2(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn atan2(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let (y, x) = two_floats(arguments);
     Ok(Value::Float(y.atan2(x)))
 }
@@ -204,7 +215,7 @@ const INTDIV: FunctionEntry = FunctionEntry::lean(
     intdiv,
 );
 
-fn intdiv(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn intdiv(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let number = args::int(arguments, 0).unwrap_or_default();
     let divisor = args::int(arguments, 1).unwrap_or_default();
     if divisor == 0 {
@@ -272,7 +283,7 @@ const LOG: FunctionEntry = FunctionEntry::lean(
     log,
 );
 
-fn log(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn log(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let number = args::float(arguments, 0).unwrap_or_default();
     let base = args::float(arguments, 1).unwrap_or(E);
     if base <= 0.0 {

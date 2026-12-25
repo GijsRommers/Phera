@@ -5,11 +5,14 @@
 //! range_values.rs; this file checks the arguments in PHP's order.
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, args,
 };
 
 use super::range_endpoint::{ByteMeaning, Endpoint, NumberKind, endpoint, error};
 use super::range_values::{RangeKind, RangeValues};
+
+/// It reads its arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("range", range)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[RANGE];
 
@@ -26,7 +29,7 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[RANGE];
 /// range("a", "e", 2); // ["a", "c", "e"]
 /// range(0, 1, 0.25);  // [0.0, 0.25, 0.5, 0.75, 1.0]
 /// ```
-const RANGE: FunctionEntry = FunctionEntry::sync(
+const RANGE: FunctionEntry = FunctionEntry::lean(
     "range",
     &[
         Param::new("start", ParamType::StringOrNumber),
@@ -37,7 +40,7 @@ const RANGE: FunctionEntry = FunctionEntry::sync(
 );
 
 /// A negative step is valid only for a decreasing or constant range.
-fn range(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn range(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let step = Step::parse(arguments)?;
     let mut start = endpoint(context, args::value(arguments, 0), 1, "start")?;
     let mut end = endpoint(context, args::value(arguments, 1), 2, "end")?;
@@ -70,7 +73,7 @@ pub(super) struct Step {
 
 impl Step {
     /// Validate the step before coercing endpoints, matching PHP's diagnostic order.
-    fn parse(arguments: &[Value]) -> Result<Self, NativeError> {
+    fn parse(arguments: &[impl args::Slot]) -> Result<Self, NativeError> {
         let signed_step = args::float(arguments, 2).unwrap_or(1.0);
         if !signed_step.is_finite() {
             return Err(error(
@@ -114,7 +117,7 @@ impl Step {
 
 /// Mixed character and numeric endpoints warn before numeric range validation.
 fn reconcile_endpoints(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     start: &mut Endpoint,
     end: &mut Endpoint,
     step: &Step,

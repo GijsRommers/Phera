@@ -36,7 +36,7 @@ use super::program::Kind;
 use crate::Vm;
 use crate::calls::call_view::CallView;
 use crate::calls::execution_loop::BatchExit;
-use crate::calls::frame::{Frame, IteratorState, TraversalMode};
+use crate::calls::frame::{Frame, IteratorState};
 use crate::calls::frame_extras::FrameExtras;
 use crate::calls::pending::php_window;
 use crate::calls::prepared_call::{CallDetails, CallKind, PreparedCall};
@@ -482,14 +482,12 @@ impl Vm {
             let held = if Heap::is_iterator(value) {
                 match heap.take_iter(value) {
                     Some(iter) => Held::Loop(IteratorState {
-                        snapshot: Some(iter.array),
-                        traversal: None,
-                        traversal_mode: TraversalMode::Value,
-                        property_hooks: None,
-                        source: None,
-                        position: iter.current,
-                        started: iter.started,
-                        bulk_resume: false,
+                        next: match (iter.started, iter.current) {
+                            (false, _) => 0,
+                            (true, Some(current)) => current + 1,
+                            (true, None) => IteratorState::END,
+                        },
+                        ..IteratorState::over_array(iter.array)
                     }),
                     None => continue,
                 }

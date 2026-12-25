@@ -54,21 +54,6 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Runs the retry that would follow an empty match, for its error only.
-    /// `preg_match` without `$matches` does this in PHP: a backtrack limit
-    /// hit there makes it return false.
-    pub(crate) fn check_empty_retry(&mut self) -> Result<(), Error> {
-        let cursor = &mut self.cursor;
-        if cursor.after_empty {
-            let retry = self.compiled.retry()?;
-            let locations = cursor
-                .retry_locations
-                .get_or_insert_with(|| retry.capture_locations());
-            retry.captures_read_at(locations, self.subject, cursor.position)?;
-        }
-        Ok(())
-    }
-
     /// Counts matches without copying capture positions into Rust vectors.
     pub(crate) fn count_up_to(&mut self, limit: usize) -> Result<usize, Error> {
         std::iter::from_fn(|| self.next_with(|_, _, _, _| ()))

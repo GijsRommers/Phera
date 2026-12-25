@@ -31,7 +31,7 @@ use std::collections::HashMap;
 
 use iconv_native::ConvertError;
 pub(super) use phera_extension_api::IconvFailure as Failure;
-use phera_extension_api::{Context, NativeError};
+use phera_extension_api::{NativeEnv, NativeError};
 
 use crate::codec::{self, BAD};
 use crate::encoding::{ByteOrder, Encoding, Family, read_u32};
@@ -64,7 +64,7 @@ fn convert_with_platform_ignore(bytes: &[u8], from: &str, to: &str) -> Result<Ve
 }
 
 /// PHP's warning for an unknown encoding, its notice for bad input.
-pub fn report(ctx: &mut dyn Context, failure: Failure, from: &str, to: &str, function: &str) {
+pub fn report(ctx: &mut dyn NativeEnv, failure: Failure, from: &str, to: &str, function: &str) {
     match failure {
         Failure::UnknownConversion => ctx.warning(format!(
             "{function}(): Wrong encoding, conversion from \"{from}\" to \"{to}\" is not allowed"
@@ -80,7 +80,7 @@ pub fn report(ctx: &mut dyn Context, failure: Failure, from: &str, to: &str, fun
 
 /// Converts with PHP's diagnostics, and `None` after one.
 pub fn convert(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     bytes: &[u8],
     from: &str,
     to: &str,
@@ -98,7 +98,7 @@ const OFF_THREAD_BYTES: usize = 64 * 1024;
 
 /// [`convert`] for a string that may be large.
 pub async fn convert_text(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     bytes: &[u8],
     from: &str,
     to: &str,
@@ -119,7 +119,7 @@ pub async fn convert_text(
 
 /// The code points of `bytes`, through UCS-4LE.
 pub fn code_points(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     bytes: &[u8],
     encoding: &str,
     function: &str,

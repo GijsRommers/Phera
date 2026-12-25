@@ -1,7 +1,7 @@
 //! Endpoint coercion for php-src ext/standard/array.c: PHP_FUNCTION(range).
 
 use phera_extension_api::value::{NumVal, parse_numeric};
-use phera_extension_api::{Context, NativeError, Value};
+use phera_extension_api::{NativeEnv, NativeError, Value};
 
 #[derive(Clone, Copy)]
 pub(super) enum NumberKind {
@@ -29,7 +29,7 @@ pub(super) fn error(number: usize, name: &str, message: &str) -> NativeError {
 
 /// Numeric single-byte strings can denote either digits or characters.
 pub(super) fn endpoint(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     value: &Value,
     number: usize,
     name: &str,
@@ -84,7 +84,7 @@ pub(super) fn endpoint(
 
 /// Numeric single-byte strings remain ambiguous until both endpoints are known.
 fn parse_string(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     bytes: &[u8],
     number: usize,
     name: &str,

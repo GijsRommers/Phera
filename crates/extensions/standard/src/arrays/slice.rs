@@ -1,12 +1,18 @@
 //! `array_slice([1, 2, 3, 4], 1, 2)` is `[2, 3]`; `array_reverse` too.
 
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use super::{IntegerKeys, append_copy};
 use crate::arguments::required_array;
 use crate::offsets::clamped_range;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("array_slice", array_slice),
+    ("array_reverse", array_reverse),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[ARRAY_SLICE, ARRAY_REVERSE];
 
@@ -33,7 +39,7 @@ const ARRAY_SLICE: FunctionEntry = FunctionEntry::lean(
     array_slice,
 );
 
-fn array_slice(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_slice(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     slice(
         required_array(arguments, 0),
         args::int(arguments, 1).unwrap_or_default(),
@@ -63,7 +69,7 @@ pub fn slice(
         }
     }
     let keys = IntegerKeys::preserve_if(preserve);
-    let mut result = PhpArray::with_capacity(range.len());
+    let mut result = array.with_capacity_like(range.len());
     if !range.is_empty()
         && let Some(position) = array.position_at(range.start)
     {
@@ -89,7 +95,7 @@ const ARRAY_REVERSE: FunctionEntry = FunctionEntry::lean(
     array_reverse,
 );
 
-fn array_reverse(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_reverse(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     reverse(
         required_array(arguments, 0),
         args::bool(arguments, 1).unwrap_or(false),
@@ -113,7 +119,7 @@ pub fn reverse(
         return Ok(PhpArray::from_values(values, array.len()));
     }
     let keys = IntegerKeys::preserve_if(preserve);
-    let mut result = PhpArray::with_capacity(array.len());
+    let mut result = array.with_capacity_like(array.len());
     for (key, value) in (0..array.end_position())
         .rev()
         .filter_map(|pos| array.entry_at(pos))

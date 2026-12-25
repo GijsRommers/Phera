@@ -4,8 +4,11 @@ use std::cmp::Ordering;
 
 use phera_extension_api::Value;
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, args,
 };
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("version_compare", version_compare)];
 
 pub(crate) const ENTRY: FunctionEntry = FunctionEntry::lean(
     "version_compare",
@@ -19,14 +22,14 @@ pub(crate) const ENTRY: FunctionEntry = FunctionEntry::lean(
     version_compare,
 );
 
-fn version_compare(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn version_compare(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let left = args::string(arguments, 0);
     let right = args::string(arguments, 1);
     let comparison = compare(
         left.map_or(b"".as_slice(), |value| value.as_bytes()),
         right.map_or(b"".as_slice(), |value| value.as_bytes()),
     );
-    let Some(operator) = arguments.get(2).and_then(Value::as_str_bytes) else {
+    let Some(operator) = args::value(arguments, 2).as_str_bytes() else {
         return Ok(Value::Int(i64::from(comparison as i8)));
     };
     Ok(Value::Bool(match operator {

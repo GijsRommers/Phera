@@ -1,14 +1,14 @@
 //! `htmlentities('fjord & é', ENT_HTML5)` returns `"&fjlig;ord &amp; &eacute;"`.
 //! Named HTML5 entities may cover two consecutive Unicode characters.
 
-use phera_extension_api::{Context, FunctionEntry, NativeResult, Value};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Value};
 
 use super::{Decoded, ENCODE, Encoding, Options, SubstituteEntities, encode, entities::Entity};
 
 pub(super) const HTMLENTITIES: FunctionEntry =
-    FunctionEntry::sync("htmlentities", ENCODE, htmlentities);
+    FunctionEntry::lean("htmlentities", ENCODE, htmlentities);
 
-fn htmlentities(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn htmlentities(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     encode(context, arguments, SubstituteEntities::All)
 }
 

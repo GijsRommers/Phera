@@ -6,8 +6,8 @@
 use std::borrow::Cow;
 
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param, ParamType,
-    Registry, Value, args, write_after_diagnostics,
+    Context, FunctionEntry, LeanPair, LocalFuture, NativeEnv, NativeError, NativeResult, Param,
+    ParamType, Registry, Value, args, write_after_diagnostics,
 };
 
 mod parser;
@@ -19,8 +19,9 @@ pub use self::render::render;
 
 pub(super) fn register(registry: &mut Registry) {
     registry.register_lean_selector("sprintf", |slots| {
-        scalar_arguments(slots).then_some(|context, arguments| {
-            format_lean(context, arguments, "sprintf", Values::Arguments)
+        scalar_arguments(slots).then_some(LeanPair {
+            values: sprintf_lean,
+            window: sprintf_lean,
         })
     });
     registry.register_sync_selector("printf", |slots| {
@@ -40,8 +41,9 @@ pub(super) fn register(registry: &mut Registry) {
         })
     });
     registry.register_lean_selector("vsprintf", |slots| {
-        scalar_array(slots).then_some(|context, arguments| {
-            format_lean(context, arguments, "vsprintf", Values::Array)
+        scalar_array(slots).then_some(LeanPair {
+            values: vsprintf_lean,
+            window: vsprintf_lean,
         })
     });
     registry.register_sync_selector("vprintf", |slots| {
@@ -232,23 +234,49 @@ fn format_sync(
     Ok(destination.finish(context, formatter.result))
 }
 
+fn sprintf_lean(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    let format = args::bytes(arguments, 0);
+    format_lean(
+        context,
+        format,
+        &arguments[1..],
+        "sprintf",
+        Values::Arguments,
+    )
+}
+
+fn vsprintf_lean(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    let format = args::bytes(arguments, 0);
+    let values = crate::arguments::required_array(arguments, 1);
+    match values.dense_slots() {
+        // A list without holes is read where it is.
+        Some((_, slots)) if slots.len() == values.len() => {
+            format_lean(context, format, slots, "vsprintf", Values::Array)
+        }
+        _ => {
+            let values: Vec<Value> = values.values().cloned().collect();
+            format_lean(context, format, &values, "vsprintf", Values::Array)
+        }
+    }
+}
+
 /// `format_sync` for a function that returns the string (`sprintf`,
 /// `vsprintf`): its scalar values need nothing of the runtime but the
 /// diagnostics, so it is a lean body.
 fn format_lean(
     context: &mut dyn NativeEnv,
-    arguments: &[Value],
+    format: &[u8],
+    values: &[impl args::Slot],
     function: &str,
     source: Values,
 ) -> NativeResult {
-    let values = format_values(arguments, source);
     if let Some(result) = crate::frameless::sprintf(
-        args::bytes(arguments, 0),
-        values.iter().map(crate::frameless::FormatArg::from),
+        format,
+        (0..values.len()).map(|index| args::value(values, index).into()),
     ) {
         return Ok(Value::String(result));
     }
-    let mut formatter = Formatter::new(args::bytes(arguments, 0), &values)?;
+    let mut formatter = Formatter::new(format, values)?;
     if formatter.advance(context, function, source)?.is_some() {
         return Err(NativeError::error(
             "Object conversion requires the native call frame",

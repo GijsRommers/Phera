@@ -12,7 +12,7 @@
 //! Selection order follows php-src/ext/standard/array.c and string.c (LICENSE-PHP).
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use crate::engines::{ATTEMPTS, Engine, broken_engine};
@@ -122,13 +122,13 @@ fn pick_one_key(engine: &mut Engine, array: &PhpArray) -> Result<Value, NativeEr
 }
 
 /// `shuffle(array &$array): true`
-const SHUFFLE: FunctionEntry = FunctionEntry::sync(
+const SHUFFLE: FunctionEntry = FunctionEntry::lean(
     "shuffle",
     &[Param::new("array", ParamType::Array).by_ref()],
     shuffle_function,
 );
 
-fn shuffle_function(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn shuffle_function(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let variable = args::reference(arguments, 0).expect("shuffle() takes its array by reference");
     let shuffled = match &*variable.borrow() {
         Value::Array(array) => shuffled_list(generator(context)?, array)?,
@@ -139,13 +139,13 @@ fn shuffle_function(context: &mut dyn Context, arguments: &[Value]) -> NativeRes
 }
 
 /// `str_shuffle(string $string): string`
-const STR_SHUFFLE: FunctionEntry = FunctionEntry::sync(
+const STR_SHUFFLE: FunctionEntry = FunctionEntry::lean(
     "str_shuffle",
     &[Param::new("string", ParamType::String)],
     str_shuffle,
 );
 
-fn str_shuffle(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_shuffle(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let mut bytes = args::bytes(arguments, 0).to_vec();
     shuffle(generator(context)?, &mut bytes)?;
     Ok(Value::from(bytes))
@@ -153,7 +153,7 @@ fn str_shuffle(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 
 /// `array_rand(array $array, int $num = 1): int|string|array`: one key
 /// itself, more in an array.
-const ARRAY_RAND: FunctionEntry = FunctionEntry::sync(
+const ARRAY_RAND: FunctionEntry = FunctionEntry::lean(
     "array_rand",
     &[
         Param::new("array", ParamType::Array),
@@ -162,7 +162,7 @@ const ARRAY_RAND: FunctionEntry = FunctionEntry::sync(
     array_rand,
 );
 
-fn array_rand(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn array_rand(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let array = args::array(arguments, 0).expect("argument preparation checked for an array");
     let count = args::int(arguments, 1).unwrap_or(1);
     let mut keys = pick_keys(generator(context)?, array, count, "array_rand")?;

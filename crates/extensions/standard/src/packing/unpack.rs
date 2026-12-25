@@ -1,13 +1,13 @@
 //! `unpack('nnumber/C2flag', $bytes)` reads three values into named array entries.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray, Value,
-    args,
+    ArrayKey, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
+    Value, args,
 };
 
 use super::format::{Code, Endian, Number, count, diagnostic_byte};
 
-pub const UNPACK: FunctionEntry = FunctionEntry::sync(
+pub const UNPACK: FunctionEntry = FunctionEntry::lean(
     "unpack",
     &[
         Param::new("format", ParamType::String),
@@ -20,7 +20,7 @@ pub const UNPACK: FunctionEntry = FunctionEntry::sync(
     },
 );
 
-fn unpack(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn unpack(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (Some(format), Some(input)) = (args::string(arguments, 0), args::string(arguments, 1))
     else {
         return Err(NativeError::error(
@@ -126,7 +126,7 @@ fn unpack(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(output))
 }
 
-fn warning(context: &mut dyn Context, symbol: u8, suffix: &str) {
+fn warning(context: &mut dyn NativeEnv, symbol: u8, suffix: &str) {
     context.warning(format!(
         "unpack(): Type {}: {suffix}",
         diagnostic_byte(symbol)
@@ -134,7 +134,7 @@ fn warning(context: &mut dyn Context, symbol: u8, suffix: &str) {
 }
 
 fn checked_input<'a>(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     symbol: u8,
     position: usize,
     remaining: &'a [u8],

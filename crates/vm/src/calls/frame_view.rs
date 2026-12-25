@@ -201,6 +201,17 @@ impl<'a> FrameView<'a> {
             .unwrap_or_default()
     }
 
+    /// The arguments from number `first` on, as `func_get_args()` gives them:
+    /// what the parameters and surplus arguments hold now.
+    pub(crate) fn arguments_from(&self, first: usize) -> Value {
+        let count = self.argument_count();
+        let values = (first..count).map(|index| self.argument(self.registers, index));
+        Value::from(phera_value::PhpArray::from_values(
+            values,
+            count.saturating_sub(first),
+        ))
+    }
+
     /// How many arguments the caller passed, for traces and `func_num_args()`.
     pub(crate) fn supplied_arguments(&self) -> usize {
         self.extras

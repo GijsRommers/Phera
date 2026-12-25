@@ -35,7 +35,7 @@ use std::rc::Rc;
 const CAPACITY: usize = 4096;
 
 /// How many literal patterns the slots in front of the table remember.
-const LITERAL_SLOTS: usize = 8;
+const LITERAL_SLOTS: usize = 128;
 
 /// How many recent run-time patterns are compared before the table.
 const RECENT_SLOTS: usize = 4;

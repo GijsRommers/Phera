@@ -42,6 +42,7 @@ impl Extension for Random {
                 registry.function(entry);
             }
         }
+        registry.register_quiet("uniqid", procedural::quiet_uniqid);
     }
 }
 

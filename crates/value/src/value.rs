@@ -199,17 +199,25 @@ impl Value {
     /// `get_debug_type`-style name used in error messages.
     pub fn type_name(&self) -> String {
         match &*self.deref() {
-            Value::Null => "null".into(),
-            Value::Boolean(_) => "bool".into(),
-            Value::Int(_) => "int".into(),
-            Value::Double(_) => "float".into(),
-            Value::InternedStr(_) | Value::String(_) => "string".into(),
-            Value::Array(_) => "array".into(),
             Value::Object(o) => o.class.name().to_string(),
-            Value::Resource(_) => "resource".into(),
+            other => other.plain_type_name().into(),
+        }
+    }
+
+    /// [`Self::type_name`] of a value whose name does not come from a class.
+    pub fn plain_type_name(&self) -> &'static str {
+        match self {
+            Value::Null => "null",
+            Value::Boolean(_) => "bool",
+            Value::Int(_) => "int",
+            Value::Double(_) => "float",
+            Value::InternedStr(_) | Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+            Value::Resource(_) => "resource",
             // References always point at non-references, so this is
             // unreachable for well-formed values.
-            Value::Reference(_) => "reference".into(),
+            Value::Reference(_) => "reference",
         }
     }
 

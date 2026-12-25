@@ -361,7 +361,8 @@ impl Machine<'_> {
         iter: IterId,
         src: Reg,
     ) -> Step {
-        self.start_array_iteration::<G>(position, iter, src)
+        // Compiled code goes on to the first round.
+        self.start_array_iteration::<G>(position, iter, src, false)
     }
 
     #[inline(always)]
