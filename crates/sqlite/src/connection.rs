@@ -1,7 +1,7 @@
 //! `new PDO('sqlite:app.db')`: a connection of one PHP worker, which goes to
 //! a thread for work that can take long. See `engine` and `trip`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -9,14 +9,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use phera_extension_api::{Context, Object};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::data::{SQLITE_ERROR, SQLITE_MISUSE};
 use crate::engine::{Answer, Engine, Luggage, Op, Tried, in_use};
 use crate::idle::{self, Origin};
 use crate::paths::Files;
+use crate::script::Owner;
 use crate::trip::{self, Job, Left, Trip};
 use crate::{Error, Statement, turn};
 
@@ -64,6 +66,8 @@ enum Place {
 pub(crate) struct Local {
     place: RefCell<Place>,
     files: Arc<Files>,
+    /// `None` in a program that is not PHP.
+    owner: OnceCell<Owner>,
 }
 
 /// What became of an operation.
@@ -114,7 +118,34 @@ impl Local {
         let thread =
             trip::send(Job::Board(Box::new(engine.depart()?), op, ticket)).map_err(no_thread)?;
         *place = Place::Away(thread, Some(trip.clone()));
+        self.tell(true);
         Ok(Attempt::Left(trip))
+    }
+
+    /// Makes it a connection of the request of `object`.
+    pub fn work_for(self: &Rc<Self>, context: &mut dyn Context, object: &Object) {
+        if self.owner.get().is_none()
+            && let Some(owner) = Owner::new(context, object, self)
+        {
+            let owner = self.owner.get_or_init(|| owner);
+            owner.expect(matches!(&*self.place.borrow(), Place::Away(..)));
+        }
+    }
+
+    /// Tells the interpreter where the connection is now.
+    fn tell(&self, is_away: bool) {
+        if let Some(owner) = self.owner.get() {
+            owner.expect(is_away);
+        }
+    }
+
+    /// Waits until a cursor or the connection is closed: the script does so
+    /// if there is one, or else this thread, until `end`.
+    pub fn wait_for(&self, closing: Arc<Trip>, end: Option<Instant>) {
+        match self.owner.get() {
+            Some(owner) => owner.wait_for(closing),
+            None => closing.block_until(end),
+        }
     }
 
     /// Does `op` if the connection is here and it cannot take long. Not if
@@ -182,9 +213,10 @@ impl Local {
                 *place = Engine::arrive(*luggage, true)
                     .map_or(Place::Closed, |engine| Place::Home(Box::new(engine)));
             }
-            Left::There => {}
+            Left::There => return,
             Left::Nowhere => *place = Place::Closed,
         }
+        self.tell(false);
     }
 
     /// Asks the connection for something that takes no time.
@@ -275,22 +307,29 @@ impl Local {
         &self.files
     }
 
-    async fn close(&self) -> Result<(), Error> {
-        // Its cursors end first, wherever they are.
+    /// Ends the cursors of a connection that is on a thread, and waits until
+    /// it is back.
+    pub async fn come_home(&self) {
         loop {
             self.land();
             let trip = match &*self.place.borrow() {
-                Place::Home(_) => break,
                 Place::Away(_, trip) => trip.clone(),
-                Place::Closed => return Err(Error::closed()),
+                Place::Home(_) | Place::Closed => return,
             };
             match trip {
                 Some(trip) => trip.over().await,
                 None => {
-                    self.ask(Op::Leave).await?;
+                    if self.ask(Op::Leave).await.is_err() {
+                        return;
+                    }
                 }
             }
         }
+    }
+
+    async fn close(&self) -> Result<(), Error> {
+        // Its cursors end first, wherever they are.
+        self.come_home().await;
         let closed = std::mem::replace(&mut *self.place.borrow_mut(), Place::Closed);
         let Place::Home(mut engine) = closed else {
             return Err(Error::closed());
@@ -310,18 +349,18 @@ impl Local {
 /// later, and its thread closes the file then.
 impl Drop for Local {
     fn drop(&mut self) {
-        let release = |thread: Sender<Job>| {
-            let (trip, ticket) = Trip::new();
-            if thread.send(Job::Release(ticket)).is_ok() {
-                trip.block();
-            }
-        };
-        match std::mem::replace(self.place.get_mut(), Place::Closed) {
+        let place = std::mem::replace(self.place.get_mut(), Place::Closed);
+        match place {
             Place::Home(engine) => idle::release(*engine),
-            Place::Away(thread, None) => release(thread),
+            Place::Away(thread, None) => {
+                let (trip, ticket) = Trip::new();
+                if thread.send(Job::Release(ticket)).is_ok() {
+                    self.wait_for(trip, None);
+                }
+            }
             Place::Away(thread, Some(trip)) => match trip.abandon() {
                 Left::Back(luggage) => idle::release_luggage(*luggage),
-                Left::There => release(thread),
+                Left::There => drop(thread.send(Job::Release(Trip::new().1))),
                 Left::Nowhere => {}
             },
             Place::Closed => {}
@@ -416,6 +455,7 @@ impl Database {
         let local = Rc::new(Local {
             files: luggage.book.files.clone(),
             place: RefCell::new(Place::Home(Box::new(Engine::arrive(luggage, true)?))),
+            owner: OnceCell::new(),
         });
         close_dropped();
         OPEN.with(|open| open.borrow_mut().insert(handle.number, local));
@@ -425,6 +465,14 @@ impl Database {
     fn local(&self) -> Result<Rc<Local>, Error> {
         OPEN.with(|open| open.borrow().get(&self.0.number).cloned())
             .ok_or_else(Error::closed)
+    }
+
+    /// Makes it a connection of the request of `object`: that script waits
+    /// for what it lets go of, and not the PHP worker.
+    pub fn work_for(&self, context: &mut dyn Context, object: &Object) {
+        if let Ok(local) = self.local() {
+            local.work_for(context, object);
+        }
     }
 
     /// Like `prepare`, or `None` if that could take long.

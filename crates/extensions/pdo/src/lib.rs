@@ -37,5 +37,7 @@ impl Extension for Pdo {
     }
     fn register(&self, registry: &mut Registry) {
         registration::register(registry);
+        // A fork opens its connections again.
+        registry.fork_state::<phera_sqlite::Connections>(phera_extension_api::fresh_state);
     }
 }

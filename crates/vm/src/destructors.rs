@@ -89,6 +89,10 @@ impl Vm {
                     drop(values);
                     Ok(())
                 }
+                Doomed::Wait(wait) => {
+                    wait.0.await;
+                    Ok(())
+                }
                 Doomed::Resource(resource) => match self.registry.resource_release(resource.kind) {
                     Some(close) => close(self, resource.id).await,
                     None => Err(NativeError::error(
