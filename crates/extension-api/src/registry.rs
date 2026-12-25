@@ -87,6 +87,10 @@ impl DeferredRegistration {
 /// different argument shape require the ordinary window handler.
 pub type StringWindowFn = fn(&crate::RequestState, crate::StrRef<'_>, &[i64]) -> Option<Value>;
 
+/// A lean function's name, with its body for a register window (see
+/// [`Registry::read_in_place`]).
+pub type InPlace = (&'static str, crate::WindowFn);
+
 /// A quiet call with two exact string inputs and one writable reference.
 /// Return None before changing PHP state when diagnostics or binding are
 /// required. On success always overwrite the output, independently of
@@ -387,6 +391,20 @@ impl Registry {
     /// window of checked argument registers.
     pub fn window_function(&mut self, entry: FunctionEntry, body: crate::WindowFn) {
         self.register_window(entry, ArgumentHandler::Window(body, None));
+    }
+
+    /// Lets already registered lean functions read their arguments in the
+    /// registers of the call: each body is the same implementation for a
+    /// register window. A function with several parameters then needs no
+    /// array of its own for them on every call.
+    pub fn read_in_place(&mut self, functions: &[InPlace]) {
+        let entries = self.entries_mut();
+        for &(name, body) in functions {
+            let id = entries.function_ids[name];
+            let slot = &mut entries.argument_handlers[id.0 as usize];
+            assert!(slot.is_none(), "{name}() already has an argument handler");
+            *slot = Some(ArgumentHandler::Window(body, None));
+        }
     }
 
     /// Also accept borrowed string calls without constructing argument registers.

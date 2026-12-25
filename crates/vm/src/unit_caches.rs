@@ -38,6 +38,9 @@ impl UnitName {
 pub(crate) struct UnitCache {
     /// Throwable properties and trace entries share the unit's immutable filename.
     trace_file: OnceCell<phera_value::Value>,
+    /// What a trace shows of each function of the file, made when the first
+    /// exception passes one of them.
+    trace_names: OnceCell<Box<[OnceCell<TraceName>]>>,
     /// The file's names, literals and class names as PHP values: made once
     /// when the file is loaded, never changed, and shared by every fork of
     /// a snapshot that holds the file.
@@ -122,12 +125,16 @@ pub(crate) struct UnitCache {
     /// first needed, never copied before. `None` in the snapshot's own
     /// cache and in a cache that was never forked.
     base: Option<Rc<UnitCache>>,
+    /// Whether a cell may name a class that this request, a fork, declared
+    /// itself (see [`UnitCache::note_classes`]).
+    pub(crate) names_own_class: Cell<bool>,
 }
 
 /// Successful links are stable for the lifetime of the request's bindings:
 /// declarations and aliases only add names, and a declared slot stays leased.
-/// A dirty snapshot rollback clears these cells before those slots can be
-/// reused. Fresh forks start empty. A miss never hides a later declaration.
+/// The end of a request clears the cells of a file that names one of its own
+/// classes, before those slots can be reused. Fresh forks start empty. A
+/// miss never hides a later declaration.
 #[derive(Default)]
 pub(crate) struct ClassLinks(OnceCell<Box<[Cell<ClassIndex>]>>);
 
@@ -138,6 +145,7 @@ impl ClassLinks {
         offset: usize,
         keys: &[phera_bytecode::NameKey],
         classes: &ClassTable,
+        names_own_class: &Cell<bool>,
     ) -> Option<ClassIndex> {
         if let Some(cells) = self.0.get() {
             let index = cells[offset].get();
@@ -145,7 +153,7 @@ impl ClassLinks {
                 return Some(index);
             }
         }
-        self.link(offset, keys, classes)
+        self.link(offset, keys, classes, names_own_class)
     }
 
     #[cold]
@@ -155,6 +163,7 @@ impl ClassLinks {
         offset: usize,
         keys: &[phera_bytecode::NameKey],
         classes: &ClassTable,
+        names_own_class: &Cell<bool>,
     ) -> Option<ClassIndex> {
         let key = keys[offset];
         if key.is_relative() {
@@ -167,6 +176,9 @@ impl ClassLinks {
                 .collect()
         });
         cells[offset].set(index);
+        if classes.is_own(index) {
+            names_own_class.set(true);
+        }
         Some(index)
     }
 }
@@ -893,10 +905,65 @@ pub(crate) enum CachedSite {
     /// ran (see `crate::builtin_guards`).
     BuiltinGuard(crate::builtin_guards::Resolution),
     Function(Box<crate::calls::pending::LinkedFunction>),
+    /// The call found the global function in an earlier request. This one
+    /// still has to look, but only whether it declared any function.
+    GlobalBuiltin,
+    /// What `Function` was in an earlier request, in the same way.
+    Settled(Box<crate::calls::pending::LinkedFunction>),
     StaticCall(StaticCallCache),
 }
 
 const _: () = assert!(std::mem::size_of::<CachedSite>() == 16);
+
+/// What every trace shows of a function that is not a closure.
+pub(crate) struct TraceName {
+    pub(crate) function: Value,
+    pub(crate) class: Option<Value>,
+    /// Whether a parameter is `#[SensitiveParameter]`.
+    pub(crate) sensitive: bool,
+}
+
+impl TraceName {
+    /// The names of `function`. `None` for a closure, whose class is the
+    /// object's, and for a method that a trait gave a class, whose name
+    /// belongs to that class.
+    #[inline]
+    pub(crate) fn of(
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<&Self> {
+        let local = code.local(function)?;
+        let names = code
+            .cache(function)
+            .trace_name(code.unit(function).functions.len(), local)?;
+        let name = match names.get() {
+            Some(name) => name,
+            None => {
+                let made = Self::make(code, function)?;
+                names.get_or_init(|| made)
+            }
+        };
+        (!code.has_trait_name(function)).then_some(name)
+    }
+
+    #[cold]
+    fn make(
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<Self> {
+        let body = code.function(function);
+        if body.name.starts_with("{closure:") {
+            return None;
+        }
+        let (class, name) = crate::exception_traces::split_method(&body.name);
+        Some(Self {
+            function: Value::interned(name.as_bytes()),
+            class: class.map(|class| Value::interned(class.as_bytes())),
+            sensitive: (0..body.parameters.len())
+                .any(|index| crate::sensitive_parameters::is_sensitive_at(code, function, index)),
+        })
+    }
+}
 
 impl UnitCache {
     /// What a fork's copy of this cache holds on the heap, in bytes: the
@@ -916,6 +983,14 @@ impl UnitCache {
         self.trace_file
             .get_or_init(|| Value::interned(unit.file.as_bytes()))
             .clone()
+    }
+
+    /// The entry for function `local` of the file, for [`TraceName::of`].
+    #[inline]
+    fn trace_name(&self, functions: usize, local: usize) -> Option<&OnceCell<TraceName>> {
+        self.trace_names
+            .get_or_init(|| (0..functions).map(|_| OnceCell::new()).collect())
+            .get(local)
     }
 
     /// A registry attached after execution may replace a previously elided
@@ -1096,7 +1171,32 @@ impl UnitCache {
     }
 }
 
+/// The classes a cell for `object`, filled by code of class `scope`, names.
+pub(crate) fn classes_of(
+    object: &phera_value::Object,
+    scope: Option<ClassIndex>,
+) -> impl Iterator<Item = ClassIndex> {
+    let class = object.class.class_index();
+    (class != u32::MAX)
+        .then(|| ClassIndex::from_number(class))
+        .into_iter()
+        .chain(scope)
+}
+
 impl UnitCache {
+    /// Must be called with the classes of every cell that is filled: one
+    /// the request declared itself means nothing, or another class, in the
+    /// next request, which then must not find the cell.
+    pub(crate) fn note_classes(
+        &self,
+        classes: &ClassTable,
+        named: impl IntoIterator<Item = ClassIndex>,
+    ) {
+        if named.into_iter().any(|class| classes.is_own(class)) {
+            self.names_own_class.set(true);
+        }
+    }
+
     /// The file's named-call cells: this request's, or until it changes
     /// one, its snapshot's.
     #[inline(always)]
@@ -1185,6 +1285,17 @@ impl UnitCache {
             per_site: true,
         });
         word.set(word.get() | (1 << (at % 64)));
+    }
+
+    /// The site after instruction `ip` of the function `facts` describes has
+    /// not bound its callee in the next request.
+    pub(crate) fn forget_site_call(&self, facts: &crate::function_facts::FunctionFacts, ip: usize) {
+        if let Some(calls) = self.named_calls.get()
+            && let Some(at) = self.site_position(facts, ip)
+            && let Some(word) = calls.bound.get(at / 64)
+        {
+            word.set(word.get() & !(1 << (at % 64)));
+        }
     }
 
     /// The dense ordinal of the static call at position `at`. The tag check
@@ -1282,6 +1393,7 @@ impl UnitCache {
     pub(crate) fn new(unit: &CompiledUnit) -> Self {
         Self {
             trace_file: OnceCell::new(),
+            trace_names: OnceCell::new(),
             names: unit.names.iter().map(|name| UnitName::new(name)).collect(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: unit.symbols.len(),
@@ -1349,6 +1461,7 @@ impl UnitCache {
                 .map(|symbol| phera_value::Value::interned(symbol.written.as_bytes()))
                 .collect(),
             base: None,
+            names_own_class: Cell::new(false),
         }
     }
 }
@@ -1387,9 +1500,10 @@ pub(crate) fn value(constant: &Constant) -> Value {
 /// without making them, which is a snapshot's decision: see
 /// [`UnitCache`]'s `base`.
 impl UnitCache {
-    /// Clears request-local mutable caches on a kept snapshot unit when a
-    /// dirty fork rolls back its `CodeTable` for recycling.
+    /// Empties every cell, for a next request in which some of them would
+    /// not be true (see `CodeTable::rollback_to_snapshot`).
     pub(crate) fn reset_mutable_cells(&mut self) {
+        self.names_own_class.set(false);
         let symbols = self.symbols.get_mut();
         if !symbols.is_empty() {
             symbols.clear();
@@ -1414,6 +1528,7 @@ impl UnitCache {
     pub(crate) fn without_cells(&self) -> Self {
         UnitCache {
             trace_file: self.trace_file.clone(),
+            trace_names: OnceCell::new(),
             names: self.names.clone(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: self.symbol_count,
@@ -1439,6 +1554,7 @@ impl UnitCache {
             static_sites: OnceCell::new(),
             static_index: self.static_index.clone(),
             base: None,
+            names_own_class: Cell::new(false),
         }
     }
 
@@ -1595,7 +1711,9 @@ impl CachedSite {
     /// everything that holds no object of the VM it was made in.
     pub(crate) fn shared(&self) -> CachedSite {
         match self {
-            CachedSite::Empty => CachedSite::Empty,
+            CachedSite::Empty | CachedSite::GlobalBuiltin | CachedSite::Settled(_) => {
+                CachedSite::Empty
+            }
             CachedSite::Property(entry) => CachedSite::Property(entry.clone()),
             CachedSite::BuiltinGuard(resolution) => CachedSite::BuiltinGuard(*resolution),
             CachedSite::Function(linked) => match linked.shared() {

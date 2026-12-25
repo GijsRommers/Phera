@@ -44,18 +44,18 @@ impl Extension for Date {
         register::functions(registry);
         legacy_clock::register(registry);
         classes::register(registry);
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean(
             "date_default_timezone_get",
             &[],
             zone::get,
         ));
         const ZONE: &[Param] = &[Param::new("timezoneId", ParamType::String)];
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean(
             "date_default_timezone_set",
             ZONE,
             zone::set,
         ));
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean(
             "timezone_version_get",
             &[],
             zone::version,

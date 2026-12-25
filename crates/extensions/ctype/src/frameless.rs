@@ -10,7 +10,7 @@ macro_rules! classes {
             $id $(= $start)?),+
         }
 
-        pub(super) const FUNCTIONS: &[(&str, phera_extension_api::SyncFn)] = &[
+        pub(super) const FUNCTIONS: &[(&str, phera_extension_api::LeanFn)] = &[
             $((stringify!($name), |context, args| {
                 super::check(context, args, stringify!($name), $name)
             })),+

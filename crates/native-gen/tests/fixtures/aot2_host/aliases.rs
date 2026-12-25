@@ -456,7 +456,7 @@ pub fn aot2_u0_f6_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                 let t30 = {
                     let t31 = box_int(rt, r8.to_raw_int());
                     let t32 = box_int(rt, i9);
-                    let t33 = rt.call_frameless_3(94, r7, t31, t32, 1);
+                    let t33 = rt.call_frameless_3(99, r7, t31, t32, 1);
                     let t34 = if t33.declined() { slow_function(rt, &AOT2_U0_F6, 8, this, &[r7, t31, t32], &[]) } else { Aot2Exit::Return(t33.val()) };
                     drop_ref(rt, t31);
                     drop_ref(rt, t32);
@@ -814,6 +814,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -827,9 +828,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -858,6 +861,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -880,6 +884,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",

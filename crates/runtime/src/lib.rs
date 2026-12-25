@@ -190,15 +190,15 @@ impl WebWorker {
         self.snapshots.warmup_boots(script)
     }
 
-    pub async fn handle_request(
-        &self,
-        script: &Path,
-        document_root: &Path,
+    // Not `async`: a future around this one would hold the request twice.
+    pub fn handle_request<'a>(
+        &'a self,
+        script: &'a Path,
+        document_root: &'a Path,
         request: HttpRequest,
-    ) -> HttpResponse {
+    ) -> impl Future<Output = HttpResponse> + 'a {
         self.runtime
             .handle_web_request::<false>(self, script, document_root, request, None)
-            .await
     }
 
     /// Runs one WebSocket lifecycle event (`onOpen`, `onMessage`, or `onClose`).
@@ -225,7 +225,7 @@ impl WebWorker {
     /// A fork of the snapshot this worker booted for `script`, without a
     /// request run in it; `None` if the worker has no snapshot of it. For
     /// tools that measure what a fork costs by itself (`examples/fork_cost.rs`).
-    pub fn fork_snapshot(&self, script: &Path) -> Option<Result<phera_vm::Vm, String>> {
+    pub fn fork_snapshot(&self, script: &Path) -> Option<Result<Box<phera_vm::Vm>, String>> {
         self.snapshots
             .snapshot(script)
             .map(|snapshot| snapshot.fork())
@@ -531,7 +531,7 @@ impl Runtime {
         script: &Path,
         document_root: &Path,
         unit_ready: bool,
-    ) -> (Vm, Option<boot_changes::Carried>, Option<usize>) {
+    ) -> (Box<Vm>, Option<boot_changes::Carried>, Option<usize>) {
         let (plan, reboot) =
             worker
                 .snapshots
@@ -559,10 +559,10 @@ impl Runtime {
                         script.display()
                     );
                     snapshots::count_from_the_top();
-                    self.new_classic_vm(worker)
+                    Box::new(self.new_classic_vm(worker))
                 }
             },
-            _ => self.new_classic_vm(worker),
+            _ => Box::new(self.new_classic_vm(worker)),
         };
         (vm, carried, warmup_before)
     }
@@ -675,7 +675,7 @@ impl Runtime {
         let (form, form_warning) = match boundary {
             http::Boundary::Valid(boundary) => {
                 let body = std::mem::take(&mut request.body);
-                (http::receive_form(body, boundary).await, None)
+                (Box::pin(http::receive_form(body, boundary)).await, None)
             }
             http::Boundary::Invalid(warning) => (None, Some(warning)),
             http::Boundary::OtherMediaType => (None, None),
@@ -686,7 +686,7 @@ impl Runtime {
             None => None,
         };
 
-        struct ManagedVm(Vm);
+        struct ManagedVm(Box<Vm>);
 
         impl std::ops::Deref for ManagedVm {
             type Target = Vm;
@@ -753,8 +753,7 @@ impl Runtime {
             vm.request_startup_warning(warning);
         }
         if DEBUG && let Ok(unit) = &compiled {
-            self.connect_debugger(&mut vm, &unit.file, debug_time_limit)
-                .await;
+            Box::pin(self.connect_debugger(&mut vm, &unit.file, debug_time_limit)).await;
         }
         match compiled {
             Ok(_) if forked => {
@@ -934,4 +933,28 @@ fn single_threaded_executor() -> Result<tokio::runtime::Runtime, RuntimeError> {
         .on_thread_start(leave_signals_to_script)
         .build()
         .map_err(|error| RuntimeError::Internal(error.to_string()))
+}
+
+#[cfg(test)]
+mod future_sizes {
+    use std::future::Future;
+
+    use super::*;
+
+    /// The server copies this future to the heap for every request. Work
+    /// that few requests need (a debugger, an upload) is boxed on its own,
+    /// and so is the VM.
+    #[test]
+    fn request_future_stays_small() {
+        fn size<'a, F: Future>(
+            _: fn(&'a WebWorker, &'a Path, &'a Path, HttpRequest) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let request = size(WebWorker::handle_request);
+        assert!(
+            request <= 2304,
+            "the future of a request is {request} bytes, over its limit of 2304"
+        );
+    }
 }

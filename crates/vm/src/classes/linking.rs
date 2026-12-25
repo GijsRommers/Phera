@@ -395,8 +395,13 @@ impl Vm {
                 ));
             }
             if let Some(inherited) = methods.get(&key) {
-                super::inheritance_checks::check_override(name, inherited, &linked)
-                    .map_err(|error| self.magic_override_error(&linked, error))?;
+                let required = (key == "__construct")
+                    .then(|| required_constructor(parent.as_deref()))
+                    .flatten();
+                for inherited in [Some(inherited), required].into_iter().flatten() {
+                    super::inheritance_checks::check_override(name, inherited, &linked)
+                        .map_err(|error| self.magic_override_error(&linked, error))?;
+                }
                 let prototype = if key == "__construct" && !inherited.is_abstract {
                     abstract_constructor(parent.as_deref()).unwrap_or(inherited)
                 } else {
@@ -482,6 +487,8 @@ impl Vm {
                     if native
                         || matches!(declaration.kind, ClassKind::Enum | ClassKind::Anonymous)
                         || !traits.is_empty()
+                        // A constructor may differ from the parent's.
+                        || method_name == "__construct"
                     {
                         super::inheritance_checks::check_override(
                             super::trait_methods::display(name),
@@ -684,6 +691,16 @@ fn abstract_constructor(mut parent: Option<&Class>) -> Option<&Rc<Method>> {
         parent = class.parent.as_deref();
     }
     None
+}
+
+/// The constructor that an abstract class or an interface above asks for. It
+/// decides how visible a subclass's constructor must be, not the parent's own.
+fn required_constructor(parent: Option<&Class>) -> Option<&Rc<Method>> {
+    abstract_constructor(parent).or_else(|| {
+        std::iter::successors(parent, |class| class.parent.as_deref())
+            .flat_map(|class| &class.interfaces)
+            .find_map(|interface| interface.methods.get("__construct"))
+    })
 }
 
 /// What [`Vm::reusable_entry`] found for a declaration.

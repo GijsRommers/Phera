@@ -3,11 +3,18 @@
 
 use phera_extension_api::value::to_array;
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use super::{IntegerKeys, append_entry, change_array_argument};
 use crate::offsets::clamped_range;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("array_push", array_push),
+    ("array_unshift", array_unshift),
+    ("array_splice", array_splice),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     ARRAY_PUSH,
@@ -32,10 +39,15 @@ const ARRAY_PUSH: FunctionEntry = FunctionEntry::lean(
     array_push,
 );
 
-fn array_push(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_push(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     change_array_argument(arguments, |array| {
-        push(array, arguments[1..].iter().cloned()).map(Value::Int)
+        push(array, values(arguments).cloned()).map(Value::Int)
     })
+}
+
+/// The arguments after the array, which `array_push` and `array_unshift` add.
+fn values(arguments: &[impl args::Slot]) -> impl Iterator<Item = &Value> {
+    arguments[1..].iter().map(args::Slot::argument)
 }
 
 pub fn push(
@@ -112,16 +124,16 @@ const ARRAY_UNSHIFT: FunctionEntry = FunctionEntry::lean(
     array_unshift,
 );
 
-fn array_unshift(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_unshift(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     change_array_argument(arguments, |array| {
         if array
-            .splice_list(0..0, arguments[1..].iter().cloned())
+            .splice_list(0..0, values(arguments).cloned())
             .is_some()
         {
             return Ok(Value::Int(array.len() as i64));
         }
         let mut result = PhpArray::with_capacity(array.len() + arguments.len() - 1);
-        for value in &arguments[1..] {
+        for value in values(arguments) {
             result.push(value.clone())?;
         }
         for (key, value) in array.iter() {
@@ -156,7 +168,7 @@ const ARRAY_SPLICE: FunctionEntry = FunctionEntry::lean(
     array_splice,
 );
 
-fn array_splice(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_splice(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let replacement = to_array(args::value(arguments, 3), context.diagnostics());
     change_array_argument(arguments, |array| {
         let offset = args::int(arguments, 1).unwrap_or_default();

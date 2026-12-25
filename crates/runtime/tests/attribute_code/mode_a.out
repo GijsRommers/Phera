@@ -1,0 +1,186 @@
+label of App\First
+Array
+(
+    [0] => one
+    [scope] => App\First
+    [line] => 35
+    [in] => App\First
+    [trait] => App\Labelled
+)
+
+default 0 of App\First
+one!
+default 1 of App\First
+App\First
+label of App\Second
+Array
+(
+    [0] => two
+    [scope] => App\Second
+    [line] => 35
+    [in] => App\Second
+    [trait] => App\Labelled
+)
+
+default 0 of App\Second
+two!
+default 1 of App\Second
+App\Second
+plain
+App\Info Object
+(
+    [given] => Array
+        (
+            [0] => private
+            [1] => App\Level Enum:string
+                (
+                    [name] => High
+                    [value] => high
+                )
+
+            [2] => high
+            [namespace] => App
+        )
+
+)
+
+objects 1
+App\Info Object
+(
+    [given] => Array
+        (
+            [0] => App\Options Object
+                (
+                    [seen] => 1
+                    [name] => Other\Aliased
+                )
+
+            [1] => Array
+                (
+                    [0] => App\Level Enum:string
+                        (
+                            [name] => Low
+                            [value] => low
+                        )
+
+                    [k] => mode-a
+                )
+
+            [2] => 7
+        )
+
+)
+
+closure 1
+Array
+(
+    [0] => 2
+    [1] => 5
+    [2] => 10
+    [3] => 51
+)
+
+callables 1
+Array
+(
+    [0] => ABC
+    [1] => cba
+)
+
+varying 0 1
+Array
+(
+    [0] => 10
+)
+
+varying 1 1
+Array
+(
+    [0] => first
+)
+
+missing 1
+  Error: Undefined constant "App\MISSING"
+no constant 1
+  Error: Undefined constant App\Limits::NOTHING
+objects 2
+App\Info Object
+(
+    [given] => Array
+        (
+            [0] => App\Options Object
+                (
+                    [seen] => 1
+                    [name] => Other\Aliased
+                )
+
+            [1] => Array
+                (
+                    [0] => App\Level Enum:string
+                        (
+                            [name] => Low
+                            [value] => low
+                        )
+
+                    [k] => mode-a
+                )
+
+            [2] => 7
+        )
+
+)
+
+closure 2
+Array
+(
+    [0] => 2
+    [1] => 5
+    [2] => 10
+    [3] => 51
+)
+
+callables 2
+Array
+(
+    [0] => ABC
+    [1] => cba
+)
+
+varying 0 2
+Array
+(
+    [0] => 10
+)
+
+varying 1 2
+Array
+(
+    [0] => first
+)
+
+missing 2
+  Error: Undefined constant "App\MISSING"
+no constant 2
+  Error: Undefined constant App\Limits::NOTHING
+default of the trait
+App\Labelled
+default level
+App\Level Enum:string
+(
+    [name] => Low
+    [value] => low
+)
+
+default made
+App\Options Object
+(
+    [seen] => 0
+    [name] => default
+)
+
+default mode
+mode-a
+default file
+defaults:71
+default limit
+10

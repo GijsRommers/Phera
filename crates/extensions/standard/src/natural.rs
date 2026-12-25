@@ -3,7 +3,9 @@
 
 use std::cmp::Ordering;
 
-use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, Value, args,
+};
 /*
 
   Modified for PHP by Andrei Zmievski <andrei@ispi.net>
@@ -29,6 +31,10 @@ use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamTy
 */
 // Altered version: safe Rust slices replace C pointers; no locale-dependent folding.
 
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] =
+    &[("strnatcmp", strnatcmp), ("strnatcasecmp", strnatcasecmp)];
+
 pub(crate) const FUNCTIONS: &[FunctionEntry] = &[STRNATCMP, STRNATCASECMP];
 
 /// `strnatcmp(string $string1, string $string2): int`, -1, 0 or 1 in
@@ -48,7 +54,7 @@ const STRNATCMP: FunctionEntry = FunctionEntry::lean(
     strnatcmp,
 );
 
-fn strnatcmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strnatcmp(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let order = natural_compare(args::bytes(arguments, 0), args::bytes(arguments, 1), false);
     Ok(Value::Int(order as i64))
 }
@@ -63,7 +69,7 @@ const STRNATCASECMP: FunctionEntry = FunctionEntry::lean(
     strnatcasecmp,
 );
 
-fn strnatcasecmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strnatcasecmp(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let order = natural_compare(args::bytes(arguments, 0), args::bytes(arguments, 1), true);
     Ok(Value::Int(order as i64))
 }

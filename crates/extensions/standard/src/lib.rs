@@ -52,6 +52,7 @@ impl Extension for Standard {
             phera_extension_api::copy_state::<crate::environment::RequestEnvironment>,
         );
         registry.function(version_compare::ENTRY);
+        registry.read_in_place(version_compare::IN_PLACE);
         strings::register(registry);
         registry.describe_function("strlen", "int", Some("Core"));
         url::register(registry);
@@ -65,6 +66,7 @@ impl Extension for Standard {
         for entry in natural::FUNCTIONS.iter().chain(time::FUNCTIONS) {
             registry.function(*entry);
         }
+        registry.read_in_place(natural::IN_PLACE);
         environment::register(registry);
         getopt::register(registry);
         forward_call::register(registry);

@@ -60,6 +60,11 @@ pub(crate) struct LoadedUnit {
     class_keys: Arc<[NameKey]>,
 }
 
+/// How many written site cells a request remembers. A property read that
+/// keeps changing between two classes writes its cell each time, so a long
+/// loop reaches this, and then the request's end discards every cell.
+const MAX_WRITTEN_SITES: usize = 1 << 16;
+
 /// The code of one request: every loaded file and every function in them.
 pub(crate) struct CodeTable {
     units: Vec<LoadedUnit>,
@@ -91,6 +96,13 @@ pub(crate) struct CodeTable {
     /// Per-request site cells, allocated lazily only when a request writes a
     /// site not already satisfied by `base_sites`. Empty on warmed forks.
     sites: std::cell::RefCell<Vec<Option<Sites>>>,
+    /// The cells of `sites` this request wrote, for its end (see
+    /// [`CodeTable::keep_sites`]).
+    written_sites: std::cell::RefCell<Vec<(FunctionIndex, u32)>>,
+    /// How many PHP functions the snapshot has declared, once a request has
+    /// left its cells in `sites`: with as many in this request, a name
+    /// means what it meant then.
+    settled_functions: Option<usize>,
     /// Fast guard so reads on warmed forks skip `sites.borrow()` completely
     /// and read directly from immutable `base_sites`.
     has_local_sites: std::cell::Cell<bool>,
@@ -161,6 +173,8 @@ impl CodeTable {
             slots: Vec::new(),
             forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
+            written_sites: std::cell::RefCell::new(Vec::new()),
+            settled_functions: None,
             has_local_sites: std::cell::Cell::new(false),
             base_sites: None,
             trait_method_names: Default::default(),
@@ -658,13 +672,113 @@ impl CodeTable {
         self.trait_method_names.clone()
     }
 
-    /// Discards any request-local site overrides before returning this table
-    /// to a snapshot's recycle pool.
-    pub(crate) fn clear_local_sites(&self) {
-        if self.has_local_sites.get() {
-            self.sites.borrow_mut().clear();
-            self.has_local_sites.set(false);
+    /// Leaves the site cells this request wrote to the next one, as far as
+    /// they say something about the snapshot only. `user_functions` is how
+    /// many PHP functions the snapshot has, and `new_functions` whether the
+    /// request has others. Must run while the request's files are still
+    /// loaded.
+    ///
+    /// ```php
+    /// namespace App;
+    /// $user->name;       // the class and its slot: true in every request
+    /// strlen($name);     // the global strlen, until a request declares
+    ///                    // App\strlen before this call runs
+    /// ```
+    ///
+    /// The second kind stays as [`CachedSite::GlobalBuiltin`] or
+    /// [`CachedSite::Settled`], which a request confirms when it first gets
+    /// to the site.
+    fn keep_sites(
+        &mut self,
+        (units_len, functions_len): (usize, usize),
+        (user_functions, new_functions): (usize, bool),
+        classes: &crate::classes::ClassTable,
+        new_aliases: bool,
+    ) {
+        use crate::builtin_guards::Resolution;
+        use crate::calls::pending::LinkedFunction;
+        let mut written = std::mem::take(self.written_sites.get_mut());
+        let mut sites = std::mem::take(self.sites.get_mut());
+        let is_kept = |function: FunctionIndex| {
+            function.index() < functions_len
+                && self.functions.get(function.index()).is_some_and(|facts| {
+                    // A trait's method in a class of the request is
+                    // code of the trait's file.
+                    (facts.unit.0 as usize) < units_len
+                        && facts.class().is_none_or(|class| !classes.is_own(class))
+                })
+        };
+        for &(function, ip) in &written {
+            if !is_kept(function) {
+                sites[function.index()] = None;
+                continue;
+            }
+            let Some(cell) = sites[function.index()]
+                .as_deref_mut()
+                .and_then(|cells| cells.get_mut(ip as usize))
+            else {
+                continue;
+            };
+            let value = std::mem::replace(cell, CachedSite::Empty);
+            if let CachedSite::Function(_) = value {
+                let facts = self.facts(function);
+                self.cache(function).forget_site_call(facts, ip as usize);
+            }
+            // Another name for a class can stand in any of them.
+            if new_aliases {
+                continue;
+            }
+            *cell = match value {
+                CachedSite::Property(entry) if !entry.names_own_class(classes) => {
+                    CachedSite::Property(entry)
+                }
+                CachedSite::StaticCall(call)
+                    if is_kept(call.function) && !classes.is_own(call.called) =>
+                {
+                    CachedSite::StaticCall(call)
+                }
+                CachedSite::BuiltinGuard(Resolution::Builtin) => CachedSite::GlobalBuiltin,
+                CachedSite::Function(linked) => match &*linked {
+                    // A function of the snapshot's files can still be one
+                    // that this request declared: `if ($x) { function f() {} }`.
+                    LinkedFunction::Php(target) if !new_functions && is_kept(*target) => {
+                        CachedSite::Settled(linked)
+                    }
+                    LinkedFunction::Other(callee) if callee.is_built_in() => {
+                        CachedSite::Settled(linked)
+                    }
+                    _ => CachedSite::Empty,
+                },
+                _ => CachedSite::Empty,
+            };
         }
+        if written.len() == MAX_WRITTEN_SITES {
+            sites.clear();
+        }
+        written.clear();
+        sites.truncate(functions_len);
+        self.sites = std::cell::RefCell::new(sites);
+        self.written_sites = std::cell::RefCell::new(written);
+        self.settled_functions = Some(user_functions);
+    }
+
+    /// What the call before `ip` of `function` found in an earlier request.
+    pub(crate) fn settled_function(
+        &self,
+        function: FunctionIndex,
+        ip: usize,
+    ) -> Option<crate::calls::pending::LinkedFunction> {
+        self.read_site(function, ip, |site| match site {
+            CachedSite::Settled(linked) => Some((**linked).clone()),
+            _ => None,
+        })
+        .flatten()
+    }
+
+    /// Whether the names that earlier requests bound still mean the same,
+    /// with `declared` PHP functions in this request.
+    pub(crate) fn names_are_settled(&self, declared: usize) -> bool {
+        self.settled_functions == Some(declared)
     }
 
     /// Rolls back request-local units, function facts, leases, and dirty caches
@@ -674,11 +788,20 @@ impl CodeTable {
         units_len: usize,
         functions_len: usize,
         trait_names: &std::rc::Rc<Vec<(u32, std::rc::Rc<str>)>>,
-        clear_unit_caches: bool,
+        (user_functions, new_functions): (usize, bool),
+        classes: &crate::classes::ClassTable,
+        new_aliases: bool,
     ) {
         if self.records_hot() {
             self.collect_hot();
         }
+        let discarded = self.written_sites.get_mut().len() == MAX_WRITTEN_SITES;
+        self.keep_sites(
+            (units_len, functions_len),
+            (user_functions, new_functions),
+            classes,
+            new_aliases,
+        );
         if self.units.len() > units_len {
             for loaded in self.units.drain(units_len..) {
                 if let Some(metadata) = &loaded.unit.metadata {
@@ -712,9 +835,11 @@ impl CodeTable {
         if self.trait_method_names.len() != trait_names.len() {
             self.trait_method_names = trait_names.clone();
         }
-        self.clear_local_sites();
-        if clear_unit_caches {
-            for loaded in &mut self.units {
+        // A function or another name for a class may be in any cell; a new
+        // class is only in the files marked with it.
+        let all = new_functions || new_aliases || discarded;
+        for loaded in &mut self.units {
+            if all || loaded.cache.names_own_class.get() {
                 loaded.cache.reset_mutable_cells();
             }
         }
@@ -732,6 +857,8 @@ impl CodeTable {
             slots: Vec::new(),
             forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
+            written_sites: std::cell::RefCell::new(Vec::new()),
+            settled_functions: None,
             has_local_sites: std::cell::Cell::new(false),
             base_sites: None,
             trait_method_names: Default::default(),
@@ -834,10 +961,12 @@ impl CodeTable {
         classes: &crate::classes::ClassTable,
     ) -> Option<crate::classes::ClassIndex> {
         let loaded = self.loaded(function);
-        loaded
-            .cache
-            .class_links
-            .resolve(symbol.index(), &loaded.symbol_keys, classes)
+        loaded.cache.class_links.resolve(
+            symbol.index(),
+            &loaded.symbol_keys,
+            classes,
+            &loaded.cache.names_own_class,
+        )
     }
 
     #[inline]
@@ -860,10 +989,12 @@ impl CodeTable {
         classes: &crate::classes::ClassTable,
     ) -> Option<crate::classes::ClassIndex> {
         let loaded = self.loaded(function);
-        loaded
-            .cache
-            .type_class_links
-            .resolve(name.index(), &loaded.name_keys, classes)
+        loaded.cache.type_class_links.resolve(
+            name.index(),
+            &loaded.name_keys,
+            classes,
+            &loaded.cache.names_own_class,
+        )
     }
 
     /// The key of the name of class `class` of the file `function` belongs to.
@@ -984,6 +1115,16 @@ impl CodeTable {
             Ok(found) => &self.trait_method_names[found].1,
             Err(_) => self.function(function).name.as_str(),
         }
+    }
+
+    /// Whether `function` is a copy of a trait's method, with a name of its own.
+    #[inline]
+    pub(crate) fn has_trait_name(&self, function: FunctionIndex) -> bool {
+        !self.trait_method_names.is_empty()
+            && self
+                .trait_method_names
+                .binary_search_by_key(&function.0, |(method, _)| *method)
+                .is_ok()
     }
 
     /// Composed methods reached through multiple traits can share the original body.
@@ -1170,6 +1311,12 @@ impl CodeTable {
         if let Some(cell) = cells.get_mut(ip) {
             *cell = value;
             self.has_local_sites.set(true);
+            if self.forked {
+                let mut written = self.written_sites.borrow_mut();
+                if written.len() < MAX_WRITTEN_SITES {
+                    written.push((function, ip as u32));
+                }
+            }
         }
     }
 
@@ -1664,6 +1811,8 @@ impl crate::snapshot::ForkCopy for CodeTable {
             slots: self.slots.clone(),
             forked: true,
             sites: std::cell::RefCell::new(Vec::new()),
+            written_sites: std::cell::RefCell::new(Vec::new()),
+            settled_functions: None,
             has_local_sites: std::cell::Cell::new(false),
             base_sites: match &self.base_sites {
                 Some(base) => Some(base.clone()),

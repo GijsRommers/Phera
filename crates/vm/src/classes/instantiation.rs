@@ -2,7 +2,7 @@
 
 use phera_bytecode::{ClassKind, Reg, SymbolId, Target};
 use phera_extension_api::NativeError;
-use phera_value::Value;
+use phera_value::{Object, Value};
 
 use crate::Vm;
 use std::rc::Rc;
@@ -147,6 +147,9 @@ impl Vm {
         if constructor.visibility == phera_bytecode::Visibility::Public
             && let Some(scope) = super::method_lookup::declaring_class(&class, &constructor)
         {
+            if class.is_throwable && self.construct_directly(&constructor, &object) {
+                return Ok(());
+            }
             let resolved = super::method_lookup::ResolvedMethod {
                 method: constructor,
                 scope,
@@ -166,6 +169,64 @@ impl Vm {
             object.mark_destructed();
         }
         prepared
+    }
+
+    /// `new Exception($message)` with arguments that are at hand: runs the
+    /// built-in constructor on them and goes on after its `Call`. `false`
+    /// with nothing changed when the arguments have to be evaluated or
+    /// converted first.
+    fn construct_directly(&mut self, constructor: &super::Method, object: &Rc<Object>) -> bool {
+        use crate::calls::native_signature::{DIRECT_SITE_ARGUMENTS, direct_site, run_direct};
+        use phera_bytecode::Instruction as I;
+        let super::MethodBody::Native(entry) = constructor.body else {
+            return false;
+        };
+        let Some(frame) = self.current() else {
+            return false;
+        };
+        let (function, base, start) = (frame.frame.function, frame.base(), frame.ip());
+        let code = self.code.instructions(function);
+        let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
+        let mut count = 0;
+        let destination = loop {
+            let value = match code.get(start + count) {
+                Some(
+                    &(I::SendLocal { local: src }
+                    | I::SendValue { src, .. }
+                    | I::SendTake { src, .. }),
+                ) => match self.registers.stored_at(base + src.index()) {
+                    Some(Some(value)) if !value.is_reference() => value.clone(),
+                    _ => return false,
+                },
+                Some(I::SendConst { constant }) => {
+                    match self.code.cache(function).constants.get(constant.index()) {
+                        Some(literal) => literal.clone(),
+                        None => return false,
+                    }
+                }
+                Some(&I::Call { dst, .. }) => break dst,
+                _ => return false,
+            };
+            let Some(argument) = arguments.get_mut(count) else {
+                return false;
+            };
+            *argument = Some(value);
+            count += 1;
+        };
+        let Some((handler, masks)) = direct_site(entry, count) else {
+            return false;
+        };
+        if run_direct((handler, &masks), object, &arguments[..count]).is_none() {
+            return false;
+        }
+        for ip in start..start + count {
+            if let Some(&I::SendTake { src, .. }) = code.get(ip) {
+                drop(self.registers.take_defined(base + src.index()));
+            }
+        }
+        self.set(destination, Value::Object(object.clone()));
+        self.jump(phera_bytecode::Target((start + count + 1) as u32))
+            .is_ok()
     }
 
     pub(crate) fn check_script_construction(class: &super::Class) -> Result<(), NativeError> {

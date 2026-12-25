@@ -311,7 +311,7 @@ pub fn aot2_u0_f5_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
             r3 = Aot2Val(0xfffb81000000002f);
             // tried
             let t21 = {
-                let t22 = rt.call_frameless_2(48, r3, r4, 2);
+                let t22 = rt.call_frameless_2(52, r3, r4, 2);
                 if t22.declined() { slow_function(rt, &AOT2_U0_F5, 6, this, &[r3, r4], &[r0, r1]) } else { Aot2Exit::Return(t22.val()) }
             };
             let t23 = match t21 {
@@ -1413,6 +1413,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -1426,9 +1427,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -1457,6 +1460,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -1479,6 +1483,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",

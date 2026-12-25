@@ -647,8 +647,8 @@ pub mod args {
         }
     }
 
-    pub fn bool(arguments: &[Value], index: usize) -> Option<bool> {
-        match arguments.get(index)? {
+    pub fn bool(arguments: &[impl Slot], index: usize) -> Option<bool> {
+        match arguments.get(index)?.argument() {
             Value::Boolean(value) => Some(value.get()),
             _ => None,
         }
@@ -662,8 +662,8 @@ pub mod args {
     }
 
     /// Reads a `Float` parameter, or the float value of a `Number` one.
-    pub fn float(arguments: &[Value], index: usize) -> Option<f64> {
-        match arguments.get(index)? {
+    pub fn float(arguments: &[impl Slot], index: usize) -> Option<f64> {
+        match arguments.get(index)?.argument() {
             Value::Double(value) => Some(value.get()),
             Value::Int(value) => Some(*value as f64),
             _ => None,
@@ -682,15 +682,15 @@ pub mod args {
             .unwrap_or(&[])
     }
 
-    pub fn array(arguments: &[Value], index: usize) -> Option<&Rc<PhpArray>> {
-        match arguments.get(index)? {
+    pub fn array(arguments: &[impl Slot], index: usize) -> Option<&Rc<PhpArray>> {
+        match arguments.get(index)?.argument() {
             Value::Array(value) => Some(value),
             _ => None,
         }
     }
 
-    pub fn object(arguments: &[Value], index: usize) -> Option<&Rc<Object>> {
-        match arguments.get(index)? {
+    pub fn object(arguments: &[impl Slot], index: usize) -> Option<&Rc<Object>> {
+        match arguments.get(index)?.argument() {
             Value::Object(value) => Some(value),
             _ => None,
         }
@@ -710,8 +710,21 @@ pub mod args {
     }
 
     /// Whether the caller passed this argument at all (null counts as passed).
-    pub fn given(arguments: &[Value], index: usize) -> bool {
+    pub fn given(arguments: &[impl Slot], index: usize) -> bool {
         index < arguments.len()
+    }
+
+    /// The argument at `index` as passed, if the caller passed one.
+    pub fn get(arguments: &[impl Slot], index: usize) -> Option<&Value> {
+        arguments.get(index).map(Slot::argument)
+    }
+
+    /// Copies of all arguments, for the trace of an error.
+    pub fn to_values(arguments: &[impl Slot]) -> Vec<Value> {
+        arguments
+            .iter()
+            .map(|slot| slot.argument().clone())
+            .collect()
     }
 }
 

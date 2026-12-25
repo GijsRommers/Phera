@@ -3520,6 +3520,7 @@ dependencies = [
  "phera-dotenv",
  "phera-extension-api",
  "rustix",
+ "smallvec",
  "sysinfo",
  "tokio",
 ]
@@ -3824,6 +3825,7 @@ dependencies = [
  "chrono",
  "foldhash",
  "indexmap",
+ "itoa",
  "phera-bytecode",
  "phera-compiler",
  "phera-ext-core",

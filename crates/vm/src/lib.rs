@@ -1,6 +1,6 @@
 //! Request-local async interpreter. PHP calls push detachable heap frames.
 
-use std::{rc::Rc, sync::Arc};
+use std::{pin::pin, rc::Rc, sync::Arc};
 
 use phera_bytecode::{CompiledUnit, Reg};
 use phera_extension_api::{Registry, RequestState};
@@ -323,8 +323,6 @@ pub struct Vm {
     active_fiber: Option<Box<fibers::Active>>,
     fiber_bailout: bool,
     suspended_fibers: fibers::SuspendedFibers,
-    /// What `Phera\snapshot()` does here, and the state it kept.
-    snapshot: snapshot::SnapshotState,
     debugger: Option<Box<debugger::Session>>,
     debug_evaluating: bool,
     websocket_sink: Option<Arc<dyn phera_extension_api::websocket::WebSocketSink>>,
@@ -334,6 +332,10 @@ pub struct Vm {
     /// return its unmodified `CodeTable` and `ClassTable::local` back to the
     /// snapshot's recycle pool.
     code_recycle: Option<snapshot::CodeRecycle>,
+    /// What `Phera\snapshot()` does here, and the state it kept. The last
+    /// field: its drop looks whether everything above has let go of the
+    /// objects that the next request is to use.
+    snapshot: snapshot::SnapshotState,
 }
 
 impl Vm {
@@ -509,7 +511,7 @@ impl Vm {
     pub async fn run(&mut self, unit: Arc<CompiledUnit>) -> i32 {
         self.execution_time
             .clone()
-            .track(self.run_request(unit))
+            .track(pin!(self.run_request(unit)))
             .await
     }
 
@@ -581,7 +583,7 @@ impl Vm {
         self.finish_request_headers().await;
         self.finish_resource_finalizers().await;
         if self.debugger.is_some() {
-            self.finish_debugger().await;
+            Box::pin(self.finish_debugger()).await;
         }
         self.complete_streamed_response().await;
         self.status

@@ -1,7 +1,7 @@
 use phera_extension_api::value::{NoDiagnostics, PropertyScope, split_property_key, to_php_string};
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, Registry, Value,
-    args, write_after_diagnostics,
+    ArrayKey, Context, FunctionEntry, LocalFuture, MethodEnv, NativeResult, Param, ParamType,
+    Registry, Value, args, write_after_diagnostics,
 };
 
 use super::{Container, Place, Style, spaces, walk};
@@ -12,6 +12,85 @@ pub(crate) fn register(registry: &mut Registry) {
         Param::new("return", ParamType::Bool).optional(),
     ];
     registry.function(FunctionEntry::asynchronous("print_r", PARAMS, print_r));
+    registry.register_quiet("print_r", quiet);
+}
+
+/// Arrays inside each other that [`quiet`] prints before it leaves the value
+/// to the walker, which keeps its own stack.
+const PLAIN_DEPTH: usize = 32;
+
+/// `print_r($value, true)` of scalars and arrays of them, which needs
+/// nothing from the request.
+fn quiet(_: &mut dyn MethodEnv, slots: &[Option<Value>]) -> Option<Value> {
+    let [Some(value), Some(Value::Boolean(returned))] = slots else {
+        return None;
+    };
+    if !returned.get() {
+        return None;
+    }
+    let mut out = Vec::new();
+    print_plain(&mut out, value, 0)?;
+    Some(Value::from(out))
+}
+
+/// Prints what the walker prints for this value; `None` for an object, a
+/// reference or a value nested too deep.
+fn print_plain(out: &mut Vec<u8>, value: &Value, depth: usize) -> Option<()> {
+    let array = match value {
+        Value::Array(array) if depth < PLAIN_DEPTH => array,
+        Value::Array(_) | Value::Object(_) | Value::Reference(_) => return None,
+        scalar => {
+            print_scalar(out, scalar);
+            return Some(());
+        }
+    };
+    out.extend_from_slice(b"Array\n");
+    open_entries(out, depth);
+    for (key, item) in array.iter() {
+        spaces(out, 8 * (depth + 1) - 4);
+        out.push(b'[');
+        match &key {
+            ArrayKey::Int(number) => push_int(out, *number),
+            key => out.extend_from_slice(key.as_str_bytes()?),
+        }
+        out.extend_from_slice(b"] => ");
+        print_plain(out, item, depth + 1)?;
+        out.push(b'\n');
+    }
+    close_entries(out, depth);
+    Some(())
+}
+
+/// Scalars print as their string form, without the warnings a real
+/// conversion would raise.
+fn print_scalar(out: &mut Vec<u8>, value: &Value) {
+    match value {
+        Value::Int(number) => push_int(out, *number),
+        Value::String(_) | Value::InternedStr(_) => {
+            out.extend_from_slice(value.as_str_bytes().unwrap_or_default());
+        }
+        _ => {
+            if let Ok(text) = to_php_string(value, &mut NoDiagnostics) {
+                out.extend_from_slice(text.as_bytes());
+            }
+        }
+    }
+}
+
+fn push_int(out: &mut Vec<u8>, number: i64) {
+    use std::io::Write;
+    // Writing to a Vec cannot fail.
+    let _ = write!(out, "{number}");
+}
+
+fn open_entries(out: &mut Vec<u8>, depth: usize) {
+    spaces(out, 8 * depth);
+    out.extend_from_slice(b"(\n");
+}
+
+fn close_entries(out: &mut Vec<u8>, depth: usize) {
+    spaces(out, 8 * depth);
+    out.extend_from_slice(b")\n");
 }
 
 fn print_r(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
@@ -70,24 +149,19 @@ impl Style for PrintR<'_> {
         _place: Place,
         _context: &mut dyn Context,
     ) {
-        // Scalars print as their string form, without the warnings a real
-        // conversion would raise.
-        if let Ok(text) = to_php_string(value, &mut NoDiagnostics) {
-            out.extend_from_slice(text.as_bytes());
-        }
+        print_scalar(out, value);
     }
 
     fn open(&mut self, out: &mut Vec<u8>, container: &Container, _len: usize, place: Place) {
         out.extend_from_slice(Self::head(container).as_bytes());
-        spaces(out, 8 * place.depth);
-        out.extend_from_slice(b"(\n");
+        open_entries(out, place.depth);
     }
 
     fn key(&mut self, out: &mut Vec<u8>, key: &ArrayKey, container: &Container, depth: usize) {
         spaces(out, 8 * depth - 4);
         out.push(b'[');
         match (key, container) {
-            (ArrayKey::Int(int), _) => out.extend_from_slice(int.to_string().as_bytes()),
+            (ArrayKey::Int(int), _) => push_int(out, *int),
             (ArrayKey::Interned(_) | ArrayKey::String(_), Container::Array(_)) => {
                 out.extend_from_slice(key.as_str_bytes().expect("checked string key"));
             }
@@ -118,8 +192,7 @@ impl Style for PrintR<'_> {
     }
 
     fn close(&mut self, out: &mut Vec<u8>, _container: &Container, depth: usize) {
-        spaces(out, 8 * depth);
-        out.extend_from_slice(b")\n");
+        close_entries(out, depth);
     }
 
     fn recursion(

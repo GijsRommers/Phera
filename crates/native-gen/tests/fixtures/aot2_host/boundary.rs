@@ -1205,7 +1205,7 @@ pub fn aot2_u0_f14_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            let t20 = rt.call_frameless_1(102, r0, 0);
+            let t20 = rt.call_frameless_1(107, r0, 0);
             if t20.declined() {
                 break 'd 0;
             }
@@ -1217,7 +1217,7 @@ pub fn aot2_u0_f14_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
             // tried
             let t21 = {
                 let t22 = box_int(rt, i9);
-                let t23 = rt.call_frameless_3(103, r7, r8, t22, 3);
+                let t23 = rt.call_frameless_3(108, r7, r8, t22, 3);
                 let t24 = if t23.declined() { slow_function(rt, &AOT2_U0_F14, 1, this, &[r7, r8, t22], &[r0, r1]) } else { Aot2Exit::Return(t23.val()) };
                 drop_ref(rt, t22);
                 t24
@@ -1321,14 +1321,14 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'b3: {
-                let t5 = rt.call_frameless_2(79, r0, Aot2Val::small(2), 0);
+                let t5 = rt.call_frameless_2(84, r0, Aot2Val::small(2), 0);
                 if t5.declined() {
                     break 'd 0;
                 }
                 let t5 = t5.val();
                 drop_ref(rt, t5);
                 b1 = false;
-                let t6 = rt.call_frameless_2(82, r0, r0, 0);
+                let t6 = rt.call_frameless_2(87, r0, r0, 0);
                 if t6.declined() {
                     break 'd 1;
                 }
@@ -1337,7 +1337,7 @@ pub fn aot2_u0_f15_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 if !(b2) {
                     break 'b3;
                 }
-                let t7 = rt.call_frameless_2(76, r0, Aot2Val(0xfffb810000000064), 0);
+                let t7 = rt.call_frameless_2(81, r0, Aot2Val(0xfffb810000000064), 0);
                 if t7.declined() {
                     break 'd 2;
                 }
@@ -2107,7 +2107,7 @@ pub fn aot2_u0_f0_l197<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                     exit => break 'x (4, exit)
                 };
                 r44 = t378;
-                let t379 = rt.call_frameless_1(23, r44, 1);
+                let t379 = rt.call_frameless_1(26, r44, 1);
                 if t379.declined() {
                     break 'd 5;
                 }
@@ -2599,6 +2599,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -2612,9 +2613,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -2643,6 +2646,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -2665,6 +2669,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",

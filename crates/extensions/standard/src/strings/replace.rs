@@ -2,7 +2,7 @@
 
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    PhpString, Value, args, finish_now,
+    PhpString, Registry, Value, args, finish_now,
 };
 
 use super::{CaseSensitivity, check_size};
@@ -10,18 +10,20 @@ use crate::arguments::stringify;
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[STR_REPLACE, STR_IREPLACE];
 
-pub(super) fn register_sync_selectors(registry: &mut phera_extension_api::Registry) {
+/// Arrays without objects take a body that never waits; strings and arrays
+/// of strings are replaced where they are.
+pub(super) fn register_selectors(registry: &mut Registry) {
     registry.register_sync_selector("str_replace", |slots| {
-        if string_window(slots) {
-            return Some(replace_strings);
-        }
         plain_window(slots).then_some(replace_plain)
     });
     registry.register_sync_selector("str_ireplace", |slots| {
-        if string_window(slots) {
-            return Some(ireplace_strings);
-        }
         plain_window(slots).then_some(ireplace_plain)
+    });
+    registry.register_quiet("str_replace", |_, slots| {
+        replace_strings(slots, CaseSensitivity::Sensitive)
+    });
+    registry.register_quiet("str_ireplace", |_, slots| {
+        replace_strings(slots, CaseSensitivity::Insensitive)
     });
 }
 
@@ -50,44 +52,60 @@ fn ireplace_plain(context: &mut dyn Context, arguments: &[Value]) -> NativeResul
     finish_now(replaced).map_err(|error| context.native_call_error(name, arguments, error))
 }
 
-fn string_window(slots: &[Option<Value>]) -> bool {
-    matches!(
-        slots,
-        [
-            Some(Value::InternedStr(_) | Value::String(_)),
-            Some(Value::InternedStr(_) | Value::String(_)),
-            Some(Value::InternedStr(_) | Value::String(_))
-        ]
-    )
-}
-
-fn replace_strings(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    replace_string_subject(arguments, CaseSensitivity::Sensitive)
-}
-
-fn ireplace_strings(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    replace_string_subject(arguments, CaseSensitivity::Insensitive)
-}
-
-fn replace_string_subject(arguments: &[Value], case: CaseSensitivity) -> NativeResult {
-    let [search, replace, subject_val] = arguments else {
-        return Err(NativeError::error("Invalid string replacement arguments"));
+/// The result for strings and arrays of strings, which need no conversion;
+/// `None` leaves any other call, and every error, to the general body.
+fn replace_strings(slots: &[Option<Value>], case: CaseSensitivity) -> Option<Value> {
+    let [Some(search), Some(replace), Some(subject)] = slots else {
+        return None;
     };
-    let (Some(needle), Some(replacement), Some(subject)) = (
-        search.as_str_bytes(),
-        replace.as_str_bytes(),
-        subject_val.as_str_bytes(),
-    ) else {
-        return Err(NativeError::error("Invalid string replacement arguments"));
-    };
-    if needle.is_empty() || subject.is_empty() {
-        return Ok(subject_val.clone());
+    if replace.is_array() && !search.is_array() {
+        return None;
     }
-    let replaced = match case {
-        CaseSensitivity::Sensitive => replace_one(needle, replacement, subject, &mut 0)?,
-        CaseSensitivity::Insensitive => replace_all(case, &mut 0, subject, needle, replacement)?,
+    let Value::Array(subjects) = subject else {
+        return replace_in_string(search, replace, subject, case);
     };
-    Ok(replaced.map_or_else(|| subject_val.clone(), Value::from))
+    let mut result = subjects.with_capacity_like(subjects.len());
+    for (key, subject) in subjects.iter() {
+        result.insert(key, replace_in_string(search, replace, subject, case)?);
+    }
+    Some(Value::from(result))
+}
+
+fn replace_in_string(
+    search: &Value,
+    replace: &Value,
+    subject: &Value,
+    case: CaseSensitivity,
+) -> Option<Value> {
+    let original = subject.as_str_bytes()?;
+    let mut changed: Option<PhpString> = None;
+    let mut replace_term = |needle: &[u8], replacement: &[u8]| {
+        let text = changed.as_ref().map_or(original, PhpString::as_bytes);
+        if let Some(result) = replace_all(case, &mut 0, text, needle, replacement).ok()? {
+            changed = Some(result);
+        }
+        Some(())
+    };
+    match (search, replace) {
+        (Value::Array(terms), Value::Array(replacements)) => {
+            let mut replacements = replacements.values();
+            for term in terms.values() {
+                let replacement = match replacements.next() {
+                    Some(replacement) => replacement.as_str_bytes()?,
+                    None => b"",
+                };
+                replace_term(term.as_str_bytes()?, replacement)?;
+            }
+        }
+        (Value::Array(terms), replacement) => {
+            let replacement = replacement.as_str_bytes()?;
+            for term in terms.values() {
+                replace_term(term.as_str_bytes()?, replacement)?;
+            }
+        }
+        (term, replacement) => replace_term(term.as_str_bytes()?, replacement.as_str_bytes()?)?,
+    }
+    Some(changed.map_or_else(|| subject.clone(), Value::from))
 }
 
 /// `str_replace(array|string $search, array|string $replace,
@@ -242,6 +260,10 @@ impl Replacer<'_> {
                     )?
                 {
                     subject = replaced;
+                    // PHP does not even convert the terms after this.
+                    if subject.is_empty() {
+                        break;
+                    }
                 }
             }
         } else {
@@ -291,7 +313,7 @@ fn replace_all(
         return Ok(None);
     }
     if let (CaseSensitivity::Sensitive, [needle], [replacement]) = (case, needle, replacement) {
-        let Some(first) = subject.iter().position(|byte| byte == needle) else {
+        let Some(first) = memchr::memchr(*needle, subject) else {
             return Ok(None);
         };
         check_size(subject.len())?;

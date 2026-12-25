@@ -23,6 +23,7 @@ pub struct UnitMetadata {
     /// declaration looks itself up by it.
     pub class_keys: Arc<[crate::NameKey]>,
     pub type_scopes: Arc<[DeclarationScope]>,
+    pub initializers: crate::CompiledInitializers,
 }
 
 impl UnitMetadata {
@@ -52,6 +53,7 @@ impl UnitMetadata {
             names,
             symbols,
             type_scopes: unit.types.iter().map(DeclarationScope::of).collect(),
+            initializers: crate::CompiledInitializers::new(unit.reflection_initializers.len()),
         }
     }
 }

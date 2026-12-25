@@ -15,6 +15,7 @@
 //! application does not snapshot.
 
 use std::cell::{Cell, RefCell};
+use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -94,14 +95,16 @@ impl CodeRecycle {
         {
             return;
         }
-        let dirty_symbols_or_classes = classes.declared_len() != self.declared_classes
-            || classes.aliases_len() != self.aliases_len
-            || function_table.user_len() != self.user_functions;
         code.rollback_to_snapshot(
             self.units_len,
             self.functions_len,
             &self.trait_names,
-            dirty_symbols_or_classes,
+            (
+                self.user_functions,
+                function_table.user_len() != self.user_functions,
+            ),
+            classes,
+            classes.aliases_len() != self.aliases_len,
         );
         let placeholder = code.detached();
         let recycled_code = std::mem::replace(code, placeholder);
@@ -124,7 +127,7 @@ impl CodeRecycle {
 /// The state of a booted application, kept by one worker thread.
 pub struct Snapshot {
     /// Never run again: it is only copied.
-    pub(crate) frozen: Vm,
+    pub(crate) frozen: Box<Vm>,
     /// Warm `CodeTable` and `ClassTable::local` tables returned by clean
     /// finished forks of this snapshot.
     pub(crate) recycled: Rc<RefCell<Vec<RecycledTables>>>,
@@ -132,7 +135,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn new(mut frozen: Vm, layout: SnapshotLayout) -> Self {
+    pub(crate) fn new(mut frozen: Box<Vm>, layout: SnapshotLayout) -> Self {
         if cfg!(feature = "borrowed-output-calls") {
             frozen.code.link_string_arguments(
                 &frozen.classes,
@@ -269,7 +272,7 @@ impl Vm {
         }
         self.execution_time
             .clone()
-            .track(self.run_script_body())
+            .track(pin!(self.run_script_body()))
             .await
     }
 }
@@ -277,7 +280,7 @@ impl Vm {
 impl Snapshot {
     /// The state a request starts from: a copy that shares nothing a
     /// script can change with the snapshot or with other requests.
-    pub fn fork(&self) -> Result<Vm, String> {
+    pub fn fork(&self) -> Result<Box<Vm>, String> {
         let recycled = self.recycled.borrow_mut().pop();
         let recycle = CodeRecycle {
             plan: self.layout.recycle.clone(),
@@ -477,7 +480,7 @@ mod tests {
         assert_eq!(first.output, b"2");
         first.recycle();
         drop(first);
-        assert!(snapshot.recycled.borrow()[0].graph.is_some());
+        assert!(holds_graph(&snapshot));
         let mut second = snapshot.fork().unwrap();
         assert_eq!(pointer, second.classes.objects[0].as_ptr());
         let mut concurrent = snapshot.fork().unwrap();
@@ -511,5 +514,131 @@ mod tests {
         assert!(weak.upgrade().is_none());
         let fourth = snapshot.fork().unwrap();
         assert_ne!(weak.as_ptr(), fourth.classes.objects[0].as_ptr());
+    }
+
+    /// The snapshot of `source`, which `boot` may add state of the host to.
+    async fn snapshot_of(source: &str, boot: impl FnOnce(&mut Vm)) -> Box<Snapshot> {
+        let unit = Arc::new(phera_compiler::compile(source, "reuse.php").unwrap());
+        let mut vm = Vm::new(Arc::new(Registry::new()));
+        boot(&mut vm);
+        let BootOutcome::Snapshot(snapshot) = vm.boot(unit).await else {
+            panic!("expected snapshot");
+        };
+        snapshot
+    }
+
+    fn pointers(vm: &Vm) -> Vec<*const phera_value::Object> {
+        vm.classes.objects.iter().map(Weak::as_ptr).collect()
+    }
+
+    fn holds_graph(snapshot: &Snapshot) -> bool {
+        let pool = snapshot.recycled.borrow();
+        let slot = pool[0].graph.as_ref().unwrap();
+        let graph = slot.take();
+        let held = graph.is_some();
+        slot.set(graph);
+        held
+    }
+
+    #[tokio::test]
+    async fn a_request_leaves_the_objects_it_did_not_change() {
+        let source = r#"<?php
+            class Part { public $n = 1; public $of; public $list = []; }
+            class Closes { public $n = 1; function __destruct() { echo '~'; } }
+            $whole = new Part;                      // #1
+            $whole->of = new Part;                  // #2
+            $whole->list = [new Part, [new Part]];  // #3 #4
+            $whole->of->of = $whole;
+            $closes = new Closes;                   // #5
+            $whole->of->list = function () use ($whole) { return $whole->n; };  // #6
+            Phera\snapshot();
+            $change = $GLOBALS['CHANGE'] ?? '';
+            if ($change === 'child') $whole->of->n = 'changed';
+            if ($change === 'array') $whole->list[1][] = 'more';
+            if ($change === 'gone') $whole->list = null;
+            if ($change === 'number') $whole->n = 7;
+            $new = new Part;
+            echo $whole->n, $whole->of->n, isset($whole->list) ? 2 : 0,
+                isset($whole->list[1][1]) ? 2 : (isset($whole->list[1][0]) ? 1 : 0),
+                $closes->n, ($whole->of->list)(), $whole->of->of === $whole ? 'y' : 'n';
+        "#;
+        let snapshot = snapshot_of(source, |_| {}).await;
+        let mut vm = snapshot.fork().unwrap();
+        // #5 ends with its destructor in every request. The next one makes it
+        // anew, at an address that only the allocator decides.
+        for (change, output, ended) in [
+            ("child", "1changed2111y~", &[5][..]),
+            ("array", "112211y~", &[5]),
+            ("", "112111y~", &[5]),
+            ("gone", "110011y~", &[3, 4, 5]),
+            ("number", "712117y~", &[5]),
+            ("", "112111y~", &[5]),
+        ] {
+            let before = pointers(&vm);
+            assert_eq!(before.len(), 6);
+            vm.set_global("CHANGE", Value::from(change));
+            assert_eq!(vm.resume().await, 0);
+            assert_eq!(String::from_utf8_lossy(&vm.output), output, "{change}");
+            let is_gone = |id: &usize| vm.classes.objects[id - 1].strong_count() == 0;
+            let gone: Vec<_> = (1..=6).filter(is_gone).collect();
+            assert_eq!(gone, ended, "after {change}");
+            vm.recycle();
+            drop(vm);
+            assert!(holds_graph(&snapshot), "after {change}");
+            vm = snapshot.fork().unwrap();
+            let after = pointers(&vm);
+            for id in (1..=6).filter(|id| !ended.contains(id)) {
+                assert_eq!(after[id - 1], before[id - 1], "#{id} after {change}");
+            }
+        }
+    }
+
+    /// The host keeps a value of its own beside the script's, which is
+    /// dropped with the VM and must not look like a handle that got away.
+    #[tokio::test]
+    async fn the_hosts_own_handles_end_with_the_vm() {
+        let source = r#"<?php
+            $resolver = function () { return 1; };
+            Phera\snapshot();
+            echo $resolver();
+        "#;
+        let mut snapshot = snapshot_of(source, |_| {}).await;
+        snapshot.frozen.websocket_resolver = snapshot.global("resolver");
+        for _ in 0..3 {
+            let mut vm = snapshot.fork().unwrap();
+            assert_eq!(vm.resume().await, 0);
+            assert_eq!(vm.output, b"1");
+            vm.recycle();
+            drop(vm);
+            assert!(holds_graph(&snapshot));
+        }
+    }
+
+    /// An array inside an unchanged object that something still holds.
+    #[tokio::test]
+    async fn an_array_that_outlives_the_request_is_not_used_again() {
+        let source = r#"<?php
+            class Row { public $cells; public $n = 1; }
+            $row = new Row;
+            $row->cells = ['deep' => [new Row]];
+            Phera\snapshot();
+            $cells = $row->cells['deep'];
+            echo $row->cells['deep'][0]->n;
+        "#;
+        let snapshot = snapshot_of(source, |_| {}).await;
+        let mut vm = snapshot.fork().unwrap();
+        assert_eq!(vm.resume().await, 0);
+        let escaped = vm.global("cells").unwrap();
+        vm.recycle();
+        drop(vm);
+        assert!(!holds_graph(&snapshot));
+        let Value::Array(cells) = &escaped else {
+            panic!()
+        };
+        let Some(Value::Object(row)) = cells.values().next() else {
+            panic!()
+        };
+        let next = snapshot.fork().unwrap();
+        assert!(!pointers(&next).contains(&Rc::as_ptr(row)));
     }
 }

@@ -5,8 +5,8 @@ use phera_extension_api::{
     Context, FunctionEntry, InternedStr, NativeEnv, NativeResult, Param, ParamType, Value, args,
 };
 
-use super::buffer;
 use super::url::hex_digit;
+use super::{buffer, filled};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[BIN2HEX, HEX2BIN, CRC32, ORD, CHR, UTF8_ENCODE];
 
@@ -23,14 +23,13 @@ const BIN2HEX: FunctionEntry = FunctionEntry::lean(
 );
 
 fn bin2hex(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let string = args::bytes(arguments, 0);
-    let mut result = buffer(string.len().saturating_mul(2))?;
-    for &byte in string {
-        result.push(HEX[usize::from(byte >> 4)]);
-        result.push(HEX[usize::from(byte & 0xf)]);
-    }
-    Ok(Value::from(result))
+    filled(string.len().saturating_mul(2), |result| {
+        for (pair, &byte) in result.as_chunks_mut::<2>().0.iter_mut().zip(string) {
+            // A digit is its value from '0' on, a letter 39 further.
+            *pair = [byte >> 4, byte & 0xf].map(|digit| b'0' + digit + u8::from(digit > 9) * 39);
+        }
+    })
 }
 
 /// `hex2bin(string $string): string|false`, the reverse of `bin2hex`.
@@ -41,13 +40,13 @@ fn bin2hex(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 /// hex2bin("6162"); // "ab"
 /// hex2bin("616");  // false, with a warning about the odd length
 /// ```
-const HEX2BIN: FunctionEntry = FunctionEntry::sync(
+const HEX2BIN: FunctionEntry = FunctionEntry::lean(
     "hex2bin",
     &[Param::new("string", ParamType::String)],
     hex2bin,
 );
 
-fn hex2bin(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn hex2bin(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let (pairs, []) = string.as_chunks::<2>() else {
         context.warning("hex2bin(): Hexadecimal input string must have an even length".into());
@@ -99,9 +98,9 @@ fn crc32(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 /// ord("ab"); // 97, with a deprecation
 /// ```
 const ORD: FunctionEntry =
-    FunctionEntry::sync("ord", &[Param::new("character", ParamType::String)], ord);
+    FunctionEntry::lean("ord", &[Param::new("character", ParamType::String)], ord);
 
-fn ord(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn ord(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     match string.len() {
         0 => context.deprecated("ord(): Providing an empty string is deprecated".into()),
@@ -124,9 +123,9 @@ fn ord(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 /// chr(321); // "A", with a deprecation
 /// ```
 const CHR: FunctionEntry =
-    FunctionEntry::sync("chr", &[Param::new("codepoint", ParamType::Int)], chr);
+    FunctionEntry::lean("chr", &[Param::new("codepoint", ParamType::Int)], chr);
 
-fn chr(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn chr(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let codepoint = args::int(arguments, 0).unwrap_or_default();
     if !(0..=255).contains(&codepoint) {
         context.deprecated(

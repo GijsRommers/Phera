@@ -29,6 +29,28 @@ pub(crate) struct Releases {
     /// How many generators are being released inside each other.
     depth: Cell<u8>,
     queue: RefCell<Vec<Released>>,
+    /// How many entries wait for the `finally` body that runs now: the
+    /// generators that delegate to the one it belongs to.
+    held: Cell<usize>,
+    /// How many [`Held`] there are.
+    holds: Cell<u8>,
+}
+
+/// Holds back what was released before a `finally` body or a destructor until
+/// it has run.
+struct Held<'a> {
+    releases: &'a Releases,
+    before: usize,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let releases = self.releases;
+        // Bodies in different fibers can end in any order.
+        releases.held.set(self.before.min(releases.held.get()));
+        releases.holds.set(releases.holds.get().saturating_sub(1));
+        releases.pending.set(releases.len() > releases.held.get());
+    }
 }
 
 impl Releases {
@@ -38,6 +60,8 @@ impl Releases {
             pending: Cell::new(false),
             depth: Cell::new(0),
             queue: RefCell::default(),
+            held: Cell::new(0),
+            holds: Cell::new(0),
         }
     }
 
@@ -55,16 +79,35 @@ impl Releases {
     #[inline]
     fn pop(&self) -> Option<Released> {
         let mut queue = self.queue.borrow_mut();
-        let item = queue.pop();
-        if queue.is_empty() {
+        let item = if queue.len() > self.held.get() {
+            queue.pop()
+        } else {
+            None
+        };
+        if queue.len() <= self.held.get() {
             self.pending.set(false);
         }
         item
     }
+
+    fn len(&self) -> usize {
+        self.queue.borrow().len()
+    }
+
+    /// Holds back the first `count` entries.
+    fn hold(&self, count: usize) -> Held<'_> {
+        let before = self.held.replace(count);
+        self.holds.set(self.holds.get().saturating_add(1));
+        self.pending.set(self.len() > count);
+        Held {
+            releases: self,
+            before,
+        }
+    }
 }
 
-/// A chain of generators that hold each other is released on the stack up to
-/// this depth, and through the queue below it.
+/// A chain of generators and objects that hold each other is released on the
+/// stack up to this depth, and through the queue below it.
 const NESTED_RELEASES: u8 = 32;
 
 pub(crate) type ReleaseQueue = Weak<Releases>;
@@ -254,22 +297,29 @@ impl Vm {
     /// The queue keeps destruction iterative, including a chain of abandoned delegates.
     #[cold]
     pub(crate) fn drain_generator_releases(&mut self) -> LocalFuture<'_, Result<(), NativeError>> {
-        self.drain_generator_releases_at(None)
+        self.drain_generator_releases_at(None, false)
+    }
+
+    /// The same between destructors: those of what a generator let go of run
+    /// before the generator that delegated to it closes.
+    pub(crate) fn close_released_generator(&mut self) -> LocalFuture<'_, Result<(), NativeError>> {
+        self.drain_generator_releases_at(None, true)
     }
 
     fn drain_generator_releases_at(
         &mut self,
         caller: Option<SourceLocation>,
+        destruct: bool,
     ) -> LocalFuture<'_, Result<(), NativeError>> {
         Box::pin(async move {
             let Some(releases) = self.generator_releases.clone() else {
                 return Ok(());
             };
-            self.draining_generators = true;
+            let draining = std::mem::replace(&mut self.draining_generators, true);
             let result = self
-                .run_generator_releases(&releases, caller.as_ref())
+                .run_generator_releases(&releases, caller.as_ref(), destruct)
                 .await;
-            self.draining_generators = false;
+            self.draining_generators = draining;
             result
         })
     }
@@ -293,7 +343,7 @@ impl Vm {
                 }
                 _ => None,
             };
-            match self.drain_generator_releases_at(caller).await {
+            match self.drain_generator_releases_at(caller, false).await {
                 Ok(()) => previous,
                 Err(error) => {
                     let replacement = self.materialize_error(error);
@@ -316,16 +366,18 @@ impl Vm {
         &mut self,
         queue: &Releases,
         caller: Option<&SourceLocation>,
+        destruct: bool,
     ) -> Result<(), NativeError> {
-        loop {
-            let released = queue.pop();
+        while let Some(released) = queue.pop() {
+            // What this generator lets go of comes before these.
+            let mut waiting = queue.len();
             match released {
-                Some(Released::Owners {
+                Released::Owners {
                     activation,
                     state,
                     item,
                     closure,
-                }) => {
+                } => {
                     let close = Released::Close {
                         activation,
                         item,
@@ -335,23 +387,34 @@ impl Vm {
                         State::Yielded(_) | State::Ready => queue.push(close),
                         State::Delegating(_, delegate) => {
                             queue.push(close);
+                            waiting += 1;
                             drop(delegate);
                         }
                         _ => drop((close, state)),
                     }
                 }
-                Some(Released::Close {
+                Released::Close {
                     activation,
                     item,
                     closure,
-                }) => {
+                } => {
+                    let held = queue.hold(waiting);
                     let closed = self.close_generator(activation, caller).await;
+                    drop(held);
                     drop((item, closure));
                     closed?;
                 }
-                None => return Ok(()),
+            }
+            // This is a call inside the last one, so a long chain of objects
+            // that hold generators leaves the rest to its first call.
+            if destruct && queue.holds.get() < NESTED_RELEASES && self.destructors_due() {
+                let held = queue.hold(waiting);
+                let destructed = self.run_destructors().await;
+                drop(held);
+                destructed?;
             }
         }
+        Ok(())
     }
 
     async fn close_generator(

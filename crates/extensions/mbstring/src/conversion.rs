@@ -9,7 +9,7 @@
 //! ```
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray,
+    ArrayKey, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
     Registry, Value, args,
 };
 
@@ -20,27 +20,27 @@ use crate::text::encode_result;
 use crate::walk;
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_convert_encoding",
         MB_CONVERT_ENCODING,
         mb_convert_encoding,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_check_encoding",
         MB_CHECK_ENCODING,
         mb_check_encoding,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_detect_encoding",
         MB_DETECT_ENCODING,
         mb_detect_encoding,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_detect_order",
         MB_DETECT_ORDER,
         mb_detect_order,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_convert_variables",
         MB_CONVERT_VARIABLES,
         mb_convert_variables,
@@ -58,7 +58,7 @@ const MB_CONVERT_ENCODING: &[Param] = &[
 /// `mb_convert_encoding(array|string $string, string $to_encoding,
 /// array|string|null $from_encoding = null): array|string|false`: with
 /// several source encodings, the likeliest is guessed for each string.
-fn mb_convert_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_convert_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let to = encoding::named(
         ctx,
         &String::from_utf8_lossy(args::bytes(a, 1)),
@@ -126,7 +126,7 @@ enum Work {
 /// Converts a string, or the strings inside an array at any depth; other
 /// values stay as they are.
 fn convert_value(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     value: Value,
     to: Encoding,
     from: &[Encoding],
@@ -194,7 +194,7 @@ const MB_CHECK_ENCODING: &[Param] = &[
 
 /// `mb_check_encoding(array|string|null $value = null, ?string $encoding = null): bool`:
 /// for an array, every string inside it and every string key.
-fn mb_check_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_check_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 1, "mb_check_encoding")?;
     if args::value(a, 0).is_null() {
         ctx.deprecated(
@@ -229,7 +229,7 @@ const MB_DETECT_ENCODING: &[Param] = &[
 
 /// `mb_detect_encoding(string $string, array|string|null $encodings = null,
 /// bool $strict = false): string|false`
-fn mb_detect_encoding(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_detect_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let candidates = encoding_list(ctx, args::value(a, 1), "mb_detect_encoding", 2, "encodings")?;
     let strict = args::bool(a, 2).unwrap_or(false);
     Ok(guess(args::bytes(a, 0), &candidates, strict)
@@ -274,7 +274,7 @@ const MB_DETECT_ORDER: &[Param] = &[Param::new("encoding", ParamType::ArrayOrStr
 
 /// `mb_detect_order(array|string|null $encoding = null): array|bool`: the
 /// candidates `mb_detect_encoding` and `"auto"` mean.
-fn mb_detect_order(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_detect_order(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     if args::value(a, 0).is_null() {
         let order = &ctx.state().slot_or_default::<Settings>().detect;
         return Ok(crate::names::list(
@@ -300,7 +300,7 @@ const MB_CONVERT_VARIABLES: &[Param] = &[
 /// `mb_convert_variables(string $to_encoding, array|string $from_encoding,
 /// mixed &$var, mixed &...$vars): string|false`: one source encoding is
 /// guessed from all the strings together, and returned.
-fn mb_convert_variables(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_convert_variables(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let to = encoding::resolve(
         &String::from_utf8_lossy(args::bytes(a, 0)),
         "mb_convert_variables",
@@ -340,7 +340,7 @@ fn mb_convert_variables(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 /// by commas, where `"auto"` stands for the detect order. Null is the detect
 /// order itself.
 fn encoding_list(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     value: &Value,
     function: &str,
     number: usize,

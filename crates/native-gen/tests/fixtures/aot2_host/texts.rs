@@ -466,7 +466,7 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                         break 'd 33;
                     }
                     r14 = t105.val();
-                    let t106 = rt.call_frameless_1(23, r4, 0);
+                    let t106 = rt.call_frameless_1(26, r4, 0);
                     if t106.declined() {
                         break 'd 34;
                     }
@@ -487,7 +487,7 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     break 'b29;
                 }
                 r18 = r15;
-                let t108 = rt.call_frameless_1(23, r18, 0);
+                let t108 = rt.call_frameless_1(26, r18, 0);
                 if t108.declined() {
                     break 'd 37;
                 }
@@ -2328,7 +2328,7 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
         let site: u32 = 'd: {
             'l1: loop {
                 let t208 = box_int(rt, i1);
-                let t209 = rt.call_frameless_1(25, t208, 0);
+                let t209 = rt.call_frameless_1(28, t208, 0);
                 drop_ref(rt, t208);
                 if t209.declined() {
                     break 'd 0;
@@ -2692,7 +2692,7 @@ pub fn aot2_u0_f0_l106<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) 
                 i36 = r22.to_raw_int();
                 let t241 = box_int(rt, i35);
                 let t242 = box_int(rt, i36);
-                let t243 = rt.call_frameless_3(94, r34, t241, t242, 1);
+                let t243 = rt.call_frameless_3(99, r34, t241, t242, 1);
                 drop_ref(rt, t241);
                 drop_ref(rt, t242);
                 if t243.declined() {
@@ -3817,6 +3817,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -3830,9 +3831,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -3861,6 +3864,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -3883,6 +3887,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",

@@ -1178,7 +1178,7 @@ async fn forks_of_a_replaced_snapshot_run_on_after_the_new_one_loads_and_declare
                     ));
                 }
             };
-            let run = |mut vm: phera_vm::Vm| async move {
+            let run = |mut vm: Box<phera_vm::Vm>| async move {
                 vm.resume().await;
                 String::from_utf8_lossy(&vm.output).into_owned()
             };

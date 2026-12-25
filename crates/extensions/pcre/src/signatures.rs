@@ -97,4 +97,9 @@ pub(crate) fn register(registry: &mut Registry) {
         &[],
         errors::message,
     ));
+    registry.read_in_place(&[
+        ("preg_match_all", matching::all),
+        ("preg_split", split::split),
+        ("preg_quote", quote::quote),
+    ]);
 }

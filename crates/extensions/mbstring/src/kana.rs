@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::codec::decode;
@@ -21,7 +21,7 @@ use crate::text::encode_result;
 use crate::{ENCODING, STRING, encoding};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_convert_kana",
         MB_CONVERT_KANA,
         mb_convert_kana,
@@ -147,7 +147,7 @@ const MB_CONVERT_KANA: &[Param] = &[
 ];
 
 /// `mb_convert_kana(string $string, string $mode = "KV", ?string $encoding = null): string`
-fn mb_convert_kana(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_convert_kana(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let mode = Mode::parse(args::string(a, 1).map_or(b"KV", |mode| mode.as_bytes()))?;
     let encoding = encoding::argument(ctx, a, 2, "mb_convert_kana")?;
     let points = decode(args::bytes(a, 0), encoding);

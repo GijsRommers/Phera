@@ -26,7 +26,6 @@ use std::rc::Rc;
 use phera_bytecode::Reg;
 use phera_value::PhpArray;
 
-use crate::AccessPath;
 use crate::calls::prepared_call::CallKind;
 use crate::code_table::FunctionIndex;
 
@@ -40,24 +39,75 @@ pub(crate) enum TraversalMode {
     Generator,
 }
 
-/// Foreach either owns a value snapshot or follows a live reference path.
+/// What a running `foreach` walks.
+pub(crate) enum Walked {
+    /// By value: the array as it was when the loop started. Holding it
+    /// separates later writes from it (copy on write).
+    Array {
+        array: Rc<PhpArray>,
+        /// A bulk `$sum[$key] += $value` run
+        /// (`iteration::keyed_add_loop_step`) spent its budget and goes on
+        /// from `next`.
+        bulk_resume: bool,
+    },
+    /// By reference: the array or object in the reference that this
+    /// temporary holds, as it is at each round.
+    Reference(Reg),
+    /// An `Iterator`, a generator or an extension's own cursor.
+    Traversal {
+        cursor: Box<dyn phera_extension_api::traversal::Traversal>,
+        mode: TraversalMode,
+    },
+    /// The properties of an object whose class has hooked ones.
+    Hooks(Box<crate::hooked_property_iteration::HookedPropertyIterator>),
+    /// What cannot be walked (PHP warned), or has no elements, or is with a
+    /// getter that runs.
+    Nothing,
+}
+
+/// A running `foreach`.
 pub(crate) struct IteratorState {
-    /// By-value foreach keeps this owner to separate subsequent array writes.
-    pub(crate) snapshot: Option<Rc<PhpArray>>,
-    /// Objects keep an independent cursor for each active traversal.
-    pub(crate) traversal: Option<Box<dyn phera_extension_api::traversal::Traversal>>,
-    pub(crate) traversal_mode: TraversalMode,
-    pub(crate) property_hooks:
-        Option<Box<crate::hooked_property_iteration::HookedPropertyIterator>>,
-    /// By-reference foreach resolves this place again as the array changes.
-    pub(crate) source: Option<AccessPath>,
-    /// The array storage position, distinct from a PHP integer key.
-    pub(crate) position: Option<usize>,
-    /// Distinguishes an untouched iterator from an exhausted one.
-    pub(crate) started: bool,
-    /// A bulk `$sum[$key] += $value` run (`iteration::keyed_add_loop_step`)
-    /// spent its budget at `position` and goes on from there.
-    pub(crate) bulk_resume: bool,
+    pub(crate) walked: Walked,
+    /// The storage slot of the array at which the next round starts to look
+    /// for an element; no PHP key. Zero in a loop that has not started.
+    pub(crate) next: usize,
+}
+
+const _: () = assert!(std::mem::size_of::<Option<IteratorState>>() == 32);
+
+impl IteratorState {
+    /// `next` of a loop that is past its last element.
+    pub(crate) const END: usize = usize::MAX;
+
+    /// A loop that has not started.
+    #[inline(always)]
+    pub(crate) fn over(walked: Walked) -> Self {
+        Self { walked, next: 0 }
+    }
+
+    #[inline(always)]
+    pub(crate) fn over_array(array: Rc<PhpArray>) -> Self {
+        Self::over(Walked::Array {
+            array,
+            bulk_resume: false,
+        })
+    }
+
+    pub(crate) fn has_started(&self) -> bool {
+        self.next != 0
+    }
+
+    /// Whether the interpreter may resume what it walks itself.
+    #[inline(always)]
+    pub(crate) fn walks_generator(&self) -> bool {
+        matches!(
+            self.walked,
+            Walked::Traversal {
+                mode: TraversalMode::Generator,
+                ..
+            }
+        )
+    }
 }
 
 /// One running PHP function: which code, where its registers start, where it

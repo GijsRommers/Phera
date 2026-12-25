@@ -6,6 +6,11 @@
 //! target/release/examples/engine_cost <document root> <route> boot 2   # two workers' boots
 //! target/release/examples/engine_cost <document root> <route> top 100  # 100 requests from the top
 //! target/release/examples/engine_cost <document root> <route> fork 100 # boot, then 100 forks
+//! # The rest first lets the worker declare the classes of the route in its
+//! # snapshot, as a server that has answered some requests has done:
+//! target/release/examples/engine_cost <document root> <route> settled 100 # 100 requests
+//! target/release/examples/engine_cost <document root> <route> reused 100  # 100 copies that nothing changes
+//! target/release/examples/engine_cost <document root> <route> fresh 100   # 100 copies made from nothing
 //! ```
 //!
 //! `phera serve` always forks; this program exists so that the cost of
@@ -23,7 +28,9 @@ use phera_runtime::{BootReport, HttpRequest, Runtime, WebWorker, adapters};
 fn main() -> std::process::ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [root, route, mode, count] = arguments.as_slice() else {
-        eprintln!("usage: engine_cost <document root> <route> boot|top|fork <count>");
+        eprintln!(
+            "usage: engine_cost <document root> <route> boot|top|fork|settled|reused|fresh <count>"
+        );
         return std::process::ExitCode::FAILURE;
     };
     let root = match Path::new(root).canonicalize() {
@@ -73,6 +80,26 @@ fn main() -> std::process::ExitCode {
                 }
                 requests(&worker, &script, &root, route, count).await
             }
+            "settled" | "reused" | "fresh" => {
+                let worker = runtime.web_worker(0).with_background_boots();
+                match worker.boot(&script, &root).await {
+                    BootReport::Snapshot { .. } => {}
+                    report => {
+                        return Err(format!("the boot did not snapshot: {}", describe(&report)));
+                    }
+                }
+                settle(&worker, &script, &root, route).await?;
+                if mode == "settled" {
+                    return requests(&worker, &script, &root, route, count).await;
+                }
+                for _ in 0..count + 3 {
+                    let mut copy = worker.fork_snapshot(&script).ok_or("no snapshot")??;
+                    if mode == "reused" {
+                        copy.recycle();
+                    }
+                }
+                Ok(())
+            }
             other => Err(format!("unknown mode {other}")),
         }
     });
@@ -100,6 +127,22 @@ fn runtime_for(root: &Path, script: &Path) -> Runtime {
     } else {
         runtime
     }
+}
+
+/// Answers the route until the worker has booted again with the classes that
+/// the route loads, and that boot is ready.
+async fn settle(worker: &WebWorker, script: &Path, root: &Path, route: &str) -> Result<(), String> {
+    requests(worker, script, root, route, 100).await?;
+    if worker.warmup_boots(script) > 0 {
+        // The boot runs on this thread, a fraction of a second.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    }
+    eprintln!(
+        "settled: {} classes declared by {} warm-up boot(s)",
+        worker.warmup_classes(script).len(),
+        worker.warmup_boots(script)
+    );
+    Ok(())
 }
 
 async fn requests(

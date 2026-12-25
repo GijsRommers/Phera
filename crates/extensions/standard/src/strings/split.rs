@@ -1,11 +1,14 @@
 //! Splitting strings: `explode(",", "a,b")` is `["a", "b"]`.
 
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
-use super::{buffer, find, join};
+use super::{buffer, filled, find, join};
 use crate::arrays::list;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("str_split", str_split)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] =
     &[join::IMPLODE, join::JOIN, EXPLODE, STR_REPEAT, STR_SPLIT];
@@ -78,7 +81,15 @@ pub fn explode_bytes(
             keep,
         ));
     }
-    Ok(list(parts().map(Value::from)))
+    // Counting one byte is far cheaper than growing the array.
+    let capacity = match separator {
+        [byte] => most_parts.min(memchr::memchr_iter(*byte, string).count() + 1),
+        _ => 1,
+    };
+    Ok(phera_extension_api::PhpArray::from_values(
+        parts().map(Value::from),
+        capacity,
+    ))
 }
 
 /// `str_repeat(string $string, int $times): string`
@@ -97,35 +108,48 @@ const STR_REPEAT: FunctionEntry = FunctionEntry::lean(
 
 fn str_repeat(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
-    repeat_bytes(string, args::int(arguments, 1).unwrap_or_default()).map(Value::from)
+    let length = repeated_length(string, args::int(arguments, 1).unwrap_or_default())?;
+    filled(length, |result| repeat(result, string))
 }
 
-pub fn repeat_bytes(string: &[u8], times: i64) -> Result<Vec<u8>, NativeError> {
+/// The length of `string` repeated `times` times, or PHP's error.
+fn repeated_length(string: &[u8], times: i64) -> Result<usize, NativeError> {
     let Ok(times) = usize::try_from(times) else {
         return Err(NativeError::value_error(
             "str_repeat(): Argument #2 ($times) must be greater than or equal to 0",
         ));
     };
-    let length = string
+    string
         .len()
         .checked_mul(times)
-        .ok_or_else(|| NativeError::error("String size exceeds the maximum allowed size"))?;
-    let mut result = buffer(length)?;
+        .ok_or_else(|| NativeError::error("String size exceeds the maximum allowed size"))
+}
+
+/// Fills `result`, a multiple of its length, with `string`.
+fn repeat(result: &mut [u8], string: &[u8]) {
     match string {
         // An empty string repeated PHP_INT_MAX times is empty at once.
-        [] => {}
-        [byte] => result.resize(length, *byte),
+        _ if result.is_empty() => {}
+        [byte] => result.fill(*byte),
         // Doubling what is there already: a few long copies instead of
         // `times` short ones.
-        _ if times > 0 => {
-            result.extend_from_slice(string);
-            while result.len() < length {
-                let take = result.len().min(length - result.len());
-                result.extend_from_within(..take);
+        _ => {
+            result[..string.len()].copy_from_slice(string);
+            let mut done = string.len();
+            while done < result.len() {
+                let take = done.min(result.len() - done);
+                result.copy_within(..take, done);
+                done += take;
             }
         }
-        _ => {}
     }
+}
+
+pub fn repeat_bytes(string: &[u8], times: i64) -> Result<Vec<u8>, NativeError> {
+    let length = repeated_length(string, times)?;
+    let mut result = buffer(length)?;
+    result.resize(length, 0);
+    repeat(&mut result, string);
     Ok(result)
 }
 
@@ -145,7 +169,7 @@ const STR_SPLIT: FunctionEntry = FunctionEntry::lean(
     str_split,
 );
 
-fn str_split(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn str_split(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let length = args::int(arguments, 1).unwrap_or(1);
     if length < 1 {
         return Err(NativeError::value_error(
