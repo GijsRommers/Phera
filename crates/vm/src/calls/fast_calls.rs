@@ -203,10 +203,8 @@ impl Machine<'_> {
         // Hot inline path: free of side state, non-constructor PHP return (both
         // untyped `is_fast_return()` and built-in typed returns).
         let kind = frame.kind();
-        if let Some(destination) = frame.destination()
-            && !frame.has_side_state()
-            && kind != CallKind::Constructor
-        {
+        if frame.returns_plainly() {
+            let destination = frame.result_register();
             let depth = self.stack.depth();
             let start = frame.base() - kind.prefix();
             if depth <= self.stop + 1 || self.stack.has_calls_from(start) {
@@ -255,11 +253,14 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
+            self.stack.pop_bare();
             return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
     }
 
+    /// Empties the registers of `frame`, which the call stack has let go,
+    /// and gives the caller its result.
     #[inline(always)]
     pub(super) fn finish_plain_return<const GUARDED: bool>(
         &mut self,
@@ -269,7 +270,6 @@ impl Machine<'_> {
         value: Value,
     ) -> Step {
         let start = frame.base() - frame.kind().prefix();
-        self.stack.pop_for_return();
         if GUARDED {
             self.registers.release_frame(self.ids, start, frame.base());
         } else {
@@ -303,6 +303,7 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
+            self.stack.pop_bare();
             return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
@@ -391,6 +392,7 @@ impl Machine<'_> {
                     {
                         return Step::Slow;
                     }
+                    self.stack.pop_for_return();
                     return self.finish_plain_return::<GUARDED>(frame, caller, destination, result);
                 }
                 [Some(value)] if !value.is_reference() => value,

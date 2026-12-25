@@ -518,21 +518,21 @@ impl Machine<'_> {
                             // Fill the final window before consuming the receiver.
                             // On a miss only copies exist in the new frame. Discard
                             // those and let the ordinary sends bind or coerce.
-                            if count == 0
-                                || (flags & SiteOutcome::PLAIN_VALUES_ONLY != 0
-                                    && site_arguments.get(site.argument_range()).is_some_and(
-                                        |args| {
-                                            self.copy_site_arguments(
-                                                args,
-                                                base,
-                                                first,
-                                                function,
-                                                (flags & SiteOutcome::PLAIN_UNTYPED == 0)
-                                                    .then_some(param0_mask),
-                                            )
-                                        },
-                                    ))
-                            {
+                            let filled = count == 0
+                                || match site_arguments.get(site.argument_range()) {
+                                    Some(args) if flags & SiteOutcome::PLAIN_VALUES_ONLY != 0 => {
+                                        self.copy_site_arguments(
+                                            args,
+                                            base,
+                                            first,
+                                            function,
+                                            (flags & SiteOutcome::PLAIN_UNTYPED == 0)
+                                                .then_some(param0_mask),
+                                        )
+                                    }
+                                    _ => false,
+                                };
+                            if filled {
                                 if let Some(object) = keep {
                                     self.registers.put_receiver(start, object);
                                 } else {

@@ -449,7 +449,7 @@ impl Registers {
 
     /// The caller has just grown a fresh method window. No receiver slot
     /// is shared with the caller, even if an argument names the receiver.
-    #[inline]
+    #[inline(always)]
     pub(super) fn put_receiver(&mut self, index: usize, object: std::rc::Rc<phera_value::Object>) {
         self.put_empty(index, Value::Object(object));
     }

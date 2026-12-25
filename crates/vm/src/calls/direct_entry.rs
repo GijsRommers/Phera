@@ -44,7 +44,7 @@ impl Machine<'_> {
     /// `position`: run its sends and its `Call`, as far as they go.
     /// `receiver` is a method's `$this`; a static method has its called
     /// class in `called` instead.
-    #[inline]
+    #[inline(always)]
     pub(super) fn enter_with_sends<const GUARDED: bool>(
         &mut self,
         position: Position,
@@ -54,12 +54,13 @@ impl Machine<'_> {
         called: Option<ClassIndex>,
     ) -> Step {
         let start = self.registers.len();
-        let window = super::pending::php_window(self.code, function);
-        self.registers.grow_to(start + kind.prefix() + window);
+        let facts = self.code.facts(function);
+        self.registers
+            .grow_to(start + kind.prefix() + super::pending::window_of(facts));
         let mut call = PreparedCall::of_kind(PreparedCallee::Php(function), kind, start);
         if let Some(this) = receiver {
             self.registers.put_empty(start, this);
-        } else if called != self.code.facts(function).class() {
+        } else if called != facts.class() {
             call.called = called;
         }
         self.fill_window::<GUARDED>(position, function, call, false)
