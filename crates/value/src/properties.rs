@@ -79,6 +79,10 @@ const INLINE_SLOTS: usize = 4;
 pub trait DeferredProperty {
     fn value(&self) -> &Option<Value>;
 
+    /// For its owner, which can do without the value (see
+    /// [`Properties::deferred`]).
+    fn as_any(&self) -> &dyn std::any::Any;
+
     /// Adds owned PHP values to the iterative drop stack in reverse destruction order.
     fn release(self: Box<Self>, work: &mut Vec<Value>);
 }
@@ -497,6 +501,18 @@ impl Properties {
             return entry.property.value().as_ref();
         }
         self.slots.stored().get(slot)?.as_ref()
+    }
+
+    /// What slot `slot` is built from, if it was deferred
+    /// ([`Properties::defer_slot`]) and not written since.
+    pub fn deferred(&self, slot: usize) -> Option<&dyn std::any::Any> {
+        match &self.slots {
+            PropertySlots::Heap(HeapSlots::Deferred {
+                deferred: Some(entry),
+                ..
+            }) if entry.index == slot => Some(entry.property.as_any()),
+            _ => None,
+        }
     }
 
     /// A declared slot that can be read directly. A deferred slot must be

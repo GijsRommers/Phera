@@ -779,15 +779,16 @@ impl SiteHandler {
         let request = to_runtime(request, &self.trusted_proxies);
         let root = self.site.document_root();
         let response = if DEBUG {
-            self.runtime
-                .handle_debug_request(&script, root, request, time_limit)
-                .await
+            let response = self
+                .runtime
+                .handle_debug_request(&script, root, request, time_limit);
+            Box::pin(response).await
         } else {
             self.runtime.handle_request(&script, root, request).await
         };
         let response = from_runtime(response, &script);
         if self.compress && response.upgrade.is_none() {
-            compress::php_response(response, accept_encoding.as_deref()).await
+            Box::pin(compress::php_response(response, accept_encoding.as_deref())).await
         } else {
             response
         }

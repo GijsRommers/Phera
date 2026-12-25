@@ -6,6 +6,7 @@
 //! `Phera\WebSocket\resolveUsing(...)` resolver (or `new $handlerClass()`) and
 //! invokes the handler method directly.
 
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -84,7 +85,12 @@ impl Vm {
     ) -> WebSocketEventOutcome {
         self.execution_time
             .clone()
-            .track(self.run_websocket_event_inner(unit, connection_id, handler_class, event))
+            .track(pin!(self.run_websocket_event_inner(
+                unit,
+                connection_id,
+                handler_class,
+                event
+            )))
             .await
     }
 

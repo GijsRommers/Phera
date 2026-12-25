@@ -1879,21 +1879,20 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     break 'd 78;
                 }
                 drop_ref(rt, r5);
-                r5 = Aot2Val(0xfffb800000000000);
                 r6 = Aot2Val(0xfffb81000000006b);
-                let t493 = rt.append(r5, r6);
+                r9 = Aot2Val(0xfffb800000000000);
+                let t493 = rt.append(r9, r6);
                 if t493.declined() {
                     break 'd 79;
                 }
-                r5 = t493.val();
+                r9 = t493.val();
                 let t494 = box_int(rt, i0);
-                let t495 = rt.concat(r5, t494);
+                let t495 = rt.append(r9, t494);
                 drop_ref(rt, t494);
                 if t495.declined() {
                     break 'd 80;
                 }
                 r9 = t495.val();
-                drop_ref(rt, r5);
                 let t496 = {
                     if !enter(rt, &AOT2_U0_F0_L9, 81, this, &[]) { break 'd 81; }
                     let t497 = aot2_u0_f13_a1(rt, NO_THIS, r9);
@@ -1940,21 +1939,20 @@ pub fn aot2_u0_f0_l9<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                 if !release(rt, r5) {
                     break 'd 87;
                 }
-                r5 = Aot2Val(0xfffb800000000000);
                 r6 = Aot2Val(0xfffb852074786574);
-                let t506 = rt.append(r5, r6);
+                r9 = Aot2Val(0xfffb800000000000);
+                let t506 = rt.append(r9, r6);
                 if t506.declined() {
                     break 'd 88;
                 }
-                r5 = t506.val();
+                r9 = t506.val();
                 let t507 = box_int(rt, i0);
-                let t508 = rt.concat(r5, t507);
+                let t508 = rt.append(r9, t507);
                 drop_ref(rt, t507);
                 if t508.declined() {
                     break 'd 89;
                 }
                 r9 = t508.val();
-                drop_ref(rt, r5);
                 let t509 = {
                     if !enter(rt, &AOT2_U0_F0_L9, 90, this, &[]) { break 'd 90; }
                     let t510 = aot2_u0_f16_a1(rt, NO_THIS, r9);
@@ -2078,8 +2076,8 @@ static AOT2_U0_F0_L9: Aot2Fn = Aot2Fn {
         Aot2Site::new(155, 0, 0, 0, 15, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
         Aot2Site::new(157, 13, 0, 0, 14, 0, SlotMask::low(0x2), SlotMask::low(0x40)),
         Aot2Site::new(158, 0, 0, 0, 15, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
-        Aot2Site::new(162, 0, 0, 0, 12, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
-        Aot2Site::new(163, 0, 0, 0, 12, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
+        Aot2Site::new(162, 0, 0, 0, 19, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
+        Aot2Site::new(163, 0, 0, 0, 19, 0, SlotMask::low(0x42), SlotMask::low(0x0)),
         Aot2Site::new(164, 13, 0, 1, 19, 0, SlotMask::low(0x42), SlotMask::low(0x40)),
         Aot2Site::new(165, 0, 0, 0, 12, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
         Aot2Site::new(168, 0, 0, 0, 15, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
@@ -2087,8 +2085,8 @@ static AOT2_U0_F0_L9: Aot2Fn = Aot2Fn {
         Aot2Site::new(172, 1, 0, 1, 14, 0, SlotMask::low(0x42), SlotMask::low(0x40)),
         Aot2Site::new(173, 0, 0, 0, 15, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
         Aot2Site::new(174, 0, 0, 0, 15, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
-        Aot2Site::new(177, 0, 0, 0, 12, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
-        Aot2Site::new(178, 0, 0, 0, 12, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
+        Aot2Site::new(177, 0, 0, 0, 19, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
+        Aot2Site::new(178, 0, 0, 0, 19, 0, SlotMask::low(0x42), SlotMask::low(0x0)),
         Aot2Site::new(179, 16, 0, 1, 19, 0, SlotMask::low(0x42), SlotMask::low(0x40)),
         Aot2Site::new(180, 0, 0, 0, 12, 0, SlotMask::low(0x12), SlotMask::low(0x0)),
         Aot2Site::new(183, 0, 0, 0, 15, 0, SlotMask::low(0x2), SlotMask::low(0x0)),

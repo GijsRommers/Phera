@@ -1,6 +1,6 @@
 //! Request-local async interpreter. PHP calls push detachable heap frames.
 
-use std::{rc::Rc, sync::Arc};
+use std::{pin::pin, rc::Rc, sync::Arc};
 
 use phera_bytecode::{CompiledUnit, Reg};
 use phera_extension_api::{Registry, RequestState};
@@ -510,7 +510,7 @@ impl Vm {
     pub async fn run(&mut self, unit: Arc<CompiledUnit>) -> i32 {
         self.execution_time
             .clone()
-            .track(self.run_request(unit))
+            .track(pin!(self.run_request(unit)))
             .await
     }
 
@@ -582,7 +582,7 @@ impl Vm {
         self.finish_request_headers().await;
         self.finish_resource_finalizers().await;
         if self.debugger.is_some() {
-            self.finish_debugger().await;
+            Box::pin(self.finish_debugger()).await;
         }
         self.complete_streamed_response().await;
         self.status

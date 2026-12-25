@@ -4630,10 +4630,10 @@ pub fn phera_aot_u0_f53<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     break 'b639;
     }
     if let Err(exit) = ctx.move_reg(631, Reg(94), Reg(14)) { return exit; }
-    if let Err(exit) = ctx.load_const(632, Reg(69), ConstId(12)) { return exit; }
+    if let Err(exit) = ctx.load_const(632, Reg(95), ConstId(12)) { return exit; }
     if let Err(exit) = ctx.load_const(633, Reg(70), ConstId(56)) { return exit; }
-    if let Err(exit) = ctx.concat(634, Reg(69), Reg(69), Reg(70)) { return exit; }
-    if let Err(exit) = ctx.concat(635, Reg(95), Reg(69), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.concat(634, Reg(95), Reg(95), Reg(70)) { return exit; }
+    if let Err(exit) = ctx.concat(635, Reg(95), Reg(95), Reg(1)) { return exit; }
     'c636: {
     if !G && !RESTARTS_U0_F33.off() {
         let depth = ctx.direct_depth();

@@ -230,19 +230,15 @@ impl Vm {
 /// advances; any other old value is replaced, as `Assign` replaces it.
 #[inline(always)]
 pub(crate) fn snapshot_step(
-    iterator: IterId,
     destination: Reg,
     end: Target,
-    iterators: &mut crate::iterators::Iterators,
+    state: &mut IteratorState,
     slots: &mut crate::calls::registers::Tail<'_>,
     ip: &mut usize,
 ) -> bool {
     if holds_reference(slots, destination) {
         return false;
     }
-    let Some(state) = iterators.get_mut(iterator.0) else {
-        return false;
-    };
     let Walked::Array { array, .. } = &state.walked else {
         return native_step(state, None, destination, slots);
     };
@@ -292,6 +288,20 @@ pub(crate) fn keyed_step(
         }
     }
     true
+}
+
+/// [`keyed_step`] of a loop that walks no array: the next entry of an
+/// object's own cursor.
+#[inline(always)]
+pub(crate) fn keyed_native_step(
+    (key, destination): (Reg, Reg),
+    state: &mut IteratorState,
+    slots: &mut crate::calls::registers::Tail<'_>,
+) -> bool {
+    if holds_reference(slots, destination) || holds_reference(slots, key) {
+        return false;
+    }
+    native_step(state, Some(key), destination, slots)
 }
 
 pub(crate) enum KeyedAddStep {
@@ -398,7 +408,8 @@ pub(crate) fn keyed_add_loop_step(
 
 /// Consume a combined entry from a by-value cursor on the ordinary path:
 /// the value, then the key.
-pub(crate) fn native_step(
+#[inline(never)]
+fn native_step(
     state: &mut IteratorState,
     key: Option<Reg>,
     destination: Reg,
