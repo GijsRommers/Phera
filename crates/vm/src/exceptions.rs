@@ -181,8 +181,18 @@ impl Vm {
         let redact = self.redact_exception_arguments(object, origin);
         let deferred = crate::exception_traces::DeferredTrace::capture(self, origin, redact);
         let installed = object.update(|properties| {
-            FILE.with(|key| properties.insert_at(key.clone(), Some(3), file));
-            LINE.with(|key| properties.insert_at(key.clone(), Some(4), Value::Int(line as i64)));
+            let mut place = |key: &ArrayKey, slot, name, value| {
+                match properties.slot_for(key, Some(slot)) {
+                    Some(slot) => properties.set_slot(slot, value).flatten(),
+                    // `public string $file` of a subclass takes its place.
+                    None if properties.contains_key(&ArrayKey::str(name)) => {
+                        properties.insert(ArrayKey::str(name), value)
+                    }
+                    None => properties.insert(key.clone(), value),
+                }
+            };
+            FILE.with(|key| place(key, 3, "file", file));
+            LINE.with(|key| place(key, 4, "line", Value::Int(line as i64)));
             let trace = EXCEPTION_TRACE
                 .with(|key| properties.slot_for(key, Some(5)))
                 .or_else(|| ERROR_TRACE.with(|key| properties.slot_for(key, Some(5))));
@@ -385,9 +395,16 @@ pub(crate) fn throwable_root(object: &Object) -> &'static str {
     }
 }
 
+/// A field that a subclass may have declared anew as public.
+pub(crate) fn throwable_field(object: &Object, name: &str) -> Option<Value> {
+    object
+        .get(&Object::protected_key(name))
+        .or_else(|| object.get(&ArrayKey::str(name)))
+}
+
 /// Throwable diagnostic fields are scalars, so reading them never invokes user code.
 fn property_text(object: &Object, name: &str) -> String {
-    let value = object.get(&Object::protected_key(name)).unwrap_or_default();
+    let value = throwable_field(object, name).unwrap_or_default();
     phera_value::to_php_string(&value, &mut phera_value::NoDiagnostics)
         .map(|text| text.to_string_lossy())
         .unwrap_or_default()

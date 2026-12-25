@@ -195,7 +195,7 @@ fn add(target: &mut String, value: Option<&Value>) {
 
 /// PHP's diagnostic properties are scalar values and need no magic conversion.
 fn protected_text(object: &Object, name: &str) -> String {
-    text(object.get(&Object::protected_key(name)).as_ref())
+    text(crate::exceptions::throwable_field(object, name).as_ref())
 }
 
 /// Scalar formatting here cannot run user code while handling an uncaught error.
