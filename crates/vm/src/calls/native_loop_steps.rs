@@ -232,6 +232,102 @@ impl NativeLoop {
             }
     }
 
+    /// Whether a step over a value without handles drops nothing: a kind
+    /// that [`NativeLoop::advance_into`] does without [`LoopArguments`].
+    #[inline]
+    pub(super) fn walks_one_array(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Map | Kind::Filter(FilterArguments::Value) | Kind::Reduce | Kind::Search(_)
+        )
+    }
+
+    /// [`NativeLoop::advance`], with the next arguments given to `place` by
+    /// their index. `false` when the built-in is done.
+    #[inline]
+    pub(super) fn advance_into(
+        &mut self,
+        value: Value,
+        state: &mut RequestState,
+        mut place: impl FnMut(usize, Value),
+    ) -> Result<bool, NativeError> {
+        if !self.walks_one_array() {
+            let Some(mut arguments) = self.advance(value, state)? else {
+                return Ok(false);
+            };
+            for (index, argument) in arguments.as_mut_slice().iter_mut().enumerate() {
+                place(index, std::mem::take(argument));
+            }
+            return Ok(true);
+        }
+        if !self.take_answer(value)? {
+            return Ok(false);
+        }
+        self.position = self
+            .position
+            .and_then(|position| self.input.next_position(position));
+        let Some(element) = self
+            .position
+            .and_then(|position| self.input.value_at(position))
+        else {
+            return Ok(false);
+        };
+        let element = match element {
+            Value::Reference(_) => element.deref().clone(),
+            element => crate::fast::duplicate(element),
+        };
+        match self.kind {
+            Kind::Reduce => {
+                place(0, std::mem::take(&mut self.carry));
+                place(1, element);
+            }
+            Kind::Search(_) => {
+                place(0, element);
+                place(1, self.element_key());
+            }
+            _ => place(0, element),
+        }
+        Ok(true)
+    }
+
+    /// Takes what the callback returned for the element at the position of
+    /// a walk over one array. `false` when that decides the result.
+    #[inline]
+    fn take_answer(&mut self, value: Value) -> Result<bool, NativeError> {
+        match self.kind {
+            Kind::Map => {
+                if let Some((key, _)) = self.element() {
+                    self.result.insert(key, value);
+                }
+            }
+            Kind::Filter(_) => {
+                let keeps = phera_value::to_bool(&value);
+                crate::fast::release(value);
+                if keeps && let Some((key, element)) = self.element() {
+                    let element = crate::fast::duplicate(element);
+                    self.result.insert(key, element);
+                }
+            }
+            Kind::Search(search) => {
+                let answer = phera_value::to_bool(&value);
+                crate::fast::release(value);
+                if answer != (search == Search::All) {
+                    self.carry = match (search, self.element()) {
+                        (Search::Any, _) => Value::Bool(true),
+                        (Search::All, _) => Value::Bool(false),
+                        (Search::Key, Some((key, _))) => Value::from(key),
+                        (Search::Value, Some((_, element))) => element.deref().clone(),
+                        (_, None) => return Err(internal_error!("native loop element")),
+                    };
+                    return Ok(false);
+                }
+            }
+            Kind::Reduce => self.carry = plain(value),
+            _ => return Err(internal_error!("native loop kind")),
+        }
+        Ok(true)
+    }
+
     /// Takes what the last callback returned and answers with the arguments
     /// of the next one, or `None` when the built-in is done.
     pub(super) fn advance(
@@ -240,9 +336,9 @@ impl NativeLoop {
         state: &mut RequestState,
     ) -> Result<Option<LoopArguments>, NativeError> {
         match self.kind {
-            Kind::Map => {
-                if let Some((key, _)) = self.element() {
-                    self.result.insert(key, value);
+            Kind::Map | Kind::Filter(_) | Kind::Search(_) | Kind::Reduce => {
+                if !self.take_answer(value)? {
+                    return Ok(None);
                 }
             }
             Kind::Map2 => {
@@ -251,27 +347,6 @@ impl NativeLoop {
                     *position = position.and_then(|position| array.next_position(position));
                 }
             }
-            Kind::Filter(_) => {
-                if phera_value::to_bool(&value)
-                    && let Some((key, element)) = self.element()
-                {
-                    let element = element.clone();
-                    self.result.insert(key, element);
-                }
-            }
-            Kind::Search(search) => {
-                if phera_value::to_bool(&value) != (search == Search::All) {
-                    self.carry = match (search, self.element()) {
-                        (Search::Any, _) => Value::Bool(true),
-                        (Search::All, _) => Value::Bool(false),
-                        (Search::Key, Some((key, _))) => Value::from(key),
-                        (Search::Value, Some((_, element))) => element.deref().clone(),
-                        (_, None) => return Err(internal_error!("native loop element")),
-                    };
-                    return Ok(None);
-                }
-            }
-            Kind::Reduce => self.carry = plain(value),
             Kind::Forward => {
                 self.carry = plain(value);
                 return Ok(None);

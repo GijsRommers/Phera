@@ -14,6 +14,7 @@ use phera_value::Value;
 use super::call_state::CallTarget;
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::BatchExit;
+use super::native_loop_starts::LoopBuiltin;
 use super::native_signature::{exact_types, native_type};
 use super::pending::LinkedFunction;
 use super::prepared_call::PreparedCall;
@@ -217,6 +218,39 @@ impl NativeLink {
     // Zero disables the borrowed handler for every arity.
     const STRING_ARITY_SHIFT: u32 = 6;
 
+    /// The link of `array_map`, which is not in the registry and so has no
+    /// number. It accepts no arguments for a synchronous body: a direct call
+    /// runs as a native loop, or is prepared as any other.
+    pub(crate) const ARRAY_MAP: Self = Self::looping(NativeId::NONE, 2, 4);
+
+    /// The link of a built-in that calls back and has no synchronous body,
+    /// as `array_reduce`: a direct call runs as a native loop too.
+    fn of_loop(entry: &FunctionEntry) -> Option<Self> {
+        if !LoopBuiltin::takes_direct_calls(entry.name) {
+            return None;
+        }
+        let min = u8::try_from(entry.min_args()).ok()?;
+        Some(Self::looping(entry.id, min, entry.params.len() as u8))
+    }
+
+    const fn looping(id: NativeId, min: u8, max: u8) -> Self {
+        Self {
+            id,
+            masks: [TypeMask(0); 4],
+            min,
+            max,
+            flags: 0,
+            lean: None,
+            pure: None,
+        }
+    }
+
+    /// Whether this is [`Self::ARRAY_MAP`]: every other link has a number.
+    #[inline(always)]
+    pub(crate) fn is_array_map(&self) -> bool {
+        self.id == NativeId::NONE
+    }
+
     #[inline(always)]
     pub(crate) fn accepts_string_window(&self, count: usize) -> bool {
         count != 0 && count <= usize::from(self.flags >> Self::STRING_ARITY_SHIFT)
@@ -368,9 +402,38 @@ impl NativeLink {
 }
 
 impl Vm {
-    /// The compiler put positional arguments in a contiguous part of the caller frame.
+    /// The compiler put positional arguments in a contiguous part of the
+    /// caller frame. `$x = f(...)` writes `$x` itself, whose old value PHP
+    /// releases after the arguments: where that shows, it waits for them.
     #[inline(never)]
     pub(crate) fn call_native_direct(
+        &mut self,
+        symbol: SymbolId,
+        args: Reg,
+        count: u16,
+        destination: Reg,
+    ) -> Result<Option<BatchExit>, NativeError> {
+        if !self.object_ids.has_due() {
+            return self.run_native_direct(symbol, args, count, destination);
+        }
+        let target = self
+            .call_stack
+            .current()
+            .map(|frame| frame.base() + destination.index());
+        let replaced = target.and_then(|target| self.registers.take_defined(target));
+        let done = self.run_native_direct(symbol, args, count, destination);
+        // Nothing is written yet by a call that failed, whose callbacks are
+        // still to run, or whose warning goes to a handler first.
+        if let (Some(target), Some(value)) = (target, replaced)
+            && matches!(self.registers.stored_at(target), Some(None))
+        {
+            self.registers.put(target, value);
+        }
+        done
+    }
+
+    #[inline(always)]
+    fn run_native_direct(
         &mut self,
         symbol: SymbolId,
         args: Reg,
@@ -431,8 +494,16 @@ impl Vm {
         let LinkedFunction::Other(callee) = self.linked_function(symbol)? else {
             return Err(internal_error!("direct native target"));
         };
-        if let CallTarget::Native(id) = callee.target
-            && let Some(entry) = self.registry.function_at(id).copied()
+        let link = match callee.target {
+            CallTarget::Native(id) => self.registry.function_at(id).and_then(|entry| {
+                NativeLink::new(*entry, &self.registry).or_else(|| NativeLink::of_loop(entry))
+            }),
+            CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap) => {
+                Some(NativeLink::ARRAY_MAP)
+            }
+            _ => None,
+        };
+        if link.is_some()
             && let Some(frame) = self.call_stack.current()
         {
             let cache = self.code.cache(frame.function);
@@ -440,7 +511,7 @@ impl Vm {
             if let Some(slot) = links.get(symbol.index())
                 && slot.get().is_none()
             {
-                slot.set(NativeLink::new(entry, &self.registry));
+                slot.set(link);
             }
         }
         self.prepare_call(callee)?;
@@ -535,7 +606,7 @@ impl Vm {
                 CallTarget::Method { .. } => self.call_sync_native_method(call, destination),
                 // Its callbacks run on the frame stack (`calls::native_loops`).
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap) => {
-                    match self.start_array_map(destination)? {
+                    match self.start_native_loop(destination, LoopBuiltin::Map)? {
                         Some(exit) => Ok(exit),
                         None => Ok(Some(BatchExit::NativeCall(destination))),
                     }
@@ -694,19 +765,8 @@ impl Vm {
             return Ok(None);
         }
         // Their callbacks run on the frame stack (`calls::native_loops`).
-        if matches!(
-            entry.name,
-            "array_filter"
-                | "array_reduce"
-                | "usort"
-                | "uasort"
-                | "uksort"
-                | "array_find"
-                | "array_find_key"
-                | "array_any"
-                | "array_all"
-                | "array_walk"
-        ) && let Some(exit) = self.start_native_function_loop(destination, entry)?
+        if let Some(builtin) = LoopBuiltin::of(entry.name)
+            && let Some(exit) = self.start_native_loop(destination, builtin)?
         {
             return Ok(exit);
         }

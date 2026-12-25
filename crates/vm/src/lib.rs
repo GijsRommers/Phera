@@ -133,6 +133,15 @@ pub fn is_intrinsic_function(name: &str) -> bool {
     intrinsics::Intrinsic::resolve(name).is_some()
 }
 
+/// Whether calls of `name`, a function of the engine or a built-in without a
+/// synchronous body, may pass their arguments by position in the caller's
+/// registers. The interpreter loop runs `array_map` and its like from there
+/// (`calls::native_loop_starts`); the others need a prepared call. `name` is
+/// in lowercase.
+pub fn loop_takes_direct_calls(name: &str) -> bool {
+    calls::native_loop_starts::takes_direct_calls(name)
+}
+
 /// Whether `PHERA_INSTRUCTION_COUNT` asks for the count of executed
 /// instructions, which `phera run` prints at the end. Read once per process.
 pub fn instruction_count_requested() -> bool {

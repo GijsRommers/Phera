@@ -28,7 +28,9 @@ pub(crate) enum ClosureOrigin {
     Callable,
 }
 
-pub(crate) type ClosureCaptures = SmallVec<[Option<Value>; 4]>;
+const INLINE_CAPTURES: usize = 4;
+
+pub(crate) type ClosureCaptures = SmallVec<[Option<Value>; INLINE_CAPTURES]>;
 
 /// Each object owns its static cells independently of other evaluations of the same expression.
 pub(crate) struct ClosureState {
@@ -96,7 +98,11 @@ impl Vm {
             classes: &self.classes,
         };
         let state = lexical_state(frame, function, binding, &mut self.closure_captures)?;
-        let object = self.allocate_closure(state)?;
+        let class = self
+            .classes
+            .closure_class()
+            .ok_or_else(|| internal_error!("Closure class"))?;
+        let object = allocate(&mut self.classes, class, state);
         self.set(destination, Value::Object(object));
         Ok(())
     }
@@ -110,18 +116,34 @@ impl Vm {
             .classes
             .closure_class()
             .ok_or_else(|| internal_error!("Closure class"))?;
-        Ok(allocate(&mut self.classes, class, state))
+        Ok(allocate(&mut self.classes, class, Box::new(state)))
     }
 }
 
 pub(crate) fn allocate(
     classes: &mut crate::classes::ClassTable,
     class: Rc<crate::classes::Class>,
-    state: ClosureState,
+    state: Box<ClosureState>,
 ) -> Rc<Object> {
-    let object = classes.allocate_with_properties(class, phera_value::Properties::default());
-    *object.native.borrow_mut() = Some(Box::new(state));
-    object
+    classes.allocate_with_native(class, state)
+}
+
+/// Takes the last `count` captures, which are the new closure's.
+fn take_captures(pending: &mut Vec<PendingCapture>, count: usize) -> Option<ClosureCaptures> {
+    let first = pending.len().checked_sub(count)?;
+    let mut inline = [const { None }; INLINE_CAPTURES];
+    let Some(slots) = inline.get_mut(..count) else {
+        return Some(
+            pending
+                .drain(first..)
+                .map(|capture| capture.value)
+                .collect(),
+        );
+    };
+    for slot in slots.iter_mut().rev() {
+        *slot = pending.pop()?.value;
+    }
+    Some(ClosureCaptures::from_buf_and_len(inline, count))
 }
 
 pub(crate) fn lexical_state(
@@ -129,7 +151,7 @@ pub(crate) fn lexical_state(
     function: FunctionId,
     binding: ClosureBinding,
     pending: &mut Vec<PendingCapture>,
-) -> Result<ClosureState, NativeError> {
+) -> Result<Box<ClosureState>, NativeError> {
     let main = frame.code.facts(frame.frame.function).unit_first;
     let (index, _) = frame
         .code
@@ -148,23 +170,18 @@ pub(crate) fn lexical_state(
     let callee = frame.cache().closure_signature(function.index(), || {
         Rc::new(closure_callee(frame.code, index))
     });
-    let mut captures = ClosureCaptures::with_capacity(capture_count);
-    if capture_count != 0 {
-        let first_capture = pending
-            .len()
-            .checked_sub(capture_count)
-            .ok_or_else(|| internal_error!("capture count"))?;
-        captures.extend(pending.drain(first_capture..).map(|capture| capture.value));
-    }
-    let state = ClosureState {
+    let captures = match capture_count {
+        0 => ClosureCaptures::new(),
+        count => take_captures(pending, count).ok_or_else(|| internal_error!("capture count"))?,
+    };
+    Ok(Box::new(ClosureState {
         origin: ClosureOrigin::Lexical,
         callee,
         context,
         binding,
         captures,
         statics,
-    };
-    Ok(state)
+    }))
 }
 
 /// The variables a closure object captured, for describing where a value

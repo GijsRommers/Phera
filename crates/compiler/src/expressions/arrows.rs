@@ -1,6 +1,5 @@
 //! Arrow functions capture referenced outer locals by value: `$f = fn($x) => $x + $offset;`.
 
-use crate::policies::DeclarationTiming;
 use crate::statements::functions::{FunctionBody, FunctionSource};
 use phera_ast as ast;
 use phera_bytecode::{CaptureKind, Reg};
@@ -27,8 +26,7 @@ impl Compiler<'_> {
             return_type: arrow.return_type.as_ref(),
             body: FunctionBody::Arrow(&arrow.body),
         };
-        let function = self.functions.len();
-        self.compile_captured_function(&declaration, DeclarationTiming::Hidden, line, &[])?;
+        let function = self.closure_body(&declaration, line, &[])?;
         let body = &mut self.functions[function];
         let captures = body.locals[body.parameters.len()..].to_vec();
         body.captures = captures.len();

@@ -5,11 +5,45 @@ use std::rc::Rc;
 use phera_value::{Object, Value};
 
 use crate::calls::call_state::CallTarget;
-use crate::closures::ClosureState;
+use crate::closures::{ClosureOrigin, ClosureState};
 
 impl Drop for ClosureState {
     /// Native payloads are opaque to the value crate's iterative array/object drop.
     fn drop(&mut self) {
+        if !self.keeps_all_it_holds() {
+            self.release();
+        }
+    }
+}
+
+impl ClosureState {
+    /// Whether everything this closure holds has other owners: then its
+    /// release only counts handles down.
+    fn keeps_all_it_holds(&self) -> bool {
+        let receiver = self
+            .context
+            .as_ref()
+            .and_then(|context| context.receiver.as_ref());
+        // Each of them may be the same value: `function () use ($a, $b)`
+        // where `$a` and `$b` are one object.
+        let handles = self.captures.len() + usize::from(receiver.is_some());
+        self.origin == ClosureOrigin::Lexical
+            && self
+                .statics
+                .as_ref()
+                .is_none_or(|statics| Rc::strong_count(statics) > 1)
+            && receiver.is_none_or(|receiver| Rc::strong_count(receiver) > handles)
+            && self.captures.iter().flatten().all(|value| match value {
+                Value::Reference(shared) => Rc::strong_count(shared) > handles,
+                Value::Object(shared) => Rc::strong_count(shared) > handles,
+                Value::Array(shared) => Rc::strong_count(shared) > handles,
+                value => !is_owner(value),
+            })
+    }
+
+    /// Frees what this closure is the last owner of, without recursion.
+    #[inline(never)]
+    fn release(&mut self) {
         let mut pending = Vec::new();
         drain_state(self, &mut pending);
         while let Some(value) = pending.pop() {

@@ -183,6 +183,10 @@ pub(crate) struct Machine<'a> {
     /// a `__get` the loop enters pushes one, its return pops it (see
     /// `calls::fast_magic`).
     pub(super) property_guards: &'a mut Vec<crate::magic_properties::PropertyGuard>,
+    /// The built-ins whose callbacks run now, for traces: a native loop has
+    /// its entry here from its start to its end
+    /// (`calls::native_loop_starts`).
+    pub(super) callback_sites: &'a mut Vec<crate::error_traces::NativeCallbackSite>,
     /// Objects whose typed properties were `unset()`, which a clone copies
     /// (`Vm::copy_unset_properties`); the loop's clone leaves those to the VM.
     pub(super) unset_typed_properties:
@@ -349,6 +353,7 @@ impl Vm {
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
                 property_guards: &mut self.property_guards,
+                callback_sites: &mut self.native_callback_sites,
                 unset_typed_properties: &self.unset_typed_properties,
                 echo: Some(crate::output::EchoGate {
                     reporter: &self.diagnostic_reporter,

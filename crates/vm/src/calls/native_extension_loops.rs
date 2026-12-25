@@ -26,10 +26,9 @@ use phera_extension_api::{CallbackLoop, Context, FunctionEntry, LoopStep};
 use phera_extension_api::{NativeError, value::Value};
 
 use crate::Vm;
-use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::native_loop_steps::{LoopArguments, LoopTurn};
-use crate::calls::native_loops::{ExtensionLoop, NativeLoop};
+use crate::calls::native_loops::{ExtensionLoop, Kind, NativeLoop};
 use crate::error_traces::NativeCaller;
 
 impl Vm {
@@ -81,7 +80,6 @@ impl Vm {
             arguments,
         });
         let callee = callees[0].clone();
-        let origin = callee.argument_binding.origin(ArgumentOrigin::Callback);
         let depth = self.call_stack.depth() + 1;
         let extension = ExtensionLoop {
             state: Some(state),
@@ -89,13 +87,10 @@ impl Vm {
             current: 0,
             wants_string: None,
         };
-        self.call_stack.native_loops.push(NativeLoop::extension(
-            depth,
-            destination,
-            callee,
-            origin,
-            extension,
-        ));
+        self.call_stack.native_loops.push(NativeLoop {
+            extension: Some(Box::new(extension)),
+            ..NativeLoop::new(depth, destination, Kind::Stepped, callee)
+        });
         self.extension_loop_step(|state, context| state.start(context))?;
         Ok(Some(None))
     }
