@@ -20,7 +20,8 @@ const OTHERS: &[&str] = &[
     "index_list",
     "index_xinfo",
     "integrity_check",
-    "locking_mode", // refused when exclusive
+    "lock_proxy_file", // only macOS has it, where it belongs to the file
+    "locking_mode",    // refused when exclusive
     "module_list",
     "optimize",
     "page_count",

@@ -40,6 +40,12 @@ function rows($db) {
     return pg_query($db, "SELECT 42::int4 AS i, TRUE AS b, 1.25::numeric AS d,
         '{a,b}'::text[] AS a, '2026-02-01'::date AS day, NULL AS n, '🐾' AS utf8");
 }
+class Hidden {
+    public $i; protected $b; private $d = 'x'; public $own = 'o';
+    public function __construct(...$given) { echo json_encode([$this->i, $this->b, $this->d, $given]); }
+}
+class Typed { public int $i; public ?string $n; }
+function odd($db) { return pg_query($db, "SELECT 1 AS a, 'x' AS \"0\", 'two' AS a, '' AS \"7\", 2 AS \"-3\""); }
 "#;
 const CALLS: &[(&str, &str)] = &[
     (
@@ -69,6 +75,30 @@ const CALLS: &[(&str, &str)] = &[
         "syntax-error",
         "(function () use ($db) {
         $value = pg_query($db, 'SELECT FROM'); return [$value, pg_last_error($db)]; })()",
+    ),
+    (
+        "row-in-a-class",
+        "print_r(pg_fetch_object(rows($db), null, 'Hidden', [1]), true)",
+    ),
+    (
+        "row-in-typed-properties",
+        "print_r(pg_fetch_object(pg_query($db, 'SELECT 42 AS i, NULL AS n'), null, 'Typed'), true)",
+    ),
+    (
+        "row-that-does-not-fit",
+        "pg_fetch_object(pg_query($db, \"SELECT 'x' AS i\"), null, 'Typed')",
+    ),
+    (
+        "names-that-are-numbers",
+        "var_export([pg_fetch_assoc(odd($db)), pg_fetch_array(odd($db)), pg_fetch_all(odd($db)), pg_fetch_all(odd($db), PGSQL_NUM), pg_fetch_all(odd($db), PGSQL_BOTH)], true)",
+    ),
+    (
+        "rows-without-columns",
+        "(fn($r) => [pg_num_rows($r), pg_num_fields($r), pg_fetch_row($r), pg_fetch_all($r)])(pg_query($db, 'SELECT FROM generate_series(1, 3)'))",
+    ),
+    (
+        "empty-text-and-null",
+        "pg_fetch_row(pg_query($db, \"SELECT '', NULL, ' ', repeat('ab', 40000) = '', 'é'\"))",
     ),
     ("rows", "pg_num_rows(rows($db))"),
     ("fields", "pg_num_fields(rows($db))"),

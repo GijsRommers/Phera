@@ -192,7 +192,7 @@ async fn encrypted_queries_and_transaction_status_reach_the_database() {
         driver.run_unprepared("BEGIN").await.unwrap();
         assert!(driver.transaction_state(), "{mode}");
         let row = driver.single_row("SELECT 42 AS answer", &[]).await.unwrap();
-        assert_eq!(row[0].as_deref(), Some(b"42".as_slice()), "{mode}");
+        assert_eq!(row.first_cell(), Some(b"42".as_slice()), "{mode}");
         driver.run_unprepared("ROLLBACK").await.unwrap();
         assert!(!driver.transaction_state(), "{mode}");
     }

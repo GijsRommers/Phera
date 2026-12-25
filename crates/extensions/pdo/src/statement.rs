@@ -12,10 +12,11 @@ use phera_extension_api::{
 use crate::column_keys::ColumnKeys;
 use crate::connection::{Session, session};
 use crate::constants::PARAM_STR;
-use crate::drivers::{Prepared, Rows};
+use crate::drivers::{Prepared, RowBuffer, Rows};
+use crate::dsn::DriverName;
 use crate::errors::{DbError, ErrorState, unsupported};
 use crate::fetch::FetchMode;
-use crate::parameters::{self, Binding, Bindings, ParameterType};
+use crate::parameters::{self, Binding, Bindings, Key, ParameterType};
 use crate::placeholders::Sql;
 use crate::statement_execute::{execute_named, fail};
 
@@ -41,18 +42,44 @@ pub struct Statement {
     pub sqlite_executed: bool,
     /// Replaced when SQLite recompiles the statement during execution.
     pub sqlite_columns: Option<Arc<[phera_sqlite::Column]>>,
+    /// SQLite's last rows, which follow those of `rows`.
+    pub sqlite_batch: phera_sqlite::Batch,
+    /// The next row of `sqlite_batch`.
+    pub sqlite_row: usize,
+    /// An error that `foreach` met before it could report it.
+    pub sqlite_failed: Option<phera_sqlite::Error>,
 }
 
 impl Statement {
     /// Whether the next row was already read.
     pub fn has_row(&self) -> bool {
-        self.cursor < self.rows.values.len()
+        self.cursor < self.rows.values.len() || self.sqlite_row < self.sqlite_batch.len()
+    }
+
+    /// The number of rows that were read and not fetched.
+    pub fn rows_left(&self) -> usize {
+        self.rows.values.len().saturating_sub(self.cursor)
+            + self.sqlite_batch.len().saturating_sub(self.sqlite_row)
+    }
+
+    fn clear_sqlite_rows(&mut self) {
+        self.sqlite_batch.clear();
+        self.sqlite_row = 0;
+    }
+
+    /// The methods that read a row or close the cursor forget an earlier error, even if they then
+    /// find no row.
+    pub fn forget_error(&mut self) {
+        if !matches!(self.error, ErrorState::Success) {
+            self.error = ErrorState::Success;
+        }
     }
 
     pub fn close_cursor(&mut self) {
         self.sqlite_executed = false;
         self.rows.values.clear();
         self.cursor = 0;
+        self.clear_sqlite_rows();
     }
 
     pub fn set_rows(&mut self, rows: Rows) {
@@ -63,8 +90,56 @@ impl Statement {
         );
         self.rows = rows;
         self.cursor = 0;
+        self.clear_sqlite_rows();
     }
 }
+
+/// The next row of a statement, whose values go to PHP.
+pub enum NextRow<'a> {
+    Values(std::slice::IterMut<'a, Value>),
+    Sqlite(phera_sqlite::TakenRow<'a>),
+}
+
+impl<'a> NextRow<'a> {
+    /// The next row, first of those in `values`.
+    pub fn take(
+        values: &'a mut RowBuffer,
+        cursor: &mut usize,
+        batch: &'a mut phera_sqlite::Batch,
+        batch_row: &mut usize,
+    ) -> Option<Self> {
+        if let Some(row) = values.get_mut(*cursor) {
+            *cursor += 1;
+            return Some(Self::Values(row.iter_mut()));
+        }
+        if *batch_row < batch.len() {
+            *batch_row += 1;
+            return Some(Self::Sqlite(batch.take_row(*batch_row - 1)));
+        }
+        None
+    }
+}
+
+impl Iterator for NextRow<'_> {
+    type Item = Value;
+
+    #[inline]
+    fn next(&mut self) -> Option<Value> {
+        match self {
+            Self::Values(values) => values.next().map(std::mem::take),
+            Self::Sqlite(cells) => cells.next().map(crate::drivers::sqlite::statement::value),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Values(values) => values.size_hint(),
+            Self::Sqlite(cells) => cells.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for NextRow<'_> {}
 
 pub fn state(this: Option<&Rc<Object>>) -> Result<Rc<RefCell<Statement>>, NativeError> {
     let object = this.ok_or_else(|| NativeError::error("PDOStatement object is missing"))?;
@@ -160,7 +235,7 @@ async fn create(
         Ok(sql) => sql,
         Err(error) => return connection.fail(context, error, method),
     };
-    if connection.name == crate::dsn::DriverName::Sqlite
+    if connection.name == DriverName::Sqlite
         && let Err(error) = connection
             .driver
             .locate_sqlite_files(context, &source)
@@ -168,26 +243,14 @@ async fn create(
     {
         return connection.fail(context, error, method);
     }
-    let mut first = None;
     let prepared = if attributes.emulate {
         Prepared::Emulated
     } else if attributes.pgsql_disable_prepares {
         Prepared::PostgresUnnamed
-    } else if connection.name == crate::dsn::DriverName::Postgres {
+    } else if connection.name == DriverName::Postgres {
         let number = connection.statement_sequence.get() + 1;
         connection.statement_sequence.set(number);
         Prepared::PostgresDeferred { number }
-    } else if query
-        && connection.name == crate::dsn::DriverName::Sqlite
-        && attributes.statement_class.name.as_ref() == "PDOStatement"
-    {
-        match connection.driver.prepare_sqlite_query(&sql).await {
-            Ok(query) => {
-                first = query.first;
-                Prepared::Sqlite(Rc::new(query.statement))
-            }
-            Err(error) => return connection.fail(context, error, method),
-        }
     } else {
         let result = connection.driver.prepare(&sql, 0).await;
         match result {
@@ -195,16 +258,33 @@ async fn create(
             Err(error) => return connection.fail(context, error, method),
         }
     };
-    let mut properties = PhpArray::new();
-    properties.insert(ArrayKey::str("queryString"), Value::from(source));
-    let result = context.create_object(&attributes.statement_class.name, properties)?;
+    let statement = new_statement(connection, sql, prepared, configuration, row_class);
+    let class = attributes.statement_class.name;
+    let result = publish(context, &class, Value::from(source), statement)?;
     let Value::Object(object) = &result else {
-        return Err(NativeError::error(
-            "PDOStatement allocation did not create an object",
-        ));
+        return Ok(result);
     };
+    if query {
+        let executed = execute_named(context, Some(object.clone()), Vec::new(), method).await;
+        if executed.is_err() || matches!(&executed, Ok(Value::Boolean(Flag::False))) {
+            let statement = state(Some(object))?;
+            let statement = statement.borrow();
+            *statement.connection.error.borrow_mut() = statement.error.clone();
+            return executed;
+        }
+    }
+    Ok(result)
+}
+
+fn new_statement(
+    connection: Rc<Session>,
+    sql: Sql,
+    prepared: Prepared,
+    configuration: crate::fetch_options::Configuration,
+    row_class: Option<crate::fetch_class::RowClass>,
+) -> Rc<RefCell<Statement>> {
     // These two describe a new statement with the last error of the connection.
-    let error = if connection.name != crate::dsn::DriverName::Mysql {
+    let error = if connection.name != DriverName::Mysql {
         connection
             .last_error
             .borrow()
@@ -214,9 +294,9 @@ async fn create(
         ErrorState::Unused
     };
     connection.success();
-    *object.native.borrow_mut() = Some(Box::new(Rc::new(RefCell::new(Statement {
-        postgres_lazy: connection.name == crate::dsn::DriverName::Postgres
-            && !attributes.pgsql_prefetch,
+    Rc::new(RefCell::new(Statement {
+        postgres_lazy: connection.name == DriverName::Postgres
+            && !connection.attributes.borrow().pgsql_prefetch,
         connection,
         sql: Rc::new(sql),
         prepared,
@@ -232,26 +312,91 @@ async fn create(
         error,
         sqlite_executed: false,
         sqlite_columns: None,
-    }))));
+        sqlite_batch: phera_sqlite::Batch::default(),
+        sqlite_row: 0,
+        sqlite_failed: None,
+    }))
+}
+
+/// Makes the statement's PHP object.
+fn publish(
+    context: &mut dyn Context,
+    class: &str,
+    source: Value,
+    statement: Rc<RefCell<Statement>>,
+) -> NativeResult {
+    let mut properties = PhpArray::new();
+    properties.insert(ArrayKey::str("queryString"), source);
+    let result = context.create_object(class, properties)?;
+    let Value::Object(object) = &result else {
+        return Err(NativeError::error(
+            "PDOStatement allocation did not create an object",
+        ));
+    };
+    *object.native.borrow_mut() = Some(Box::new(statement));
+    Ok(result)
+}
+
+pub fn prepare_now(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    arguments: &[Value],
+) -> Option<NativeResult> {
+    create_now(context, this, arguments, false)
+}
+
+pub fn query_now(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    arguments: &[Value],
+) -> Option<NativeResult> {
+    create_now(context, this, arguments, true)
+}
+
+/// `prepare($sql)` and `query($sql)` for SQLite, if they can finish at once.
+fn create_now(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    arguments: &[Value],
+    query: bool,
+) -> Option<NativeResult> {
+    let connection = session(Some(this)).ok()?;
+    let database = connection.driver.sqlite()?;
+    let [source] = arguments else { return None };
+    let sql = std::str::from_utf8(source.as_str_bytes()?).ok()?;
+    let configuration = {
+        let attributes = connection.attributes.borrow();
+        if sql.is_empty()
+            || attributes.emulate
+            || !attributes.statement_class.is_default()
+            || matches!(attributes.fetch, FetchMode::Class)
+        {
+            return None;
+        }
+        crate::fetch_options::Configuration {
+            mode: attributes.fetch,
+            column: 0,
+            flags: attributes.fetch_flags,
+        }
+    };
+    let method = if query { "PDO::query" } else { "PDO::prepare" };
+    let prepared = match database.try_prepare(sql)? {
+        Ok(statement) => Prepared::Sqlite(Rc::new(statement)),
+        Err(error) => {
+            let error = crate::drivers::sqlite::error(error);
+            return Some(connection.fail(context, error, method));
+        }
+    };
+    let sql = Sql::sqlite(sql.to_owned());
+    let statement = new_statement(connection.clone(), sql, prepared, configuration, None);
     if query {
-        let executed = if let Some(execution) = first {
-            crate::drivers::sqlite::statement::finish(
-                context,
-                state(Some(object))?.as_ref(),
-                execution,
-                method,
-            )
-        } else {
-            execute_named(context, Some(object.clone()), Vec::new(), method).await
-        };
+        let executed = crate::drivers::sqlite::now::run(context, &statement, None, method)?;
         if executed.is_err() || matches!(&executed, Ok(Value::Boolean(Flag::False))) {
-            let statement = state(Some(object))?;
-            let statement = statement.borrow();
-            *statement.connection.error.borrow_mut() = statement.error.clone();
-            return executed;
+            *connection.error.borrow_mut() = statement.borrow().error.clone();
+            return Some(executed);
         }
     }
-    Ok(result)
+    Some(publish(context, "PDOStatement", source.clone(), statement))
 }
 
 pub fn bind_value(
@@ -301,7 +446,7 @@ fn bind<'a>(
     })
 }
 
-fn requested(arguments: &[Value], method: &str) -> Result<(String, Binding), NativeError> {
+fn requested(arguments: &[Value], method: &str) -> Result<(Key, Binding), NativeError> {
     if args::int(arguments, 3).unwrap_or(0) != 0 || !args::value(arguments, 4).is_null() {
         return Err(unsupported("Output parameter bindings"));
     }
@@ -317,7 +462,7 @@ fn insert(
     context: &mut dyn Context,
     this: Option<&Rc<Object>>,
     arguments: &[Value],
-    key: String,
+    key: Key,
     binding: Binding,
     method: &str,
 ) -> NativeResult {
@@ -329,7 +474,7 @@ fn insert(
             Prepared::PostgresDeferred { .. } | Prepared::Postgres { .. }
         ) {
             let valid = crate::native_parameters::valid_key(&statement.sql, &key)
-                || (statement.sql.parameters.is_empty() && key.parse::<usize>().is_ok());
+                || (statement.sql.parameters.is_empty() && key.index().is_some());
             if valid {
                 None
             } else {
@@ -359,7 +504,10 @@ pub fn column_count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value])
 }
 
 pub fn close(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
-    state(this)?.borrow_mut().close_cursor();
+    let state = state(this)?;
+    let mut statement = state.borrow_mut();
+    statement.forget_error();
+    statement.close_cursor();
     Ok(Value::Bool(true))
 }
 

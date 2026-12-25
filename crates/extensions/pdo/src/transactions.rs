@@ -4,14 +4,49 @@ use std::rc::Rc;
 
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
 
-use crate::connection::session;
+use crate::connection::{Session, session};
 use crate::constants::{SQLITE_TRANSACTION_MODE_EXCLUSIVE, SQLITE_TRANSACTION_MODE_IMMEDIATE};
+use crate::drivers::sqlite::now::transaction;
 
 #[derive(Clone, Copy)]
 enum Operation {
     Begin,
     Commit,
     Rollback,
+}
+
+fn begin_sql(session: &Session) -> &'static str {
+    match session.attributes.borrow().transaction_mode {
+        // Pdo\Sqlite::ATTR_TRANSACTION_MODE; 0 for every other driver.
+        SQLITE_TRANSACTION_MODE_IMMEDIATE => "BEGIN IMMEDIATE",
+        SQLITE_TRANSACTION_MODE_EXCLUSIVE => "BEGIN EXCLUSIVE",
+        _ => "BEGIN",
+    }
+}
+
+pub fn begin_now(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    _: &[Value],
+) -> Option<NativeResult> {
+    let sql = begin_sql(&*session(Some(this)).ok()?);
+    transaction(context, this, true, sql, "PDO::beginTransaction")
+}
+
+pub fn commit_now(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    _: &[Value],
+) -> Option<NativeResult> {
+    transaction(context, this, false, "COMMIT", "PDO::commit")
+}
+
+pub fn rollback_now(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    _: &[Value],
+) -> Option<NativeResult> {
+    transaction(context, this, false, "ROLLBACK", "PDO::rollBack")
 }
 
 fn run<'a>(
@@ -35,16 +70,7 @@ fn run<'a>(
                         0,
                     ));
                 }
-                (
-                    match session.attributes.borrow().transaction_mode {
-                        // Pdo\Sqlite::ATTR_TRANSACTION_MODE; 0 for every other driver.
-                        SQLITE_TRANSACTION_MODE_IMMEDIATE => "BEGIN IMMEDIATE",
-                        SQLITE_TRANSACTION_MODE_EXCLUSIVE => "BEGIN EXCLUSIVE",
-                        _ => "BEGIN",
-                    },
-                    "PDO::beginTransaction",
-                    true,
-                )
+                (begin_sql(&session), "PDO::beginTransaction", true)
             }
             Operation::Commit | Operation::Rollback => {
                 if !active {

@@ -303,11 +303,11 @@ async fn scalar_query(
     expression: String,
 ) -> Result<Option<Vec<u8>>, DbError> {
     let sql = format!("SELECT pg_catalog.{expression}");
-    let Some(mut result) = driver.native_query(&sql).await?.pop() else {
+    let Some(result) = driver.native_query(&sql).await?.pop() else {
         return Ok(None);
     };
     if let Some(error) = result.error {
         return Err(error);
     }
-    Ok(result.values.pop().and_then(|mut row| row.pop().flatten()))
+    Ok(result.values.first_cell().map(<[u8]>::to_vec))
 }

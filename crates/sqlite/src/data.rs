@@ -25,8 +25,11 @@ pub mod kind {
 
 /// SQLite result codes the crate produces itself.
 pub const SQLITE_ERROR: i32 = 1;
+pub const SQLITE_BUSY: i32 = 5;
 pub const SQLITE_LOCKED: i32 = 6;
+pub const SQLITE_INTERRUPT: i32 = 9;
 pub const SQLITE_CANTOPEN: i32 = 14;
+pub const SQLITE_TOOBIG: i32 = 18;
 pub const SQLITE_MISUSE: i32 = 21;
 pub const SQLITE_RANGE: i32 = 25;
 
@@ -42,23 +45,23 @@ impl Cell {
         }
     }
 
-    pub fn from_ref(value: ValueRef<'_>) -> Self {
-        match value {
-            ValueRef::Null => Self::Null,
-            ValueRef::Integer(value) => Self::Integer(value),
-            ValueRef::Real(value) => Self::Real(value),
-            ValueRef::Text(value) => Self::Text(value.to_vec()),
-            ValueRef::Blob(value) => Self::Blob(value.to_vec()),
+    pub fn as_ref(&self) -> CellRef<'_> {
+        match self {
+            Self::Null => CellRef::Null,
+            Self::Integer(value) => CellRef::Integer(*value),
+            Self::Real(value) => CellRef::Real(*value),
+            Self::Text(value) => CellRef::Text(value),
+            Self::Blob(value) => CellRef::Blob(value),
         }
     }
 }
 
-impl ToSql for Cell {
+impl ToSql for CellRef<'_> {
     fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
-        match self {
+        match *self {
             Self::Null => ValueRef::Null,
-            Self::Integer(value) => ValueRef::Integer(*value),
-            Self::Real(value) => ValueRef::Real(*value),
+            Self::Integer(value) => ValueRef::Integer(value),
+            Self::Real(value) => ValueRef::Real(value),
             Self::Text(value) => ValueRef::Text(value),
             Self::Blob(value) => ValueRef::Blob(value),
         }
@@ -66,9 +69,372 @@ impl ToSql for Cell {
     }
 }
 
+/// The largest text of a batch before a walk over the rows pauses. A cell
+/// that SQLite returns holds at most a gigabyte, so its place always fits in
+/// 32 bits.
+const FULL: usize = 8 << 20;
+
+/// A text of so many bytes has a buffer of its own, which can become a PHP
+/// string.
+const LONG: usize = 1024;
+
+/// The buffers that an empty batch keeps.
+const KEPT_CELLS: usize = 1024;
+const KEPT_BYTES: usize = 64 * 1024;
+
+/// One value of a row that was read, without a copy of its own.
+#[derive(Clone, Copy, Debug)]
+pub enum CellRef<'a> {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(&'a [u8]),
+    Blob(&'a [u8]),
+}
+
+impl CellRef<'_> {
+    /// The value's fundamental type code, one of `kind`.
+    pub fn kind(self) -> i64 {
+        match self {
+            Self::Integer(_) => kind::INTEGER,
+            Self::Real(_) => kind::FLOAT,
+            Self::Text(_) => kind::TEXT,
+            Self::Blob(_) => kind::BLOB,
+            Self::Null => kind::NULL,
+        }
+    }
+
+    pub fn to_cell(self) -> Cell {
+        match self {
+            Self::Null => Cell::Null,
+            Self::Integer(value) => Cell::Integer(value),
+            Self::Real(value) => Cell::Real(value),
+            Self::Text(value) => Cell::Text(value.to_vec()),
+            Self::Blob(value) => Cell::Blob(value.to_vec()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// A parameter that keeps its value. Only `Values` has them.
+    Unset,
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text {
+        start: u32,
+        length: u32,
+    },
+    Blob {
+        start: u32,
+        length: u32,
+    },
+    /// One of the long values.
+    Long {
+        index: u32,
+        blob: bool,
+    },
+}
+
+/// Rows of one result: all cells in one list, all texts in one block, except
+/// for long ones. The buffers are kept from one execution to the next.
+#[derive(Clone, Debug, Default)]
+pub struct Batch {
+    width: usize,
+    rows: usize,
+    cells: Vec<Place>,
+    bytes: Vec<u8>,
+    long: Vec<Vec<u8>>,
+    /// The size of the long values.
+    long_bytes: usize,
+}
+
+impl Batch {
+    /// Forgets the rows. Buffers that held a large result are given back.
+    pub fn clear(&mut self) {
+        self.width = 0;
+        self.rows = 0;
+        self.cells.clear();
+        self.bytes.clear();
+        self.long.clear();
+        self.long_bytes = 0;
+        if self.cells.capacity() > KEPT_CELLS {
+            self.cells.shrink_to(KEPT_CELLS);
+        }
+        if self.bytes.capacity() > KEPT_BYTES {
+            self.bytes.shrink_to(KEPT_BYTES);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows == 0
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.text_bytes() >= FULL
+    }
+
+    fn text_bytes(&self) -> usize {
+        self.bytes.len() + self.long_bytes
+    }
+
+    pub(crate) fn start_row(&mut self, width: usize) {
+        self.width = width;
+        self.rows += 1;
+    }
+
+    pub(crate) fn push(&mut self, value: ValueRef<'_>) {
+        let cell = self.place(match value {
+            ValueRef::Null => CellRef::Null,
+            ValueRef::Integer(value) => CellRef::Integer(value),
+            ValueRef::Real(value) => CellRef::Real(value),
+            ValueRef::Text(value) => CellRef::Text(value),
+            ValueRef::Blob(value) => CellRef::Blob(value),
+        });
+        self.cells.push(cell);
+    }
+
+    /// Copies the bytes of a value.
+    fn place(&mut self, value: CellRef<'_>) -> Place {
+        let mut copy = |bytes: &[u8]| {
+            let start = self.bytes.len() as u32;
+            self.bytes.extend_from_slice(bytes);
+            (start, bytes.len() as u32)
+        };
+        match value {
+            CellRef::Text(bytes) | CellRef::Blob(bytes) if bytes.len() >= LONG => {
+                let index = self.long.len() as u32;
+                self.long.push(bytes.to_vec());
+                self.long_bytes += bytes.len();
+                Place::Long {
+                    index,
+                    blob: matches!(value, CellRef::Blob(_)),
+                }
+            }
+            CellRef::Null => Place::Null,
+            CellRef::Integer(value) => Place::Integer(value),
+            CellRef::Real(value) => Place::Real(value),
+            CellRef::Text(value) => {
+                let (start, length) = copy(value);
+                Place::Text { start, length }
+            }
+            CellRef::Blob(value) => {
+                let (start, length) = copy(value);
+                Place::Blob { start, length }
+            }
+        }
+    }
+
+    /// The bytes that the values take in the database, about.
+    pub(crate) fn size(&self) -> usize {
+        self.text_bytes() + 8 * self.cells.len()
+    }
+
+    /// The cells of one row. A row that is not there has none.
+    pub fn row(&self, row: usize) -> Row<'_> {
+        let start = row * self.width;
+        let cells = self.cells.get(start..start + self.width);
+        Row {
+            batch: self,
+            cells: cells.unwrap_or_default().iter(),
+        }
+    }
+
+    /// The cells of one row, of which the long ones leave the batch.
+    pub fn take_row(&mut self, row: usize) -> TakenRow<'_> {
+        let start = row * self.width;
+        let cells = self.cells.get(start..start + self.width);
+        TakenRow {
+            cells: cells.unwrap_or_default().iter(),
+            bytes: &self.bytes,
+            long: &mut self.long,
+        }
+    }
+
+    /// Every cell, row after row.
+    pub fn cells(&self) -> impl ExactSizeIterator<Item = CellRef<'_>> {
+        self.cells.iter().map(|cell| self.read(*cell))
+    }
+
+    pub(crate) fn owned_rows(&self) -> Vec<Vec<Cell>> {
+        (0..self.len())
+            .map(|row| self.row(row).map(CellRef::to_cell).collect())
+            .collect()
+    }
+
+    #[inline]
+    fn read(&self, cell: Place) -> CellRef<'_> {
+        cell.read(&self.bytes, &self.long)
+    }
+}
+
+impl Place {
+    #[inline]
+    fn read<'a>(self, bytes: &'a [u8], long: &'a [Vec<u8>]) -> CellRef<'a> {
+        let slice = |start: u32, length: u32| {
+            let start = start as usize;
+            bytes
+                .get(start..start + length as usize)
+                .unwrap_or_default()
+        };
+        match self {
+            Self::Unset | Self::Null => CellRef::Null,
+            Self::Integer(value) => CellRef::Integer(value),
+            Self::Real(value) => CellRef::Real(value),
+            Self::Text { start, length } => CellRef::Text(slice(start, length)),
+            Self::Blob { start, length } => CellRef::Blob(slice(start, length)),
+            Self::Long { index, blob } => {
+                let value = long.get(index as usize).map_or(&[][..], Vec::as_slice);
+                if blob {
+                    CellRef::Blob(value)
+                } else {
+                    CellRef::Text(value)
+                }
+            }
+        }
+    }
+}
+
+/// A value of a row that is read once.
+pub enum Taken<'a> {
+    Cell(CellRef<'a>),
+    /// A text or blob that needs no other copy.
+    Long(Vec<u8>),
+}
+
+/// See [`Batch::take_row`].
+pub struct TakenRow<'a> {
+    cells: std::slice::Iter<'a, Place>,
+    bytes: &'a [u8],
+    long: &'a mut [Vec<u8>],
+}
+
+impl<'a> Iterator for TakenRow<'a> {
+    type Item = Taken<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Taken<'a>> {
+        let cell = *self.cells.next()?;
+        Some(match cell {
+            Place::Long { index, .. } => Taken::Long(
+                self.long
+                    .get_mut(index as usize)
+                    .map(std::mem::take)
+                    .unwrap_or_default(),
+            ),
+            cell => Taken::Cell(cell.read(self.bytes, &[])),
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.cells.size_hint()
+    }
+}
+
+impl ExactSizeIterator for TakenRow<'_> {}
+
+/// One row of a batch.
+#[derive(Clone, Debug)]
+pub struct Row<'a> {
+    batch: &'a Batch,
+    cells: std::slice::Iter<'a, Place>,
+}
+
+impl<'a> Iterator for Row<'a> {
+    type Item = CellRef<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<CellRef<'a>> {
+        self.cells.next().map(|cell| self.batch.read(*cell))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.cells.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Row<'_> {}
+
+/// The values that an execution gives to parameters. The other parameters
+/// keep theirs.
+#[derive(Debug, Default)]
+pub struct Values {
+    batch: Batch,
+    given: bool,
+    /// Whether they have no place in a batch. SQLite takes no value of more
+    /// than a gigabyte.
+    too_big: bool,
+}
+
+impl Values {
+    /// For so many parameters, in the buffers of an old batch.
+    pub(crate) fn new(count: usize, mut batch: Batch) -> Self {
+        batch.clear();
+        batch.width = count;
+        batch.rows = usize::from(count != 0);
+        batch.cells.resize(count, Place::Unset);
+        Self {
+            batch,
+            given: false,
+            too_big: false,
+        }
+    }
+
+    /// Sets the value of a parameter, counted from 0.
+    pub fn set(&mut self, index: usize, value: CellRef<'_>) -> Result<(), Error> {
+        if index >= self.batch.cells.len() {
+            return Err(Error::out_of_range());
+        }
+        self.given = true;
+        self.put(index, value);
+        Ok(())
+    }
+
+    fn put(&mut self, index: usize, value: CellRef<'_>) {
+        if let CellRef::Text(bytes) | CellRef::Blob(bytes) = value
+            && u32::try_from(self.batch.text_bytes() + bytes.len()).is_err()
+        {
+            self.too_big = true;
+            return;
+        }
+        self.batch.cells[index] = self.batch.place(value);
+    }
+
+    /// Whether no value was set.
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.given
+    }
+
+    /// All values, with those that were not set from `old`.
+    pub(crate) fn over(mut self, old: &Batch) -> Result<Batch, Error> {
+        for index in 0..self.batch.cells.len() {
+            if matches!(self.batch.cells[index], Place::Unset) {
+                let value = old
+                    .cells
+                    .get(index)
+                    .map_or(CellRef::Null, |cell| old.read(*cell));
+                self.put(index, value);
+            }
+        }
+        if self.too_big {
+            return Err(Error::too_big());
+        }
+        Ok(self.batch)
+    }
+
+    pub(crate) fn into_batch(self) -> Batch {
+        self.batch
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Column {
-    pub name: String,
+    pub name: Arc<str>,
     pub declared: Option<String>,
     pub table: Option<String>,
 }
@@ -102,17 +468,6 @@ impl Description {
             explain: statement.is_explain(),
         }
     }
-
-    /// SQLite may compile a new program inside the first step, including
-    /// when a SELECT returns no rows. Only that event can change our columns.
-    pub(crate) fn after_step(&mut self, statement: &rusqlite::Statement<'_>) -> Self {
-        if statement.reset_status(rusqlite::StatementStatus::RePrepare) != 0 {
-            self.columns = read_columns(statement);
-            self.readonly = statement.readonly();
-            self.explain = statement.is_explain();
-        }
-        self.clone()
-    }
 }
 
 fn read_columns(statement: &rusqlite::Statement<'_>) -> Arc<[Column]> {
@@ -130,7 +485,7 @@ fn read_columns(statement: &rusqlite::Statement<'_>) -> Arc<[Column]> {
 
 #[derive(Debug)]
 pub struct Execution {
-    pub description: Description,
+    pub description: Arc<Description>,
     pub first: Option<Vec<Cell>>,
     pub changes: u64,
 }
@@ -158,6 +513,32 @@ impl Error {
         }
     }
 
+    pub fn out_of_range() -> Self {
+        Self {
+            code: SQLITE_RANGE,
+            message: "column index out of range".into(),
+        }
+    }
+
+    fn too_big() -> Self {
+        Self {
+            code: SQLITE_TOOBIG,
+            message: "string or blob too big".into(),
+        }
+    }
+
+    pub(crate) fn interrupted() -> Self {
+        Self {
+            code: SQLITE_INTERRUPT,
+            message: "interrupted".into(),
+        }
+    }
+
+    /// The code without the detail that SQLite adds in its higher bits.
+    pub(crate) fn primary(&self) -> i32 {
+        self.code & 0xff
+    }
+
     pub fn closed() -> Self {
         Self {
             code: SQLITE_MISUSE,
@@ -178,10 +559,7 @@ impl From<rusqlite::Error> for Error {
                 message: msg,
             },
             rusqlite::Error::InvalidParameterName(_)
-            | rusqlite::Error::InvalidParameterCount(..) => Self {
-                code: SQLITE_RANGE,
-                message: "column index out of range".into(),
-            },
+            | rusqlite::Error::InvalidParameterCount(..) => Self::out_of_range(),
             other => Self {
                 code: SQLITE_ERROR,
                 message: other.to_string(),

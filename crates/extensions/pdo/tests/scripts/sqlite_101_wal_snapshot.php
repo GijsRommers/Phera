@@ -1,0 +1,23 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$o = [PDO::ATTR_TIMEOUT => 0];
+$a = db($o);
+$a->exec('PRAGMA journal_mode=WAL');
+fill($a, 20);
+$b = db($o);
+$s = $a->query('SELECT id FROM t');
+$s->fetch();
+t(fn() => $b->exec('DELETE FROM t WHERE id>10'));
+$q = $a->query('SELECT count(*) FROM t');
+t(fn() => $q->fetchColumn());
+t(fn() => count($s->fetchAll()));
+t(fn() => $a->query('SELECT count(*) FROM t')->fetchColumn());
+$s = $a->query('SELECT id FROM t');
+$s->fetch();
+$s->fetch();
+t(fn() => $b->exec('DELETE FROM t WHERE id>5'));
+t(fn() => $a->query('SELECT count(*) FROM t')->fetchColumn());
+t(fn() => $a->exec('INSERT INTO t(a) VALUES(9)'));
+$s = null;
+t(fn() => $a->exec('INSERT INTO t(a) VALUES(9)'));
+t(fn() => $a->query('PRAGMA journal_mode')->fetchColumn());

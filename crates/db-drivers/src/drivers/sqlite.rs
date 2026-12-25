@@ -9,14 +9,13 @@
 //!
 //! Two decisions make SQLite differ from the server drivers:
 //!
-//! - **Its calls block, so they run on a thread of their own.** SQLite has no
-//!   network protocol to wait on asynchronously: every call does file I/O
-//!   and may wait for a lock. Each database therefore lives on a dedicated
-//!   thread (see `phera_sqlite::Database`), and the PHP worker awaits the
-//!   answer like any other I/O. A statement keeps a live cursor there, so
-//!   `fetch()` steps it one row at a time instead of buffering the result,
-//!   which is why execute and fetch use the statement handle directly
-//!   (`statement` and `fetch` here) rather than the pooled lease.
+//! - **Its calls block, so those that could take long run on another thread.**
+//!   SQLite has no network protocol to wait on asynchronously: every call does
+//!   file I/O and may wait for a lock. `phera_sqlite::Database` decides per
+//!   call; the PHP worker awaits the answer of a thread like any other I/O. A
+//!   statement keeps a live cursor, so `fetch()` steps it one row at a time
+//!   instead of buffering the result, which is why execute and fetch use the
+//!   statement handle directly rather than the pooled lease.
 //! - **Its handles are never pooled.** A reset cannot make a SQLite handle
 //!   clean for the next `new PDO`: an in-memory database is the data itself,
 //!   and a file handle keeps attached databases, temporary tables and

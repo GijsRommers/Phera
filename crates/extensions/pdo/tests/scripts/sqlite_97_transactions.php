@@ -1,0 +1,24 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+fill($p, 5);
+t(fn() => $p->inTransaction());
+$p->beginTransaction();
+t(fn() => $p->inTransaction());
+t(fn() => $p->beginTransaction());
+$p->exec('DELETE FROM t');
+t(fn() => $p->query('SELECT count(*) FROM t')->fetchColumn());
+$p->rollBack();
+t(fn() => $p->query('SELECT count(*) FROM t')->fetchColumn());
+t(fn() => $p->commit());
+t(fn() => $p->rollBack());
+$p->exec('BEGIN');
+t(fn() => $p->inTransaction());
+t(fn() => $p->exec('SAVEPOINT a'));
+t(fn() => $p->exec('INSERT INTO t VALUES(50,1,1)'));
+t(fn() => $p->exec('ROLLBACK TO a'));
+t(fn() => $p->exec('RELEASE a'));
+t(fn() => $p->exec('COMMIT'));
+t(fn() => $p->inTransaction());
+t(fn() => $p->exec('COMMIT'));
+t(fn() => $p->query('SELECT count(*) FROM t')->fetchColumn());

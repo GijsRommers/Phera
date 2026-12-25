@@ -116,7 +116,7 @@ pub fn exception(message: impl Into<String>, error: Option<&DbError>, code: i64)
         thrown.with_code(code)
     };
     if (error.state == "IM001" && error.detail == "driver does not support that attribute")
-        || (error.state == "HY000" && error.detail.starts_with("PDO::ATTR_STATEMENT_CLASS"))
+        || (error.state == "HY000" && error.detail.starts_with("PDO::"))
     {
         let mut information = PhpArray::new();
         information.insert(
