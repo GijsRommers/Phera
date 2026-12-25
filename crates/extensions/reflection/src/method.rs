@@ -8,13 +8,12 @@ use phera_extension_api::{
     ParamType, PhpString, Registry, Value, args,
 };
 
-use crate::class::{load_target_class, loaded_target_class, reflect_class};
+use crate::class::{load_target_class, loaded_target_class, reflect_class, target_class};
 use crate::function::{
     ARGS, ARRAY, argument_array, data, direct, forwarded_arguments, make, method, reflected,
-    set_class,
 };
 use crate::member::{ACCESS, CLASS_PROPERTY, accessible};
-use crate::{bind, engine, exception, inspect, receiver};
+use crate::{engine, exception, inspect, receiver};
 
 const INSTANCE: Param = Param::new("object", ParamType::Object).nullable();
 
@@ -51,7 +50,8 @@ pub(crate) fn register(registry: &mut Registry) {
                     }
                     Ok(phera_extension_api::MethodPreparation::Default)
                 })
-                .with_ready(construct_loaded),
+                .with_ready(construct_loaded)
+                .with_quiet(construct_known),
                 MethodEntry::public_async(
                     "createFromMethodName",
                     const { &[Param::new("method", ParamType::String)] },
@@ -177,8 +177,8 @@ fn construct(
                 )?,
                 None => {
                     return Err(phera_extension_api::NativeError::throw(
-                        "ArgumentCountError",
-                        "ReflectionMethod::__construct() expects exactly 2 arguments, 1 given",
+                        "ValueError",
+                        "ReflectionMethod::__construct(): Argument #2 ($method) cannot be null when argument #1 ($objectOrMethod) is an object",
                     ));
                 }
             };
@@ -209,6 +209,30 @@ fn construct_loaded(
     ))
 }
 
+/// `new ReflectionMethod($object, 'run')` of a method reflected before.
+fn construct_known(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(first), Some(name)] = args else {
+        return None;
+    };
+    let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+    if closure_invoke_target(first, name).is_some() {
+        return None;
+    }
+    let class = env.class_info(&target_class(first).ok()?)?;
+    let function = env.reflected_method(class.id, name)?;
+    let this = this?;
+    if function.member.is_none() || this.native.try_borrow_mut().is_err() {
+        return None;
+    }
+    crate::function::keep_closure(this, &function.target);
+    crate::bind_names(this, function.names(), function.clone()).ok()
+}
+
 fn bind_method(
     context: &mut dyn Context,
     this: &Object,
@@ -220,8 +244,8 @@ fn bind_method(
         closure_invoke_target(first, &name).unwrap_or(FunctionTarget::LinkedMethod { class, name });
     let function = engine(context)?.reflect_function(&target)?;
     crate::function::keep_closure(this, &target);
-    set_class(this, method(&function)?);
-    bind(this, Some(&function.name), function.clone())
+    method(&function)?;
+    crate::bind_names(this, function.names(), function.clone())
 }
 
 pub(crate) fn method_target(receiver: &Value, class: String, name: String) -> FunctionTarget {

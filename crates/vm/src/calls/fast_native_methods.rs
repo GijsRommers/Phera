@@ -387,11 +387,11 @@ impl Vm {
         let count = call.sent as usize;
         let required = entry.params.iter().filter(|param| !param.optional).count();
         let receiver = context.receiver.clone();
+        let constructs = context.invocation == crate::classes::Invocation::Constructor;
         if !call.is_plain()
             || named.is_some_and(|named| !named.is_empty())
-            || context.invocation == crate::classes::Invocation::Constructor
             || !(required..=entry.params.len()).contains(&count)
-            || entry.preparation.is_some()
+            || (entry.preparation.is_some() && !(constructs && entry.quiet.is_some()))
             || entry.params.iter().any(|p| p.by_ref || p.variadic)
             || receiver.as_ref().is_some_and(|o| o.lazy().is_some())
         {
@@ -414,6 +414,10 @@ impl Vm {
                 .then(|| entry.direct?(receiver.as_deref()?, window))
                 .flatten()
         });
+        let answer = match receiver {
+            Some(object) if constructs && answer.is_some() => Some(Value::Object(object)),
+            _ => answer,
+        };
         answer.is_some_and(|value| self.finish_quiet_call(call, destination, value).is_ok())
     }
 
@@ -428,6 +432,11 @@ impl Vm {
         self.set(destination, value);
         Ok(())
     }
+}
+
+fn has_destructor(class: &crate::classes::Class) -> bool {
+    let magic = class.magic.as_ref();
+    magic.is_some_and(|magic| magic.destruct.is_some())
 }
 
 pub(crate) struct QuietEnv<'a> {
@@ -468,16 +477,44 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         let (class, name) = match target {
             T::Named(name) => return self.reflection?.named_function(name),
             T::Method { class, name } => (self.classes.get_ref(class)?.index, name),
-            T::LinkedMethod { class, name } => {
-                (crate::classes::ClassIndex::from_number(*class), name)
-            }
+            T::LinkedMethod { class, name } => return self.reflected_method(*class, name),
             _ => return None,
         };
         self.reflection?.named_method(class, name).cloned()
     }
 
+    fn reflected_method(
+        &self,
+        class: u32,
+        name: &str,
+    ) -> Option<Rc<phera_extension_api::reflection::FunctionInfo>> {
+        let class = crate::classes::ClassIndex::from_number(class);
+        self.reflection?.named_method(class, name).cloned()
+    }
+
     fn class_info(&self, name: &str) -> Option<Rc<phera_extension_api::reflection::ClassInfo>> {
         self.reflection?.info(self.classes.get_ref(name)?.index)
+    }
+
+    fn construct_plain(
+        &mut self,
+        class: u32,
+        arguments: phera_extension_api::reflection::ConstructionArguments<'_>,
+    ) -> Option<Value> {
+        // The first object with a destructor has to be made outside the
+        // loop, so that the next batch looks for due destructors.
+        if has_destructor(self.classes.by_number(class)?) {
+            return None;
+        }
+        let state = self.native.request_state();
+        crate::reflection::construct_plain((self.code, self.classes, state), class, arguments)
+    }
+
+    fn initializer_literal(
+        &self,
+        initializer: &phera_extension_api::reflection::Initializer,
+    ) -> Option<&Value> {
+        crate::reflection::cached_literal(self.native.request_state(), initializer)
     }
 
     fn properties(&self, class: u32) -> Option<phera_extension_api::reflection::Members> {
@@ -530,10 +567,7 @@ impl QuietEnv<'_> {
         if class.is_abstract
             || class.is_throwable
             || class.property_template.is_none()
-            || class
-                .magic
-                .as_ref()
-                .is_some_and(|magic| magic.destruct.is_some())
+            || has_destructor(&class)
             || class
                 .defaults
                 .iter()

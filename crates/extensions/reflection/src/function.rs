@@ -10,7 +10,9 @@ use phera_extension_api::{
 
 use crate::class::{NAME_PROPERTY, reflect_class, split};
 pub(crate) mod display;
-use crate::{UNCLONEABLE, allocate_reflector, bind, engine, exception, inspect, load, receiver};
+use crate::{
+    UNCLONEABLE, allocate_reflector, bind_value, engine, exception, inspect, load, receiver,
+};
 
 pub(crate) const ARGS: Param = Param::new("args", ParamType::Mixed).variadic();
 pub(crate) const ARRAY: Param = Param::new("args", ParamType::Array);
@@ -45,7 +47,7 @@ pub(crate) fn register(registry: &mut Registry) {
                         return None;
                     }
                     keep_closure(object, &function.target);
-                    bind(object, Some(&function.name), function.clone()).ok()
+                    bind_value(object, Some(function.names()[0].clone()), function.clone()).ok()
                 }),
                 MethodEntry::public("isAnonymous", &[], |_, o, _| {
                     data(o, |f| Value::Bool(f.anonymous))
@@ -224,7 +226,7 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
         crate::types::make(c, reflected(o)?.tentative_return_type.as_deref())
     }),
     MethodEntry::public_async("getAttributes", crate::attribute::FILTER, attributes)
-        .with_direct(direct_no_attributes),
+        .with_quiet(quiet_attributes),
 ];
 
 pub(crate) fn make(context: &mut dyn Context, target: FunctionTarget) -> NativeResult {
@@ -268,10 +270,6 @@ pub(crate) fn quiet_make(
     )
 }
 
-pub(crate) fn set_class(object: &Object, member: &MemberInfo) {
-    object.set(ArrayKey::str("class"), Value::from(member.class.as_str()));
-}
-
 fn construct(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
     let target = match args.first() {
         Some(Value::Object(object)) if object.class.name() == "Closure" => {
@@ -289,7 +287,7 @@ fn construct(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value
     let function = engine(context)?.reflect_function(&target)?;
     let object = receiver(this)?;
     keep_closure(object, &function.target);
-    bind(object, Some(&function.name), function.clone())
+    bind_value(object, Some(function.names()[0].clone()), function.clone())
 }
 
 pub(crate) fn keep_closure(object: &Object, target: &FunctionTarget) {
@@ -482,15 +480,13 @@ fn direct_has_return_type(object: &Object, arguments: &[Option<Value>]) -> Optio
     direct(object, arguments, |f| Value::Bool(f.return_type.is_some()))
 }
 
-/// `getAttributes()` of a function or method with no attributes.
-fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
-    if !crate::attribute::accepts_empty_filter(arguments) {
-        return None;
-    }
-    let native = object.native.try_borrow().ok()?;
-    let function = native.as_ref()?.downcast_ref::<Rc<FunctionInfo>>()?;
-    function
-        .attributes
-        .is_empty()
-        .then(|| Value::from(PhpArray::new()))
+/// `getAttributes()` without a filter that needs a class.
+pub(crate) fn quiet_attributes(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let reflected: Rc<FunctionInfo> = load(this).ok()?;
+    crate::attribute::quiet_list(env, &reflected.attributes, arguments)
 }

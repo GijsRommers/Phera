@@ -3,11 +3,12 @@
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
-    AttributeInfo, AttributeTarget, AttributeValue, ClassInfo, builtin_flags, target_names,
+    AttributeInfo, AttributeTarget, AttributeValue, ClassInfo, Initializer, builtin_flags,
+    target_names,
 };
 use phera_extension_api::reflection::{ConstructionArguments, ReflectorKind};
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeError,
+    ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, MethodEnv, NativeError,
     NativeResult, Object, Param, ParamType, PhpArray, Registry, Value, Visibility, args,
 };
 
@@ -61,6 +62,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 .returning("array"),
                 MethodEntry::public_async("newInstance", &[], instantiate)
                     .with_ready(instantiate_ready)
+                    .with_quiet(instantiate_quietly)
                     .returning("object"),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     Ok(Value::from(format!(
@@ -90,6 +92,7 @@ pub(crate) async fn class_attributes(
             validation_error: None,
             site: None,
             name: name.into(),
+            name_value: Value::from(name),
             target: AttributeTarget::Class,
             arguments: flags
                 .into_iter()
@@ -101,7 +104,7 @@ pub(crate) async fn class_attributes(
     list(context, &class.attributes, args, "ReflectionClass").await
 }
 
-fn class_marker(class: &ClassInfo) -> Option<(&'static str, Option<i64>)> {
+pub(crate) fn class_marker(class: &ClassInfo) -> Option<(&'static str, Option<i64>)> {
     if class.name == "stdClass" {
         return Some(("AllowDynamicProperties", None));
     }
@@ -109,10 +112,6 @@ fn class_marker(class: &ClassInfo) -> Option<(&'static str, Option<i64>)> {
         return builtin_flags(&class.name).map(|flags| ("Attribute", Some(flags)));
     }
     None
-}
-
-pub(crate) fn class_has_no_attributes(class: &ClassInfo) -> bool {
-    class.attributes.is_empty() && class_marker(class).is_none()
 }
 
 /// A named `IS_INSTANCEOF` filter always looks up the class, even for an
@@ -163,6 +162,39 @@ pub(crate) async fn list(
     Ok(result.into())
 }
 
+/// `getAttributes()` without a filter, or with the exact name of the
+/// attributes to list.
+pub(crate) fn quiet_list(
+    env: &mut dyn MethodEnv,
+    attributes: &[Rc<AttributeInfo>],
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    if attributes.is_empty() && accepts_empty_filter(arguments) {
+        return Some(Value::from(PhpArray::new()));
+    }
+    let name = match arguments {
+        [] | [Some(Value::Null)] | [Some(Value::Null), Some(Value::Int(0 | INSTANCEOF))] => None,
+        [Some(name)] | [Some(name), Some(Value::Int(0))] => Some(name.as_str_bytes()?),
+        _ => return None,
+    };
+    let mut result = PhpArray::with_capacity(attributes.len());
+    for info in attributes {
+        if name.is_none_or(|name| name.eq_ignore_ascii_case(info.name.as_bytes())) {
+            let state = reflected(attributes, info);
+            let names = std::slice::from_ref(&info.name_value);
+            result
+                .push(crate::quiet_reflector(
+                    env,
+                    ReflectorKind::Attribute,
+                    names,
+                    state,
+                )?)
+                .ok()?;
+        }
+    }
+    Some(result.into())
+}
+
 pub(crate) fn list_exact(
     context: &mut dyn Context,
     attributes: &[Rc<AttributeInfo>],
@@ -182,21 +214,25 @@ fn attribute_object(
     attributes: &[Rc<AttributeInfo>],
     info: &Rc<AttributeInfo>,
 ) -> NativeResult {
+    allocate_reflector(
+        context,
+        ReflectorKind::Attribute,
+        std::slice::from_ref(&info.name_value),
+        reflected(attributes, info),
+    )
+}
+
+fn reflected(attributes: &[Rc<AttributeInfo>], info: &Rc<AttributeInfo>) -> ReflectedAttribute {
     let repeated = attributes.len() > 1
         && attributes
             .iter()
             .filter(|item| info.name.eq_ignore_ascii_case(&item.name))
             .nth(1)
             .is_some();
-    allocate_reflector(
-        context,
-        ReflectorKind::Attribute,
-        &[Value::from(info.name.as_str())],
-        ReflectedAttribute {
-            info: Rc::clone(info),
-            repeated,
-        },
-    )
+    ReflectedAttribute {
+        info: Rc::clone(info),
+        repeated,
+    }
 }
 
 async fn is_instance_of(
@@ -283,24 +319,9 @@ fn instantiate_ready(
     let attr = attribute(Some(this)).ok()?;
     let reflection = engine(context).ok()?;
     let class = reflection.reflect_loaded_class(&attr.info.name)?;
-    let marker = class
-        .attributes
-        .iter()
-        .find(|info| info.name.eq_ignore_ascii_case("Attribute"))?;
-    let flags = if let Some((_, argument)) = marker.arguments.first() {
-        let value = match argument {
-            AttributeValue::Literal(value) => value,
-            AttributeValue::Expression(initializer) => {
-                reflection.reflect_initializer_literal(initializer)?
-            }
-        };
-        let Value::Int(flags) = value else {
-            return None;
-        };
-        flags_value(*flags).ok()?
-    } else {
-        127
-    };
+    let flags = literal_flags(&class, |initializer| {
+        reflection.reflect_initializer_literal(initializer)
+    })?;
     check_target(&attr, flags).ok()?;
     reflection
         .reflect_construct_plain(
@@ -308,6 +329,47 @@ fn instantiate_ready(
             ConstructionArguments::Attribute(&attr.info.arguments),
         )
         .map(Ok)
+}
+
+/// `newInstance()` of an attribute of a loaded class whose constructor only
+/// stores its arguments.
+fn instantiate_quietly(
+    env: &mut dyn MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    _: &[Option<Value>],
+) -> Option<Value> {
+    let attr = attribute(this).ok()?;
+    let class = env.class_info(&attr.info.name)?;
+    let flags = literal_flags(&class, |initializer| env.initializer_literal(initializer))?;
+    check_target(&attr, flags).ok()?;
+    env.construct_plain(
+        class.id,
+        ConstructionArguments::Attribute(&attr.info.arguments),
+    )
+}
+
+/// The flags of an attribute class whose `#[Attribute]` has a literal
+/// argument or none.
+fn literal_flags<'a>(
+    class: &'a ClassInfo,
+    literal: impl FnOnce(&Initializer) -> Option<&'a Value>,
+) -> Option<i64> {
+    let marker = class
+        .attributes
+        .iter()
+        .find(|info| info.name.eq_ignore_ascii_case("Attribute"))?;
+    let Some((_, argument)) = marker.arguments.first() else {
+        return Some(127);
+    };
+    let value = match argument {
+        AttributeValue::Literal(value) => value,
+        AttributeValue::Expression(initializer) => literal(initializer)?,
+    };
+    let Value::Int(flags) = value else {
+        return None;
+    };
+    flags_value(*flags).ok()
 }
 
 fn check_target(attr: &ReflectedAttribute, flags: i64) -> Result<(), NativeError> {

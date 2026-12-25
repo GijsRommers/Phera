@@ -43,17 +43,24 @@ pub(super) fn reflected_value(
     AttributeValue::Literal(value)
 }
 
+/// The value of an initializer that was compiled before, to a literal.
+pub(crate) fn cached_literal<'a>(
+    state: &'a phera_extension_api::RequestState,
+    initializer: &Initializer,
+) -> Option<&'a Value> {
+    let compiled = state
+        .get::<InitializerCode>()?
+        .0
+        .get(&(initializer.unit, initializer.index))?;
+    match compiled {
+        LoadedInitializer::Literal(value) => Some(value),
+        LoadedInitializer::Function(_) => None,
+    }
+}
+
 impl Vm {
     pub(super) fn cached_reflection_literal(&self, initializer: &Initializer) -> Option<&Value> {
-        let compiled = self
-            .state
-            .get::<InitializerCode>()?
-            .0
-            .get(&(initializer.unit, initializer.index))?;
-        match compiled {
-            LoadedInitializer::Literal(value) => Some(value),
-            LoadedInitializer::Function(_) => None,
-        }
+        cached_literal(&self.state, initializer)
     }
 
     pub(super) async fn reflection_initializer_code(

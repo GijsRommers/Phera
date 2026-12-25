@@ -182,7 +182,7 @@ impl Object {
 
     /// Install the properties, slots and all, before publishing the object.
     /// They must have been made for `class` ([`Properties::for_class`]).
-    #[inline]
+    #[inline(always)]
     pub fn allocate_with(
         ids: &Rc<ObjectIds>,
         class: Rc<dyn ClassHandle>,

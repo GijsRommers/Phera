@@ -177,6 +177,30 @@ fn bind_value<T: Any>(object: &Object, name: Option<Value>, value: T) -> NativeR
     Ok(Value::Null)
 }
 
+/// [`bind_value`] for a reflector with a name and a class: the values of
+/// both properties.
+fn bind_names<T: Any>(object: &Object, names: &[Value], value: T) -> NativeResult {
+    const KEYS: [&str; 2] = ["name", "class"];
+    object.update(|properties| {
+        let leading = properties.layout().is_some_and(|layout| {
+            layout.keys().len() >= KEYS.len()
+                && layout
+                    .keys()
+                    .iter()
+                    .zip(KEYS)
+                    .all(|(key, name)| key.as_str_bytes() == Some(name.as_bytes()))
+        });
+        for (slot, (name, key)) in names.iter().zip(KEYS).enumerate() {
+            if leading {
+                properties.set_slot(slot, name.clone());
+            } else {
+                properties.insert(ArrayKey::str(key), name.clone());
+            }
+        }
+    });
+    bind_value(object, None, value)
+}
+
 fn allocate<T: Any>(
     context: &mut dyn Context,
     class: &str,
