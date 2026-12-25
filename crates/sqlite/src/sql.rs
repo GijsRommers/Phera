@@ -22,6 +22,8 @@ pub(crate) enum Class {
     Setting(Setting),
     /// `PRAGMA busy_timeout`, which the worker keeps for itself.
     Timeout,
+    /// A pragma that tells a setting as it was when SQLite compiled it.
+    Told,
     /// `PRAGMA journal_mode = wal`, cheap if the file has it already.
     Journal(String),
     /// A pragma that only reads.
@@ -33,11 +35,30 @@ pub(crate) enum Class {
 }
 
 impl Class {
+    /// Whether SQLite does the work of such a statement, or a part of it,
+    /// when it compiles it:
+    ///
+    /// ```php
+    /// $s = $pdo->prepare('PRAGMA cache_size = 77'); // it is 77 now
+    /// $pdo->exec('PRAGMA cache_size = 88');
+    /// $s->execute();                                // it stays 88
+    /// $pdo->exec('ANALYZE');                        // $s is compiled again
+    /// $s->execute();                                // it is 77
+    /// ```
+    ///
+    /// Only the statement that `prepare()` compiled can do the same.
+    pub fn works_early(&self) -> bool {
+        matches!(
+            self,
+            Self::Setting(_) | Self::Timeout | Self::Told | Self::Pragma
+        )
+    }
+
     /// Whether SQLite surely needs the schema to compile such a statement.
     pub fn reads_schema(&self) -> bool {
         match self {
             Self::Setting(setting) => matches!(setting.name, "synchronous" | "cache_size"),
-            Self::Begin | Self::End | Self::Timeout | Self::Pragma => false,
+            Self::Begin | Self::End | Self::Timeout | Self::Told | Self::Pragma => false,
             Self::Read | Self::Write | Self::Journal(_) | Self::Inspect | Self::Other => true,
         }
     }
@@ -55,6 +76,11 @@ pub(crate) struct Setting {
 }
 
 impl Setting {
+    /// Whether SQLite compiles every statement again after it.
+    pub fn expires(&self) -> bool {
+        matches!(self.name, "foreign_keys" | "recursive_triggers")
+    }
+
     /// What SQLite answers when it is asked for the setting afterwards, if
     /// that is certain.
     pub fn number(&self) -> Option<i64> {
@@ -75,17 +101,6 @@ impl Setting {
     }
 }
 
-/// Whether SQLite may compile every statement again after this text.
-pub(crate) fn expires(sql: &str) -> bool {
-    [&b"foreign_keys"[..], b"recursive_triggers"]
-        .iter()
-        .any(|name| {
-            sql.as_bytes()
-                .windows(name.len())
-                .any(|part| part.eq_ignore_ascii_case(name))
-        })
-}
-
 /// The settings that SQLite applies while it compiles them, without a row.
 pub(crate) const APPLIED: &[&str] = &[
     "foreign_keys",
@@ -95,22 +110,26 @@ pub(crate) const APPLIED: &[&str] = &[
     "temp_store",
 ];
 
+/// The pragmas that tell what they found when they were compiled.
+const TOLD: &[&str] = &[
+    "cache_size",
+    "foreign_keys",
+    "page_size",
+    "recursive_triggers",
+    "synchronous",
+];
+
 /// The pragmas that read a table of the schema or one number.
 const INSPECTING: &[&str] = &[
     "application_id",
-    "cache_size",
     "encoding",
     "foreign_key_list",
-    "foreign_keys",
     "index_info",
     "index_list",
     "index_xinfo",
     "journal_mode",
     "page_count",
-    "page_size",
-    "recursive_triggers",
     "schema_version",
-    "synchronous",
     "table_info",
     "table_list",
     "table_xinfo",
@@ -296,6 +315,8 @@ fn pragma(sql: &str) -> Option<Class> {
     let Some(next) = rest.next().filter(|token| token.kind != Kind::Semicolon) else {
         return if is_timeout {
             Some(Class::Timeout)
+        } else if known(TOLD).is_some() {
+            Some(Class::Told)
         } else {
             known(INSPECTING).map(|_| Class::Inspect)
         };
@@ -355,7 +376,9 @@ mod tests {
             ("pragma busy_timeout(5000)", Class::Timeout),
             ("PRAGMA journal_mode = WAL", Class::Journal("wal".into())),
             ("PRAGMA cache_size=-2000", setting("cache_size", "-2000")),
-            ("PRAGMA foreign_keys", Class::Inspect),
+            ("PRAGMA foreign_keys", Class::Told),
+            ("PRAGMA table_list", Class::Inspect),
+            ("PRAGMA cache_size;", Class::Told),
             ("PRAGMA table_info(\"users\")", Class::Inspect),
             ("PRAGMA user_version = 3", Class::Pragma),
             ("PRAGMA main.foreign_keys = 1", Class::Pragma),

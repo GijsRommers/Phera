@@ -8,7 +8,7 @@
 //! ```
 
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{CachedStatement, Connection};
@@ -22,6 +22,8 @@ use crate::tokens::first_statement_end;
 
 pub(crate) struct Compiled {
     pub sql: Arc<str>,
+    /// The text to compile: `sql`, or what is in `located`.
+    pub text: Arc<str>,
     pub description: Arc<Description>,
     pub class: Class,
     /// See `sql::Text`.
@@ -39,8 +41,6 @@ pub(crate) struct Compiled {
     slow: AtomicBool,
     /// Whether it gave a row on a PHP worker before.
     used: AtomicBool,
-    /// Of a setting that did not run yet: `Book::expired` when it was made.
-    made: AtomicU64,
     /// The number of the schema that `description` belongs to.
     schema: u64,
     /// What a later schema made of it.
@@ -54,8 +54,7 @@ struct Later {
 }
 
 impl Compiled {
-    /// `description` is `None` of a text without a statement, and of a
-    /// setting, which was made already.
+    /// `description` is `None` of a text without a statement.
     pub fn new(
         sql: Arc<str>,
         description: Option<Description>,
@@ -63,9 +62,13 @@ impl Compiled {
         located: Option<Located>,
         schema: u64,
     ) -> Self {
-        let empty = description.is_none() && !matches!(text.class, Class::Setting(_));
+        let empty = description.is_none();
         let description = description.unwrap_or_else(Description::empty);
         Self {
+            text: match &located {
+                Some(located) => located.sql.as_str().into(),
+                None => sql.clone(),
+            },
             sql,
             class: match text.class {
                 // `WITH a AS (...) DELETE FROM t`
@@ -83,7 +86,6 @@ impl Compiled {
             located,
             slow: AtomicBool::new(false),
             used: AtomicBool::new(false),
-            made: AtomicU64::new(u64::MAX),
             schema,
             later: Mutex::default(),
         }
@@ -92,13 +94,6 @@ impl Compiled {
     /// Whether SQLite's statement goes back to the connection's cache.
     pub fn is_kept(&self) -> bool {
         self.whole && !self.empty && is_kept(&self.class)
-    }
-
-    /// The text to compile.
-    fn text(&self) -> &str {
-        self.located
-            .as_ref()
-            .map_or(&*self.sql, |located| located.sql.as_str())
     }
 
     /// The text of this statement, without what follows it.
@@ -116,17 +111,6 @@ impl Compiled {
 
     pub fn set_slow(&self) {
         self.slow.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether SQLite would still have the setting's statement as it compiled
-    /// it, and not make the setting again.
-    pub fn is_made(&self, expired: u64) -> bool {
-        self.made.load(Ordering::Relaxed) == expired
-    }
-
-    pub fn set_made(&self, expired: Option<u64>) {
-        self.made
-            .store(expired.unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
     /// Whether the rest of a query is a bounded amount of work, like that of
@@ -161,11 +145,13 @@ impl Compiled {
         if let Some(shape) = self.known_shape(schema) {
             return shape;
         }
-        let shape = if self.is_kept() {
-            Shape::of(connection, &self.sql).unwrap_or_default()
-        } else {
-            Shape::default()
-        };
+        let shape = match self.class {
+            Class::Read | Class::Write | Class::Inspect => {
+                Shape::of(connection, self.source(), self.class == Class::Write)
+            }
+            _ => Ok(Shape::UNKNOWN),
+        }
+        .unwrap_or(Shape::UNKNOWN);
         self.later().shape = Some((schema, shape));
         shape
     }
@@ -205,7 +191,7 @@ impl<'c> Held<'c> {
     }
 
     pub fn of(connection: &'c Connection, compiled: &Compiled) -> rusqlite::Result<Option<Self>> {
-        Self::first(connection, compiled.text(), compiled.is_kept())
+        Self::first(connection, &compiled.text, compiled.is_kept())
     }
 }
 

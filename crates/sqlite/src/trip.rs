@@ -232,7 +232,7 @@ fn work(first: Job, jobs: &Receiver<Job>, own: &Sender<Job>) {
             }
         };
         let answer = stays.as_mut().map(|engine| engine.away(op));
-        if stays.as_ref().is_some_and(|engine| !engine.is_idle()) {
+        if stays.as_mut().is_some_and(|engine| !engine.is_idle()) {
             if ticket.land(answer, Left::There).is_none() {
                 continue;
             }

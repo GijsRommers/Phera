@@ -15,7 +15,7 @@
 
 use rusqlite::Connection;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Shape {
     /// It has no loop over a table, no trigger and no virtual table.
     pub bounded: bool,
@@ -26,6 +26,17 @@ pub(crate) struct Shape {
     /// like `SELECT date('now') FROM t WHERE id = ?`: after its one row there
     /// is nothing to find again.
     pub repeats: bool,
+    /// Whether it reads the main file.
+    pub reads: bool,
+    /// Whether it reads any file. SQLite keeps the locks of all files until
+    /// the last such statement ends.
+    pub locks: bool,
+    /// Whether `count(*)` visits every page of a table in the main file, which
+    /// is one instruction.
+    pub counts: bool,
+    /// Whether another instruction can be long: one of a virtual table, or
+    /// `count(*)` of a table in another file.
+    pub long: bool,
 }
 
 /// The instructions beside `BOUNDED` that depend on tables and values only.
@@ -276,14 +287,33 @@ const BOUNDED: &[&str] = &[
 ];
 
 impl Shape {
-    /// The answer for a statement that writes resets `changes()`.
-    pub fn of(connection: &Connection, sql: &str) -> rusqlite::Result<Self> {
+    /// Of a statement that SQLite cannot explain.
+    pub const UNKNOWN: Self = Self {
+        bounded: false,
+        scattered: 0,
+        repeats: false,
+        reads: false,
+        locks: true,
+        counts: true,
+        long: true,
+    };
+
+    /// Compiles the statement but runs nothing of it, so it takes no lock.
+    /// For one that `writes` it reads the schema as well, and the answer
+    /// resets `changes()`.
+    pub fn of(connection: &Connection, sql: &str, writes: bool) -> rusqlite::Result<Self> {
         let mut statement = connection.prepare(&format!("EXPLAIN {sql}"))?;
         let mut rows = statement.raw_query();
         // The table that AUTOINCREMENT searches has a row for each table.
         let mut sequence = None;
         // Cursors on tables that the statement itself fills.
         let mut own: u64 = 0;
+        // Cursors on tables of the main file.
+        let mut main: u64 = 0;
+        let mut reads = false;
+        let mut locks = false;
+        let mut counts = false;
+        let mut long = false;
         let mut written = 0;
         let mut appends = 0;
         let mut bounded = true;
@@ -299,17 +329,25 @@ impl Shape {
                 && results < 2
                 && !matches!(name, "Yield" | "Gosub")
                 && BOUNDED.binary_search(&name).is_ok();
-            if !bounded {
-                if !repeated && !single {
-                    break;
-                }
-                continue;
-            }
             let cursor: i64 = row.get(2)?;
             let bit = u32::try_from(cursor)
                 .ok()
                 .and_then(|cursor| 1_u64.checked_shl(cursor))
                 .unwrap_or(0);
+            match name {
+                "Transaction" => {
+                    reads |= cursor == 0;
+                    locks = true;
+                }
+                "VOpen" => long = true,
+                "OpenRead" if row.get_ref(4)?.as_i64() == Ok(0) => main |= bit,
+                "Count" if main & bit != 0 => counts = true,
+                "Count" => long = true,
+                _ => {}
+            }
+            if !bounded {
+                continue;
+            }
             match name {
                 "OpenEphemeral" | "SorterOpen" => {
                     bounded = bit != 0;
@@ -322,7 +360,7 @@ impl Shape {
                 "Delete" if own & bit == 0 => {}
                 "OpenWrite" | "OpenRead" => {
                     let root: i64 = row.get(3)?;
-                    if sequence.is_none() {
+                    if writes && sequence.is_none() {
                         sequence = Some(sequence_root(connection)?);
                     }
                     if name == "OpenWrite" {
@@ -348,6 +386,10 @@ impl Shape {
                 0
             },
             repeats: repeated || single,
+            reads,
+            locks,
+            counts,
+            long,
         })
     }
 }
@@ -410,7 +452,7 @@ mod tests {
             "SELECT id, random() FROM t WHERE id = 5 LIMIT 1",
             "SELECT datetime('now'), changes()",
         ] {
-            assert!(Shape::of(&connection, sql).unwrap().repeats, "{sql}");
+            assert!(Shape::of(&connection, sql, false).unwrap().repeats, "{sql}");
         }
         for sql in [
             "SELECT * FROM shuffled",
@@ -435,7 +477,39 @@ mod tests {
             "SELECT name FROM pragma_table_info('t')",
             "SELECT * FROM json_each('[1, 2]')",
         ] {
-            assert!(!Shape::of(&connection, sql).unwrap().repeats, "{sql}");
+            assert!(
+                !Shape::of(&connection, sql, false).unwrap().repeats,
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_tells_what_sqlite_does_not_count() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE t(a); CREATE TEMP TABLE mine(a);
+                 CREATE VIEW counted AS SELECT count(*) FROM t;
+                 CREATE VIRTUAL TABLE words USING fts5(word);
+                 CREATE VIEW found AS SELECT * FROM words;",
+            )
+            .unwrap();
+        for (sql, reads, counts, long) in [
+            ("SELECT * FROM t", true, false, false),
+            ("SELECT count(*) FROM t WHERE a = 1", true, false, false),
+            ("SELECT count(*)", false, false, false),
+            ("SELECT * FROM mine", false, false, false),
+            ("SELECT count(*) FROM t", true, true, false),
+            ("SELECT * FROM counted", true, true, false),
+            ("SELECT count(*) FROM mine", false, false, true),
+            ("SELECT * FROM words", true, false, true),
+            ("SELECT * FROM t, found", true, false, true),
+        ] {
+            let shape = Shape::of(&connection, sql, false).unwrap();
+            let found = (shape.reads, shape.counts, shape.long);
+            assert_eq!(found, (reads, counts, long), "{sql}");
+            assert_eq!(shape.locks, sql != "SELECT count(*)", "{sql}");
         }
     }
 
@@ -450,7 +524,7 @@ mod tests {
             "SELECT changes()",
             "SELECT max(a) FROM t GROUP BY a",
         ] {
-            Shape::of(&connection, sql).unwrap();
+            Shape::of(&connection, sql, false).unwrap();
             assert_eq!(connection.changes(), 2, "{sql}");
         }
     }
@@ -480,7 +554,7 @@ mod tests {
             ("SELECT * FROM u WHERE id = ?", 0),
             ("SELECT * FROM u WHERE email = ? LIMIT 1", 0),
         ] {
-            let shape = Shape::of(&connection, sql).unwrap();
+            let shape = Shape::of(&connection, sql, true).unwrap();
             assert!(shape.bounded, "{sql}");
             assert!(shape.scattered >= scattered.min(1), "{sql}: {shape:?}");
         }
@@ -499,7 +573,7 @@ mod tests {
             "INSERT INTO log WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n) SELECT x FROM n",
             "UPDATE u SET age = 1 WHERE id IN (WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n) SELECT x FROM n)",
         ] {
-            assert!(!Shape::of(&connection, sql).unwrap().bounded, "{sql}");
+            assert!(!Shape::of(&connection, sql, true).unwrap().bounded, "{sql}");
         }
     }
 }

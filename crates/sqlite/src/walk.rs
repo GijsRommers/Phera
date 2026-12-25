@@ -16,7 +16,7 @@ use std::task::{Context, Poll, Waker};
 use rusqlite::{Connection, StatementStatus};
 
 use crate::budget::Budget;
-use crate::compiled::{Compiled, Held};
+use crate::compiled::Held;
 use crate::{Batch, Description, Error};
 
 /// The values of a statement's parameters in one row. It is empty if none was
@@ -99,13 +99,35 @@ struct Port {
 pub(crate) struct Walk {
     task: Pin<Box<dyn Future<Output = Error>>>,
     port: Rc<Port>,
+    /// Whether the statement, as it is compiled now, may stay at a row on the
+    /// worker. The engine finds that out once.
+    pub stays: bool,
 }
 
 impl Walk {
-    pub fn new(connection: Rc<Connection>, budget: Arc<Budget>, compiled: Arc<Compiled>) -> Self {
+    /// `keep` is for `Held::first`.
+    pub fn new(connection: Rc<Connection>, budget: Arc<Budget>, sql: Arc<str>, keep: bool) -> Self {
         let port = Rc::<Port>::default();
-        let task = Box::pin(walk(connection, budget, compiled, port.clone()));
-        Self { task, port }
+        let task = Box::pin(walk(connection, budget, sql, keep, port.clone()));
+        Self {
+            task,
+            port,
+            stays: false,
+        }
+    }
+
+    /// Compiles the statement before its first execution, which `start` does
+    /// otherwise.
+    pub fn compile(&mut self) -> Result<Description, Error> {
+        self.port.unknown.set(true);
+        match self.poll() {
+            Poll::Ready(error) => Err(error),
+            Poll::Pending => Ok(self
+                .port
+                .recompiled
+                .take()
+                .unwrap_or_else(Description::empty)),
+        }
     }
 
     /// Starts an execution and walks. The last one has to be over.
@@ -122,10 +144,7 @@ impl Walk {
         self.port.want.set(Some(want));
         self.port.rows.set(0);
         self.port.batch.replace(batch);
-        let polled = self
-            .task
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
+        let polled = self.poll();
         Walked {
             outcome: match polled {
                 Poll::Pending if self.port.over.get() => Outcome::Done,
@@ -138,6 +157,12 @@ impl Walk {
             description: None,
             changes: 0,
         }
+    }
+
+    fn poll(&mut self) -> Poll<Error> {
+        self.task
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
     }
 }
 
@@ -161,15 +186,19 @@ impl Port {
 async fn walk(
     connection: Rc<Connection>,
     budget: Arc<Budget>,
-    compiled: Arc<Compiled>,
+    sql: Arc<str>,
+    keep: bool,
     port: Rc<Port>,
 ) -> Error {
-    let mut bound = port.bound().await;
-    let mut statement = match Held::of(&connection, &compiled) {
+    let mut statement = match Held::first(&connection, &sql, keep) {
         Ok(Some(statement)) => statement,
         Ok(None) => return Error::no_statement(),
         Err(error) => return error.into(),
     };
+    if port.unknown.get() {
+        port.recompiled.set(Some(Description::read(&statement)));
+    }
+    let mut bound = port.bound().await;
     loop {
         if let Err(error) = execute(&mut statement, bound, &budget, &port).await {
             return error;
