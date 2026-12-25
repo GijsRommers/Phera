@@ -1871,17 +1871,27 @@ impl<'a> Machine<'a> {
         if !position.frame.has_iterators() {
             return Step::Slow;
         }
-        let Some(iterators) = self.stack.current_iterators_present() else {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|iterators| iterators.get_mut(iterator.0))
+        else {
             return Step::Slow;
         };
+        // Arrays pay for one look at what the loop walks, and no more.
+        if !matches!(state.walked, Walked::Array { .. }) {
+            if state.walks_generator() {
+                return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
+            }
+            if matches!(state.walked, Walked::Reference(_)) {
+                return self.next_reference(position, iterator, (None, value), end);
+            }
+        }
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
-        match crate::iteration::snapshot_step(iterator, value, end, iterators, slots, &mut ip) {
+        match crate::iteration::snapshot_step(value, end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => match self.next_generated::<GUARDED>(position, iterator, (None, value), end) {
-                Step::Slow => self.next_reference(position, iterator, (None, value), end),
-                done => done,
-            },
+            false => Step::Slow,
         }
     }
 
@@ -1902,19 +1912,15 @@ impl<'a> Machine<'a> {
         else {
             return Step::Slow;
         };
+        let Walked::Array { bulk_resume, .. } = state.walked else {
+            return self.next_keyed_other::<GUARDED>(position, (iter, key, value, end));
+        };
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
         // Once an ordinary step has run, the loop cannot enter the bulk
         // operation. Only a bulk yield can resume one partway through.
         if !GUARDED
-            && (!state.has_started()
-                || matches!(
-                    state.walked,
-                    Walked::Array {
-                        bulk_resume: true,
-                        ..
-                    }
-                ))
+            && (!state.has_started() || bulk_resume)
             && let Some(iter_ip) = ip.checked_sub(1)
         {
             let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
@@ -1942,7 +1948,31 @@ impl<'a> Machine<'a> {
         }
         match crate::iteration::keyed_step((key, value), end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => self.next_generated::<GUARDED>(position, iter, (Some(key), value), end),
+            false => Step::Slow,
+        }
+    }
+
+    /// [`Self::next_keyed`] of a loop that walks no array.
+    #[inline(never)]
+    fn next_keyed_other<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (iter, key, value, end): (phera_bytecode::IterId, Reg, Reg, Target),
+    ) -> Step {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|it| it.get_mut(iter.0))
+        else {
+            return Step::Slow;
+        };
+        if state.walks_generator() {
+            return self.next_generated::<GUARDED>(position, iter, (Some(key), value), end);
+        }
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        match crate::iteration::keyed_native_step((key, value), state, slots) {
+            true => Step::Done(position.ip),
+            false => Step::Slow,
         }
     }
 
