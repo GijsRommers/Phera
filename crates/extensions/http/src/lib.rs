@@ -138,7 +138,7 @@ fn header(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let head = context.state().get_or_default::<ResponseHead>();
     head.apply(line, replace);
     if let Ok(status @ 100..=599) = u16::try_from(status) {
-        head.status = status;
+        head.set_status(status);
     }
     Ok(Value::Null)
 }
@@ -240,19 +240,24 @@ fn headers_sent(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
 }
 
 /// With an argument, sets the status and returns the previous one; without,
-/// returns the current one.
+/// returns the current one. A web request starts with status 200, and a
+/// script on the command line with none: `false`, or `true` when it sets one.
 fn http_response_code(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let head = context.state().get_or_default::<ResponseHead>();
-    let previous = i64::from(head.status);
-    match args::int(arguments, 0) {
-        None | Some(0) => Ok(Value::Int(previous)),
-        Some(requested) => {
-            if let Ok(status @ 100..=599) = u16::try_from(requested) {
-                head.status = status;
-            }
-            Ok(Value::Int(previous))
-        }
+    let state = context.state();
+    let web = matches!(state.get::<Sapi>(), Some(Sapi::Web));
+    let head = state.get_or_default::<ResponseHead>();
+    let previous = match web {
+        true => Some(head.status),
+        false => head.chosen_status(),
+    };
+    let requested = args::int(arguments, 0).filter(|&status| status != 0);
+    if let Some(Ok(status @ 100..=599)) = requested.map(u16::try_from) {
+        head.set_status(status);
     }
+    Ok(match previous {
+        Some(status) => Value::Int(status.into()),
+        None => Value::Bool(requested.is_some()),
+    })
 }
 
 #[cfg(test)]
