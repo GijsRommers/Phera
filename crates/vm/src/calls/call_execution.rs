@@ -10,10 +10,10 @@ use std::rc::Rc;
 
 use phera_bytecode::{FunctionId, Instruction, Reg};
 use phera_extension_api::NativeError;
-use phera_value::{Object, Value};
+use phera_value::{ArrayKey, Object, PhpArray, PhpString, Value};
 
 use crate::Vm;
-use crate::calls::call_view::CallView;
+use crate::calls::call_view::{ArgumentSlots, CallView};
 use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::frame::Frame;
@@ -168,10 +168,17 @@ impl Vm {
         )
         .slots();
         let extra_named = details.named.extra;
-        let origin = match call.flags.contains(CallFlags::INVOKE) {
+        let internal = call.flags.contains(CallFlags::INVOKE);
+        let origin = match internal {
             true => ArgumentOrigin::Callback,
             false => self.argument_origin,
         };
+        // `$closure->__invoke(...)`; PHP itself calls `offsetGet()` and its
+        // like without a frame between.
+        let invoked = call
+            .flags
+            .contains(CallFlags::TRACED_INVOKE)
+            .then(|| self.sent_values(&call, slots, &extra_named));
         let arguments = self.window_argument_facts(function, &call);
         let result = self.with_argument_origin(origin, |vm| {
             vm.bind_window(function, &call, slots, &extra_named)
@@ -187,6 +194,9 @@ impl Vm {
         if let Some(arguments) = arguments {
             self.call_stack.current_extras_mut().arguments = arguments;
         }
+        if invoked.is_some() {
+            self.call_stack.current_extras_mut().invoked = invoked;
+        }
         if result.is_err() {
             let parameters = &self.code.function(function).parameters;
             let refused = parameters.get(self.bound_parameter as usize);
@@ -200,6 +210,33 @@ impl Vm {
             self.call_stack.current_extras_mut().variadic = Some(variadic.clone());
         }
         result
+    }
+
+    /// The arguments of a prepared call as they were sent, those a variadic
+    /// parameter collects by name last.
+    #[inline(never)]
+    fn sent_values(
+        &self,
+        call: &PreparedCall,
+        slots: ArgumentSlots,
+        extra_named: &[(usize, PhpString)],
+    ) -> Rc<PhpArray> {
+        let sent = call.sent as usize;
+        let value = |index| {
+            self.registers
+                .one(slots.slot(index))
+                .as_slice()
+                .first()
+                .cloned()
+        };
+        let positional = (0..sent).filter(|index| !extra_named.iter().any(|(at, _)| at == index));
+        let mut values = PhpArray::from_values(positional.filter_map(value).flatten(), sent);
+        for (index, name) in extra_named {
+            if let Some(value) = value(*index).flatten() {
+                values.insert(ArrayKey::String(name.clone()), value);
+            }
+        }
+        Rc::new(values)
     }
 
     /// The window of a prepared call to PHP code, to read its `$this`,

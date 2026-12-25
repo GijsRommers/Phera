@@ -30,6 +30,10 @@ pub(crate) struct FrameExtras {
     pub(crate) arguments: ArgumentFacts,
     /// PHP keeps the original list when the variadic local is changed or unset.
     pub(crate) variadic: Option<std::rc::Rc<phera_value::PhpArray>>,
+    /// What `$closure->__invoke(...)` was called with, in the closure's frame.
+    /// That method is a built-in one: its own frame, between the closure and
+    /// the caller, is only in traces, and shows the arguments as they came.
+    pub(crate) invoked: Option<std::rc::Rc<phera_value::PhpArray>>,
     /// A property operation resumes only when this hook returns normally.
     pub(crate) property_hook: Option<Box<crate::property_hook_continuation::HookContinuation>>,
     /// How many `PropertyGuard`s this frame's entry pushed, to pop when it
@@ -106,6 +110,13 @@ impl FrameExtras {
         usize::from(std::mem::take(&mut self.magic_guards))
     }
 
+    /// Takes the arguments that PHP releases only after the function's
+    /// variables: those a variadic parameter collected, and those of
+    /// `$closure->__invoke(...)`, whose own frame ends last.
+    pub(crate) fn take_outliving(&mut self) -> [Option<std::rc::Rc<phera_value::PhpArray>>; 2] {
+        [self.variadic.take(), self.invoked.take()]
+    }
+
     /// An entry that holds nothing.
     pub(crate) fn new() -> Self {
         Self {
@@ -115,6 +126,7 @@ impl FrameExtras {
             iterators: Iterators::new(0),
             arguments: ArgumentFacts::default(),
             variadic: None,
+            invoked: None,
             property_hook: None,
             magic_guards: 0,
             returns_this: false,
@@ -132,6 +144,7 @@ impl FrameExtras {
             && self.dynamic.is_empty()
             && self.arguments.is_default()
             && self.variadic.is_none()
+            && self.invoked.is_none()
             && self.magic_guards == 0
             && !self.returns_this
             && self.isset == IssetEntry::None
@@ -184,6 +197,7 @@ impl FrameExtras {
             && self.dynamic.is_empty()
             && self.iterators.is_empty()
             && self.variadic.is_none()
+            && self.invoked.is_none()
             && self.property_hook.is_none()
             && self.offset.is_none()
             && self.refused_at.is_none()
@@ -202,6 +216,7 @@ impl FrameExtras {
         }
         self.arguments = ArgumentFacts::default();
         self.variadic = None;
+        self.invoked = None;
         if self.property_hook.is_some() {
             self.property_hook = None;
         }
@@ -229,6 +244,7 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             iterators: self.iterators.fork_copy(fork),
             arguments: self.arguments,
             variadic: self.variadic.fork_copy(fork),
+            invoked: self.invoked.fork_copy(fork),
             property_hook: None,
             magic_guards: 0,
             returns_this: false,

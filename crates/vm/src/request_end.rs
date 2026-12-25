@@ -93,7 +93,9 @@ impl Vm {
                 .current()
                 .is_some_and(|frame| frame.has_extras())
             {
-                let guards = self.call_stack.current_extras_mut().take_magic_guards();
+                let extras = self.call_stack.current_extras_mut();
+                let guards = extras.take_magic_guards();
+                self.registers.keep_past_locals(extras.take_outliving());
                 self.pop_property_guards(guards);
             }
             let Some(frame) = self.call_stack.pop() else {

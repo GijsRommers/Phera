@@ -60,6 +60,17 @@ impl Vm {
         value: &Value,
         usage: CallableUse<'_>,
     ) -> Result<Callee, NativeError> {
+        let outer = std::mem::replace(&mut self.resolving_callback, usage.allows_callback_syntax());
+        let callee = self.resolve_callable_value(value, usage);
+        self.resolving_callback = outer;
+        callee
+    }
+
+    fn resolve_callable_value(
+        &mut self,
+        value: &Value,
+        usage: CallableUse<'_>,
+    ) -> Result<Callee, NativeError> {
         let held = value.deref();
         let mut callee = match &*held {
             Value::Object(object) => self.resolve_callable_object(object, usage)?,
@@ -225,7 +236,11 @@ impl Vm {
         } = self.array_method(array)?;
         let class = self.classes.numbered(class.index.number())?;
         let scope = crate::classes::method_lookup::declaring_class(&class, method)?;
-        Some(self.reflection_callee(class, scope, method.clone(), receiver.cloned()))
+        let called = match receiver {
+            None => self.receiver_class(&class).unwrap_or(class),
+            Some(_) => class,
+        };
+        Some(self.reflection_callee(called, scope, method.clone(), receiver.cloned()))
     }
 
     /// Array structure errors precede method lookup, regardless of the callback API.
@@ -328,10 +343,21 @@ impl Vm {
             Some(_) => caller.clone(),
             None => self.classes.get(qualifier),
         }
-        .filter(|target| class.derives_from_index(target.index));
-        let Some(target) = target else {
-            return self.prepare_array_callback(class, receiver, name, usage);
-        };
+        .ok_or_else(|| {
+            NativeError::error(match relative {
+                Some("parent") => {
+                    "Cannot access \"parent\" when current class scope has no parent".to_owned()
+                }
+                Some(name) => format!("Cannot access \"{name}\" when no class scope is active"),
+                None => format!("Class \"{qualifier}\" not found"),
+            })
+        })?;
+        if !class.derives_from_index(target.index) {
+            return Err(NativeError::error(format!(
+                "Class {} is not a subclass of {}",
+                class.name, target.name
+            )));
+        }
         if !matches!(usage, CallableUse::Checked) {
             self.diagnostic(
                 "Deprecated",

@@ -399,6 +399,16 @@ impl Vm {
         }
         let arguments = self.take_native_arguments(call, slots, Some(callee))?;
         let named = &details.named.extra;
+        if !named.is_empty()
+            && let CallTarget::Intrinsic(
+                crate::intrinsics::Intrinsic::ArrayMap | crate::intrinsics::Intrinsic::Compact,
+            ) = &callee.target
+        {
+            return Err(NativeError::argument_count_error(format!(
+                "{}() does not accept unknown named parameters",
+                callee.name
+            )));
+        }
         match &callee.target {
             CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Snapshot) => {
                 Box::pin(self.snapshot_intrinsic(destination, arguments))

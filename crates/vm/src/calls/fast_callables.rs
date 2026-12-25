@@ -264,7 +264,28 @@ impl Machine<'_> {
             return None;
         }
         let class = self.classes.get_ref(class)?;
+        if self.has_other_receiver(position, class) {
+            return None;
+        }
         self.find_public_method(position, class, name, None)
+    }
+
+    /// Whether `$this` is of another class than `class`, which a callback
+    /// from here that names `class` may be called on
+    /// (`Vm::prepare_callable_class`).
+    fn has_other_receiver(&self, position: Position, class: &Class) -> bool {
+        let frame = position.frame;
+        frame.kind() != CallKind::Function
+            && matches!(
+                self.registers.value_at(frame.base() - 1),
+                Some(Value::Object(object)) if self
+                    .classes
+                    .borrow_for_object(object)
+                    .is_none_or(|own| own.index != class.index)
+            )
+            && self
+                .caller_scope(position)
+                .is_some_and(|scope| scope.derives_from_index(class.index))
     }
 
     fn find_public_method(

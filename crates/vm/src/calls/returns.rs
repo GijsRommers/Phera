@@ -227,6 +227,9 @@ impl Vm {
                 .copied()
                 .ok_or_else(|| internal_error!("include return without frame"))?;
         }
+        if self.object_ids.has_due() && self.drops_result(&frame, stop) {
+            value = Value::Null;
+        }
         let mut then_get = None;
         let mut then_offset = None;
         let property_hook = if frame.has_extras() {
@@ -283,12 +286,18 @@ impl Vm {
                 Some(Some(Value::Object(this))) => Some((this.clone(), offset)),
                 _ => None,
             });
+        let collected = if frame.has_extras() {
+            self.call_stack.current_extras_mut().take_outliving()
+        } else {
+            [None, None]
+        };
         self.call_stack.pop_for_return();
         self.call_stack.abandon_calls_from(frame.start());
         if frame.has_iterators() {
             // A return out of `foreach` lets go of what it iterates over first.
             self.release_temporaries(&frame);
         }
+        self.registers.keep_past_locals(collected);
         self.registers
             .release_frame(&self.object_ids, frame.start(), frame.base());
         // The loop gives such an entry a register; should one return any
@@ -344,6 +353,30 @@ impl Vm {
             self.pending_callbacks = true;
         }
         Ok(None)
+    }
+    /// Whether the call `frame` returns to is a statement, whose result PHP
+    /// frees before the function's variables (`calls::discarded_results`).
+    #[cold]
+    fn drops_result(&self, frame: &crate::calls::frame::Frame, stop: usize) -> bool {
+        let Some(destination) = frame.destination() else {
+            return false;
+        };
+        !frame.returns_to_native_loop()
+            && frame.kind() != crate::calls::prepared_call::CallKind::Constructor
+            // The result of a magic method goes last.
+            && !(frame.has_extras()
+                && self
+                    .call_stack
+                    .extras(self.call_stack.depth() - 1)
+                    .holds_magic_entry())
+            && self.call_stack.depth() > stop + 1
+            && self.call_stack.caller().is_some_and(|caller| {
+                crate::calls::discarded_results::result_discarded(
+                    self.code.instructions(caller.function),
+                    caller.ip(),
+                    destination,
+                )
+            })
     }
     /// Only these cold returns allocate an erased future; ordinary PHP returns stay synchronous.
     pub(crate) fn dispatched_return(

@@ -89,7 +89,12 @@ impl Vm {
                     .next()
                     .map(|(next, value)| {
                         key = Some(next.clone());
-                        value.deref().clone()
+                        // `function (&$x)` changes an element that is a
+                        // reference, as in `$list = [&$first, 2]`.
+                        match callee {
+                            Some(_) => value.clone(),
+                            None => value.deref().clone(),
+                        }
                     })
                     .unwrap_or_default()
             });

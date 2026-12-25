@@ -83,6 +83,9 @@ impl Machine<'_> {
             Some(source) => self.registers.take(frame.base() + source.index()),
             None => Value::Null,
         };
+        if GUARDED {
+            self.keep_collected(frame);
+        }
         self.registers
             .release_locals::<GUARDED>(self.ids, frame.base());
         if !stays {
