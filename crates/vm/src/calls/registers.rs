@@ -197,6 +197,13 @@ impl Registers {
         self.top = end;
         self.truncate(start);
     }
+    /// Whether releasing the registers from `start` to `end` could free an
+    /// object, and so run a destructor.
+    pub(crate) fn frees_any(&self, start: usize, end: usize) -> bool {
+        self.slots
+            .get(start..end)
+            .is_some_and(|slots| slots.iter().any(crate::fast::frees_on_drop))
+    }
     /// Release locals in PHP order, then the saved receiver or closure.
     #[inline(always)]
     pub(crate) fn release_returned(&mut self, start: usize, base: usize) {
@@ -225,13 +232,41 @@ impl Registers {
     }
     /// The same where a value can have a destructor: what comes after it
     /// waits until that has run, as PHP releases it then
-    /// ([`phera_value::Unreleased`]).
-    #[cold]
+    /// ([`phera_value::Unreleased`]). Only a value that frees something can
+    /// make one due, so nothing else is followed by a look at the queue.
+    #[inline(never)]
     pub(crate) fn release_frame(&mut self, ids: &ObjectIds, start: usize, base: usize) {
-        if !ids.has_due() && !ids.has_doomed() {
-            return self.release_returned(start, base);
+        for range in [base..self.top, start..base] {
+            let first = range.start;
+            let Some(slots) = self.slots.get_mut(range) else {
+                continue;
+            };
+            if ids.has_doomed() {
+                return self.release_in_order(ids, start, base, first);
+            }
+            for (offset, slot) in slots.iter_mut().enumerate() {
+                if slot.is_none() {
+                    continue;
+                }
+                let frees = crate::fast::frees_on_drop(slot);
+                crate::fast::write_slot(slot, None);
+                if frees && ids.has_doomed() {
+                    return self.release_in_order(ids, start, base, first + offset + 1);
+                }
+            }
         }
-        let mut order = (base..self.top).chain(start..base);
+        self.top = start;
+    }
+    /// The rest of [`Registers::release_frame`], from register `next` on,
+    /// once something waits for the interpreter.
+    #[cold]
+    #[inline(never)]
+    fn release_in_order(&mut self, ids: &ObjectIds, start: usize, base: usize, next: usize) {
+        let mut order = if next >= base {
+            (next..self.top).chain(start..base)
+        } else {
+            (next..base).chain(0..0)
+        };
         while let Some(index) = order.next() {
             let Some(value) = self.take_defined(index) else {
                 continue;

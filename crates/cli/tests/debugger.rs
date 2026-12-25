@@ -166,6 +166,37 @@ fn built_ins_go_on_after_their_callbacks() {
     }
 }
 
+/// The interpreter answers functions this small without a frame, except
+/// under the debugger.
+#[test]
+fn breakpoints_stop_in_functions_of_one_statement() {
+    if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {
+        return;
+    }
+    let script = Path::new(FIXTURES).join("small_functions.php");
+    let lines = [8, 11, 14, 17, 20, 23, 27, 31];
+    let mut scenario = String::new();
+    for line in lines {
+        scenario += &format!("breakpoint_set -t line -f {{file}} -n {line}\n");
+    }
+    // Each is called twice: the second call finds what the first recorded.
+    scenario += &"run\n".repeat(2 * lines.len() + 1);
+    scenario += "stop\n";
+    let (packets, output) = Peer::launch(|port| phera(port, &script))
+        .expect("Phera peer")
+        .collect(&commands(&script, &scenario))
+        .expect("Phera session");
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(output.stdout, b"[7,\"text\",5,true,0,2,2,4]\n");
+    let stops: Vec<_> = packets
+        .iter()
+        .filter(|packet| packet.contains(r#"status="break""#))
+        .filter_map(|packet| packet.split_once("lineno=\"")?.1.split('"').next())
+        .map(|line| line.parse::<usize>().expect("line number"))
+        .collect();
+    assert_eq!(stops, lines.repeat(2));
+}
+
 #[test]
 fn streams_and_programmatic_break() {
     if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {

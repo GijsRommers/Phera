@@ -145,7 +145,8 @@ impl Machine<'_> {
                 typed >>= 1;
             }
         }
-        if !GUARDED
+        if !(GUARDED && !by_copy && self.registers.frees_any(from, from + count))
+            && self.may_skip_frame::<GUARDED>()
             && let Some(value) = if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0 {
                 self.direct_leaf_value(function, facts, arguments)
             } else if count < usize::from(facts.parameters) {
@@ -158,7 +159,7 @@ impl Machine<'_> {
                 self.registers.clear_arguments(from, count);
             }
             self.work = *work;
-            let step = self.finish_leaf(caller, destination, value, function);
+            let step = self.finish_leaf::<GUARDED>(caller, destination, value, function);
             *work = self.work;
             return step;
         }
@@ -1060,7 +1061,7 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 self.registers.truncate(call.start());
-                return self.finish_leaf(position, destination, value, function);
+                return self.finish_leaf::<GUARDED>(position, destination, value, function);
             }
         }
         let Some(call) = self.stack.pop_plain() else {

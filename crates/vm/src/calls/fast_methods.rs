@@ -27,7 +27,6 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_property_elements::FastKey;
 use crate::calls::frame::Frame;
 use crate::calls::native_signature::{direct_site, site_outcome};
-use crate::calls::php_windows::push_php_call;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::window_context::WindowContext;
 use crate::classes::method_table::{MethodExtra, MethodKind, PackedMethod};
@@ -278,7 +277,7 @@ impl Machine<'_> {
                         parameters,
                         flags,
                     } => {
-                        if !GUARDED
+                        if self.may_skip_frame::<GUARDED>()
                             && site.arguments == 0
                             && parameters == 0
                             && self.stack.depth() < self.frame_limit
@@ -294,7 +293,7 @@ impl Machine<'_> {
                                         drop(self.registers.take_defined(receiver));
                                     }
                                     self.work = *work;
-                                    let step = self.finish_leaf(
+                                    let step = self.finish_leaf::<GUARDED>(
                                         Position {
                                             ip: site.after.index(),
                                             ..position
@@ -341,6 +340,9 @@ impl Machine<'_> {
                                 };
                                 if hit {
                                     self.code.record_hot_if_enabled(function);
+                                    if !self.no_destructor_waits::<GUARDED>() {
+                                        return Step::Done(site.after.index());
+                                    }
                                     *work += 1;
                                     if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                         *work = 0;
@@ -363,7 +365,7 @@ impl Machine<'_> {
                         ));
                         // A temporary depth or work limit must not disable the
                         // site after the scheduler resumes the ordinary call.
-                        if !GUARDED
+                        if self.may_skip_frame::<GUARDED>()
                             && self.stack.depth() + extra < self.frame_limit
                             && *work + extra < super::execution_loop::YIELD_AFTER_STEPS
                         {
@@ -379,7 +381,7 @@ impl Machine<'_> {
                                     drop(self.registers.take_defined(receiver));
                                 }
                                 self.work = *work + extra;
-                                let step = self.finish_leaf(
+                                let step = self.finish_leaf::<GUARDED>(
                                     Position {
                                         ip: site.after.index(),
                                         ..position
@@ -401,7 +403,7 @@ impl Machine<'_> {
                         key,
                         accepts,
                     } => {
-                        if !GUARDED
+                        if self.may_skip_frame::<GUARDED>()
                             && self.stack.depth() < self.frame_limit
                             && let Some(result) =
                                 self.isset_element(position, object, slot, key, accepts)
@@ -410,7 +412,7 @@ impl Machine<'_> {
                                 drop(self.registers.take_defined(receiver));
                             }
                             self.work = *work;
-                            let step = self.finish_leaf(
+                            let step = self.finish_leaf::<GUARDED>(
                                 Position {
                                     ip: site.after.index(),
                                     ..position
@@ -446,7 +448,7 @@ impl Machine<'_> {
                         parameters,
                         flags,
                     } => {
-                        if !GUARDED
+                        if self.may_skip_frame::<GUARDED>()
                             && site.arguments == 0
                             && parameters == 0
                             && self.stack.depth() < self.frame_limit
@@ -460,6 +462,9 @@ impl Machine<'_> {
                             self.registers
                                 .put_fast(base + destination.index(), Value::Int(i64::from(value)));
                             self.code.record_hot_if_enabled(function);
+                            if !self.no_destructor_waits::<GUARDED>() {
+                                return Step::Done(site.after.index());
+                            }
                             *work += 1;
                             if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                                 *work = 0;
@@ -714,7 +719,7 @@ impl Machine<'_> {
         work: &mut usize,
     ) -> Step {
         let base = position.frame.base();
-        if !GUARDED
+        if self.may_skip_frame::<GUARDED>()
             && site.arguments == 1
             && parameters == 1
             && self.stack.depth() < self.frame_limit
@@ -759,6 +764,9 @@ impl Machine<'_> {
                 }
                 self.registers.put_fast(base + destination.index(), value);
                 self.code.record_hot_if_enabled(function);
+                if !self.no_destructor_waits::<GUARDED>() {
+                    return Step::Done(site.after.index());
+                }
                 *work += 1;
                 if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
                     *work = 0;
@@ -791,7 +799,7 @@ impl Machine<'_> {
         (receiver, destination): (usize, Reg),
         (function, literal): (FunctionIndex, LeafLiteral),
     ) -> Step {
-        if !GUARDED
+        if self.may_skip_frame::<GUARDED>()
             && site.arguments == 0
             && self.stack.depth() < self.frame_limit
             && let Some(value) = literal.value(&self.code.cache(function).constants)
@@ -802,6 +810,9 @@ impl Machine<'_> {
             self.registers
                 .put_fast(position.frame.base() + destination.index(), value);
             self.code.record_hot_if_enabled(function);
+            if !self.no_destructor_waits::<GUARDED>() {
+                return Step::Done(site.after.index());
+            }
             if self.spend_work() {
                 self.publish(site.after.index());
                 return Step::Yield;
@@ -1879,8 +1890,8 @@ impl Machine<'_> {
                     else {
                         return Step::Slow;
                     };
-                    if !GUARDED
-                        && let Some(step) = self.try_leaf_zero_arg_call(position, cached.function)
+                    if let Some(step) =
+                        self.try_leaf_zero_arg_call::<GUARDED>(position, cached.function)
                     {
                         return step;
                     }
@@ -2392,7 +2403,7 @@ impl Machine<'_> {
     /// Fast-path a 0-arg leaf constant/null call (`return 1;`, `return;`)
     /// directly after `InitStaticCall`/`InitMethodCall` when followed by `Call`.
     #[inline(always)]
-    fn try_leaf_zero_arg_call(
+    fn try_leaf_zero_arg_call<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -2401,6 +2412,7 @@ impl Machine<'_> {
         if facts.shape != FunctionShape::Plain
             || facts.required != 0
             || self.stack.depth() >= self.frame_limit
+            || !self.may_skip_frame::<GUARDED>()
         {
             return None;
         }
@@ -2431,7 +2443,7 @@ impl Machine<'_> {
         self.registers
             .put_fast(position.frame.base() + dst.index(), value);
         self.code.record_hot_if_enabled(function);
-        if self.spend_work() {
+        if self.no_destructor_waits::<GUARDED>() && self.spend_work() {
             self.publish(position.ip + 1);
             return Some(Step::Yield);
         }
@@ -2449,12 +2461,12 @@ impl Machine<'_> {
         receiver: Option<Rc<Object>>,
         called: Option<ClassIndex>,
     ) -> Step {
-        if !GUARDED && receiver.is_none() {
+        if receiver.is_none() && self.may_skip_frame::<GUARDED>() {
             let step = match self.code.facts(function).leaf {
                 FunctionLeaf::ReturnNonNullPath(_) | FunctionLeaf::ReturnNonObjectParam => {
-                    self.call_static_leaf(position, function, called)
+                    self.call_static_leaf::<GUARDED>(position, function, called)
                 }
-                _ => self.try_leaf_zero_arg_call(position, function),
+                _ => self.try_leaf_zero_arg_call::<GUARDED>(position, function),
             };
             if let Some(step) = step {
                 return step;
@@ -2497,33 +2509,7 @@ impl Machine<'_> {
             }
             return Step::Switched(0);
         }
-        if !GUARDED {
-            return self.enter_with_sends(position, function, CallKind::Method, this, called);
-        }
-        self.push_prepared_php_method::<GUARDED>(position, function, this, has_this, called)
-    }
-
-    /// Record the call, then run the sends and `Call` that follow it
-    /// ([`Machine::continue_call`]).
-    #[inline(never)]
-    fn push_prepared_php_method<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        function: FunctionIndex,
-        this: Option<Value>,
-        has_this: bool,
-        called: Option<ClassIndex>,
-    ) -> Step {
-        let facts = self.code.facts(function);
-        let parts = (&mut *self.stack, &mut *self.registers);
-        push_php_call(self.code, parts, function, CallKind::Method, [this]);
-        if !has_this
-            && let Some(call) = self.stack.last_call_mut()
-            && called != facts.class()
-        {
-            call.called = called;
-        }
-        self.continue_call::<GUARDED>(position, true)
+        self.enter_with_sends::<GUARDED>(position, function, CallKind::Method, this, called)
     }
 
     /// The class scope of the running frame (`self::`), if it has one.

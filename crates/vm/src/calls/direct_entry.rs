@@ -36,7 +36,7 @@ use crate::calls::frame::Frame;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
 use crate::classes::ClassIndex;
 use crate::code_table::{FunctionIndex, FunctionShape};
-use crate::fast::{duplicate, store, store_integer};
+use crate::fast::{ScalarStep, duplicate, store, store_integer};
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
 
 impl Machine<'_> {
@@ -44,11 +44,8 @@ impl Machine<'_> {
     /// `position`: run its sends and its `Call`, as far as they go.
     /// `receiver` is a method's `$this`; a static method has its called
     /// class in `called` instead.
-    ///
-    /// Only for the loop in which no live object has a destructor: what a
-    /// load overwrites is released without looking at whose turn it is.
     #[inline]
-    pub(super) fn enter_with_sends(
+    pub(super) fn enter_with_sends<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -65,7 +62,23 @@ impl Machine<'_> {
         } else if called != self.code.facts(function).class() {
             call.called = called;
         }
-        self.fill_window(position, function, call, false)
+        self.fill_window::<GUARDED>(position, function, call, false)
+    }
+
+    /// Whether a call may be answered without a frame. In the guarded loop
+    /// a destructor that is due goes first, and the debugger, which steps
+    /// through that loop's instructions, has to stop inside every function.
+    #[inline(always)]
+    pub(super) fn may_skip_frame<const GUARDED: bool>(&self) -> bool {
+        // `echo` is absent only where instructions run one at a time.
+        !GUARDED || (!self.ids.has_doomed() && self.echo.is_some())
+    }
+
+    /// Whether the next instruction may run here: in the guarded loop a
+    /// destructor that is due goes first.
+    #[inline(always)]
+    pub(super) fn no_destructor_waits<const GUARDED: bool>(&self) -> bool {
+        !GUARDED || !self.ids.has_doomed()
     }
 
     /// The innermost prepared call, when it is to a PHP function and has
@@ -87,10 +100,11 @@ impl Machine<'_> {
     /// of prepared calls holds `call` already; if not, it is put there only
     /// when something stops the sends.
     ///
-    /// Only for the loop in which no live object has a destructor (see
-    /// [`Self::enter_with_sends`]).
+    /// `GUARDED` where a value can have a destructor: a load or a `Clear`
+    /// that made one due stops the sends too, because it runs before the
+    /// next instruction.
     #[inline(never)]
-    pub(super) fn fill_window(
+    pub(super) fn fill_window<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -103,8 +117,8 @@ impl Machine<'_> {
         let caller_base = position.frame.base();
         let code = table.instructions(caller);
         let facts = table.facts(function);
-        if facts.shape != FunctionShape::Plain {
-            return self.stop_filling(position, call, recorded);
+        if facts.shape != FunctionShape::Plain || !self.no_destructor_waits::<GUARDED>() {
+            return self.stop_filling::<GUARDED>(position, call, recorded);
         }
         // Empty, and the cold record not read, when no parameter has a type.
         let masks: &[TypeMask] = if facts.typed_parameters() == 0 {
@@ -201,12 +215,18 @@ impl Machine<'_> {
                 I::Clear { reg } => {
                     drop(self.registers.take_defined(caller_base + reg.index()));
                     ip += 1;
+                    if !self.no_destructor_waits::<GUARDED>() {
+                        break None;
+                    }
                     continue;
                 }
                 I::LoadInt { dst, value } => {
                     let slots = &mut self.registers.tail_mut(caller_base);
-                    store_integer::<false, _>(slots, dst, i64::from(value));
+                    let stored = store_integer::<GUARDED, _>(slots, dst, i64::from(value));
                     ip += 1;
+                    if stored == ScalarStep::Released && !self.no_destructor_waits::<GUARDED>() {
+                        break None;
+                    }
                     continue;
                 }
                 I::Call { dst, .. }
@@ -225,8 +245,11 @@ impl Machine<'_> {
                         break None;
                     };
                     let slots = &mut self.registers.tail_mut(caller_base);
-                    store::<false, _>(slots, dst, value);
+                    let stored = store::<GUARDED, _>(slots, dst, value);
                     ip += 1;
+                    if stored == ScalarStep::Released && !self.no_destructor_waits::<GUARDED>() {
+                        break None;
+                    }
                     continue;
                 }
             };
@@ -244,7 +267,7 @@ impl Machine<'_> {
             if sent > 0 {
                 call.mark_sent(sent - 1, true);
             }
-            return self.stop_filling(Position { ip, ..position }, call, recorded);
+            return self.stop_filling::<GUARDED>(Position { ip, ..position }, call, recorded);
         };
         if recorded {
             // Before a leaf's result is sent on: that send is the outer
@@ -256,14 +279,20 @@ impl Machine<'_> {
         // by reference may hold one that was sent before this loop began.
         if matches!(kind, CallKind::Function | CallKind::Method)
             && facts.takes_values_only()
+            && self.may_skip_frame::<GUARDED>()
+            && !(GUARDED && self.registers.frees_any(call.start(), base + sent))
             && let Some(value) = self.entered_leaf(function, facts, (call.start(), base, sent))
         {
-            self.registers.release_prepared(call.start(), base + sent);
+            if GUARDED {
+                self.registers.release_frame(self.ids, call.start(), base);
+            } else {
+                self.registers.release_prepared(call.start(), base + sent);
+            }
             let after = Position {
                 ip: ip + 1,
                 ..position
             };
-            return self.finish_leaf(after, destination, value, function);
+            return self.finish_leaf::<GUARDED>(after, destination, value, function);
         }
         self.publish(ip + 1);
         let mut frame = Frame::of_kind(function, kind, base, Some(destination))
@@ -329,11 +358,19 @@ impl Machine<'_> {
     /// too (`calls::fast_wide_calls`). The loop then comes
     /// back for what follows it.
     #[inline(never)]
-    fn stop_filling(&mut self, position: Position, call: PreparedCall, recorded: bool) -> Step {
+    fn stop_filling<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        call: PreparedCall,
+        recorded: bool,
+    ) -> Step {
         if !recorded {
             self.stack.push_call(call, None);
         } else if let Some(record) = self.stack.last_call_mut() {
             *record = call;
+        }
+        if !self.no_destructor_waits::<GUARDED>() {
+            return Step::Done(position.ip);
         }
         let Some(&instruction) = self
             .code
@@ -368,7 +405,7 @@ impl Machine<'_> {
             false => Step::Slow,
         };
         if matches!(step, Step::Slow) {
-            step = self.continue_wide::<false>(position, true);
+            step = self.continue_wide::<GUARDED>(position, true);
         }
         if !binds && matches!(step, Step::Slow) {
             step = self.send_one(after, instruction);

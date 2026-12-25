@@ -22,7 +22,7 @@ use phera_value::Value;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
 use crate::calls::native_loop_callbacks::put_captures;
-use crate::calls::php_windows::{push_constructed, push_lexical_closure_call, push_php_call};
+use crate::calls::php_windows::push_constructed;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::MethodBody;
 use crate::classes::class::ClassOrigin;
@@ -143,17 +143,13 @@ impl Machine<'_> {
         match constructor {
             Some(function) => {
                 let this = Some(Value::Object(object));
-                if !GUARDED {
-                    return self.enter_with_sends(
-                        position,
-                        function,
-                        CallKind::Constructor,
-                        this,
-                        None,
-                    );
-                }
-                let parts = (&mut *self.stack, &mut *self.registers);
-                push_php_call(self.code, parts, function, CallKind::Constructor, [this]);
+                return self.enter_with_sends::<GUARDED>(
+                    position,
+                    function,
+                    CallKind::Constructor,
+                    this,
+                    None,
+                );
             }
             None => push_constructed((&mut *self.stack, &mut *self.registers), object),
         }
@@ -218,20 +214,17 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let object = Rc::clone(object);
-        if !GUARDED {
-            return self.fill_closure_window(position, object);
-        }
-        let parts = (&mut *self.stack, &mut *self.registers);
-        if !push_lexical_closure_call(self.code, parts, &object) {
-            return Step::Slow;
-        }
-        self.continue_call::<GUARDED>(position, true)
+        self.fill_closure_window::<GUARDED>(position, object)
     }
 
     /// A closure call of any number of arguments: its window, with the
     /// closure, `$this` and the captured values in place, is filled by the
     /// sends as a function's is (`calls::direct_entry`).
-    fn fill_closure_window(&mut self, position: Position, object: Rc<phera_value::Object>) -> Step {
+    fn fill_closure_window<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        object: Rc<phera_value::Object>,
+    ) -> Step {
         use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
         let native = object.native.borrow();
         let Some(state) = native
@@ -262,7 +255,7 @@ impl Machine<'_> {
         );
         drop(native);
         self.registers.put_empty(start, Value::Object(object));
-        self.fill_window(position, function, call, false)
+        self.fill_window::<GUARDED>(position, function, call, false)
     }
 
     #[inline(never)]
@@ -326,7 +319,7 @@ impl Machine<'_> {
         } else {
             None
         };
-        if !GUARDED
+        if self.may_skip_frame::<GUARDED>()
             && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
             && let Some(value) = leaf.evaluate(
                 |index| {
@@ -341,7 +334,7 @@ impl Machine<'_> {
             }
             drop(native);
             self.registers.put_fast(base + destination.index(), value);
-            if self.spend_work() {
+            if self.no_destructor_waits::<GUARDED>() && self.spend_work() {
                 self.publish(after_ip);
                 return Some(Step::Yield);
             }

@@ -27,7 +27,7 @@ use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::pending::prepare_general;
-use crate::calls::php_windows::{push_closure_call, push_php_call};
+use crate::calls::php_windows::push_closure_call;
 use crate::calls::prepared_call::{CallKind, PreparedCall, PreparedCallee};
 use crate::classes::class::ClassOrigin;
 use crate::classes::method_lookup::instance_method;
@@ -105,16 +105,13 @@ impl Machine<'_> {
         let parts = (&mut *self.stack, &mut *self.registers);
         match found {
             Found::Function(function) => {
-                if !GUARDED {
-                    return self.enter_with_sends(
-                        position,
-                        function,
-                        CallKind::Function,
-                        None,
-                        None,
-                    );
-                }
-                push_php_call(self.code, parts, function, CallKind::Function, []);
+                return self.enter_with_sends::<GUARDED>(
+                    position,
+                    function,
+                    CallKind::Function,
+                    None,
+                    None,
+                );
             }
             Found::Method {
                 function,
