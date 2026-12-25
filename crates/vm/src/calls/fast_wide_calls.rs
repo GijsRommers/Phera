@@ -573,43 +573,4 @@ impl Machine<'_> {
         }
         Step::Switched(0)
     }
-
-    /// `func_num_args()`, `func_get_args()` and `array_slice(func_get_args(),
-    /// 2)`, which the compiler writes as instructions of their own.
-    #[inline(never)]
-    pub(super) fn frame_arguments(
-        &mut self,
-        position: Position,
-        operation: phera_bytecode::BuiltinFrame,
-        destination: Reg,
-    ) -> Step {
-        use phera_bytecode::BuiltinFrame;
-        let view = super::frame_view::FrameView {
-            frame: position.frame,
-            code: self.code,
-            extras: self.stack.current_extras(),
-            called: None,
-            registers: self.registers,
-            classes: self.classes,
-        };
-        if view.function_id().is_none() {
-            return Step::Slow;
-        }
-        let count = view.argument_count();
-        let value = match operation {
-            BuiltinFrame::ArgumentCount => Value::Int(count as i64),
-            BuiltinFrame::ArgumentsFrom(first) => {
-                let first = first as usize;
-                let values = (first..count).map(|index| view.argument(self.registers, index));
-                Value::Array(Rc::new(PhpArray::from_values(
-                    values,
-                    count.saturating_sub(first),
-                )))
-            }
-            BuiltinFrame::CalledClass | BuiltinFrame::AssertionsDisabled => return Step::Slow,
-        };
-        self.registers
-            .put(position.frame.base() + destination.index(), value);
-        Step::Done(position.ip)
-    }
 }
