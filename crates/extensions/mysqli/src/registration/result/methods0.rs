@@ -25,22 +25,27 @@ pub const ENTRIES: &[MethodEntry] = &[
     )
     .tentative_return("object|false|null"),
     MethodEntry::public_async("close", &[], dispatch::result_async::<{ result::FREE }>)
+        .with_ready(dispatch::result_now::<{ result::FREE }>)
         .tentative_return("void"),
     MethodEntry::public_async("free", &[], dispatch::result_async::<{ result::FREE }>)
+        .with_ready(dispatch::result_now::<{ result::FREE }>)
         .tentative_return("void"),
     MethodEntry::public_async(
         "free_result",
         &[],
         dispatch::result_async::<{ result::FREE }>,
     )
+    .with_ready(dispatch::result_now::<{ result::FREE }>)
     .tentative_return("void"),
     MethodEntry::public_async("fetch_row", &[], dispatch::result_async::<{ result::ROW }>)
+        .with_ready(dispatch::result_now::<{ result::ROW }>)
         .tentative_return("array|false|null"),
     MethodEntry::public_async(
         "fetch_assoc",
         &[],
         dispatch::result_async::<{ result::ASSOC }>,
     )
+    .with_ready(dispatch::result_now::<{ result::ASSOC }>)
     .tentative_return("array|false|null"),
     MethodEntry::public_async(
         "fetch_array",
@@ -48,6 +53,7 @@ pub const ENTRIES: &[MethodEntry] = &[
             .with_constant_default("MYSQLI_BOTH", ConstantValue::Int(3))],
         dispatch::result_async::<{ result::ARRAY }>,
     )
+    .with_ready(dispatch::result_now::<{ result::ARRAY }>)
     .tentative_return("array|false|null"),
     MethodEntry::public_async(
         "fetch_all",
@@ -55,12 +61,14 @@ pub const ENTRIES: &[MethodEntry] = &[
             .with_constant_default("MYSQLI_NUM", ConstantValue::Int(2))],
         dispatch::result_async::<{ result::ALL }>,
     )
+    .with_ready(dispatch::result_now::<{ result::ALL }>)
     .tentative_return("array"),
     MethodEntry::public_async(
         "fetch_column",
         &[Param::new("column", ParamType::Int).with_default(ConstantValue::Int(0))],
         dispatch::result_async::<{ result::COLUMN }>,
     )
+    .with_ready(dispatch::result_now::<{ result::COLUMN }>)
     .returning("string|int|float|false|null"),
     MethodEntry::public(
         "data_seek",

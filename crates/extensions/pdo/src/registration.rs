@@ -109,8 +109,11 @@ const PDO_METHODS: &[MethodEntry] = &[
     .static_()
     .returning("static"),
     MethodEntry::public_async("beginTransaction", &[], transactions::begin)
+        .with_ready(transactions::begin_now)
         .tentative_return("bool"),
-    MethodEntry::public_async("commit", &[], transactions::commit).tentative_return("bool"),
+    MethodEntry::public_async("commit", &[], transactions::commit)
+        .with_ready(transactions::commit_now)
+        .tentative_return("bool"),
     MethodEntry::public("errorCode", &[], connection::error_code).tentative_return("?string"),
     MethodEntry::public("errorInfo", &[], connection::error_info).tentative_return("array"),
     MethodEntry::public_async(
@@ -118,6 +121,7 @@ const PDO_METHODS: &[MethodEntry] = &[
         &[Param::new("statement", ParamType::String)],
         connection::exec,
     )
+    .with_ready(crate::drivers::sqlite::now::exec)
     .tentative_return("int|false"),
     MethodEntry::public_async(
         "getAttribute",
@@ -128,7 +132,9 @@ const PDO_METHODS: &[MethodEntry] = &[
     MethodEntry::public("getAvailableDrivers", &[], connection::available)
         .static_()
         .tentative_return("array"),
-    MethodEntry::public_async("inTransaction", &[], transactions::active).tentative_return("bool"),
+    MethodEntry::public_async("inTransaction", &[], transactions::active)
+        .with_ready(crate::drivers::sqlite::now::in_transaction)
+        .tentative_return("bool"),
     MethodEntry::public_async(
         "lastInsertId",
         &[Param::new("name", ParamType::String)
@@ -136,6 +142,7 @@ const PDO_METHODS: &[MethodEntry] = &[
             .with_default(ConstantValue::Null)],
         connection::last_id,
     )
+    .with_ready(crate::drivers::sqlite::now::last_id)
     .tentative_return("string|false"),
     MethodEntry::public_async(
         "prepare",
@@ -145,6 +152,7 @@ const PDO_METHODS: &[MethodEntry] = &[
         ],
         statement::prepare,
     )
+    .with_ready(statement::prepare_now)
     .tentative_return("PDOStatement|false"),
     MethodEntry::public_async(
         "query",
@@ -157,6 +165,7 @@ const PDO_METHODS: &[MethodEntry] = &[
         ],
         statement::query,
     )
+    .with_ready(statement::query_now)
     .tentative_return("PDOStatement|false"),
     MethodEntry::public_async(
         "quote",
@@ -168,7 +177,9 @@ const PDO_METHODS: &[MethodEntry] = &[
         connection::quote,
     )
     .tentative_return("string|false"),
-    MethodEntry::public_async("rollBack", &[], transactions::rollback).tentative_return("bool"),
+    MethodEntry::public_async("rollBack", &[], transactions::rollback)
+        .with_ready(transactions::rollback_now)
+        .tentative_return("bool"),
     MethodEntry::public_async(
         "setAttribute",
         &[
@@ -236,7 +247,8 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
         "execute",
         &[Param::new("params", ParamType::Array).nullable().optional()],
         crate::statement_execute::execute,
-    ),
+    )
+    .with_ready(crate::drivers::sqlite::now::execute),
     MethodEntry::public_async(
         "bindValue",
         &[
@@ -268,7 +280,8 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
             Param::new("cursorOffset", ParamType::Int).optional(),
         ],
         crate::drivers::sqlite::fetch::fetch,
-    ),
+    )
+    .with_ready(crate::drivers::sqlite::now::fetch),
     MethodEntry::public_async(
         "fetchAll",
         &[
@@ -276,12 +289,14 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
             Param::new("args", ParamType::Mixed).variadic(),
         ],
         crate::drivers::sqlite::fetch::all,
-    ),
+    )
+    .with_ready(crate::drivers::sqlite::now::all),
     MethodEntry::public_async(
         "fetchColumn",
         &[Param::new("column", ParamType::Int).optional()],
         crate::drivers::sqlite::fetch::column,
-    ),
+    )
+    .with_ready(crate::drivers::sqlite::now::column),
     MethodEntry::public_async(
         "setFetchMode",
         &[
@@ -290,7 +305,8 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
         ],
         crate::drivers::sqlite::fetch::set_mode,
     ),
-    MethodEntry::public_async("closeCursor", &[], crate::drivers::sqlite::fetch::close),
+    MethodEntry::public_async("closeCursor", &[], crate::drivers::sqlite::fetch::close)
+        .with_ready(crate::drivers::sqlite::now::close),
     MethodEntry::public("columnCount", &[], statement::column_count),
     MethodEntry::public("rowCount", &[], statement::row_count),
     MethodEntry::public("errorCode", &[], statement::error_code),

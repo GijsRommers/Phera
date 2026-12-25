@@ -83,7 +83,7 @@ pub(super) fn finish(columns: Vec<mysql_async::Column>, values: RowBuffer, affec
         columns: columns
             .into_iter()
             .map(|column| Column {
-                name: column.name_str().into_owned(),
+                name: column.name_str().into(),
                 metadata: crate::metadata::Metadata::Mysql(column),
             })
             .collect(),

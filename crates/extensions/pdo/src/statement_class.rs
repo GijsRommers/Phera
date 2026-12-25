@@ -37,6 +37,11 @@ impl Default for StatementClass {
 }
 
 impl StatementClass {
+    /// Whether it is PDO's own class, without a constructor to run.
+    pub fn is_default(&self) -> bool {
+        self.arguments.is_none() && &*self.name == "PDOStatement"
+    }
+
     pub async fn parse(
         context: &mut dyn Context,
         value: &Value,

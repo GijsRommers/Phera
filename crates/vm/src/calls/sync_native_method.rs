@@ -176,14 +176,14 @@ impl Vm {
         if !call.is_plain()
             || named.is_some_and(|named| !named.is_empty())
             || (self.classes.has_lazy_objects && receiver.lazy().is_some())
-            || count > 2
+            || count > 3
             || !self.registers.with_arguments(call.base(), count, |slots| {
                 slots.len() == count && super::native_signature::accepts_ready(entry.params, slots)
             })
         {
             return fallback;
         }
-        let mut arguments = [const { Value::Null }; 2];
+        let mut arguments = [const { Value::Null }; 3];
         let receiver = receiver.clone();
         let construction = context.invocation == Invocation::Constructor;
         for (offset, argument) in arguments[..count].iter_mut().enumerate() {

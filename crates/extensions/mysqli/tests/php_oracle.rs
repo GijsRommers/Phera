@@ -46,6 +46,12 @@ function rows($db) {
     return mysqli_query($db, "SELECT 42 AS i, 1e0 AS f, CAST(1.25 AS DECIMAL(5,2)) AS d,
         CAST('2026-02-01' AS DATE) AS day, NULL AS n, '🐾' AS utf8, 0xFF AS binary_value");
 }
+class Hidden {
+    public $i; protected $f; private $d = 'x'; public $own = 'o';
+    public function __construct(...$given) { echo json_encode([$this->i, $this->f, $this->d, $given]); }
+}
+class Typed { public int $i; public ?string $n; }
+function odd($db) { return $db->query("SELECT 1 AS a, 'x' AS `0`, 'two' AS a, '' AS `7`, 2 AS `-3`"); }
 class Text {
     public static $log = [];
     public function __construct(public string $text) {}
@@ -127,6 +133,39 @@ const CALLS: &[(&str, &str)] = &[
     (
         "deprecated-kill-before-type-check",
         "$db->kill(new stdClass)",
+    ),
+    (
+        "row-in-a-class",
+        "print_r(rows($db)->fetch_object('Hidden', [1, 2]), true)",
+    ),
+    (
+        "row-in-a-class-by-function",
+        "print_r(mysqli_fetch_object(rows($db), 'Hidden'), true)",
+    ),
+    (
+        "row-in-typed-properties",
+        "print_r(@$db->query('SELECT 42 AS i, NULL AS n')->fetch_object('Typed'), true)",
+    ),
+    (
+        "row-that-does-not-fit",
+        "$db->query(\"SELECT 'x' AS i\")->fetch_object('Typed')",
+    ),
+    ("names-that-are-numbers", "var_export([odd($db)->fetch_assoc(), odd($db)->fetch_array(), odd($db)->fetch_all(MYSQLI_BOTH)], true)"),
+    ("object-with-a-number", "(function ($o) { return [isset($o->{'7'}), $o->{'0'}, count((array) $o)]; })(odd($db)->fetch_object())"),
+    ("column-too-high", "rows($db)->fetch_column(9)"),
+    ("column-below-zero", "rows($db)->fetch_column(-1)"),
+    ("column-too-high-by-function", "mysqli_fetch_column(rows($db), 9)"),
+    ("read-after-free", "(function ($r) { $r->free(); return $r->fetch_assoc(); })(rows($db))"),
+    ("free-twice", "(function ($r) { $r->free(); $r->close(); })(rows($db))"),
+    (
+        "read-and-seek",
+        "(function ($r) { return [$r->fetch_row(), $r->fetch_row(), $r->data_seek(0), $r->fetch_column(), $r->fetch_column(),
+            $r->fetch_all(), $r->num_rows, $r->lengths]; })(odd($db))",
+    ),
+    (
+        "read-from-the-server",
+        "(function ($r) use ($db) { $a = [$r->fetch_assoc(), $r->num_rows, $r->fetch_column(), $r->fetch_all(), $r->fetch_row()];
+            $r->free(); return [$a, $db->query('SELECT 8')->fetch_row()]; })($db->query('SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3', MYSQLI_USE_RESULT))",
     ),
     ("default-report", "(new mysqli_driver())->report_mode"),
     ("host-info", "mysqli_get_host_info($db)"),

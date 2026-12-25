@@ -1,0 +1,22 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+fill($p, 20);
+$s = $p->query('SELECT id FROM t');
+$s->fetch();
+$s->fetch();
+$p->beginTransaction();
+t(fn() => $s->fetchColumn());
+$p->exec('INSERT INTO t(a) VALUES(1)');
+t(fn() => $s->fetchColumn());
+t(fn() => $p->commit());
+t(fn() => $s->fetchColumn());
+t(fn() => count($s->fetchAll()));
+$s = $p->query('SELECT id FROM t');
+$s->fetch();
+$p->beginTransaction();
+$p->exec('INSERT INTO t(a) VALUES(1)');
+t(fn() => $p->rollBack());
+t(fn() => $s->fetchColumn());
+t(fn() => count($s->fetchAll()));
+t(fn() => $p->inTransaction());

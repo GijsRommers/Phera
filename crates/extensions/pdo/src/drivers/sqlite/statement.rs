@@ -1,12 +1,15 @@
 //! SQLite owns parameter numbering: `prepare('SELECT ?2, :name, @other')`.
 
+use crate::drivers::sqlite::bindings::{set, set_execute_value};
 use crate::drivers::{Column, Prepared, RowBuffer, Rows};
 use crate::errors::{DbError, ErrorState};
-use crate::metadata::Metadata;
-use crate::parameters::{Binding, Bindings};
+use crate::metadata::{Metadata, SqliteColumn};
+use crate::parameters::{Binding, Bindings, Key};
 use crate::statement::Statement;
-use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value, WorkingDirectory};
-use phera_sqlite::{Cell, kind};
+use phera_extension_api::{
+    ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, WorkingDirectory,
+};
+use phera_sqlite::{Batch, CellRef, Taken, Values, kind};
 
 use crate::constants::{PARAM_INT, PARAM_NULL, PARAM_STR};
 use std::cell::RefCell;
@@ -27,7 +30,7 @@ pub async fn execute(
         };
     }
     crate::registering::keep_converted(context, state, Binding::runs_php).await?;
-    let (handle, bindings) = {
+    let (handle, values) = {
         let statement = state.borrow();
         let Prepared::Sqlite(handle) = &statement.prepared else {
             return Err(phera_extension_api::NativeError::error(
@@ -43,122 +46,126 @@ pub async fn execute(
         if handle.names_files() {
             handle.set_directory(context.state().get_or_default::<WorkingDirectory>().path());
         }
-        let mut bindings;
-        match &statement.bindings {
-            Bindings::Packed(array) => {
-                if array.len() > handle.description.parameters.len() {
-                    drop(statement);
-                    return crate::statement_execute::fail(
-                        state,
-                        context,
-                        DbError {
-                            state: "HY000".into(),
-                            code: Some(25),
-                            detail: "column index out of range".into(),
-                        },
-                        method,
-                    );
-                }
-                bindings = Vec::with_capacity(array.len());
-                for (index, (_, value)) in array.iter().enumerate() {
-                    bindings.push((
-                        index + 1,
-                        crate::drivers::sqlite::bindings::read_execute_value(context, value)?,
-                    ));
-                }
-            }
-            Bindings::Keyed(parameters) => {
-                bindings = Vec::with_capacity(parameters.len());
-                for (key, binding) in parameters {
-                    let index = key.parse::<usize>().ok().map(|i| i + 1).or_else(|| {
-                        handle
-                            .description
-                            .parameters
-                            .iter()
-                            .position(|name| {
-                                name.as_deref()
-                                    .and_then(|name| name.strip_prefix(':'))
-                                    .is_some_and(|stripped| stripped == key)
-                            })
-                            .map(|i| i + 1)
-                    });
-                    let Some(index) = index.filter(|i| *i <= handle.description.parameters.len())
-                    else {
-                        drop(statement);
-                        return crate::statement_execute::fail(
-                            state,
-                            context,
-                            DbError {
-                                state: "HY000".into(),
-                                code: Some(25),
-                                detail: "column index out of range".into(),
-                            },
-                            method,
-                        );
-                    };
-                    bindings.push((
-                        index,
-                        crate::drivers::sqlite::bindings::read(context, binding)?,
-                    ));
-                }
+        match values(context, &statement, handle)? {
+            Some(values) => (handle.clone(), values),
+            None => {
+                drop(statement);
+                return out_of_range(context, state, method);
             }
         }
-        (handle.clone(), bindings)
     };
-    finish(context, state, handle.execute(bindings).await, method)
+    let mut batch = std::mem::take(&mut state.borrow_mut().sqlite_batch);
+    let started = handle.start(values, &mut batch).await;
+    finish(context, state, &handle, started, batch, method)
+}
+
+/// The statement's values, or `None` if it has no such parameter.
+pub fn values(
+    context: &mut dyn Context,
+    statement: &Statement,
+    handle: &phera_sqlite::Statement,
+) -> Result<Option<Values>, NativeError> {
+    let names = &handle.description.parameters;
+    let mut values = handle.values();
+    match &statement.bindings {
+        Bindings::Packed(array) => {
+            if array.len() > names.len() {
+                return Ok(None);
+            }
+            for (index, (_, value)) in array.iter().enumerate() {
+                set_execute_value(context, &mut values, index, value)?;
+            }
+        }
+        Bindings::Keyed(parameters) => {
+            for (key, binding) in parameters {
+                let index = key.index().or_else(|| {
+                    let Key::Name(key) = key else { return None };
+                    names.iter().position(|name| {
+                        name.as_deref()
+                            .and_then(|name| name.strip_prefix(':'))
+                            .is_some_and(|name| *name == **key)
+                    })
+                });
+                let Some(index) = index.filter(|index| *index < names.len()) else {
+                    return Ok(None);
+                };
+                set(context, &mut values, index, binding)?;
+            }
+        }
+    }
+    Ok(Some(values))
+}
+
+pub fn out_of_range(
+    context: &mut dyn Context,
+    state: &RefCell<Statement>,
+    method: &str,
+) -> NativeResult {
+    let error = DbError {
+        state: "HY000".into(),
+        code: Some(25),
+        detail: "column index out of range".into(),
+    };
+    crate::statement_execute::fail(state, context, error, method)
 }
 
 pub fn finish(
     context: &mut dyn Context,
     state: &RefCell<Statement>,
-    execution: Result<phera_sqlite::Execution, phera_sqlite::Error>,
+    handle: &phera_sqlite::Statement,
+    started: Result<phera_sqlite::Progress, phera_sqlite::Error>,
+    batch: Batch,
     method: &str,
 ) -> NativeResult {
-    match execution {
-        Ok(execution) => {
-            let mut statement = state.borrow_mut();
-            let columns = execution.description.columns;
-            if statement.rows.columns.len() != columns.len() {
-                describe(&mut statement, columns);
-            } else if !columns.is_empty() {
-                if !statement
-                    .sqlite_columns
-                    .as_ref()
-                    .is_some_and(|previous| Arc::ptr_eq(previous, &columns))
-                {
-                    describe(&mut statement, columns);
-                }
-                statement.rows.values.reset_for_execute();
-                statement.cursor = 0;
-            }
-            for (index, column) in statement.rows.columns.iter_mut().enumerate() {
-                if let Metadata::Sqlite(_, kind) = &mut column.metadata {
-                    *kind = execution
-                        .first
-                        .as_ref()
-                        .and_then(|row| row.get(index))
-                        .map_or(kind::NULL, Cell::kind);
-                }
-            }
-            if let Some(row) = execution.first {
-                statement.rows.values.push(row.into_iter().map(value));
-            } else {
-                statement.rows.affected = execution.changes;
-            }
-            statement.sqlite_executed = true;
-            statement.error = ErrorState::Success;
-            Ok(Value::Bool(true))
-        }
+    let progress = match started {
+        Ok(progress) => progress,
+        // fail() applies ATTR_EXTENDED_RESULT_CODES to the driver error.
         Err(error) => {
-            // fail() applies ATTR_EXTENDED_RESULT_CODES to the driver error.
-            crate::statement_execute::fail(
+            return crate::statement_execute::fail(
                 state,
                 context,
                 crate::drivers::sqlite::error(error),
                 method,
-            )
+            );
         }
+    };
+    let mut statement = state.borrow_mut();
+    let result = handle.result();
+    let columns = &result.columns;
+    if statement.rows.columns.len() != columns.len()
+        || !columns.is_empty()
+            && !statement
+                .sqlite_columns
+                .as_ref()
+                .is_some_and(|previous| Arc::ptr_eq(previous, columns))
+    {
+        describe(&mut statement, columns.clone());
     }
+    statement.rows.values.reset_for_execute();
+    statement.cursor = 0;
+    if batch.is_empty() {
+        statement.rows.affected = progress.changes;
+    }
+    statement.sqlite_batch = batch;
+    statement.sqlite_row = 0;
+    statement.sqlite_executed = true;
+    statement.error = ErrorState::Success;
+    Ok(Value::Bool(true))
+}
+
+/// Moves the rows of the batch to those before it, to make room for others.
+pub fn take_rows(statement: &mut Statement) {
+    let mut batch = std::mem::take(&mut statement.sqlite_batch);
+    if statement.cursor >= statement.rows.values.len() {
+        statement.rows.values.clear();
+        statement.cursor = 0;
+    }
+    for row in statement.sqlite_row..batch.len() {
+        statement.rows.values.push(batch.take_row(row).map(value));
+    }
+    statement.sqlite_batch = batch;
+    statement.sqlite_batch.clear();
+    statement.sqlite_row = 0;
 }
 
 /// PDO describes names once per result width. SQLite can recompile during
@@ -166,19 +173,22 @@ pub fn finish(
 /// and table names from the new program.
 fn describe(statement: &mut Statement, columns: Arc<[phera_sqlite::Column]>) {
     if statement.rows.columns.len() == columns.len() {
-        for (old, new) in statement.rows.columns.iter_mut().zip(columns.iter()) {
-            if let Metadata::Sqlite(column, _) = &mut old.metadata {
-                column.declared.clone_from(&new.declared);
-                column.table.clone_from(&new.table);
+        for column in &mut statement.rows.columns {
+            if let Metadata::Sqlite(sqlite) = &mut column.metadata {
+                sqlite.columns = columns.clone();
             }
         }
     } else {
         statement.set_rows(Rows {
             columns: columns
                 .iter()
-                .map(|column| Column {
+                .enumerate()
+                .map(|(index, column)| Column {
                     name: column.name.clone(),
-                    metadata: Metadata::Sqlite(column.clone(), kind::NULL),
+                    metadata: Metadata::Sqlite(SqliteColumn {
+                        columns: columns.clone(),
+                        index,
+                    }),
                 })
                 .collect(),
             values: RowBuffer::with_capacity(columns.len(), 1),
@@ -189,18 +199,23 @@ fn describe(statement: &mut Statement, columns: Arc<[phera_sqlite::Column]>) {
     statement.sqlite_columns = Some(columns);
 }
 
-pub fn value(cell: Cell) -> Value {
+#[inline]
+pub fn value(cell: Taken<'_>) -> Value {
     match cell {
-        Cell::Null => Value::Null,
-        Cell::Integer(value) => Value::Int(value),
-        Cell::Real(value) => Value::Float(value),
-        Cell::Text(value) | Cell::Blob(value) => Value::from(value),
+        Taken::Cell(cell) => match cell {
+            CellRef::Null => Value::Null,
+            CellRef::Integer(value) => Value::Int(value),
+            CellRef::Real(value) => Value::Float(value),
+            CellRef::Text(value) | CellRef::Blob(value) => Value::from(value),
+        },
+        Taken::Long(value) => Value::from(value),
     }
 }
 
-/// `getColumnMeta()` for SQLite; `type_code` is the type of the value in
-/// the current row, as pdo_sqlite reports it.
-pub fn metadata(column: &phera_sqlite::Column, type_code: i64) -> PhpArray {
+/// `getColumnMeta()` for SQLite, with the name that PHP knows the column by.
+/// `type_code` is the type of the value in the current row.
+pub fn metadata(name: &str, sqlite: &SqliteColumn, type_code: i64) -> PhpArray {
+    let column = sqlite.columns.get(sqlite.index);
     let mut result = PhpArray::new();
     let (native, pdo) = match type_code {
         kind::INTEGER => ("integer", PARAM_INT),
@@ -214,13 +229,13 @@ pub fn metadata(column: &phera_sqlite::Column, type_code: i64) -> PhpArray {
     ] {
         result.insert(ArrayKey::str(key), value);
     }
-    if let Some(declared) = &column.declared {
+    if let Some(declared) = column.and_then(|column| column.declared.as_ref()) {
         result.insert(
             ArrayKey::str("sqlite:decl_type"),
             Value::from(declared.clone()),
         );
     }
-    if let Some(table) = &column.table {
+    if let Some(table) = column.and_then(|column| column.table.as_ref()) {
         result.insert(ArrayKey::str("table"), Value::from(table.clone()));
     }
     let mut flags = PhpArray::new();
@@ -229,7 +244,7 @@ pub fn metadata(column: &phera_sqlite::Column, type_code: i64) -> PhpArray {
     }
     for (key, value) in [
         ("flags", Value::from(flags)),
-        ("name", Value::from(column.name.clone())),
+        ("name", Value::from(name)),
         ("len", Value::Int(-1)),
         ("precision", Value::Int(0)),
     ] {

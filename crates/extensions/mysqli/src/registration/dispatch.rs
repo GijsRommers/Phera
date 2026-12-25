@@ -268,7 +268,7 @@ fn result_dispatch<const OP: usize>(
 ) -> NativeResult {
     let object = o.ok_or_else(|| NativeError::error("mysqli_result object is missing"))?;
     let call = result_name::<OP>(method);
-    result::execute::<OP>(c, object, a, &call)
+    result::execute::<OP>(c, object, a, call)
 }
 
 pub fn result_async<'a, const OP: usize>(
@@ -280,8 +280,17 @@ pub fn result_async<'a, const OP: usize>(
         let call = result_name::<OP>(o.is_some());
         let (o, a) = target(o.as_ref(), &a);
         let object = o.ok_or_else(|| NativeError::error("mysqli_result object is missing"))?;
-        result::stream::execute::<OP>(c, object, a, &call).await
+        result::stream::execute::<OP>(c, object, a, call).await
     })
+}
+
+/// The same for a result whose rows are all in memory.
+pub fn result_now<const OP: usize>(
+    c: &mut dyn Context,
+    object: &Rc<Object>,
+    a: &[Value],
+) -> Option<NativeResult> {
+    result::is_received(object).then(|| result::execute::<OP>(c, object, a, METHODS[OP]))
 }
 
 pub fn result_async_proc<const OP: usize>(
@@ -291,29 +300,44 @@ pub fn result_async_proc<const OP: usize>(
     result_async::<OP>(c, None, a)
 }
 
-fn result_name<const OP: usize>(method: bool) -> String {
-    let names = [
-        "free_result",
-        "fetch_row",
-        "fetch_assoc",
-        "fetch_array",
-        "fetch_all",
-        "fetch_column",
-        "data_seek",
-        "field_seek",
-        "field_tell",
-        "fetch_field",
-        "fetch_field_direct",
-        "fetch_fields",
-        "num_fields",
-        "num_rows",
-        "fetch_lengths",
-    ];
-    let name = names.get(OP).copied().unwrap_or_default();
-    format!(
-        "{}{name}",
-        if method { "mysqli_result::" } else { "mysqli_" }
-    )
+const METHODS: [&str; 15] = [
+    "mysqli_result::free_result",
+    "mysqli_result::fetch_row",
+    "mysqli_result::fetch_assoc",
+    "mysqli_result::fetch_array",
+    "mysqli_result::fetch_all",
+    "mysqli_result::fetch_column",
+    "mysqli_result::data_seek",
+    "mysqli_result::field_seek",
+    "mysqli_result::field_tell",
+    "mysqli_result::fetch_field",
+    "mysqli_result::fetch_field_direct",
+    "mysqli_result::fetch_fields",
+    "mysqli_result::num_fields",
+    "mysqli_result::num_rows",
+    "mysqli_result::fetch_lengths",
+];
+
+const FUNCTIONS: [&str; 15] = [
+    "mysqli_free_result",
+    "mysqli_fetch_row",
+    "mysqli_fetch_assoc",
+    "mysqli_fetch_array",
+    "mysqli_fetch_all",
+    "mysqli_fetch_column",
+    "mysqli_data_seek",
+    "mysqli_field_seek",
+    "mysqli_field_tell",
+    "mysqli_fetch_field",
+    "mysqli_fetch_field_direct",
+    "mysqli_fetch_fields",
+    "mysqli_num_fields",
+    "mysqli_num_rows",
+    "mysqli_fetch_lengths",
+];
+
+const fn result_name<const OP: usize>(method: bool) -> &'static str {
+    if method { METHODS[OP] } else { FUNCTIONS[OP] }
 }
 
 pub fn fetch_object<'a>(

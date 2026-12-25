@@ -11,7 +11,7 @@ use crate::metadata::{Metadata, PostgresColumn};
 
 pub(super) fn column(field: Field) -> Column {
     Column {
-        name: field.name,
+        name: field.name.into(),
         metadata: Metadata::Postgres(PostgresColumn {
             oid: field.oid,
             table_oid: field.table,
@@ -68,7 +68,7 @@ fn decode(oid: u32, bytes: &[u8]) -> Result<Value, DbError> {
                 "PostgreSQL bytea streams are not supported yet",
             ));
         }
-        _ => Value::from(bytes.to_vec()),
+        _ => Value::from(bytes),
     };
     Ok(value)
 }

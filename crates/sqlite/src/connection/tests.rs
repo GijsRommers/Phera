@@ -1,19 +1,13 @@
 //! Exercise the last connection to a file, with no overlapping Phera session.
-use super::{Connection, Database, idle_workers};
+use super::{Connection, Database};
 use crate::Cell;
+use crate::idle::is_waiting;
 use std::time::{Duration, Instant};
 
 async fn wait_for_reader(path: &str) {
-    // Drop sends a finalization request. Wait for the worker to finish it
-    // before checking lock release or attempting to reuse the same handle.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        if idle_workers().lock().unwrap().workers.iter().any(|worker| {
-            worker
-                .cached_key
-                .as_ref()
-                .is_some_and(|(file, _, _)| file == path)
-        }) {
+        if is_waiting(path) {
             return;
         }
         assert!(Instant::now() < deadline, "reader did not park");
