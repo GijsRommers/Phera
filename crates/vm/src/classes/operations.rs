@@ -126,6 +126,12 @@ pub(super) fn inherit_hooks(
         forbid_serialization: own.forbid_serialization || base.forbid_serialization,
         redact_trace_arguments: own.redact_trace_arguments || base.redact_trace_arguments,
         fork: own.fork.or(base.fork),
+        // About the state that `fork` copies.
+        keep: if own.fork.is_some() {
+            own.keep
+        } else {
+            base.keep
+        },
         properties: own.properties.or(base.properties),
         property_access: own.property_access.or(base.property_access),
         virtual_properties: own.virtual_properties,

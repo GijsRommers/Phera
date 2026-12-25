@@ -14,7 +14,7 @@
 
 use std::any::Any;
 
-use phera_value::{Fork, NativeFork, Object, Value};
+use phera_value::{Fork, Held, NativeFork, Object};
 
 use super::ForkCopy;
 use crate::calls::call_state::Callee;
@@ -52,15 +52,23 @@ impl NativeFork for VmNatives<'_> {
     }
 
     /// A closure keeps what it captured when it was made; only static
-    /// variables change in it.
-    fn trace_immutable(&self, state: &dyn Any, visit: &mut dyn FnMut(&Value) -> bool) -> bool {
+    /// variables change in it. Other state is for its class to say.
+    fn trace_kept(
+        &self,
+        object: &Object,
+        state: &dyn Any,
+        visit: &mut dyn FnMut(Held<'_>) -> bool,
+    ) -> bool {
         let Some(closure) = state.downcast_ref::<ClosureState>() else {
-            return false;
+            let hooks = object.class.as_any().downcast_ref::<Class>();
+            return hooks
+                .and_then(|class| class.hooks.as_ref()?.keep)
+                .is_some_and(|keep| keep(state, visit));
         };
         let mut accepted = closure.statics.is_none();
         accepted
             && crate::closure_cycles::trace(state, &mut |value| {
-                accepted = accepted && visit(value);
+                accepted = accepted && visit(Held::Value(value));
             })
             && accepted
     }
