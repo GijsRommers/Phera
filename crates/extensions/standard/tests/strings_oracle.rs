@@ -226,6 +226,25 @@ fn strings_match_php() {
             }
         }
     }
+    // Move a multibyte character, an entity and malformed UTF-8 across
+    // block boundaries, both before and after the first escape.
+    for offset in 0..32 {
+        let padding = vec![b'a'; offset];
+        for marker in ["é".as_bytes(), b"&amp;", b"\"'<>", b"\xff"] {
+            let input = [padding.as_slice(), marker, b"<", &padding, marker].concat();
+            for flags in [0, 3, 11, 51] {
+                check(
+                    "htmlspecialchars",
+                    vec![
+                        Value::from(input.clone()),
+                        Value::Int(flags),
+                        Value::from("uTf-8\0ignored"),
+                        Value::Bool(false),
+                    ],
+                );
+            }
+        }
+    }
     let mut text = strings.clone();
     for value in [
         "The quick brown fox jumped over the lazy dog.",
