@@ -434,3 +434,75 @@ fn many_quick_statements_leave_the_thread_to_others() {
         }
     });
 }
+
+/// While a cursor that did not look at the schema is open, SQLite keeps the
+/// schema from before another process changed it, and refuses other queries.
+#[test]
+fn an_old_schema_lasts_as_long_as_its_cursor() {
+    const COUNT: &str = "SELECT count(*) FROM t";
+    let cursors = [
+        "PRAGMA user_version",
+        "PRAGMA application_id",
+        "PRAGMA schema_version",
+        "PRAGMA journal_mode",
+        "PRAGMA encoding",
+        "PRAGMA page_count",
+        "PRAGMA table_info(t)",
+        "PRAGMA table_list",
+        "PRAGMA foreign_keys",
+        "SELECT id FROM t",
+        "SELECT 1 UNION ALL SELECT 2",
+    ];
+    let plain = |connection: &Connection, sql: &str| {
+        let answer = connection.query_row(sql, [], |row| row.get::<_, i64>(0));
+        answer.map_err(|error| error.sqlite_error().unwrap().extended_code.get() & 0xff)
+    };
+    let mut refused = 0;
+    for journal in ["DELETE", "WAL"] {
+        let set = format!("PRAGMA journal_mode = {journal}");
+        for cursor in cursors.iter().copied().chain([set.as_str()]) {
+            let expected = {
+                let files = Files::new();
+                let other = files.numbered(journal);
+                let connection = files.other();
+                let mut answers = vec![plain(&connection, COUNT)];
+                other.execute_batch("CREATE TABLE more (a)").unwrap();
+                let mut open = connection.prepare(cursor).unwrap();
+                let mut rows = open.raw_query();
+                rows.next().unwrap().unwrap();
+                for sql in [COUNT, "PRAGMA foreign_keys", COUNT] {
+                    answers.push(plain(&connection, sql));
+                }
+                drop(rows);
+                answers.push(plain(&connection, COUNT));
+                answers
+            };
+            let found = block_on(async {
+                let files = Files::new();
+                let other = files.numbered(journal);
+                let database = files.open(0).await;
+                let ask = async |sql: &str| {
+                    let answer = async {
+                        let statement = database.prepare(sql.into()).await?;
+                        Ok(id(&statement.execute(Vec::new()).await?.first.unwrap()))
+                    };
+                    let answer: Result<_, phera_sqlite::Error> = answer.await;
+                    answer.map_err(|error| error.code & 0xff)
+                };
+                let mut answers = vec![ask(COUNT).await];
+                other.execute_batch("CREATE TABLE more (a)").unwrap();
+                let open = database.prepare(cursor.into()).await.unwrap();
+                open.execute(Vec::new()).await.unwrap();
+                for sql in [COUNT, "PRAGMA foreign_keys", COUNT] {
+                    answers.push(ask(sql).await);
+                }
+                drop(open);
+                answers.push(ask(COUNT).await);
+                answers
+            });
+            assert_eq!(found, expected, "{journal} {cursor}");
+            refused += usize::from(expected[1] == Err(17));
+        }
+    }
+    assert!(refused >= 8, "{refused}");
+}

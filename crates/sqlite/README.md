@@ -57,6 +57,9 @@ SQLite carries out some pragmas while it compiles them, and again when a schema
 change makes it compile them again. Such a statement stays compiled on a thread
 as long as the script keeps it.
 
+`PRAGMA user_version` and a few others run on a thread as well. SQLite keeps an old
+schema while such a cursor is open, and a move would close it for a moment.
+
 The engine never starts a transaction that the script could notice, and never
 reads the schema while SQLite holds no lock on the file: `SELECT 1` inside a
 transaction must not lock out other connections.

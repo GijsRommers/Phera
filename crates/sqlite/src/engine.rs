@@ -674,7 +674,9 @@ impl Engine {
         } else {
             self.undo_settings();
         }
-        if home && !self.may_start(compiled, bound) {
+        // Its cursor cannot move, for the reason that `sql::TOLD` gives.
+        let stays_open = matches!(compiled.class, Class::Journal(_)) && want != Want::Drain;
+        if home && (stays_open || !self.may_start(compiled, bound)) {
             return Err(batch);
         }
         let limit = match compiled.class {

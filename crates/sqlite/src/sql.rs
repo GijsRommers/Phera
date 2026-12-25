@@ -22,7 +22,8 @@ pub(crate) enum Class {
     Setting(Setting),
     /// `PRAGMA busy_timeout`, which the worker keeps for itself.
     Timeout,
-    /// A pragma that tells a setting as it was when SQLite compiled it.
+    /// A pragma that tells a setting as it was when SQLite compiled it, or
+    /// does not look whether the schema is still the one that SQLite knows.
     Told,
     /// `PRAGMA journal_mode = wal`, cheap if the file has it already.
     Journal(String),
@@ -110,30 +111,33 @@ pub(crate) const APPLIED: &[&str] = &[
     "temp_store",
 ];
 
-/// The pragmas that tell what they found when they were compiled.
+/// The pragmas that tell what they found when they were compiled, and those
+/// that read a number of the file without a look at its schema. While such a
+/// cursor is open, SQLite keeps an old schema, and other statements fail. A
+/// cursor that moves to a thread would end that.
 const TOLD: &[&str] = &[
+    "application_id",
     "cache_size",
     "foreign_keys",
+    "journal_mode",
     "page_size",
     "recursive_triggers",
+    "schema_version",
     "synchronous",
+    "user_version",
 ];
 
-/// The pragmas that read a table of the schema or one number.
+/// The other pragmas that read a table of the schema or one number.
 const INSPECTING: &[&str] = &[
-    "application_id",
     "encoding",
     "foreign_key_list",
     "index_info",
     "index_list",
     "index_xinfo",
-    "journal_mode",
     "page_count",
-    "schema_version",
     "table_info",
     "table_list",
     "table_xinfo",
-    "user_version",
 ];
 
 /// Those that take the name of a table or index.
@@ -379,6 +383,7 @@ mod tests {
             ("PRAGMA foreign_keys", Class::Told),
             ("PRAGMA table_list", Class::Inspect),
             ("PRAGMA cache_size;", Class::Told),
+            ("PRAGMA user_version", Class::Told),
             ("PRAGMA table_info(\"users\")", Class::Inspect),
             ("PRAGMA user_version = 3", Class::Pragma),
             ("PRAGMA main.foreign_keys = 1", Class::Pragma),
