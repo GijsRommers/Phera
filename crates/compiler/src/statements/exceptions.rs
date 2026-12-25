@@ -1,11 +1,13 @@
-//! Compile table-driven catches and single-copy finally subroutines.
+//! Compile table-driven catches and finally subroutines.
 //!
 //! `try { return work(); } finally { cleanup(); }` becomes a saved result,
 //! CheckReturn, FinallyCall(Return), ReturnChecked(result), then cleanup and
-//! FinallyReturn. Normal
-//! completion uses FinallyCall(Fallthrough). On exception the handler table
-//! enters the same body with an exceptional continuation. A return in cleanup
-//! emits FinallyDiscard before its own return, replacing the original outcome.
+//! FinallyReturn. On exception the handler table enters the same body with an
+//! exceptional continuation. A return in cleanup emits FinallyDiscard before
+//! its own return, replacing the original outcome.
+//!
+//! Normal completion goes on in a copy of the body that is in line, when the
+//! body is short. It uses FinallyCall(Fallthrough) for any other.
 
 use phera_ast as ast;
 use phera_bytecode::{FinallyEntry, Handler, Reg};
@@ -13,6 +15,9 @@ use phera_bytecode::{FinallyEntry, Handler, Reg};
 use crate::ir::{Instruction, Place, PlaceScope, Target};
 use crate::policies::{DeclarationTiming, NameKind};
 use crate::{CompileError, Compiler};
+
+/// How many instructions of a `finally` body may be there twice.
+const REPEATED_FINALLY: usize = 32;
 
 /// Whether an exit must call finally or discard a continuation already executing it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,26 +79,72 @@ impl Compiler<'_> {
                 watermark,
             ));
         }
-        let normal = self.position();
-        for exit in exits {
-            self.patch(exit, normal);
-        }
+        let mut after = self.position();
         if let Some(state) = state {
-            self.emit_finally_exit(self.finalies.len() - 1, FinallyEntry::Fallthrough, line);
-            let after = self.emit(Instruction::Jump(Target(0)), line);
-            let finally_start = self.position();
+            let body = self.position();
             self.function.handlers.push(self.exception_handler(
                 start,
-                normal,
+                body,
                 None,
-                Some(finally_start),
+                Some(body),
                 state,
                 watermark,
             ));
             self.compile_finally(finally.as_deref().unwrap_or_default(), state, line)?;
-            self.patch(after, self.position());
+            after = self.position();
+            if !self.repeat_finally(body..after - 1) {
+                self.emit(
+                    Instruction::FinallyCall {
+                        state,
+                        target: Target(body),
+                        reason: FinallyEntry::Fallthrough,
+                    },
+                    line,
+                );
+            }
+        }
+        for exit in exits {
+            self.patch(exit, after);
         }
         Ok(())
+    }
+
+    /// Emits a short `finally` body once more, for a `try` that ends the
+    /// normal way: it needs no continuation, so it goes on from its last
+    /// statement. Answers `false` for a body that has to stay the only one.
+    fn repeat_finally(&mut self, body: std::ops::Range<usize>) -> bool {
+        let start = self.position();
+        let mut copy = self.function.instructions[body.clone()].to_vec();
+        if copy.len() > REPEATED_FINALLY
+            || self
+                .function
+                .handlers
+                .iter()
+                .any(|handler| body.contains(&handler.start.index()))
+        {
+            return false;
+        }
+        for instruction in &mut copy {
+            if matches!(
+                instruction,
+                Instruction::FinallyCall { .. }
+                    | Instruction::FinallyDiscard { .. }
+                    | Instruction::Yield { .. }
+                    | Instruction::YieldFrom { .. }
+            ) {
+                return false;
+            }
+            if let Some(target) = instruction.target_mut() {
+                // The end of the body is its `FinallyReturn`.
+                if target.0 < body.start || target.0 > body.end {
+                    return false;
+                }
+                target.0 = target.0 - body.start + start;
+            }
+        }
+        self.function.instructions.extend(copy);
+        self.function.lines.extend_from_within(body);
+        true
     }
 
     /// Unknown catch names are ordinary negative instanceof tests, resolved only on entry.

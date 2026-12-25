@@ -45,7 +45,10 @@ pub(crate) fn check_override(
         Visibility::Protected => method.visibility == Visibility::Private,
         Visibility::Private => false,
     };
-    if narrower {
+    // A subclass can make a constructor less visible, unless it is there to
+    // be implemented.
+    let free = inherited.name.eq_ignore_ascii_case("__construct") && !inherited.is_abstract;
+    if narrower && !free {
         let visibility = if inherited.visibility == Visibility::Public {
             "public"
         } else {

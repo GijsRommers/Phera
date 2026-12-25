@@ -83,7 +83,7 @@ impl Vm {
                     drop(id);
                     Ok(())
                 }
-                Doomed::Generator => self.drain_generator_releases().await,
+                Doomed::Generator => self.close_released_generator().await,
                 // The release goes on, up to the next destructor.
                 Doomed::Rest(values) => {
                     drop(values);

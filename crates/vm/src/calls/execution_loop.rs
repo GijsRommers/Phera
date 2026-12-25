@@ -432,8 +432,18 @@ impl Vm {
                 }
                 LoopExit::Destructors => return Ok(BatchExit::Destructors),
                 LoopExit::Error => {
-                    return Err(*pending_error
-                        .unwrap_or_else(|| Box::new(internal_error!("missing pending error"))));
+                    let error = *pending_error
+                        .unwrap_or_else(|| Box::new(internal_error!("missing pending error")));
+                    self.catch_in_loop(error, stop)?;
+                    if self.destructors_due() {
+                        return Ok(BatchExit::Destructors);
+                    }
+                    if self.pending_callbacks
+                        || (TRACK_GENERATORS && self.generator_releases_pending())
+                    {
+                        return Ok(BatchExit::Handlers);
+                    }
+                    continue;
                 }
                 LoopExit::Invalid | LoopExit::Outside => {
                     return Err(internal_error!("invalid IP"));
@@ -486,7 +496,14 @@ impl Vm {
                     self.execute::<TRACK_GENERATORS>(instruction, stop, work)
                 }
             };
-            if let Some(exit) = exit?
+            let exit = match exit {
+                Ok(exit) => exit,
+                Err(error) => {
+                    self.catch_in_loop(error, stop)?;
+                    None
+                }
+            };
+            if let Some(exit) = exit
                 && let Some(exit) = self.settle_below(exit, stop)?
             {
                 return Ok(exit);
@@ -1116,6 +1133,14 @@ impl<'a> Machine<'a> {
                 variable,
                 initialized,
             } => self.bind_initialized_static::<GUARDED>(position, local, variable, initialized),
+            _ => Step::Slow,
+        }
+    }
+
+    /// The instructions around a `finally` body.
+    #[inline(never)]
+    fn finally_step(&mut self, instruction: Instruction, position: Position) -> Step {
+        match instruction {
             Instruction::FinallyCall {
                 state,
                 target,
@@ -1666,10 +1691,7 @@ impl<'a> Machine<'a> {
             | Instruction::Clone { with: None, .. }
             | Instruction::InitDynamicCall { .. }
             | Instruction::DynamicMethodCall { .. }
-            | Instruction::BindStatic { .. }
-            | Instruction::FinallyCall { .. }
-            | Instruction::FinallyReturn { .. }
-            | Instruction::FinallyDiscard { .. } => {
+            | Instruction::BindStatic { .. } => {
                 self.work = *work;
                 let step = self.cold_step::<GUARDED>(*instruction, position);
                 *work = self.work;
@@ -1684,6 +1706,10 @@ impl<'a> Machine<'a> {
                 *work = self.work;
                 step
             }
+            Instruction::FinallyCall { .. }
+            | Instruction::FinallyReturn { .. }
+            | Instruction::FinallyDiscard { .. } => self.finally_step(*instruction, position),
+            Instruction::Throw { source } => self.throw_step::<GUARDED>(position, source),
             Instruction::InitStaticCall {
                 class,
                 method,
