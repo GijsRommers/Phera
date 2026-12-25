@@ -175,7 +175,7 @@ pub(super) enum FilterArguments {
 
 /// What `array_find` and its like look for in the callback's answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Search {
+pub(crate) enum Search {
     /// `array_find`: the first value the callback accepts, or null.
     Value,
     /// `array_find_key`: its key, or null.

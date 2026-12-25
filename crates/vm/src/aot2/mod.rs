@@ -3,6 +3,7 @@
 pub mod abi;
 mod arrays;
 mod bridge;
+mod callbacks;
 mod calls;
 mod cells;
 mod frames;

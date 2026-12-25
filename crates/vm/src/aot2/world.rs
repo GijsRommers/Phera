@@ -212,6 +212,7 @@ pub(super) enum Target {
 pub(super) enum Query {
     Class(ClassFunction),
     FunctionExists,
+    ArrayMap,
     /// Asked only of a prepared call.
     Other,
 }
@@ -276,6 +277,9 @@ pub(crate) struct Aot2State {
     pub(super) resume: Option<(usize, usize)>,
     /// The next call's last arguments came from an array.
     pub(super) spread: bool,
+    /// The next step of a built-in whose callback just returned, when it has
+    /// taken what that answered ([`super::callbacks`]).
+    pub(super) turn: Option<crate::calls::native_loop_steps::LoopTurn>,
     /// Declarations seen so far: classes, aliases, functions.
     seen: (usize, usize, usize),
     pub(super) rounds: u32,
@@ -652,7 +656,8 @@ impl Vm {
                 return Some(match intrinsic {
                     Intrinsic::Class(function) => Target::Intrinsic(Query::Class(function)),
                     Intrinsic::FunctionExists => Target::Intrinsic(Query::FunctionExists),
-                    Intrinsic::ArrayMap | Intrinsic::IsCallable => Target::Intrinsic(Query::Other),
+                    Intrinsic::ArrayMap => Target::Intrinsic(Query::ArrayMap),
+                    Intrinsic::IsCallable => Target::Intrinsic(Query::Other),
                     _ => Target::None,
                 });
             }
