@@ -594,13 +594,14 @@ impl Machine<'_> {
     #[inline(never)]
     pub(crate) fn fetch_prop_fast<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         dst: Reg,
         object_reg: Reg,
         path: PathId,
         mode: FetchMode,
         is_this: bool,
     ) -> Step {
+        let position = *position;
         let Some(site_cell) = self
             .prop_sites_of(position.frame.function)
             .get(path.index())
@@ -673,12 +674,13 @@ impl Machine<'_> {
     #[inline(never)]
     pub(crate) fn assign_prop_fast<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         object_reg: Reg,
         src: Reg,
         path: PathId,
         is_this: bool,
     ) -> Step {
+        let position = *position;
         let Some(site_cell) = self
             .prop_sites_of(position.frame.function)
             .get(path.index())
@@ -742,13 +744,14 @@ impl Machine<'_> {
     #[inline(never)]
     pub(crate) fn inc_dec_prop_fast<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         mode: IncDec,
         dst: Reg,
         object_reg: Reg,
         path: PathId,
         is_this: bool,
     ) -> Step {
+        let position = *position;
         let Some(site_cell) = self
             .prop_sites_of(position.frame.function)
             .get(path.index())
@@ -914,9 +917,10 @@ impl Machine<'_> {
     pub(super) fn fetch_path<const GUARDED: bool>(
         &mut self,
         instruction: &phera_bytecode::Instruction,
-        position: Position,
+        position: &Position,
         (destination, path, mode): (Reg, PathId, FetchMode),
     ) -> Step {
+        let position = *position;
         let function = self.code.function(position.frame.function);
         let Some(path_body) = function.paths.get(path.index()) else {
             return Step::Slow;
@@ -926,7 +930,7 @@ impl Machine<'_> {
                 return self.fetch_static_path::<GUARDED>(position, destination, path_body, mode);
             }
             (PathBase::This { .. }, []) if !GUARDED && mode == FetchMode::Read => {
-                return self.fetch_this(position, destination);
+                return self.fetch_this(&position, destination);
             }
             (
                 PathBase::Register(register),
@@ -981,7 +985,7 @@ impl Machine<'_> {
         {
             return step;
         }
-        match self.further_step::<GUARDED>(instruction, position) {
+        match self.further_step::<GUARDED>(instruction, &position) {
             Step::Slow if self.classes.has_dimensions => {
                 self.enter_offset_path(position, destination, (path, mode))
             }

@@ -1,0 +1,380 @@
+first properties
+  get missing | App\Box->__get:71 < closure:223 < App\all:234
+  [73] Attempt to read property "label" on null | closure:73 < closure:223 < App\all:234
+  isset hidden | App\Box->__isset:74 < closure:223 < App\all:234
+  TypeError [75] Cannot assign string to property App\Box::$number of type int | closure:223 < App\all:234
+first readonly
+  Error [79] Cannot modify protected(set) readonly property App\Box::$fixed from global scope | closure:223 < App\all:234
+first property numbers
+  [83] Undefined variable $undefined | closure:83 < closure:223 < App\all:234
+  TypeError [84] Cannot increment property App\Box::$number of type int past its maximal value | closure:223 < App\all:234
+first elements
+  [88] Undefined array key "nothing" | closure:88 < closure:223 < App\all:234
+  [90] Undefined array key 5 | closure:90 < closure:223 < App\all:234
+  [91] Trying to access array offset on null | closure:91 < closure:223 < App\all:234
+  offset | App\Box->offsetGet:92 < closure:223 < App\all:234
+  exists | App\Box->offsetExists:93 < closure:223 < App\all:234
+  set | App\Box->offsetSet:94 < closure:223 < App\all:234
+  unset | App\Box->offsetUnset:95 < closure:223 < App\all:234
+  [96] Uninitialized string offset 10 | closure:96 < closure:223 < App\all:234
+  TypeError [97] Cannot access offset of type string on string | closure:223 < App\all:234
+first calls
+  App\plain:100 < closure:223 < App\all:234
+  3 App\spread:101 < closure:223 < App\all:234
+    [102] Undefined variable $undefined | closure:102 < closure:223 < App\all:234
+App\plain:102 < closure:223 < App\all:234
+  takes 1 b | App\Box->takes:103 < closure:223 < App\all:234
+  takes 2 b | App\Box->takes:103 < closure:223 < App\all:234
+  takes 3 x | App\Box->takes:104 < closure:223 < App\all:234
+  call magic | App\Box->__call:105 < closure:223 < App\all:234
+  static magic | App\Box::__callStatic:106 < closure:223 < App\all:234
+  App\Box | App\Box::late:107 < closure:223 < App\all:234
+  late
+  TypeError [51] App\typed(): Argument #1 ($n) must be of type int, string given | App\typed:109 < closure:223 < App\all:234
+first too few
+  ArgumentCountError [43] Too few arguments to function App\Box::takes(), 0 passed | takes:112 < closure:223 < App\all:234
+first method on null
+  Error [115] Call to a member function takes() on null | closure:223 < App\all:234
+first dynamic
+  App\plain:119 < closure:223 < App\all:234
+  takes 4 b | App\Box->takes:121 < closure:223 < App\all:234
+  closure:123 < closure:223 < App\all:234
+  closure:- < array_map:124 < closure:223 < App\all:234
+  call nothing | App\Box->__call:127 < closure:223 < App\all:234
+  Error [128] Class "App\Nowhere" not found | closure:223 < App\all:234
+first return type
+  TypeError [44] App\Box::wrong(): Return value must be of type int, string returned | wrong:131 < closure:223 < App\all:234
+first natives
+  [134] hex2bin(): Hexadecimal input string must have an even length | closure:- < hex2bin:134 < closure:223 < App\all:234
+  ValueError [136] str_repeat(): Argument #2 ($times) must be greater than or equal to 0 | str_repeat:136 < closure:223 < App\all:234
+first operators
+  [140] Undefined variable $undefined | closure:140 < closure:223 < App\all:234
+  [141] Array to string conversion | closure:141 < closure:223 < App\all:234
+  text | App\Box->__toString:142 < closure:223 < App\all:234
+  [144] A non-numeric value encountered | closure:144 < closure:223 < App\all:234
+  [145] Undefined variable $undefined | closure:145 < closure:223 < App\all:234
+  [147] Undefined variable $undefined | closure:147 < closure:223 < App\all:234
+  DivisionByZeroError [148] Modulo by zero | closure:223 < App\all:234
+first cast
+  [150] Array to string conversion | closure:150 < closure:223 < App\all:234
+  [150] Object of class App\Box could not be converted to int | closure:150 < closure:223 < App\all:234
+  [150] Undefined variable $undefined | closure:150 < closure:223 < App\all:234
+  Error [150] Only arrays and Traversables can be unpacked, null given | closure:223 < App\all:234
+first constants
+  Error [153] Undefined constant App\Box::NOTHING | closure:223 < App\all:234
+first constant
+  Error [155] Undefined constant "App\NOWHERE" | closure:223 < App\all:234
+first objects
+  clone | App\Box->__clone:157 < closure:223 < App\all:234
+  Error [161] Class "App\Nowhere" not found | closure:223 < App\all:234
+first constructor
+  TypeError [32] App\Box::__construct(): Argument #1 ($number) must be of type int, string given | __construct:163 < closure:223 < App\all:234
+first foreach
+  [165] Undefined variable $undefined | closure:165 < closure:223 < App\all:234
+  [165] foreach() argument must be of type array|object, null given | closure:165 < closure:223 < App\all:234
+  iterate | App\Box->getIterator:166 < closure:223 < App\all:234
+  body 1 | closure:223 < App\all:234
+  iterate | App\Box->getIterator:166 < closure:223 < App\all:234
+  body 2 | closure:223 < App\all:234
+  [167] Cannot use int as array | closure:167 < closure:223 < App\all:234
+  [167] Cannot use string as array | closure:167 < closure:223 < App\all:234
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:234
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:234
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:234
+  yield | App\numbers:169 < closure:223 < App\all:234
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:169 < closure:223 < App\all:234
+  1
+  finally | App\numbers:169 < closure:223 < App\all:234
+first generator
+  0 | closure:223 < App\all:234
+  yield | App\numbers:66 < App\outer:173 < closure:223 < App\all:234
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:66 < App\outer:173 < closure:223 < App\all:234
+  1 | closure:223 < App\all:234
+  yield | App\numbers:66 < App\outer:173 < closure:223 < App\all:234
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:66 < App\outer:173 < closure:223 < App\all:234
+  2 | closure:223 < App\all:234
+  finally | App\numbers:66 < App\outer:173 < closure:223 < App\all:234
+  App\numbers:66 < App\outer:173 < closure:223 < App\all:234
+  yield | App\numbers:- < Generator->current:175 < closure:223 < App\all:234
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:- < Generator->current:175 < closure:223 < App\all:234
+  got sent
+  yield | App\numbers:- < Generator->send:176 < closure:223 < App\all:234
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:- < Generator->send:176 < closure:223 < App\all:234
+  finally | App\numbers:- < Generator->throw:177 < closure:223 < App\all:234
+  LogicException [177] thrown in | closure:223 < App\all:234
+first references
+  App\refer:180 < closure:223 < App\all:234
+  TypeError [184] Cannot assign string to reference held by property App\Box::$number of type int | closure:223 < App\all:234
+first finally
+  try | closure:223 < App\all:234
+  finally | closure:223 < App\all:234
+  RuntimeException [191] closure:223 < App\all:234 | closure:223 < App\all:234
+first destructors
+  gone a | App\Loud->__destruct:196 < closure:223 < App\all:234
+  gone b | App\Loud->__destruct:198 < closure:223 < App\all:234
+  gone d | App\Loud->__destruct:200 < closure:223 < App\all:234
+  gone e | App\Loud->__destruct:201 < closure:223 < App\all:234
+  [202] Undefined variable $undefined | closure:202 < closure:223 < App\all:234
+  gone f | App\Loud->__destruct:202 < closure:223 < App\all:234
+  gone g | App\Loud->__destruct:204 < closure:223 < App\all:234
+  [205] Undefined array key "none" | closure:205 < closure:223 < App\all:234
+  gone c | App\Loud->__destruct:223 < App\all:234
+first wide
+  [2] Attempt to read property "label" on null | closure:2 < App\wide:223 < App\all:234
+  [3] Undefined variable $undefined | closure:3 < App\wide:223 < App\all:234
+  takes 7 b | App\Box->takes:4 < App\wide:223 < App\all:234
+  TypeError [51] App\typed(): Argument #1 ($n) must be of type int, string given | App\typed:6 < App\wide:223 < App\all:234
+again properties
+  get missing | App\Box->__get:71 < closure:223 < App\all:235
+  [73] Attempt to read property "label" on null | closure:73 < closure:223 < App\all:235
+  isset hidden | App\Box->__isset:74 < closure:223 < App\all:235
+  TypeError [75] Cannot assign string to property App\Box::$number of type int | closure:223 < App\all:235
+again readonly
+  Error [79] Cannot modify protected(set) readonly property App\Box::$fixed from global scope | closure:223 < App\all:235
+again property numbers
+  [83] Undefined variable $undefined | closure:83 < closure:223 < App\all:235
+  TypeError [84] Cannot increment property App\Box::$number of type int past its maximal value | closure:223 < App\all:235
+again elements
+  [88] Undefined array key "nothing" | closure:88 < closure:223 < App\all:235
+  [90] Undefined array key 5 | closure:90 < closure:223 < App\all:235
+  [91] Trying to access array offset on null | closure:91 < closure:223 < App\all:235
+  offset | App\Box->offsetGet:92 < closure:223 < App\all:235
+  exists | App\Box->offsetExists:93 < closure:223 < App\all:235
+  set | App\Box->offsetSet:94 < closure:223 < App\all:235
+  unset | App\Box->offsetUnset:95 < closure:223 < App\all:235
+  [96] Uninitialized string offset 10 | closure:96 < closure:223 < App\all:235
+  TypeError [97] Cannot access offset of type string on string | closure:223 < App\all:235
+again calls
+  App\plain:100 < closure:223 < App\all:235
+  3 App\spread:101 < closure:223 < App\all:235
+    [102] Undefined variable $undefined | closure:102 < closure:223 < App\all:235
+App\plain:102 < closure:223 < App\all:235
+  takes 1 b | App\Box->takes:103 < closure:223 < App\all:235
+  takes 2 b | App\Box->takes:103 < closure:223 < App\all:235
+  takes 3 x | App\Box->takes:104 < closure:223 < App\all:235
+  call magic | App\Box->__call:105 < closure:223 < App\all:235
+  static magic | App\Box::__callStatic:106 < closure:223 < App\all:235
+  App\Box | App\Box::late:107 < closure:223 < App\all:235
+  late
+  TypeError [51] App\typed(): Argument #1 ($n) must be of type int, string given | App\typed:109 < closure:223 < App\all:235
+again too few
+  ArgumentCountError [43] Too few arguments to function App\Box::takes(), 0 passed | takes:112 < closure:223 < App\all:235
+again method on null
+  Error [115] Call to a member function takes() on null | closure:223 < App\all:235
+again dynamic
+  App\plain:119 < closure:223 < App\all:235
+  takes 4 b | App\Box->takes:121 < closure:223 < App\all:235
+  closure:123 < closure:223 < App\all:235
+  closure:- < array_map:124 < closure:223 < App\all:235
+  call nothing | App\Box->__call:127 < closure:223 < App\all:235
+  Error [128] Class "App\Nowhere" not found | closure:223 < App\all:235
+again return type
+  TypeError [44] App\Box::wrong(): Return value must be of type int, string returned | wrong:131 < closure:223 < App\all:235
+again natives
+  [134] hex2bin(): Hexadecimal input string must have an even length | closure:- < hex2bin:134 < closure:223 < App\all:235
+  ValueError [136] str_repeat(): Argument #2 ($times) must be greater than or equal to 0 | str_repeat:136 < closure:223 < App\all:235
+again operators
+  [140] Undefined variable $undefined | closure:140 < closure:223 < App\all:235
+  [141] Array to string conversion | closure:141 < closure:223 < App\all:235
+  text | App\Box->__toString:142 < closure:223 < App\all:235
+  [144] A non-numeric value encountered | closure:144 < closure:223 < App\all:235
+  [145] Undefined variable $undefined | closure:145 < closure:223 < App\all:235
+  [147] Undefined variable $undefined | closure:147 < closure:223 < App\all:235
+  DivisionByZeroError [148] Modulo by zero | closure:223 < App\all:235
+again cast
+  [150] Array to string conversion | closure:150 < closure:223 < App\all:235
+  [150] Object of class App\Box could not be converted to int | closure:150 < closure:223 < App\all:235
+  [150] Undefined variable $undefined | closure:150 < closure:223 < App\all:235
+  Error [150] Only arrays and Traversables can be unpacked, null given | closure:223 < App\all:235
+again constants
+  Error [153] Undefined constant App\Box::NOTHING | closure:223 < App\all:235
+again constant
+  Error [155] Undefined constant "App\NOWHERE" | closure:223 < App\all:235
+again objects
+  clone | App\Box->__clone:157 < closure:223 < App\all:235
+  Error [161] Class "App\Nowhere" not found | closure:223 < App\all:235
+again constructor
+  TypeError [32] App\Box::__construct(): Argument #1 ($number) must be of type int, string given | __construct:163 < closure:223 < App\all:235
+again foreach
+  [165] Undefined variable $undefined | closure:165 < closure:223 < App\all:235
+  [165] foreach() argument must be of type array|object, null given | closure:165 < closure:223 < App\all:235
+  iterate | App\Box->getIterator:166 < closure:223 < App\all:235
+  body 1 | closure:223 < App\all:235
+  iterate | App\Box->getIterator:166 < closure:223 < App\all:235
+  body 2 | closure:223 < App\all:235
+  [167] Cannot use int as array | closure:167 < closure:223 < App\all:235
+  [167] Cannot use string as array | closure:167 < closure:223 < App\all:235
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:235
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:235
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:235
+  yield | App\numbers:169 < closure:223 < App\all:235
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:169 < closure:223 < App\all:235
+  1
+  finally | App\numbers:169 < closure:223 < App\all:235
+again generator
+  0 | closure:223 < App\all:235
+  yield | App\numbers:66 < App\outer:173 < closure:223 < App\all:235
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:66 < App\outer:173 < closure:223 < App\all:235
+  1 | closure:223 < App\all:235
+  yield | App\numbers:66 < App\outer:173 < closure:223 < App\all:235
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:66 < App\outer:173 < closure:223 < App\all:235
+  2 | closure:223 < App\all:235
+  finally | App\numbers:66 < App\outer:173 < closure:223 < App\all:235
+  App\numbers:66 < App\outer:173 < closure:223 < App\all:235
+  yield | App\numbers:- < Generator->current:175 < closure:223 < App\all:235
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:- < Generator->current:175 < closure:223 < App\all:235
+  got sent
+  yield | App\numbers:- < Generator->send:176 < closure:223 < App\all:235
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:- < Generator->send:176 < closure:223 < App\all:235
+  finally | App\numbers:- < Generator->throw:177 < closure:223 < App\all:235
+  LogicException [177] thrown in | closure:223 < App\all:235
+again references
+  App\refer:180 < closure:223 < App\all:235
+  TypeError [184] Cannot assign string to reference held by property App\Box::$number of type int | closure:223 < App\all:235
+again finally
+  try | closure:223 < App\all:235
+  finally | closure:223 < App\all:235
+  RuntimeException [191] closure:223 < App\all:235 | closure:223 < App\all:235
+again destructors
+  gone a | App\Loud->__destruct:196 < closure:223 < App\all:235
+  gone b | App\Loud->__destruct:198 < closure:223 < App\all:235
+  gone d | App\Loud->__destruct:200 < closure:223 < App\all:235
+  gone e | App\Loud->__destruct:201 < closure:223 < App\all:235
+  [202] Undefined variable $undefined | closure:202 < closure:223 < App\all:235
+  gone f | App\Loud->__destruct:202 < closure:223 < App\all:235
+  gone g | App\Loud->__destruct:204 < closure:223 < App\all:235
+  [205] Undefined array key "none" | closure:205 < closure:223 < App\all:235
+  gone c | App\Loud->__destruct:223 < App\all:235
+again wide
+  [2] Attempt to read property "label" on null | closure:2 < App\wide:223 < App\all:235
+  [3] Undefined variable $undefined | closure:3 < App\wide:223 < App\all:235
+  takes 7 b | App\Box->takes:4 < App\wide:223 < App\all:235
+  TypeError [51] App\typed(): Argument #1 ($n) must be of type int, string given | App\typed:6 < App\wide:223 < App\all:235
+guarded properties
+  get missing | App\Box->__get:71 < closure:223 < App\all:237
+  [73] Attempt to read property "label" on null | closure:73 < closure:223 < App\all:237
+  isset hidden | App\Box->__isset:74 < closure:223 < App\all:237
+  TypeError [75] Cannot assign string to property App\Box::$number of type int | closure:223 < App\all:237
+guarded readonly
+  Error [79] Cannot modify protected(set) readonly property App\Box::$fixed from global scope | closure:223 < App\all:237
+guarded property numbers
+  [83] Undefined variable $undefined | closure:83 < closure:223 < App\all:237
+  TypeError [84] Cannot increment property App\Box::$number of type int past its maximal value | closure:223 < App\all:237
+guarded elements
+  [88] Undefined array key "nothing" | closure:88 < closure:223 < App\all:237
+  [90] Undefined array key 5 | closure:90 < closure:223 < App\all:237
+  [91] Trying to access array offset on null | closure:91 < closure:223 < App\all:237
+  offset | App\Box->offsetGet:92 < closure:223 < App\all:237
+  exists | App\Box->offsetExists:93 < closure:223 < App\all:237
+  set | App\Box->offsetSet:94 < closure:223 < App\all:237
+  unset | App\Box->offsetUnset:95 < closure:223 < App\all:237
+  [96] Uninitialized string offset 10 | closure:96 < closure:223 < App\all:237
+  TypeError [97] Cannot access offset of type string on string | closure:223 < App\all:237
+guarded calls
+  App\plain:100 < closure:223 < App\all:237
+  3 App\spread:101 < closure:223 < App\all:237
+    [102] Undefined variable $undefined | closure:102 < closure:223 < App\all:237
+App\plain:102 < closure:223 < App\all:237
+  takes 1 b | App\Box->takes:103 < closure:223 < App\all:237
+  takes 2 b | App\Box->takes:103 < closure:223 < App\all:237
+  takes 3 x | App\Box->takes:104 < closure:223 < App\all:237
+  call magic | App\Box->__call:105 < closure:223 < App\all:237
+  static magic | App\Box::__callStatic:106 < closure:223 < App\all:237
+  App\Box | App\Box::late:107 < closure:223 < App\all:237
+  late
+  TypeError [51] App\typed(): Argument #1 ($n) must be of type int, string given | App\typed:109 < closure:223 < App\all:237
+guarded too few
+  ArgumentCountError [43] Too few arguments to function App\Box::takes(), 0 passed | takes:112 < closure:223 < App\all:237
+guarded method on null
+  Error [115] Call to a member function takes() on null | closure:223 < App\all:237
+guarded dynamic
+  App\plain:119 < closure:223 < App\all:237
+  takes 4 b | App\Box->takes:121 < closure:223 < App\all:237
+  closure:123 < closure:223 < App\all:237
+  closure:- < array_map:124 < closure:223 < App\all:237
+  call nothing | App\Box->__call:127 < closure:223 < App\all:237
+  Error [128] Class "App\Nowhere" not found | closure:223 < App\all:237
+guarded return type
+  TypeError [44] App\Box::wrong(): Return value must be of type int, string returned | wrong:131 < closure:223 < App\all:237
+guarded natives
+  [134] hex2bin(): Hexadecimal input string must have an even length | closure:- < hex2bin:134 < closure:223 < App\all:237
+  ValueError [136] str_repeat(): Argument #2 ($times) must be greater than or equal to 0 | str_repeat:136 < closure:223 < App\all:237
+guarded operators
+  [140] Undefined variable $undefined | closure:140 < closure:223 < App\all:237
+  [141] Array to string conversion | closure:141 < closure:223 < App\all:237
+  text | App\Box->__toString:142 < closure:223 < App\all:237
+  [144] A non-numeric value encountered | closure:144 < closure:223 < App\all:237
+  [145] Undefined variable $undefined | closure:145 < closure:223 < App\all:237
+  [147] Undefined variable $undefined | closure:147 < closure:223 < App\all:237
+  DivisionByZeroError [148] Modulo by zero | closure:223 < App\all:237
+guarded cast
+  [150] Array to string conversion | closure:150 < closure:223 < App\all:237
+  [150] Object of class App\Box could not be converted to int | closure:150 < closure:223 < App\all:237
+  [150] Undefined variable $undefined | closure:150 < closure:223 < App\all:237
+  Error [150] Only arrays and Traversables can be unpacked, null given | closure:223 < App\all:237
+guarded constants
+  Error [153] Undefined constant App\Box::NOTHING | closure:223 < App\all:237
+guarded constant
+  Error [155] Undefined constant "App\NOWHERE" | closure:223 < App\all:237
+guarded objects
+  clone | App\Box->__clone:157 < closure:223 < App\all:237
+  Error [161] Class "App\Nowhere" not found | closure:223 < App\all:237
+guarded constructor
+  TypeError [32] App\Box::__construct(): Argument #1 ($number) must be of type int, string given | __construct:163 < closure:223 < App\all:237
+guarded foreach
+  [165] Undefined variable $undefined | closure:165 < closure:223 < App\all:237
+  [165] foreach() argument must be of type array|object, null given | closure:165 < closure:223 < App\all:237
+  iterate | App\Box->getIterator:166 < closure:223 < App\all:237
+  body 1 | closure:223 < App\all:237
+  iterate | App\Box->getIterator:166 < closure:223 < App\all:237
+  body 2 | closure:223 < App\all:237
+  [167] Cannot use int as array | closure:167 < closure:223 < App\all:237
+  [167] Cannot use string as array | closure:167 < closure:223 < App\all:237
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:237
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:237
+  [168] Undefined variable $missing | closure:168 < closure:223 < App\all:237
+  yield | App\numbers:169 < closure:223 < App\all:237
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:169 < closure:223 < App\all:237
+  1
+  finally | App\numbers:169 < closure:223 < App\all:237
+guarded generator
+  0 | closure:223 < App\all:237
+  yield | App\numbers:66 < App\outer:173 < closure:223 < App\all:237
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:66 < App\outer:173 < closure:223 < App\all:237
+  1 | closure:223 < App\all:237
+  yield | App\numbers:66 < App\outer:173 < closure:223 < App\all:237
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:66 < App\outer:173 < closure:223 < App\all:237
+  2 | closure:223 < App\all:237
+  finally | App\numbers:66 < App\outer:173 < closure:223 < App\all:237
+  App\numbers:66 < App\outer:173 < closure:223 < App\all:237
+  yield | App\numbers:- < Generator->current:175 < closure:223 < App\all:237
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:- < Generator->current:175 < closure:223 < App\all:237
+  got sent
+  yield | App\numbers:- < Generator->send:176 < closure:223 < App\all:237
+  [58] Undefined variable $undefinedInside | closure:58 < App\numbers:- < Generator->send:176 < closure:223 < App\all:237
+  finally | App\numbers:- < Generator->throw:177 < closure:223 < App\all:237
+  LogicException [177] thrown in | closure:223 < App\all:237
+guarded references
+  App\refer:180 < closure:223 < App\all:237
+  TypeError [184] Cannot assign string to reference held by property App\Box::$number of type int | closure:223 < App\all:237
+guarded finally
+  try | closure:223 < App\all:237
+  finally | closure:223 < App\all:237
+  RuntimeException [191] closure:223 < App\all:237 | closure:223 < App\all:237
+guarded destructors
+  gone a | App\Loud->__destruct:196 < closure:223 < App\all:237
+  gone b | App\Loud->__destruct:198 < closure:223 < App\all:237
+  gone d | App\Loud->__destruct:200 < closure:223 < App\all:237
+  gone e | App\Loud->__destruct:201 < closure:223 < App\all:237
+  [202] Undefined variable $undefined | closure:202 < closure:223 < App\all:237
+  gone f | App\Loud->__destruct:202 < closure:223 < App\all:237
+  gone g | App\Loud->__destruct:204 < closure:223 < App\all:237
+  [205] Undefined array key "none" | closure:205 < closure:223 < App\all:237
+  gone c | App\Loud->__destruct:223 < App\all:237
+guarded wide
+  [2] Attempt to read property "label" on null | closure:2 < App\wide:223 < App\all:237
+  [3] Undefined variable $undefined | closure:3 < App\wide:223 < App\all:237
+  takes 7 b | App\Box->takes:4 < App\wide:223 < App\all:237
+  TypeError [51] App\typed(): Argument #1 ($n) must be of type int, string given | App\typed:6 < App\wide:223 < App\all:237
+end
+  gone last | App\Loud->__destruct:-

@@ -42,7 +42,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             let this = Value::Object(object.clone());
             return self.put(ip, dst, this);
         }
-        let step = self.machine.fetch_this(self.position(ip), dst);
+        let step = self.machine.fetch_this(&self.position(ip), dst);
         self.finish_plain(ip, step)
     }
 
@@ -73,7 +73,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     ) -> Result<(), CompiledExit> {
         let step =
             self.machine
-                .fetch_prop_fast::<G>(self.position(ip), dst, object, path, mode, is_this);
+                .fetch_prop_fast::<G>(&self.position(ip), dst, object, path, mode, is_this);
         self.finish_plain(ip, step)
     }
 
@@ -88,7 +88,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     ) -> Result<(), CompiledExit> {
         let step =
             self.machine
-                .assign_prop_fast::<G>(self.position(ip), object, src, path, is_this);
+                .assign_prop_fast::<G>(&self.position(ip), object, src, path, is_this);
         self.finish_plain(ip, step)
     }
 
@@ -103,7 +103,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         is_this: bool,
     ) -> Result<(), CompiledExit> {
         let step = self.machine.inc_dec_prop_fast::<G>(
-            self.position(ip),
+            &self.position(ip),
             mode,
             dst,
             object,
@@ -773,7 +773,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let mut work = self.machine.work;
         let step = self
             .machine
-            .call_method::<G>(self.position(ip), site, dst, &mut work);
+            .call_method::<G>(&self.position(ip), site, dst, &mut work);
         self.machine.work = work;
         match self.expected_callee(&step, expected) {
             Some(next) => Entered::Known(next),
@@ -793,7 +793,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let mut work = self.machine.work;
         let step = self
             .machine
-            .call_method::<G>(self.position(ip), site, dst, &mut work);
+            .call_method::<G>(&self.position(ip), site, dst, &mut work);
         self.machine.work = work;
         self.finish_at(ip, step)
     }
@@ -827,7 +827,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         let facts = self.machine.code.facts(self.frame.function);
         let step =
             self.machine
-                .step_outlined::<G>(&instruction, self.position(ip), facts, &mut work);
+                .step_outlined::<G>(&instruction, &self.position(ip), facts, &mut work);
         self.machine.work = work;
         self.finish_at(ip, step)
     }

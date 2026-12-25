@@ -637,7 +637,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
         let facts = self.machine.code.facts(self.frame.function);
         let step =
             self.machine
-                .step_outlined::<G>(&instruction, self.position(ip), facts, &mut work);
+                .step_outlined::<G>(&instruction, &self.position(ip), facts, &mut work);
         self.machine.work = work;
         self.finish_plain(ip, step)
     }
