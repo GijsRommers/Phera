@@ -15,6 +15,18 @@ const MAX_PACKET: usize = 1 << 30;
 /// The default of MySQL.
 const WAIT_TIMEOUT: usize = 28_800;
 
+/// `ER_UNKNOWN_CHARACTER_SET`
+const UNKNOWN_CHARSET: i64 = 1115;
+
+/// PHP knows the names of the character sets itself.
+fn unknown_charset() -> DbError {
+    DbError {
+        state: "HY000".into(),
+        code: Some(2019),
+        detail: "Unknown character set".into(),
+    }
+}
+
 /// The full version of the server, asked for together with `SET NAMES`: each
 /// question of its own would make every `new mysqli()` wait for the network.
 async fn version(
@@ -82,22 +94,20 @@ impl Mysql {
                     detail: "Connection timed out".into(),
                 })??
         };
-        if let Some(charset) = dsn.fields.get("charset") {
-            if !charset
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(DbError {
-                    state: "HY000".into(),
-                    code: Some(2019),
-                    detail: "Unknown character set".into(),
-                });
-            }
-        }
         let charset = dsn.fields.get("charset").cloned();
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        if charset
+            .as_ref()
+            .is_some_and(|name| !name.bytes().all(plain))
+        {
+            return Err(unknown_charset());
+        }
         let version = version(&mut connection, charset.as_deref())
             .await
-            .map_err(error)?;
+            .map_err(|failure| match error(failure) {
+                failure if failure.code == Some(UNKNOWN_CHARSET) => unknown_charset(),
+                failure => failure,
+            })?;
         configure(&mut connection, settings).await?;
         let database = dsn.get("dbname", "").to_owned();
         let (reset_sql_with_db, reset_sql_keep_db) =

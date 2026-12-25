@@ -10,7 +10,7 @@ use rusqlite::Connection;
 
 use crate::compiled::{Compiled, Held};
 use crate::connection::{Local, next_number};
-use crate::engine::{Answer, Op};
+use crate::engine::{Answer, Op, Tried};
 use crate::tokens::{Kind, tokens};
 use crate::walk::{Bound, Outcome, Walked, Want};
 use crate::{Batch, Cell, CellRef, Description, Error, Execution, Values};
@@ -146,8 +146,8 @@ impl Statement {
         }
         batch.clear();
         match self.inner.local.at_once(self.run(std::mem::take(batch))) {
-            Ok(answer) => self.took(answer, batch).map(Some),
-            Err(op) => {
+            Tried::Done(answer) => self.took(answer, batch).map(Some),
+            Tried::Refused(op) => {
                 *batch = op.into_batch();
                 Ok(None)
             }
@@ -195,8 +195,8 @@ impl Statement {
     fn try_walk(&self, want: Want, batch: &mut Batch) -> Result<Option<Progress>, Error> {
         let op = self.walk(want, std::mem::take(batch));
         match self.inner.local.at_once(op) {
-            Ok(answer) => self.walked(answer, batch).map(Some),
-            Err(op) => {
+            Tried::Done(answer) => self.walked(answer, batch).map(Some),
+            Tried::Refused(op) => {
                 *batch = op.into_batch();
                 Ok(None)
             }

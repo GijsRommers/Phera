@@ -53,6 +53,6 @@ async fn interrupted_unpooled_query_closes_its_socket() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].columns[0].name, "new_field");
-    assert_eq!(rows[0].values[0][0].as_deref(), Some(&b"42"[..]));
+    assert_eq!(rows[0].values.first_cell(), Some(&b"42"[..]));
     assert_eq!(rows[0].command, "SELECT 1");
 }

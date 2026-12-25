@@ -84,6 +84,13 @@ impl Op {
     }
 }
 
+/// What became of an operation that must not take long.
+pub(crate) enum Tried {
+    Done(Answer),
+    /// It could take long, and nothing of it was done.
+    Refused(Op),
+}
+
 pub(crate) enum Answer {
     Prepared(Result<Arc<Compiled>, Error>),
     Walked(Walked),
@@ -392,24 +399,24 @@ impl Engine {
     }
 
     /// Does `op` if that cannot take long, or gives it back.
-    pub fn at_home(&mut self, op: Op) -> Result<Answer, Op> {
+    pub fn at_home(&mut self, op: Op) -> Tried {
         self.run(op, true)
     }
 
     /// Does `op`, however long it takes.
     pub fn away(&mut self, op: Op) -> Answer {
         match self.run(op, false) {
-            Ok(answer) => answer,
-            // Only `at_home` gives something back.
-            Err(_) => Answer::Called,
+            Tried::Done(answer) => answer,
+            // Only `at_home` refuses something.
+            Tried::Refused(_) => Answer::Called,
         }
     }
 
-    fn run(&mut self, op: Op, home: bool) -> Result<Answer, Op> {
+    fn run(&mut self, op: Op, home: bool) -> Tried {
         match op {
             Op::Prepare(sql) => match self.prepare(&sql, home, true) {
-                Some(compiled) => Ok(Answer::Prepared(compiled)),
-                None => Err(Op::Prepare(sql)),
+                Some(compiled) => Tried::Done(Answer::Prepared(compiled)),
+                None => Tried::Refused(Op::Prepare(sql)),
             },
             Op::Run {
                 key,
@@ -420,8 +427,8 @@ impl Engine {
             } => {
                 self.close(key);
                 match self.start(key, &compiled, &bound, want, batch, home) {
-                    Ok(walked) => Ok(Answer::Walked(walked)),
-                    Err(batch) => Err(Op::Run {
+                    Ok(walked) => Tried::Done(Answer::Walked(walked)),
+                    Err(batch) => Tried::Refused(Op::Run {
                         key,
                         compiled,
                         bound,
@@ -431,8 +438,8 @@ impl Engine {
                 }
             }
             Op::Walk { key, want, batch } => match self.step(key, want, batch, home) {
-                Ok(walked) => Ok(Answer::Walked(walked)),
-                Err(batch) => Err(Op::Walk { key, want, batch }),
+                Ok(walked) => Tried::Done(Answer::Walked(walked)),
+                Err(batch) => Tried::Refused(Op::Walk { key, want, batch }),
             },
             Op::Exec(sql) => {
                 let result = if home {
@@ -441,18 +448,18 @@ impl Engine {
                     Some(self.exec_all(&sql))
                 };
                 match result {
-                    Some(result) => Ok(Answer::Changed(result)),
-                    None => Err(Op::Exec(sql)),
+                    Some(result) => Tried::Done(Answer::Changed(result)),
+                    None => Tried::Refused(Op::Exec(sql)),
                 }
             }
-            Op::Call(_) | Op::Leave if home => Err(op),
+            Op::Call(_) | Op::Leave if home => Tried::Refused(op),
             Op::Call(call) => {
                 self.call(call, false);
-                Ok(Answer::Called)
+                Tried::Done(Answer::Called)
             }
             Op::Leave => {
                 self.close_all();
-                Ok(Answer::Called)
+                Tried::Done(Answer::Called)
             }
         }
     }

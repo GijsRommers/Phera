@@ -121,7 +121,7 @@ pub fn convert(
     {
         let capacity = row.len().min(keys.len());
         let entries = row.zip(keys).map(|(value, key)| {
-            let key = if matches!(mode, FetchMode::Object) {
+            let key = if matches!(mode, FetchMode::Object | FetchMode::Named) {
                 &key.property
             } else {
                 &key.array
@@ -155,7 +155,7 @@ pub fn convert(
         let mut duplicates = std::collections::HashSet::new();
         for (value, key) in row.zip(keys) {
             let value = stringify(context, value, attributes)?;
-            let key = &key.array;
+            let key = &key.property;
             if let Some(previous) = values.get(key) {
                 let mut group = if duplicates.insert(key.clone()) {
                     let mut group = PhpArray::new();

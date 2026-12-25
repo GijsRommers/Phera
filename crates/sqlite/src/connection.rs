@@ -14,7 +14,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::data::{SQLITE_ERROR, SQLITE_MISUSE};
-use crate::engine::{Answer, Engine, Luggage, Op, in_use};
+use crate::engine::{Answer, Engine, Luggage, Op, Tried, in_use};
 use crate::idle::{self, Origin};
 use crate::paths::Files;
 use crate::trip::{self, Job, Left, Trip};
@@ -84,8 +84,8 @@ impl Local {
         let mut place = self.place.borrow_mut();
         let op = match &mut *place {
             Place::Home(engine) => match engine.at_home(op) {
-                Ok(answer) => return Ok(Attempt::Answer(answer)),
-                Err(op) => op,
+                Tried::Done(answer) => return Ok(Attempt::Answer(answer)),
+                Tried::Refused(op) => op,
             },
             Place::Away(_, Some(trip)) => return Ok(Attempt::Wait(trip.clone(), op)),
             Place::Away(thread, stays) => {
@@ -110,11 +110,11 @@ impl Local {
     }
 
     /// Does `op` if the connection is here and it cannot take long.
-    pub fn at_once(&self, op: Op) -> Result<Answer, Op> {
+    pub fn at_once(&self, op: Op) -> Tried {
         self.land();
         match &mut *self.place.borrow_mut() {
             Place::Home(engine) => engine.at_home(op),
-            _ => Err(op),
+            _ => Tried::Refused(op),
         }
     }
 
@@ -241,19 +241,17 @@ impl Local {
         // Its cursors end first, wherever they are.
         loop {
             self.land();
-            let mut place = self.place.borrow_mut();
-            let trip = match &mut *place {
+            let trip = match &*self.place.borrow() {
                 Place::Home(_) => break,
-                Place::Away(_, Some(trip)) => trip.clone(),
-                Place::Away(..) => {
-                    drop(place);
-                    self.ask(Op::Leave).await?;
-                    continue;
-                }
+                Place::Away(_, trip) => trip.clone(),
                 Place::Closed => return Err(Error::closed()),
             };
-            drop(place);
-            trip.over().await;
+            match trip {
+                Some(trip) => trip.over().await,
+                None => {
+                    self.ask(Op::Leave).await?;
+                }
+            }
         }
         let closed = std::mem::replace(&mut *self.place.borrow_mut(), Place::Closed);
         let Place::Home(mut engine) = closed else {

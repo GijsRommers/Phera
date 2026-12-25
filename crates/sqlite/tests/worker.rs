@@ -348,7 +348,7 @@ fn a_statement_keeps_the_values_that_it_is_not_given() {
         let database = Database::open(":memory:".into(), OPEN, 0).await.unwrap();
         let statement = database.prepare("SELECT ?, ?, ?".into()).await.unwrap();
         let text = |row: Option<Vec<Cell>>| format!("{:?}", row.unwrap());
-        let mut run = async |values| text(statement.execute(values).await.unwrap().first);
+        let run = async |values| text(statement.execute(values).await.unwrap().first);
         assert_eq!(run(Vec::new()).await, "[Null, Null, Null]");
         let two = vec![(1, Cell::Integer(1)), (3, Cell::Text(b"c".to_vec()))];
         assert_eq!(run(two).await, "[Integer(1), Null, Text([99])]");

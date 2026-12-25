@@ -67,6 +67,14 @@ impl Statement {
         self.sqlite_row = 0;
     }
 
+    /// The methods that read a row or close the cursor forget an earlier error, even if they then
+    /// find no row.
+    pub fn forget_error(&mut self) {
+        if !matches!(self.error, ErrorState::Success) {
+            self.error = ErrorState::Success;
+        }
+    }
+
     pub fn close_cursor(&mut self) {
         self.sqlite_executed = false;
         self.rows.values.clear();
@@ -496,7 +504,10 @@ pub fn column_count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value])
 }
 
 pub fn close(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
-    state(this)?.borrow_mut().close_cursor();
+    let state = state(this)?;
+    let mut statement = state.borrow_mut();
+    statement.forget_error();
+    statement.close_cursor();
     Ok(Value::Bool(true))
 }
 

@@ -1,5 +1,5 @@
 //! `$source->backup($destination)` copies SQLite pages, including in-memory databases.
-//! Snapshot files are created and removed only on database threads.
+//! The files of a snapshot are made and removed on pooled threads, not on the PHP worker.
 
 use crate::data::{SQLITE_CANTOPEN, SQLITE_ERROR};
 use crate::{Database, Error};

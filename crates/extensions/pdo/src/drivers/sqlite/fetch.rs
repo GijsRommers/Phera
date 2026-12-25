@@ -99,6 +99,7 @@ pub fn fetch<'a>(
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
+        state(this.as_ref())?.borrow_mut().forget_error();
         if matches!(
             fill(context, this.as_ref(), false).await?,
             Value::Boolean(Flag::False)
@@ -157,6 +158,7 @@ pub fn column<'a>(
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
+        state(this.as_ref())?.borrow_mut().forget_error();
         fill(context, this.as_ref(), false).await?;
         crate::fetch::column(context, this.as_ref(), &args)
     })
@@ -168,6 +170,7 @@ pub fn object<'a>(
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
+        state(this.as_ref())?.borrow_mut().forget_error();
         fill(context, this.as_ref(), false).await?;
         crate::fetch_class::RowClass::object(context, this.as_ref(), &args).await
     })
@@ -179,6 +182,7 @@ pub fn all<'a>(
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
+        state(this.as_ref())?.borrow_mut().forget_error();
         fill(context, this.as_ref(), true).await?;
         if let Some(class) =
             crate::fetch_class::RowClass::configured(context, &args, 0, "PDOStatement::fetchAll")

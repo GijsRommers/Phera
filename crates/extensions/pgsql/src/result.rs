@@ -9,7 +9,9 @@ use std::rc::{Rc, Weak};
 
 use phera_db_drivers::drivers::postgres::{NativeResult as Rows, TextRow};
 use phera_db_drivers::row_keys::{Numbers, RowKeys};
-use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value, args};
+use phera_extension_api::{
+    ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value, args,
+};
 
 use crate::connection;
 
@@ -314,6 +316,16 @@ impl ResultSet {
         Ok(Some(index))
     }
 
+    fn keys(&self) -> &RowKeys {
+        let columns = &self.rows.columns;
+        self.keys
+            .get_or_init(|| RowKeys::new(columns.iter().map(|column| &*column.name)))
+    }
+
+    fn entries<'a>(&'a self, row: TextRow<'a>) -> impl Iterator<Item = (ArrayKey, Value)> + 'a {
+        self.keys().entries(row.iter().map(from_cell))
+    }
+
     fn array(&self, row: TextRow<'_>, mode: Mode) -> PhpArray {
         let cells = row.iter().map(from_cell);
         let numbers = match mode {
@@ -322,10 +334,7 @@ impl ResultSet {
             Mode::Both => Numbers::First,
             Mode::AssocFirst => Numbers::Last,
         };
-        let columns = &self.rows.columns;
-        self.keys
-            .get_or_init(|| RowKeys::new(columns.iter().map(|column| &*column.name)))
-            .row(cells, numbers)
+        self.keys().row(cells, numbers)
     }
 }
 

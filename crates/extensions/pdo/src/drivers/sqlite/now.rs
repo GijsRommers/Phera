@@ -143,6 +143,7 @@ pub fn fetch(
     if arguments.len() > 1 || !makes_plain_rows(&state, arguments) {
         return None;
     }
+    state.borrow_mut().forget_error();
     if let Err(result) = fill(context, &state)? {
         return Some(result);
     }
@@ -155,6 +156,7 @@ pub fn column(
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
+    state.borrow_mut().forget_error();
     if let Err(result) = fill(context, &state)? {
         return Some(result);
     }
@@ -172,6 +174,7 @@ pub fn all(
     if !makes_plain_rows(&state, arguments) {
         return None;
     }
+    state.borrow_mut().forget_error();
     let Some(handle) = handle(&state) else {
         return is_received(&state).then(|| crate::fetch_all::all(context, Some(this), arguments));
     };
@@ -230,13 +233,13 @@ fn take_column(statement: &mut Statement, batch: &mut Batch, column: usize) {
     }
 }
 
-/// Whether the fetch mode makes no objects of a PHP class, whose constructor
-/// would run.
 /// Whether a server has nothing more to send for this statement.
 fn is_received(state: &RefCell<Statement>) -> bool {
     state.borrow().stream_owner.is_none()
 }
 
+/// Whether the fetch mode makes no objects of a PHP class, whose constructor
+/// would run.
 fn makes_plain_rows(state: &RefCell<Statement>, arguments: &[Value]) -> bool {
     let mode = phera_extension_api::args::int(arguments, 0).unwrap_or(0);
     FetchMode::parse(

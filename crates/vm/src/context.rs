@@ -591,9 +591,10 @@ impl Context for Vm {
         &mut self,
         name: &str,
         row: &mut dyn Iterator<Item = (phera_value::ArrayKey, Value)>,
+        whole: bool,
     ) -> NativeResult {
         let class = self.factory_class(name)?;
-        self.create_row(class, row)
+        self.create_row(class, row, whole)
     }
 
     fn fill_row_object(
@@ -605,7 +606,7 @@ impl Context for Vm {
             .classes
             .for_object(object)
             .ok_or_else(|| internal_error!("row object class"))?;
-        self.fill_row(&class, object, row)
+        self.fill_row(&class, object, row, false)
     }
 
     fn has_constructor(&self, object: &phera_value::Object) -> bool {

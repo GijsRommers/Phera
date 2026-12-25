@@ -193,7 +193,7 @@ impl RowClass {
             HydrationOrder::ConstructorFirst => 0,
         };
         let Value::Object(object) =
-            context.create_row_object(&self.name, &mut fields.drain(..early))?
+            context.create_row_object(&self.name, &mut fields.drain(..early), false)?
         else {
             return Err(NativeError::error("PDO did not allocate a row object"));
         };

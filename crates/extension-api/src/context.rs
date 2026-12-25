@@ -831,10 +831,14 @@ pub trait Context: NativeEnv {
     /// Creates an object from the columns of a database row, which are set as
     /// the class itself would set its properties: private ones too, and
     /// converted to their types. None of the values is a PHP reference.
+    ///
+    /// With `whole`, a class that declares no property and no `__set()` gets
+    /// the row as its properties without a word about dynamic ones.
     fn create_row_object(
         &mut self,
         class: &str,
         row: &mut dyn Iterator<Item = (ArrayKey, Value)>,
+        _whole: bool,
     ) -> NativeResult {
         self.create_object(class, row.collect())
     }

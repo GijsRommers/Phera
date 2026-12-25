@@ -15,9 +15,10 @@ impl Vm {
         &mut self,
         class: Rc<Class>,
         row: &mut dyn Iterator<Item = (ArrayKey, Value)>,
+        whole: bool,
     ) -> NativeResult {
         let object = self.allocate_linked_object(&class)?;
-        self.fill_row(&class, &object, row)?;
+        self.fill_row(&class, &object, row, whole)?;
         if class.is_throwable {
             self.initialize_throwable(&object, crate::exceptions::TraceOrigin::Construction)?;
         }
@@ -29,14 +30,16 @@ impl Vm {
         class: &Class,
         object: &Object,
         row: &mut dyn Iterator<Item = (ArrayKey, Value)>,
+        whole: bool,
     ) -> Result<(), NativeError> {
         let facts = class
             .property_facts
             .get_or_init(|| PropertyFacts::of(class));
+        let quiet = PropertyFacts::DYNAMIC.with(PropertyFacts::MAGIC_SET);
+        let quiet = facts.has_any(quiet) || whole && class.defaults.is_empty();
         for (place, (key, value)) in row.enumerate() {
             let Some((slot, property)) = declared(class, place, &key) else {
-                let quiet = PropertyFacts::DYNAMIC.with(PropertyFacts::MAGIC_SET);
-                if !facts.has_any(quiet)
+                if !quiet
                     && object.get(&key).is_none()
                     && let Some(name) = key.as_str_bytes()
                 {

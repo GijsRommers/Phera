@@ -236,7 +236,9 @@ fn work(first: Job, jobs: &Receiver<Job>, own: &Sender<Job>) {
             if ticket.land(answer, Left::There).is_none() {
                 continue;
             }
-            stays.take().map(idle::release);
+            if let Some(engine) = stays.take() {
+                idle::release(engine);
+            }
             if !wait_for_more(own) {
                 return;
             }

@@ -229,8 +229,13 @@ impl Server {
     fn connect(&self) -> std::io::Result<TcpStream> {
         let stream = TcpStream::connect(&self.address)?;
         // A server that hangs fails the test instead of stalling it.
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-        Ok(stream)
+        // macOS refuses the option if the connection was reset already.
+        match stream.set_read_timeout(Some(Duration::from_secs(30))) {
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {
+                Err(ErrorKind::ConnectionReset.into())
+            }
+            set => set.map(|()| stream),
+        }
     }
 }
 

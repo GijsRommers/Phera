@@ -202,7 +202,7 @@ impl Postgres {
         params: &[BoundValue],
     ) -> Result<TextRows, DbError> {
         self.client.extended("", Some(sql), params, &[]).await?;
-        let mut result = self
+        let result = self
             .collect_native(sql, false)
             .await?
             .pop()

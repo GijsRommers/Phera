@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 
-use phera_extension_api::{ArrayKey, PhpArray, Value};
+use phera_extension_api::{ArrayKey, InternedStr, PhpArray, Value};
 
 /// Interned up to this length, like the column names of PDO.
 const MAX_INTERNED: usize = 128;
@@ -29,17 +29,30 @@ pub enum Numbers {
     Last,
 }
 
+fn interned(name: &str) -> Option<&'static InternedStr> {
+    (name.len() <= MAX_INTERNED)
+        .then(|| InternedStr::try_intern(name.as_bytes()))
+        .flatten()
+}
+
 impl RowKeys {
     pub fn new<'a>(names: impl Iterator<Item = &'a str>) -> Self {
-        let keys: Vec<_> = names
-            .map(|name| {
-                if name.len() <= MAX_INTERNED {
-                    ArrayKey::interned(name.as_bytes())
-                } else {
-                    ArrayKey::from_string(name.into())
-                }
-            })
-            .collect();
+        Self::of(names.map(|name| match interned(name) {
+            Some(name) => name.to_array_key(),
+            None => ArrayKey::from_string(name.into()),
+        }))
+    }
+
+    /// The names of an object's properties. There a `"1"` stays text.
+    pub fn properties<'a>(names: impl Iterator<Item = &'a str>) -> Self {
+        Self::of(names.map(|name| match interned(name) {
+            Some(name) => ArrayKey::Interned(name),
+            None => ArrayKey::str(name),
+        }))
+    }
+
+    fn of(keys: impl Iterator<Item = ArrayKey>) -> Self {
+        let keys: Vec<_> = keys.collect();
         let distinct = keys.len() <= MAX_DISTINCT
             && keys
                 .iter()
@@ -53,8 +66,15 @@ impl RowKeys {
         }
     }
 
+    pub fn entries(
+        &self,
+        cells: impl Iterator<Item = Value>,
+    ) -> impl Iterator<Item = (ArrayKey, Value)> {
+        self.keys.iter().cloned().zip(cells)
+    }
+
     pub fn row(&self, cells: impl Iterator<Item = Value>, numbers: Numbers) -> PhpArray {
-        let named = self.keys.iter().cloned().zip(cells);
+        let named = self.entries(cells);
         if numbers == Numbers::None {
             if self.distinct {
                 let named = named.map(Ok::<_, Infallible>);
@@ -64,22 +84,29 @@ impl RowKeys {
             return named.collect();
         }
         let capacity = 2 * self.keys.len();
-        let entries = named.enumerate().flat_map(|(index, (key, value))| {
-            let index = ArrayKey::Int(index as i64);
-            let (first, second) = match numbers {
-                Numbers::Last => (key, index),
-                _ => (index, key),
-            };
-            [(first, value.clone()), (second, value)]
-        });
         if self.distinct && !self.has_number {
+            let entries = named.enumerate().flat_map(|(index, (key, value))| {
+                let index = ArrayKey::Int(index as i64);
+                let (first, second) = match numbers {
+                    Numbers::Last => (key, index),
+                    _ => (index, key),
+                };
+                [(first, value.clone()), (second, value)]
+            });
             let entries = entries.map(Ok::<_, Infallible>);
             let Ok(row) = PhpArray::try_from_distinct_with_capacity(entries, capacity);
             return row;
         }
         let mut row = PhpArray::with_capacity(capacity);
-        for (key, value) in entries {
-            row.insert(key, value);
+        for (index, (key, value)) in named.enumerate() {
+            if numbers == Numbers::Last {
+                // PHP gives the value the next free number here.
+                row.insert(key, value.clone());
+                let _ = row.push(value);
+            } else {
+                row.insert(ArrayKey::Int(index as i64), value.clone());
+                row.insert(key, value);
+            }
         }
         row
     }

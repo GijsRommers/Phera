@@ -27,6 +27,7 @@ pub fn get<'a>(
             )
         })?;
         let statement = state(this.as_ref())?;
+        statement.borrow_mut().forget_error();
         if matches!(
             statement.borrow().prepared,
             crate::drivers::Prepared::Sqlite(_)

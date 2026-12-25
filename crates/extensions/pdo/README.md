@@ -111,8 +111,8 @@ the first NUL.
 These throw a PDOException that says "... is not supported yet":
 
 - `FETCH_INTO`, `FETCH_LAZY`, `FETCH_BOUND`, `FETCH_FUNC`, the flags of
-  `FETCH_CLASS` other than `FETCH_PROPS_LATE`, scrollable cursors, `bindColumn`, `nextRowset`,
-  `debugDumpParams` and the statement attributes.
+  `FETCH_CLASS` other than `FETCH_PROPS_LATE`, scrollable cursors,
+  `bindColumn`, `nextRowset`, `debugDumpParams` and the statement attributes.
 - LOB parameters and streams: `PARAM_LOB`, PostgreSQL `bytea`, output
   parameters, the `pgsqlCopy*` methods, statement driver options.
 - Quoting a string that is not UTF-8, or one with a NUL byte for
