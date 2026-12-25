@@ -1,0 +1,1014 @@
+== method
+'Child::run(1)'
+'sChild::run(1)'
+'Child::run(1)'
+'callable'
+'Child::run(1)'
+'Child::run(1)'
+2
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+'Child::run(2)'
+'sChild::run(2)'
+'Child::run(1)'
+'callable'
+'Child::run(2)'
+'Child::run(2)'
+2
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+== other case
+'Child::run(1)'
+'sChild::run(1)'
+'Child::run(1)'
+'callable'
+'Child::run(1)'
+'Child::run(1)'
+2
+[Child,"RUN"]
+[Child,"RUN"]
+[Child,"RUN"]
+[Child,"RUN"]
+'Child::run(2)'
+'sChild::run(2)'
+'Child::run(1)'
+'callable'
+'Child::run(2)'
+'Child::run(2)'
+2
+[Child,"RUN"]
+[Child,"RUN"]
+[Child,"RUN"]
+[Child,"RUN"]
+== static on object
+'Child::make(1)'
+'sChild::make(1)'
+'Child::make(1)'
+'callable'
+'Child::make(1)'
+'Child::make(1)'
+2
+[Child,"make"]
+[Child,"make"]
+[Child,"make"]
+[Child,"make"]
+'Child::make(2)'
+'sChild::make(2)'
+'Child::make(1)'
+'callable'
+'Child::make(2)'
+'Child::make(2)'
+2
+[Child,"make"]
+[Child,"make"]
+[Child,"make"]
+[Child,"make"]
+== class pair
+'Child::make(1)'
+'sChild::make(1)'
+'Child::make(1)'
+'callable'
+'Child::make(1)'
+'Child::make(1)'
+2
+["Child","make"]
+["Child","make"]
+["Child","make"]
+["Child","make"]
+'Child::make(2)'
+'sChild::make(2)'
+'Child::make(1)'
+'callable'
+'Child::make(2)'
+'Child::make(2)'
+2
+["Child","make"]
+["Child","make"]
+["Child","make"]
+["Child","make"]
+== lower class
+'Child::make(1)'
+'sChild::make(1)'
+'Child::make(1)'
+'callable'
+'Child::make(1)'
+'Child::make(1)'
+2
+["child","Make"]
+["child","Make"]
+["child","Make"]
+["child","Make"]
+'Child::make(2)'
+'sChild::make(2)'
+'Child::make(1)'
+'callable'
+'Child::make(2)'
+'Child::make(2)'
+2
+["child","Make"]
+["child","Make"]
+["child","Make"]
+["child","Make"]
+== root class
+'Child::make(1)'
+'sChild::make(1)'
+'Child::make(1)'
+'callable'
+'Child::make(1)'
+'Child::make(1)'
+2
+["\\Child","make"]
+["\\Child","make"]
+["\\Child","make"]
+["\\Child","make"]
+'Child::make(2)'
+'sChild::make(2)'
+'Child::make(1)'
+'callable'
+'Child::make(2)'
+'Child::make(2)'
+2
+["\\Child","make"]
+["\\Child","make"]
+["\\Child","make"]
+["\\Child","make"]
+== abstract class
+'Base::make(1)'
+'sBase::make(1)'
+'Base::make(1)'
+'callable'
+'Base::make(1)'
+'Base::make(1)'
+2
+["Base","make"]
+["Base","make"]
+["Base","make"]
+["Base","make"]
+'Base::make(2)'
+'sBase::make(2)'
+'Base::make(1)'
+'callable'
+'Base::make(2)'
+'Base::make(2)'
+2
+["Base","make"]
+["Base","make"]
+["Base","make"]
+["Base","make"]
+== abstract method
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== not static
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== overridden private
+'Child::hidden(1)'
+'sChild::hidden(1)'
+'Child::hidden(1)'
+'callable'
+'Child::hidden(1)'
+'Child::hidden(1)'
+2
+[Child,"hidden"]
+[Child,"hidden"]
+[Child,"hidden"]
+[Child,"hidden"]
+'Child::hidden(2)'
+'sChild::hidden(2)'
+'Child::hidden(1)'
+'callable'
+'Child::hidden(2)'
+'Child::hidden(2)'
+2
+[Child,"hidden"]
+[Child,"hidden"]
+[Child,"hidden"]
+[Child,"hidden"]
+== protected
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== private
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== missing
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== magic
+'any!'
+'sany!'
+'any!'
+'callable'
+'any!'
+'any!'
+2
+[Magic,"any"]
+[Magic,"any"]
+[Magic,"any"]
+[Magic,"any"]
+'any!'
+'sany!'
+'any!'
+'callable'
+'any!'
+'any!'
+2
+[Magic,"any"]
+[Magic,"any"]
+[Magic,"any"]
+[Magic,"any"]
+== static magic
+'any!!'
+'sany!!'
+'any!!'
+'callable'
+'any!!'
+'any!!'
+2
+["Magic","any"]
+["Magic","any"]
+["Magic","any"]
+["Magic","any"]
+'any!!'
+'sany!!'
+'any!!'
+'callable'
+'any!!'
+'any!!'
+2
+["Magic","any"]
+["Magic","any"]
+["Magic","any"]
+["Magic","any"]
+== trait
+'help(1)'
+'shelp(1)'
+'help(1)'
+'callable'
+'help(1)'
+'help(1)'
+2
+["Shared","help"]
+["Shared","help"]
+["Shared","help"]
+["Shared","help"]
+'help(2)'
+'shelp(2)'
+'help(1)'
+'callable'
+'help(2)'
+'help(2)'
+2
+["Shared","help"]
+["Shared","help"]
+["Shared","help"]
+["Shared","help"]
+== parent
+[Callables of the form ["Child", "parent::run"] are deprecated @33]
+[Callables of the form ["Child", "parent::run"] are deprecated @33]
+'Base::run(1)'
+[Callables of the form ["Child", "parent::run"] are deprecated @34]
+[Callables of the form ["Child", "parent::run"] are deprecated @34]
+'sBase::run(1)'
+[Callables of the form ["Child", "parent::run"] are deprecated @35]
+[Callables of the form ["Child", "parent::run"] are deprecated @35]
+'Base::run(1)'
+[Callables of the form ["Child", "parent::run"] are deprecated @36]
+'callable'
+[Callables of the form ["Child", "parent::run"] are deprecated @37]
+[Callables of the form ["Child", "parent::run"] are deprecated @37]
+'Base::run(1)'
+[Callables of the form ["Child", "parent::run"] are deprecated @44]
+[Callables of the form ["Child", "parent::run"] are deprecated @44]
+'Base::run(1)'
+[Callables of the form ["Child", "parent::run"] are deprecated @38]
+[Callables of the form ["Child", "parent::run"] are deprecated @38]
+2
+[Callables of the form ["Child", "parent::run"] are deprecated @39]
+[Child,"parent::run"]
+[Callables of the form ["Child", "parent::run"] are deprecated @40]
+[Child,"parent::run"]
+[Callables of the form ["Child", "parent::run"] are deprecated @41]
+[Child,"parent::run"]
+[Callables of the form ["Child", "parent::run"] are deprecated @42]
+[Callables of the form ["Child", "parent::run"] are deprecated @42]
+[Child,"parent::run"]
+[Callables of the form ["Child", "parent::run"] are deprecated @33]
+[Callables of the form ["Child", "parent::run"] are deprecated @33]
+'Base::run(2)'
+[Callables of the form ["Child", "parent::run"] are deprecated @34]
+[Callables of the form ["Child", "parent::run"] are deprecated @34]
+'sBase::run(2)'
+[Callables of the form ["Child", "parent::run"] are deprecated @35]
+[Callables of the form ["Child", "parent::run"] are deprecated @35]
+'Base::run(1)'
+[Callables of the form ["Child", "parent::run"] are deprecated @36]
+'callable'
+[Callables of the form ["Child", "parent::run"] are deprecated @37]
+[Callables of the form ["Child", "parent::run"] are deprecated @37]
+'Base::run(2)'
+[Callables of the form ["Child", "parent::run"] are deprecated @44]
+[Callables of the form ["Child", "parent::run"] are deprecated @44]
+'Base::run(2)'
+[Callables of the form ["Child", "parent::run"] are deprecated @38]
+[Callables of the form ["Child", "parent::run"] are deprecated @38]
+2
+[Callables of the form ["Child", "parent::run"] are deprecated @39]
+[Child,"parent::run"]
+[Callables of the form ["Child", "parent::run"] are deprecated @40]
+[Child,"parent::run"]
+[Callables of the form ["Child", "parent::run"] are deprecated @41]
+[Child,"parent::run"]
+[Callables of the form ["Child", "parent::run"] are deprecated @42]
+[Callables of the form ["Child", "parent::run"] are deprecated @42]
+[Child,"parent::run"]
+== colon
+[Callables of the form ["Child", "Base::run"] are deprecated @33]
+[Callables of the form ["Child", "Base::run"] are deprecated @33]
+'Base::run(1)'
+[Callables of the form ["Child", "Base::run"] are deprecated @34]
+[Callables of the form ["Child", "Base::run"] are deprecated @34]
+'sBase::run(1)'
+[Callables of the form ["Child", "Base::run"] are deprecated @35]
+[Callables of the form ["Child", "Base::run"] are deprecated @35]
+'Base::run(1)'
+[Callables of the form ["Child", "Base::run"] are deprecated @36]
+'callable'
+[Callables of the form ["Child", "Base::run"] are deprecated @37]
+[Callables of the form ["Child", "Base::run"] are deprecated @37]
+'Base::run(1)'
+[Callables of the form ["Child", "Base::run"] are deprecated @44]
+[Callables of the form ["Child", "Base::run"] are deprecated @44]
+'Base::run(1)'
+[Callables of the form ["Child", "Base::run"] are deprecated @38]
+[Callables of the form ["Child", "Base::run"] are deprecated @38]
+2
+[Callables of the form ["Child", "Base::run"] are deprecated @39]
+[Child,"Base::run"]
+[Callables of the form ["Child", "Base::run"] are deprecated @40]
+[Child,"Base::run"]
+[Callables of the form ["Child", "Base::run"] are deprecated @41]
+[Child,"Base::run"]
+[Callables of the form ["Child", "Base::run"] are deprecated @42]
+[Callables of the form ["Child", "Base::run"] are deprecated @42]
+[Child,"Base::run"]
+[Callables of the form ["Child", "Base::run"] are deprecated @33]
+[Callables of the form ["Child", "Base::run"] are deprecated @33]
+'Base::run(2)'
+[Callables of the form ["Child", "Base::run"] are deprecated @34]
+[Callables of the form ["Child", "Base::run"] are deprecated @34]
+'sBase::run(2)'
+[Callables of the form ["Child", "Base::run"] are deprecated @35]
+[Callables of the form ["Child", "Base::run"] are deprecated @35]
+'Base::run(1)'
+[Callables of the form ["Child", "Base::run"] are deprecated @36]
+'callable'
+[Callables of the form ["Child", "Base::run"] are deprecated @37]
+[Callables of the form ["Child", "Base::run"] are deprecated @37]
+'Base::run(2)'
+[Callables of the form ["Child", "Base::run"] are deprecated @44]
+[Callables of the form ["Child", "Base::run"] are deprecated @44]
+'Base::run(2)'
+[Callables of the form ["Child", "Base::run"] are deprecated @38]
+[Callables of the form ["Child", "Base::run"] are deprecated @38]
+2
+[Callables of the form ["Child", "Base::run"] are deprecated @39]
+[Child,"Base::run"]
+[Callables of the form ["Child", "Base::run"] are deprecated @40]
+[Child,"Base::run"]
+[Callables of the form ["Child", "Base::run"] are deprecated @41]
+[Child,"Base::run"]
+[Callables of the form ["Child", "Base::run"] are deprecated @42]
+[Callables of the form ["Child", "Base::run"] are deprecated @42]
+[Child,"Base::run"]
+== invoke
+'invoke(1)'
+'sinvoke(1)'
+'invoke(1)'
+'callable'
+'invoke(1)'
+'invoke(1)'
+2
+Child
+Child
+Child
+Child
+'invoke(2)'
+'sinvoke(2)'
+'invoke(1)'
+'callable'
+'invoke(2)'
+'invoke(2)'
+2
+Child
+Child
+Child
+Child
+== invoke pair
+'invoke(1)'
+'sinvoke(1)'
+'invoke(1)'
+'callable'
+'invoke(1)'
+'invoke(1)'
+2
+[Child,"__invoke"]
+[Child,"__invoke"]
+[Child,"__invoke"]
+[Child,"__invoke"]
+'invoke(2)'
+'sinvoke(2)'
+'invoke(1)'
+'callable'
+'invoke(2)'
+'invoke(2)'
+2
+[Child,"__invoke"]
+[Child,"__invoke"]
+[Child,"__invoke"]
+[Child,"__invoke"]
+== no invoke
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, Taker given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, Taker given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, Taker given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, Taker given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, Taker given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, Taker given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, Taker given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, Taker returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, Taker returned @40
+TypeError: Taker::getter(): Return value must be of type callable, Taker returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, Taker given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, Taker given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, Taker given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, Taker given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, Taker given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, Taker given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, Taker given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, Taker given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, Taker returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, Taker returned @40
+TypeError: Taker::getter(): Return value must be of type callable, Taker returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, Taker given, called on line 80 @42
+== closure
+'closure(1)'
+'sclosure(1)'
+'closure(1)'
+'callable'
+'closure(1)'
+'closure(1)'
+2
+Closure
+Closure
+Closure
+Closure
+'closure(2)'
+'sclosure(2)'
+'closure(1)'
+'callable'
+'closure(2)'
+'closure(2)'
+2
+Closure
+Closure
+Closure
+Closure
+== closure pair
+'pair(1)'
+'spair(1)'
+'pair(1)'
+'callable'
+'pair(1)'
+'pair(1)'
+2
+[Closure,"__invoke"]
+[Closure,"__invoke"]
+[Closure,"__invoke"]
+[Closure,"__invoke"]
+'pair(2)'
+'spair(2)'
+'pair(1)'
+'callable'
+'pair(2)'
+'pair(2)'
+2
+[Closure,"__invoke"]
+[Closure,"__invoke"]
+[Closure,"__invoke"]
+[Closure,"__invoke"]
+== function
+'plain(1)'
+'splain(1)'
+'plain(1)'
+'callable'
+'plain(1)'
+'plain(1)'
+2
+'plain'
+'plain'
+'plain'
+'plain'
+'plain(2)'
+'splain(2)'
+'plain(1)'
+'callable'
+'plain(2)'
+'plain(2)'
+2
+'plain'
+'plain'
+'plain'
+'plain'
+== native
+1
+'s1'
+1
+'callable'
+1
+1
+2
+'abs'
+'abs'
+'abs'
+'abs'
+2
+'s2'
+1
+'callable'
+2
+2
+2
+'abs'
+'abs'
+'abs'
+'abs'
+== native upper
+1
+'s1'
+1
+'callable'
+1
+1
+2
+'ABS'
+'ABS'
+'ABS'
+'ABS'
+2
+'s2'
+1
+'callable'
+2
+2
+2
+'ABS'
+'ABS'
+'ABS'
+'ABS'
+== string method
+'Child::make(1)'
+'sChild::make(1)'
+'Child::make(1)'
+'callable'
+'Child::make(1)'
+'Child::make(1)'
+2
+'Child::make'
+'Child::make'
+'Child::make'
+'Child::make'
+'Child::make(2)'
+'sChild::make(2)'
+'Child::make(1)'
+'callable'
+'Child::make(2)'
+'Child::make(2)'
+2
+'Child::make'
+'Child::make'
+'Child::make'
+'Child::make'
+== unknown function
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, string given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, string given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, string given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, string given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, string given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, string given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, string given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, string returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, string returned @40
+TypeError: Taker::getter(): Return value must be of type callable, string returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, string given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, string given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, string given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, string given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, string given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, string given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, string given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, string given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, string returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, string returned @40
+TypeError: Taker::getter(): Return value must be of type callable, string returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, string given, called on line 80 @42
+== unknown class
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== native method
+false
+'s'
+false
+'callable'
+false
+false
+2
+[ArrayObject,"offsetExists"]
+[ArrayObject,"offsetExists"]
+[ArrayObject,"offsetExists"]
+[ArrayObject,"offsetExists"]
+false
+'s'
+false
+'callable'
+false
+false
+2
+[ArrayObject,"offsetExists"]
+[ArrayObject,"offsetExists"]
+[ArrayObject,"offsetExists"]
+[ArrayObject,"offsetExists"]
+== three
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== one
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== empty
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== keys
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== swapped
+'Child::run(1)'
+'sChild::run(1)'
+'Child::run(1)'
+'callable'
+'Child::run(1)'
+'Child::run(1)'
+2
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+'Child::run(2)'
+'sChild::run(2)'
+'Child::run(1)'
+'callable'
+'Child::run(2)'
+'Child::run(2)'
+2
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+== bad name
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, array given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, array given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, array given, called on line 72 @35
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, array given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, array given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, array given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, array given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, array returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, array returned @40
+TypeError: Taker::getter(): Return value must be of type callable, array returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, array given, called on line 80 @42
+== reference
+'Child::run(1)'
+'sChild::run(1)'
+'Child::run(1)'
+'callable'
+'Child::run(1)'
+'Child::run(1)'
+2
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+'Child::run(2)'
+'sChild::run(2)'
+'Child::run(1)'
+'callable'
+'Child::run(2)'
+'Child::run(2)'
+2
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+[Child,"run"]
+== null
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, null given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, null given, called on line 71 @34
+'none'
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, null given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, null given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, null given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, null given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, null returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, null returned @40
+TypeError: Taker::getter(): Return value must be of type callable, null returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, null given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, null given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, null given, called on line 71 @34
+'none'
+TypeError: Taker::either(): Argument #1 ($f) must be of type callable|int, null given, called on line 73 @36
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, null given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, null given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, null given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, null returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, null returned @40
+TypeError: Taker::getter(): Return value must be of type callable, null returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, null given, called on line 80 @42
+== int
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, int given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, int given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, int given, called on line 72 @35
+'int 7'
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, int given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, int given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, int given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, int returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, int returned @40
+TypeError: Taker::getter(): Return value must be of type callable, int returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, int given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, int given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, int given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, int given, called on line 72 @35
+'int 7'
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, int given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, int given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, int given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, int returned @39
+TypeError: Taker::maybeBack(): Return value must be of type callable|false, int returned @40
+TypeError: Taker::getter(): Return value must be of type callable, int returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, int given, called on line 80 @42
+== false
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, false given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, false given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, false given, called on line 72 @35
+'int 0'
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, false given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, false given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, false given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, false returned @39
+false
+TypeError: Taker::getter(): Return value must be of type callable, false returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, false given, called on line 80 @42
+TypeError: Taker::method(): Argument #1 ($f) must be of type callable, false given, called on line 70 @33
+TypeError: Taker::late(): Argument #2 ($f) must be of type callable, false given, called on line 71 @34
+TypeError: Taker::maybe(): Argument #1 ($f) must be of type ?callable, false given, called on line 72 @35
+'int 0'
+TypeError: Taker::fixed(): Argument #1 ($f) must be of type callable, false given, called on line 74 @37
+TypeError: direct(): Argument #1 ($f) must be of type callable, false given, called on line 75 @44
+TypeError: Taker::rest(): Argument #1 must be of type callable, false given, called on line 76 @38
+TypeError: Taker::back(): Return value must be of type callable, false returned @39
+false
+TypeError: Taker::getter(): Return value must be of type callable, false returned @41
+TypeError: Taker::same(): Argument #1 ($f) must be of type callable, false given, called on line 80 @42
+== scope
+'Base::hidden(0)'
+'Base::guarded(0)'
+[Child,"hidden"]
+'Base::hidden(0)'
+'Base::guarded(0)'
+[Child,"hidden"]
+== owners
+gone
+hi(1)
+TypeError: Taker::late(): Argument #3 ($x) must be of type int, string given, called on line 93 @34
+gone
+gone
+gone
+next
+gone
+hi(2)
+TypeError: Taker::late(): Argument #3 ($x) must be of type int, string given, called on line 93 @34
+gone
+gone
+gone
+next

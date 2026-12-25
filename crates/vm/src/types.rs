@@ -129,9 +129,10 @@ pub(crate) fn coerce_in_scope(
         return Ok(value);
     }
     if mask.intersects(TypeMask::CALLABLE)
-        && vm
-            .resolve_callable_for(&value, crate::callables::CallableUse::Type(scope))
-            .is_ok()
+        && (crate::callables::is_public_method_pair(&vm.classes, &value)
+            || vm
+                .resolve_callable_for(&value, crate::callables::CallableUse::Type(scope))
+                .is_ok())
     {
         return Ok(value);
     }

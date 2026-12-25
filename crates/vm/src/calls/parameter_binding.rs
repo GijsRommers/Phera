@@ -131,7 +131,11 @@ impl Vm {
         let cache = self.code.cache(entry);
         let scope = cache.type_scopes[declaration.index()];
         let declared = &unit.types[declaration.index()];
-        if types::accepts_as_is(&value, declared) || types::closure_for_callable(&value, declared) {
+        if types::accepts_as_is(&value, declared)
+            || types::closure_for_callable(&value, declared)
+            || (declared.mask.intersects(phera_bytecode::TypeMask::CALLABLE)
+                && crate::callables::is_public_method_pair(&self.classes, &value))
+        {
             return Ok(value);
         }
         if scope == types::DeclarationScope::Absolute

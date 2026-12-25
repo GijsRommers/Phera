@@ -292,8 +292,7 @@ impl Machine<'_> {
     ) -> Step {
         if let Some(destination) = frame.destination()
             && let Some(register) = source
-            && let Some(Some(value @ Value::Object(_))) =
-                self.registers.stored_at(frame.base() + register.index())
+            && let Some(Some(value)) = self.registers.stored_at(frame.base() + register.index())
             && self.returns_declared_class(frame, value)
         {
             let value = self.registers.take(frame.base() + register.index());
@@ -309,12 +308,17 @@ impl Machine<'_> {
         self.leave_plain_general::<GUARDED>(frame, source)
     }
 
-    /// Whether the class type `frame`'s function declares takes `value`.
-    /// `static` is the class of `$this`, or a static method's called class.
+    /// Whether the class type or `callable` that `frame`'s function declares
+    /// takes `value`, which is no reference. `static` is the class of
+    /// `$this`, or a static method's called class.
     fn returns_declared_class(&self, frame: Frame, value: &Value) -> bool {
         let Some(declared) = self.code.function(frame.function).return_type else {
             return false;
         };
+        if !value.is_object() {
+            let mask = self.code.facts(frame.function).return_mask;
+            return mask.is_some_and(|mask| self.accepts_callable(mask, value));
+        }
         let called = if frame.kind() == CallKind::Method {
             match self.registers.stored_at(frame.base() - 1) {
                 Some(Some(Value::Object(this))) => this
@@ -337,6 +341,9 @@ impl Machine<'_> {
             declared,
             value,
             called,
+        ) || crate::types::closure_for_callable(
+            value,
+            &self.code.unit(frame.function).types[declared.index()],
         )
     }
 
@@ -819,8 +826,8 @@ impl Machine<'_> {
     /// an object passes an absolute class/union/intersection type its class
     /// satisfies, and an integer sent to a `float` parameter becomes that
     /// float (the one conversion PHP makes in strict mode too, so `new Vec($i, 0)`
-    /// for `float $x` stays in the loop). `false`, with `value` untouched, for
-    /// anything else.
+    /// for `float $x` stays in the loop), and `[$object, 'method']` passes a
+    /// `callable`. `false`, with `value` untouched, for anything else.
     #[inline(never)]
     pub(crate) fn accepts_on_second_look(
         &self,
@@ -832,7 +839,7 @@ impl Machine<'_> {
             return self.accepts_object_argument(function, index, value);
         }
         let Value::Int(integer) = *value else {
-            return false;
+            return self.accepts_callable_argument(function, index, value);
         };
         let facts = self.code.facts(function);
         let widens = facts.takes_value(index)
@@ -845,6 +852,37 @@ impl Machine<'_> {
             *value = Value::Float(integer as f64);
         }
         widens
+    }
+
+    /// Whether parameter `index` of `function` is a `callable` that takes
+    /// the array or string `value` without any further resolving.
+    fn accepts_callable_argument(
+        &self,
+        function: FunctionIndex,
+        index: usize,
+        value: &Value,
+    ) -> bool {
+        self.code.facts(function).takes_value(index)
+            && self
+                .code
+                .parameter_masks(function)
+                .get(index)
+                .is_some_and(|mask| self.accepts_callable(*mask, value))
+    }
+
+    /// Whether a type with the built-in types `mask` has `callable` and
+    /// `value` is one that is known to be callable: a public method pair, or
+    /// the name of a function that was resolved before.
+    pub(super) fn accepts_callable(&self, mask: phera_bytecode::TypeMask, value: &Value) -> bool {
+        mask.intersects(phera_bytecode::TypeMask::CALLABLE)
+            && match value {
+                Value::Array(_) => crate::callables::is_public_method_pair(self.classes, value),
+                Value::String(_) | Value::InternedStr(_) => value
+                    .as_str_bytes()
+                    .and_then(|name| self.functions.with_resolved(name, |_| ()))
+                    .is_some(),
+                _ => false,
+            }
     }
 
     /// Whether parameter `index` of `function` takes `value` as it is, by
