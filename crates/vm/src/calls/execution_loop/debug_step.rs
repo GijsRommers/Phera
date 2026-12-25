@@ -9,7 +9,7 @@ use phera_extension_api::NativeError;
 use crate::Vm;
 use crate::fast::{ScalarStep, array_index_step, clear_set, scalar_step};
 
-use super::{BatchExit, Machine, Position, Step, YIELD_AFTER_STEPS};
+use super::{BatchExit, HandedBack, Machine, Position, Step, YIELD_AFTER_STEPS};
 
 enum Progress {
     Advanced,
@@ -34,24 +34,24 @@ impl Vm {
         self.executed_instructions += 1;
         match progress {
             Progress::Advanced => Ok(None),
-            // A lean native call ran and raised something
-            // (`calls::lean_natives`).
-            Progress::Yield
-                if matches!(
-                    self.call_stack.handed_back,
-                    Some(super::HandedBack::Lean(_))
-                ) =>
-            {
-                let Some(super::HandedBack::Lean(replay)) = self.call_stack.handed_back.take()
-                else {
-                    return Err(internal_error!("lean replay"));
-                };
-                self.replay_lean(*replay)
-            }
-            Progress::Yield => {
-                self.check_execution_time()?;
-                Ok(Some(BatchExit::Yield))
-            }
+            // As the batch loop does with what the loop hands over.
+            Progress::Yield => match self.call_stack.handed_back.take() {
+                // A lean native call ran and raised something
+                // (`calls::lean_natives`).
+                Some(HandedBack::Lean(replay)) => self.replay_lean(*replay),
+                // A callback returned to its built-in, which takes its next
+                // step: `array_map()` has a frame again, or its result.
+                Some(HandedBack::NativeLoop(turn)) => {
+                    self.continue_native_loop(turn)?;
+                    Ok(None)
+                }
+                Some(HandedBack::Method(call)) => self.after_site_call::<true>(*call, work),
+                Some(HandedBack::Native(value)) => Ok(Some(BatchExit::Returned(value))),
+                None => {
+                    self.check_execution_time()?;
+                    Ok(Some(BatchExit::Yield))
+                }
+            },
             Progress::Slow if self.generator_releases.is_some() => {
                 self.execute::<true>(instruction, stop, work)
             }
