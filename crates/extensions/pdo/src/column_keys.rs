@@ -28,12 +28,15 @@ pub struct ColumnKeys {
 struct Described {
     keys: Vec<Key>,
     distinct: bool,
+    has_number: bool,
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct Layout<'a> {
     pub keys: &'a [Key],
     pub distinct: bool,
+    /// A name like `"1"`, which can be the number of another column.
+    pub has_number: bool,
 }
 
 impl<'a> Layout<'a> {
@@ -90,11 +93,17 @@ impl ColumnKeys {
                 .map(|column| key_from_name(naming.name(column)))
                 .collect();
             let distinct = are_keys_distinct(&keys);
-            Described { keys, distinct }
+            let has_number = keys.iter().any(|key| matches!(key.array, ArrayKey::Int(_)));
+            Described {
+                keys,
+                distinct,
+                has_number,
+            }
         });
         Layout {
             keys: &described.keys,
             distinct: described.distinct,
+            has_number: described.has_number,
         }
     }
 }

@@ -135,6 +135,17 @@ pub fn convert(
             Ok(Value::from(array))
         };
     }
+    if matches!(mode, FetchMode::Both) && layout.distinct && !layout.has_number {
+        let capacity = 2 * row.len().min(keys.len());
+        let mut entries = Vec::with_capacity(capacity);
+        for (index, (value, key)) in row.zip(keys).enumerate() {
+            let value = stringify(context, value, attributes)?;
+            entries.push((key.array.clone(), value.clone()));
+            entries.push((ArrayKey::Int(index as i64), value));
+        }
+        let entries = entries.into_iter().map(Ok::<_, NativeError>);
+        return PhpArray::try_from_distinct_with_capacity(entries, capacity).map(Value::from);
+    }
     let mut values = PhpArray::with_capacity(row.len());
     if matches!(mode, FetchMode::Num) {
         for value in row {

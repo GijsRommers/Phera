@@ -11,7 +11,7 @@ mod values;
 mod verify;
 mod wire;
 
-pub use native::{NativeColumn, NativeResult, NativeSequence};
+pub use native::{NativeColumn, NativeResult, NativeSequence, TextRow, TextRows};
 pub use wire::Notification;
 
 #[cfg(test)]

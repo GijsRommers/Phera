@@ -68,7 +68,7 @@ fn decode(oid: u32, bytes: &[u8]) -> Result<Value, DbError> {
                 "PostgreSQL bytea streams are not supported yet",
             ));
         }
-        _ => Value::from(bytes.to_vec()),
+        _ => Value::from(bytes),
     };
     Ok(value)
 }

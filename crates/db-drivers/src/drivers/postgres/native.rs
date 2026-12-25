@@ -3,6 +3,9 @@
 mod copy;
 mod extended;
 mod lob_file;
+mod text_rows;
+
+pub use text_rows::{TextRow, TextRows};
 
 use postgres_protocol::message::backend::Message;
 
@@ -30,7 +33,7 @@ impl NativeColumn {
 #[derive(Default)]
 pub struct NativeResult {
     pub columns: Vec<NativeColumn>,
-    pub values: Vec<Vec<Option<Vec<u8>>>>,
+    pub values: TextRows,
     pub affected: u64,
     pub command: String,
     pub error: Option<DbError>,
@@ -156,12 +159,11 @@ impl Postgres {
                             .client
                             .invalid("PostgreSQL row width differs from its description"));
                     }
-                    let row = (0..cells.len())
-                        .map(|_| cells.next().map(|value| value.map(<[u8]>::to_vec)))
-                        .collect::<Result<_, _>>()
+                    result
+                        .values
+                        .push(&mut cells)
                         .map_err(|error| self.client.invalid(error))?;
                     cells.finish().map_err(|error| self.client.invalid(error))?;
-                    result.values.push(row);
                 }
                 Message::CommandComplete(command) => {
                     let tag = command.tag().map_err(|error| self.client.invalid(error))?;
@@ -198,7 +200,7 @@ impl Postgres {
         &mut self,
         sql: &str,
         params: &[BoundValue],
-    ) -> Result<Vec<Option<Vec<u8>>>, DbError> {
+    ) -> Result<TextRows, DbError> {
         self.client.extended("", Some(sql), params, &[]).await?;
         let mut result = self
             .collect_native(sql, false)
@@ -213,7 +215,7 @@ impl Postgres {
                 "PostgreSQL did not return exactly one row",
             ));
         }
-        Ok(result.values.pop().unwrap_or_default())
+        Ok(result.values)
     }
 
     pub async fn parameter_status(&mut self, name: &str) -> Result<Option<String>, DbError> {
@@ -227,9 +229,7 @@ impl Postgres {
             )
             .await?;
         Ok(row
-            .into_iter()
-            .next()
-            .flatten()
-            .map(|value| String::from_utf8_lossy(&value).into_owned()))
+            .first_cell()
+            .map(|value| String::from_utf8_lossy(value).into_owned()))
     }
 }

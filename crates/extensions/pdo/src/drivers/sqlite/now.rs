@@ -110,10 +110,12 @@ fn fill(context: &mut dyn Context, state: &RefCell<Statement>) -> Option<Result<
         sqlite_batch,
         sqlite_row,
         sqlite_failed,
+        stream_owner,
         ..
     } = &mut *statement;
     let Prepared::Sqlite(handle) = prepared else {
-        return None;
+        // The rows of a server are here, or still on their way.
+        return stream_owner.is_none().then_some(Ok(()));
     };
     if has_row {
         return Some(Ok(()));
@@ -167,11 +169,13 @@ pub fn all(
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
-    let handle = handle(&state)?;
-    if handle.is_broken()
-        || state.borrow().sqlite_failed.is_some()
-        || !makes_plain_rows(&state, arguments)
-    {
+    if !makes_plain_rows(&state, arguments) {
+        return None;
+    }
+    let Some(handle) = handle(&state) else {
+        return is_received(&state).then(|| crate::fetch_all::all(context, Some(this), arguments));
+    };
+    if handle.is_broken() || state.borrow().sqlite_failed.is_some() {
         return None;
     }
     let configuration = match crate::fetch_all::configuration(&state.borrow(), arguments) {
@@ -228,6 +232,11 @@ fn take_column(statement: &mut Statement, batch: &mut Batch, column: usize) {
 
 /// Whether the fetch mode makes no objects of a PHP class, whose constructor
 /// would run.
+/// Whether a server has nothing more to send for this statement.
+fn is_received(state: &RefCell<Statement>) -> bool {
+    state.borrow().stream_owner.is_none()
+}
+
 fn makes_plain_rows(state: &RefCell<Statement>, arguments: &[Value]) -> bool {
     let mode = phera_extension_api::args::int(arguments, 0).unwrap_or(0);
     FetchMode::parse(
@@ -243,7 +252,11 @@ pub fn close(
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
-    handle(&state)?.stop();
+    match handle(&state) {
+        Some(handle) => handle.stop(),
+        None if is_received(&state) => {}
+        None => return None,
+    }
     Some(crate::statement::close(context, Some(this), arguments))
 }
 

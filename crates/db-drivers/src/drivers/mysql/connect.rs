@@ -3,11 +3,34 @@
 use std::time::Duration;
 
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, OptsBuilder};
+use mysql_async::{Conn, OptsBuilder, Row};
 
 use super::{Mysql, configure, error, tls};
 use crate::dsn::Dsn;
 use crate::errors::DbError;
+
+/// The most that the protocol allows.
+const MAX_PACKET: usize = 1 << 30;
+
+/// The default of MySQL.
+const WAIT_TIMEOUT: usize = 28_800;
+
+/// The full version of the server, asked for together with `SET NAMES`: each
+/// question of its own would make every `new mysqli()` wait for the network.
+async fn version(
+    connection: &mut Conn,
+    charset: Option<&str>,
+) -> Result<String, mysql_async::Error> {
+    let names = charset.map_or_else(String::new, |charset| format!("SET NAMES {charset}; "));
+    let sql = format!("{names}SELECT VERSION()");
+    let mut result = connection.query_iter(sql).await?;
+    if charset.is_some() {
+        result.collect::<Row>().await?;
+    }
+    let version = result.collect::<String>().await?.pop();
+    result.drop_result().await?;
+    Ok(version.unwrap_or_default())
+}
 
 impl Mysql {
     pub async fn connect(dsn: &Dsn, user: &str, password: &str) -> Result<Self, DbError> {
@@ -29,6 +52,12 @@ impl Mysql {
             }
             // See `statements`: the client would share one between PHP statements.
             options = options.stmt_cache_size(0);
+            // The client asks the server for these if they are not given. Like
+            // PHP, it leaves a packet that is too large to the server to
+            // refuse. Only the pool of `mysql_async` reads the other one.
+            options = options
+                .max_allowed_packet(Some(MAX_PACKET))
+                .wait_timeout(Some(WAIT_TIMEOUT));
             if let Some(tls) = &settings.ssl {
                 options = options.ssl_opts(tls::options(tls).await?);
             }
@@ -64,17 +93,12 @@ impl Mysql {
                     detail: "Unknown character set".into(),
                 });
             }
-            connection
-                .query_drop(format!("SET NAMES {charset}"))
-                .await
-                .map_err(error)?;
         }
-        let version: Option<String> = connection
-            .query_first("SELECT VERSION()")
+        let charset = dsn.fields.get("charset").cloned();
+        let version = version(&mut connection, charset.as_deref())
             .await
             .map_err(error)?;
         configure(&mut connection, settings).await?;
-        let charset = dsn.fields.get("charset").cloned();
         let database = dsn.get("dbname", "").to_owned();
         let (reset_sql_with_db, reset_sql_keep_db) =
             super::build_reset_sql(&database, charset.as_deref(), settings);
@@ -82,7 +106,7 @@ impl Mysql {
             connection: Some(connection),
             active: None,
             statements: Default::default(),
-            version: version.unwrap_or_default(),
+            version,
             last_insert_id: 0,
             pending_exec_rows: false,
             db_changed: false,
