@@ -20,6 +20,49 @@ use phera_value::{ArrayKey, Object, Value};
 use std::rc::Rc;
 
 impl Vm {
+    /// Goes on in the `catch` or `finally` for an exception, when that is
+    /// all there is to do. The async shell takes the error otherwise
+    /// (`Vm::recover`): it loads a class, runs a destructor or an error
+    /// handler first, or gives the exception to native code.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn catch_in_loop(
+        &mut self,
+        error: NativeError,
+        stop: usize,
+    ) -> Result<(), NativeError> {
+        let is_thrown = match &error {
+            NativeError::Unwind(payload) => payload.0.is::<Thrown>(),
+            NativeError::Throw { .. } => true,
+        };
+        if !is_thrown
+            || self.debugger.is_some()
+            || !self.error_handlers.pending.is_empty()
+            || self.generator_releases_pending()
+            || self.classes.ids().has_due()
+            || self.destructors_due()
+            || !self.has_handler(stop)
+        {
+            return Err(error);
+        }
+        self.handle_exception(error, stop)
+    }
+
+    /// Whether a frame above depth `stop` has a `catch` or `finally` around
+    /// what it runs now.
+    fn has_handler(&self, stop: usize) -> bool {
+        let frames = self.call_stack.frames();
+        frames
+            .get(stop..)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .any(|frame| {
+                frame.ip() != 0
+                    && handler_at(self.code.function(frame.function), frame.ip()).is_some()
+            })
+    }
+
     /// Only error exits consult tables; normal instruction dispatch remains unchanged.
     pub(crate) fn handle_exception(
         &mut self,
@@ -41,19 +84,11 @@ impl Vm {
         let mut skip_handlers = thrown.skip_handlers;
         while self.call_stack.depth() > stop {
             let handler = self.current().and_then(|frame| {
-                let position = frame.ip().saturating_sub(1);
                 // Parameter checks occur before the body and cannot enter its catches.
                 if frame.ip() == 0 || skip_handlers == Some(self.call_stack.depth()) {
                     return None;
                 }
-                frame
-                    .function()
-                    .handlers
-                    .iter()
-                    .find(|handler| {
-                        handler.start.index() <= position && position < handler.end.index()
-                    })
-                    .cloned()
+                handler_at(frame.function(), frame.ip()).cloned()
             });
             let target = handler
                 .as_ref()
@@ -246,6 +281,15 @@ impl Vm {
             }
         }
     }
+}
+
+/// The innermost handler around the instruction before `ip`.
+pub(crate) fn handler_at(function: &phera_bytecode::Function, ip: usize) -> Option<&Handler> {
+    let position = ip.saturating_sub(1);
+    function
+        .handlers
+        .iter()
+        .find(|handler| handler.start.index() <= position && position < handler.end.index())
 }
 
 /// Append at the tail, avoiding self-links and cycles as Zend does on replacement throws.

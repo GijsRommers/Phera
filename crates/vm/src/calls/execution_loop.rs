@@ -435,8 +435,18 @@ impl Vm {
                 }
                 LoopExit::Destructors => return Ok(BatchExit::Destructors),
                 LoopExit::Error => {
-                    return Err(*pending_error
-                        .unwrap_or_else(|| Box::new(internal_error!("missing pending error"))));
+                    let error = *pending_error
+                        .unwrap_or_else(|| Box::new(internal_error!("missing pending error")));
+                    self.catch_in_loop(error, stop)?;
+                    if self.destructors_due() {
+                        return Ok(BatchExit::Destructors);
+                    }
+                    if self.pending_callbacks
+                        || (TRACK_GENERATORS && self.generator_releases_pending())
+                    {
+                        return Ok(BatchExit::Handlers);
+                    }
+                    continue;
                 }
                 LoopExit::Invalid | LoopExit::Outside => {
                     return Err(internal_error!("invalid IP"));
@@ -489,7 +499,14 @@ impl Vm {
                     self.execute::<TRACK_GENERATORS>(instruction, stop, work)
                 }
             };
-            if let Some(exit) = exit?
+            let exit = match exit {
+                Ok(exit) => exit,
+                Err(error) => {
+                    self.catch_in_loop(error, stop)?;
+                    None
+                }
+            };
+            if let Some(exit) = exit
                 && let Some(exit) = self.settle_below(exit, stop)?
             {
                 return Ok(exit);
@@ -1139,6 +1156,14 @@ impl<'a> Machine<'a> {
                 variable,
                 initialized,
             } => self.bind_initialized_static::<GUARDED>(position, local, variable, initialized),
+            _ => Step::Slow,
+        }
+    }
+
+    /// The instructions around a `finally` body.
+    #[inline(never)]
+    fn finally_step(&mut self, instruction: Instruction, position: Position) -> Step {
+        match instruction {
             Instruction::FinallyCall {
                 state,
                 target,
@@ -1693,10 +1718,7 @@ impl<'a> Machine<'a> {
             | Instruction::MakeCallable { .. }
             | Instruction::DynamicMethodCall { .. }
             | Instruction::BindStatic { .. }
-            | Instruction::NameArgument { .. }
-            | Instruction::FinallyCall { .. }
-            | Instruction::FinallyReturn { .. }
-            | Instruction::FinallyDiscard { .. } => {
+            | Instruction::NameArgument { .. } => {
                 self.work = *work;
                 let step = self.cold_step::<GUARDED>(*instruction, position);
                 *work = self.work;
@@ -1711,6 +1733,10 @@ impl<'a> Machine<'a> {
                 *work = self.work;
                 step
             }
+            Instruction::FinallyCall { .. }
+            | Instruction::FinallyReturn { .. }
+            | Instruction::FinallyDiscard { .. } => self.finally_step(*instruction, position),
+            Instruction::Throw { source } => self.throw_step::<GUARDED>(position, source),
             Instruction::InitStaticCall {
                 class,
                 method,
@@ -1898,17 +1924,27 @@ impl<'a> Machine<'a> {
         if !position.frame.has_iterators() {
             return Step::Slow;
         }
-        let Some(iterators) = self.stack.current_iterators_present() else {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|iterators| iterators.get_mut(iterator.0))
+        else {
             return Step::Slow;
         };
+        // Arrays pay for one look at what the loop walks, and no more.
+        if !matches!(state.walked, Walked::Array { .. }) {
+            if state.walks_generator() {
+                return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
+            }
+            if matches!(state.walked, Walked::Reference(_)) {
+                return self.next_reference(position, iterator, (None, value), end);
+            }
+        }
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
-        match crate::iteration::snapshot_step(iterator, value, end, iterators, slots, &mut ip) {
+        match crate::iteration::snapshot_step(value, end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => match self.next_generated::<GUARDED>(position, iterator, (None, value), end) {
-                Step::Slow => self.next_reference(position, iterator, (None, value), end),
-                done => done,
-            },
+            false => Step::Slow,
         }
     }
 
@@ -1929,19 +1965,15 @@ impl<'a> Machine<'a> {
         else {
             return Step::Slow;
         };
+        let Walked::Array { bulk_resume, .. } = state.walked else {
+            return self.next_keyed_other::<GUARDED>(position, (iter, key, value, end));
+        };
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
         // Once an ordinary step has run, the loop cannot enter the bulk
         // operation. Only a bulk yield can resume one partway through.
         if !GUARDED
-            && (!state.has_started()
-                || matches!(
-                    state.walked,
-                    Walked::Array {
-                        bulk_resume: true,
-                        ..
-                    }
-                ))
+            && (!state.has_started() || bulk_resume)
             && let Some(iter_ip) = ip.checked_sub(1)
         {
             let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
@@ -1969,7 +2001,31 @@ impl<'a> Machine<'a> {
         }
         match crate::iteration::keyed_step((key, value), end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => self.next_generated::<GUARDED>(position, iter, (Some(key), value), end),
+            false => Step::Slow,
+        }
+    }
+
+    /// [`Self::next_keyed`] of a loop that walks no array.
+    #[inline(never)]
+    fn next_keyed_other<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (iter, key, value, end): (phera_bytecode::IterId, Reg, Reg, Target),
+    ) -> Step {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|it| it.get_mut(iter.0))
+        else {
+            return Step::Slow;
+        };
+        if state.walks_generator() {
+            return self.next_generated::<GUARDED>(position, iter, (Some(key), value), end);
+        }
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        match crate::iteration::keyed_native_step((key, value), state, slots) {
+            true => Step::Done(position.ip),
+            false => Step::Slow,
         }
     }
 

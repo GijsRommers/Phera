@@ -75,8 +75,8 @@ impl Vm {
                     && let Some(thrown) = state.0.downcast_ref::<crate::exceptions::Thrown>()
                 {
                     let text = crate::exception_rendering::describe_chain(&thrown.object, 15);
-                    let file = thrown.object.get(&Object::protected_key("file"));
-                    let line = thrown.object.get(&Object::protected_key("line"));
+                    let file = crate::exceptions::throwable_field(&thrown.object, "file");
+                    let line = crate::exceptions::throwable_field(&thrown.object, "line");
                     let location = match (file.as_ref().and_then(Value::str_ref), line) {
                         (Some(file), Some(Value::Int(line))) => {
                             Some(crate::diagnostics::SourceLocation {

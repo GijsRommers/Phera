@@ -16,11 +16,33 @@ impl Vm {
         let Some(frame) = self.frame_at(depth) else {
             return Value::from(PhpArray::new());
         };
-        let snapshot = self.frame_trace_arguments(frame);
+        let snapshot = self.frame_trace_arguments(frame, true);
         materialize_trace_arguments(&mut self.classes, snapshot)
     }
 
-    pub(crate) fn frame_trace_arguments(&self, frame: FrameView<'_>) -> TraceArguments {
+    /// `sensitive`: whether a parameter of the function may be sensitive.
+    pub(crate) fn frame_trace_arguments(
+        &self,
+        frame: FrameView<'_>,
+        sensitive: bool,
+    ) -> TraceArguments {
+        if !sensitive
+            && !frame.frame.has_extras()
+            && frame.function().argument_layout != phera_bytecode::ArgumentLayout::Variadic
+        {
+            // The parameters that were passed are all there is.
+            let count = frame.supplied_arguments();
+            return self
+                .registers
+                .window(frame.base(), count.min(frame.function().parameters.len()))
+                .iter()
+                .map(|slot| {
+                    let value =
+                        Option::as_ref(&slot).map_or(Value::Null, |value| value.deref().clone());
+                    (None, value, false)
+                })
+                .collect();
+        }
         let parameter_count =
             if frame.function().argument_layout == phera_bytecode::ArgumentLayout::Variadic {
                 frame.argument_count()

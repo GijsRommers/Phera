@@ -345,7 +345,8 @@ mod future_sizes {
     //! a destructor, a property hook, a class miss) runs in futures boxed
     //! on their own, and an asynchronous native body in the one its handler
     //! boxed. These limits keep it that way: a new `.await` that makes one
-    //! of them larger belongs in a `Box::pin`.
+    //! of them larger belongs in a `Box::pin`. The same goes for
+    //! [`Vm::resume`], which is part of the future of every web request.
 
     use std::mem::size_of_val;
     use std::sync::Arc;
@@ -369,6 +370,7 @@ mod future_sizes {
         let native = size_of_val(&vm.finish_native_window());
         let callback = size_of_val(&vm.finish_callback(Ok(()), 0, 0, ArgumentOrigin::Php));
         let autoload = size_of_val(&vm.autoload_callable(&callable));
+        let request = size_of_val(&vm.resume());
         let sizes = [
             ("execution_path", execution, 512),
             ("interpret_frames", frames, 384),
@@ -376,6 +378,7 @@ mod future_sizes {
             ("finish_native_window", native, 240),
             ("finish_callback", callback, 512),
             ("autoload_callable", autoload, 96),
+            ("resume", request, 1280),
         ];
         for (name, size, limit) in sizes {
             assert!(

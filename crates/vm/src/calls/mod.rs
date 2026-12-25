@@ -57,6 +57,7 @@ pub(crate) mod fast_properties;
 mod fast_property_elements;
 mod fast_references;
 mod fast_static_properties;
+mod fast_throws;
 mod fast_wide_calls;
 pub(crate) mod frame;
 pub(crate) mod frame_extras;
