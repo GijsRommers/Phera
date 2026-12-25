@@ -72,6 +72,8 @@ mod native_extension_loops;
 pub(crate) mod native_frames;
 mod native_function;
 mod native_loop_callbacks;
+mod native_loop_returns;
+mod native_loop_steps;
 mod native_loops;
 mod native_method;
 mod native_ready;

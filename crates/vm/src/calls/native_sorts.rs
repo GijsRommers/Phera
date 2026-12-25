@@ -180,6 +180,17 @@ impl NativeSort {
         }
     }
 
+    /// Whether [`NativeSort::answered`] says nothing about `result`: an int
+    /// never, a bool only the first time.
+    #[inline]
+    pub(super) fn takes_quietly(&self, result: &Value) -> bool {
+        match result {
+            Value::Int(_) => true,
+            Value::Boolean(_) => self.deprecated || self.swapped,
+            _ => false,
+        }
+    }
+
     /// What the callback for the pair returned. `Some` with the next
     /// callback's arguments when the sort needs one more call for this
     /// pair (a `false` asks again, swapped); `None` once the pair is

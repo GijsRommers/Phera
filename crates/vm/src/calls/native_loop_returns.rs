@@ -1,0 +1,196 @@
+//! How the interpreter loop goes from one callback of a native loop to the
+//! next.
+//!
+//! ```php
+//! array_map(function ($x) { $y = $x + 1; return $y; }, range(1, 50));
+//! ```
+//!
+//! A callback's `return` hands its value to the built-in, whose next step
+//! (`calls::native_loop_steps`) usually asks for the same function again. So
+//! the frame stays: its variables are released, as a return releases them,
+//! the next arguments and the captured variables are written, and it runs
+//! from its first instruction. Fifty elements cost one frame, not fifty.
+//!
+//! A frame that keeps more than its registers (`foreach` loops it returned
+//! from, `$$name`), or released an object whose destructor must run first,
+//! is left as usual. Whatever the loop cannot do itself goes to the VM as a
+//! [`LoopTurn`]: a warning, an argument that has to be converted, the end of
+//! the built-in.
+
+use phera_bytecode::Reg;
+use phera_value::Value;
+
+use crate::calls::execution_loop::{HandedBack, Machine, Step};
+use crate::calls::fast_calls::return_fits;
+use crate::calls::frame::Frame;
+use crate::calls::native_loop_callbacks::{
+    DirectLoopEnv, argument_types_fit, enter_loop_target, place_arguments, put_captures,
+};
+use crate::calls::native_loop_steps::{LoopArguments, LoopTurn};
+use crate::calls::prepared_call::CallKind;
+use crate::closures::ClosureState;
+
+impl Machine<'_> {
+    /// A plain return of a callback of a native loop (`array_map`'s
+    /// closure), and the built-in's next step. The cases `leave_to_native`
+    /// leaves to the VM stay with it here too.
+    #[inline(never)]
+    pub(super) fn leave_to_native_loop<const GUARDED: bool>(
+        &mut self,
+        frame: Frame,
+        source: Option<Reg>,
+    ) -> Step {
+        let facts = self.code.facts(frame.function);
+        let depth = self.stack.depth();
+        let function = self.code.function(frame.function);
+        if facts.local().is_none()
+            || function.is_generator
+            || function.returns_reference
+            || (frame.has_side_state()
+                && (self.stack.extras(depth - 1).holds_magic_entry()
+                    || !self.releases_on_return::<GUARDED>(frame, depth)))
+            || self.stack.has_calls_from(frame.start())
+        {
+            return Step::Slow;
+        }
+        let operand = source.map(|source| self.registers.one(frame.base() + source.index()));
+        let value = match &operand {
+            Some(slot) => match slot.as_slice() {
+                [Some(value)] if !value.is_reference() => value,
+                _ => return Step::Slow,
+            },
+            None => &Value::Null,
+        };
+        if let Some(mask) = facts.return_mask
+            && !return_fits(mask, value)
+            && !function
+                .return_type
+                .is_some_and(|declared| self.class_type_matches(frame.function, declared, value))
+        {
+            return Step::Slow;
+        }
+        let quiet = self
+            .stack
+            .native_loops
+            .last()
+            .is_some_and(|state| state.steps_quietly(depth, value));
+        let stays = quiet && !frame.has_iterators() && self.keeps_only_registers(frame, depth);
+        let value = match source {
+            Some(source) => self.registers.take(frame.base() + source.index()),
+            None => Value::Null,
+        };
+        self.registers
+            .release_locals::<GUARDED>(self.ids, frame.base());
+        if !stays {
+            self.drop_callback_frame(frame);
+        }
+        if !quiet || (GUARDED && self.ids.has_doomed()) {
+            if stays {
+                self.drop_callback_frame(frame);
+            }
+            return self.hand_to_native_loop(LoopTurn::Returned(value));
+        }
+        let Some(state) = self.stack.native_loops.last_mut() else {
+            return Step::Slow;
+        };
+        let turn = match state.advance(value, self.state) {
+            Ok(Some(mut arguments)) => {
+                // The step may have dropped the last handle on an object.
+                let settled = !GUARDED || !self.ids.has_doomed();
+                if stays && settled && self.run_frame_again(frame, &mut arguments) {
+                    return self.callback_entered(frame);
+                }
+                if stays {
+                    self.drop_callback_frame(frame);
+                }
+                if settled && let Some(frame) = self.enter_next_callback(&mut arguments) {
+                    return self.callback_entered(frame);
+                }
+                return self.hand_to_native_loop(LoopTurn::Call(arguments));
+            }
+            Ok(None) => LoopTurn::Finished,
+            Err(error) => LoopTurn::Failed(error),
+        };
+        if stays {
+            self.drop_callback_frame(frame);
+        }
+        self.hand_to_native_loop(turn)
+    }
+
+    /// Whether the side table has nothing of `frame`, at `depth - 1`, that
+    /// a second call in the same frame would have to do without.
+    #[inline]
+    fn keeps_only_registers(&self, frame: Frame, depth: usize) -> bool {
+        !frame.has_extras() || self.stack.extras(depth - 1).holds_only_argument_counts()
+    }
+
+    /// Takes a callback's frame, whose own registers are released, off the
+    /// stack, and lets go of the closure or `$this` below them.
+    fn drop_callback_frame(&mut self, frame: Frame) {
+        self.stack.pop_for_return();
+        self.registers.truncate(frame.start());
+    }
+
+    fn hand_to_native_loop(&mut self, turn: LoopTurn) -> Step {
+        self.stack.handed_back = Some(HandedBack::NativeLoop(turn));
+        Step::Yield
+    }
+
+    fn callback_entered(&mut self, frame: Frame) -> Step {
+        self.code.record_hot_if_enabled(frame.function);
+        if self.spend_work() {
+            self.publish(0);
+            return Step::Yield;
+        }
+        Step::Switched(0)
+    }
+
+    /// Fills the window of `frame` for its next call. `false`, with nothing
+    /// changed, when an argument has to be converted.
+    fn run_frame_again(&mut self, frame: Frame, arguments: &mut LoopArguments) -> bool {
+        let function = frame.function;
+        let arguments = arguments.as_mut_slice();
+        if !argument_types_fit(self.code, self.classes, function, arguments) {
+            return false;
+        }
+        let parameters = usize::from(self.code.facts(function).parameters);
+        if arguments.len() > parameters && !frame.has_extras() {
+            return false;
+        }
+        let window = super::pending::php_window(self.code, function);
+        let base = frame.base();
+        place_arguments(self.registers, parameters, (base, window), arguments);
+        if frame.kind() == CallKind::Closure {
+            self.put_captures_again(frame, base + parameters);
+        }
+        true
+    }
+
+    /// Writes the captured variables of a closure's frame again: the last
+    /// call may have changed its copies.
+    fn put_captures_again(&mut self, frame: Frame, first: usize) {
+        let Some(Value::Object(closure)) = self.registers.value_at(frame.start()) else {
+            return;
+        };
+        let closure = closure.clone();
+        let native = closure.native.borrow();
+        if let Some(state) = native
+            .as_ref()
+            .and_then(|state| state.downcast_ref::<ClosureState>())
+        {
+            put_captures(self.registers, first, state);
+        }
+    }
+
+    /// Enters the next callback in a frame of its own.
+    fn enter_next_callback(&mut self, arguments: &mut LoopArguments) -> Option<Frame> {
+        let mut env = DirectLoopEnv {
+            code: self.code,
+            classes: self.classes,
+            stack: self.stack,
+            registers: self.registers,
+            frame_limit: self.frame_limit,
+        };
+        enter_loop_target(&mut env, arguments.as_mut_slice())
+    }
+}

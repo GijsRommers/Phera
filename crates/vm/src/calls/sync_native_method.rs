@@ -37,6 +37,13 @@ impl Vm {
             return fallback;
         };
         let named = self.call_stack.top_named();
+        // The closure runs on the frame stack (`calls::native_loops`).
+        if let MethodBody::Closure(crate::closure_methods::ClosureMethod::Call) = method.body {
+            return match self.start_bound_call(destination)? {
+                Some(exit) => Ok(exit),
+                None => fallback,
+            };
+        }
         let MethodBody::Native(entry) = method.body else {
             return fallback;
         };

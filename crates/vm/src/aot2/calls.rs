@@ -673,6 +673,7 @@ impl Vm {
             Ok(None) if self.call_stack.depth() > place.0 => {
                 self.run_callee(place, None, Some(destination))
             }
+            Ok(None) if self.native_loop_waits() => self.suspend(place, Ok(BatchExit::Handlers)),
             Ok(None) => self.native_result(destination),
             Ok(Some(exit)) => self.suspend(place, Ok(exit)),
             Err(error) => self.run_callee(place, Some(Err(error)), None),
@@ -757,6 +758,7 @@ impl Vm {
             };
             if let Some(destination) = native
                 && self.call_stack.depth() == stop
+                && !self.native_loop_waits()
                 && let Ok(
                     BatchExit::Returned(_)
                     | BatchExit::Handlers

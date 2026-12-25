@@ -87,6 +87,7 @@ impl Vm {
         error: NativeError,
         stop: usize,
     ) -> Result<(), NativeError> {
+        self.abandon_waiting_native_loop();
         let error = match crate::autoload::ClassMiss::take(error) {
             Ok(miss) => match self.resume_class_fetch(miss).await {
                 Ok(()) => return Ok(()),
@@ -249,7 +250,9 @@ impl Vm {
             if self.destructors_due() {
                 Box::pin(self.run_destructors()).await?;
             }
-            if self.pending_callbacks {
+            // The destructors' own code cleared the flag for a loop that
+            // waited for them.
+            if self.pending_callbacks || self.native_loop_waits() {
                 Box::pin(self.drain_pending_callbacks()).await?;
             }
             if self.generator_releases_pending() {
@@ -287,8 +290,18 @@ impl Vm {
         if let Some(returned) = returned_hook {
             self.resume_property_hook(returned).await?;
         }
-        if self.native_loop_wants_string() {
-            self.stringify_for_native_loop().await?;
+        while self.native_loop_waits() {
+            if !self.error_handlers.pending.is_empty() {
+                self.drain_error_handlers().await?;
+            }
+            if self.destructors_due() {
+                Box::pin(self.run_destructors()).await?;
+            }
+            self.continue_waiting_native_loop().await?;
+            // The built-in may be done, and have let go of its arguments.
+            if self.destructors_due() {
+                Box::pin(self.run_destructors()).await?;
+            }
         }
         self.refresh_pending_callbacks();
         Ok(())
@@ -298,7 +311,7 @@ impl Vm {
         self.pending_callbacks = !self.error_handlers.pending.is_empty()
             || self.output_pending()
             || self.returned_hook.is_some()
-            || self.native_loop_wants_string();
+            || self.native_loop_waits();
     }
 
     /// Backward branches consume the same fairness budget as calls.

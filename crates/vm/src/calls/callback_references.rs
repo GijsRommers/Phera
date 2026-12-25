@@ -17,6 +17,7 @@ use phera_value::Value;
 
 use crate::Vm;
 use crate::calls::call_view::CallView;
+use crate::calls::prepared_call::{CallFlags, PreparedCallee};
 
 impl Vm {
     /// Warn about each value given to a by-reference parameter, and put it
@@ -26,7 +27,7 @@ impl Vm {
         // The common callback, a PHP function whose parameters all take
         // values, has nothing to warn about.
         if let Some(call) = self.call_stack.last_call()
-            && let crate::calls::prepared_call::PreparedCallee::Php(function) = call.callee
+            && let PreparedCallee::Php(function) = call.callee
             && self.code.facts(function).takes_values_only()
         {
             return;
@@ -69,12 +70,25 @@ impl Vm {
                 slot,
                 format!(
                     "{}(): Argument #{} (${}) must be passed by reference, value given",
-                    view.name(),
+                    self.warned_callee(view),
                     index + 1,
                     parameters.name(parameter),
                 ),
             )
         })
+    }
+
+    /// The callee as the warning spells it: a closure with its class.
+    fn warned_callee(&self, view: CallView<'_>) -> String {
+        match view.call.callee {
+            PreparedCallee::Php(function) if !view.call.flags.contains(CallFlags::INVOKE) => {
+                let context = self.prepared_context(function, &view.call).method();
+                let scope = context.as_ref().map(|context| context.scope.name.as_str());
+                crate::types::return_function_name(self.code.function_name(function), scope)
+                    .into_owned()
+            }
+            _ => view.name().to_owned(),
+        }
     }
 
     fn make_callback_reference(&mut self, slot: usize, warning: String) {

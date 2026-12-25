@@ -116,8 +116,8 @@ enum LoopExit {
 pub(crate) enum HandedBack {
     /// The function native code called returned it (`Machine::leave_to_native`).
     Native(Value),
-    /// A callback of a native loop returned it (`Machine::leave_to_native_loop`).
-    NativeLoop(Value),
+    /// What a native loop needs next (`Machine::leave_to_native_loop`).
+    NativeLoop(crate::calls::native_loop_steps::LoopTurn),
     /// A lean native call ran in the loop and raised something for the VM
     /// to publish (`calls::lean_natives`).
     Lean(Box<crate::calls::lean_natives::LeanReplay>),
@@ -384,9 +384,12 @@ impl Vm {
                 LoopExit::Slow(instruction) => instruction,
                 LoopExit::Yield => {
                     match self.call_stack.handed_back.take() {
-                        Some(HandedBack::NativeLoop(value)) => {
+                        Some(HandedBack::NativeLoop(turn)) => {
                             // The built-in's next step (`calls::native_loops`).
-                            self.resume_native_loop(value)?;
+                            self.continue_native_loop(turn)?;
+                            if self.native_loop_waits() {
+                                return Ok(BatchExit::Handlers);
+                            }
                             if self.call_stack.depth() <= stop {
                                 // The built-in is done, and compiled code
                                 // made the call (`crate::aot2::calls`).
