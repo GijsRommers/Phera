@@ -20,7 +20,7 @@ mod tests;
 
 pub use compile_error::CompileError;
 pub use passes::{register_operands, string_scratch_dead};
-pub use reflection_initializer::{CompiledInitializer, compile_reflection_initializer};
+pub use reflection_initializer::compile_reflection_initializer;
 
 use context::{Compiler, Loop};
 use helpers::{binary, constant, type_name, writable};
