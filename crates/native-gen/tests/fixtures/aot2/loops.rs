@@ -180,7 +180,7 @@ pub fn aot2_u0_f3_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exit
                         i4 = i0 & 1i64;
                         if !(i4 == 0i64) {
                             i6 = 3;
-                            let Some(t4) = i6.checked_mul(i0) else {
+                            let Some(t4) = i0.checked_mul(i6) else {
                                 break 'd 0;
                             };
                             i6 = t4;
@@ -1724,7 +1724,7 @@ pub fn aot2_u0_f3_l2<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     i4 = i0 & 1i64;
                     if !(i4 == 0i64) {
                         i6 = 3;
-                        let Some(t7) = i6.checked_mul(i0) else {
+                        let Some(t7) = i0.checked_mul(i6) else {
                             break 'd 0;
                         };
                         i6 = t7;

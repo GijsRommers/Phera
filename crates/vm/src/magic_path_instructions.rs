@@ -33,9 +33,8 @@ impl Vm {
         source: Reg,
     ) -> Result<(), NativeError> {
         let raised = self.raised_by_place(place)?;
-        let calculated = self
-            .binary_with_strings(operator, left.value, self.get(source))
-            .await;
+        let right = self.read_local(source);
+        let calculated = self.binary_with_strings(operator, left.value, right).await;
         let value = match calculated {
             Ok(value) => value,
             Err(error) => {

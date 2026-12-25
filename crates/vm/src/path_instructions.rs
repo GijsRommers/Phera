@@ -1,7 +1,7 @@
 //! PHP path instructions instruction handlers, separate from dispatch.
 
 use crate::calls::execution_loop::BatchExit;
-use phera_bytecode::{BinaryOp, FetchMode, IncDec, Instruction, PathId, Reg};
+use phera_bytecode::{BinaryOp, FetchMode, IncDec, Instruction, PathId, Reg, Step};
 use phera_extension_api::NativeError;
 
 use crate::{
@@ -12,17 +12,89 @@ use crate::{
     ops,
     path_update::{PathKey, PropertyWrite},
 };
-use phera_value::Value;
+use phera_value::{Flag, Value};
 
 impl Vm {
     /// Append through aliases using the ordinary PHP write semantics.
     pub(crate) fn append_local(&mut self, local: Reg, source: Reg) -> Result<(), NativeError> {
+        let place = crate::AccessPath::local(local).with_append();
+        if self.is_read_after_the_target(source, phera_bytecode::PathBase::Register(local)) {
+            return self.assign_late(&place, source);
+        }
         let value = self.read_local(source);
-        self.write_place(
-            &crate::AccessPath::local(local).with_append(),
-            value,
-            crate::access_mode::Binding::ByValue,
-        )
+        self.write_place(&place, value, crate::access_mode::Binding::ByValue)
+    }
+
+    /// Whether it shows that PHP reads the assigned variable after it has
+    /// prepared the element it goes to: the variable is undefined, or it is
+    /// another name of what the assignment changes. `$a[] = $a` assigns a
+    /// copy that is made before.
+    fn is_read_after_the_target(&self, source: Reg, target: phera_bytecode::PathBase) -> bool {
+        target != phera_bytecode::PathBase::Register(source)
+            && (self.is_missing_operand(source) || self.raw_local(source).is_reference())
+    }
+
+    /// Whether [`Vm::assign_late`] is for this assignment. Only of an array
+    /// element: other places have their own order.
+    pub(crate) fn is_assigned_late(
+        &mut self,
+        place: &AccessPath,
+        source: Reg,
+    ) -> Result<bool, NativeError> {
+        Ok(self.is_read_after_the_target(source, place.base()?)
+            && place.steps()?.next().is_some()
+            && place
+                .steps()?
+                .all(|step| !matches!(step, Step::Property(_) | Step::DynamicProperty(_)))
+            && !(self.classes.has_dimensions && self.prepare_dimension(place)?)
+            && !self.may_cast_typed_reference(&self.operand(source).clone()))
+    }
+
+    /// `$a[$k] = $v`, in PHP's order: make `$a` an array, convert the key,
+    /// and only then read `$v`.
+    pub(crate) fn assign_late(
+        &mut self,
+        place: &AccessPath,
+        source: Reg,
+    ) -> Result<(), NativeError> {
+        let register = self
+            .base_register(place, Creation::Create, Missing::Silent)?
+            .ok_or_else(|| internal_error!("missing place"))?;
+        let keys = self.write_keys_of(place, register)?;
+        let mut value = self.read_local(source);
+        let mut binding = Binding::ByValue;
+        // `$b = &$a; $a[] = $b;` puts the array in itself.
+        if let Value::Reference(cell) = self.raw_local(source)
+            && matches!(
+                value,
+                Value::Null | Value::Boolean(Flag::False) | Value::Array(_)
+            )
+            && self.passes_through(register, &keys, &cell)
+        {
+            value = Value::Reference(cell);
+            binding = Binding::ByReference;
+        }
+        self.write_resolved_place(place, register, keys, value, binding)
+    }
+
+    /// Whether an array that a write at `keys` changes is the one in `cell`.
+    fn passes_through(
+        &self,
+        register: Reg,
+        keys: &InlineStack<PathKey>,
+        cell: &std::rc::Rc<std::cell::RefCell<Value>>,
+    ) -> bool {
+        let mut container = self.raw_local(register);
+        for key in keys.iter() {
+            if matches!(&container, Value::Reference(held) if std::rc::Rc::ptr_eq(held, cell)) {
+                return true;
+            }
+            let PathKey::Index(Some(key)) = key else {
+                return false;
+            };
+            container = crate::place_mutation::stored_element(&container, key);
+        }
+        false
     }
 
     /// Implements PHP Fetch semantics outside the dispatch loop.
@@ -131,6 +203,10 @@ impl Vm {
                 path,
                 src: source,
             })));
+        }
+        if self.is_missing_operand(source) {
+            // Reports the variable, after the element.
+            self.read_local(source);
         }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let value = ops::binary(
@@ -277,8 +353,12 @@ impl Vm {
         path: PathId,
         source: Reg,
     ) -> Result<Option<BatchExit>, NativeError> {
-        let value = self.read_local(source);
         let place = self.path(path)?;
+        if self.is_assigned_late(&place, source)? {
+            self.assign_late(&place, source)?;
+            return Ok(None);
+        }
+        let value = self.read_local(source);
         if self.assign_property_site(&place, &value, None)? {
             return Ok(None);
         }

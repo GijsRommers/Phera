@@ -8,7 +8,8 @@ use phera_value::{ArrayKey, PhpArray, Value};
 use crate::Vm;
 
 impl Vm {
-    /// Copy defined locals and dynamic variables without exporting their reference cells.
+    /// Copy defined locals and dynamic variables. As in PHP, a variable that
+    /// shares its value with another stays a reference in the array.
     pub(crate) fn defined_variables(
         &mut self,
         mut arguments: Vec<Value>,
@@ -31,7 +32,8 @@ impl Vm {
             ));
         }
         let mut array = PhpArray::new();
-        if self.in_global_scope() {
+        let global = self.in_global_scope();
+        if global {
             for (name, value) in self.globals.iter() {
                 array.insert(ArrayKey::str(name.as_str()), value.deref().clone());
             }
@@ -43,8 +45,20 @@ impl Vm {
                     .get(register.index())
                     .as_deref()
                 {
-                    array.insert(ArrayKey::str(name.as_str()), value.deref().clone());
+                    // The global table holds the cell of a global as well.
+                    let value = match value {
+                        Value::Reference(cell) if !global && Rc::strong_count(cell) > 1 => {
+                            value.clone()
+                        }
+                        value => value.deref().clone(),
+                    };
+                    array.insert(ArrayKey::str(name.as_str()), value);
                 }
+            }
+        }
+        for value in array.values() {
+            if let Value::Reference(cell) = value {
+                self.state.track_cycle_reference(cell);
             }
         }
         Ok(Value::Array(Rc::new(array)))

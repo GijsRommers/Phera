@@ -108,14 +108,10 @@ fn integer_write(
     }
     let (path_id, op) = match facts.instructions.as_ref() {
         [
-            I::Move { dst: moved, src },
-            I::AssignOpPath {
-                op, path, src: arg, ..
-            },
-            I::ClearSet { .. },
+            I::AssignOpPath { op, path, src, .. },
+            I::Clear { .. } | I::ClearSet { .. },
             I::ReturnNull,
         ] if src.index() == 0
-            && moved == arg
             && matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply) =>
         {
             (*path, Some(*op))

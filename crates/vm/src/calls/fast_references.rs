@@ -98,6 +98,15 @@ impl Machine<'_> {
         source: Reg,
     ) -> Step {
         let base = position.frame.base();
+        // `$list[] = $other` with `$other = &$list` puts the array in itself.
+        if source != local
+            && let Some(cell) = self.reference_in(position, source)
+            && self
+                .reference_in(position, local)
+                .is_some_and(|list| Rc::ptr_eq(list, cell))
+        {
+            return Step::Slow;
+        }
         let value = match self.registers.stored_at(base + source.index()) {
             Some(Some(value)) => match value.try_deref() {
                 Ok(value) => duplicate(&value),

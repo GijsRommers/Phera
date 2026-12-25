@@ -3,7 +3,10 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 
-use crate::ir::{Argument, Constant, Instruction};
+use super::operand_order::{
+    OperandKind, is_arithmetic, is_constant_array, is_symmetric, operand_kind, trades_places,
+};
+use crate::ir::{Argument, Constant, Instruction, Unary};
 use crate::{CompileError, Compiler, binary};
 /// One deferred right operand, retaining its operator and source location.
 struct BinaryStep<'ast> {
@@ -186,12 +189,22 @@ impl Compiler<'_> {
             } else {
                 self.compile_expression(node)?
             };
+            // What the left operand is; after one operator, its result.
+            let mut left_kind = operand_kind(node);
+            let mut left_array = is_constant_array(node);
             for BinaryStep {
                 operator,
                 right,
                 line,
             } in spine.into_iter().rev()
             {
+                let result_kind = if is_arithmetic(operator) {
+                    OperandKind::Number
+                } else {
+                    OperandKind::Temporary
+                };
+                let kind = std::mem::replace(&mut left_kind, result_kind);
+                let left_array = std::mem::take(&mut left_array);
                 if matches!(
                     (operator, known_truth),
                     (ast::BinaryOperator::And, Some(false)) | (ast::BinaryOperator::Or, Some(true))
@@ -220,19 +233,34 @@ impl Compiler<'_> {
                             Some(local) => local,
                             None => self.compile_expression(right)?,
                         };
+                        let right_kind = operand_kind(right);
+                        let right_array = is_constant_array(right);
                         let operation_line = if first_local.is_some() || right_local.is_some() {
                             self.operand_line(right)
                         } else {
                             line
                         };
+                        let (mut left, mut right) = (first_local.take().unwrap_or(lhs), rhs);
+                        if operator == ast::BinaryOperator::Concat {
+                            // PHP converts an array it knows before the
+                            // operator reads its other operand.
+                            if left_array {
+                                self.convert_to_string(left, operation_line);
+                            }
+                            if right_array {
+                                self.convert_to_string(right, operation_line);
+                            }
+                        } else if is_symmetric(operator) && trades_places(kind, right_kind) {
+                            std::mem::swap(&mut left, &mut right);
+                        }
                         self.emit(
                             Instruction::Binary {
                                 destination: lhs,
                                 operator: binary(operator).ok_or_else(|| {
                                     self.error("Operator not supported yet", line)
                                 })?,
-                                left: first_local.take().unwrap_or(lhs),
-                                right: rhs,
+                                left,
+                                right,
                             },
                             operation_line,
                         );
@@ -251,6 +279,17 @@ impl Compiler<'_> {
         }
         self.compile_expression_node(expression)
     }
+    fn convert_to_string(&mut self, register: Reg, line: usize) {
+        self.emit(
+            Instruction::Unary {
+                destination: register,
+                operator: Unary::String,
+                source: register,
+            },
+            line,
+        );
+    }
+
     /// Evaluate one deferred chain operand without recursing down the left spine.
     fn compile_pipe_step(
         &mut self,

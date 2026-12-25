@@ -850,7 +850,7 @@ pub trait Context: NativeEnv {
         site: CompileDiagnosticSite<'_>,
     ) {
         match diagnostic.kind {
-            CompileDiagnosticKind::Warning => {
+            CompileDiagnosticKind::Warning | CompileDiagnosticKind::HandledWarning => {
                 let file = match site {
                     CompileDiagnosticSite::Caller => "Unknown",
                     CompileDiagnosticSite::Source(file) => file,

@@ -63,6 +63,21 @@ pub(crate) fn optimize(function: &mut Function) {
                 function.instructions[index - 1] = Instruction::Nop;
                 function.instructions[index] = Instruction::AssignPath { path, src };
             }
+            // The operator reports the variable after the element, as PHP does.
+            Instruction::AssignOpPath {
+                op,
+                dst: out,
+                path,
+                src: operand,
+            } if operand == dst => {
+                function.instructions[index - 1] = Instruction::Nop;
+                function.instructions[index] = Instruction::AssignOpPath {
+                    op,
+                    dst: out,
+                    path,
+                    src,
+                };
+            }
             Instruction::FetchIndex {
                 dst: out,
                 base,
@@ -86,6 +101,22 @@ pub(crate) fn optimize(function: &mut Function) {
                         path,
                         mode,
                     };
+                }
+            }
+            // `$a[$i]->name`: no PHP code runs before the first offset.
+            Instruction::Fetch { path, .. }
+                if local_is_defined(defined[index - 1], src)
+                    && path_uses.get(path.index()).copied() == Some(1)
+                    && index_only(function, index, path, dst, None) =>
+            {
+                if let Some(definition) = function.paths.get_mut(path.index())
+                    && matches!(definition.base, PathBase::Register(_))
+                    && let [Step::Index(reg), rest @ ..] = definition.steps.as_mut_slice()
+                    && *reg == dst
+                    && !rest.contains(&Step::Index(dst))
+                {
+                    *reg = src;
+                    function.instructions[index - 1] = Instruction::Nop;
                 }
             }
             Instruction::AssignPath { path, .. }

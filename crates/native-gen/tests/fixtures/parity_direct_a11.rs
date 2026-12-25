@@ -535,21 +535,19 @@ pub fn phera_aot_u0_f9<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         if let Some(value) = value { return ctx.direct_entered(6, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b6: {    'b4: {    'b3: {    'b0: {
+    'b6: {    'b3: {    'b0: {
     match resume {
         0 => break 'b0,
         3 => break 'b3,
-        4 => break 'b4,
         6 => break 'b6,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
     if let Err(exit) = ctx.assign_const(0, Reg(2), ConstId(5)) { return exit; }
-    if let Err(exit) = ctx.move_reg(1, Reg(4), Reg(1)) { return exit; }
-    if let Err(exit) = ctx.assign_path(2, PathId(0), Reg(4)) { return exit; }
+    if let Err(exit) = ctx.move_reg(1, Reg(3), Reg(0)) { return exit; }
+    if let Err(exit) = ctx.assign_path(2, PathId(0), Reg(1)) { return exit; }
     }
-    if let Err(exit) = ctx.clear_set(3, phera_bytecode::RegisterSet { first: Reg(3), others: 1 }) { return exit; }
-    }
+    if ctx.clear_reg(Reg(3)) { return CompiledExit::Destructors { ip: 4 }; }
     if let Err(exit) = ctx.append_local(4, Reg(2), Reg(1)) { return exit; }
     return ctx.return_at(5, Some(Reg(2)));
     }
@@ -575,12 +573,10 @@ fn fast_u0_f9_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r1: Option<&Value> = a1;
     let mut r2: Option<Value> = None;
     let mut r3: Option<Value> = None;
-    let mut r4: Option<Value> = None;
     { let value = ctx.direct_const(f, ConstId(5))?; direct::set(&mut r2, value); }
-    { let value = direct::copy(r1?); direct::set(&mut r4, value); }
-    { direct::assign_index(&mut r2, r0?, r4.as_ref()?)?; }
+    { let value = direct::copy(r0?); direct::set(&mut r3, value); }
+    { direct::assign_index(&mut r2, r3.as_ref()?, r1?)?; }
     direct::clear(&mut r3);
-    direct::clear(&mut r4);
     { direct::append(&mut r2, r1?)?; }
     return Some(direct::take(&mut r2)?);
     return None;

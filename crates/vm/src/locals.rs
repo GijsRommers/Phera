@@ -1,18 +1,117 @@
 //! PHP locals instruction handlers, separate from dispatch.
 
-use phera_bytecode::{Instruction, Reg, RegisterSet, TypeId};
+use phera_bytecode::{
+    FetchMode, Instruction, PathBase, PathId, Reg, RegisterSet, Step, Target, TypeId,
+};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
 use crate::Vm;
+use crate::access_mode::Missing;
 use crate::calls::execution_loop::BatchExit;
+
+/// A read of offsets from a variable, and the copies of keys before it.
+struct OffsetFetch {
+    /// Position of the first copy.
+    first: usize,
+    /// Position of the read.
+    fetch: usize,
+    base: Reg,
+    path: PathId,
+    dst: Reg,
+}
 
 impl Vm {
     /// Implements PHP Move semantics outside the dispatch loop.
     pub(crate) fn move_local(&mut self, destination: Reg, source: Reg) -> Result<(), NativeError> {
+        if self.read_defined_local(source).is_none()
+            && let Some(fetch) = self.fetch_from_undefined()
+        {
+            return self.read_offsets_of_undefined(fetch);
+        }
         let value = self.read_local(source);
         self.set(destination, value);
         Ok(())
+    }
+
+    /// The compiler copies the variables among the keys of a read right before
+    /// the read. Finds that read from the first copy, when the variable it
+    /// starts from does not exist either.
+    #[cold]
+    fn fetch_from_undefined(&self) -> Option<OffsetFetch> {
+        let frame = self.current()?;
+        let function = frame.function();
+        let first = frame.ip().checked_sub(1)?;
+        let copies = function
+            .instructions
+            .get(first..)?
+            .iter()
+            .take_while(|instruction| matches!(instruction, Instruction::Move { .. }))
+            .count();
+        let fetch = first + copies;
+        let (Instruction::Fetch {
+            dst,
+            path,
+            mode: FetchMode::Read,
+        }
+        | Instruction::FetchIndex {
+            dst,
+            path,
+            mode: FetchMode::Read,
+            ..
+        }) = *function.instructions.get(fetch)?
+        else {
+            return None;
+        };
+        let place = function.paths.get(path.index())?;
+        let PathBase::Register(base) = place.base else {
+            return None;
+        };
+        let only_offsets = place
+            .steps
+            .iter()
+            .all(|step| matches!(step, Step::Index(_)));
+        (base.index() < function.locals.len()
+            && only_offsets
+            && self.read_defined_local(base).is_none())
+        .then_some(OffsetFetch {
+            first,
+            fetch,
+            base,
+            path,
+            dst,
+        })
+    }
+
+    /// `$p[$q][$r]` without a `$p`: PHP names the variable before the key, and
+    /// each key right before its offset of null.
+    #[cold]
+    fn read_offsets_of_undefined(&mut self, read: OffsetFetch) -> Result<(), NativeError> {
+        self.read_local(read.base);
+        for step in 0.. {
+            let Some(function) = self.current().map(|frame| frame.function()) else {
+                break;
+            };
+            let Some(&Step::Index(key)) = function
+                .paths
+                .get(read.path.index())
+                .and_then(|place| place.steps.get(step))
+            else {
+                break;
+            };
+            let copied = function.instructions[read.first..read.fetch]
+                .iter()
+                .find_map(|instruction| match *instruction {
+                    Instruction::Move { dst, src } if dst == key => Some(src),
+                    _ => None,
+                });
+            if let Some(variable) = copied {
+                self.read_local(variable);
+            }
+            self.read_nonarray_offset(Value::Null, Missing::Warn)?;
+        }
+        self.set(read.dst, Value::Null);
+        self.jump(Target(read.fetch as u32 + 1))
     }
 
     /// Implements PHP Clear semantics outside the dispatch loop.

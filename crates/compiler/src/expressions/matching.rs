@@ -32,7 +32,12 @@ impl Compiler<'_> {
                 let mut jumps = vec![];
                 for condition in conditions {
                     let mark = self.mark_temporaries();
-                    let rhs = self.compile_expression(condition)?;
+                    // Two variables are read, and reported, together.
+                    let rhs = if Some(subject) == local {
+                        self.compiled_operand(condition)?
+                    } else {
+                        self.compile_expression(condition)?
+                    };
                     let test = self.allocate_register()?;
                     let test_line = if Some(subject) == local {
                         let folded = checking_jump_table
@@ -85,14 +90,7 @@ impl Compiler<'_> {
                     self.patch(jump, self.position())
                 }
                 let mark = self.mark_temporaries();
-                let src = self.compile_expression(&arm.body)?;
-                self.emit(
-                    Instruction::Move {
-                        destination: dst,
-                        source: src,
-                    },
-                    line,
-                );
+                self.compile_arm(dst, &arm.body, line)?;
                 self.release_temporaries(mark);
                 done.push(self.emit(Instruction::Jump(Target(0)), line));
                 self.patch(skip, self.position());
@@ -101,14 +99,7 @@ impl Compiler<'_> {
             }
         }
         if let Some(expression) = default {
-            let src = self.compile_expression(expression)?;
-            self.emit(
-                Instruction::Move {
-                    destination: dst,
-                    source: src,
-                },
-                line,
-            );
+            self.compile_arm(dst, expression, line)?;
         } else {
             self.emit(
                 Instruction::MatchError {

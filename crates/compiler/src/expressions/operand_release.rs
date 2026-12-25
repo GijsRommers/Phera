@@ -21,12 +21,15 @@
 //! A register that provably holds a scalar when it is cleared (its last
 //! write is a literal, arithmetic, a comparison) owns nothing that could
 //! have a destructor, so it is left alone: clearing it would only cost an
-//! instruction, inside a loop on every round. The same goes for a copy of a
-//! variable that the expression does not assign (`$i < $n` reads `$n` into
-//! a register): the variable still holds the value, so releasing the copy
-//! frees nothing. (A function the expression calls could still change the
-//! variable through a PHP reference; the copy then lives until its register
-//! is reused or the statement-end clear, a rare and short delay.)
+//! instruction, inside a loop on every round.
+//!
+//! Inside a statement the same goes for a copy of a variable that the
+//! expression does not assign (`f($n + 1)` reads `$n` into a register): the
+//! variable still holds the value, and the end of the statement clears the
+//! copy. A condition has no such end. In `if ($c ?? null) { $c = null; }`
+//! the copy of `$c` would keep the object alive in the body, so the copies
+//! are cleared too. Most of them are gone by then: a later pass lets the
+//! instruction read the variable itself, and with that drops the clear.
 
 mod owned_values;
 
@@ -36,7 +39,7 @@ use std::ops::Range;
 use phera_bytecode::Reg;
 
 use crate::Compiler;
-use crate::ir::Instruction;
+use crate::ir::{Instruction, PlaceScope};
 use owned_values::Expression;
 
 /// The temporaries of one expression: the registers allocated and the
@@ -56,6 +59,17 @@ impl Temporaries {
     fn instructions(&self) -> Range<usize> {
         self.instructions.0..self.instructions.1
     }
+}
+
+/// What to do with a register that holds a copy of a variable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalCopies {
+    /// The variable owns the value, and the end of the statement comes soon.
+    Keep,
+    /// Nothing else clears the copy before other code runs.
+    Clear,
+    /// As `Clear`, and also what an inner call released on its own path.
+    ClearAgain,
 }
 
 /// Where an expression's temporaries begin; see
@@ -101,7 +115,7 @@ impl Compiler<'_> {
         result: Reg,
         line: usize,
     ) {
-        self.release_call_operands_impl(start, result, line, false);
+        self.release_call_operands_impl(start, result, line, LocalCopies::Keep);
     }
 
     /// A guarded arm hands its slots back without extending the join's
@@ -113,7 +127,7 @@ impl Compiler<'_> {
         result: Reg,
         line: usize,
     ) {
-        self.release_call_operands_impl(start, result, line, true);
+        self.release_call_operands_impl(start, result, line, LocalCopies::ClearAgain);
     }
 
     fn release_call_operands_impl(
@@ -121,12 +135,12 @@ impl Compiler<'_> {
         start: TemporariesStart,
         result: Reg,
         line: usize,
-        clear_local_copies: bool,
+        local_copies: LocalCopies,
     ) {
         let operands = self.temporaries_since(start);
         // A sibling operand may have handed a register back without
         // clearing it, so one this call never writes may own something.
-        for register in self.owning(&operands, Some(result), false, clear_local_copies) {
+        for register in self.owning(&operands, Some(result), false, local_copies) {
             self.emit(Instruction::Clear { register }, line);
             self.released.insert(register.0);
         }
@@ -148,24 +162,65 @@ impl Compiler<'_> {
         }
         // What an earlier operand left in a register that this one never
         // writes is not this one's to release.
-        for register in self.owning(&operands, None, true, false) {
+        for register in self.owning(&operands, None, true, LocalCopies::Keep) {
             self.emit(Instruction::Clear { register }, line);
             self.released.insert(register.0);
         }
     }
 
-    /// Clears the temporaries of an expression that has been used (a loop
-    /// subject). A branch calls this on each way out.
-    pub(crate) fn clear_owning_temporaries(&mut self, temporaries: &Temporaries, line: usize) {
-        let owning = self.owning_temporaries(temporaries);
+    /// Clears what an operand of `&&` or `||`, or the condition of `?:`, was
+    /// computed from, once it is decided: PHP frees it before what follows.
+    /// Only what this operand wrote; the end of the statement or condition
+    /// clears the rest.
+    pub(crate) fn release_decided(&mut self, temporaries: &Temporaries, line: usize) {
+        let owning = self.owning(temporaries, None, true, LocalCopies::Keep);
         self.clear_registers(&owning, line);
     }
 
-    /// The temporaries of a used expression that may own an object. For a
-    /// statement with many ways out (a `switch` with a body per case), it
-    /// is found once and cleared on each with [`Self::clear_registers`].
+    /// Clears the temporaries of a part of a statement that no other clear
+    /// follows: the step of a `for`, or a `foreach` that ends. A branch calls
+    /// this on each way out.
+    pub(crate) fn clear_owning_temporaries(&mut self, temporaries: &Temporaries, line: usize) {
+        let owning = self.loop_owning_temporaries(temporaries);
+        self.clear_registers(&owning, line);
+    }
+
+    /// The temporaries of a part of a statement that no other clear follows.
+    pub(crate) fn loop_owning_temporaries(&self, temporaries: &Temporaries) -> Vec<Reg> {
+        self.owning(temporaries, None, false, LocalCopies::Clear)
+    }
+
+    /// Clears what the subject of a `foreach` was computed from, before the
+    /// loop starts.
+    pub(crate) fn release_all_but(&mut self, operands: &Temporaries, subject: Reg, line: usize) {
+        for register in self.owning(operands, Some(subject), true, LocalCopies::Clear) {
+            self.emit(Instruction::Clear { register }, line);
+            self.released.insert(register.0);
+        }
+    }
+
+    /// The temporaries of a used expression that may own an object. The end
+    /// of the statement clears the copies of variables.
     pub(crate) fn owning_temporaries(&self, temporaries: &Temporaries) -> Vec<Reg> {
-        self.owning(temporaries, None, false, false)
+        self.owning(temporaries, None, false, LocalCopies::Keep)
+    }
+
+    /// Whether `register`, which holds the result of the expression compiled
+    /// since `start`, may be the only owner of an object, or hold a copy of a
+    /// variable that the program could empty before the statement ends.
+    pub(crate) fn result_may_own(&mut self, start: TemporariesStart, register: Reg) -> bool {
+        let temporaries = self.temporaries_since(start);
+        // A later pass lets an instruction read a plain variable itself.
+        if let Some([Instruction::Read { place, .. }]) =
+            self.function.instructions.get(temporaries.instructions())
+            && place.path.is_empty()
+            && matches!(place.scope, PlaceScope::Local)
+            && self.locals.values().any(|local| *local == place.base)
+        {
+            return false;
+        }
+        self.owning(&temporaries, None, true, LocalCopies::Clear)
+            .contains(&register)
     }
 
     pub(crate) fn clear_registers(&mut self, registers: &[Reg], line: usize) {
@@ -183,13 +238,12 @@ impl Compiler<'_> {
     /// owned. So a register a short-circuited path never writes owns
     /// nothing either.
     pub(crate) fn clear_condition_temporaries(&mut self, temporaries: &Temporaries, line: usize) {
-        for register in self.owning(temporaries, None, true, false) {
-            self.emit(Instruction::Clear { register }, line);
-        }
+        let owning = self.condition_owning_temporaries(temporaries);
+        self.clear_registers(&owning, line);
     }
 
     pub(crate) fn condition_owning_temporaries(&self, temporaries: &Temporaries) -> Vec<Reg> {
-        self.owning(temporaries, None, true, false)
+        self.owning(temporaries, None, true, LocalCopies::Clear)
     }
 
     /// `clean_start`: the registers own nothing when the expression begins.
@@ -198,7 +252,7 @@ impl Compiler<'_> {
         temporaries: &Temporaries,
         keep: Option<Reg>,
         clean_start: bool,
-        clear_local_copies: bool,
+        local_copies: LocalCopies,
     ) -> Vec<Reg> {
         let code = self
             .function
@@ -206,7 +260,12 @@ impl Compiler<'_> {
             .get(temporaries.instructions())
             .unwrap_or_default();
         let locals: HashSet<Reg> = self.locals.values().copied().collect();
-        let expression = Expression::new(code, &locals, clean_start, clear_local_copies);
+        let expression = Expression::new(
+            code,
+            &locals,
+            clean_start,
+            local_copies != LocalCopies::Keep,
+        );
         // A register an inner call released was cleared then, and holds
         // nothing until it is allocated again. Skipping those keeps nested
         // calls (`new A(new A(new A(...)))`) from looking at every register
@@ -214,7 +273,7 @@ impl Compiler<'_> {
         temporaries
             .registers()
             .filter(|index| {
-                clear_local_copies
+                local_copies == LocalCopies::ClearAgain
                     || !u16::try_from(*index).is_ok_and(|index| self.released.contains(&index))
             })
             .map(|index| Reg(index as u16))

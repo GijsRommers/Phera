@@ -202,7 +202,6 @@ pub fn aot2_u0_f7_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut i0 = 0i64;
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
-    let mut r3 = Aot2Val::UNDEF;
     if rt.is_switched_off(AOT2_U0_F7.func_id) {
         let t = [];
         if let Some(exit) = enter_off(rt, &AOT2_U0_F7, this, &t) { return exit; }
@@ -270,29 +269,29 @@ pub fn aot2_u0_f7_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
                             Aot2Exit::Return(t38) => t38,
                             exit => break 'x (9, exit)
                         };
-                        r3 = t38;
+                        if !release(rt, r2) {
+                            let _ = release(rt, t38);
+                            break 'q33;
+                        }
+                        r2 = t38;
                         break 'm33;
                     }
                     // declined
-                    r3 = Aot2Val::UNDEF;
-                    let mut t34 = [r3, r2];
-                    let t35 = bridge(rt, &AOT2_U0_F7, 8, this, 7, 1, &[3, 2], &mut t34, &[]);
-                    r3 = t34[0];
+                    let mut t34 = [r2];
+                    let t35 = bridge(rt, &AOT2_U0_F7, 8, this, 7, 1, &[2], &mut t34, &[]);
+                    r2 = t34[0];
                     let t36 = match t35 {
                         Aot2Exit::Return(t36) => t36,
                         exit => break 'x (8, exit)
                     };
                 }
                 let t39 = rt.this_value(this);
-                let t40 = rt.write_prop(t39, 10, r3, 7);
+                let t40 = rt.write_prop(t39, 10, r2, 7);
                 if !t40 {
                     break 'd 10;
                 }
                 if !release(rt, r2) {
                     break 'd 11;
-                }
-                if !release(rt, r3) {
-                    break 'd 12;
                 }
                 break 'b3;
             }
@@ -300,7 +299,7 @@ pub fn aot2_u0_f7_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F7, site, this, exit, &[Aot2Val::raw_int(i0), r1, r2, r3])
+    leave(rt, &AOT2_U0_F7, site, this, exit, &[Aot2Val::raw_int(i0), r1, r2])
 }
 pub fn aot2_u0_f7<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[] = args else { return Aot2Exit::DECLINED };
@@ -310,7 +309,7 @@ static AOT2_U0_F7: Aot2Fn = Aot2Fn {
     func_id: 7,
     frame_flags: 0,
     params: 0,
-    slots: &[0, 1, 2, 3],
+    slots: &[0, 1, 2],
     sites: &[
         Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
         Aot2Site::new(0, 0, 0, 0, 1, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
@@ -320,20 +319,17 @@ static AOT2_U0_F7: Aot2Fn = Aot2Fn {
         Aot2Site::new(14, 0, 4, 0, 2, 1, SlotMask::low(0x0), SlotMask::low(0x0)),
         Aot2Site::new(17, 0, 0, 0, 3, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
         Aot2Site::new(5, 0, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
-        Aot2Site::new(6, 0, 0, 0, 4, 0, SlotMask::low(0xc), SlotMask::low(0x0)),
-        Aot2Site::new(6, 0, 0, 0, 5, 0, SlotMask::low(0x4), SlotMask::low(0x0)),
-        Aot2Site::new(7, 0, 0, 0, 4, 0, SlotMask::low(0xc), SlotMask::low(0x0)),
-        Aot2Site::new(8, 0, 0, 0, 4, 0, SlotMask::low(0xc), SlotMask::low(0x0)),
-        Aot2Site::new(8, 0, 0, 0, 6, 0, SlotMask::low(0x8), SlotMask::low(0x0)),
+        Aot2Site::new(6, 0, 0, 0, 4, 0, SlotMask::low(0x4), SlotMask::low(0x0)),
+        Aot2Site::new(6, 0, 0, 0, 4, 0, SlotMask::low(0x4), SlotMask::low(0x0)),
+        Aot2Site::new(7, 0, 0, 0, 4, 0, SlotMask::low(0x4), SlotMask::low(0x0)),
+        Aot2Site::new(8, 0, 0, 0, 4, 0, SlotMask::low(0x4), SlotMask::low(0x0)),
     ],
     reps: &[
         RepSet { boxed: SlotMask::low(0x0), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x2), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x0), int: SlotMask::low(0x1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x0), int: SlotMask::low(0x2), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0xc), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x4), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
-        RepSet { boxed: SlotMask::low(0x8), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
     pending: &[&[], &[PendingCall { init_pc: 11, receiver: PendingValue::None, args: &[PendingValue::Copy(0)] }]],
     statics: &[],

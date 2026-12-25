@@ -256,18 +256,27 @@ fn retarget(
     use Instruction as I;
     let reads_operands_first = matches!(producer, I::Binary { .. } | I::BinaryInt { .. });
     let mut reads_local = false;
+    let mut reads_temporary = false;
     let mut writes_temporary = false;
     let mut writes_local = false;
     let known = crate::passes::operand_regs::visit(
         function,
         producer,
-        |read| reads_local |= read == local,
+        |read| {
+            reads_local |= read == local;
+            reads_temporary |= read == temporary;
+        },
         |write| {
             writes_temporary |= write == temporary;
             writes_local |= write == local;
         },
     );
     if !known || !writes_temporary || writes_local || (reads_local && !reads_operands_first) {
+        return None;
+    }
+    // `$b = !new A;` replaces its operand, which destroys the `A` before the
+    // assignment lets go of what `$b` held.
+    if reads_temporary && !reads_operands_first {
         return None;
     }
     let retargeted = match producer {

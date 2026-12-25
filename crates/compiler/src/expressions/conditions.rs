@@ -42,6 +42,107 @@ fn swapped(operator: ast::BinaryOperator) -> ast::BinaryOperator {
     }
 }
 
+/// What becomes of the values that a condition, or one operand of its `&&`
+/// and `||`, was computed from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operand {
+    /// Whoever branches clears them on both ways out.
+    Last,
+    /// Another operand follows: `if (new A && f())` destroys the `A` before
+    /// it calls `f()`. A way out that skips the clear leaves them to whoever
+    /// branches.
+    Before,
+    /// The condition gives a boolean value; nobody clears after it.
+    Consumed,
+}
+
+/// `!`, `&&` and `||`, which hand the condition on to their operands.
+fn is_logical(expression: &ast::Expression) -> bool {
+    matches!(
+        expression.kind,
+        ast::ExpressionKind::Binary {
+            operator: ast::BinaryOperator::And | ast::BinaryOperator::Or,
+            ..
+        } | ast::ExpressionKind::Unary {
+            operator: ast::UnaryOperator::Not,
+            ..
+        }
+    )
+}
+
+/// Whether evaluating `expression` may leave a value that nothing else
+/// holds, as a call or `new` does. A variable keeps its own value, and a
+/// container keeps the element read from it.
+pub(crate) fn makes_a_value(expression: &ast::Expression) -> bool {
+    let mut pending = vec![expression];
+    while let Some(node) = pending.pop() {
+        match &node.kind {
+            ast::ExpressionKind::Literal(_)
+            | ast::ExpressionKind::Name(_)
+            | ast::ExpressionKind::Variable(_)
+            | ast::ExpressionKind::ClassConstant { .. }
+            | ast::ExpressionKind::StaticProperty { .. }
+            | ast::ExpressionKind::MagicConstant(_)
+            | ast::ExpressionKind::Assign { .. }
+            | ast::ExpressionKind::AssignReference { .. }
+            | ast::ExpressionKind::CompoundAssign { .. }
+            | ast::ExpressionKind::IncDec { .. } => {}
+            ast::ExpressionKind::Index { target, .. }
+            | ast::ExpressionKind::Property { target, .. } => pending.push(target),
+            ast::ExpressionKind::Unary { operand, .. }
+            | ast::ExpressionKind::Cast { operand, .. } => pending.push(operand),
+            ast::ExpressionKind::Empty(value) => pending.push(value),
+            ast::ExpressionKind::InstanceOf { value, .. } => pending.push(value),
+            ast::ExpressionKind::Isset(values) => pending.extend(values),
+            ast::ExpressionKind::Binary { left, right, .. } => {
+                pending.push(left);
+                pending.push(right);
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Whether a branch on `expression` reads only variables and literals, so
+/// that it leaves no temporary to free.
+pub(crate) fn leaves_nothing(expression: &ast::Expression) -> bool {
+    let mut pending = vec![expression];
+    while let Some(node) = pending.pop() {
+        match &node.kind {
+            ast::ExpressionKind::Literal(_) | ast::ExpressionKind::Variable(_) => {}
+            ast::ExpressionKind::Unary {
+                operator: ast::UnaryOperator::Not,
+                operand,
+            } => pending.push(operand),
+            ast::ExpressionKind::Binary {
+                operator,
+                left,
+                right,
+            } if is_comparison(*operator)
+                || matches!(operator, ast::BinaryOperator::And | ast::BinaryOperator::Or) =>
+            {
+                pending.push(left);
+                pending.push(right);
+            }
+            ast::ExpressionKind::Binary {
+                operator:
+                    ast::BinaryOperator::Modulo
+                    | ast::BinaryOperator::Subtract
+                    | ast::BinaryOperator::Multiply
+                    | ast::BinaryOperator::BitwiseAnd,
+                left,
+                right,
+            } => {
+                pending.push(left);
+                pending.push(right);
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 impl Compiler<'_> {
     /// Compile `expression` as the jumps that decide a branch. Every returned
     /// patch position jumps to the caller's target when the expression's
@@ -54,7 +155,7 @@ impl Compiler<'_> {
         when: bool,
         line: usize,
     ) -> Result<Vec<usize>, CompileError> {
-        self.compile_condition_impl(expression, when, line, false)
+        self.compile_condition_impl(expression, when, line, Operand::Last)
     }
 
     pub(super) fn compile_consumed_condition(
@@ -63,7 +164,7 @@ impl Compiler<'_> {
         when: bool,
         line: usize,
     ) -> Result<Vec<usize>, CompileError> {
-        self.compile_condition_impl(expression, when, line, true)
+        self.compile_condition_impl(expression, when, line, Operand::Consumed)
     }
 
     fn compile_condition_impl(
@@ -71,8 +172,31 @@ impl Compiler<'_> {
         expression: &ast::Expression,
         when: bool,
         line: usize,
-        consume: bool,
+        role: Operand,
     ) -> Result<Vec<usize>, CompileError> {
+        if role == Operand::Last || is_logical(expression) || !makes_a_value(expression) {
+            return self.compile_decision(expression, when, line, role);
+        }
+        let start = self.temporaries_start();
+        let patches = self.compile_decision(expression, when, line, role)?;
+        let temporaries = self.temporaries_since(start);
+        self.release_decided(&temporaries, line);
+        Ok(patches)
+    }
+
+    fn compile_decision(
+        &mut self,
+        expression: &ast::Expression,
+        when: bool,
+        line: usize,
+        role: Operand,
+    ) -> Result<Vec<usize>, CompileError> {
+        // What the left operand of `&&` or `||` made dies before the right
+        // one runs.
+        let before = match role {
+            Operand::Consumed => Operand::Consumed,
+            Operand::Before | Operand::Last => Operand::Before,
+        };
         match &expression.kind {
             ast::ExpressionKind::Binary {
                 operator,
@@ -82,29 +206,28 @@ impl Compiler<'_> {
                 ast::BinaryOperator::And => {
                     if when {
                         // Jump when both operands hold: a false left one ends it.
-                        let left = self.compile_condition_impl(left, false, line, consume)?;
-                        let right = self.compile_condition_impl(right, true, line, consume)?;
+                        let left = self.compile_condition_impl(left, false, line, before)?;
+                        let right = self.compile_condition_impl(right, true, line, role)?;
                         let after = self.position();
                         for patch in left {
                             self.patch(patch, after);
                         }
                         Ok(right)
                     } else {
-                        let mut patches =
-                            self.compile_condition_impl(left, false, line, consume)?;
-                        patches.extend(self.compile_condition_impl(right, false, line, consume)?);
+                        let mut patches = self.compile_condition_impl(left, false, line, before)?;
+                        patches.extend(self.compile_condition_impl(right, false, line, role)?);
                         Ok(patches)
                     }
                 }
                 ast::BinaryOperator::Or => {
                     if when {
-                        let mut patches = self.compile_condition_impl(left, true, line, consume)?;
-                        patches.extend(self.compile_condition_impl(right, true, line, consume)?);
+                        let mut patches = self.compile_condition_impl(left, true, line, before)?;
+                        patches.extend(self.compile_condition_impl(right, true, line, role)?);
                         Ok(patches)
                     } else {
                         // Jump when neither holds: a true left one ends it.
-                        let left = self.compile_condition_impl(left, true, line, consume)?;
-                        let right = self.compile_condition_impl(right, false, line, consume)?;
+                        let left = self.compile_condition_impl(left, true, line, before)?;
+                        let right = self.compile_condition_impl(right, false, line, role)?;
                         let after = self.position();
                         for patch in left {
                             self.patch(patch, after);
@@ -113,8 +236,8 @@ impl Compiler<'_> {
                     }
                 }
                 ast::BinaryOperator::NullCoalesce => {
-                    if consume {
-                        self.compile_value_condition(expression, when, line, true)
+                    if role == Operand::Consumed {
+                        self.compile_value_condition(expression, when, line, role)
                     } else {
                         self.compile_coalesce_condition(left, right, when, line)
                     }
@@ -125,18 +248,18 @@ impl Compiler<'_> {
                 {
                     self.compile_comparison(*operator, left, right, when, line)
                 }
-                _ => self.compile_value_condition(expression, when, line, consume),
+                _ => self.compile_value_condition(expression, when, line, role),
             },
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Not,
                 operand,
-            } => self.compile_condition_impl(operand, !when, line, consume),
+            } => self.compile_condition_impl(operand, !when, line, role),
             ast::ExpressionKind::InstanceOf { value, class } => {
                 self.compile_instanceof_condition(value, class, when, line)
             }
             ast::ExpressionKind::Isset(values) => self.compile_isset_condition(values, when, line),
             ast::ExpressionKind::Empty(value) => self.compile_empty_condition(value, when, line),
-            _ => self.compile_value_condition(expression, when, line, consume),
+            _ => self.compile_value_condition(expression, when, line, role),
         }
     }
 
@@ -147,7 +270,7 @@ impl Compiler<'_> {
         expression: &ast::Expression,
         when: bool,
         line: usize,
-        consume: bool,
+        role: Operand,
     ) -> Result<Vec<usize>, CompileError> {
         if let Some(patches) = self.compile_builtin_condition(expression, when, line)? {
             return Ok(patches);
@@ -165,7 +288,7 @@ impl Compiler<'_> {
                 variable_line,
             )]);
         } else {
-            let start = consume.then(|| self.temporaries_start());
+            let start = (role == Operand::Consumed).then(|| self.temporaries_start());
             let value = self.compile_expression(expression)?;
             if let Some(start) = start {
                 let temporaries = self.temporaries_since(start);

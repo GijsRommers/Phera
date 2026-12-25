@@ -211,6 +211,9 @@ impl Compiler<'_> {
         let line = self.lines.line(expression.span.start);
         let mut node = expression;
         let mut postfix = Vec::new();
+        // PHP evaluates every key before it fetches the first level, and a
+        // variable is read by its fetch: `$a[$i][$i = 2]` is `$a[2][2]`.
+        let mut variables = Vec::new();
         while let ast::ExpressionKind::Index { target, .. }
         | ast::ExpressionKind::Property { target, .. } = &node.kind
         {
@@ -305,6 +308,7 @@ impl Compiler<'_> {
                                 | PlaceScope::NamedStaticProperty { .. }
                         ))
                 {
+                    self.read_deferred_indexes(&std::mem::take(&mut variables));
                     let base = self.emit_path_read(place, fetch_line)?;
                     place = Place {
                         base,
@@ -314,39 +318,44 @@ impl Compiler<'_> {
                 }
                 fetch_line = access_line;
             }
-            let step = match &access.kind {
-                ast::ExpressionKind::Index { index, .. } => match index {
-                    Some(index) => {
-                        if let Access::Assignment(indexes) = &mut usage
-                            && matches!(
-                                index.kind,
-                                ast::ExpressionKind::Variable(ast::Variable::Named(_))
-                            )
-                        {
-                            let source = self.readable_place(index)?;
-                            if source.scope == PlaceScope::Local && source.path.is_empty() {
-                                let destination = self.allocate_register()?;
-                                indexes.push(DeferredIndex {
-                                    source,
-                                    destination,
-                                    line: self.lines.line(index.span.start),
-                                });
-                                Step::Index(destination)
-                            } else {
-                                Step::Index(self.compile_expression(index)?)
-                            }
-                        } else {
-                            Step::Index(self.compile_expression(index)?)
-                        }
+            let (key, step): (_, fn(Reg) -> Step) = match &access.kind {
+                ast::ExpressionKind::Index {
+                    index: Some(index), ..
+                } => (Some(&**index), Step::Index),
+                ast::ExpressionKind::Property {
+                    name: ast::MemberName::Expression(name),
+                    ..
+                } => (Some(&**name), Step::DynamicProperty),
+                _ => (None, Step::Index),
+            };
+            let step = match (key, &access.kind) {
+                (Some(key), _) => {
+                    let deferred = match &mut usage {
+                        Access::Assignment(indexes) => &mut **indexes,
+                        Access::Place | Access::Read => &mut variables,
+                    };
+                    if self.compiled_variable(key)?.is_some() && place.scope != PlaceScope::Globals
+                    {
+                        let source = self.readable_place(key)?;
+                        let destination = self.allocate_register()?;
+                        deferred.push(DeferredIndex {
+                            source,
+                            destination,
+                            line: self.lines.line(key.span.start),
+                        });
+                        step(destination)
+                    } else {
+                        step(self.compile_expression(key)?)
                     }
-                    None => Step::Append,
-                },
-                ast::ExpressionKind::Property { name, .. } => match name {
-                    ast::MemberName::Identifier(name) => Step::Property(name.name.clone()),
-                    ast::MemberName::Expression(name) => {
-                        Step::DynamicProperty(self.compile_expression(name)?)
-                    }
-                },
+                }
+                (None, ast::ExpressionKind::Index { .. }) => Step::Append,
+                (
+                    None,
+                    ast::ExpressionKind::Property {
+                        name: ast::MemberName::Identifier(name),
+                        ..
+                    },
+                ) => Step::Property(name.name.clone()),
                 _ => return Err(self.error("Invalid access path", line)),
             };
             if place.scope == PlaceScope::Globals && place.path.is_empty() {
@@ -359,6 +368,7 @@ impl Compiler<'_> {
                 place.path.push(step);
             }
         }
+        self.read_deferred_indexes(&variables);
         Ok((place, fetch_line))
     }
 }

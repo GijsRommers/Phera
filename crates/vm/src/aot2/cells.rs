@@ -87,6 +87,14 @@ impl Heap {
         if !storable(self, array, keys) {
             return false;
         }
+        // The value may be read through the same reference, and the array then
+        // goes in itself, which the interpreter tells from a copy.
+        let mut temp = Value::Null;
+        match (self.view(value, &mut temp), array) {
+            (Value::Array(value), Some(array)) if std::ptr::eq(&**value, array) => return false,
+            (Value::Null, None) => return false,
+            _ => {}
+        }
         if array.is_none() {
             *content = Value::Array(PhpArray::empty_rc());
         }

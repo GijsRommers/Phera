@@ -25,13 +25,7 @@ impl Compiler<'_> {
         self.block(body, DeclarationTiming::AtExecution)?;
         let continue_at = self.position();
         self.fresh_temporaries();
-        let mark = self.temporaries_start();
-        let back = self.compile_condition(condition, true, line)?;
-        let condition = self.temporaries_since(mark);
-        for patch in &back {
-            self.patch(*patch, start);
-        }
-        self.clear_condition_temporaries(&condition, line);
+        self.compile_loop_test(&[], condition, start, line)?;
         self.loop_end(continue_at);
 
         Ok(())
@@ -75,33 +69,9 @@ impl Compiler<'_> {
             let cond_start = self.position();
             self.patch(jump_to_cond, cond_start);
             self.fresh_temporaries();
-            let mark = self.temporaries_start();
             // Only the last condition controls the loop; earlier ones still run.
-            for expression in condition.iter().take(condition.len().saturating_sub(1)) {
-                self.compile_unused_expression(expression)?;
-            }
-            let back = self.compile_condition(last_condition, true, line)?;
-            let conditions = self.temporaries_since(mark);
-            let owning = self.condition_owning_temporaries(&conditions);
-            if owning.is_empty() {
-                for patch in &back {
-                    self.patch(*patch, body_start);
-                }
-            } else {
-                for &register in &owning {
-                    self.emit(Instruction::Clear { register }, line);
-                }
-                let exit_jump = self.emit(Instruction::Jump(Target(0)), line);
-                let taken_clear = self.position();
-                for patch in &back {
-                    self.patch(*patch, taken_clear);
-                }
-                for &register in &owning {
-                    self.emit(Instruction::Clear { register }, line);
-                }
-                self.emit(Instruction::Jump(Target(body_start)), line);
-                self.patch(exit_jump, self.position());
-            }
+            let unused = &condition[..condition.len() - 1];
+            self.compile_loop_test(unused, last_condition, body_start, line)?;
             self.loop_end(continue_at);
             return Ok(());
         }
@@ -124,6 +94,40 @@ impl Compiler<'_> {
         self.emit(Instruction::Jump(Target(start)), line);
         self.loop_end(continue_at);
 
+        Ok(())
+    }
+
+    /// The test at the bottom of a loop: jump back to `start` when `condition`
+    /// holds, and free what it was computed from on both ways.
+    pub(super) fn compile_loop_test(
+        &mut self,
+        unused: &[ast::Expression],
+        condition: &ast::Expression,
+        start: usize,
+        line: usize,
+    ) -> Result<(), CompileError> {
+        let mark = self.temporaries_start();
+        for expression in unused {
+            self.compile_unused_expression(expression)?;
+        }
+        let back = self.compile_condition(condition, true, line)?;
+        let temporaries = self.temporaries_since(mark);
+        let owning = self.condition_owning_temporaries(&temporaries);
+        if owning.is_empty() {
+            for patch in &back {
+                self.patch(*patch, start);
+            }
+            return Ok(());
+        }
+        self.clear_registers(&owning, line);
+        let exit_jump = self.emit(Instruction::Jump(Target(0)), line);
+        let taken_clear = self.position();
+        for patch in &back {
+            self.patch(*patch, taken_clear);
+        }
+        self.clear_registers(&owning, line);
+        self.emit(Instruction::Jump(Target(start)), line);
+        self.patch(exit_jump, self.position());
         Ok(())
     }
 
@@ -158,11 +162,14 @@ impl Compiler<'_> {
         }) {
             return Err(self.error("jump out of a finally block is disallowed", line));
         }
-        let leaves_target = is_break
-            || matches!(
-                self.loops[at].cleanup,
-                Some(super::exits::LoopCleanup::Switch(_))
-            );
+        let targets_switch = matches!(
+            self.loops[at].cleanup,
+            Some(super::exits::LoopCleanup::Switch(_))
+        );
+        if targets_switch && !is_break {
+            self.warn_continue_of_switch(depth, at, line);
+        }
+        let leaves_target = is_break || targets_switch;
         let retained = super::exits::ExitDepth {
             loops: if leaves_target { at } else { at + 1 },
             finally_blocks: self
@@ -189,6 +196,30 @@ impl Compiler<'_> {
         }
 
         Ok(())
+    }
+
+    /// `continue` in a `switch` ends it as `break` does, which PHP warns about
+    /// while it compiles. It suggests one more level when there is one.
+    fn warn_continue_of_switch(&self, depth: usize, at: usize, line: usize) {
+        let levels = match depth {
+            1 => String::new(),
+            _ => format!(" {depth}"),
+        };
+        let mut message =
+            format!("\"continue{levels}\" targeting switch is equivalent to \"break{levels}\"");
+        if at > 0 {
+            message.push_str(&format!(
+                ". Did you mean to use \"continue {}\"?",
+                depth + 1
+            ));
+        }
+        self.compile_diagnostics
+            .borrow_mut()
+            .push(phera_source::CompileDiagnostic {
+                kind: phera_source::CompileDiagnosticKind::HandledWarning,
+                message,
+                line,
+            });
     }
 
     /// Return a reference only when the function declaration requires one.

@@ -153,13 +153,18 @@ impl Vm {
                 // PHP reads the right side first, so when both are
                 // undefined its warning comes first.
                 let right = self.read_local(src);
-                let left = self.read_local(local);
+                let missing = self.is_missing_operand(local);
+                let mut left = self.read_local(local);
+                let same = self.is_same_variable(local, src);
                 // An "Undefined variable" warning reaches the script's error
                 // handler before the result is stored. The handler may unset
                 // or assign the variable; the result still replaces it.
                 if !self.error_handlers.pending.is_empty()
                     && let Err(thrown) = self.drain_error_handlers().await
                 {
+                    if missing {
+                        self.set(local, Value::Null);
+                    }
                     // Only the variable was read: PHP goes on with null.
                     let quiet = &mut phera_value::NoDiagnostics;
                     if let Ok(value) = crate::ops::binary(op, &left, &right, quiet) {
@@ -167,6 +172,19 @@ impl Vm {
                     }
                     return Err(thrown);
                 }
+                // The read made the variable null, which is what it stays
+                // when the operator throws.
+                if missing {
+                    self.set(local, Value::Null);
+                }
+                // `$a .= $a` converts the array or object once.
+                let right = if same && op == phera_bytecode::BinaryOp::Concat {
+                    left = Value::String(self.stringify_value(&left).await?);
+                    self.settle_diagnostics().await?;
+                    left.clone()
+                } else {
+                    right
+                };
                 let value = match self.settled_binary(op, left, right).await {
                     Ok(value) => value,
                     Err(error) => {

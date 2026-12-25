@@ -283,8 +283,14 @@ impl Vm {
                 return self.assign_path(path, src);
             }
             I::AssignPathFromLocal { path, src, dst } => {
+                let place = self.path(path)?;
+                if self.is_assigned_late(&place, src)? {
+                    self.assign_late(&place, src)?;
+                    let value = self.read_defined_local(src).unwrap_or_default();
+                    self.set(dst, value);
+                    return Ok(None);
+                }
                 let handled = if let Some(value) = self.read_defined_local(src) {
-                    let place = self.path(path)?;
                     if self.assign_property_site(&place, &value, Some((src, dst)))? {
                         true
                     } else if place.has_properties()?

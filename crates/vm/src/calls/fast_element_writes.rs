@@ -17,6 +17,7 @@
 //! The element's old value is let go of here, so the guarded loop (some
 //! object has a destructor due) leaves these writes to the VM.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{PathBase, PathId, Reg, Step as PathStep};
@@ -41,6 +42,39 @@ impl Keys {
 }
 
 impl Machine<'_> {
+    /// Whether an array that a write through `path` changes is the one in the
+    /// reference `cell`: `$a['k'] = $b` with `$b = &$a` puts the array in
+    /// itself, which is for the VM.
+    #[cold]
+    fn changes_array_of(
+        &self,
+        position: Position,
+        path: PathId,
+        cell: &Rc<RefCell<Value>>,
+    ) -> bool {
+        let function = self.code.function(position.frame.function);
+        let Some(path) = function.paths.get(path.index()) else {
+            return false;
+        };
+        let PathBase::Register(root) = path.base else {
+            return false;
+        };
+        let Some(Some(root)) = self
+            .registers
+            .stored_at(position.frame.base() + root.index())
+        else {
+            return false;
+        };
+        let Some(keys) = self.write_keys(position, &path.steps) else {
+            return false;
+        };
+        let levels = match (keys.target, keys.as_slice()) {
+            (Target::Last, [levels @ .., _]) | (Target::Append, levels) => levels,
+            (Target::Last, []) => return false,
+        };
+        leads_through(root, levels, cell)
+    }
+
     /// `AssignPath`, or with `result` `AssignPathFromLocal`, of an array
     /// element.
     #[inline(never)]
@@ -62,7 +96,13 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let value = match self.registers.one(base + source.index()).as_slice() {
-            [Some(value)] => duplicate(&value.deref()),
+            [Some(Value::Reference(cell))] => match &*cell.borrow() {
+                Value::Array(_) if self.changes_array_of(position, path, cell) => {
+                    return Step::Slow;
+                }
+                value => duplicate(value),
+            },
+            [Some(value)] => duplicate(value),
             _ => return Step::Slow,
         };
         let Some(path_body) = self
@@ -189,6 +229,25 @@ impl Machine<'_> {
             *slot = self.array_key(position, *register)?;
         }
         Some(keys)
+    }
+}
+
+/// Whether `value`, or an array found in it at the first of `levels`, at the
+/// second in that one and so on, is held by the reference `cell`.
+fn leads_through(value: &Value, levels: &[ArrayKey], cell: &Rc<RefCell<Value>>) -> bool {
+    match value {
+        Value::Reference(held) => {
+            Rc::ptr_eq(held, cell)
+                || held
+                    .try_borrow()
+                    .is_ok_and(|value| leads_through(&value, levels, cell))
+        }
+        Value::Array(array) => levels.split_first().is_some_and(|(key, levels)| {
+            array
+                .get(key)
+                .is_some_and(|value| leads_through(value, levels, cell))
+        }),
+        _ => false,
     }
 }
 

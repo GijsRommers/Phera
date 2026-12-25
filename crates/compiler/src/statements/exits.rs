@@ -40,7 +40,8 @@ pub(crate) enum LoopCleanup {
         owned: crate::expressions::operand_release::Temporaries,
         subject: Option<Reg>,
     },
-    Switch(Reg),
+    /// The subject, unless it is a variable.
+    Switch(Option<Reg>),
 }
 
 impl Compiler<'_> {
@@ -88,8 +89,10 @@ impl Compiler<'_> {
                 self.emit(Instruction::IterEnd(iterator), line);
                 self.clear_foreach_temporaries(&owned, subject, line);
             }
-            LoopCleanup::Switch(register) => {
-                self.emit(Instruction::Clear { register }, line);
+            LoopCleanup::Switch(subject) => {
+                if let Some(register) = subject {
+                    self.emit(Instruction::Clear { register }, line);
+                }
             }
         }
         record(ExitScope::Loop(index), start..self.position());

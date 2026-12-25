@@ -941,6 +941,7 @@ fn encode_compile_diagnostic(
         match diag.kind {
             CompileDiagnosticKind::Warning => 0,
             CompileDiagnosticKind::Deprecated => 1,
+            CompileDiagnosticKind::HandledWarning => 2,
         },
     );
     write_str_id(out, strings.intern_str(&diag.message)?);

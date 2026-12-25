@@ -605,7 +605,7 @@ pub fn aot2_u0_f14_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             if !release(rt, r1) {
                 break 'd 2;
             }
-            f0 = f0 * f2;
+            f0 = f2 * f0;
             return Aot2Exit::Return(Aot2Val::float(f0));
         }
     };
