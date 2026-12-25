@@ -18,7 +18,7 @@ use crate::code_table::FunctionIndex;
 use super::{exception, flags, source_info, visibility_bits};
 
 impl Vm {
-    pub(super) fn reflection_function(
+    pub(crate) fn reflection_function(
         &self,
         target: &FunctionTarget,
     ) -> Result<FunctionInfo, NativeError> {

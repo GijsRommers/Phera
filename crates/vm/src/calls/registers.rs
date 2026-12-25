@@ -2,7 +2,7 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
-use phera_value::{ObjectIds, Value};
+use phera_value::{ObjectIds, PhpArray, Value};
 
 use crate::Vm;
 
@@ -246,6 +246,17 @@ impl Registers {
             drop(value);
         }
         self.top = start;
+    }
+    /// Puts argument lists at the end of the window that is about to be
+    /// released: PHP lets go of those after the function's variables and
+    /// before `$this` ([`super::frame_extras::FrameExtras::take_outliving`]).
+    #[inline]
+    pub(crate) fn keep_past_locals(&mut self, lists: [Option<std::rc::Rc<PhpArray>>; 2]) {
+        for collected in lists.into_iter().flatten() {
+            let end = self.top;
+            self.grow_to(end + 1);
+            self.put_empty(end, Value::Array(collected));
+        }
     }
     /// Takes the values of a frame out, the first one to release last.
     pub(crate) fn take_frame(&mut self, start: usize, base: usize) -> Vec<Value> {

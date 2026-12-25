@@ -19,6 +19,19 @@ impl Vm {
         object: Rc<Object>,
         arguments: impl IntoIterator<Item = Value> + 'a,
     ) -> LocalFuture<'a, NativeResult> {
+        self.invoke_magic_method_from(ArgumentOrigin::Callback, method, called, object, arguments)
+    }
+
+    /// [`Self::invoke_magic_method`] with `origin` as what passes the
+    /// arguments: it decides how a declared type takes them.
+    pub(crate) fn invoke_magic_method_from<'a>(
+        &'a mut self,
+        origin: ArgumentOrigin,
+        method: Rc<Method>,
+        called: Rc<Class>,
+        object: Rc<Object>,
+        arguments: impl IntoIterator<Item = Value> + 'a,
+    ) -> LocalFuture<'a, NativeResult> {
         let Some(scope) = self.classes.get(&method.declaring) else {
             return Box::pin(std::future::ready(Err(internal_error!(
                 "magic method scope"
@@ -39,6 +52,6 @@ impl Vm {
                 },
             },
         };
-        Box::pin(self.invoke_callable_origin(callee, arguments, ArgumentOrigin::Callback))
+        Box::pin(self.invoke_callable_origin(callee, arguments, origin))
     }
 }

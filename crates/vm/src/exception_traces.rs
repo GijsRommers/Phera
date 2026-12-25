@@ -147,7 +147,7 @@ impl Vm {
     }
 
     /// Whether a built-in that is running at `depth` called what runs above.
-    fn in_native_callback(&self, depth: usize) -> bool {
+    pub(crate) fn in_native_callback(&self, depth: usize) -> bool {
         self.native_callback_sites
             .last()
             .is_some_and(|site| site.boundary == depth)
@@ -165,7 +165,11 @@ impl Vm {
             .is_some_and(|site| site.boundary == depth);
         let callback = self.in_native_callback(depth);
         let from_shutdown = self.request_end.shutting_down && depth == 1;
-        let internal = warning || callback || from_shutdown || has_native_caller(&callee);
+        let internal = warning
+            || callback
+            || from_shutdown
+            || has_native_caller(&callee)
+            || callee.extras.invoked.is_some();
         depth
             .checked_sub(1)
             .and_then(|caller| self.frame_at(caller))
@@ -219,6 +223,12 @@ impl Vm {
             // At the end of the request PHP calls destructors from no code
             // at all: "[internal function]".
             let from_shutdown = self.request_end.shutting_down && depth == 1;
+            // A generator runs without the call that made it.
+            let invoked = callee
+                .extras
+                .invoked
+                .clone()
+                .filter(|_| !callee.function().is_generator);
             let internal = warning || callback.is_some() || suspended_native || from_shutdown;
             let include_parent =
                 depth > 1 && caller.is_some_and(|caller| caller.function_id().is_none());
@@ -288,13 +298,45 @@ impl Vm {
             } else {
                 let _ = trace.push(Value::from(entry.into_array()));
             }
-            if !internal {
+            if !internal && invoked.is_none() {
                 continue;
             }
             if trace.len() >= limit {
                 break;
             }
-            if warning && let Some(site) = self.error_handlers.warning_site.as_ref() {
+            if let Some(invoked) = invoked
+                && let Some(callee) = self.frame_at(depth)
+            {
+                let sent = || {
+                    let mut sent = PhpArray::with_capacity(invoked.len());
+                    for (key, value) in invoked.iter() {
+                        sent.insert(key, value.deref().clone());
+                    }
+                    sent
+                };
+                let caller = depth.checked_sub(1).and_then(|index| self.frame_at(index));
+                let location = caller
+                    .filter(|_| !internal)
+                    .map(|frame| (frame.unit().file.as_str(), frame.line()));
+                append_native(
+                    &mut trace,
+                    "Closure->__invoke",
+                    location,
+                    arguments.then(|| Value::from(sent())),
+                    callee.closure().filter(|_| objects),
+                );
+            } else if warning
+                && let Some(site) = self.error_handlers.warning_site.as_ref()
+                // `array_filter($list, function (&$x) { ... })` warns while
+                // it calls back: its site there is its one frame.
+                && !callbacks
+                    .checked_sub(1)
+                    .and_then(|index| self.native_callback_sites.get(index))
+                    .is_some_and(|callback| {
+                        callback.boundary == depth
+                            && callback.native.name() == Some(&site.native.name)
+                    })
+            {
                 let location = (!self.in_native_callback(depth))
                     .then_some((site.location.file.as_str(), site.location.line));
                 append_native(

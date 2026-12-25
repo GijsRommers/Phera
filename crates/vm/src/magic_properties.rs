@@ -10,6 +10,7 @@ use phera_value::{ArrayKey, Object, Value, to_bool};
 
 use crate::Vm;
 use crate::access_mode::Missing;
+use crate::calls::callback_binding::ArgumentOrigin;
 use crate::classes::property_hooks::HookRead;
 use crate::classes::{Class, Method};
 use crate::code_table::FunctionIndex;
@@ -256,8 +257,16 @@ impl Vm {
             name: key,
             hook,
         });
+        // `function __set($name, int $value)`: the file with the assignment
+        // says whether `'5'` will do, and the error names its line. A
+        // built-in that writes the property has neither.
+        let origin = match self.in_native_callback(self.call_stack.depth()) {
+            true => ArgumentOrigin::Callback,
+            false => ArgumentOrigin::Php,
+        };
         let result = self
-            .invoke_magic_method(
+            .invoke_magic_method_from(
+                origin,
                 method,
                 class,
                 object,

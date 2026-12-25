@@ -170,6 +170,7 @@ impl Vm {
                 enum_cases,
                 native_callback_sites: Vec::new(),
                 debug_objects: self.debug_objects.clone(),
+                resolving_callback: false,
                 property_guards: Vec::new(),
                 unset_typed_properties,
                 extension_values,

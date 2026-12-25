@@ -142,7 +142,10 @@ impl Vm {
                 .and_then(|magic| magic.call_static.clone())
         {
             if class.kind == ClassKind::Trait {
+                // PHP warns for a callback as well here.
+                let callback = std::mem::take(&mut self.resolving_callback);
                 self.deprecate_static_trait_method(&class, name);
+                self.resolving_callback = callback;
             }
             (class.clone(), method, None)
         } else {

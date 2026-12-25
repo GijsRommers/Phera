@@ -111,6 +111,7 @@ impl DeferredTrace {
         for caller in stack {
             // Includes/eval and suspended native calls have their own trace entries.
             if callee.function_id().is_none()
+                || callee.extras.invoked.is_some()
                 || callee
                     .extras
                     .property_hook

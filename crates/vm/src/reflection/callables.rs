@@ -204,7 +204,10 @@ impl Vm {
                         let value = statics
                             .as_ref()
                             .and_then(|statics| statics.get(&(index as u16)))
-                            .map_or(Value::Null, |value| value.deref().clone());
+                            .map(|value| value.deref().clone())
+                            .unwrap_or_else(|| {
+                                self.code.first_static_value(function, index as u16)
+                            });
                         values.insert(ArrayKey::str(unit.names[name.index()].as_str()), value);
                     }
                     return Ok(Value::from(values));
@@ -223,7 +226,8 @@ impl Vm {
                 let value = self
                     .static_variables
                     .get(&key)
-                    .map_or(Value::Null, |value| value.deref().clone());
+                    .map(|value| value.deref().clone())
+                    .unwrap_or_else(|| self.code.first_static_value(function, index as u16));
                 values.insert(ArrayKey::str(unit.names[name.index()].as_str()), value);
             }
         }
@@ -270,14 +274,14 @@ impl crate::code_table::CodeTable {
         {
             let key = ArrayKey::str(unit.names[name.index()].as_str());
             if let Some(value) = value {
-                values.insert(key, value.deref().clone());
+                values.insert(key, value.clone());
             }
         }
         values
     }
 }
 
-pub(super) fn function_of(target: &CallTarget) -> Option<FunctionIndex> {
+pub(crate) fn function_of(target: &CallTarget) -> Option<FunctionIndex> {
     match target {
         CallTarget::User(function) => Some(*function),
         CallTarget::Method { method, .. } => method_function(method),

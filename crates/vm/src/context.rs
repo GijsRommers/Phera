@@ -494,6 +494,12 @@ impl Context for Vm {
                 phera_extension_api::PropertyView::Snapshot(std::rc::Rc::new(properties)),
             )));
         }
+        if purpose == PropertyPurpose::Debug && object.class.name() == "Closure" {
+            let view = self
+                .closure_dump(&object)
+                .map(|shown| PropertyView::DebugInfo(std::rc::Rc::new(shown.unwrap_or_default())));
+            return Box::pin(std::future::ready(view));
+        }
         if purpose == phera_extension_api::PropertyPurpose::Debug && self.has_debug_info(&object) {
             return self.debug_properties(object, function, arguments);
         }
