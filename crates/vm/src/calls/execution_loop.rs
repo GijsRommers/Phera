@@ -1129,7 +1129,7 @@ impl<'a> Machine<'a> {
             }
             Instruction::NameArgument { .. } => {
                 let name = Position {
-                    ip: ip - 1,
+                    ip: position.ip - 1,
                     ..position
                 };
                 self.continue_wide::<GUARDED>(name, self.runs_lean())
