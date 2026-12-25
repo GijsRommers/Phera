@@ -2052,7 +2052,7 @@ pub(crate) fn materialize_pending_news<const DUE: bool>(
                 }
                 if pending.arg_count > 0 {
                     call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                    call.flags.insert(CallFlags::STRING_ARGUMENT);
+                    call.flags.insert(CallFlags::CODE_ARGUMENT);
                 }
                 stack.push_call(call, None);
             }

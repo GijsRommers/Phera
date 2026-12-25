@@ -528,7 +528,7 @@ impl Vm {
         }
         match self.enter_prepared_call(None) {
             Ok(CallEntry::Php) => self.run_callee((stop, start), None, None),
-            Ok(CallEntry::ConvertStrings) => {
+            Ok(CallEntry::PrepareArguments) => {
                 self.suspend((stop, start), Ok(BatchExit::BindCall(destination)))
             }
             Ok(CallEntry::Native) => {
@@ -593,7 +593,7 @@ impl Vm {
                 self.after_native(place, result, destination)
             }
             Ok(CallEntry::Php) => self.run_callee(place, None, None),
-            Ok(CallEntry::ConvertStrings) => {
+            Ok(CallEntry::PrepareArguments) => {
                 self.suspend(place, Ok(BatchExit::BindCall(destination)))
             }
             Err(error) => self.run_callee(place, Some(Err(error)), None),

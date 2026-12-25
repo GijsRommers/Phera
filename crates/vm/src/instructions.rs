@@ -184,7 +184,7 @@ impl Vm {
                 return Ok(exit);
             }
             I::CheckType { local, ty } => {
-                if self.default_needs_text(local, ty) {
+                if self.default_needs_code(local, ty) {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
                 self.check_local_type(local, ty)?;
@@ -351,7 +351,7 @@ impl Vm {
             }
 
             I::CheckReturn { source } => {
-                if self.return_string_coercion_needed(&self.raw_local(source)) {
+                if self.return_needs_code(&self.raw_local(source)) {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
                 self.check_return_register(source)?;
@@ -487,7 +487,7 @@ impl Vm {
                 }
             }
             CallEntry::Native => return self.call_native(destination),
-            CallEntry::ConvertStrings => Some(BatchExit::BindCall(destination)),
+            CallEntry::PrepareArguments => Some(BatchExit::BindCall(destination)),
         })
     }
 
@@ -502,7 +502,7 @@ impl Vm {
         let Some(value) = self.read_defined_local(source) else {
             return Ok(Some(BatchExit::Instruction(instruction)));
         };
-        if value.is_object() && self.return_string_coercion_needed(&value) {
+        if self.return_needs_code(&value) {
             return Ok(Some(BatchExit::Instruction(instruction)));
         }
         Ok(self.return_value(value, stop)?.map(BatchExit::Returned))

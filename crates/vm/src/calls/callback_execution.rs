@@ -103,8 +103,8 @@ impl Vm {
         }
         let stop = self.call_stack.depth();
         let mut entered = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None));
-        if matches!(entered, Ok(CallEntry::ConvertStrings)) {
-            self.coerce_call_strings(origin).await?;
+        if matches!(entered, Ok(CallEntry::PrepareArguments)) {
+            self.prepare_call_arguments(origin).await?;
             entered = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None));
         }
         match entered {
@@ -135,7 +135,9 @@ impl Vm {
                 }
                 result
             }
-            Ok(CallEntry::ConvertStrings) => Err(internal_error!("unchecked callback strings")),
+            Ok(CallEntry::PrepareArguments) => {
+                Err(internal_error!("unprepared callback arguments"))
+            }
             Err(error) => {
                 self.handle_exception(error, stop)?;
                 Err(internal_error!("callback error escaped boundary"))

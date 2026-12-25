@@ -61,17 +61,17 @@ impl Vm {
         }
     }
 
-    /// Whether the default of a `string` parameter is an object that
-    /// converts, which runs its `__toString()`.
-    pub(crate) fn default_needs_text(&self, local: Reg, ty: TypeId) -> bool {
+    /// Whether the check of a default runs PHP code: the `__toString()` of an
+    /// object for a `string`, or the autoloader for a callable's class.
+    pub(crate) fn default_needs_code(&self, local: Reg, ty: TypeId) -> bool {
         let value = self.get(local);
-        value.is_object()
-            && self
-                .current()
-                .and_then(|frame| frame.unit().types.get(ty.index()))
-                .is_some_and(|declared| {
-                    self.needs_string_coercion(&value, declared, self.checking_of_defaults())
-                })
+        self.current()
+            .and_then(|frame| frame.unit().types.get(ty.index()))
+            .is_some_and(|declared| {
+                crate::types::check_may_run_code(&value, declared)
+                    && (self.needs_string_coercion(&value, declared, self.checking_of_defaults())
+                        || self.needs_callable_class(&value, declared))
+            })
     }
 
     fn checking_of_defaults(&self) -> types::TypeChecking {

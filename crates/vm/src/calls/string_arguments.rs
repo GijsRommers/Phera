@@ -1,5 +1,6 @@
 //! The weak call `accept_string($object)` casts the object after argument
 //! evaluation and before the callee starts, using the ordinary call window.
+//! `accept_callable(['Lazy', 'go'])` loads the class at the same point.
 
 use phera_extension_api::{NativeError, Param, ParamType};
 use phera_value::Value;
@@ -15,35 +16,40 @@ use crate::exception_traces::materialize_trace_arguments;
 use crate::sensitive_parameters::is_sensitive_at;
 
 impl Vm {
+    /// Whether the check of an argument has to run PHP code before the call
+    /// can start (see [`crate::types::check_may_run_code`]).
     #[cold]
-    pub(super) fn deferred_string_coercion(&self, origin: ArgumentOrigin) -> bool {
+    pub(super) fn arguments_need_code(&self, origin: ArgumentOrigin) -> bool {
         let Ok(view) = CallView::top(&self.code, &self.call_stack) else {
             return false;
         };
-        if self.call_is_strict(origin, view.call.flags) {
-            return false;
-        }
+        let checking = self.call_is_strict(origin, view.call.flags).into();
         let parameters = view.parameters();
         let slots = view.slots();
         (0..view.call.sent as usize).any(|index| {
-            let ty = parameters.receiving(index).and_then(|parameter| parameters.ty(parameter));
-let operand = self.registers.one(slots.slot(index));
-            let value = operand.as_slice()[0].as_ref();
-            matches!((ty, value), (Some(ty), Some(value)) if self.needs_string_coercion(value, ty, crate::types::TypeChecking::Coerce))
+            let operand = self.registers.one(slots.slot(index));
+            parameters
+                .receiving(index)
+                .and_then(|parameter| parameters.ty(parameter))
+                .zip(operand.as_slice()[0].as_ref())
+                .is_some_and(|(ty, value)| {
+                    self.needs_string_coercion(value, ty, checking)
+                        || self.needs_callable_class(value, ty)
+                })
         })
     }
 
-    pub(crate) fn coerce_call_strings(
+    pub(crate) fn prepare_call_arguments(
         &mut self,
         origin: ArgumentOrigin,
     ) -> phera_extension_api::LocalFuture<'_, Result<(), NativeError>> {
-        Box::pin(self.convert_window_arguments(origin))
+        Box::pin(self.run_argument_code(origin))
     }
 
-    async fn convert_window_arguments(
-        &mut self,
-        origin: ArgumentOrigin,
-    ) -> Result<(), NativeError> {
+    /// Converts the objects sent for a `string` and loads the classes of the
+    /// callables, in the order of the parameters. An argument that does not
+    /// pass its check ends this: PHP looks at no later one.
+    async fn run_argument_code(&mut self, origin: ArgumentOrigin) -> Result<(), NativeError> {
         let view = CallView::top(&self.code, &self.call_stack)?;
         let call = view.call;
         let PreparedCallee::Php(function) = call.callee else {
@@ -56,10 +62,15 @@ let operand = self.registers.one(slots.slot(index));
         } else {
             origin
         };
-        self.call_stack
-            .top_call_mut()?
-            .flags
-            .remove(CallFlags::STRING_ARGUMENT);
+        let checking = self.call_is_strict(origin, call.flags).into();
+        let flags = &mut self.call_stack.top_call_mut()?.flags;
+        flags.remove(CallFlags::CODE_ARGUMENT);
+        // PHP reports this before it checks any argument.
+        if self.parameter_left_open(function, &call, slots).is_some() {
+            return Ok(());
+        }
+        let flags = &mut self.call_stack.top_call_mut()?.flags;
+        flags.insert(CallFlags::CHECKED_ONCE);
         for index in 0..count {
             let parameters = CallView::top(&self.code, &self.call_stack)?.parameters();
             let Some(parameter) = parameters.receiving(index) else {
@@ -72,24 +83,31 @@ let operand = self.registers.one(slots.slot(index));
                 }
                 continue;
             };
-            let convertible = parameters.ty(parameter).is_some_and(|ty| {
-                self.needs_string_coercion(&value, ty, crate::types::TypeChecking::Coerce)
-            });
-            let value = if convertible {
+            let ty = parameters.ty(parameter);
+            let text = ty.is_some_and(|ty| self.needs_string_coercion(&value, ty, checking));
+            let class = ty.is_some_and(|ty| self.needs_callable_class(&value, ty));
+            let mut value = value;
+            if text || class {
                 let entered = self.entered_function(function, &call, slots, parameter);
                 self.push_native_callback(NativeCaller::Entering(Box::new(entered)));
-                let converted = self.coerce_stringable(value).await;
+                let result = match text {
+                    true => self.coerce_stringable(value.clone()).await,
+                    false => Box::pin(self.autoload_callable(&value))
+                        .await
+                        .map(|()| value),
+                };
                 self.native_callback_sites.pop();
-                converted?
-            } else {
+                value = result?;
+            }
+            if !text {
                 match self.with_argument_origin(origin, |vm| {
                     vm.check_window_argument((function, &call), parameter, index, value)
                 }) {
-                    Ok(value) => value,
+                    Ok(checked) => value = checked,
                     // Normal entry supplies the frame and trace for a parameter error.
                     Err(_) => return Ok(()),
                 }
-            };
+            }
             self.registers.put(slot, value);
         }
         Ok(())
