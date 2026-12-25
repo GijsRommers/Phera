@@ -24,6 +24,7 @@ use phera_bytecode::{
 use phera_value::{Object, SlotRead, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::fast_property_elements::FastKey;
 use crate::calls::frame::Frame;
 use crate::calls::native_signature::{direct_site, site_outcome};
 use crate::calls::php_windows::push_php_call;
@@ -591,10 +592,15 @@ impl Machine<'_> {
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
-        let key = self.array_key_ref(position, key)?;
-        let ty = match key {
-            super::fast_property_elements::FastKey::Int(_) => TypeMask::INT,
-            _ => TypeMask::STRING,
+        // The parameter's type decides, so a bool is not yet the key 0 or 1.
+        let argument = self
+            .registers
+            .value_at(position.frame.base() + key.index())?;
+        let (key, ty) = match argument {
+            Value::Int(integer) => (FastKey::Int(*integer), TypeMask::INT),
+            Value::InternedStr(string) => (FastKey::Interned(string), TypeMask::STRING),
+            Value::String(string) => (FastKey::Str(string), TypeMask::STRING),
+            _ => return None,
         };
         if !accepts.intersects(ty) {
             return None;

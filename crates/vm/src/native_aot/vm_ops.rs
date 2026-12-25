@@ -187,7 +187,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// `UnsetPath`: `unset($this->items[$key])`.
     #[inline(never)]
     pub fn unset_path(&mut self, ip: u32, path: PathId) -> Result<(), CompiledExit> {
-        let step = self.machine.aot_unset_path::<G>(self.position(ip), path);
+        let step = self.machine.aot_unset_path(self.position(ip), path);
         self.finish_plain(ip, step)
     }
 

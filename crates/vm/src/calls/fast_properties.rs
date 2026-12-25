@@ -363,8 +363,12 @@ impl Machine<'_> {
         quiet: bool,
     ) -> Option<Value> {
         let base = position.frame.base();
-        if let [PathStep::DynamicProperty(name_reg)] = steps {
-            return self.read_dynamic_name_prop(position, path_body.base, *name_reg, quiet);
+        if let [PathStep::DynamicProperty(name_reg), rest @ ..] = steps {
+            let value = self.read_dynamic_name_prop(position, path_body.base, *name_reg, quiet)?;
+            return match rest {
+                [] => Some(value),
+                rest => self.walk_array_indices(position, &value, rest, quiet),
+            };
         }
         // Keep a plain intermediate object borrowed until the second slot
         // has been read. Fall through for references and magic properties.

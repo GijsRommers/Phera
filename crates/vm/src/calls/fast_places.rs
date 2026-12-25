@@ -145,14 +145,7 @@ impl Machine<'_> {
     /// `UnsetPath` of an array element. A place that is not there is no
     /// error.
     #[inline(never)]
-    pub(super) fn unset_element_at<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        path: PathId,
-    ) -> Step {
-        if GUARDED {
-            return Step::Slow;
-        }
+    pub(super) fn unset_element_at(&mut self, position: Position, path: PathId) -> Step {
         let Some(path) = self
             .code
             .function(position.frame.function)
@@ -223,10 +216,22 @@ impl Machine<'_> {
     ) -> Option<Value> {
         let Place { root, keys } = self.place(position, path)?;
         match keys {
-            Some(keys) => {
-                let Target::Last = keys.target else {
+            // `$slot = &$this->list[]`: a new element that is null.
+            Some(keys) if matches!(keys.target, Target::Append) => {
+                if creation == Creation::Existing {
                     return None;
-                };
+                }
+                self.in_root(&root, |slot| {
+                    array_at(slot, keys.as_slice(), |array| {
+                        let mut element = Value::Null;
+                        let reference = as_reference(&mut element);
+                        Rc::make_mut(array).push(element).ok()?;
+                        Some(reference)
+                    })
+                    .flatten()
+                })
+            }
+            Some(keys) => {
                 let (last, levels) = keys.as_slice().split_last()?;
                 self.in_root(&root, |slot| {
                     array_at(slot, levels, |array| {
