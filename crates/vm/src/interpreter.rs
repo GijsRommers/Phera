@@ -293,6 +293,15 @@ impl Vm {
                 | I::AssignOpTake { .. }
                 | I::AppendLocal { .. },
             ) => true,
+            // `$a[[]] = $a` copies the value first, in a step of its own.
+            Some(I::AssignPath { path, src } | I::AssignPathFromLocal { path, src, .. })
+                if function
+                    .paths
+                    .get(path.index())
+                    .is_some_and(|place| place.base == PathBase::Register(*src)) =>
+            {
+                false
+            }
             // Each step but the last is an instruction of its own in PHP.
             Some(
                 I::AssignPath { path, .. }

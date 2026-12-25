@@ -1841,7 +1841,7 @@ pub fn aot2_u0_f24_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
     let mut r5 = Aot2Val::UNDEF;
     let mut r6 = Aot2Val::UNDEF;
     let mut r7 = Aot2Val::UNDEF;
-    let mut r12 = Aot2Val::UNDEF;
+    let mut r11 = Aot2Val::UNDEF;
     if rt.is_switched_off(AOT2_U0_F24.func_id) {
         let t = [box_int(rt, a0)];
         if let Some(exit) = enter_off(rt, &AOT2_U0_F24, this, &t) { return exit; }
@@ -1869,8 +1869,8 @@ pub fn aot2_u0_f24_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
                         if t44.declined() {
                             break 'd 1;
                         }
-                        r12 = t44.val();
-                        r6 = r12;
+                        r11 = t44.val();
+                        r6 = r11;
                         if !release(rt, r4) {
                             break 'd 2;
                         }
@@ -1939,8 +1939,8 @@ pub fn aot2_u0_f24_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
                         if t56.declined() {
                             break 'd 12;
                         }
-                        r12 = t56.val();
-                        r6 = r12;
+                        r11 = t56.val();
+                        r6 = r11;
                         if !release(rt, r4) {
                             break 'd 13;
                         }
@@ -4800,7 +4800,7 @@ pub fn aot2_u0_f24_l6<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
     let mut r5 = a5;
     let mut r6 = Aot2Val::UNDEF;
     let mut r7 = Aot2Val::UNDEF;
-    let mut r12 = Aot2Val::UNDEF;
+    let mut r11 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             'l3: loop {
@@ -4809,8 +4809,8 @@ pub fn aot2_u0_f24_l6<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                     if t62.declined() {
                         break 'd 0;
                     }
-                    r12 = t62.val();
-                    r6 = r12;
+                    r11 = t62.val();
+                    r6 = r11;
                     if !release(rt, r4) {
                         break 'd 1;
                     }
@@ -4879,8 +4879,8 @@ pub fn aot2_u0_f24_l6<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                     if t74.declined() {
                         break 'd 11;
                     }
-                    r12 = t74.val();
-                    r6 = r12;
+                    r11 = t74.val();
+                    r6 = r11;
                     if !release(rt, r4) {
                         break 'd 12;
                     }
