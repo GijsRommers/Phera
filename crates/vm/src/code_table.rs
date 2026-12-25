@@ -1402,6 +1402,13 @@ impl CodeTable {
         body(self.unit(function), self.local(function))
     }
 
+    /// The bytecode of the function that `facts` belongs to.
+    #[inline(always)]
+    pub(crate) fn function_of(&self, facts: &FunctionFacts) -> &Function {
+        let unit = &self.units[facts.unit.0 as usize].unit;
+        body(unit, facts.local().map(|local| local as usize))
+    }
+
     /// The function's instructions, which the interpreter loop borrows.
     /// They are read from the function's facts, not through its file, on
     /// every call and return.

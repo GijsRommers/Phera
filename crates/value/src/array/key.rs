@@ -2,6 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use super::PhpArray;
 use crate::error::{Diagnostics, OpError};
 use crate::intern::{InternedStr, StrRef};
 use crate::string::PhpString;
@@ -17,6 +18,72 @@ pub enum ArrayKey {
 }
 
 const _: () = assert!(std::mem::size_of::<ArrayKey>() == 16);
+
+/// A value used as an array key, borrowed from where it
+/// is: looking an element up takes neither a copy of the string nor an
+/// [`ArrayKey`]. A string that is a canonical decimal integer names the
+/// integer key, as PHP has it; the lookups see to that.
+#[derive(Clone, Copy)]
+pub enum KeyRef<'a> {
+    Int(i64),
+    Interned(&'static InternedStr),
+    Str(&'a PhpString),
+}
+
+impl<'a> KeyRef<'a> {
+    /// The key that an integer or a string is, and a bool: 0 or 1, without a
+    /// word (`$array[end($stack)]` of an empty stack). `None` for any other
+    /// value, which PHP converts with a message or refuses.
+    #[inline(always)]
+    pub fn of(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::Int(integer) => Some(Self::Int(*integer)),
+            Value::InternedStr(string) => Some(Self::Interned(string)),
+            Value::String(string) => Some(Self::Str(string)),
+            Value::Boolean(flag) => Some(Self::Int(i64::from(flag.get()))),
+            _ => None,
+        }
+    }
+
+    /// The element of `array` at this key.
+    #[inline]
+    pub fn get(self, array: &PhpArray) -> Option<&Value> {
+        match self {
+            Self::Int(integer) => array.get_int(integer),
+            Self::Interned(string) => array.get_interned(string),
+            Self::Str(string) => array.get_str(string),
+        }
+    }
+
+    /// The element of `array` at this key, to change it in place.
+    #[inline]
+    pub fn get_mut(self, array: &mut PhpArray) -> Option<&mut Value> {
+        match self {
+            Self::Int(integer) => array.get_mut_int(integer),
+            Self::Interned(string) => array.get_mut_interned(string),
+            Self::Str(string) => array.get_mut_str(string),
+        }
+    }
+
+    /// The integer this key names, if it names one.
+    #[inline]
+    pub fn as_int(self) -> Option<i64> {
+        match self {
+            Self::Int(integer) => Some(integer),
+            Self::Interned(string) => string.numeric_key(),
+            Self::Str(string) => numeric_string_key(string.as_bytes()),
+        }
+    }
+
+    /// The key as an array stores it.
+    pub fn to_key(self) -> ArrayKey {
+        match self {
+            Self::Int(integer) => ArrayKey::Int(integer),
+            Self::Interned(string) => string.to_array_key(),
+            Self::Str(string) => ArrayKey::from_string(string.clone()),
+        }
+    }
+}
 
 impl PartialEq for ArrayKey {
     #[inline]

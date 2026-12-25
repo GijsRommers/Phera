@@ -338,7 +338,8 @@ pub(crate) struct PropSite {
     /// flags (`PROP_*`).
     pub(crate) scope_flags: u32,
     /// Declared property slot index in `Properties::slots`; for a
-    /// `PROP_MAGIC` site, the low half of the method's function number.
+    /// `PROP_MAGIC` site, the low half of the method's function number;
+    /// [`PropSite::UNDECLARED`] for a property that no class declares.
     pub(crate) slot: u16,
     /// Allowed built-in `TypeMask` for typed writes; for a `PROP_MAGIC`
     /// site, the high half of the method's function number.
@@ -357,6 +358,12 @@ impl PropSite {
     /// readable nor writable, so every direct read, write and increment
     /// treats it as a miss.
     pub(crate) const PROP_MAGIC: u32 = 1 << 23;
+    /// On a readable or writable site, which shares this bit with
+    /// `PROP_MAGIC`: the path starts at `$this` and the class of the
+    /// running method has the property too, in the same slot. The site then
+    /// holds for `$this` of every class below that one
+    /// ([`ClassHandle::inherits_plain_properties`](phera_value::ClassHandle::inherits_plain_properties)).
+    pub(crate) const PROP_INHERITED: u32 = Self::PROP_MAGIC;
     pub(crate) const PROP_READABLE: u32 = 1 << 24;
     pub(crate) const PROP_QUIET_NULL: u32 = 1 << 25;
     pub(crate) const PROP_WRITABLE: u32 = 1 << 26;
@@ -373,6 +380,16 @@ impl PropSite {
         type_mask: phera_bytecode::TypeMask(0),
     };
 
+    /// Whether the site's class is `object`'s, or one that says the same of
+    /// `$this` (`is_this`) for being below the running method's class.
+    #[inline(always)]
+    pub(crate) fn holds_for(self, object: &phera_value::Object, is_this: bool) -> bool {
+        self.class == SiteRecord::address(&object.class)
+            || is_this
+                && self.scope_flags & Self::PROP_INHERITED != 0
+                && object.class.inherits_plain_properties()
+    }
+
     /// A site that calls `function`, the magic method `hook`, for receivers
     /// of the class at `class` accessed from scope `scope_bits`. The upper
     /// 8 bits, free on such a site, say which method it is.
@@ -388,6 +405,49 @@ impl PropSite {
             slot: function.0 as u16,
             type_mask: phera_bytecode::TypeMask((function.0 >> 16) as u16),
         }
+    }
+
+    /// The slot of a site whose property the class does not declare
+    /// (`$row->name` of a `stdClass`). It has no
+    /// `PROP_*` flag; its type mask says what needs neither a magic method
+    /// nor a message ([`PropSite::READS`], [`PropSite::WRITES`]).
+    pub(crate) const UNDECLARED: u16 = u16::MAX;
+    pub(crate) const READS: u16 = 1;
+    pub(crate) const WRITES: u16 = 2;
+
+    pub(crate) fn undeclared(class: usize, scope_bits: u32, accesses: u16) -> Self {
+        Self {
+            class,
+            scope_flags: scope_bits,
+            slot: Self::UNDECLARED,
+            type_mask: phera_bytecode::TypeMask(accesses),
+        }
+    }
+
+    /// The `class` of a site whose path starts at a static property that it
+    /// names for any called class (not `static::$name`). No class has this
+    /// address. `slot` is the property's storage in the request's
+    /// [`ClassStates`](crate::classes::class_state::ClassStates), the type
+    /// mask what a write may store without a look at the declaration.
+    pub(crate) const STATIC: usize = 1;
+
+    /// Whether this is the site of an undeclared property that `access` can
+    /// reach directly, for an object of the class at `class` in the scope
+    /// `scope_bits`.
+    #[inline(always)]
+    pub(crate) fn is_undeclared(self, class: usize, scope_bits: u32, access: u16) -> bool {
+        self.class == class
+            && self.slot == Self::UNDECLARED
+            && self.scope_flags == scope_bits
+            && self.type_mask.0 & access != 0
+    }
+
+    /// Whether this is a [`PropSite::PROP_MAGIC`] site, not one of a
+    /// property, on which that bit is [`PropSite::PROP_INHERITED`].
+    #[inline(always)]
+    pub(crate) fn is_magic(self) -> bool {
+        self.scope_flags & (Self::PROP_MAGIC | Self::PROP_READABLE | Self::PROP_WRITABLE)
+            == Self::PROP_MAGIC
     }
 
     /// What [`PropSite::scope_flags`] holds above the scope for a site that

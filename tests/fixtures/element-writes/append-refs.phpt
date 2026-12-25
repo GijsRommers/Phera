@@ -1,3 +1,6 @@
+--TEST--
+References to new elements: $x = &$place[]
+--FILE--
 <?php
 // `$x = &$place[]`
 set_error_handler(function ($n, $m, $f, $l) { echo "[$l] $m\n"; return true; });

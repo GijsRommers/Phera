@@ -1,7 +1,7 @@
 //! A deliberately simple Vec-of-pairs oracle, independent of storage and lookup.
 
 use crate::array::storage::Storage;
-use crate::array::{ArrayKey, PhpArray};
+use crate::array::{ArrayKey, KeyRef, PhpArray};
 use crate::value::Value;
 
 #[derive(Default)]
@@ -91,8 +91,21 @@ fn every_lookup_agrees_with_a_plain_list_of_pairs() {
         };
         let operation = random(16);
         match operation {
-            0..=3 => {
+            0..=1 => {
                 array.insert(key.clone(), Value::Int(step));
+                model.insert(key, Value::Int(step));
+            }
+            2..=3 => {
+                let borrowed = match &key {
+                    ArrayKey::Int(integer) => KeyRef::Int(*integer),
+                    ArrayKey::Interned(string) => KeyRef::Interned(string),
+                    ArrayKey::String(string) => KeyRef::Str(string),
+                };
+                let absent = !model.pairs.iter().any(|(stored, _)| *stored == key);
+                let (element, added) = array.element_or_null(borrowed);
+                assert_eq!(added, absent);
+                assert_eq!(element.is_null(), absent);
+                *element = Value::Int(step);
                 model.insert(key, Value::Int(step));
             }
             4..=6 => {

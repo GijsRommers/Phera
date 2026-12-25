@@ -916,6 +916,14 @@ pub enum FetchMode {
     Destructure,
 }
 
+impl FetchMode {
+    /// Whether a missing element or property gives a message.
+    #[inline(always)]
+    pub const fn warns(self) -> bool {
+        matches!(self, Self::Read | Self::Destructure)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IncludeKind {
     Include,

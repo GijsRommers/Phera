@@ -38,8 +38,8 @@ mod tests;
 
 use crate::value::Value;
 pub(crate) use drop::push_owners;
-pub use key::ArrayKey;
 pub(crate) use key::numeric_string_key;
+pub use key::{ArrayKey, KeyRef};
 pub use mutation::{DistinctEntries, MapAddOutcome};
 use std::fmt;
 use std::rc::Rc;

@@ -662,9 +662,6 @@ pub(crate) fn specialize_indexes(function: &mut Function) {
         let Instruction::Fetch { dst, path, mode } = *instruction else {
             continue;
         };
-        if mode == phera_bytecode::FetchMode::Destructure {
-            continue;
-        }
         let Some(definition) = function.paths.get(path.index()) else {
             continue;
         };

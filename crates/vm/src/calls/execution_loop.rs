@@ -31,7 +31,9 @@ use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast::scalar_step_with_reads;
-use crate::fast::{ScalarStep, array_index_step, assign_literal, scalar_step};
+use crate::fast::{
+    ScalarStep, any_index_step, array_index_step, assign_literal, quiet_index_step, scalar_step,
+};
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// How many loop rounds or calls a script may run before it lets other tasks
@@ -618,7 +620,7 @@ impl<'a> Machine<'a> {
                         index,
                         mode,
                         ..
-                    } => array_index_step::<true, _>(dst, base, index, mode, slots),
+                    } => any_index_step::<true, _>(dst, base, index, mode, slots),
                     Instruction::ClearSet { registers } => {
                         crate::fast::clear_set::<true, _>(registers, slots, ip)
                     }
@@ -635,7 +637,7 @@ impl<'a> Machine<'a> {
                         index,
                         mode,
                         ..
-                    } => array_index_step::<false, _>(dst, base, index, mode, slots),
+                    } => any_index_step::<false, _>(dst, base, index, mode, slots),
                     Instruction::ClearSet { registers } => {
                         crate::fast::clear_set::<false, _>(registers, slots, ip)
                     }
@@ -937,7 +939,7 @@ impl<'a> Machine<'a> {
                                         && self.echo.is_some())
                                     .then_some((position.frame.function, self.property_references)),
                                     previous,
-                                    slots,
+                                    &mut slots.lend(),
                                 )
                             };
                         }
@@ -952,6 +954,19 @@ impl<'a> Machine<'a> {
                             );
                             match scalar {
                                 ScalarStep::Fallback => match *instruction {
+                                    // The plain read is by far the most common.
+                                    Instruction::FetchIndex {
+                                        dst,
+                                        base,
+                                        index,
+                                        mode: phera_bytecode::FetchMode::Read,
+                                        ..
+                                    } => array_index_step::<GUARDED, _>(
+                                        dst,
+                                        base,
+                                        index,
+                                        slots.lend(),
+                                    ),
                                     // Stay in the scalar loop for a proven global binding.
                                     // The guard must run before any argument side effects.
                                     Instruction::GuardBuiltin { .. } => {
@@ -973,14 +988,32 @@ impl<'a> Machine<'a> {
                                         }
                                         ScalarStep::Complete
                                     }
+                                    // `isset()`, `??` and `empty()`, with the
+                                    // test after them.
                                     Instruction::FetchIndex {
                                         dst,
                                         base,
                                         index,
                                         mode,
                                         ..
+                                    } if !mode.warns() => {
+                                        let operands = (dst, base, index);
+                                        let (step, next) = quiet_index_step::<GUARDED, _>(
+                                            operands,
+                                            stream,
+                                            slots.lend(),
+                                            ip,
+                                        );
+                                        ip = next;
+                                        step
+                                    }
+                                    Instruction::FetchIndex {
+                                        dst, base, index, ..
                                     } => array_index_step::<GUARDED, _>(
-                                        dst, base, index, mode, slots,
+                                        dst,
+                                        base,
+                                        index,
+                                        slots.lend(),
                                     ),
                                     _ => ScalarStep::Fallback,
                                 },
@@ -1477,7 +1510,7 @@ impl<'a> Machine<'a> {
                         index,
                         mode,
                         ..
-                    } => array_index_step::<GUARDED, _>(dst, base, index, mode, slots),
+                    } => any_index_step::<GUARDED, _>(dst, base, index, mode, slots),
                     _ => ScalarStep::Fallback,
                 },
                 complete => complete,
@@ -1910,6 +1943,21 @@ impl<'a> Machine<'a> {
                 dst,
                 ..
             } => self.call_native_direct::<GUARDED>(position, facts, function, (args, count), dst),
+            Instruction::AssignPath { .. }
+            | Instruction::AssignPathFromLocal { .. }
+            | Instruction::AssignOpPath { .. }
+            | Instruction::IncDecPath { .. }
+            | Instruction::UnsetPath { .. } => {
+                self.write_place::<GUARDED>(instruction, position, facts)
+            }
+            Instruction::NewArray { .. }
+            | Instruction::ArraySet { .. }
+            | Instruction::ArrayPush { .. } => {
+                self.work = *work;
+                let step = self.build_array::<GUARDED>(instruction, position, facts);
+                *work = self.work;
+                step
+            }
             // The value operators (`crate::fast_values`), straight to their
             // own out-of-line step.
             Instruction::Binary { .. }
@@ -1924,9 +1972,6 @@ impl<'a> Machine<'a> {
             | Instruction::Cast { .. }
             | Instruction::JumpIfNull { .. }
             | Instruction::JumpIfNotNull { .. }
-            | Instruction::NewArray { .. }
-            | Instruction::ArraySet { .. }
-            | Instruction::ArrayPush { .. }
             | Instruction::ArrayKeyExists { .. } => {
                 self.work = *work;
                 let step = self.value_step::<GUARDED>(instruction, position);
@@ -1945,11 +1990,6 @@ impl<'a> Machine<'a> {
             | Instruction::BuiltinFrame { .. }
             | Instruction::Capture { .. }
             | Instruction::InLiteralArray { .. }
-            | Instruction::AssignPath { .. }
-            | Instruction::AssignPathFromLocal { .. }
-            | Instruction::AssignOpPath { .. }
-            | Instruction::IncDecPath { .. }
-            | Instruction::UnsetPath { .. }
             | Instruction::FetchClassName { .. }
             | Instruction::FetchClassConstant { .. }
             | Instruction::InstanceOf { .. }

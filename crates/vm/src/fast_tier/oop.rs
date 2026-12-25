@@ -240,7 +240,7 @@ pub(crate) fn fill_prop_site_fast(
     let table = class.property_table();
     let key = code.unit_prop_key(function, prop_name);
     let packed = table.resolve(key, scope)?;
-    if !packed.visible_to(scope, classes) || packed.slot() > u16::MAX as usize {
+    if !packed.visible_to(scope, classes) || packed.slot() >= usize::from(PropSite::UNDECLARED) {
         return None;
     }
     let mut flags = scope_bits;

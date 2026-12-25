@@ -10,8 +10,8 @@
 //!
 //! Such a place is a declared property, a static property, or an element
 //! below one of these or below a local variable. [`Machine::place`] finds
-//! what holds it and reads its keys, [`Machine::in_root`] lends the value
-//! the path starts at, and [`array_at`] walks down from there. Each array on
+//! what holds it, [`Machine::in_place`] lends the value the path starts at
+//! and the keys below it, and the walk goes down from there. Each array on
 //! the way is separated from its other owners (copy on write). A reference
 //! on the way is followed, as PHP does: a by-reference call leaves one in
 //! the property it was given. An array can contain itself through one, so
@@ -26,33 +26,34 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{Path, PathBase, PathId, Reg, Step as PathStep};
-use phera_value::{ArrayKey, Object, PhpArray, Value};
+use phera_value::{KeyRef, Object, PhpArray, Value};
 
 use crate::access_mode::Creation;
+use crate::calls::element_write_steps::in_local;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::fast_element_writes::Keys;
+use crate::calls::fast_compound_assignments::Accepts;
 use crate::classes::Class;
 use crate::classes::property_table::{PackedProp, PackedStaticProp};
-use crate::element_writes::Target;
+use crate::element_writes::{Keys, NO_KEYS};
 use crate::reference_holders::ReferenceHolders;
 
 /// What holds the value a path starts at, past its last property.
 enum Root {
-    /// A register of the running frame, by its index in all registers.
-    Local(usize),
+    Local(Reg),
     Property(Rc<Object>, PackedProp),
     Static(PackedStaticProp),
 }
 
-/// Where a path leads: its root, and the elements below that.
-struct Place {
+/// Where a path leads: its root, and the steps below that, all of them
+/// elements. None for the root itself.
+struct Place<'p> {
     root: Root,
-    /// `None` for the root itself.
-    keys: Option<Keys>,
+    below: &'p [PathStep],
 }
 
 impl Machine<'_> {
-    fn place(&self, position: Position, path: &Path) -> Option<Place> {
+    #[inline(always)]
+    fn place<'p>(&self, position: Position, path: &'p Path) -> Option<Place<'p>> {
         let steps = path.steps.as_slice();
         let last_property = steps
             .iter()
@@ -72,9 +73,7 @@ impl Machine<'_> {
                 (Root::Property(object, packed), steps.get(at + 1..)?)
             }
             None => match path.base {
-                PathBase::Register(local) => {
-                    (Root::Local(position.frame.base() + local.index()), steps)
-                }
+                PathBase::Register(local) => (Root::Local(local), steps),
                 PathBase::NamedStaticProperty { .. } => {
                     let packed = self.static_slot(position.frame.function, path, scope, || {
                         self.current_context()?.called_index()
@@ -87,22 +86,16 @@ impl Machine<'_> {
                 _ => return None,
             },
         };
-        let keys = match below {
-            [] => None,
-            below => Some(self.write_keys(position, below)?),
-        };
-        Some(Place { root, keys })
+        Some(Place { root, below })
     }
 
-    /// Lends the slot of `root`, which can hold a reference. `None` for an
-    /// empty one, whose first value is the VM's to give.
-    fn in_root<T>(
-        &mut self,
-        root: &Root,
-        change: impl FnOnce(&mut Value) -> Option<T>,
-    ) -> Option<T> {
+    /// Lends the slot of a property or static property, which can hold a
+    /// reference. `None` for an empty one, whose first value is the VM's to
+    /// give.
+    #[inline(always)]
+    fn in_root<T>(&self, root: &Root, change: impl FnOnce(&mut Value) -> Option<T>) -> Option<T> {
         match root {
-            Root::Local(slot) => change(self.registers.slot_mut_at(*slot)?.as_mut()?),
+            Root::Local(_) => None,
             Root::Property(object, packed) => object
                 .update(|properties| {
                     properties.layout()?;
@@ -120,25 +113,97 @@ impl Machine<'_> {
         }
     }
 
+    /// Lends the root of `place` together with the keys below it.
+    #[inline(always)]
+    fn in_place<T>(
+        &mut self,
+        position: Position,
+        place: &Place<'_>,
+        change: impl FnOnce(&mut Value, &Keys<'_>) -> Option<T>,
+    ) -> Option<T> {
+        match &place.root {
+            Root::Local(local) => {
+                let slots = &mut self.registers.tail_mut(position.frame.base());
+                in_local(slots, *local, place.below, change)
+            }
+            root => {
+                let mut room = NO_KEYS;
+                let keys = self.write_keys(position, place.below, &mut room)?;
+                self.in_root(root, |slot| change(slot, &keys))
+            }
+        }
+    }
+
+    /// Lends the declared property that `path` starts with, and the keys
+    /// below it, when these are all its other steps: `$this->items[$key]`.
+    /// The property comes from the path's site.
+    #[inline(always)]
+    pub(super) fn in_property<T>(
+        &mut self,
+        position: Position,
+        path: PathId,
+        body: &Path,
+        change: impl FnOnce(&mut Value, &Keys<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let [PathStep::Property(_), below @ ..] = body.steps.as_slice() else {
+            return None;
+        };
+        let cell = self
+            .prop_sites_of(position.frame.function)
+            .get(path.index())?;
+        let (object, site) = self.writable_site(position, (path, cell), body)?;
+        let mut room = NO_KEYS;
+        let keys = self.write_keys(position, below, &mut room)?;
+        object
+            .update(|properties| {
+                let slot = properties.slot_entry_mut_fast(usize::from(site.slot))?;
+                change(slot.as_mut()?, &keys)
+            })
+            .flatten()
+    }
+
     /// Stores `value` in the element that `path` names, below a property, a
     /// static property or a reference. What it replaced, for the caller to
     /// release.
+    #[inline(never)]
     pub(super) fn write_element_at(
         &mut self,
         position: Position,
         path: &Path,
         value: &mut Option<Value>,
-    ) -> Option<Option<Value>> {
-        use crate::element_writes::{writable_creating, write_creating};
-        let Place { root, keys } = self.place(position, path)?;
-        let keys = keys?;
-        self.in_root(&root, |slot| {
-            in_array(slot, |array| {
-                if !writable_creating(array, keys.as_slice(), keys.target) {
-                    return None;
-                }
-                write_creating(array, keys.as_slice(), keys.target, value.take()?)
-            })
+    ) -> Option<Value> {
+        let place = self.place(position, path)?;
+        self.in_place(position, &place, |root, keys| keys.write(root, value))
+    }
+
+    /// Changes the value that `path` names, which is there and not a PHP
+    /// reference: a property of an object that a chain leads to, or an
+    /// element below one or below a static property. `change` also gets the
+    /// types the place accepts.
+    #[inline(never)]
+    pub(super) fn change_value_at<T>(
+        &mut self,
+        position: Position,
+        path: &Path,
+        change: impl FnOnce(&mut Value, Accepts) -> Option<T>,
+    ) -> Option<T> {
+        let place = self.place(position, path)?;
+        if !place.below.is_empty() {
+            return self.in_place(position, &place, |root, keys| {
+                keys.change(root, |element| change(element, Accepts::ANY))
+            });
+        }
+        let Root::Property(_, packed) = &place.root else {
+            return None;
+        };
+        let accepts = if packed.is_untyped() {
+            Accepts::ANY
+        } else {
+            Accepts::only(packed.type_mask())
+        };
+        self.in_root(&place.root, |slot| match slot {
+            Value::Reference(_) => None,
+            slot => change(slot, accepts),
         })
     }
 
@@ -146,7 +211,7 @@ impl Machine<'_> {
     /// error.
     #[inline(never)]
     pub(super) fn unset_element_at(&mut self, position: Position, path: PathId) -> Step {
-        let Some(path) = self
+        let Some(body) = self
             .code
             .function(position.frame.function)
             .paths
@@ -154,15 +219,15 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let removed = self.place(position, path).and_then(|place| {
-            let keys = place.keys?;
-            let Target::Last = keys.target else {
-                return None;
-            };
-            let (last, levels) = keys.as_slice().split_last()?;
-            self.in_root(&place.root, |slot| {
-                array_at(slot, levels, |array| Some(Rc::make_mut(array).remove(last)))
+        let remove = |root: &mut Value, keys: &Keys<'_>| {
+            let (last, levels) = keys.split_last()?;
+            array_at(root, levels, |array| {
+                Some(Rc::make_mut(array).remove_ref(last))
             })
+        };
+        let removed = self.in_property(position, path, body, remove).or_else(|| {
+            let place = self.place(position, body)?;
+            self.in_place(position, &place, remove)
         });
         match removed {
             // The array is no longer lent when the value goes.
@@ -214,50 +279,41 @@ impl Machine<'_> {
         path: &Path,
         creation: Creation,
     ) -> Option<Value> {
-        let Place { root, keys } = self.place(position, path)?;
-        match keys {
-            // `$slot = &$this->list[]`: a new element that is null.
-            Some(keys) if matches!(keys.target, Target::Append) => {
-                if creation == Creation::Existing {
-                    return None;
-                }
-                self.in_root(&root, |slot| {
-                    array_at(slot, keys.as_slice(), |array| {
-                        let mut element = Value::Null;
-                        let reference = as_reference(&mut element);
-                        Rc::make_mut(array).push(element).ok()?;
-                        Some(reference)
-                    })
-                    .flatten()
-                })
-            }
-            Some(keys) => {
-                let (last, levels) = keys.as_slice().split_last()?;
-                self.in_root(&root, |slot| {
-                    array_at(slot, levels, |array| {
+        let place = self.place(position, path)?;
+        if !place.below.is_empty() {
+            return self
+                .in_place(position, &place, |root, keys| {
+                    // `$slot = &$this->list[]`: a new element that is null.
+                    if let Some(levels) = keys.before_append() {
                         if creation == Creation::Existing {
-                            array.get(last)?;
+                            return None;
                         }
-                        let array = Rc::make_mut(array);
-                        if let Some(element) = array.get_mut(last) {
-                            return Some(as_reference(element));
+                        return array_at(root, levels, |array| {
+                            let mut element = Value::Null;
+                            let reference = as_reference(&mut element);
+                            Rc::make_mut(array).push(element).ok()?;
+                            Some(reference)
+                        });
+                    }
+                    let (last, levels) = keys.split_last()?;
+                    array_at(root, levels, |array| {
+                        if creation == Creation::Existing {
+                            last.get(array)?;
                         }
-                        let mut element = Value::Null;
-                        let reference = as_reference(&mut element);
-                        array.insert(last.clone(), element);
-                        Some(reference)
+                        let (element, _) = Rc::make_mut(array).element_or_null(last);
+                        Some(as_reference(element))
                     })
-                    .flatten()
                 })
+                .flatten();
+        }
+        let root = &place.root;
+        match root {
+            Root::Local(_) => None,
+            Root::Property(_, packed) if packed.is_untyped() => {
+                self.in_root(root, |slot| Some(as_reference(slot)))
             }
-            None => match &root {
-                Root::Local(_) => None,
-                Root::Property(_, packed) if packed.is_untyped() => {
-                    self.in_root(&root, |slot| Some(as_reference(slot)))
-                }
-                Root::Property(object, packed) => self.typed_property_reference(object, *packed),
-                Root::Static(packed) => self.static_reference(position, path, *packed),
-            },
+            Root::Property(object, packed) => self.typed_property_reference(object, *packed),
+            Root::Static(packed) => self.static_reference(position, path, *packed),
         }
     }
 
@@ -336,25 +392,12 @@ pub(super) fn as_reference(slot: &mut Value) -> Value {
     reference
 }
 
-/// Changes the array that `slot` holds, itself or through a reference. It
-/// stays an array, so no declared type of the reference has to be asked.
-fn in_array<T>(slot: &mut Value, change: impl FnOnce(&mut Rc<PhpArray>) -> Option<T>) -> Option<T> {
-    match slot {
-        Value::Array(array) => change(array),
-        Value::Reference(cell) => match &mut *cell.try_borrow_mut().ok()? {
-            Value::Array(array) => change(array),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Lends the array `keys` lead to from `slot`, all of them elements that are
 /// there. `None` when what is on the way is not for this walk, and
 /// `Some(None)` when there is nothing: an element is missing, or null.
 fn array_at<T>(
     slot: &mut Value,
-    keys: &[ArrayKey],
+    keys: &[KeyRef<'_>],
     change: impl FnOnce(&mut Rc<PhpArray>) -> Option<T>,
 ) -> Option<Option<T>> {
     let (mut cell, mut keys) = match walk(slot, keys)? {
@@ -381,13 +424,13 @@ enum Reached<'a, 'k> {
     Array(&'a mut Rc<PhpArray>),
     Nothing,
     /// A reference, and the keys below it.
-    Reference(Rc<RefCell<Value>>, &'k [ArrayKey]),
+    Reference(Rc<RefCell<Value>>, &'k [KeyRef<'k>]),
 }
 
 /// Follows `keys` through arrays up to the first reference, and separates each
 /// array from its other owners, also when the element turns out to be missing:
 /// PHP does, and an array that contains itself shows it.
-fn walk<'a, 'k>(mut slot: &'a mut Value, mut keys: &'k [ArrayKey]) -> Option<Reached<'a, 'k>> {
+fn walk<'a, 'k>(mut slot: &'a mut Value, mut keys: &'k [KeyRef<'k>]) -> Option<Reached<'a, 'k>> {
     loop {
         let array = match slot {
             Value::Array(array) => array,
@@ -398,7 +441,7 @@ fn walk<'a, 'k>(mut slot: &'a mut Value, mut keys: &'k [ArrayKey]) -> Option<Rea
         let Some((first, rest)) = keys.split_first() else {
             return Some(Reached::Array(array));
         };
-        let Some(element) = Rc::make_mut(array).get_mut(first) else {
+        let Some(element) = first.get_mut(Rc::make_mut(array)) else {
             return Some(Reached::Nothing);
         };
         slot = element;

@@ -24,7 +24,7 @@ pub mod val8;
 mod value;
 mod weak_object;
 
-pub use array::{ArrayKey, DistinctEntries, MapAddOutcome, PhpArray};
+pub use array::{ArrayKey, DistinctEntries, KeyRef, MapAddOutcome, PhpArray};
 pub use attachments::Attachment;
 pub use convert::{
     NumVal, NumericParse, cast_to_bool, float_to_int_cast, float_to_key_int, is_numeric,

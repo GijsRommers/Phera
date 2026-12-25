@@ -1,7 +1,7 @@
 //! `$a[$key]` normalises the key: `$a["5"]` and `$a[5]` are the same entry.
 
 use super::{k, ks};
-use crate::array::{ArrayKey, PhpArray};
+use crate::array::{ArrayKey, KeyRef, PhpArray};
 use crate::error::CollectDiagnostics;
 use crate::intern::InternedStr;
 use crate::object::{ClassHandle, Object};
@@ -116,5 +116,40 @@ fn dynamic_keys_match_borrowed_and_interned_keys_after_mutation() {
         assert!(matches!(array.remove_str(&key), Some(Value::Int(3))));
         assert!(!array.contains_str(&key));
         assert!(matches!(array.get_interned(interned), Some(Value::Int(1))));
+    }
+}
+
+/// `$a["5"]` and `$a[5]` are one element for a borrowed key too, and a key
+/// is found however it and the stored one are held.
+#[test]
+fn borrowed_keys_name_the_same_elements() {
+    let five = PhpString::from("5");
+    let long = "a key that is long enough to be kept on the heap";
+    let text = PhpString::from(long);
+    let interned = InternedStr::try_intern(long.as_bytes()).unwrap();
+    // A list, a scanned map and an indexed one.
+    for filler in [0, 3, 40] {
+        let mut array = PhpArray::from_values((0..6).map(Value::Int), 6);
+        for index in 0..filler {
+            array.insert(ArrayKey::str(format!("filler {index}")), Value::Null);
+        }
+        for key in [
+            KeyRef::Int(5),
+            KeyRef::Str(&five),
+            KeyRef::Interned(InternedStr::try_intern(b"5").unwrap()),
+        ] {
+            assert_eq!(array.element_or_null(key), (&mut Value::Int(5), false));
+        }
+        let before = array.len();
+        assert_eq!(
+            array.element_or_null(KeyRef::Str(&text)),
+            (&mut Value::Null, true)
+        );
+        assert!(!array.element_or_null(KeyRef::Interned(interned)).1);
+        assert_eq!(array.len(), before + 1);
+        assert_eq!(array.remove_ref(KeyRef::Str(&five)), Some(Value::Int(5)));
+        assert!(array.element_or_null(KeyRef::Str(&five)).1);
+        assert_eq!(array.iter().last().unwrap().0, ArrayKey::Int(5));
+        assert_eq!(array.push(Value::Null).unwrap(), ArrayKey::Int(6));
     }
 }

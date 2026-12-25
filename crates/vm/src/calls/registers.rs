@@ -465,20 +465,8 @@ impl Registers {
     /// Keep a numeric-looking string intact until the array lookup. Dynamic
     /// property names use string_at instead and never normalize integer keys.
     #[inline]
-    pub(super) fn array_key_at(
-        &self,
-        index: usize,
-    ) -> Option<super::fast_property_elements::FastKey<'_>> {
-        use super::fast_property_elements::FastKey;
-        let slot = self.slots.get(index)?;
-        match slot.as_ref()? {
-            Value::Int(n) => Some(FastKey::Int(*n)),
-            Value::InternedStr(s) => Some(FastKey::Interned(s)),
-            Value::String(s) => Some(FastKey::Str(s)),
-            // `$array[end($stack)]` of an empty stack: 0 or 1, without a word.
-            Value::Boolean(flag) => Some(FastKey::Int(i64::from(flag.get()))),
-            _ => None,
-        }
+    pub(super) fn array_key_at(&self, index: usize) -> Option<phera_value::KeyRef<'_>> {
+        phera_value::KeyRef::of(self.value_at(index)?)
     }
 
     /// The value in one slot, if there is one.
@@ -560,6 +548,13 @@ impl Registers {
             receiver: None,
         }
     }
+    /// The registers from `base` on, and the receiver before them.
+    #[inline(always)]
+    pub(crate) fn frame_mut(&mut self, base: usize) -> Tail<'_> {
+        let (prefix, slots) = self.slots.split_at_mut(base);
+        let receiver = prefix.last();
+        Tail { slots, receiver }
+    }
     #[inline(always)]
     pub(crate) fn window_at(&mut self, base: usize) -> Option<Window<'_>> {
         let end = base + WINDOW;
@@ -610,6 +605,20 @@ pub(crate) struct Tail<'a, const FIXED: bool = false> {
     receiver: Option<&'a Slot>,
 }
 impl<const FIXED: bool> Tail<'_, FIXED> {
+    /// The same registers, for a function that is not inlined.
+    ///
+    /// The interpreter's innermost loop keeps the address of its window in a
+    /// processor register and knows its length. Were the loop to hand out a
+    /// reference to its own `Tail`, it would have to keep both in memory, and
+    /// every instruction would load them again and check its registers
+    /// against the length.
+    #[inline(always)]
+    pub(crate) fn lend(&mut self) -> Tail<'_, FIXED> {
+        Tail {
+            slots: &mut *self.slots,
+            receiver: self.receiver,
+        }
+    }
     #[inline(always)]
     pub(crate) fn get(&self, index: usize) -> Option<Operand<'_>> {
         self.slots.get(index).map(Operand)
@@ -629,6 +638,19 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
                 .get_disjoint_mut([Self::index(target), Self::index(source)])
                 .ok()?,
         )
+    }
+    /// Two registers at once, the first to change; `None` when they are one.
+    #[inline(always)]
+    pub(crate) fn target_and_source(
+        &mut self,
+        target: Reg,
+        source: Reg,
+    ) -> Option<(&mut Option<Value>, &Option<Value>)> {
+        let [target, source] = self
+            .slots
+            .get_disjoint_mut([Self::index(target), Self::index(source)])
+            .ok()?;
+        Some((target, source))
     }
     pub(crate) fn receiver(&self) -> Option<&Value> {
         self.receiver?.as_ref()

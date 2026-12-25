@@ -37,7 +37,7 @@ use phera_value::{Value, to_bool};
 
 use super::{CompiledExit, NativeAotCtx};
 use crate::fast::{
-    ScalarStep, array_index_step, assign_literal, duplicate, holds_plain, identity_condition,
+    ScalarStep, any_index_step, assign_literal, duplicate, holds_plain, identity_condition,
     integer_arithmetic, integer_condition, owns_heap_values,
 };
 use crate::fast_values::{
@@ -805,7 +805,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         mode: FetchMode,
     ) -> Result<(), CompiledExit> {
         let slots = &mut self.machine.registers.tail_mut(self.base);
-        match array_index_step::<G, _>(dst, base, index, mode, slots) {
+        match any_index_step::<G, _>(dst, base, index, mode, slots) {
             ScalarStep::Complete => Ok(()),
             ScalarStep::Released => self.done(ip),
             ScalarStep::Fallback => {
