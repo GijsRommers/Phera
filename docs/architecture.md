@@ -1803,7 +1803,7 @@ What changed, in structures:
 - A synchronous native function is prepared as its number in a flat `Vec<FunctionEntry>`, with no cloned callee record. Its `Call` runs from the batch loop.
 - `instanceof` of a linked class walks the linked ancestry by pointer, with no name hash.
 - Element writes, appends, compound assignments, `++` of elements, keyed `foreach`, sends of paths by value and integer bitwise operators run in the loop.
-- `array_map`, `array_filter`, `array_reduce` and the user sorts keep their state on a stack in the `CallStack` and run their callbacks as ordinary frames (`calls/native_loops.rs`, `calls/native_sorts.rs`). The callback's return hands the value back through `CallStack::handed_back`.
+- `array_map`, `array_filter`, `array_reduce`, `array_walk`, `array_find` and its like and the user sorts keep their state on a stack in the `CallStack` and run their callbacks as ordinary frames (`calls/native_loops.rs`, `calls/native_sorts.rs`). The callback's return hands the value back through `CallStack::handed_back`.
 - A `ReflectionMethod` made from a class's member list holds `(class, index)` instead of a name. Flag and name getters are direct native methods that the loop runs at their `InitMethodCall`, with no call frame.
 
 Where the Symfony and Doctrine request goes now, from a private counter of loop exits: about 39,000 exits from the interpreter loop per request, at 1,000 to 1,300 machine instructions each (40 to 50M):
@@ -2090,6 +2090,16 @@ cost 2,000 to 10,000 machine instructions. The loop now enters them itself:
   prepares the same call as if it were written out.
 - **`Closure::bind`, `bindTo`, `fromCallable`** and `f(...)`
   (`calls/fast_closures.rs`).
+- **Callbacks of built-ins** (`calls/native_loops.rs`). `array_map`,
+  `array_filter`, `array_reduce`, `array_find`, `array_find_key`, `array_any`,
+  `array_all`, `array_walk`, the user sorts, `call_user_func` and
+  `$closure->call()` are states on a stack in the `CallStack`. When a callback
+  returns, the loop makes the state's next step (`calls/native_loop_steps.rs`)
+  and runs the same frame again with the next arguments
+  (`calls/native_loop_returns.rs`): fifty elements cost one frame. PHP code
+  that is due between two callbacks (the error handler for a warning of the
+  built-in, a destructor of what the callback released) runs first, with the
+  built-in as the innermost frame of a trace; the state is delayed meanwhile.
 
 All of it is out of line, behind a step that has already declined, so a plain
 call does not pay for it. What PHP reports or converts still goes to the VM,

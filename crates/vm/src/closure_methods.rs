@@ -144,6 +144,12 @@ impl Vm {
         };
         let bound = self.allocate_closure(state)?;
         let callee = self.resolve_callable(&Value::Object(bound))?;
+        let site = crate::error_traces::NativeCaller::Method {
+            name: "Closure->call",
+            object,
+            arguments: arguments.clone(),
+            declaration: None,
+        };
         let mut values = phera_value::PhpArray::new();
         for (index, value) in arguments.into_iter().enumerate().skip(1) {
             let name = index
@@ -155,7 +161,10 @@ impl Vm {
                 values.push(value)?;
             }
         }
-        self.invoke_array_callback(callee, &values).await
+        self.push_native_callback(site);
+        let result = self.invoke_array_callback(callee, &values).await;
+        self.native_callback_sites.pop();
+        result
     }
 
     /// Weak native union parameters accept scalar strings, while strict calls reject them.

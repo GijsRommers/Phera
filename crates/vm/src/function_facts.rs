@@ -255,6 +255,11 @@ impl FunctionFacts {
         self.special == 0 && self.parameters <= 64
     }
 
+    /// The same for every parameter but the first.
+    pub(crate) fn takes_values_after_first(&self) -> bool {
+        self.special & !1 == 0 && self.parameters <= 64
+    }
+
     /// Whether parameter `index` is declared and takes a copy of its
     /// argument: it is neither by reference nor variadic.
     pub(crate) fn takes_value(&self, index: usize) -> bool {

@@ -29,3 +29,13 @@ try {
 } catch (Exception $error) {
     echo $error->getMessage(), "\n";
 }
+set_error_handler(function ($number, $message) { echo "<$message>"; return true; });
+echo json_encode(array_map(function ($x) { $o = new Loud(); return [$x, $o]; }, [1])), "\n";
+$rows = [1, 2];
+array_walk($rows, function (&$x, $key, $by) { $x = $x * $by; $loud = new Loud(); }, 3);
+echo json_encode($rows), "\n";
+echo array_find([1, 2, 3], function ($x) { echo $none; return $x > 1; }), "\n";
+echo json_encode(array_filter([new Loud(), 5], function ($x) { $int = is_int($x); return $int; })), "\n";
+echo json_encode(array_any([], fn ($x) => $x)), json_encode(array_all([1, 0], function ($x) { return $x; })), "\n";
+final class Holder { private $value = 7; }
+echo (function ($by) { $product = $this->value * $by; return $product; })->call(new Holder(), 2), "\n";

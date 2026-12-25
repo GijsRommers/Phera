@@ -138,7 +138,13 @@ fn built_ins_go_on_after_their_callbacks() {
     }
     let script = Path::new(FIXTURES).join("callbacks.php");
     let expected = "[2,3,4]\n{\"0\":1,\"2\":3}\n[1,2,3]\n6\na2b4\n-b-a\n\
-        [\"text!\",\"1!\",\"text!\"]\n~~[1,2]\nthrown\n";
+        [\"text!\",\"1!\",\"text!\"]\n~~[1,2]\nthrown\n\
+        ~[[1,{}]]\n\
+        ~~[3,6]\n\
+        <Undefined variable $none><Undefined variable $none>2\n\
+        ~{\"1\":5}\n\
+        falsefalse\n\
+        14\n";
     // Without a stop, and with one in each of the three calls of `$add`.
     for (scenario, stops) in [
         ("run\nstop\n", 0),
