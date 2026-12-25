@@ -169,8 +169,9 @@ pub(crate) struct Machine<'a> {
     /// `global $name`.
     pub(super) globals: &'a crate::globals::Globals,
     pub(super) static_variables: &'a crate::static_variables::StaticVariables,
-    /// The constant table's epoch: which cached constant reads still hold.
-    pub(crate) constant_epoch: u64,
+    /// The request's constants; the table's epoch says which cached constant
+    /// reads still hold.
+    pub(crate) constants: &'a crate::constant_table::ConstantTable,
     /// Borrowed lazily only when `Assign` targets an actual PHP reference,
     /// avoiding a `RefCell::borrow()` on every `run_batch_loop` iteration.
     pub(super) property_references:
@@ -324,7 +325,6 @@ impl Vm {
         // loop for a callback or an attribute (see `Vm::strict_types`).
         let lean = self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php;
         loop {
-            let constant_epoch = self.constants.epoch();
             let mut machine = Machine {
                 code: &self.code,
                 classes: &mut self.classes,
@@ -345,7 +345,7 @@ impl Vm {
                 enum_cases: &self.enum_cases,
                 globals: &self.globals,
                 static_variables: &self.static_variables,
-                constant_epoch,
+                constants: &self.constants,
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
                 property_guards: &mut self.property_guards,
@@ -1829,6 +1829,7 @@ impl<'a> Machine<'a> {
             | Instruction::CheckReturn { .. }
             | Instruction::ReturnChecked { .. }
             | Instruction::MakeClosure { .. }
+            | Instruction::BuiltinFrame { .. }
             | Instruction::Capture { .. }
             | Instruction::InLiteralArray { .. }
             | Instruction::AssignPath { .. }

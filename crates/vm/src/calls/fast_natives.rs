@@ -169,6 +169,51 @@ impl Machine<'_> {
             })
     }
 
+    /// `compact()` in a function, of names that all are defined variables.
+    fn compact_locals(&self, names: &[Option<Value>]) -> Option<Value> {
+        let frame = self.frame_view(*self.stack.frames().last()?);
+        // Code of a file can run in the global scope, which has more
+        // variables than its frame.
+        frame.function_id()?;
+        let mut array = PhpArray::with_capacity_for_key(names.len(), names.first()?.as_ref());
+        for name in names {
+            let name = name.as_ref()?;
+            let text = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+            if text == "this" {
+                return None;
+            }
+            let register = frame.named_register(text)?;
+            let value = self
+                .registers
+                .stored_at(frame.base() + register.index())?
+                .as_ref()?
+                .deref()
+                .clone();
+            let key = match name {
+                Value::InternedStr(name) => phera_value::ArrayKey::Interned(name),
+                Value::String(name) => phera_value::ArrayKey::String(name.clone()),
+                _ => return None,
+            };
+            array.insert(key, value);
+        }
+        Some(Value::from(array))
+    }
+
+    /// The running frame with everything needed to read about it.
+    pub(super) fn frame_view(
+        &self,
+        frame: super::frame::Frame,
+    ) -> super::frame_view::FrameView<'_> {
+        super::frame_view::FrameView {
+            frame,
+            code: self.code,
+            extras: self.stack.current_extras(),
+            called: self.stack.called(self.stack.depth().saturating_sub(1)),
+            registers: self.registers,
+            classes: self.classes,
+        }
+    }
+
     /// The answer of a question about the running call or a callable that
     /// loads no class and raises nothing.
     fn intrinsic_answer(
@@ -177,16 +222,32 @@ impl Machine<'_> {
         window: &[Option<Value>],
     ) -> Option<Value> {
         use crate::intrinsics::Intrinsic;
-        let named_function = |name: &Value| {
+        fn global_name(name: &Value) -> Option<&str> {
             // The general call converts bytes that are not UTF-8 first.
             let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-            (!name.contains(':')).then(|| {
-                let name = name.strip_prefix('\\').unwrap_or(name);
-                self.functions.exists(self.registry, name)
-            })
-        };
+            (!name.contains(':')).then(|| name.strip_prefix('\\').unwrap_or(name))
+        }
+        let named_function =
+            |name: &Value| global_name(name).map(|name| self.functions.exists(self.registry, name));
         match (intrinsic, window) {
+            (Intrinsic::Defined, [Some(name)]) => {
+                let name = global_name(name)?;
+                let defined = self.constants.contains_key(name) || literal_constant(name).is_some();
+                Some(Value::Bool(defined))
+            }
+            // An unknown or deprecated one has something to report.
+            (Intrinsic::Constant, [Some(name)]) => {
+                let name = global_name(name)?;
+                literal_constant(name).or_else(|| {
+                    let constant = self.constants.get(name)?;
+                    constant
+                        .deprecated
+                        .is_none()
+                        .then(|| constant.value.clone())
+                })
+            }
             (Intrinsic::FunctionExists, [Some(name)]) => named_function(name).map(Value::Bool),
+            (Intrinsic::Compact, names) => self.compact_locals(names),
             (Intrinsic::IsCallable, [Some(value)]) => match value {
                 Value::Object(object) if object.class.name() == "Closure" => {
                     Some(Value::Bool(true))
@@ -1203,6 +1264,20 @@ fn clamped_range(len: usize, offset: i64, length: Option<i64>) -> std::ops::Rang
         Some(n) => (start + i128::from(n)).min(len_i),
     };
     (start as usize)..(end as usize)
+}
+
+/// `true`, `false` and `null` in any case, which are no entries of the
+/// constant table.
+fn literal_constant(name: &str) -> Option<Value> {
+    if name.eq_ignore_ascii_case("true") {
+        Some(Value::Bool(true))
+    } else if name.eq_ignore_ascii_case("false") {
+        Some(Value::Bool(false))
+    } else if name.eq_ignore_ascii_case("null") {
+        Some(Value::Null)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
