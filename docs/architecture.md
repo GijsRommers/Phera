@@ -2096,7 +2096,10 @@ cost 2,000 to 10,000 machine instructions. The loop now enters them itself:
   `$closure->call()` are states on a stack in the `CallStack`. When a callback
   returns, the loop makes the state's next step (`calls/native_loop_steps.rs`)
   and runs the same frame again with the next arguments
-  (`calls/native_loop_returns.rs`): fifty elements cost one frame. PHP code
+  (`calls/native_loop_returns.rs`): fifty elements cost one frame, and what
+  does not change between two of them is asked once (`Repeat`). With a closure
+  written in PHP the loop also starts and ends the built-in itself
+  (`calls/native_loop_starts.rs`), as most of these arrays are short. PHP code
   that is due between two callbacks (the error handler for a warning of the
   built-in, a destructor of what the callback released) runs first, with the
   built-in as the innermost frame of a trace; the state is delayed meanwhile.

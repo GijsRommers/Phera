@@ -41,8 +41,10 @@ impl DynamicVariables {
     }
 
     /// Reuse a dynamic scope's name table after releasing its previous invocation's names.
+    #[inline]
     pub(crate) fn reset(&mut self, scope: VariableScope) {
         match (scope, &mut self.names) {
+            (VariableScope::Static, None) => {}
             (VariableScope::Static, _) => self.names = None,
             (VariableScope::Dynamic, Some(names)) => names.values.clear(),
             (VariableScope::Dynamic, None) => *self = Self::new(scope),

@@ -27,6 +27,7 @@ use crate::calls::native_loop_callbacks::{
     DirectLoopEnv, argument_types_fit, enter_loop_target, place_arguments, put_captures,
 };
 use crate::calls::native_loop_steps::{LoopArguments, LoopTurn};
+use crate::calls::native_loops::Repeat;
 use crate::calls::prepared_call::CallKind;
 use crate::closures::ClosureState;
 
@@ -40,6 +41,9 @@ impl Machine<'_> {
         frame: Frame,
         source: Option<Reg>,
     ) -> Step {
+        if let Some(step) = self.repeat_callback::<GUARDED>(frame, source) {
+            return step;
+        }
         let facts = self.code.facts(frame.function);
         let depth = self.stack.depth();
         let function = self.code.function(frame.function);
@@ -108,13 +112,133 @@ impl Machine<'_> {
                 }
                 return self.hand_to_native_loop(LoopTurn::Call(arguments));
             }
-            Ok(None) => LoopTurn::Finished,
-            Err(error) => LoopTurn::Failed(error),
+            Ok(None) => None,
+            Err(error) => Some(LoopTurn::Failed(error)),
         };
         if stays {
             self.drop_callback_frame(frame);
         }
-        self.hand_to_native_loop(turn)
+        match turn {
+            Some(turn) => self.hand_to_native_loop(turn),
+            None => self.finish_loop(),
+        }
+    }
+
+    /// The same for a frame the loop entered itself (see [`Repeat`]). `None`,
+    /// with nothing changed, for what needs the closer look above.
+    #[inline]
+    fn repeat_callback<const GUARDED: bool>(
+        &mut self,
+        frame: Frame,
+        source: Option<Reg>,
+    ) -> Option<Step> {
+        let depth = self.stack.depth();
+        let state = self.stack.native_loops.last()?;
+        let repeat = state.repeat.as_ref()?;
+        let base = repeat.base;
+        if base != frame.base()
+            || (frame.has_side_state()
+                && (frame.has_iterators() || !self.keeps_only_registers(frame, depth)))
+            || (repeat.surplus != 0 && !frame.has_extras())
+            || self.stack.has_calls_from(frame.start())
+        {
+            return None;
+        }
+        let null = Value::Null;
+        let value = match source {
+            Some(source) => match self.registers.stored_at(base + source.index()) {
+                Some(Some(value)) if !value.is_reference() => value,
+                _ => return None,
+            },
+            None => &null,
+        };
+        if repeat.returns.is_some_and(|mask| !return_fits(mask, value))
+            || !state.steps_quietly(depth, value)
+            // The step must not release what has a destructor.
+            || (GUARDED
+                && (!state.walks_one_array()
+                    || matches!(value, Value::Array(_) | Value::Object(_) | Value::Resource(_))
+)) {
+            return None;
+        }
+        let value = match source {
+            Some(source) => self.registers.take(base + source.index()),
+            None => Value::Null,
+        };
+        self.registers.release_locals::<GUARDED>(self.ids, base);
+        if GUARDED && self.ids.has_doomed() {
+            self.drop_callback_frame(frame);
+            return Some(self.hand_to_native_loop(LoopTurn::Returned(value)));
+        }
+        let state = self.stack.native_loops.last_mut()?;
+        let Repeat {
+            parameters,
+            window,
+            surplus,
+            captures,
+            ..
+        } = state.repeat?;
+        let registers = &mut *self.registers;
+        registers.grow_to(base + window + surplus);
+        let step = state.advance_into(value, self.state, |index, argument| {
+            let slot = match index < parameters {
+                true => base + index,
+                false => base + window + index - parameters,
+            };
+            registers.put_empty(slot, argument);
+        });
+        match step {
+            Ok(true) => {
+                if captures {
+                    self.put_captures_again(frame, base + parameters);
+                }
+                if self.spend_work() {
+                    self.publish(0);
+                    return Some(Step::Yield);
+                }
+                Some(Step::Switched(0))
+            }
+            Ok(false) => {
+                self.drop_callback_frame(frame);
+                Some(self.finish_loop())
+            }
+            Err(error) => {
+                self.drop_callback_frame(frame);
+                Some(self.hand_to_native_loop(LoopTurn::Failed(error)))
+            }
+        }
+    }
+
+    /// Remembers what [`Machine::repeat_callback`] need not ask again about
+    /// `frame`, which was just entered.
+    fn remember_repeat(&mut self, frame: Frame, arguments: usize) {
+        let facts = self.code.facts(frame.function);
+        let function = self.code.function(frame.function);
+        if facts.typed_parameters() != 0
+            || facts.local().is_none()
+            || function.is_generator
+            || function.returns_reference
+            || self.code.records_hot()
+        {
+            return;
+        }
+        let captures = frame.kind() == CallKind::Closure
+            && matches!(self.registers.value_at(frame.start()), Some(Value::Object(closure))
+                if closure.native.borrow().as_ref()
+                    .and_then(|state| state.downcast_ref::<ClosureState>())
+                    .is_none_or(|state| !state.captures.is_empty()));
+        let parameters = usize::from(facts.parameters);
+        let repeat = Repeat {
+            base: frame.base(),
+            parameters,
+            window: super::pending::php_window(self.code, frame.function),
+            surplus: arguments.saturating_sub(parameters),
+            returns: facts.return_mask,
+            captures,
+        };
+        if let Some(state) = self.stack.native_loops.last_mut() {
+            state.repeat = Some(repeat);
+        }
     }
 
     /// Whether the side table has nothing of `frame`, at `depth - 1`, that
@@ -131,7 +255,7 @@ impl Machine<'_> {
         self.registers.truncate(frame.start());
     }
 
-    fn hand_to_native_loop(&mut self, turn: LoopTurn) -> Step {
+    pub(super) fn hand_to_native_loop(&mut self, turn: LoopTurn) -> Step {
         self.stack.handed_back = Some(HandedBack::NativeLoop(turn));
         Step::Yield
     }
@@ -183,7 +307,7 @@ impl Machine<'_> {
     }
 
     /// Enters the next callback in a frame of its own.
-    fn enter_next_callback(&mut self, arguments: &mut LoopArguments) -> Option<Frame> {
+    pub(super) fn enter_next_callback(&mut self, arguments: &mut LoopArguments) -> Option<Frame> {
         let mut env = DirectLoopEnv {
             code: self.code,
             classes: self.classes,
@@ -191,6 +315,8 @@ impl Machine<'_> {
             registers: self.registers,
             frame_limit: self.frame_limit,
         };
-        enter_loop_target(&mut env, arguments.as_mut_slice())
+        let frame = enter_loop_target(&mut env, arguments.as_mut_slice())?;
+        self.remember_repeat(frame, arguments.as_mut_slice().len());
+        Some(frame)
     }
 }

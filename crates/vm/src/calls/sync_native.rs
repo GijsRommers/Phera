@@ -14,6 +14,7 @@ use phera_value::Value;
 use super::call_state::CallTarget;
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::BatchExit;
+use super::native_loop_starts::LoopBuiltin;
 use super::native_signature::{exact_types, native_type};
 use super::pending::LinkedFunction;
 use super::prepared_call::PreparedCall;
@@ -535,7 +536,7 @@ impl Vm {
                 CallTarget::Method { .. } => self.call_sync_native_method(call, destination),
                 // Its callbacks run on the frame stack (`calls::native_loops`).
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap) => {
-                    match self.start_array_map(destination)? {
+                    match self.start_native_loop(destination, LoopBuiltin::Map)? {
                         Some(exit) => Ok(exit),
                         None => Ok(Some(BatchExit::NativeCall(destination))),
                     }
@@ -691,19 +692,8 @@ impl Vm {
             return Ok(None);
         }
         // Their callbacks run on the frame stack (`calls::native_loops`).
-        if matches!(
-            entry.name,
-            "array_filter"
-                | "array_reduce"
-                | "usort"
-                | "uasort"
-                | "uksort"
-                | "array_find"
-                | "array_find_key"
-                | "array_any"
-                | "array_all"
-                | "array_walk"
-        ) && let Some(exit) = self.start_native_function_loop(destination, entry)?
+        if let Some(builtin) = LoopBuiltin::of(entry.name)
+            && let Some(exit) = self.start_native_loop(destination, builtin)?
         {
             return Ok(exit);
         }

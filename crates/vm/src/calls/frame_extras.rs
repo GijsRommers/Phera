@@ -191,19 +191,25 @@ impl FrameExtras {
     }
 
     /// Releases what the frame owned, keeping the storage for the next frame
-    /// at this depth.
+    /// at this depth. Most entries hold a magic method's guard or an argument
+    /// count alone, so what owns memory is looked at before it is released.
     pub(crate) fn clear(&mut self) {
         self.called = None;
         self.dynamic.reset(VariableScope::Static);
         self.dynamic_count = None;
-        self.iterators.clear();
+        if !self.iterators.is_empty() {
+            self.iterators.clear();
+        }
         self.arguments = ArgumentFacts::default();
         self.variadic = None;
-        self.property_hook = None;
+        if self.property_hook.is_some() {
+            self.property_hook = None;
+        }
         self.magic_guards = 0;
         self.returns_this = false;
         self.isset = IssetEntry::None;
         self.offset = None;
+        self.refused_at = None;
         self.joined = None;
     }
 }

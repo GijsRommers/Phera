@@ -99,7 +99,7 @@ impl Machine<'_> {
             } => Rc::new(self.method_callee(function, this, called)?),
         };
         let class = self.classes.closure_class()?;
-        let state = callable_state(callee);
+        let state = Box::new(callable_state(callee));
         Some(crate::closures::allocate(self.classes, class, state))
     }
 
@@ -161,7 +161,9 @@ impl Machine<'_> {
             ClosureMethod::Bind | ClosureMethod::BindTo => self
                 .bound_closure(call, operation)
                 .zip(self.classes.closure_class())
-                .map(|(state, class)| crate::closures::allocate(self.classes, class, state)),
+                .map(|(state, class)| {
+                    crate::closures::allocate(self.classes, class, Box::new(state))
+                }),
             ClosureMethod::Construct | ClosureMethod::Call => None,
         };
         match made {

@@ -581,6 +581,25 @@ impl ClassTable {
         object
     }
 
+    /// A new object of a class without properties or a destructor (`Closure`)
+    /// whose native state is `native`.
+    pub(crate) fn allocate_with_native(
+        &mut self,
+        class: Rc<Class>,
+        native: Box<dyn std::any::Any>,
+    ) -> Rc<Object> {
+        if !self.recycled.is_empty() {
+            self.flush_recycled();
+        }
+        let mut object =
+            Object::allocate_with(&self.ids, class, phera_value::Properties::default());
+        object.native = std::cell::RefCell::new(Some(native));
+        let object = Rc::new(object);
+        self.track(&object);
+        self.count_allocation();
+        object
+    }
+
     /// Park a dead `Value::Object` shell (if uniquely owned, no `WeakReference`,
     /// no `WeakMap`, no destructor, no native state) so a subsequent same-class
     /// `new` in Tier 2 can reuse its allocation without `malloc`/`free`.

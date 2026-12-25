@@ -307,6 +307,20 @@ fn try_enter_direct_target(
     }
 }
 
+/// Whether `function` runs as an ordinary frame when a built-in calls it: it
+/// is no generator and takes every parameter by value.
+pub(super) fn by_value_code(code: &CodeTable, function: FunctionIndex) -> bool {
+    !code.function(function).is_generator && code.facts(function).takes_values_only()
+}
+
+/// The same for a function that takes its first parameter by reference and
+/// the others by value.
+pub(super) fn walks_by_reference(code: &CodeTable, function: FunctionIndex) -> bool {
+    !code.function(function).is_generator
+        && code.facts(function).takes_values_after_first()
+        && code.takes_reference(function, 0)
+}
+
 /// The PHP function a callback runs, if it is one.
 fn callback_function(callee: &Callee) -> Option<FunctionIndex> {
     match &callee.target {
@@ -325,20 +339,13 @@ impl Vm {
     /// generator, every parameter taken by value. Inspected directly without
     /// cloning `Callee` or touching the register/call stacks.
     pub(super) fn callback_runs_on_the_frame_stack(&self, callee: &Callee) -> bool {
-        callback_function(callee).is_some_and(|function| {
-            !self.code.function(function).is_generator
-                && self.code.facts(function).takes_values_only()
-        })
+        callback_function(callee).is_some_and(|function| by_value_code(&self.code, function))
     }
 
     /// Whether `callee` is such code but for its first parameter, which it
     /// takes by reference.
     pub(super) fn callback_takes_a_reference(&self, callee: &Callee) -> bool {
-        callback_function(callee).is_some_and(|function| {
-            !self.code.function(function).is_generator
-                && self.code.facts(function).takes_values_after_first()
-                && self.code.takes_reference(function, 0)
-        })
+        callback_function(callee).is_some_and(|function| walks_by_reference(&self.code, function))
     }
 
     /// Enters the callback with `arguments`. When that fails (an argument
