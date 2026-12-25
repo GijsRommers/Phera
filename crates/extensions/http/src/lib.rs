@@ -16,8 +16,8 @@ mod syslog;
 mod uploads;
 
 use phera_extension_api::{
-    ConstantValue, Context, Extension, FunctionEntry, NativeResult, Param, ParamType, PhpArray,
-    Registry, RequestCallback, Value, args,
+    ConstantValue, Context, Extension, FunctionEntry, NativeEnv, NativeResult, Param, ParamType,
+    PhpArray, Registry, RequestCallback, Value, args,
 };
 
 pub use head::ResponseHead;
@@ -101,19 +101,19 @@ impl Extension for Http {
                 context.register_request_callback(RequestCallback::Shutdown, arguments)
             },
         ));
-        registry.function(FunctionEntry::sync("header", HEADER_PARAMS, header));
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean("header", HEADER_PARAMS, header));
+        registry.function(FunctionEntry::lean(
             "header_remove",
             HEADER_REMOVE_PARAMS,
             header_remove,
         ));
         registry.function(FunctionEntry::sync("headers_list", &[], headers_list));
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean(
             "headers_sent",
             HEADERS_SENT_PARAMS,
             headers_sent,
         ));
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean(
             "http_response_code",
             HTTP_RESPONSE_CODE_PARAMS,
             http_response_code,
@@ -125,7 +125,7 @@ impl Extension for Http {
     }
 }
 
-fn header(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn header(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let line = args::bytes(arguments, 0);
     let replace = args::bool(arguments, 1).unwrap_or(true);
     let status = args::int(arguments, 2).unwrap_or(0);
@@ -169,7 +169,7 @@ pub fn module_cookie(context: &mut dyn Context, name: &[u8], line: &[u8]) -> boo
     true
 }
 
-pub(crate) fn headers_open(context: &mut dyn Context) -> bool {
+pub(crate) fn headers_open(context: &mut dyn NativeEnv) -> bool {
     let Some((file, line)) = context.output_origin() else {
         return true;
     };
@@ -185,7 +185,7 @@ pub(crate) fn headers_open(context: &mut dyn Context) -> bool {
     false
 }
 
-pub(crate) fn valid_header_line(context: &mut dyn Context, line: &[u8]) -> bool {
+pub(crate) fn valid_header_line(context: &mut dyn NativeEnv, line: &[u8]) -> bool {
     for &byte in line {
         let message = match byte {
             0 => "Header may not contain NUL bytes",
@@ -198,7 +198,7 @@ pub(crate) fn valid_header_line(context: &mut dyn Context, line: &[u8]) -> bool 
     true
 }
 
-fn header_remove(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn header_remove(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     if !headers_open(context) {
         return Ok(Value::Null);
     }
@@ -225,7 +225,7 @@ fn headers_list(context: &mut dyn Context, _arguments: &[Value]) -> NativeResult
     Ok(Value::from(list))
 }
 
-fn headers_sent(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn headers_sent(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let origin = context.output_origin();
     let sent = origin.is_some();
     let (file, line) = origin.unwrap_or(("", 0));
@@ -242,7 +242,7 @@ fn headers_sent(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
 /// With an argument, sets the status and returns the previous one; without,
 /// returns the current one. A web request starts with status 200, and a
 /// script on the command line with none: `false`, or `true` when it sets one.
-fn http_response_code(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn http_response_code(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let state = context.state();
     let web = matches!(state.get::<Sapi>(), Some(Sapi::Web));
     let head = state.get_or_default::<ResponseHead>();

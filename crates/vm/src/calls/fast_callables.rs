@@ -157,6 +157,7 @@ impl Machine<'_> {
             Value::String(_) | Value::InternedStr(_) => {
                 let name = value.as_str_bytes()?;
                 if let Some(found) = self
+                    .natives
                     .functions
                     .with_resolved(name, |callee| self.found_callee(callee))
                 {

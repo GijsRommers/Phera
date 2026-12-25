@@ -101,7 +101,7 @@ impl Machine<'_> {
         let Some(state) = self.stack.native_loops.last_mut() else {
             return Step::Slow;
         };
-        let turn = match state.advance(value, self.state) {
+        let turn = match state.advance(value, self.natives.state) {
             Ok(Some(mut arguments)) => {
                 // The step may have dropped the last handle on an object.
                 let settled = !GUARDED || !self.ids.has_doomed();
@@ -184,7 +184,7 @@ impl Machine<'_> {
         } = state.repeat?;
         let registers = &mut *self.registers;
         registers.grow_to(base + window + surplus);
-        let step = state.advance_into(value, self.state, |index, argument| {
+        let step = state.advance_into(value, self.natives.state, |index, argument| {
             let slot = match index < parameters {
                 true => base + index,
                 false => base + window + index - parameters,

@@ -100,6 +100,11 @@ pub trait NativeEnv {
         false
     }
 
+    /// The location of the first write that committed the response headers.
+    fn output_origin(&self) -> Option<(&str, usize)> {
+        None
+    }
+
     /// Attach the caller-visible function frame to an error raised by a
     /// native handler itself. A PHP callback already owns its trace.
     fn native_call_error(
@@ -354,11 +359,6 @@ pub trait Context: NativeEnv {
         _inspection: crate::fiber::FiberInspection,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(std::future::ready(crate::fiber::unavailable()))
-    }
-
-    /// The location of the first write that committed the response headers.
-    fn output_origin(&self) -> Option<(&str, usize)> {
-        None
     }
 
     /// Resolves a callable in the registering scope and keeps it until the given request phase.

@@ -30,12 +30,12 @@ pub(crate) fn register(registry: &mut Registry) {
         registry.constant(name, access);
     }
     for entry in [
-        FunctionEntry::sync("ini_get", &[OPTION], get),
+        FunctionEntry::lean("ini_get", &[OPTION], get),
         FunctionEntry::sync("ini_set", SET, set),
         FunctionEntry::sync("ini_alter", SET, alter),
         FunctionEntry::sync("ini_restore", &[OPTION], restore),
         FunctionEntry::sync("ini_get_all", ALL, list),
-        FunctionEntry::sync(
+        FunctionEntry::lean(
             "ini_parse_quantity",
             const { &[Param::new("shorthand", ParamType::String)] },
             quantity,
@@ -53,7 +53,7 @@ pub(crate) fn register(registry: &mut Registry) {
     }
 }
 
-fn get(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn get(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(result(context.ini_get(args::bytes(arguments, 0))))
 }
 
@@ -98,7 +98,7 @@ fn list(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     context.ini_list(extension.as_ref(), args::bool(arguments, 1).unwrap_or(true))
 }
 
-fn quantity(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn quantity(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let (number, warning) = ini::parse_quantity(args::bytes(arguments, 0));
     if let Some(warning) = warning {
         context.warning(warning);

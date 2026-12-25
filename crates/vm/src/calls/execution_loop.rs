@@ -28,6 +28,7 @@ use crate::calls::call_stack::CallStack;
 use crate::calls::frame::{Frame, Walked};
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
+use crate::calls::window_natives::Natives;
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast::scalar_step_with_reads;
@@ -156,8 +157,6 @@ pub(crate) struct Machine<'a> {
     pub(crate) frame_limit: usize,
     /// The request's object ids, which say whether a destructor is due.
     pub(crate) ids: &'a phera_value::ObjectIds,
-    /// The native functions, for the parameters of a lean native call.
-    pub(super) functions: &'a crate::function_table::FunctionTable,
     pub(crate) registry: &'a phera_extension_api::Registry,
     /// The request's evaluated class constants, read by the loop's
     /// class constant reads.
@@ -208,14 +207,8 @@ pub(crate) struct Machine<'a> {
     pub(crate) pending_error: Option<Box<NativeError>>,
     /// What the generators of the request share, once it has made one.
     pub(crate) generator_releases: Option<&'a std::rc::Rc<crate::generators::cleanup::Releases>>,
-    /// The request's extension state, for a lean native call
-    /// (`calls::lean_natives`).
-    pub(super) reflection: Option<&'a crate::reflection::ReflectionCache>,
-    pub(super) state: &'a mut phera_extension_api::RequestState,
-    /// The request's INI overrides, for a lean native call.
-    pub(super) ini_overrides: &'a crate::ini::IniOverrides,
-    /// Whether lean native calls run here (see [`Machine::runs_lean`]).
-    pub(super) lean: bool,
+    /// What a built-in called in the loop may use.
+    pub(super) natives: Natives<'a>,
     pub(crate) count_instructions: bool,
 }
 
@@ -344,7 +337,6 @@ impl Vm {
                 frame_limit: self.frame_limit,
                 ids: &self.object_ids,
                 registry: &self.registry,
-                functions: &self.function_table,
                 class_states: &self.class_states,
                 enum_cases: &self.enum_cases,
                 globals: &self.globals,
@@ -363,10 +355,17 @@ impl Vm {
                 method_sites: None,
                 pending_error: None,
                 generator_releases: self.generator_releases.as_ref(),
-                reflection: self.reflection_cache.as_deref(),
-                state: &mut self.state,
-                ini_overrides: &self.ini_overrides,
-                lean,
+                natives: Natives {
+                    registry: &self.registry,
+                    functions: &self.function_table,
+                    state: &mut self.state,
+                    ini_overrides: &self.ini_overrides,
+                    output: Some(&self.output_writer),
+                    property_references: &self.property_references,
+                    lean,
+                    reflection: self.reflection_cache.as_deref(),
+                    raised: None,
+                },
                 count_instructions,
             };
             // While no live object has a destructor due, no release can
@@ -929,7 +928,7 @@ impl<'a> Machine<'a> {
                             () => {
                                 super::sequences::run(
                                     self.registry,
-                                    self.state,
+                                    self.natives.state,
                                     self.code,
                                     facts,
                                     (!position.frame.has_extras()
@@ -958,7 +957,7 @@ impl<'a> Machine<'a> {
                                         let global = ip;
                                         if !facts.builtin_bound(ip) {
                                             let Some(next) = self.code.guard_target(
-                                                self.functions,
+                                                self.natives.functions,
                                                 self.registry,
                                                 position.frame.function,
                                                 ip,
@@ -967,7 +966,7 @@ impl<'a> Machine<'a> {
                                             };
                                             ip = next;
                                         }
-                                        if !GUARDED && ip == global && self.lean {
+                                        if !GUARDED && ip == global && self.natives.lean {
                                             // The entry guard itself has already run.
                                             ip = run_sequence!().max(global);
                                         }
@@ -982,6 +981,16 @@ impl<'a> Machine<'a> {
                                     } => array_index_step::<GUARDED, _>(
                                         dst, base, index, mode, slots,
                                     ),
+                                    Instruction::CallNativeDirect { .. } => {
+                                        super::window_natives::call_in_window::<GUARDED, _>(
+                                            &mut self.natives,
+                                            self.code,
+                                            self.classes,
+                                            facts,
+                                            instruction,
+                                            &mut slots.lent(),
+                                        )
+                                    }
                                     _ => ScalarStep::Fallback,
                                 },
                                 complete => complete,
@@ -1187,12 +1196,10 @@ impl<'a> Machine<'a> {
                 src,
                 with: None,
             } if !GUARDED => self.clone_object(position, dst, src),
-            Instruction::InitDynamicCall { callee } => {
-                self.init_dynamic_call::<GUARDED>(position, callee)
-            }
-            Instruction::InitUserCallback { callback, .. } => {
-                self.prepare_callable::<GUARDED>(position, callback)
-            }
+            Instruction::InitDynamicCall { callee }
+            | Instruction::InitUserCallback {
+                callback: callee, ..
+            } => self.init_dynamic_call::<GUARDED>(position, callee),
             Instruction::MakeCallable { dst } => self.make_callable(position, dst),
             Instruction::SendUserCallback { src, arguments } => {
                 self.send_user_callback::<GUARDED>(position, (src, arguments))
@@ -1907,13 +1914,14 @@ impl<'a> Machine<'a> {
             Instruction::MakeReference { dst, path } => {
                 self.make_local_reference(position, dst, path, !GUARDED)
             }
-            Instruction::CallNativeDirect {
-                function,
-                args,
-                count,
-                dst,
-                ..
-            } => self.call_native_direct::<GUARDED>(position, facts, function, (args, count), dst),
+            // The loop has tried it in the window. What is left to do here is
+            // to publish what it raised, or to run a built-in that calls back.
+            Instruction::CallNativeDirect { .. } if facts.registers as usize <= WINDOW => {
+                self.start_direct_loop(position, facts, instruction)
+            }
+            Instruction::CallNativeDirect { .. } => {
+                self.call_native_direct::<GUARDED>(position, facts, instruction)
+            }
             // The value operators (`crate::fast_values`), straight to their
             // own out-of-line step.
             Instruction::Binary { .. }

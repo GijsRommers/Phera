@@ -338,7 +338,7 @@ impl Machine<'_> {
         }
         let slot = frame.base() + local.index();
         if fuse
-            && self.lean
+            && self.natives.lean
             && !self.count_instructions
             && self.echo.is_some()
             && let Some(next) = self.string_output_call(position, destination, slot)
@@ -400,7 +400,7 @@ impl Machine<'_> {
         crate::typed_references::check_array_output(cell, self.property_references).ok()?;
         drop(cell.try_borrow_mut().ok()?);
         let value = body(
-            self.state,
+            self.natives.state,
             self.registers.string_at(first)?,
             self.registers.string_at(first + 1)?,
             cell,

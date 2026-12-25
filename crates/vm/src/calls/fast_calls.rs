@@ -870,7 +870,7 @@ impl Machine<'_> {
                 Value::Array(_) => crate::callables::is_public_method_pair(self.classes, value),
                 Value::String(_) | Value::InternedStr(_) => value
                     .as_str_bytes()
-                    .and_then(|name| self.functions.with_resolved(name, |_| ()))
+                    .and_then(|name| self.natives.functions.with_resolved(name, |_| ()))
                     .is_some(),
                 _ => false,
             }

@@ -27,7 +27,7 @@
 //! ([`Machine::fill_window`]): the record is read once and written once,
 //! however many arguments are left.
 
-use phera_bytecode::{Instruction, Reg, TypeMask};
+use phera_bytecode::{CallbackArguments, Instruction, Reg, TypeMask};
 use phera_value::{Object, Value};
 use std::rc::Rc;
 
@@ -221,7 +221,12 @@ impl Machine<'_> {
                 break None;
             };
             let mut value = match *instruction {
-                I::SendLocal { local: src } | I::SendValue { src, .. } => {
+                I::SendLocal { local: src }
+                | I::SendValue { src, .. }
+                | I::SendUserCallback {
+                    src,
+                    arguments: CallbackArguments::Positional,
+                } => {
                     if !facts.takes_value(sent) {
                         break None;
                     }
