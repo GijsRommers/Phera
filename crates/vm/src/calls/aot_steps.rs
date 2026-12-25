@@ -380,14 +380,21 @@ impl Machine<'_> {
         if !position.frame.has_iterators() {
             return Step::Slow;
         }
-        let Some(iterators) = self.stack.current_iterators_present() else {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|iterators| iterators.get_mut(iter.0))
+        else {
             return Step::Slow;
         };
+        if state.walks_generator() {
+            return self.next_generated::<GUARDED>(position, iter, (None, value), end);
+        }
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
-        match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
+        match crate::iteration::snapshot_step(value, end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => self.next_generated::<GUARDED>(position, iter, (None, value), end),
+            false => Step::Slow,
         }
     }
 
