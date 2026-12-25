@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(first.output, b"2");
         first.recycle();
         drop(first);
-        assert!(snapshot.recycled.borrow()[0].graph.is_some());
+        assert!(holds_graph(&snapshot));
         let mut second = snapshot.fork().unwrap();
         assert_eq!(pointer, second.classes.objects[0].as_ptr());
         let mut concurrent = snapshot.fork().unwrap();
@@ -563,27 +563,32 @@ mod tests {
         "#;
         let snapshot = snapshot_of(source, |_| {}).await;
         let mut vm = snapshot.fork().unwrap();
-        let first = pointers(&vm);
-        for (change, output) in [
-            ("child", "1changed2111y~"),
-            ("array", "112211y~"),
-            ("", "112111y~"),
-            ("gone", "110011y~"),
-            ("number", "712117y~"),
-            ("", "112111y~"),
+        // #5 ends with its destructor in every request. The next one makes it
+        // anew, at an address that only the allocator decides.
+        for (change, output, ended) in [
+            ("child", "1changed2111y~", &[5][..]),
+            ("array", "112211y~", &[5]),
+            ("", "112111y~", &[5]),
+            ("gone", "110011y~", &[3, 4, 5]),
+            ("number", "712117y~", &[5]),
+            ("", "112111y~", &[5]),
         ] {
-            // The two that nothing let go of; #3 is new after "gone".
-            assert_eq!(pointers(&vm)[..2], first[..2], "before {change}");
-            if change == "child" || change == "array" {
-                assert_eq!(pointers(&vm), first, "before {change}");
-            }
+            let before = pointers(&vm);
+            assert_eq!(before.len(), 6);
             vm.set_global("CHANGE", Value::from(change));
             assert_eq!(vm.resume().await, 0);
             assert_eq!(String::from_utf8_lossy(&vm.output), output, "{change}");
+            let is_gone = |id: &usize| vm.classes.objects[id - 1].strong_count() == 0;
+            let gone: Vec<_> = (1..=6).filter(is_gone).collect();
+            assert_eq!(gone, ended, "after {change}");
             vm.recycle();
             drop(vm);
             assert!(holds_graph(&snapshot), "after {change}");
             vm = snapshot.fork().unwrap();
+            let after = pointers(&vm);
+            for id in (1..=6).filter(|id| !ended.contains(id)) {
+                assert_eq!(after[id - 1], before[id - 1], "#{id} after {change}");
+            }
         }
     }
 
