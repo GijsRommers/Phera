@@ -96,6 +96,18 @@ impl IteratorState {
     pub(crate) fn has_started(&self) -> bool {
         self.next != 0
     }
+
+    /// Whether the interpreter may resume what it walks itself.
+    #[inline(always)]
+    pub(crate) fn walks_generator(&self) -> bool {
+        matches!(
+            self.walked,
+            Walked::Traversal {
+                mode: TraversalMode::Generator,
+                ..
+            }
+        )
+    }
 }
 
 /// One running PHP function: which code, where its registers start, where it

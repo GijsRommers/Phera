@@ -309,6 +309,42 @@ fn take_deferred_slots(
     push_owners(work, before.iter_mut().rev().filter_map(Option::take));
 }
 
+/// What a declared slot held that a fast numeric setter can change.
+#[derive(Clone, Copy)]
+pub(crate) struct Number {
+    slot: u32,
+    value: NumberValue,
+}
+
+#[derive(Clone, Copy)]
+enum NumberValue {
+    Missing,
+    Int(i64),
+    /// The bits, since `0.0 == -0.0`.
+    Double(u64),
+}
+
+impl NumberValue {
+    fn of(value: &Option<Value>) -> Option<Self> {
+        match value {
+            None => Some(Self::Missing),
+            Some(Value::Int(number)) => Some(Self::Int(*number)),
+            Some(Value::Double(number)) => Some(Self::Double(number.get().to_bits())),
+            Some(_) => None,
+        }
+    }
+
+    #[inline]
+    fn is(self, value: &Option<Value>) -> bool {
+        match (self, value) {
+            (Self::Int(number), Some(Value::Int(now))) => number == *now,
+            (Self::Double(bits), Some(Value::Double(now))) => bits == now.get().to_bits(),
+            (Self::Missing, None) => true,
+            _ => false,
+        }
+    }
+}
+
 /// The properties of one object.
 #[derive(Clone, Default)]
 pub struct Properties {
@@ -783,41 +819,59 @@ impl Properties {
         self.others.as_mut().map(Rc::make_mut)
     }
 
-    /// Only inline edges have an owner count that cannot be hidden
-    /// behind shared storage. Other non-leaf slabs are rebuilt on demand.
-    pub(crate) fn snapshot_inline(&self) -> bool {
-        matches!(self.slots, PropertySlots::Inline { .. }) && self.others.is_none()
+    /// The table of the properties that are not declared.
+    pub(crate) fn others_rc(&self) -> Option<&Rc<PhpArray>> {
+        self.others.as_ref()
     }
 
-    /// The fast numeric setters can only initialize a missing slot or
+    /// The declared properties that have a value, with their slots.
+    pub(crate) fn slot_values(&self) -> impl Iterator<Item = (usize, &Value)> {
+        self.slots
+            .stored()
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, value)| Some((slot, value.as_ref()?)))
+    }
+
+    /// Whether every value is there to be read, with none deferred.
+    pub(crate) fn has_plain_slots(&self) -> bool {
+        !matches!(self.slots, PropertySlots::Heap(HeapSlots::Deferred { .. }))
+    }
+
+    /// The declared slots that a fast numeric setter can change.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = Number> {
+        let slots = self.slots.stored().iter().enumerate();
+        slots.filter_map(|(slot, value)| {
+            Some(Number {
+                slot: slot as u32,
+                value: NumberValue::of(value)?,
+            })
+        })
+    }
+
+    /// Everything the object holds, which is left without any property.
+    pub(crate) fn take_all(&mut self) -> Self {
+        std::mem::take(self)
+    }
+
+    /// Whether the slots of [`Properties::numbers`] still hold what they
+    /// held. The fast numeric setters can only initialize a missing slot or
     /// replace a number of the same kind. A write to a shared slab detaches
-    /// it. Empty tables, including those cleared for refill, have no slots.
-    /// Structural changes and general writes invalidate Object::intact.
-    pub(crate) fn numeric_slots_match(&self, source: &Self) -> bool {
-        match (&self.slots, &source.slots) {
-            (PropertySlots::Empty, _) => true,
-            (
-                PropertySlots::Heap(HeapSlots::Shared { .. }),
-                PropertySlots::Heap(HeapSlots::Shared { .. }),
-            ) => true,
-            (
-                PropertySlots::Inline { len, values },
-                PropertySlots::Inline {
-                    values: original, ..
-                },
-            ) => values[..usize::from(*len)]
-                .iter()
-                .zip(original)
-                .all(|(a, b)| match (a, b) {
-                    (Some(Value::Int(x)), Some(Value::Int(y))) => x == y,
-                    (Some(Value::Double(x)), Some(Value::Double(y))) => {
-                        x.get().to_bits() == y.get().to_bits()
-                    }
-                    (None, None) => true,
-                    (Some(x), Some(y)) => std::mem::discriminant(x) == std::mem::discriminant(y),
-                    _ => false,
-                }),
-            _ => false,
+    /// it, and a fork never has a slab of another kind. Structural changes
+    /// and general writes invalidate `Object::intact`.
+    #[inline]
+    pub(crate) fn has_numbers(&self, numbers: &[Number]) -> bool {
+        match &self.slots {
+            PropertySlots::Inline { len, values } => {
+                let values = &values[..usize::from(*len)];
+                numbers.iter().all(|number| {
+                    values
+                        .get(number.slot as usize)
+                        .is_some_and(|value| number.value.is(value))
+                })
+            }
+            PropertySlots::Heap(copy) => matches!(copy, HeapSlots::Shared { .. }),
+            PropertySlots::Empty => numbers.is_empty(),
         }
     }
 

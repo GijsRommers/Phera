@@ -169,8 +169,9 @@ pub(crate) struct Machine<'a> {
     /// `global $name`.
     pub(super) globals: &'a crate::globals::Globals,
     pub(super) static_variables: &'a crate::static_variables::StaticVariables,
-    /// The constant table's epoch: which cached constant reads still hold.
-    pub(crate) constant_epoch: u64,
+    /// The request's constants; the table's epoch says which cached constant
+    /// reads still hold.
+    pub(crate) constants: &'a crate::constant_table::ConstantTable,
     /// Borrowed lazily only when `Assign` targets an actual PHP reference,
     /// avoiding a `RefCell::borrow()` on every `run_batch_loop` iteration.
     pub(super) property_references:
@@ -324,7 +325,6 @@ impl Vm {
         // loop for a callback or an attribute (see `Vm::strict_types`).
         let lean = self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php;
         loop {
-            let constant_epoch = self.constants.epoch();
             let mut machine = Machine {
                 code: &self.code,
                 classes: &mut self.classes,
@@ -345,7 +345,7 @@ impl Vm {
                 enum_cases: &self.enum_cases,
                 globals: &self.globals,
                 static_variables: &self.static_variables,
-                constant_epoch,
+                constants: &self.constants,
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
                 property_guards: &mut self.property_guards,
@@ -399,7 +399,7 @@ impl Vm {
                         Some(HandedBack::NativeLoop(value)) => {
                             // The built-in's next step (`calls::native_loops`).
                             self.resume_native_loop(value)?;
-                            if self.call_stack.depth() <= stop {
+                            if self.call_stack.depth() <= stop && !self.native_loop_waits() {
                                 // The built-in is done, and compiled code
                                 // made the call (`crate::aot2::calls`).
                                 return Ok(BatchExit::Returned(Value::Null));
@@ -1855,6 +1855,7 @@ impl<'a> Machine<'a> {
             | Instruction::CheckReturn { .. }
             | Instruction::ReturnChecked { .. }
             | Instruction::MakeClosure { .. }
+            | Instruction::BuiltinFrame { .. }
             | Instruction::Capture { .. }
             | Instruction::InLiteralArray { .. }
             | Instruction::AssignPath { .. }
@@ -1896,17 +1897,27 @@ impl<'a> Machine<'a> {
         if !position.frame.has_iterators() {
             return Step::Slow;
         }
-        let Some(iterators) = self.stack.current_iterators_present() else {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|iterators| iterators.get_mut(iterator.0))
+        else {
             return Step::Slow;
         };
+        // Arrays pay for one look at what the loop walks, and no more.
+        if !matches!(state.walked, Walked::Array { .. }) {
+            if state.walks_generator() {
+                return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
+            }
+            if matches!(state.walked, Walked::Reference(_)) {
+                return self.next_reference(position, iterator, (None, value), end);
+            }
+        }
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
-        match crate::iteration::snapshot_step(iterator, value, end, iterators, slots, &mut ip) {
+        match crate::iteration::snapshot_step(value, end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => match self.next_generated::<GUARDED>(position, iterator, (None, value), end) {
-                Step::Slow => self.next_reference(position, iterator, (None, value), end),
-                done => done,
-            },
+            false => Step::Slow,
         }
     }
 
@@ -1927,19 +1938,15 @@ impl<'a> Machine<'a> {
         else {
             return Step::Slow;
         };
+        let Walked::Array { bulk_resume, .. } = state.walked else {
+            return self.next_keyed_other::<GUARDED>(position, (iter, key, value, end));
+        };
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
         // Once an ordinary step has run, the loop cannot enter the bulk
         // operation. Only a bulk yield can resume one partway through.
         if !GUARDED
-            && (!state.has_started()
-                || matches!(
-                    state.walked,
-                    Walked::Array {
-                        bulk_resume: true,
-                        ..
-                    }
-                ))
+            && (!state.has_started() || bulk_resume)
             && let Some(iter_ip) = ip.checked_sub(1)
         {
             let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);
@@ -1967,7 +1974,31 @@ impl<'a> Machine<'a> {
         }
         match crate::iteration::keyed_step((key, value), end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => self.next_generated::<GUARDED>(position, iter, (Some(key), value), end),
+            false => Step::Slow,
+        }
+    }
+
+    /// [`Self::next_keyed`] of a loop that walks no array.
+    #[inline(never)]
+    fn next_keyed_other<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (iter, key, value, end): (phera_bytecode::IterId, Reg, Reg, Target),
+    ) -> Step {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|it| it.get_mut(iter.0))
+        else {
+            return Step::Slow;
+        };
+        if state.walks_generator() {
+            return self.next_generated::<GUARDED>(position, iter, (Some(key), value), end);
+        }
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        match crate::iteration::keyed_native_step((key, value), state, slots) {
+            true => Step::Done(position.ip),
+            false => Step::Slow,
         }
     }
 

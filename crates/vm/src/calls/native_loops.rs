@@ -50,7 +50,7 @@ use crate::error_traces::NativeCaller;
 pub(crate) struct NativeLoop {
     /// The call stack's depth while a callback of this built-in runs: the
     /// depth of the callback's frame.
-    depth: usize,
+    pub(super) depth: usize,
     /// The register of the built-in's caller that gets the result.
     pub(super) destination: Reg,
     kind: Kind,

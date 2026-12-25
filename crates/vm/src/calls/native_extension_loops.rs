@@ -149,6 +149,17 @@ impl Vm {
             })
     }
 
+    /// The same, and it is the innermost thing that runs: no callback is
+    /// above it, although the built-in is not done.
+    pub(crate) fn native_loop_waits(&self) -> bool {
+        let depth = self.call_stack.depth();
+        self.call_stack
+            .native_loops
+            .last()
+            .is_some_and(|native_loop| native_loop.depth == depth + 1)
+            && self.native_loop_wants_string()
+    }
+
     /// The string the innermost native loop asked for: the object's
     /// `__toString()` runs here, with the pending callbacks, and the loop
     /// goes on with its result. When it throws, the built-in ends with that.
