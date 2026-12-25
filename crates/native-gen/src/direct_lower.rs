@@ -852,7 +852,7 @@ fn kept_params(function: &Function, params: usize, written: &[u64]) -> u64 {
 /// path at: the instruction only reads it.
 fn read_path_root(function: &Function, inst: Instruction) -> Option<Reg> {
     use Instruction as I;
-    if let I::AssignPathFromLocal { .. } = inst {
+    if let I::AssignProp { .. } | I::AssignPathFromLocal { .. } = inst {
         // A write of one property changes the object, not the register.
         return prop_write(function, inst).and_then(|write| write.object);
     }
