@@ -1,0 +1,139 @@
+round 1
+BaseChildChilds1Bases1Child
+truenullfalseOthertruenull
+BaseOtherintChildChildOthernull
+TakerSubTaker
+212
+BaseChild37childChild
+1.01.02null1Base
+021Base254Base354Child
+after 1
+gone passed 1
+after 1
+gone kept 1
+--
+round 2
+BaseChildChilds2Bases2Child
+truenullfalseOthertruenull
+BaseOtherintChildChildOthernull
+TakerSubTaker
+424
+BaseChild37childChild
+2.02.02null1Base
+021Base254Base354Child
+after 2
+gone passed 2
+after 2
+gone kept 2
+--
+round 3
+BaseChildChilds3Bases3Child
+truenullfalseOthertruenull
+BaseOtherintChildChildOthernull
+TakerSubTaker
+636
+BaseChild37childChild
+3.03.02null1Base
+021Base254Base354Child
+after 3
+gone passed 3
+after 3
+gone kept 3
+--
+'Base'
+'n7Base'
+'truenull'
+'Base'
+TypeError: Taker::both(): Argument #1 ($a) must be of type Shape&Named, Base given, called on line 68 @19
+TypeError: Taker::mixedForm(): Argument #1 ($a) must be of type (Shape&Named)|Other|null, Base given, called on line 69 @20
+TypeError: Taker::own(): Argument #1 ($a) must be of type Taker, Base given, called on line 70 @21
+TypeError: Taker::call(): Argument #1 ($f) must be of type callable, Base given, called on line 71 @22
+'2.5'
+TypeError: Taker::named(): Argument #1 ($a) must be of type Base, Other given, called on line 64 @13
+TypeError: Taker::late(): Argument #3 ($a) must be of type Shape, Other given, called on line 65 @15
+TypeError: Taker::pair(): Argument #1 ($a) must be of type Base, Other given, called on line 66 @17
+'Other'
+TypeError: Taker::both(): Argument #1 ($a) must be of type Shape&Named, Other given, called on line 68 @19
+'Other'
+TypeError: Taker::own(): Argument #1 ($a) must be of type Taker, Other given, called on line 70 @21
+TypeError: Taker::call(): Argument #1 ($f) must be of type callable, Other given, called on line 71 @22
+TypeError: Taker::wide(): Argument #1 ($a) must be of type Base, Other given, called on line 72 @27
+'Child'
+'n7Child'
+'truenull'
+'Child'
+'Child'
+'Child'
+TypeError: Taker::own(): Argument #1 ($a) must be of type Taker, Child given, called on line 70 @21
+TypeError: Taker::call(): Argument #1 ($f) must be of type callable, Child given, called on line 71 @22
+'2.5'
+TypeError: Taker::named(): Argument #1 ($a) must be of type Base, null given, called on line 64 @13
+TypeError: Taker::late(): Argument #3 ($a) must be of type Shape, null given, called on line 65 @15
+TypeError: Taker::pair(): Argument #1 ($a) must be of type Base, null given, called on line 66 @17
+TypeError: Taker::either(): Argument #1 ($a) must be of type Base|Other|int, null given, called on line 67 @18
+TypeError: Taker::both(): Argument #1 ($a) must be of type Shape&Named, null given, called on line 68 @19
+'null'
+TypeError: Taker::own(): Argument #1 ($a) must be of type Taker, null given, called on line 70 @21
+TypeError: Taker::call(): Argument #1 ($f) must be of type callable, null given, called on line 71 @22
+TypeError: Taker::wide(): Argument #1 ($a) must be of type Base, null given, called on line 72 @27
+TypeError: Taker::named(): Argument #1 ($a) must be of type Base, int given, called on line 64 @13
+TypeError: Taker::late(): Argument #3 ($a) must be of type Shape, int given, called on line 65 @15
+TypeError: Taker::pair(): Argument #1 ($a) must be of type Base, int given, called on line 66 @17
+'int'
+TypeError: Taker::both(): Argument #1 ($a) must be of type Shape&Named, int given, called on line 68 @19
+TypeError: Taker::mixedForm(): Argument #1 ($a) must be of type (Shape&Named)|Other|null, int given, called on line 69 @20
+TypeError: Taker::own(): Argument #1 ($a) must be of type Taker, int given, called on line 70 @21
+TypeError: Taker::call(): Argument #1 ($f) must be of type callable, int given, called on line 71 @22
+TypeError: Taker::wide(): Argument #1 ($a) must be of type Base, int given, called on line 72 @27
+TypeError: Taker::named(): Argument #1 ($a) must be of type Base, string given, called on line 64 @13
+TypeError: Taker::late(): Argument #3 ($a) must be of type Shape, string given, called on line 65 @15
+TypeError: Taker::pair(): Argument #1 ($a) must be of type Base, string given, called on line 66 @17
+TypeError: Taker::either(): Argument #1 ($a) must be of type Base|Other|int, string given, called on line 67 @18
+TypeError: Taker::both(): Argument #1 ($a) must be of type Shape&Named, string given, called on line 68 @19
+TypeError: Taker::mixedForm(): Argument #1 ($a) must be of type (Shape&Named)|Other|null, string given, called on line 69 @20
+TypeError: Taker::own(): Argument #1 ($a) must be of type Taker, string given, called on line 70 @21
+TypeError: Taker::call(): Argument #1 ($f) must be of type callable, string given, called on line 71 @22
+TypeError: Taker::wide(): Argument #1 ($a) must be of type Base, string given, called on line 72 @27
+'Base'
+'n7Base'
+'truenull'
+'Base'
+TypeError: Taker::both(): Argument #1 ($a) must be of type Shape&Named, Base given, called on line 68 @19
+TypeError: Taker::mixedForm(): Argument #1 ($a) must be of type (Shape&Named)|Other|null, Base given, called on line 69 @20
+TypeError: Taker::own(): Argument #1 ($a) must be of type Taker, Base given, called on line 70 @21
+TypeError: Taker::call(): Argument #1 ($f) must be of type callable, Base given, called on line 71 @22
+'2.5'
+'i4Base'
+'4.0'
+'i4Base'
+'4.0'
+'i4Base'
+'4.0'
+[Implicit conversion from float 4.5 to int loses precision @16]
+'i4Base'
+'4.5'
+'i1Base'
+'1.0'
+TypeError: Taker::first(): Argument #3 ($i) must be of type int, string given, called on line 75 @16
+TypeError: Taker::wide(): Argument #2 ($f) must be of type float, string given, called on line 76 @27
+TypeError: Taker::first(): Argument #3 ($i) must be of type int, Base given, called on line 75 @16
+TypeError: Taker::wide(): Argument #2 ($f) must be of type float, Base given, called on line 76 @27
+s6BaseBasetruenull
+[Undefined variable $missing @82]
+'Basenull'
+[Undefined variable $missing @83]
+TypeError: Taker::pair(): Argument #2 ($b) must be of type Shape, null given, called on line 83 @17
+s6BaseBasetruenull
+[Undefined variable $missing @82]
+'Basenull'
+[Undefined variable $missing @83]
+TypeError: Taker::pair(): Argument #2 ($b) must be of type Shape, null given, called on line 83 @17
+TypeError: Taker::hold(): Argument #2 ($i) must be of type int, string given, called on line 87 @30
+gone refused 1
+next
+TypeError: Taker::hold(): Argument #2 ($i) must be of type int, string given, called on line 87 @30
+gone refused 2
+next
+TypeError: Early::take(): Argument #1 ($x) must be of type Later, Base given, called on line 96 @91
+'Later'
+'Latest'

@@ -892,8 +892,11 @@ impl Machine<'_> {
         declared: phera_bytecode::TypeId,
         value: &Value,
     ) -> bool {
-        crate::types::closure_for_callable(value, &self.code.unit(function).types[declared.index()])
-            || self.class_type_matches(function, declared, value)
+        self.class_type_matches(function, declared, value)
+            || crate::types::closure_for_callable(
+                value,
+                &self.code.unit(function).types[declared.index()],
+            )
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,

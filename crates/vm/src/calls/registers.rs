@@ -348,8 +348,8 @@ impl Registers {
     }
 
     /// The caller allocated this entire window at once. Check its bounds
-    /// once too. On a decline the caller truncates the partial copies before
-    /// retrying the original sends, with every source register still intact.
+    /// once too. On a decline every source register is still intact, and the
+    /// first empty slot of the window is where the copying stopped.
     #[inline]
     pub(super) fn copy_site_window(
         &mut self,
