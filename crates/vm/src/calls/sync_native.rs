@@ -388,9 +388,38 @@ impl NativeLink {
 }
 
 impl Vm {
-    /// The compiler put positional arguments in a contiguous part of the caller frame.
+    /// The compiler put positional arguments in a contiguous part of the
+    /// caller frame. `$x = f(...)` writes `$x` itself, whose old value PHP
+    /// releases after the arguments: where that shows, it waits for them.
     #[inline(never)]
     pub(crate) fn call_native_direct(
+        &mut self,
+        symbol: SymbolId,
+        args: Reg,
+        count: u16,
+        destination: Reg,
+    ) -> Result<Option<BatchExit>, NativeError> {
+        if !self.object_ids.has_due() {
+            return self.run_native_direct(symbol, args, count, destination);
+        }
+        let target = self
+            .call_stack
+            .current()
+            .map(|frame| frame.base() + destination.index());
+        let replaced = target.and_then(|target| self.registers.take_defined(target));
+        let done = self.run_native_direct(symbol, args, count, destination);
+        // Nothing is written yet by a call that failed, whose callbacks are
+        // still to run, or whose warning goes to a handler first.
+        if let (Some(target), Some(value)) = (target, replaced)
+            && matches!(self.registers.stored_at(target), Some(None))
+        {
+            self.registers.put(target, value);
+        }
+        done
+    }
+
+    #[inline(always)]
+    fn run_native_direct(
         &mut self,
         symbol: SymbolId,
         args: Reg,
