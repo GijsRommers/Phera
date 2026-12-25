@@ -161,6 +161,37 @@ impl PhpArray {
         Some(start + offset)
     }
 
+    /// The first element at or after position `start`, and where it is: a
+    /// `foreach` by value, whose next round starts one further.
+    #[inline(always)]
+    pub fn live_value(&self, start: usize) -> Option<(usize, &Value)> {
+        let value = match &self.storage {
+            Storage::List(values) => values.get(start)?,
+            Storage::Map(map) => &map.entries.get(start)?.value,
+        };
+        match value {
+            Some(value) => Some((start, value)),
+            None => self.live_value_past_hole(start),
+        }
+    }
+
+    #[inline(never)]
+    fn live_value_past_hole(&self, hole: usize) -> Option<(usize, &Value)> {
+        let position = self.live_from(hole)?;
+        Some((position, self.value_at(position)?))
+    }
+
+    /// [`PhpArray::live_value`] with the element's key.
+    #[inline(always)]
+    pub fn live_entry(&self, start: usize) -> Option<(usize, ArrayKey, &Value)> {
+        let (position, value) = self.live_value(start)?;
+        let key = match &self.storage {
+            Storage::List(_) => ArrayKey::Int(list_key(self.list_start, position)),
+            Storage::Map(map) => map.entries.get(position)?.key.clone(),
+        };
+        Some((position, key, value))
+    }
+
     /// The key and value at `pos`, or `None` for a hole or past the end.
     #[inline(always)]
     pub fn entry_at(&self, pos: usize) -> Option<(ArrayKey, &Value)> {

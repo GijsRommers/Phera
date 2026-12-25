@@ -138,7 +138,7 @@ impl Vm {
         } else if let Some(subject) = subject {
             Box::pin(self.finish_reference_foreach(iterator, subject, Value::Object(object))).await
         } else {
-            self.iter_start_value(iterator, Value::Object(object), None)
+            self.iter_start_value(iterator, Value::Object(object))
                 .map(|_| ())
         }
     }
