@@ -893,11 +893,12 @@ impl Machine<'_> {
             || self.copy_checked_arguments(args, caller, first, function)
     }
 
-    /// Continue a site's window at its first empty slot, for an argument whose
-    /// own type is not in its parameter's mask: an object whose class the declared type
-    /// allows, or an integer for a `float`. `false` for a value only the
-    /// ordinary sends may bind, coerce or refuse. The arguments that were
-    /// copied stay in the window either way.
+    /// Continue a site's window at its first empty slot, for an argument
+    /// whose own type is not in its parameter's mask: an object whose class
+    /// the declared type allows, an integer for a `float`, or a callable
+    /// that is known to be one. `false` for a value only the ordinary sends
+    /// may bind, coerce or refuse. The arguments that were copied stay in
+    /// the window either way.
     #[inline(never)]
     fn copy_checked_arguments(
         &mut self,
@@ -935,6 +936,9 @@ impl Machine<'_> {
                 }
                 (Some(_), Value::Int(integer)) if masks[index].intersects(TypeMask::FLOAT) => {
                     Value::Float(*integer as f64)
+                }
+                (Some(_), value) if self.accepts_callable(masks[index], value) => {
+                    crate::fast::duplicate(value)
                 }
                 _ => return false,
             };

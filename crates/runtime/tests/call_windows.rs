@@ -78,3 +78,8 @@ fn calls_leave_destructors_where_they_were() {
 fn objects_pass_the_types_php_lets_them_pass() {
     check("objects");
 }
+
+#[test]
+fn callables_pass_the_type_php_lets_them_pass() {
+    check("callables");
+}
