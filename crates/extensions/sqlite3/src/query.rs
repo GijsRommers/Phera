@@ -43,6 +43,10 @@ async fn run(
         Err(error) => return session.fail(context, error, method, "Unable to execute statement: "),
     };
     session.success();
+    handle
+        .reset()
+        .await
+        .map_err(|e| phera_extension_api::NativeError::error(e.message))?;
     if single {
         return match (execution.first, args::bool(&arguments, 1).unwrap_or(false)) {
             (Some(row), true) => crate::result::row(row, &execution.description.columns, 1),
@@ -54,10 +58,6 @@ async fn run(
             (None, false) => Ok(Value::Null),
         };
     }
-    handle
-        .reset()
-        .await
-        .map_err(|e| phera_extension_api::NativeError::error(e.message))?;
     let state = Rc::new(RefCell::new(State {
         session: session.clone(),
         handle: Some(handle),

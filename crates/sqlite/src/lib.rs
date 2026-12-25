@@ -10,6 +10,7 @@ mod data;
 mod engine;
 mod idle;
 mod paths;
+mod script;
 mod session;
 mod shape;
 mod sql;
@@ -25,6 +26,7 @@ pub use data::{
 };
 pub use paths::{absolute, names_files};
 pub use rusqlite::{version, version_number};
+pub use script::Connections;
 pub use statement::{Progress, Statement};
 
 /// Even version queries cross the blocking boundary when called by a PHP worker.

@@ -258,6 +258,9 @@ async fn create(
             Err(error) => return connection.fail(context, error, method),
         }
     };
+    if let (Prepared::Sqlite(handle), Some(object)) = (&prepared, this) {
+        handle.work_for(context, object);
+    }
     let statement = new_statement(connection, sql, prepared, configuration, row_class);
     let class = attributes.statement_class.name;
     let result = publish(context, &class, Value::from(source), statement)?;
@@ -381,7 +384,10 @@ fn create_now(
     };
     let method = if query { "PDO::query" } else { "PDO::prepare" };
     let prepared = match database.try_prepare(sql)? {
-        Ok(statement) => Prepared::Sqlite(Rc::new(statement)),
+        Ok(statement) => {
+            statement.work_for(context, this);
+            Prepared::Sqlite(Rc::new(statement))
+        }
         Err(error) => {
             let error = crate::drivers::sqlite::error(error);
             return Some(connection.fail(context, error, method));
