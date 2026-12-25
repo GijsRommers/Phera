@@ -1,7 +1,7 @@
 //! `get_class_methods($object)` lists visible methods in declaration order.
 
 use phera_bytecode::Visibility;
-use phera_extension_api::{NativeError, NativeResult};
+use phera_extension_api::{NativeError, NativeResult, PropertyPurpose};
 use phera_value::{ArrayKey, PhpArray, Value};
 
 use crate::{
@@ -10,30 +10,44 @@ use crate::{
     classes::{Class, Method},
 };
 
+/// Whether a property that has no slot is public under exactly this name:
+/// it is no mangled private or protected name, no number, which an array
+/// stores as an integer key, and the class has no static property like it.
+fn is_plain_dynamic_name(class: &Class, name: &[u8]) -> bool {
+    !matches!(name.first(), Some(b'\0' | b'-' | b'0'..=b'9'))
+        && !class
+            .static_properties
+            .iter()
+            .any(|property| property.name.as_bytes() == name)
+}
+
 impl Vm {
     /// User-facing property enumeration strips visibility prefixes after checking the current scope.
     pub(crate) fn visible_properties(
         &mut self,
         object: &phera_value::Object,
-        purpose: phera_extension_api::PropertyPurpose,
+        purpose: PropertyPurpose,
     ) -> Result<phera_value::PhpArray, NativeError> {
         let mut properties =
             phera_extension_api::Context::object_properties(self, object, purpose)?;
-        // A projection consisting of exactly the public declared slots
-        // is already the requested array. Dynamic keys, private shadowing
-        // and inherited visibility still need scope resolution below.
+        // A projection consisting of exactly the public declared slots and
+        // dynamic properties after them is already the requested array.
+        // Private shadowing and inherited visibility still need scope
+        // resolution below.
         if properties.next_free_index().is_none()
             && let Some(class) = object.class.as_any().downcast_ref::<Class>()
             && class.hooks.is_none()
-            && class.defaults.len() == properties.len()
-            && class
-                .defaults
-                .iter()
-                .zip(properties.keys())
-                .all(|(property, key)| {
-                    property.visibility == Visibility::Public
-                        && key.as_str_bytes() == Some(property.name.as_bytes())
-                })
+            && class.defaults.len() <= properties.len()
+            && properties.keys().enumerate().all(|(position, key)| {
+                key.as_str_bytes()
+                    .is_some_and(|name| match class.defaults.get(position) {
+                        Some(property) => {
+                            property.visibility == Visibility::Public
+                                && name == property.name.as_bytes()
+                        }
+                        None => is_plain_dynamic_name(class, name),
+                    })
+            })
         {
             properties.reset();
             return Ok(properties);
@@ -45,7 +59,14 @@ impl Vm {
                 .property_key(object, &name)
                 .is_ok_and(|resolved| resolved == key)
             {
-                result.insert(ArrayKey::str(name), value.clone());
+                // `get_object_vars()` is an array, where `5` is an integer
+                // key; `foreach` over the object gives the name.
+                let key = if purpose == PropertyPurpose::ObjectVars {
+                    ArrayKey::from_string(name.into())
+                } else {
+                    ArrayKey::str(name)
+                };
+                result.insert(key, value.clone());
             }
         }
         Ok(result)

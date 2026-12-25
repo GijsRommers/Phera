@@ -38,6 +38,9 @@ impl UnitName {
 pub(crate) struct UnitCache {
     /// Throwable properties and trace entries share the unit's immutable filename.
     trace_file: OnceCell<phera_value::Value>,
+    /// What a trace shows of each function of the file, made when the first
+    /// exception passes one of them.
+    trace_names: OnceCell<Box<[OnceCell<TraceName>]>>,
     /// The file's names, literals and class names as PHP values: made once
     /// when the file is loaded, never changed, and shared by every fork of
     /// a snapshot that holds the file.
@@ -77,8 +80,8 @@ pub(crate) struct UnitCache {
     /// Flat per-SymbolId resolved plain user `ClassIndex` cache for `new Class`
     /// (`0` = unresolved, `n` = `ClassIndex(n - 1)`). Lazily allocated on first `new`.
     pub(crate) resolved_new_classes: OnceCell<Box<[Cell<u32>]>>,
-    /// Direct-mapped 16-entry cache for Tier-2 0-arg `CallStatic0` sites.
-    pub(crate) static0_sites: OnceCell<Box<[Cell<Static0Slot>; 16]>>,
+    /// The static calls of Tier 2 (see [`StaticSlot`]).
+    pub(crate) static_slots: OnceCell<Box<[Cell<StaticSlot>; 16]>>,
     /// What each method site (`CallMethod`) of the file found the last time
     /// it ran: one flat array for the whole file, one fixed entry per site,
     /// made when the first of the file's sites runs, so a file whose sites
@@ -122,12 +125,16 @@ pub(crate) struct UnitCache {
     /// first needed, never copied before. `None` in the snapshot's own
     /// cache and in a cache that was never forked.
     base: Option<Rc<UnitCache>>,
+    /// Whether a cell may name a class that this request, a fork, declared
+    /// itself (see [`UnitCache::note_classes`]).
+    pub(crate) names_own_class: Cell<bool>,
 }
 
 /// Successful links are stable for the lifetime of the request's bindings:
 /// declarations and aliases only add names, and a declared slot stays leased.
-/// A dirty snapshot rollback clears these cells before those slots can be
-/// reused. Fresh forks start empty. A miss never hides a later declaration.
+/// The end of a request clears the cells of a file that names one of its own
+/// classes, before those slots can be reused. Fresh forks start empty. A
+/// miss never hides a later declaration.
 #[derive(Default)]
 pub(crate) struct ClassLinks(OnceCell<Box<[Cell<ClassIndex>]>>);
 
@@ -138,6 +145,7 @@ impl ClassLinks {
         offset: usize,
         keys: &[phera_bytecode::NameKey],
         classes: &ClassTable,
+        names_own_class: &Cell<bool>,
     ) -> Option<ClassIndex> {
         if let Some(cells) = self.0.get() {
             let index = cells[offset].get();
@@ -145,7 +153,7 @@ impl ClassLinks {
                 return Some(index);
             }
         }
-        self.link(offset, keys, classes)
+        self.link(offset, keys, classes, names_own_class)
     }
 
     #[cold]
@@ -155,6 +163,7 @@ impl ClassLinks {
         offset: usize,
         keys: &[phera_bytecode::NameKey],
         classes: &ClassTable,
+        names_own_class: &Cell<bool>,
     ) -> Option<ClassIndex> {
         let key = keys[offset];
         if key.is_relative() {
@@ -167,6 +176,9 @@ impl ClassLinks {
                 .collect()
         });
         cells[offset].set(index);
+        if classes.is_own(index) {
+            names_own_class.set(true);
+        }
         Some(index)
     }
 }
@@ -322,14 +334,14 @@ pub(crate) struct PropSite {
     /// classes live for the entire VM request.
     pub(crate) class: usize,
     /// Low 23 bits: caller scope (`ClassIndex::number()` or `NO_SCOPE`).
-    /// Bit 23: [`PropSite::PROP_MAGIC_GET`]. Upper 8 bits: property access
+    /// Bit 23: [`PropSite::PROP_MAGIC`]. Upper 8 bits: property access
     /// flags (`PROP_*`).
     pub(crate) scope_flags: u32,
     /// Declared property slot index in `Properties::slots`; for a
-    /// `PROP_MAGIC_GET` site, the low half of the `__get` function.
+    /// `PROP_MAGIC` site, the low half of the method's function number.
     pub(crate) slot: u16,
-    /// Allowed built-in `TypeMask` for typed writes; for a `PROP_MAGIC_GET`
-    /// site, the high half of the `__get` function.
+    /// Allowed built-in `TypeMask` for typed writes; for a `PROP_MAGIC`
+    /// site, the high half of the method's function number.
     pub(crate) type_mask: phera_bytecode::TypeMask,
 }
 
@@ -338,12 +350,13 @@ const _: () = assert!(std::mem::size_of::<PropSite>() == 16);
 impl PropSite {
     pub(crate) const SCOPE_MASK: u32 = 0x007F_FFFF;
     pub(crate) const NO_SCOPE: u32 = 0x007F_FFFF;
-    /// The property is not one the receiver's class lets this scope read
-    /// (undeclared, or private or protected out of scope), and a read calls
-    /// the class's plain PHP `__get`, whose function the site holds
-    /// ([`PropSite::magic_get`]). No `PROP_*` flag is set on such a site, so
-    /// every direct read, write and increment treats it as a miss.
-    pub(crate) const PROP_MAGIC_GET: u32 = 1 << 23;
+    /// The property is not one the receiver's class lets this scope access
+    /// (undeclared, or private or protected out of scope), and the access
+    /// calls a plain PHP `__get`, `__set` or `__unset` of the class, whose
+    /// function the site holds ([`PropSite::magic`]). Such a site is neither
+    /// readable nor writable, so every direct read, write and increment
+    /// treats it as a miss.
+    pub(crate) const PROP_MAGIC: u32 = 1 << 23;
     pub(crate) const PROP_READABLE: u32 = 1 << 24;
     pub(crate) const PROP_QUIET_NULL: u32 = 1 << 25;
     pub(crate) const PROP_WRITABLE: u32 = 1 << 26;
@@ -360,22 +373,38 @@ impl PropSite {
         type_mask: phera_bytecode::TypeMask(0),
     };
 
-    /// A site whose reads call `function` (`__get`) for receivers of the
-    /// class at `class` read from scope `scope_bits`.
-    pub(crate) fn magic_get(
+    /// A site that calls `function`, the magic method `hook`, for receivers
+    /// of the class at `class` accessed from scope `scope_bits`. The upper
+    /// 8 bits, free on such a site, say which method it is.
+    pub(crate) fn magic(
         class: usize,
         scope_bits: u32,
+        hook: crate::magic_properties::PropertyHook,
         function: crate::code_table::FunctionIndex,
     ) -> Self {
         Self {
             class,
-            scope_flags: scope_bits | Self::PROP_MAGIC_GET,
+            scope_flags: scope_bits | Self::magic_bits(hook),
             slot: function.0 as u16,
             type_mask: phera_bytecode::TypeMask((function.0 >> 16) as u16),
         }
     }
 
-    /// The `__get` of a [`PropSite::PROP_MAGIC_GET`] site.
+    /// What [`PropSite::scope_flags`] holds above the scope for a site that
+    /// calls `hook`. Neither `PROP_READABLE` nor `PROP_WRITABLE` is among
+    /// the bits used.
+    pub(crate) fn magic_bits(hook: crate::magic_properties::PropertyHook) -> u32 {
+        use crate::magic_properties::PropertyHook;
+        Self::PROP_MAGIC
+            | match hook {
+                PropertyHook::Get => 0,
+                PropertyHook::Set => Self::PROP_UNTYPED,
+                PropertyHook::Isset => Self::PROP_FILLS_MISSING,
+                PropertyHook::Unset => Self::PROP_ALLOWS_INT,
+            }
+    }
+
+    /// The magic method of a [`PropSite::PROP_MAGIC`] site.
     #[inline]
     pub(crate) fn magic_function(self) -> crate::code_table::FunctionIndex {
         crate::code_table::FunctionIndex(u32::from(self.slot) | (u32::from(self.type_mask.0) << 16))
@@ -859,27 +888,36 @@ impl NamedCalls {
     }
 }
 
-/// Direct-mapped Tier-2 `Op::CallStatic0` slot (keyed by `(fn_idx << 32) | bc_ip`).
+/// What a static call of Tier 2 enters, direct-mapped by function and
+/// bytecode IP of its `InitStaticCall`.
 #[derive(Clone, Copy)]
-pub(crate) struct Static0Slot {
+pub(crate) struct StaticSlot {
     pub(crate) key: u64,
-    pub(crate) cache: StaticCallCache,
-    /// `0` = non-leaf, `1` = `ReturnInt(leaf_int)`, `2` = `ReturnNull`.
-    pub(crate) leaf_kind: u8,
-    pub(crate) leaf_int: i32,
+    pub(crate) function: crate::code_table::FunctionIndex,
+    pub(crate) entry: crate::fast_tier::oop::StaticEntry,
+    /// The class of the caller's `$this` for which this holds
+    /// ([`SiteRecord::address`]), or 0 when that makes no difference.
+    pub(crate) class: usize,
 }
 
-impl Static0Slot {
+impl StaticSlot {
     pub(crate) const EMPTY: Self = Self {
         key: u64::MAX,
-        cache: StaticCallCache {
-            function: crate::code_table::FunctionIndex(0),
-            called: crate::classes::ClassIndex::INVALID,
-            mode: StaticCallMode::Static,
-        },
-        leaf_kind: 0,
-        leaf_int: 0,
+        function: crate::code_table::FunctionIndex(0),
+        entry: crate::fast_tier::oop::StaticEntry::Static,
+        class: 0,
     };
+
+    #[inline(always)]
+    pub(crate) fn key(function: crate::code_table::FunctionIndex, init: usize) -> u64 {
+        u64::from(function.0) << 32 | init as u64
+    }
+
+    /// The place of the call with this key.
+    #[inline(always)]
+    pub(crate) fn place(key: u64) -> usize {
+        (key >> 32 ^ key) as usize & 15
+    }
 }
 
 /// One cache cell per unit/function/instruction, not a hash lookup per access.
@@ -893,10 +931,65 @@ pub(crate) enum CachedSite {
     /// ran (see `crate::builtin_guards`).
     BuiltinGuard(crate::builtin_guards::Resolution),
     Function(Box<crate::calls::pending::LinkedFunction>),
+    /// The call found the global function in an earlier request. This one
+    /// still has to look, but only whether it declared any function.
+    GlobalBuiltin,
+    /// What `Function` was in an earlier request, in the same way.
+    Settled(Box<crate::calls::pending::LinkedFunction>),
     StaticCall(StaticCallCache),
 }
 
 const _: () = assert!(std::mem::size_of::<CachedSite>() == 16);
+
+/// What every trace shows of a function that is not a closure.
+pub(crate) struct TraceName {
+    pub(crate) function: Value,
+    pub(crate) class: Option<Value>,
+    /// Whether a parameter is `#[SensitiveParameter]`.
+    pub(crate) sensitive: bool,
+}
+
+impl TraceName {
+    /// The names of `function`. `None` for a closure, whose class is the
+    /// object's, and for a method that a trait gave a class, whose name
+    /// belongs to that class.
+    #[inline]
+    pub(crate) fn of(
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<&Self> {
+        let local = code.local(function)?;
+        let names = code
+            .cache(function)
+            .trace_name(code.unit(function).functions.len(), local)?;
+        let name = match names.get() {
+            Some(name) => name,
+            None => {
+                let made = Self::make(code, function)?;
+                names.get_or_init(|| made)
+            }
+        };
+        (!code.has_trait_name(function)).then_some(name)
+    }
+
+    #[cold]
+    fn make(
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<Self> {
+        let body = code.function(function);
+        if body.name.starts_with("{closure:") {
+            return None;
+        }
+        let (class, name) = crate::exception_traces::split_method(&body.name);
+        Some(Self {
+            function: Value::interned(name.as_bytes()),
+            class: class.map(|class| Value::interned(class.as_bytes())),
+            sensitive: (0..body.parameters.len())
+                .any(|index| crate::sensitive_parameters::is_sensitive_at(code, function, index)),
+        })
+    }
+}
 
 impl UnitCache {
     /// What a fork's copy of this cache holds on the heap, in bytes: the
@@ -916,6 +1009,14 @@ impl UnitCache {
         self.trace_file
             .get_or_init(|| Value::interned(unit.file.as_bytes()))
             .clone()
+    }
+
+    /// The entry for function `local` of the file, for [`TraceName::of`].
+    #[inline]
+    fn trace_name(&self, functions: usize, local: usize) -> Option<&OnceCell<TraceName>> {
+        self.trace_names
+            .get_or_init(|| (0..functions).map(|_| OnceCell::new()).collect())
+            .get(local)
     }
 
     /// A registry attached after execution may replace a previously elided
@@ -940,7 +1041,7 @@ impl UnitCache {
                 vec![Cell::new(SiteRecord::EMPTY); inherited.len()].into_boxed_slice(),
             );
         }
-        self.static0_sites.take();
+        self.static_slots.take();
     }
 
     /// The record of method site `site` of the function `facts` describes,
@@ -1061,11 +1162,11 @@ impl UnitCache {
             .get_or_init(|| (0..self.symbol_count).map(|_| Cell::new(0)).collect())
     }
 
-    /// Direct-mapped 16-entry cache for Tier-2 `Op::CallStatic0` sites.
+    /// The static calls of Tier 2 (see [`StaticSlot`]).
     #[inline(always)]
-    pub(crate) fn static0_sites_slice(&self) -> &[Cell<Static0Slot>; 16] {
-        self.static0_sites
-            .get_or_init(|| Box::new([const { Cell::new(Static0Slot::EMPTY) }; 16]))
+    pub(crate) fn static_slots(&self) -> &[Cell<StaticSlot>; 16] {
+        self.static_slots
+            .get_or_init(|| Box::new([const { Cell::new(StaticSlot::EMPTY) }; 16]))
     }
 
     #[cold]
@@ -1096,7 +1197,32 @@ impl UnitCache {
     }
 }
 
+/// The classes a cell for `object`, filled by code of class `scope`, names.
+pub(crate) fn classes_of(
+    object: &phera_value::Object,
+    scope: Option<ClassIndex>,
+) -> impl Iterator<Item = ClassIndex> {
+    let class = object.class.class_index();
+    (class != u32::MAX)
+        .then(|| ClassIndex::from_number(class))
+        .into_iter()
+        .chain(scope)
+}
+
 impl UnitCache {
+    /// Must be called with the classes of every cell that is filled: one
+    /// the request declared itself means nothing, or another class, in the
+    /// next request, which then must not find the cell.
+    pub(crate) fn note_classes(
+        &self,
+        classes: &ClassTable,
+        named: impl IntoIterator<Item = ClassIndex>,
+    ) {
+        if named.into_iter().any(|class| classes.is_own(class)) {
+            self.names_own_class.set(true);
+        }
+    }
+
     /// The file's named-call cells: this request's, or until it changes
     /// one, its snapshot's.
     #[inline(always)]
@@ -1185,6 +1311,17 @@ impl UnitCache {
             per_site: true,
         });
         word.set(word.get() | (1 << (at % 64)));
+    }
+
+    /// The site after instruction `ip` of the function `facts` describes has
+    /// not bound its callee in the next request.
+    pub(crate) fn forget_site_call(&self, facts: &crate::function_facts::FunctionFacts, ip: usize) {
+        if let Some(calls) = self.named_calls.get()
+            && let Some(at) = self.site_position(facts, ip)
+            && let Some(word) = calls.bound.get(at / 64)
+        {
+            word.set(word.get() & !(1 << (at % 64)));
+        }
     }
 
     /// The dense ordinal of the static call at position `at`. The tag check
@@ -1282,6 +1419,7 @@ impl UnitCache {
     pub(crate) fn new(unit: &CompiledUnit) -> Self {
         Self {
             trace_file: OnceCell::new(),
+            trace_names: OnceCell::new(),
             names: unit.names.iter().map(|name| UnitName::new(name)).collect(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: unit.symbols.len(),
@@ -1305,7 +1443,7 @@ impl UnitCache {
             resolved_new_classes: OnceCell::new(),
             class_links: ClassLinks::default(),
             type_class_links: ClassLinks::default(),
-            static0_sites: OnceCell::new(),
+            static_slots: OnceCell::new(),
             records: Records::new(),
             alternate_records: Records::new(),
             record_starts: {
@@ -1349,6 +1487,7 @@ impl UnitCache {
                 .map(|symbol| phera_value::Value::interned(symbol.written.as_bytes()))
                 .collect(),
             base: None,
+            names_own_class: Cell::new(false),
         }
     }
 }
@@ -1387,9 +1526,10 @@ pub(crate) fn value(constant: &Constant) -> Value {
 /// without making them, which is a snapshot's decision: see
 /// [`UnitCache`]'s `base`.
 impl UnitCache {
-    /// Clears request-local mutable caches on a kept snapshot unit when a
-    /// dirty fork rolls back its `CodeTable` for recycling.
+    /// Empties every cell, for a next request in which some of them would
+    /// not be true (see `CodeTable::rollback_to_snapshot`).
     pub(crate) fn reset_mutable_cells(&mut self) {
+        self.names_own_class.set(false);
         let symbols = self.symbols.get_mut();
         if !symbols.is_empty() {
             symbols.clear();
@@ -1401,7 +1541,7 @@ impl UnitCache {
         self.static_sites.take();
         self.resolved_type_classes.take();
         self.resolved_new_classes.take();
-        self.static0_sites.take();
+        self.static_slots.take();
         self.class_links.0.take();
         self.type_class_links.0.take();
         self.global_constants.take();
@@ -1414,6 +1554,7 @@ impl UnitCache {
     pub(crate) fn without_cells(&self) -> Self {
         UnitCache {
             trace_file: self.trace_file.clone(),
+            trace_names: OnceCell::new(),
             names: self.names.clone(),
             symbols: RefCell::new(Vec::new()),
             symbol_count: self.symbol_count,
@@ -1427,7 +1568,7 @@ impl UnitCache {
             resolved_new_classes: OnceCell::new(),
             class_links: ClassLinks::default(),
             type_class_links: ClassLinks::default(),
-            static0_sites: OnceCell::new(),
+            static_slots: OnceCell::new(),
             records: Records::new(),
             alternate_records: Records::new(),
             record_starts: self.record_starts.clone(),
@@ -1439,6 +1580,7 @@ impl UnitCache {
             static_sites: OnceCell::new(),
             static_index: self.static_index.clone(),
             base: None,
+            names_own_class: Cell::new(false),
         }
     }
 
@@ -1595,7 +1737,9 @@ impl CachedSite {
     /// everything that holds no object of the VM it was made in.
     pub(crate) fn shared(&self) -> CachedSite {
         match self {
-            CachedSite::Empty => CachedSite::Empty,
+            CachedSite::Empty | CachedSite::GlobalBuiltin | CachedSite::Settled(_) => {
+                CachedSite::Empty
+            }
             CachedSite::Property(entry) => CachedSite::Property(entry.clone()),
             CachedSite::BuiltinGuard(resolution) => CachedSite::BuiltinGuard(*resolution),
             CachedSite::Function(linked) => match linked.shared() {

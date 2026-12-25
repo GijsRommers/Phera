@@ -42,7 +42,7 @@ use crate::placeholders::Sql;
 /// One column of a result.
 #[derive(Clone, Debug)]
 pub struct Column {
-    pub name: String,
+    pub name: Arc<str>,
     /// What `getColumnMeta()` reports.
     pub metadata: Metadata,
 }
@@ -82,7 +82,7 @@ pub enum Prepared {
     /// Native binds to an unnamed statement, `Pdo\Pgsql::ATTR_DISABLE_PREPARES`.
     PostgresUnnamed,
     Mysql(mysql::Statement),
-    /// A live SQLite statement on its database's thread; see `sqlite`.
+    /// A SQLite statement with its live cursor; see `sqlite`.
     Sqlite(std::rc::Rc<phera_sqlite::Statement>),
 }
 
@@ -294,7 +294,7 @@ impl Driver {
         match self {
             Self::Postgres(driver) => driver.close().await,
             Self::Mysql(driver) => driver.close().await,
-            // Dropping the last handle ends the database's thread.
+            // Dropping the last handle closes the file.
             Self::Sqlite(driver) => drop(driver),
         }
     }
@@ -320,7 +320,8 @@ impl Driver {
         match self {
             Self::Postgres(driver) => driver.health().await,
             Self::Mysql(driver) => driver.health().await,
-            Self::Sqlite(driver) => driver.run_unprepared("SELECT 1").await.map(|_| ()),
+            // Never pooled, and there is no server to ask.
+            Self::Sqlite(_) => Ok(()),
         }
     }
 }

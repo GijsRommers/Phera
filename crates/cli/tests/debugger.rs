@@ -132,6 +132,41 @@ fn uncaught_exception_stops_before_the_request_reports_it() {
 }
 
 #[test]
+fn built_ins_go_on_after_their_callbacks() {
+    if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {
+        return;
+    }
+    let script = Path::new(FIXTURES).join("callbacks.php");
+    let expected = "[2,3,4]\n{\"0\":1,\"2\":3}\n[1,2,3]\n6\na2b4\n-b-a\n\
+        [\"text!\",\"1!\",\"text!\"]\n~~[1,2]\nthrown\n\
+        ~[[1,{}]]\n\
+        ~~[3,6]\n\
+        <Undefined variable $none><Undefined variable $none>2\n\
+        ~{\"1\":5}\n\
+        falsefalse\n\
+        14\n";
+    // Without a stop, and with one in each of the three calls of `$add`.
+    for (scenario, stops) in [
+        ("run\nstop\n", 0),
+        (
+            "breakpoint_set -t line -f {file} -n 4\nrun\nrun\nrun\nrun\nstop\n",
+            3,
+        ),
+    ] {
+        let (packets, output) = Peer::launch(|port| phera(port, &script))
+            .expect("Phera peer")
+            .collect(&commands(&script, scenario))
+            .expect("Phera session");
+        assert!(output.status.success(), "{:?}", output.status);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        let stopped = packets
+            .iter()
+            .filter(|packet| packet.contains(r#"status="break""#));
+        assert_eq!(stopped.count(), stops);
+    }
+}
+
+#[test]
 fn streams_and_programmatic_break() {
     if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {
         return;

@@ -30,6 +30,7 @@ url.workspace = true
 rustix.workspace = true
 indexmap.workspace = true
 smallvec.workspace = true
+itoa.workspace = true
 
 phera-bytecode = { workspace = true, features = ["compiled-sequences"] }
 phera-compiler.workspace = true

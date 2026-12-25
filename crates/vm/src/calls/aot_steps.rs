@@ -31,7 +31,7 @@ impl Machine<'_> {
     ) -> Step {
         self.fetch_path::<G>(
             &Instruction::Fetch { dst, path, mode },
-            position,
+            &position,
             (dst, path, mode),
         )
     }
@@ -43,7 +43,7 @@ impl Machine<'_> {
         position: Position,
         (dst, base, index, mode): (Reg, Reg, Reg, FetchMode),
     ) -> Step {
-        self.fetch_index::<G>(position, (dst, base, index, mode))
+        self.fetch_index::<G>(&position, (dst, base, index, mode))
     }
 
     #[inline(always)]
@@ -84,12 +84,8 @@ impl Machine<'_> {
     }
 
     #[inline(always)]
-    pub(crate) fn aot_unset_path<const G: bool>(
-        &mut self,
-        position: Position,
-        path: PathId,
-    ) -> Step {
-        self.unset_path_step::<G>(position, path)
+    pub(crate) fn aot_unset_path(&mut self, position: Position, path: PathId) -> Step {
+        self.unset_path_step(position, path)
     }
 
     #[inline(always)]
@@ -108,7 +104,7 @@ impl Machine<'_> {
         receiver: Reg,
         method: NameId,
     ) -> Step {
-        self.prepare_method::<G>(position, receiver, method)
+        self.prepare_method::<G>(&position, receiver, method)
     }
 
     #[inline(always)]
@@ -117,7 +113,7 @@ impl Machine<'_> {
         position: Position,
         function: SymbolId,
     ) -> Step {
-        self.init_call::<G>(position, function)
+        self.init_call::<G>(&position, function)
     }
 
     #[inline(always)]
@@ -127,7 +123,7 @@ impl Machine<'_> {
         (class, method): (SymbolId, SymbolId),
         binding: ClassBinding,
     ) -> Step {
-        self.prepare_static::<G>(position, (class, method), binding)
+        self.prepare_static::<G>(&position, (class, method), binding)
     }
 
     #[inline(always)]
@@ -136,7 +132,7 @@ impl Machine<'_> {
         position: Position,
         callee: Reg,
     ) -> Step {
-        self.prepare_closure::<G>(position, callee)
+        self.init_dynamic_call::<G>(position, callee)
     }
 
     #[inline(always)]
@@ -247,7 +243,7 @@ impl Machine<'_> {
         position: Position,
         dst: Reg,
     ) -> Step {
-        self.enter_prepared::<G>(position, dst)
+        self.enter_prepared::<G>(&position, dst)
     }
 
     #[inline(always)]
@@ -257,7 +253,7 @@ impl Machine<'_> {
         (function, args, count, dst, _result): (SymbolId, Reg, u16, Reg, CallResult),
     ) -> Step {
         self.call_native_direct::<G>(
-            position,
+            &position,
             self.code.facts(position.frame.function),
             function,
             (args, count),
@@ -380,14 +376,21 @@ impl Machine<'_> {
         if !position.frame.has_iterators() {
             return Step::Slow;
         }
-        let Some(iterators) = self.stack.current_iterators_present() else {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|iterators| iterators.get_mut(iter.0))
+        else {
             return Step::Slow;
         };
+        if state.walks_generator() {
+            return self.next_generated::<GUARDED>(position, iter, (None, value), end);
+        }
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
-        match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
+        match crate::iteration::snapshot_step(value, end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => self.next_generated::<GUARDED>(position, iter, (None, value), end),
+            false => Step::Slow,
         }
     }
 
@@ -442,7 +445,7 @@ impl Machine<'_> {
         dst: Reg,
         path: PathId,
     ) -> Step {
-        self.make_local_reference(position, dst, path, false)
+        self.make_local_reference(&position, dst, path, false)
     }
 
     /// `Echo` of a string or an integer while the output allows collecting

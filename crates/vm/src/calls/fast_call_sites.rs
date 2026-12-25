@@ -32,10 +32,11 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn resume_sends<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         instruction: Instruction,
         work: &mut usize,
     ) -> Step {
+        let position = *position;
         if !GUARDED
             && self.runs_lean()
             && let Some((function, call)) = self.plain_php_call()
@@ -52,7 +53,19 @@ impl Machine<'_> {
                 step => step,
             };
         }
-        let step = self.send_one(position, instruction);
+        let step = match self.send_one(position, instruction) {
+            Step::Slow => {
+                let first = Position {
+                    ip: position.ip - 1,
+                    ..position
+                };
+                self.work = *work;
+                let step = self.continue_wide::<GUARDED>(first, self.runs_lean());
+                *work = self.work;
+                return step;
+            }
+            step => step,
+        };
         if !matches!(step, Step::Done(ip) if ip == position.ip) || !self.runs_lean() {
             return step;
         }
@@ -139,13 +152,13 @@ impl Machine<'_> {
                 },
                 Instruction::SendValue { src, .. } => self.send(at, src),
                 Instruction::SendTake { src, .. } => self.send_take(at, src),
-                Instruction::SendConst { .. } => self.literal_step::<GUARDED>(instruction, at),
+                Instruction::SendConst { .. } => self.literal_step::<GUARDED>(instruction, &at),
                 Instruction::SendPath { path } => self.send_path_value(at, path),
                 Instruction::SendSpread { src, .. } => self.send_array_spread(at, src),
                 // A completed native call can also return Done(at.ip). Stop
                 // here so a following send still belongs to the outer call.
                 Instruction::Call { dst, .. } if enter => {
-                    return match self.enter_prepared::<GUARDED>(at, dst) {
+                    return match self.enter_prepared::<GUARDED>(&at, dst) {
                         Step::Slow => Step::Done(ip),
                         step => step,
                     };

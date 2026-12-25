@@ -35,11 +35,11 @@ pub struct Column {
 pub fn columns(result: NativeResult) -> Vec<Column> {
     result
         .values
-        .into_iter()
+        .iter()
         .map(|row| {
-            let mut fields = row.into_iter().map(|value| {
+            let mut fields = row.iter().map(|value| {
                 value.map_or_else(String::new, |value| {
-                    String::from_utf8_lossy(&value).into_owned()
+                    String::from_utf8_lossy(value).into_owned()
                 })
             });
             let name = fields.next().unwrap_or_default();

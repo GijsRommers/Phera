@@ -41,17 +41,18 @@ impl Vm {
         else {
             return Err(internal_error!("magic call target"));
         };
-        let mut named = details.named.extra.into_iter().peekable();
+        let named = details.named.extra;
         let mut arguments = PhpArray::new();
+        // The names follow the positions, also when an unpacked list with
+        // positions came after one with names.
         for index in 0..call.sent as usize {
-            let value = self.registers.take(slots.slot(index));
-            if named.peek().is_some_and(|(offset, _)| *offset == index) {
-                if let Some((_, key)) = named.next() {
-                    arguments.insert(ArrayKey::String(key), value);
-                }
-            } else {
-                arguments.push(value)?;
+            if !named.iter().any(|(offset, _)| *offset == index) {
+                arguments.push(self.registers.take(slots.slot(index)))?;
             }
+        }
+        for (offset, key) in named {
+            let value = self.registers.take(slots.slot(offset));
+            arguments.insert(ArrayKey::String(key), value);
         }
         self.registers.truncate(call.start());
         let signature = magic.method.signature(&self.code);

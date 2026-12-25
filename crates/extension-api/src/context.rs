@@ -828,6 +828,38 @@ pub trait Context: NativeEnv {
         )))
     }
 
+    /// Creates an object from the columns of a database row, which are set as
+    /// the class itself would set its properties: private ones too, and
+    /// converted to their types. None of the values is a PHP reference.
+    ///
+    /// With `whole`, a class that declares no property and no `__set()` gets
+    /// the row as its properties without a word about dynamic ones.
+    fn create_row_object(
+        &mut self,
+        class: &str,
+        row: &mut dyn Iterator<Item = (ArrayKey, Value)>,
+        _whole: bool,
+    ) -> NativeResult {
+        self.create_object(class, row.collect())
+    }
+
+    /// Sets the properties of an object like [`Context::create_row_object`].
+    fn fill_row_object(
+        &mut self,
+        object: &Object,
+        row: &mut dyn Iterator<Item = (ArrayKey, Value)>,
+    ) -> Result<(), NativeError> {
+        for (name, value) in row {
+            object.set(name, value);
+        }
+        Ok(())
+    }
+
+    /// Whether [`Context::call_hydration_constructor`] has something to call.
+    fn has_constructor(&self, _object: &Object) -> bool {
+        true
+    }
+
     /// Invoke an allocated object's constructor in its declaring scope.
     /// Factories may call this after hydrating properties, including for private constructors.
     fn call_hydration_constructor(

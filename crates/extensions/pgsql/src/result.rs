@@ -4,10 +4,11 @@ pub mod fields;
 mod object;
 pub use object::fetch_object;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
-use phera_db_drivers::drivers::postgres::NativeResult as Rows;
+use phera_db_drivers::drivers::postgres::{NativeResult as Rows, TextRow};
+use phera_db_drivers::row_keys::{Numbers, RowKeys};
 use phera_extension_api::{
     ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value, args,
 };
@@ -54,6 +55,8 @@ const NAMES: &[&str] = &[
 
 pub struct ResultSet {
     pub rows: Rows,
+    /// The names of the columns, once a row needed them.
+    keys: OnceCell<RowKeys>,
     pub position: usize,
     pub connection: Option<Weak<RefCell<connection::Connection>>>,
 }
@@ -69,6 +72,7 @@ pub fn create(
     if let Value::Object(object) = &value {
         let handle = Rc::new(RefCell::new(Some(ResultSet {
             rows,
+            keys: OnceCell::new(),
             position: 0,
             connection: connection.map(Rc::downgrade),
         })));
@@ -172,10 +176,10 @@ pub(crate) fn execute_named<const OP: usize>(
             } else {
                 None
             };
-            let mut rows = PhpArray::new();
-            for row in &state.rows.values {
+            let mut rows = PhpArray::with_capacity(state.rows.values.len());
+            for row in state.rows.values.iter() {
                 rows.push(match index {
-                    Some(index) => from_cell(row.get(index).and_then(Option::as_ref)),
+                    Some(index) => from_cell(row.get(index)),
                     None => Value::from(state.array(row, mode)),
                 })?;
             }
@@ -274,16 +278,16 @@ fn cell<const OP: usize>(
             )));
         }
     };
-    let cell = values.get(field).and_then(Option::as_ref);
+    let cell = values.get(field);
     Ok(match OP {
-        LENGTH => Value::Int(cell.map_or(0, Vec::len) as i64),
+        LENGTH => Value::Int(cell.map_or(0, <[u8]>::len) as i64),
         IS_NULL => Value::Int(i64::from(cell.is_none())),
         _ => from_cell(cell),
     })
 }
 
-fn from_cell(value: Option<&Vec<u8>>) -> Value {
-    value.map_or(Value::Null, |value| Value::from(value.clone()))
+fn from_cell(value: Option<&[u8]>) -> Value {
+    value.map_or(Value::Null, Value::from)
 }
 
 impl ResultSet {
@@ -312,30 +316,25 @@ impl ResultSet {
         Ok(Some(index))
     }
 
-    fn array(&self, row: &[Option<Vec<u8>>], mode: Mode) -> PhpArray {
-        let mut result = PhpArray::new();
-        for (index, (column, value)) in self.rows.columns.iter().zip(row).enumerate() {
-            let value = from_cell(value.as_ref());
-            let key = ArrayKey::str(column.name.as_str());
-            let index = ArrayKey::Int(index as i64);
-            match mode {
-                Mode::Num => {
-                    result.insert(index, value);
-                }
-                Mode::Assoc => {
-                    result.insert(key, value);
-                }
-                Mode::Both => {
-                    result.insert(index, value.clone());
-                    result.insert(key, value);
-                }
-                Mode::AssocFirst => {
-                    result.insert(key, value.clone());
-                    result.insert(index, value);
-                }
-            }
-        }
-        result
+    fn keys(&self) -> &RowKeys {
+        let columns = &self.rows.columns;
+        self.keys
+            .get_or_init(|| RowKeys::new(columns.iter().map(|column| &*column.name)))
+    }
+
+    fn entries<'a>(&'a self, row: TextRow<'a>) -> impl Iterator<Item = (ArrayKey, Value)> + 'a {
+        self.keys().entries(row.iter().map(from_cell))
+    }
+
+    fn array(&self, row: TextRow<'_>, mode: Mode) -> PhpArray {
+        let cells = row.iter().map(from_cell);
+        let numbers = match mode {
+            Mode::Num => return PhpArray::from_values(cells, self.rows.columns.len()),
+            Mode::Assoc => Numbers::None,
+            Mode::Both => Numbers::First,
+            Mode::AssocFirst => Numbers::Last,
+        };
+        self.keys().row(cells, numbers)
     }
 }
 

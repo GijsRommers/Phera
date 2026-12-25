@@ -12,9 +12,9 @@ use phera_value::{ArrayKey, ClassHandle, Object, Value};
 use std::rc::Rc;
 
 /// Entries are made only after successful property_key resolution. A different
-/// receiver class or lexical scope replaces the entry. UnitCaches retains units,
-/// entries retain classes, and the entire map dies with the request, preventing
-/// address reuse and conditional declarations in another request from matching.
+/// receiver class or lexical scope replaces the entry. UnitCaches retains units
+/// and entries retain classes, preventing address reuse. An entry stays for the
+/// worker's next request unless it names a class that the request declared.
 /// Class and lexical scope identities guard the slow visibility resolver's result.
 pub(crate) struct PropertyEntry {
     class: Rc<dyn ClassHandle>,
@@ -36,6 +36,25 @@ pub(crate) struct PropertyEntry {
 }
 
 impl PropertyEntry {
+    /// Whether this entry says something about a class that this request
+    /// declared itself.
+    pub(crate) fn names_own_class(&self, classes: &crate::classes::ClassTable) -> bool {
+        self.class
+            .as_any()
+            .downcast_ref::<crate::classes::Class>()
+            .is_none_or(|class| classes.is_own(class.index))
+            || self
+                .scope
+                .as_ref()
+                .is_some_and(|scope| classes.is_own(scope.index))
+            || match &self.write_rule {
+                WriteRule::TypedClasses(_, targets) => {
+                    targets.classes.iter().any(|&class| classes.is_own(class))
+                }
+                _ => false,
+            }
+    }
+
     fn slot(&self) -> Option<usize> {
         self.slot.map(|slot| slot as usize)
     }
@@ -353,6 +372,32 @@ impl Vm {
         let kept_guards = u8::try_from(kept_guards).unwrap_or(u8::MAX);
         self.push_magic_get_frame(function, object, name, destination, kept_guards)?;
         Ok(true)
+    }
+
+    /// `offsetGet($offset)` once the `offsetExists($offset)` that the
+    /// interpreter loop entered for `empty()` or `??` returned a truthy
+    /// result (`calls::fast_offsets`), which checked that the method takes
+    /// the offset as it is.
+    pub(crate) fn enter_offset_get(
+        &mut self,
+        function: crate::code_table::FunctionIndex,
+        object: Rc<Object>,
+        offset: Value,
+        destination: Reg,
+    ) -> Result<(), NativeError> {
+        self.check_frame_limit()?;
+        let base = self.registers.len() + 1;
+        let registers = self.code.facts(function).registers as usize;
+        self.registers.grow_to(base + registers.max(1));
+        self.registers.put(base - 1, Value::Object(object));
+        self.registers.put(base, offset);
+        self.push_php_frame(crate::calls::frame::Frame::of_kind(
+            function,
+            crate::calls::prepared_call::CallKind::Method,
+            base,
+            Some(destination),
+        ));
+        self.check_nested_call()
     }
 
     /// Pops the last `count` property guards.

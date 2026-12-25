@@ -111,7 +111,12 @@ async fn hundred_thousand_calls_do_not_use_the_rust_stack() {
     let (mut vm, _unit) = test_vm(source);
     let starting = checkpoint(&mut vm).await;
     assert_eq!(checkpoint(&mut vm).await, starting);
-    assert!(vm.call_stack.frame_capacity() >= 100_000);
+    // The activations are frames of the interpreter or of Tier 2.
+    let tier_two = vm
+        .fast_stack
+        .as_ref()
+        .map_or(0, |fast| fast.frames.capacity());
+    assert!(vm.call_stack.frame_capacity().max(tier_two) >= 100_000);
 }
 
 /// Entry-limit failure leaves the catching frame usable, with no abandoned window.

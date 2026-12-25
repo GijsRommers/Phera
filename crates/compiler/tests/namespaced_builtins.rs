@@ -105,8 +105,8 @@ fn global_and_imported_calls_have_no_guard() {
     }
 }
 
-/// Arguments that keep the general call alone: named, spread, two of them,
-/// none, and one that declares a closure.
+/// Arguments that keep the general call alone: named, spread, two of them
+/// and none.
 #[test]
 fn other_argument_forms_keep_the_general_call() {
     for call in [
@@ -114,7 +114,6 @@ fn other_argument_forms_keep_the_general_call() {
         "is_null(...$x)",
         "count($x, 1)",
         "is_null()",
-        "is_null(fn () => 1)",
     ] {
         let code = function_instructions(&format!(
             "<?php namespace App; function f($x) {{ return {call}; }}"
@@ -143,14 +142,42 @@ fn guarded_arguments_walk_calls_branches_and_dynamic_members() {
     }
 }
 
+/// Both forms of the call create closures of one function: its body is
+/// compiled once.
+#[test]
+fn a_closure_argument_is_compiled_once() {
+    for argument in [
+        "fn () => 1",
+        "function () use ($o) { return fn () => $o; }",
+        "$o->get(fn () => 1)",
+        "$o->get(foo(...))",
+    ] {
+        let source =
+            format!("<?php namespace App; function f($o) {{ return is_null({argument}); }}");
+        let code = function_instructions(&source);
+        assert_eq!(kinds(&code)[0], "GuardBuiltin", "{argument}: {code:?}");
+        let made: Vec<_> = code
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::MakeClosure { function, .. } => Some(*function),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            made.windows(2).all(|pair| pair[0] == pair[1]),
+            "{argument}: {code:?}"
+        );
+        let expected = if argument.contains("foo") { 0 } else { 2 };
+        assert_eq!(made.len(), expected, "{argument}: {code:?}");
+    }
+}
+
 #[test]
 fn declarations_and_large_argument_trees_stay_on_the_general_path() {
     for argument in [
-        "$o->get(fn () => 1)".to_owned(),
         "$o->get(new class {})".to_owned(),
         "$o->get(include 'file.php')".to_owned(),
         "$o->get(eval('return 1;'))".to_owned(),
-        "$o->get(foo(...))".to_owned(),
         "1 + ".repeat(32) + "$o",
     ] {
         let code = function_instructions(&format!(

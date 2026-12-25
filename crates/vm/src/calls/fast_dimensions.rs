@@ -22,22 +22,27 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn fetch_index<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         (destination, base, index, mode): (Reg, Reg, Reg, phera_bytecode::FetchMode),
     ) -> Step {
+        let position = *position;
         let slots = &mut self.registers.tail_mut(position.frame.base());
         if matches!(
             slots.get(base.index()).as_deref(),
             Some(Some(Value::Object(_)))
         ) {
-            return match mode {
+            let step = match mode {
                 phera_bytecode::FetchMode::Read => {
                     self.fetch_native_dimension(position, destination, base, index)
                 }
-                phera_bytecode::FetchMode::Destructure => Step::Slow,
+                phera_bytecode::FetchMode::Destructure => return Step::Slow,
                 _ => {
                     self.fetch_native_dimension_quietly(position, destination, (base, index), mode)
                 }
+            };
+            return match step {
+                Step::Slow => self.enter_offset_index(position, destination, (base, index), mode),
+                done => done,
             };
         }
         let Some(value) = crate::fast_values::array_element(slots, base, index, mode) else {
@@ -175,7 +180,12 @@ impl Machine<'_> {
             [PathStep::Append] => None,
             _ => return Step::Slow,
         };
-        self.write_native_dimension(position, base, offset, source)
+        match self.write_native_dimension(position, base, offset, source) {
+            Step::Slow => self
+                .enter_offset_set(position, base, offset, source)
+                .unwrap_or(Step::Slow),
+            done => done,
+        }
     }
 
     pub(super) fn write_native_dimension(

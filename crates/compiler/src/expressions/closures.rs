@@ -2,11 +2,21 @@
 
 use crate::statements::functions::{FunctionBody, FunctionSource};
 use phera_ast as ast;
-use phera_bytecode::{CaptureKind, ClosureBinding, Reg};
+use phera_bytecode::{CaptureKind, ClosureBinding, DeclarationWarning, Reg};
+use phera_source::CompileDiagnostic;
 
 use crate::ir::Instruction;
 use crate::policies::DeclarationTiming;
 use crate::{CompileError, Compiler};
+
+/// A closure body that the first form of a guarded call compiled.
+pub(crate) struct GuardedClosure {
+    /// Where the closure starts in the source: no two start together.
+    start: usize,
+    function: usize,
+    warnings: Vec<DeclarationWarning>,
+    diagnostics: Vec<CompileDiagnostic>,
+}
 
 impl Compiler<'_> {
     /// A closure body uses ordinary function lowering, including defaults and reference returns.
@@ -28,8 +38,7 @@ impl Compiler<'_> {
             return_type: closure.return_type.as_ref(),
             body: FunctionBody::Statements(&closure.body),
         };
-        let function = self.functions.len();
-        self.compile_captured_function(&declaration, DeclarationTiming::Hidden, line, &captures)?;
+        let function = self.closure_body(&declaration, line, &captures)?;
         for capture in &closure.uses {
             let source = self.local(&capture.name)?;
             let kind = if capture.by_reference {
@@ -40,6 +49,45 @@ impl Compiler<'_> {
             self.emit(Instruction::Capture { source, kind }, line);
         }
         self.emit_closure(function, closure.is_static, line)
+    }
+
+    /// The function of a closure expression. A guarded call compiles its
+    /// arguments once for each form; both forms create closures of the one
+    /// function, so a body is never compiled or stored twice.
+    pub(super) fn closure_body(
+        &mut self,
+        declaration: &FunctionSource<'_>,
+        line: usize,
+        captures: &[String],
+    ) -> Result<usize, CompileError> {
+        let start = declaration.span.start;
+        if let Some(body) = self
+            .guarded_closures
+            .iter()
+            .find(|body| body.start == start)
+        {
+            // The first form's reports are dropped with the form (see
+            // `compile_guarded_call`): the last form makes them again.
+            self.declaration_warnings
+                .extend(body.warnings.iter().cloned());
+            self.compile_diagnostics
+                .borrow_mut()
+                .extend(body.diagnostics.iter().cloned());
+            return Ok(body.function);
+        }
+        let function = self.functions.len();
+        let warnings = self.declaration_warnings.len();
+        let diagnostics = self.compile_diagnostics.borrow().len();
+        self.compile_captured_function(declaration, DeclarationTiming::Hidden, line, captures)?;
+        if self.guarded_call_depth > 0 {
+            self.guarded_closures.push(GuardedClosure {
+                start,
+                function,
+                warnings: self.declaration_warnings[warnings..].to_vec(),
+                diagnostics: self.compile_diagnostics.borrow()[diagnostics..].to_vec(),
+            });
+        }
+        Ok(function)
     }
 
     pub(super) fn emit_closure(

@@ -54,7 +54,7 @@ impl UserSort {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Values => "usort",
             Self::ValuesWithKeys => "uasort",
@@ -177,6 +177,17 @@ impl NativeSort {
             (UserSort::Keys, Some((key, _))) => Value::from(key.clone()),
             (_, Some((_, value))) => value.clone(),
             (_, None) => Value::Null,
+        }
+    }
+
+    /// Whether [`NativeSort::answered`] says nothing about `result`: an int
+    /// never, a bool only the first time.
+    #[inline]
+    pub(super) fn takes_quietly(&self, result: &Value) -> bool {
+        match result {
+            Value::Int(_) => true,
+            Value::Boolean(_) => self.deprecated || self.swapped,
+            _ => false,
         }
     }
 

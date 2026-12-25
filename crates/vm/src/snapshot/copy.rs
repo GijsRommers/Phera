@@ -42,7 +42,9 @@ impl SnapshotRefusal {
 impl Vm {
     /// A copy of this VM used to freeze a snapshot, along with the addresses
     /// of transitively pure arrays that future forks can share in O(1).
-    pub(crate) fn fork_vm_for_snapshot(&self) -> Result<(Vm, SnapshotLayout), SnapshotRefusal> {
+    pub(crate) fn fork_vm_for_snapshot(
+        &self,
+    ) -> Result<(Box<Vm>, SnapshotLayout), SnapshotRefusal> {
         self.fork_vm_with(None, None, None).map(|(mut vm, layout)| {
             // Once for all forks instead of once in each.
             vm.link_aot2();
@@ -51,12 +53,13 @@ impl Vm {
     }
 
     /// A copy of this VM that shares nothing a script can change with it.
+    /// It is several kilobytes, so its callers pass on a pointer.
     pub(crate) fn fork_vm_with(
         &self,
         recycled: Option<RecycledTables>,
         layout: Option<&SnapshotLayout>,
         mut code_recycle: Option<CodeRecycle>,
-    ) -> Result<(Vm, Option<SnapshotLayout>), SnapshotRefusal> {
+    ) -> Result<(Box<Vm>, Option<SnapshotLayout>), SnapshotRefusal> {
         self.check_forkable()?;
         // Generators the boot made are released into the fork's own queue.
         let generator_releases = self
@@ -161,7 +164,7 @@ impl Vm {
             .classes
             .forked(ids.clone(), objects, recycled_local_classes);
         Ok((
-            Vm {
+            Box::new(Vm {
                 classes,
                 object_ids: ids,
                 enum_cases,
@@ -230,7 +233,7 @@ impl Vm {
                 websocket_resolver,
                 websocket_is_event: false,
                 code_recycle,
-            },
+            }),
             discovered_layout,
         ))
     }

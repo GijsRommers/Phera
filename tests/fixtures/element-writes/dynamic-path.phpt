@@ -1,0 +1,751 @@
+--TEST--
+elements of a property whose name is computed
+--FILE--
+<?php
+// `$this->{$name}[$key]`
+set_error_handler(function ($n, $m, $f, $l) { echo "[$l] $m\n"; return true; });
+function show(...$v) { echo json_encode($v), "\n"; }
+class C { protected $services = ['a' => 1, 'n' => null, 'deep' => ['x' => ['y' => 'z']]]; private $privates = ['p' => 2]; public ?array $maybe = null; public array $unset; public static $s = [1]; public $obj; public $str = 'hey';
+  function get($r, $id) { return $this->{$r}[$id] ?? 'none'; } function read($r, $id) { return $this->{$r}[$id]; } function deep($r, $a, $b, $c) { return $this->{$r}[$a][$b][$c] ?? 'no'; }
+  function set($r, $id, $v) { return $this->{$r}[$id] ??= $v; } function is($r, $id) { return [isset($this->{$r}[$id]), empty($this->{$r}[$id])]; } }
+class M extends C { function __get($n) { echo "get $n\n"; return ['m' => "magic $n"]; } function __isset($n) { echo "isset $n\n"; return $n != 'never'; } }
+class H { public array $hook { get { echo "hook\n"; return ['h' => 1]; } } function get($r, $id) { return $this->{$r}[$id] ?? 'none'; } }
+#[AllowDynamicProperties] class Dyn extends C {}
+class AA implements ArrayAccess { function offsetExists($o): bool { echo "oe "; show($o); return true; } function offsetGet($o): mixed { echo "og "; show($o); return "v"; } function offsetSet($o, $v): void {} function offsetUnset($o): void {} }
+for ($i = 0; $i < 2; $i++) foreach ([new C, new M, new Dyn] as $o) {
+  foreach (['services', 'privates', 'maybe', 'unset', 'nothing', 'never', 'str', 's'] as $r) foreach (['a', 'n', 'm', true] as $id) {
+    try { show($o->get($r, $id), $o->is($r, $id)); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    if ($r != 'never') try { show($o->read($r, $id)); } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+  show($o->deep('services', 'deep', 'x', 'y'), $o->deep('services', 'deep', 'q', 'y'), $o->deep('services', 'a', 'x', 'y'));
+  show($o->set('services', 'new', 5), $o->set('services', 'new', 6), $o->set('services', 'n', 7), $o->get('services', 'new'), $o->set('maybe', 'k', 1), $o->maybe);
+  $o->obj = new AA; show($o->get('obj', 'a'), $o->get('obj', true), $o->read('obj', false)); $ref = &$o->str; $o->str = ['r' => 'refd']; show($o->get('str', 'r')); unset($ref); $o->str = 'hey';
+  if ($o instanceof Dyn) { $o->extra = ['e' => 1]; $o->{'12'} = ['num']; show($o->get('extra', 'e'), $o->get('12', 0)); }
+  try { $n = ''; show($o->get($n, 'a')); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+}
+$h = new H; show($h->get('hook', 'h'), $h->get('hook', 'q')); $c = new C; try { show($c->{'services'}['a'] ?? 'outside'); show($c->{'services'}['a']); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+--EXPECT--
+[1,[true,false]]
+[1]
+["none",[false,true]]
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Undefined array key "a"
+[null]
+["none",[false,true]]
+[6] Undefined array key "n"
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["e",[true,false]]
+[6] String offset cast occurred
+["e"]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["z","no","no"]
+[5,5,7,5,1,{"k":1}]
+oe ["a"]
+og ["a"]
+oe [true]
+og [true]
+og [false]
+["v","v","v"]
+["refd"]
+["none"]
+[1,[true,false]]
+[1]
+["none",[false,true]]
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Undefined array key "a"
+[null]
+["none",[false,true]]
+[6] Undefined array key "n"
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["none",[false,true]]
+get nothing
+[6] Undefined array key "a"
+[null]
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["none",[false,true]]
+get nothing
+[6] Undefined array key "n"
+[null]
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["magic nothing",[true,false]]
+get nothing
+["magic nothing"]
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["none",[false,true]]
+get nothing
+[6] Undefined array key 1
+[null]
+isset never
+isset never
+isset never
+["none",[false,true]]
+isset never
+isset never
+isset never
+["none",[false,true]]
+isset never
+isset never
+isset never
+["none",[false,true]]
+isset never
+isset never
+isset never
+["none",[false,true]]
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["e",[true,false]]
+[6] String offset cast occurred
+["e"]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["none",[false,true]]
+get s
+[6] Undefined array key "a"
+[null]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["none",[false,true]]
+get s
+[6] Undefined array key "n"
+[null]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["magic s",[true,false]]
+get s
+["magic s"]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["none",[false,true]]
+get s
+[6] Undefined array key 1
+[null]
+["z","no","no"]
+[5,5,7,5,1,{"k":1}]
+oe ["a"]
+og ["a"]
+oe [true]
+og [true]
+og [false]
+["v","v","v"]
+["refd"]
+isset 
+get 
+["none"]
+[1,[true,false]]
+[1]
+["none",[false,true]]
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Undefined array key "a"
+[null]
+["none",[false,true]]
+[6] Undefined array key "n"
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["e",[true,false]]
+[6] String offset cast occurred
+["e"]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["z","no","no"]
+[5,5,7,5,1,{"k":1}]
+oe ["a"]
+og ["a"]
+oe [true]
+og [true]
+og [false]
+["v","v","v"]
+["refd"]
+[1,"num"]
+["none"]
+[1,[true,false]]
+[1]
+["none",[false,true]]
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Undefined array key "a"
+[null]
+["none",[false,true]]
+[6] Undefined array key "n"
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: C::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["e",[true,false]]
+[6] String offset cast occurred
+["e"]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property C::$s as non static
+[6] Undefined property: C::$s
+[6] Trying to access array offset on null
+[null]
+["z","no","no"]
+[5,5,7,5,1,{"k":1}]
+oe ["a"]
+og ["a"]
+oe [true]
+og [true]
+og [false]
+["v","v","v"]
+["refd"]
+["none"]
+[1,[true,false]]
+[1]
+["none",[false,true]]
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Undefined array key "a"
+[null]
+["none",[false,true]]
+[6] Undefined array key "n"
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["none",[false,true]]
+get nothing
+[6] Undefined array key "a"
+[null]
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["none",[false,true]]
+get nothing
+[6] Undefined array key "n"
+[null]
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["magic nothing",[true,false]]
+get nothing
+["magic nothing"]
+isset nothing
+get nothing
+isset nothing
+get nothing
+isset nothing
+get nothing
+["none",[false,true]]
+get nothing
+[6] Undefined array key 1
+[null]
+isset never
+isset never
+isset never
+["none",[false,true]]
+isset never
+isset never
+isset never
+["none",[false,true]]
+isset never
+isset never
+isset never
+["none",[false,true]]
+isset never
+isset never
+isset never
+["none",[false,true]]
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["e",[true,false]]
+[6] String offset cast occurred
+["e"]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["none",[false,true]]
+get s
+[6] Undefined array key "a"
+[null]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["none",[false,true]]
+get s
+[6] Undefined array key "n"
+[null]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["magic s",[true,false]]
+get s
+["magic s"]
+isset s
+get s
+isset s
+get s
+isset s
+get s
+["none",[false,true]]
+get s
+[6] Undefined array key 1
+[null]
+["z","no","no"]
+[5,5,7,5,1,{"k":1}]
+oe ["a"]
+og ["a"]
+oe [true]
+og [true]
+og [false]
+["v","v","v"]
+["refd"]
+isset 
+get 
+["none"]
+[1,[true,false]]
+[1]
+["none",[false,true]]
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Undefined array key "a"
+[null]
+["none",[false,true]]
+[6] Undefined array key "n"
+[null]
+["none",[false,true]]
+[6] Undefined array key "m"
+[null]
+["none",[false,true]]
+[6] Undefined array key 1
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+Typed property C::$unset must not be accessed before initialization
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Undefined property: Dyn::$nothing
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["none",[false,true]]
+Cannot access offset of type string on string
+["e",[true,false]]
+[6] String offset cast occurred
+["e"]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["none",[false,true]]
+[6] Accessing static property Dyn::$s as non static
+[6] Undefined property: Dyn::$s
+[6] Trying to access array offset on null
+[null]
+["z","no","no"]
+[5,5,7,5,1,{"k":1}]
+oe ["a"]
+og ["a"]
+oe [true]
+og [true]
+og [false]
+["v","v","v"]
+["refd"]
+[1,"num"]
+["none"]
+hook
+hook
+[1,"none"]
+["outside"]
+Cannot access protected property C::$services

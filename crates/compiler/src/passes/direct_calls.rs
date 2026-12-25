@@ -168,6 +168,18 @@ pub(crate) fn write_arguments_in_place(function: &mut Function, area: usize) -> 
         {
             continue;
         }
+        match concatenation(function, index, (src, dst), &targets) {
+            Concatenation::Movable { start } => {
+                for step in &mut function.instructions[start..index] {
+                    write_concat_to(step, src, dst);
+                }
+                function.instructions[index] = Instruction::Nop;
+                changed = true;
+                continue;
+            }
+            Concatenation::Fixed => continue,
+            Concatenation::None => {}
+        }
         if let Some(producer) = retarget(function.instructions[index - 1], src, dst) {
             function.instructions[index - 1] = producer;
             function.instructions[index] = Instruction::Nop;
@@ -175,6 +187,93 @@ pub(crate) fn write_arguments_in_place(function: &mut Function, area: usize) -> 
         }
     }
     changed
+}
+
+/// The instructions that build the string which `Move to, from` copies.
+enum Concatenation {
+    /// Fewer than two concatenations.
+    None,
+    /// Those from `start` on can build it in `to`.
+    Movable { start: usize },
+    /// Something else between them needs `from` or can be jumped to.
+    Fixed,
+}
+
+/// Every concatenation but the first appends to the string in its register.
+/// Writing only the last one somewhere else would make it copy that string,
+/// so all of them move or none does:
+///
+/// ```text
+/// LoadConst r8, '/^'           LoadConst r12, '/^'
+/// Concat r8, r8, r9            Concat r12, r12, r9
+/// Concat r8, r8, r10           Concat r12, r12, r10
+/// Move r12, r8                 Nop
+/// ```
+fn concatenation(
+    function: &Function,
+    end: usize,
+    (from, to): (Reg, Reg),
+    targets: &std::collections::HashSet<usize>,
+) -> Concatenation {
+    use Instruction as I;
+    use phera_bytecode::BinaryOp::Concat;
+    let mut concatenations = 0;
+    let mut start = None;
+    for index in (0..end).rev() {
+        let instruction = function.instructions[index];
+        match instruction {
+            I::Binary {
+                op: Concat,
+                dst,
+                lhs,
+                rhs,
+            } if dst == from && rhs != from => {
+                concatenations += 1;
+                if lhs != from {
+                    start = Some(index);
+                    break;
+                }
+            }
+            I::LoadConst { dst, .. } if dst == from => {
+                start = Some(index);
+                break;
+            }
+            _ => {
+                let touched = std::cell::Cell::new(false);
+                let touch = |register| {
+                    if register == from || register == to {
+                        touched.set(true);
+                    }
+                };
+                if !super::operand_regs::visit(function, instruction, touch, touch) || touched.get()
+                {
+                    break;
+                }
+            }
+        }
+        if targets.contains(&index) {
+            break;
+        }
+    }
+    match (concatenations, start) {
+        (0 | 1, _) => Concatenation::None,
+        (_, Some(start)) => Concatenation::Movable { start },
+        (_, None) => Concatenation::Fixed,
+    }
+}
+
+/// Makes a step of a [`Concatenation`] work on `to` instead of `from`.
+fn write_concat_to(instruction: &mut Instruction, from: Reg, to: Reg) {
+    match instruction {
+        Instruction::LoadConst { dst, .. } if *dst == from => *dst = to,
+        Instruction::Binary { dst, lhs, .. } if *dst == from => {
+            *dst = to;
+            if *lhs == from {
+                *lhs = to;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The same instruction writing `to` instead of `from`, for instructions

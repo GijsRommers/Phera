@@ -22,10 +22,12 @@
 //!
 //! The guard comes before the argument, as PHP finds the function before it
 //! evaluates the arguments. The argument is compiled once for each form, so
-//! only a bounded argument tree that declares nothing qualifies. Each arm
+//! only a bounded argument tree that declares nothing qualifies. A closure in
+//! it, as in `array_map(fn ($x) => $x->id, $items)`, is one function that both
+//! forms create closures of. Each arm
 //! releases its own argument temporaries before the result is used.
 
-use phera_ast::{Argument, Arguments, Expression, ExpressionKind, MemberName, Variable};
+use phera_ast::{Argument, Arguments, Expression, ExpressionKind, MemberName, NewTarget, Variable};
 use phera_bytecode::{BuiltinUnary, Reg};
 
 use crate::ir::{Instruction, Target};
@@ -199,6 +201,9 @@ impl Compiler<'_> {
         self.released
             .retain(|register| released_on_fast_path.contains(register));
         self.guarded_call_depth -= 1;
+        if self.guarded_call_depth == 0 {
+            self.guarded_closures.clear();
+        }
         self.patch(done, self.position());
         Ok(destination)
     }
@@ -305,6 +310,12 @@ fn declares_nothing_bounded(
         } if allow_calls_and_branches => {
             visit(condition) && then.as_deref().is_none_or(&mut visit) && visit(otherwise)
         }
+        // The body is compiled once: see `closure_body`.
+        ExpressionKind::Closure(_) | ExpressionKind::ArrowFunction(_) => allow_calls_and_branches,
+        ExpressionKind::New {
+            class: NewTarget::Class(class),
+            arguments,
+        } if allow_calls_and_branches => visit(class) && visit_arguments(arguments, &mut visit),
         ExpressionKind::Isset(operands) if allow_calls_and_branches => operands.iter().all(visit),
         ExpressionKind::Empty(operand) if allow_calls_and_branches => visit(operand),
         _ => false,
@@ -321,6 +332,6 @@ fn visit_member(name: &MemberName, visit: &mut impl FnMut(&Expression) -> bool) 
 fn visit_arguments(arguments: &Arguments, visit: &mut impl FnMut(&Expression) -> bool) -> bool {
     match arguments {
         Arguments::List(arguments) => arguments.iter().all(|argument| visit(&argument.value)),
-        Arguments::FirstClassCallable => false,
+        Arguments::FirstClassCallable => true,
     }
 }

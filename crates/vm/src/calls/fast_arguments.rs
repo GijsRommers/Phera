@@ -312,11 +312,12 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn make_local_reference(
         &mut self,
-        position: Position,
+        position: &Position,
         destination: Reg,
         path: PathId,
         fuse: bool,
     ) -> Step {
+        let position = *position;
         let frame = position.frame;
         let function = self.code.function(frame.function);
         if !self.locals_are_registers(position) {

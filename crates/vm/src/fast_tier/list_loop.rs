@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use phera_value::{PhpArray, Value};
 
 use crate::fast_tier::scalar_loop::fast_op_branch_target;
+use crate::fast_tier::stack::{Bits, Tags};
 use crate::fast_tier::{
     CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastOp, Op,
     TAG_FLOAT, TAG_HEAP, TAG_INT,
@@ -249,8 +250,8 @@ impl ListElem for f64 {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_run_list_loop(
     ll: &ListLoop,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     heap: &mut [Option<Value>],
     buf_i64: &mut Vec<i64>,
     buf_f64: &mut Vec<f64>,
@@ -294,8 +295,8 @@ pub(crate) fn try_run_list_loop(
 fn run_on_array_rc(
     ll: &ListLoop,
     rc: &mut Rc<PhpArray>,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     buf_i64: &mut Vec<i64>,
     buf_f64: &mut Vec<f64>,
     budget: usize,
@@ -356,8 +357,8 @@ fn run_list_loop_typed<E: ListElem>(
     ll: &ListLoop,
     start: i64,
     elements: Elements<'_>,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     buf: &mut Vec<E>,
     budget_start: usize,
 ) -> Option<ListExit> {

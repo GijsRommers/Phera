@@ -72,6 +72,15 @@ impl FunctionTable {
         self.resolved.borrow().get(name).cloned()
     }
 
+    /// `read` of what [`Self::resolved`] would clone.
+    pub(crate) fn with_resolved<R>(
+        &self,
+        name: &[u8],
+        read: impl FnOnce(&crate::calls::call_state::Callee) -> R,
+    ) -> Option<R> {
+        self.resolved.try_borrow().ok()?.get(name).map(read)
+    }
+
     /// A callback loop can use the native id without owning the signature.
     pub(crate) fn resolved_native(&self, name: &[u8]) -> Option<phera_extension_api::NativeId> {
         match self.resolved.borrow().get(name)?.target {

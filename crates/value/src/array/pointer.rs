@@ -26,6 +26,11 @@ impl PhpArray {
         self.live_from(self.pos as usize)
     }
 
+    /// Where a walk by position starts that begins at the internal pointer.
+    pub fn pointer_position(&self) -> usize {
+        self.pos as usize
+    }
+
     /// The pointer of a copy. One that is past the end starts over there:
     ///
     /// ```php

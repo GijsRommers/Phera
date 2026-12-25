@@ -85,6 +85,9 @@ pub(super) struct Compiler<'ast> {
     pub(super) released: HashSet<u16>,
     /// Nesting depth of duplicated argument bytecode for namespace guards.
     pub(super) guarded_call_depth: u8,
+    /// The closure bodies compiled inside the guarded call being compiled
+    /// (see [`crate::expressions::namespaced_builtins`]).
+    pub(super) guarded_closures: Vec<crate::expressions::closures::GuardedClosure>,
     pub(super) native_functions: Option<&'ast crate::NativeFunctions<'ast>>,
 }
 impl<'ast> Compiler<'ast> {
@@ -134,6 +137,7 @@ impl<'ast> Compiler<'ast> {
             reflection,
             released: HashSet::new(),
             guarded_call_depth: 0,
+            guarded_closures: Vec::new(),
             native_functions: None,
         }
     }
@@ -251,22 +255,13 @@ impl<'ast> Compiler<'ast> {
 
     /// Resolve a previously emitted control-flow edge to its destination.
     pub(super) fn patch(&mut self, i: usize, to: usize) {
-        if let Some(
-            Instruction::DefaultCheck { passed: t, .. }
-            | Instruction::StaticCheck { initialized: t, .. }
-            | Instruction::Jump(t)
-            | Instruction::Branch { target: t, .. }
-            | Instruction::BranchNull { target: t, .. }
-            | Instruction::BranchNotNull { target: t, .. }
-            | Instruction::GuardBuiltin { call: t, .. }
-            | Instruction::BranchCompare { target: t, .. }
-            | Instruction::BranchCompareInt { target: t, .. }
-            | Instruction::BranchInstanceOf { target: t, .. }
-            | Instruction::BranchDynamicInstanceOf { target: t, .. }
-            | Instruction::IterNext { end: t, .. },
-        ) = self.function.instructions.get_mut(i)
+        if let Some(target) = self
+            .function
+            .instructions
+            .get_mut(i)
+            .and_then(Instruction::target_mut)
         {
-            *t = Target(to)
+            *target = Target(to);
         }
     }
 

@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use crate::connection::properties::uint;
 use phera_db_drivers::drivers::{RawRows, Rows, mysql::values};
+use phera_db_drivers::row_keys::{Numbers, RowKeys};
 use phera_extension_api::value::to_php_string;
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
@@ -40,7 +41,8 @@ type Handle = Rc<RefCell<Option<ResultSet>>>;
 
 pub struct ResultSet {
     pub rows: Rows,
-    keys: OnceCell<Vec<ArrayKey>>,
+    keys: OnceCell<RowKeys>,
+    properties: OnceCell<RowKeys>,
     position: usize,
     last: Option<usize>,
     field: usize,
@@ -97,6 +99,7 @@ fn attach(object: &Object, rows: Rows, unbuffered: bool, stream: Option<stream::
     let set = ResultSet {
         rows,
         keys: OnceCell::new(),
+        properties: OnceCell::new(),
         position: 0,
         last: None,
         field: 0,
@@ -115,6 +118,16 @@ fn handle(object: &Object) -> Result<Handle, NativeError> {
         .and_then(|value| value.downcast_ref::<Handle>())
         .cloned()
         .ok_or_else(|| NativeError::error("mysqli_result object is not fully initialized"))
+}
+
+/// Whether the result is open and the server has nothing more to send for it.
+pub fn is_received(object: &Object) -> bool {
+    handle(object).is_ok_and(|handle| {
+        handle
+            .borrow()
+            .as_ref()
+            .is_some_and(|set| set.stream.is_none())
+    })
 }
 
 /// The fork hook of `mysqli_result`: a stored result is rows in memory, and
@@ -142,6 +155,7 @@ pub fn fork_result(
         Some(set) => Some(ResultSet {
             rows: set.rows.clone(),
             keys: OnceCell::new(),
+            properties: OnceCell::new(),
             position: set.position,
             last: set.last,
             field: set.field,
@@ -213,6 +227,28 @@ async fn attach_pending(
 }
 
 impl ResultSet {
+    fn column(&self, number: i64, call: &str, argument: usize) -> Result<usize, NativeError> {
+        let wrong = match usize::try_from(number) {
+            Ok(index) if index < self.rows.columns.len() => return Ok(index),
+            Ok(_) => "less than the number of fields for this result set",
+            Err(_) => "greater than or equal to 0",
+        };
+        Err(NativeError::value_error(format!(
+            "{call}(): Argument #{argument} ($column) must be {wrong}"
+        )))
+    }
+
+    /// The next row as the properties of an object.
+    fn next_properties(&mut self) -> Option<impl Iterator<Item = (ArrayKey, Value)> + '_> {
+        let index = self.next_index()?;
+        let values = self.rows.values.get(index)?;
+        let columns = &self.rows.columns;
+        let keys = self
+            .properties
+            .get_or_init(|| RowKeys::properties(columns.iter().map(|column| &*column.name)));
+        Some(keys.entries(values.iter().cloned()))
+    }
+
     fn next_index(&mut self) -> Option<usize> {
         let index = self.position;
         self.last = (index < self.rows.values.len()).then_some(index);
@@ -232,27 +268,17 @@ impl ResultSet {
         else {
             return Ok(None);
         };
-        let mut row = PhpArray::with_capacity(values.len());
-        if matches!(mode, Fetch::Num) {
-            for value in values {
-                row.push(value.clone())?;
-            }
-        } else {
-            let keys = self.keys.get_or_init(|| {
-                self.rows
-                    .columns
-                    .iter()
-                    .map(|column| ArrayKey::from_string(column.name.as_str().into()))
-                    .collect()
-            });
-            for (index, (value, key)) in values.iter().zip(keys).enumerate() {
-                if matches!(mode, Fetch::Both) {
-                    row.insert(ArrayKey::Int(index as i64), value.clone());
-                }
-                row.insert(key.clone(), value.clone());
-            }
-        }
-        Ok(Some(row))
+        let cells = values.iter().cloned();
+        let numbers = match mode {
+            Fetch::Num => return Ok(Some(PhpArray::from_values(cells, values.len()))),
+            Fetch::Assoc => Numbers::None,
+            Fetch::Both => Numbers::First,
+        };
+        let columns = &self.rows.columns;
+        let keys = self
+            .keys
+            .get_or_init(|| RowKeys::new(columns.iter().map(|column| &*column.name)));
+        Ok(Some(keys.row(cells, numbers)))
     }
 
     fn lengths(&self, context: &mut dyn Context) -> NativeResult {
@@ -335,11 +361,7 @@ pub fn execute<const OP: usize>(
             Ok(Value::Bool(true))
         }
         COLUMN => {
-            let Some(index) = index.filter(|index| *index < results.rows.columns.len()) else {
-                return Err(NativeError::value_error(format!(
-                    "{call}(): Argument #{arg} ($column) must be a valid column index"
-                )));
-            };
+            let index = results.column(raw_index, call, arg)?;
             Ok(results
                 .take()
                 .and_then(|row| row.get(index))

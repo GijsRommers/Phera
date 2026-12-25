@@ -55,6 +55,15 @@ impl ForkCopy for CallTarget {
 }
 
 impl Callee {
+    /// Whether this is native code reached by its name, which means the
+    /// same in every request.
+    pub(crate) fn is_built_in(&self) -> bool {
+        matches!(
+            self.target,
+            CallTarget::Native(_) | CallTarget::Intrinsic(_)
+        )
+    }
+
     /// This callee as a request forked from a snapshot may use it, if it
     /// may: one that holds no object (a function or an intrinsic).
     pub(crate) fn shared(&self) -> Option<Self> {

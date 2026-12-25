@@ -3154,45 +3154,37 @@ static AOT2_U0_F57: Aot2Fn = Aot2Fn {
 pub fn aot2_u0_f58_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot2Val) -> Aot2Exit {
     let mut r0 = a0;
     let mut r1 = a1;
-    let mut r2 = Aot2Val::UNDEF;
     if rt.is_switched_off(AOT2_U0_F58.func_id) {
         let t = [a0, a1];
         if let Some(exit) = enter_off(rt, &AOT2_U0_F58, this, &t) { return exit; }
     }
-    let (site, exit) = 'x: {
-        let site: u32 = 'd: {
+    let (site, exit): (u32, Aot2Exit) = 'x: {
+        {
             'm6: {
                 'q6: {
                     let t10 = rt.write_prop(r0, 59, r1, 58);
                     if !t10 {
                         break 'q6;
                     }
-                    r2 = Aot2Val::UNDEF;
                     break 'm6;
                 }
                 // declined
-                r2 = Aot2Val::UNDEF;
-                let mut t7 = [r0, r2, r1];
-                let t8 = bridge(rt, &AOT2_U0_F58, 0, this, 1, 2, &[0, 2, 1], &mut t7, &[r0, r1]);
+                let mut t7 = [r0, r1];
+                let t8 = bridge(rt, &AOT2_U0_F58, 0, this, 1, 1, &[0, 1], &mut t7, &[r0, r1]);
                 r0 = t7[0];
-                r2 = t7[1];
                 let t9 = match t8 {
                     Aot2Exit::Return(t9) => t9,
                     exit => break 'x (0, exit)
                 };
             }
-            if !release(rt, r2) {
-                break 'd 1;
-            }
-            if !release(rt, r0) { break 'x (2, Aot2Exit::Return(Aot2Val::NULL)); }
+            if !release(rt, r0) { break 'x (1, Aot2Exit::Return(Aot2Val::NULL)); }
             r0 = Aot2Val::UNDEF;
-            if !release(rt, r1) { break 'x (2, Aot2Exit::Return(Aot2Val::NULL)); }
+            if !release(rt, r1) { break 'x (1, Aot2Exit::Return(Aot2Val::NULL)); }
             r1 = Aot2Val::UNDEF;
             return Aot2Exit::Return(Aot2Val::NULL);
-        };
-        (site, Aot2Exit::DECLINED)
+        }
     };
-    leave(rt, &AOT2_U0_F58, site, this, exit, &[r0, r1, r2])
+    leave(rt, &AOT2_U0_F58, site, this, exit, &[r0, r1])
 }
 pub fn aot2_u0_f58<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0, a1] = args else { return Aot2Exit::DECLINED };
@@ -3202,14 +3194,12 @@ static AOT2_U0_F58: Aot2Fn = Aot2Fn {
     func_id: 58,
     frame_flags: 0,
     params: 2,
-    slots: &[0, 1, 2],
+    slots: &[0, 1],
     sites: &[
-        Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
-        Aot2Site::new(1, 0, 0, 0, 0, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
-        Aot2Site::new(2, 0, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x7), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
     pending: &[&[]],

@@ -138,6 +138,15 @@ pub(crate) fn write_slot(slot: &mut Option<Value>, value: Option<Value>) {
     }
 }
 
+/// Drops `value`, without a call when it owns no memory.
+#[inline(always)]
+pub(crate) fn release(value: Value) {
+    let slot = Some(value);
+    if holds_plain(&slot) {
+        std::mem::forget(slot);
+    }
+}
+
 /// Whether a register holds an array, object, resource or PHP reference,
 /// whose release can queue a callback. The four kinds are adjacent in `Value`,
 /// which makes this test a single comparison.

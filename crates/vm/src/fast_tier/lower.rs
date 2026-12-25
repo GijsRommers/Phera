@@ -11,13 +11,15 @@ use std::sync::atomic::AtomicU8;
 
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function, IncDec,
-    Instruction as I, PathBase, Reg, Step, Target, UnaryOp,
+    Instruction as I, PathBase, Reg, Step, Target, TypeMask, UnaryOp,
 };
+use smallvec::SmallVec;
 
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast_tier::{
-    CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastFunction, FastOp,
-    Op,
+    CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
+    CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, StaticCall, TAG_BOOL, TAG_CONST,
+    TAG_FLOAT, TAG_INT, TAG_NULL,
 };
 
 const MAX_FAST_REGS: usize = 255;
@@ -219,8 +221,72 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
     None
 }
 
+/// The end of the static call that starts at `start`, if its arguments can be
+/// worked out more than once: the interpreter starts at the `InitStaticCall`
+/// again when Tier 2 cannot finish the call.
+///
+/// ```php
+/// $sum += Point::scale($x * 2, $y);  // yes
+/// $sum += Point::scale($i++);        // no: adds one again
+/// $sum += Point::scale(f($x));       // no: calls `f` again
+/// ```
+fn match_static_call(
+    function: &Function,
+    insts: &[I],
+    start: usize,
+    limit: usize,
+) -> Option<usize> {
+    let mut sent = 0;
+    for (k, &inst) in insts.iter().enumerate().take(limit).skip(start + 1) {
+        match inst {
+            I::Call { .. } => {
+                // Room for the arguments that are put above the frame.
+                let fits = function.registers as usize + sent <= MAX_FAST_REGS;
+                return (sent <= MAX_ARGUMENTS && fits).then_some(k + 1);
+            }
+            I::SendValue { .. } | I::SendLocal { .. } | I::SendConst { .. } => sent += 1,
+            I::SendTake { src, .. } if written(insts, start + 1..k, src) => sent += 1,
+            I::Clear { reg } if written(insts, start + 1..k, reg) => {}
+            _ if repeatable_result(function, inst)
+                .is_some_and(|dst| dst.index() >= function.locals.len()) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Whether one of the instructions in `range` writes `reg`.
+fn written(insts: &[I], range: std::ops::Range<usize>, reg: Reg) -> bool {
+    insts[range]
+        .iter()
+        .any(|&inst| inst_overwrites_reg(inst, reg))
+}
+
+/// The register that `inst` writes, if Tier 2 runs it, and running it a
+/// second time changes nothing.
+fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
+    let dst = match inst {
+        I::LoadInt { dst, .. }
+        | I::LoadBool { dst, .. }
+        | I::LoadNull { dst }
+        | I::LoadConst { dst, .. }
+        | I::Move { dst, .. }
+        | I::Binary { dst, .. }
+        | I::BinaryInt { dst, .. }
+        | I::Unary { dst, .. }
+        | I::Cast { dst, .. }
+        | I::BuiltinUnary { dst, .. }
+        | I::FetchIndex { dst, .. }
+        | I::Fetch { dst, .. }
+        | I::FetchProp { dst, .. }
+        | I::FetchThis { dst } => dst,
+        _ => return None,
+    };
+    is_supported_in_loop(function, inst).then_some(dst)
+}
+
 /// If `insts[i..next]` is natively supported in Tier 2 (including multi-instruction
-/// OOP spans such as `CallMethod..site.after`, `InitStaticCall+Call`, and
+/// OOP spans such as `CallMethod..site.after`, `InitStaticCall..Call`, and
 /// `New..Send*..Call`), return `Some(next)`.
 fn supported_span(function: &Function, insts: &[I], i: usize, limit: usize) -> Option<usize> {
     let inst = *insts.get(i)?;
@@ -234,13 +300,7 @@ fn supported_span(function: &Function, insts: &[I], i: usize, limit: usize) -> O
                 None
             }
         }
-        I::InitStaticCall { .. } => {
-            if i + 1 < limit && matches!(insts[i + 1], I::Call { .. }) {
-                Some(i + 2)
-            } else {
-                None
-            }
-        }
+        I::InitStaticCall { .. } => match_static_call(function, insts, i, limit),
         I::New { .. } => match_new_span(function, insts, i, limit),
         _ => is_supported_in_loop(function, inst).then_some(i + 1),
     }
@@ -398,11 +458,29 @@ fn lower_body(
     let mut patch_jumps: Vec<(usize, usize, JumpPatch)> = Vec::new();
     let mut has_oop_calls = false;
     let mut new_depth: usize = 0;
+    let mut argument_registers: Vec<u8> = function
+        .site_arguments
+        .iter()
+        .map(|argument| argument.register().0 as u8)
+        .collect();
+    let mut static_calls: Vec<StaticCall> = Vec::new();
+    let mut open_static: Option<OpenStaticCall> = None;
 
     let self_fast_recursive = facts.shape == FunctionShape::Plain
         && facts.takes_values_only()
         && facts.typed_parameters() == 0
         && facts.return_mask.is_none();
+
+    // The local that the instruction at `at` moves the result `dst` of a call
+    // into, which leaves `dst` empty: the call then writes the local.
+    let assigned_to = |at: usize, dst: Reg| match instructions.get(at) {
+        Some(&I::AssignTake { local, src })
+            if !is_target[at] && src == dst && dst.index() >= locals =>
+        {
+            Some(local)
+        }
+        _ => None,
+    };
 
     let mut i = 0usize;
     while i < len {
@@ -410,7 +488,11 @@ fn lower_body(
         if fast_idx >= 32_767 {
             return None;
         }
-        bc_to_fast[i] = fast_idx as u16;
+        // Between a static call's `InitStaticCall` and its `Call`, the
+        // interpreter has a prepared call that Tier 2 does not know.
+        if open_static.is_none() {
+            bc_to_fast[i] = fast_idx as u16;
+        }
         let inst = instructions[i];
         let next = (i + 1 < len && !is_target[i + 1]).then(|| instructions[i + 1]);
 
@@ -1125,15 +1207,69 @@ fn lower_body(
                 bc_ip.push(i as u32);
             }
             I::InitStaticCall { .. } => {
-                if let Some(I::Call { dst, .. }) = next {
-                    has_oop_calls = true;
-                    ops.push(FastOp::new(Op::CallStatic0, dst.0 as u8, 0, 0, i as i32));
+                if let Some(end) = match_static_call(function, instructions, i, len)
+                    && !is_target[i + 1..end].iter().any(|&t| t)
+                {
+                    has_oop_calls |= end == i + 2;
+                    open_static = Some(OpenStaticCall {
+                        init: i,
+                        call: end - 1,
+                        first_op: ops.len(),
+                        registers: SmallVec::new(),
+                        taken: 0,
+                    });
+                } else {
+                    ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
                     bc_ip.push(i as u32);
-                    i += 2;
-                    continue;
                 }
-                ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
+            }
+            I::SendValue { src, .. } | I::SendLocal { local: src } | I::SendTake { src, .. }
+                if let Some(open) = &mut open_static =>
+            {
+                let take = matches!(inst, I::SendTake { .. });
+                let position = open.registers.len();
+                open.taken |= u16::from(take) << position;
+                if written(instructions, i + 1..open.call, src) {
+                    // Another argument needs the register before the call:
+                    // this one goes where the callee's frame starts.
+                    let above = (function.registers as usize + position) as u8;
+                    let op = if take { Op::AssignTake } else { Op::Move };
+                    ops.push(FastOp::new(op, above, src.0 as u8, 0, 0));
+                    bc_ip.push(i as u32);
+                    open.taken |= 1 << position;
+                    open.registers.push(above);
+                } else {
+                    open.registers.push(src.0 as u8);
+                }
+            }
+            I::SendConst { constant } if let Some(open) = &mut open_static => {
+                let above = (function.registers as usize + open.registers.len()) as u8;
+                ops.push(lower_load_const(above, constant.0, unit, &mut f64_consts));
                 bc_ip.push(i as u32);
+                open.registers.push(above);
+            }
+            I::Call { dst, .. } if let Some(open) = open_static.take() => {
+                let assigned = assigned_to(i + 1, dst);
+                bc_ip.truncate(open.first_op);
+                bc_ip.resize(ops.len() + 1, open.init as u32);
+                let first_argument = argument_registers.len() as u32;
+                argument_registers.extend_from_slice(&open.registers);
+                ops.push(FastOp::new(
+                    Op::CallStatic,
+                    assigned.unwrap_or(dst).0 as u8,
+                    0,
+                    0,
+                    static_calls.len() as i32,
+                ));
+                i += 1 + usize::from(assigned.is_some());
+                static_calls.push(StaticCall {
+                    init: open.init as u32,
+                    after: i as u32,
+                    first_argument,
+                    arguments: open.registers.len() as u8,
+                    taken: open.taken,
+                });
+                continue;
             }
             I::New { class } => {
                 if let Some(I::Call { dst, .. }) = next
@@ -1281,14 +1417,20 @@ fn lower_body(
                     if !direct_callees.contains(&callee_idx) {
                         direct_callees.push(callee_idx);
                     }
-                    let c = (count as u8) | if by_copy { 0x80 } else { 0 };
+                    let assigned = assigned_to(i + 1, dst);
+                    let c = (count as u8)
+                        | if by_copy { CALL_COPIES } else { 0 }
+                        | if assigned.is_some() { CALL_ASSIGNS } else { 0 };
                     ops.push(FastOp::new(
                         Op::CallFast,
-                        dst.0 as u8,
+                        assigned.unwrap_or(dst).0 as u8,
                         args.0 as u8,
                         c,
                         callee_idx.0 as i32,
                     ));
+                    bc_ip.push(i as u32);
+                    i += 1 + usize::from(assigned.is_some());
+                    continue;
                 }
                 bc_ip.push(i as u32);
             }
@@ -1361,7 +1503,6 @@ fn lower_body(
         }
     }
 
-    let is_empty_return_null = instructions.as_ref() == [I::ReturnNull];
     let local_count = locals.min(255) as u8;
 
     // Post-pass -1: Thread trampoline jumps (`Branch -> Jump(X)` -> `Branch(X)`)
@@ -1419,8 +1560,12 @@ fn lower_body(
         facts.takes_values_only(),
     );
 
+    let enterable = facts.shape == FunctionShape::Plain
+        && facts.takes_values_only()
+        && facts.parameters as usize <= MAX_FAST_REGS;
     Some((
         FastFunction {
+            index: self_idx,
             ops: ops.into_boxed_slice(),
             bc_ip: bc_ip.into_boxed_slice(),
             bc_to_fast: bc_to_fast.into_boxed_slice(),
@@ -1432,21 +1577,81 @@ fn lower_body(
             type_deopts: AtomicU8::new(0),
             reg_count: function.registers as u8,
             local_count,
-            param_count: facts.parameters as u8,
             typed_params: facts.typed_parameters(),
             param_masks: code.cold_facts(self_idx).parameter_masks.clone(),
             return_mask: facts.return_mask,
-            takes_values_only: facts.takes_values_only(),
-            is_plain: facts.shape == FunctionShape::Plain,
-            is_empty_return_null,
+            accepts: accepted_tags(facts, &code.cold_facts(self_idx).parameter_masks),
+            returns: facts.return_mask.map_or(ALL_TAGS, |mask| {
+                // A plain `return;` answers a `void` function's caller null.
+                let null = mask.intersects(TypeMask::VOID);
+                tags_of(mask) | u8::from(null) << TAG_NULL
+            }),
+            required: if enterable {
+                facts.required as u8
+            } else {
+                u8::MAX
+            },
+            optional: if enterable {
+                (facts.parameters - facts.required) as u8
+            } else {
+                0
+            },
+            clean: function.registers
+                + if static_calls.is_empty() {
+                    0
+                } else {
+                    MAX_ARGUMENTS as u16
+                },
+            unit: facts.unit_first,
+            argument_registers: argument_registers.into_boxed_slice(),
+            static_calls: static_calls.into_boxed_slice(),
         },
         direct_callees,
     ))
 }
 
+/// The static call whose instructions are being lowered.
+struct OpenStaticCall {
+    /// The bytecode IPs of its `InitStaticCall` and of its `Call`.
+    init: usize,
+    call: usize,
+    /// The first op that works out an argument.
+    first_op: usize,
+    /// Where each argument is at the call, and one bit per argument that
+    /// leaves its register.
+    registers: SmallVec<[u8; MAX_ARGUMENTS]>,
+    taken: u16,
+}
+
+/// One bit per tag of a value that is not in the heap.
+const ALL_TAGS: u8 = 1 << TAG_NULL | 1 << TAG_BOOL | 1 << TAG_INT | 1 << TAG_FLOAT | 1 << TAG_CONST;
+
+/// The tags of which `mask` takes every value as it is.
+fn tags_of(mask: TypeMask) -> u8 {
+    [
+        (TypeMask::NULL, TAG_NULL),
+        (TypeMask::BOOL, TAG_BOOL),
+        (TypeMask::INT, TAG_INT),
+        (TypeMask::FLOAT, TAG_FLOAT),
+    ]
+    .into_iter()
+    .filter(|&(types, _)| mask.contains(types))
+    .fold(0, |tags, (_, tag)| tags | 1 << tag)
+}
+
+/// [`FastFunction::accepts`].
+fn accepted_tags(facts: &crate::function_facts::FunctionFacts, masks: &[TypeMask]) -> Box<[u8]> {
+    (0..facts.parameters as usize)
+        .map(|index| match masks.get(index) {
+            _ if !facts.is_typed(index) => ALL_TAGS,
+            Some(&mask) => tags_of(mask),
+            None => 0,
+        })
+        .collect()
+}
+
 /// Detect pure straight-line scalar leaf functions (`return $x;`, `return 42;`,
-/// `return $a + $b;`, `return $x + 1;`) eligible for zero-frame evaluation in
-/// `Op::CallFast`.
+/// `return $a + $b;`, `return $x + 1;`) that a call evaluates without a frame.
 fn detect_leaf_body(
     ops: &[FastOp],
     param_count: u8,
@@ -1455,7 +1660,7 @@ fn detect_leaf_body(
     takes_values_only: bool,
 ) -> Option<crate::fast_tier::LeafBody> {
     use crate::fast_tier::LeafBody;
-    if !is_plain || !takes_values_only || required_count != param_count || param_count > 2 {
+    if !is_plain || !takes_values_only || required_count != param_count {
         return None;
     }
     // Strip the trailing unreachable `Op::ReturnNull` appended to PHP functions.
@@ -2066,6 +2271,10 @@ fn fast_temp_dead_after(ops: &[FastOp], is_target: &[bool], after: usize, reg: u
         let op = ops[k];
         if op.op == Op::Clear && op.a == reg {
             return true;
+        }
+        // Their arguments are not in the op itself.
+        if matches!(op.op, Op::CallMethod | Op::CallStatic | Op::CallFast) {
+            return false;
         }
         if matches!(
             op.op,
@@ -3072,6 +3281,7 @@ fn inst_reads_reg(function: &Function, inst: I, reg: Reg) -> bool {
     found
 }
 
+#[inline(always)]
 fn inst_overwrites_reg(inst: I, reg: Reg) -> bool {
     match inst {
         I::LoadInt { dst, .. }
@@ -3671,17 +3881,19 @@ mod tests {
         use phera_extension_api::{Extension, Registry};
 
         // 1. Static check: a dirty loop containing a Tier-2-unsupported op
-        // (1-arg `InitStaticCall` via `C::id($k)`) next to a clean scalar loop
+        // (a static call whose argument calls a function) next to a clean scalar loop
         // must classify as `Mixed` and prune every `bc_to_fast` entry inside
         // the dirty loop so it never thrashes Tier 2.
         let dirty_alone_src = r#"<?php
 class C { public static function id(int $x): int { return $x; } }
-function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id($k); } return $acc; }
+function same($x) { return $x; }
+function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id(same($k)); } return $acc; }
 echo run(100000), "\n";
 "#;
         let dirty_with_clean_src = r#"<?php
 class C { public static function id(int $x): int { return $x; } }
-function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id($k); } for ($j = 0; $j < 3; $j++) { $acc += $j; } return $acc; }
+function same($x) { return $x; }
+function run(int $n): int { $acc = 0; for ($k = 0; $k < $n; $k++) { $acc += C::id(same($k)); } for ($j = 0; $j < 3; $j++) { $acc += $j; } return $acc; }
 echo run(100000), "\n";
 "#;
         let shapes_oop_src = r#"<?php

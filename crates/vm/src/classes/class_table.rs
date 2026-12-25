@@ -149,6 +149,10 @@ pub(crate) struct ClassTable {
     local: Vec<Option<Rc<Class>>>,
     /// The worker positions of the declared classes, in declaration order.
     declared: Rc<Vec<u32>>,
+    /// In a fork, the positions of the classes its snapshot had declared.
+    inherited: Option<Rc<[u64]>>,
+    /// The same set for the forks of this table, made for the first one.
+    for_forks: std::cell::OnceCell<Rc<[u64]>>,
     /// What was declared, in order, aliases included (`get_declared_classes`):
     /// a position of `local` or an index of `aliases`, so that declaring a
     /// class copies no name.
@@ -201,6 +205,8 @@ impl ClassTable {
             leases: vec![super::worker_classes::PositionLeases::new(&worker)],
             worker,
             declared: Rc::new(Vec::new()),
+            inherited: None,
+            for_forks: std::cell::OnceCell::new(),
             order: Rc::new(Vec::new()),
             aliases: Rc::new(Vec::new()),
             linking: None,
@@ -575,6 +581,25 @@ impl ClassTable {
         object
     }
 
+    /// A new object of a class without properties or a destructor (`Closure`)
+    /// whose native state is `native`.
+    pub(crate) fn allocate_with_native(
+        &mut self,
+        class: Rc<Class>,
+        native: Box<dyn std::any::Any>,
+    ) -> Rc<Object> {
+        if !self.recycled.is_empty() {
+            self.flush_recycled();
+        }
+        let mut object =
+            Object::allocate_with(&self.ids, class, phera_value::Properties::default());
+        object.native = std::cell::RefCell::new(Some(native));
+        let object = Rc::new(object);
+        self.track(&object);
+        self.count_allocation();
+        object
+    }
+
     /// Park a dead `Value::Object` shell (if uniquely owned, no `WeakReference`,
     /// no `WeakMap`, no destructor, no native state) so a subsequent same-class
     /// `new` in Tier 2 can reuse its allocation without `malloc`/`free`.
@@ -787,6 +812,35 @@ impl ClassTable {
         self.aliases.len()
     }
 
+    /// Whether this request, a fork, declared the class itself: the next
+    /// request may not have it. Always false outside a fork.
+    #[inline]
+    pub(crate) fn is_own(&self, class: ClassIndex) -> bool {
+        self.inherited
+            .as_deref()
+            .is_some_and(|inherited| self.declared_beyond(inherited, class))
+    }
+
+    fn declared_beyond(&self, inherited: &[u64], class: ClassIndex) -> bool {
+        class
+            .0
+            .checked_sub(self.native_count())
+            .is_some_and(|position| {
+                inherited
+                    .get(position as usize / 64)
+                    .is_none_or(|word| word & (1 << (position % 64)) == 0)
+            })
+    }
+
+    /// The positions of the declared classes as a set, for the forks.
+    fn declared_set(&self) -> Rc<[u64]> {
+        let mut words = vec![0u64; self.local.len().div_ceil(64)];
+        for &position in self.declared.iter() {
+            words[position as usize / 64] |= 1 << (position % 64);
+        }
+        words.into()
+    }
+
     pub(crate) fn rollback_local_for_recycle(
         &mut self,
         snapshot_declared_len: usize,
@@ -819,6 +873,8 @@ impl ClassTable {
             worker: self.worker.clone(),
             local: recycled_local.unwrap_or_else(|| self.local.clone()),
             declared: self.declared.clone(),
+            inherited: Some(self.for_forks.get_or_init(|| self.declared_set()).clone()),
+            for_forks: std::cell::OnceCell::new(),
             order: self.order.clone(),
             aliases: self.aliases.clone(),
             linking: None,

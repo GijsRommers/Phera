@@ -13,20 +13,25 @@
 //! stack in the `CallStack`): it enters its callback as an ordinary PHP
 //! frame, marked as returning to the built-in, and the interpreter goes on
 //! in the same loop. When that frame returns, the value goes to the state's
-//! next step ([`Vm::resume_native_loop`]), which enters the next callback
+//! next step ([`Vm::continue_native_loop`]), which enters the next callback
 //! or writes the built-in's result to the register its call returns to. A
 //! closure written in PHP is entered the way the interpreter loop enters
 //! `$f($value)`, and its plain return is made in the loop.
 //!
-//! So far `array_map` over one array, `array_filter` with a callback,
-//! `array_reduce`, and `usort`, `uasort` and `uksort` (whose sort asks for
-//! one comparison at a time, `calls::native_sorts`), each with a closure that is PHP code and takes its
-//! parameters by value. Everything else (a string or array callable, which
-//! may need the autoloader; several arrays; a generator; a by-reference
-//! parameter; named arguments; pending error handlers) takes the async path
-//! as before. An exception from a callback unwinds its frame and drops the
-//! state ([`Vm::abandon_native_loop`]); the built-in's frame in a trace
-//! comes from the callback site pushed while it runs, as before.
+//! So far `array_map` over one or two arrays, `array_filter` with a
+//! callback, `array_reduce`, `array_find` and its like, `array_walk` over an
+//! array, and `usort`, `uasort` and `uksort` (whose sort asks for one
+//! comparison at a time, `calls::native_sorts`), each with a callable that
+//! is PHP code and takes its parameters by value (`array_walk`'s first may be
+//! by reference). `calls::native_loop_starts` says which calls those are. Everything else (a class the autoloader has yet to load, a
+//! generator, a by-reference parameter, named arguments, pending error
+//! handlers) takes the async path as before. What happens between two
+//! callbacks is in `calls::native_loop_steps`, how the interpreter loop goes
+//! from one to the next in `calls::native_loop_returns`. PHP code that is due
+//! between two callbacks runs first ([`Vm::delay_native_loop`]). An exception
+//! from a callback unwinds its frame and drops the state
+//! ([`Vm::abandon_native_loop`]); the built-in's frame in a trace comes from
+//! the callback site pushed while it runs, as before.
 //!
 //! An extension's built-in takes the same road when it comes as a
 //! `CallbackLoop` (`preg_replace_callback`, see
@@ -36,44 +41,71 @@
 use std::rc::Rc;
 
 use phera_bytecode::Reg;
-use phera_extension_api::{FunctionEntry, NativeError};
+use phera_extension_api::NativeError;
 use phera_value::{ArrayKey, PhpArray, Value};
 
 use crate::Vm;
 use crate::calls::call_state::Callee;
 use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::execution_loop::BatchExit;
-use crate::calls::native_sorts::{NativeSort, SortStep, UserSort};
+use crate::calls::native_loop_starts::loop_arguments;
+use crate::calls::native_loop_steps::{LoopTurn, Walk, is_nan, next_comparison};
+use crate::calls::native_sorts::NativeSort;
 use crate::error_traces::NativeCaller;
 
 /// A built-in in the middle of its callbacks.
 pub(crate) struct NativeLoop {
     /// The call stack's depth while a callback of this built-in runs: the
     /// depth of the callback's frame.
-    depth: usize,
+    pub(super) depth: usize,
     /// The register of the built-in's caller that gets the result.
     pub(super) destination: Reg,
-    kind: Kind,
+    pub(super) kind: Kind,
     pub(super) callee: Callee,
     pub(super) origin: ArgumentOrigin,
-    input: Rc<PhpArray>,
+    pub(super) input: Rc<PhpArray>,
     /// The slot of the element whose callback runs (`None` once `input` is
-    /// exhausted in a two-array `array_map`), and its key.
-    position: Option<usize>,
+    /// exhausted in a two-array `array_map`).
+    pub(super) position: Option<usize>,
     /// Second array and cursor for two-array `array_map($fn, $a, $b)`.
-    second: Option<(Rc<PhpArray>, Option<usize>)>,
-    key: ArrayKey,
+    pub(super) second: Option<(Rc<PhpArray>, Option<usize>)>,
     /// What `array_map` and `array_filter` build, sized from the input.
-    result: PhpArray,
-    /// What `array_reduce` carries from one callback to the next.
-    carry: Value,
-    /// A user sort's own state, out of the state while its step runs.
-    sort: Option<Box<NativeSort>>,
+    pub(super) result: PhpArray,
+    /// What `array_reduce` carries from one callback to the next, and what
+    /// `array_find` and its like answer.
+    pub(super) carry: Value,
+    /// A user sort's own state.
+    pub(super) sort: Option<Box<NativeSort>>,
+    /// An `array_walk`'s own state.
+    pub(super) walk: Option<Box<Walk>>,
     /// Or an extension's built-in, with its own state.
     pub(super) extension: Option<Box<ExtensionLoop>>,
     /// The prepared call of the callback has an object for a `string`
     /// parameter: its `__toString()` runs with the pending callbacks.
     pub(super) converts_arguments: bool,
+    /// What to do once the PHP code that comes first has run: a destructor
+    /// of what the callback released, or the error handler for a warning of
+    /// the built-in (`Vm::delay_native_loop`).
+    pub(super) delayed: Option<Box<LoopTurn>>,
+    /// Set while the callback runs in a frame the interpreter loop entered.
+    pub(super) repeat: Option<Repeat>,
+}
+
+/// What stays the same from one callback in a frame to the next, so that
+/// `Machine::leave_to_native_loop` asks it once. Only for a callback without
+/// parameter types that returns by value.
+#[derive(Clone, Copy)]
+pub(super) struct Repeat {
+    /// Where the frame's parameters start.
+    pub(super) base: usize,
+    pub(super) parameters: usize,
+    /// The registers of its window, and the surplus arguments above it.
+    pub(super) window: usize,
+    pub(super) surplus: usize,
+    /// The types the callback may return without a closer look.
+    pub(super) returns: Option<phera_bytecode::TypeMask>,
+    /// Whether captured variables have to be written again.
+    pub(super) captures: bool,
 }
 
 /// An extension's built-in in a native loop (`calls::native_extension_loops`).
@@ -90,41 +122,40 @@ pub(super) struct ExtensionLoop {
 }
 
 impl NativeLoop {
-    /// The native loop of an extension's built-in whose first callback is
-    /// `callee`.
-    pub(super) fn extension(
-        depth: usize,
-        destination: Reg,
-        callee: Callee,
-        origin: ArgumentOrigin,
-        extension: ExtensionLoop,
-    ) -> Self {
+    /// A loop without elements of its own: one call of `callee`, or an
+    /// extension's.
+    pub(super) fn new(depth: usize, destination: Reg, kind: Kind, callee: Callee) -> Self {
         Self {
             depth,
             destination,
-            kind: Kind::Stepped,
+            kind,
+            origin: callee.argument_binding.origin(ArgumentOrigin::Callback),
             callee,
-            origin,
             input: PhpArray::empty_rc(),
             position: None,
             second: None,
-            key: ArrayKey::Int(0),
             result: PhpArray::new(),
             carry: Value::Null,
             sort: None,
-            extension: Some(Box::new(extension)),
+            walk: None,
+            extension: None,
             converts_arguments: false,
+            delayed: None,
+            repeat: None,
         }
     }
 }
 
 /// Which built-in, and for `array_filter` what its callback is given.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Map,
     Map2,
     Filter(FilterArguments),
     Reduce,
+    Search(Search),
+    /// `array_walk` over an array (`walk`).
+    Walk,
     /// A built-in whose own state decides each callback: a user sort
     /// (`sort`) or an extension's built-in (`extension`).
     Stepped,
@@ -136,34 +167,56 @@ enum Kind {
 /// `array_filter`'s mode: the value, the key (`ARRAY_FILTER_USE_KEY`) or
 /// both (`ARRAY_FILTER_USE_BOTH`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FilterArguments {
+pub(super) enum FilterArguments {
     Value,
     Key,
     Both,
 }
 
+/// What `array_find` and its like look for in the callback's answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Search {
+    /// `array_find`: the first value the callback accepts, or null.
+    Value,
+    /// `array_find_key`: its key, or null.
+    Key,
+    /// `array_any`: whether there is one.
+    Any,
+    /// `array_all`: whether the callback accepts every element.
+    All,
+}
+
+impl Search {
+    pub(super) fn of(name: &str) -> Option<Self> {
+        match name {
+            "array_find" => Some(Self::Value),
+            "array_find_key" => Some(Self::Key),
+            "array_any" => Some(Self::Any),
+            "array_all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Value => "array_find",
+            Self::Key => "array_find_key",
+            Self::Any => "array_any",
+            Self::All => "array_all",
+        }
+    }
+
+    /// The answer when no element decided it.
+    pub(super) fn undecided(self) -> Value {
+        match self {
+            Self::Value | Self::Key => Value::Null,
+            Self::Any => Value::Bool(false),
+            Self::All => Value::Bool(true),
+        }
+    }
+}
+
 impl Vm {
-    /// `Call` of `array_map` as a native loop, when the call is one it
-    /// takes (see the module); `None` with nothing changed otherwise.
-    #[inline(never)]
-    pub(crate) fn start_array_map(
-        &mut self,
-        destination: Reg,
-    ) -> Result<Option<Option<BatchExit>>, NativeError> {
-        self.start_native_loop(destination, None)
-    }
-
-    /// The same for `array_filter`, `array_reduce` and the user sorts, by
-    /// `entry`.
-    #[inline(never)]
-    pub(crate) fn start_native_function_loop(
-        &mut self,
-        destination: Reg,
-        entry: FunctionEntry,
-    ) -> Result<Option<Option<BatchExit>>, NativeError> {
-        self.start_native_loop(destination, Some(entry))
-    }
-
     /// `Call` of `call_user_func` or, with `spread`, `call_user_func_array` as
     /// a built-in, which has its own frame in a trace. That is how PHP calls it
     /// from a namespace (`call_user_func($callback, 1)` may mean
@@ -188,7 +241,7 @@ impl Vm {
         let [Some(callback), values @ ..] = &self.registers.values(call.base(), sent)[..] else {
             return Ok(None);
         };
-        if !callable_ready_for_loop(callback) || self.call_stack.nests_too_deep(&self.code) {
+        if !self.callable_ready_for_loop(callback) || self.call_stack.nests_too_deep(&self.code) {
             return Ok(None);
         }
         let mut arguments = smallvec::SmallVec::<[Value; 4]>::new();
@@ -219,47 +272,27 @@ impl Vm {
         if !self.callback_runs_on_the_frame_stack(&callee) {
             return Ok(None);
         }
-        let mut retained = self.call_stack.native_arguments();
-        for index in 0..sent {
-            retained.push(self.registers.take(call.base() + index));
-        }
-        self.call_stack.pop_call()?;
-        self.registers.truncate(call.start());
-        self.push_native_callback(NativeCaller::Function {
-            name: if spread {
-                "call_user_func_array"
-            } else {
-                "call_user_func"
-            },
-            arguments: retained,
-        });
-        self.call_stack.native_loops.push(NativeLoop {
-            depth: self.call_stack.depth() + 1,
-            destination,
-            kind: Kind::Forward,
-            origin: callee.argument_binding.origin(ArgumentOrigin::Callback),
-            callee,
-            input: PhpArray::empty_rc(),
-            position: None,
-            second: None,
-            key: ArrayKey::Int(0),
-            result: PhpArray::new(),
-            carry: Value::Null,
-            sort: None,
-            extension: None,
-            converts_arguments: false,
-        });
-        if let Err(error) = self.enter_loop_callback_with(&mut arguments) {
-            return Err(self.end_failed_loop(error));
-        }
-        Ok(Some(None))
+        let name = if spread {
+            "call_user_func_array"
+        } else {
+            "call_user_func"
+        };
+        self.forward_call_to(destination, call, callee, &mut arguments, |arguments| {
+            NativeCaller::Function { name, arguments }
+        })
     }
 
-    fn start_native_loop(
+    /// `Call` of `$closure->call($object, ...)`: one call of a copy of the
+    /// closure bound to the object, with the static variables of the
+    /// original, from inside the method.
+    #[inline(never)]
+    pub(crate) fn start_bound_call(
         &mut self,
         destination: Reg,
-        entry: Option<FunctionEntry>,
     ) -> Result<Option<Option<BatchExit>>, NativeError> {
+        use crate::calls::call_state::CallTarget;
+        use crate::classes::MethodBody;
+        use crate::closure_methods::ClosureMethod;
         let call = *self.call_stack.top_call()?;
         let plain = call.is_plain()
             && self
@@ -267,272 +300,116 @@ impl Vm {
                 .top_named()
                 .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty)
             && self.error_handlers.pending.is_empty();
-        if !plain || self.call_stack.nests_too_deep(&self.code) {
+        let closure = match self.call_stack.top_callee().map(|callee| &callee.target) {
+            Some(CallTarget::Method { method, context })
+                if plain && matches!(method.body, MethodBody::Closure(ClosureMethod::Call)) =>
+            {
+                context.receiver.clone()
+            }
+            _ => None,
+        };
+        let Some(closure) = closure else {
             return Ok(None);
-        }
+        };
         let sent = call.sent as usize;
-        let window = &self.registers.values(call.base(), sent)[..];
-        let name = entry.map(|entry| entry.name);
-        let ends_in_php =
-            self.object_ids.has_due() && phera_value::releases_run_code(window.iter().flatten());
-        let mut sort = None;
-        let (kind, callback, input, second, carry) = match (name, window) {
-            (None, [Some(callback), Some(Value::Array(input))])
-                if callable_ready_for_loop(callback) =>
-            {
-                (Kind::Map, callback, input.clone(), None, Value::Null)
-            }
-            (
-                None,
-                [
-                    Some(callback),
-                    Some(Value::Array(first)),
-                    Some(Value::Array(second)),
-                ],
-            ) if callable_ready_for_loop(callback) => (
-                Kind::Map2,
-                callback,
-                first.clone(),
-                Some(second.clone()),
-                Value::Null,
-            ),
-            (Some("array_filter"), [Some(Value::Array(input)), Some(callback), mode @ ..])
-                if callable_ready_for_loop(callback) =>
-            {
-                let arguments = match mode {
-                    [] | [Some(Value::Int(0))] => FilterArguments::Value,
-                    [Some(Value::Int(1))] => FilterArguments::Both,
-                    [Some(Value::Int(2))] => FilterArguments::Key,
-                    _ => return Ok(None),
-                };
-                (
-                    Kind::Filter(arguments),
-                    callback,
-                    input.clone(),
-                    None,
-                    Value::Null,
-                )
-            }
-            (Some("array_reduce"), [Some(Value::Array(input)), Some(callback), initial @ ..])
-                if callable_ready_for_loop(callback) =>
-            {
-                let carry = match initial {
-                    [] => Value::Null,
-                    [Some(initial)] if !initial.is_reference() => initial.clone(),
-                    _ => return Ok(None),
-                };
-                (Kind::Reduce, callback, input.clone(), None, carry)
-            }
-            (Some(name), [Some(Value::Reference(variable)), Some(callback)])
-                if callable_ready_for_loop(callback) =>
-            {
-                let Some(which) = UserSort::of(name) else {
-                    return Ok(None);
-                };
-                let Ok(held) = variable.try_borrow() else {
-                    return Ok(None);
-                };
-                let Value::Array(input) = &*held else {
-                    return Ok(None);
-                };
-                let input = input.clone();
-                drop(held);
-                sort = Some((which, variable.clone()));
-                (Kind::Stepped, callback, input, None, Value::Null)
-            }
-            _ => return Ok(None),
-        };
-        let callback = callback.clone();
-        let Ok(callee) = self.resolve_callable(&callback) else {
+        let [Some(Value::Object(object)), values @ ..] =
+            &self.registers.values(call.base(), sent)[..]
+        else {
             return Ok(None);
         };
-        if !ends_in_php
-            && matches!(
-                kind,
-                Kind::Map | Kind::Filter(FilterArguments::Value) | Kind::Reduce | Kind::Stepped
-            )
-            && let Some(result) =
-                self.binary_loop(&callee, kind, &input, &carry, sort.as_ref().map(|s| s.0))
-        {
-            let result = if let Some((_, variable)) = &sort {
-                *variable
-                    .try_borrow_mut()
-                    .map_err(|_| internal_error!("user sort variable"))? = result;
-                Value::Bool(true)
-            } else {
-                result
+        let mut arguments = smallvec::SmallVec::<[Value; 4]>::new();
+        for value in values {
+            let Some(value) = value else {
+                return Ok(None);
             };
-            self.call_stack.pop_call()?;
-            self.registers.truncate(call.start());
-            self.set(destination, result);
-            return Ok(Some(None));
+            arguments.push(value.deref().clone());
         }
-        if matches!(kind, Kind::Map | Kind::Map2)
-            && let Some(exit) =
-                self.try_sync_native_array_map(&callee, &input, second.as_ref(), destination, call)?
+        if self.call_stack.nests_too_deep(&self.code)
+            || arguments.iter().any(Self::has_string_conversion)
         {
-            return Ok(Some(exit));
+            return Ok(None);
         }
+        // Whatever PHP warns about is left to the general call.
+        let state = {
+            let native = closure.native.borrow();
+            let original = native
+                .as_ref()
+                .and_then(|state| state.downcast_ref::<crate::closures::ClosureState>());
+            original.and_then(|original| {
+                let scope = self.classes.for_object(object)?;
+                let receiver = Some(object.clone());
+                crate::closure_binding::bound_state(
+                    &self.code,
+                    &self.classes,
+                    original,
+                    (receiver, Some(scope)),
+                )
+                .ok()
+                .map(|mut state| {
+                    state.statics = original.statics.clone();
+                    state
+                })
+            })
+        };
+        let Some(state) = state else {
+            return Ok(None);
+        };
+        if state.callee.user_function().is_some_and(|function| {
+            self.code.function(function).is_generator
+                || !self.code.facts(function).takes_values_only()
+        }) {
+            return Ok(None);
+        }
+        let bound = Value::Object(self.allocate_closure(state)?);
+        let callee = self.resolve_callable(&bound)?;
         if !self.callback_runs_on_the_frame_stack(&callee) {
             return Ok(None);
         }
-        // The call is taken over: its arguments move to the callback site
-        // that puts the built-in in traces while its callbacks run.
-        let mut arguments = self.call_stack.native_arguments();
-        for i in 0..sent {
-            arguments.push(self.registers.take(call.base() + i));
+        self.forward_call_to(destination, call, callee, &mut arguments, |arguments| {
+            NativeCaller::Method {
+                name: "Closure->call",
+                object: closure,
+                arguments,
+                declaration: None,
+            }
+        })
+    }
+
+    /// Takes over `call`, a built-in's that makes one call of `callee`,
+    /// with `site` as its frame in traces, and enters the callee.
+    fn forward_call_to(
+        &mut self,
+        destination: Reg,
+        call: crate::calls::prepared_call::PreparedCall,
+        callee: Callee,
+        arguments: &mut [Value],
+        site: impl FnOnce(Vec<Value>) -> NativeCaller,
+    ) -> Result<Option<Option<BatchExit>>, NativeError> {
+        let mut retained = self.call_stack.native_arguments();
+        for index in 0..call.sent as usize {
+            retained.push(self.registers.take(call.base() + index));
         }
         self.call_stack.pop_call()?;
         self.registers.truncate(call.start());
-        let first = input.first_position();
-        let second_first = second.as_ref().and_then(|array| array.first_position());
-        let empty = match kind {
-            Kind::Map2 => first.is_none() && second_first.is_none(),
-            _ => first.is_none(),
-        };
-        if empty {
-            let result = match kind {
-                Kind::Reduce | Kind::Forward => carry,
-                Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::empty_array(),
-                Kind::Stepped => Value::Bool(true),
-            };
-            self.call_stack.recycle_native_arguments(arguments);
-            self.set(destination, result);
-            return Ok(Some(None));
-        }
-        let site = match entry {
-            None => NativeCaller::ArrayMap(arguments),
-            Some(entry) => NativeCaller::Function {
-                name: entry.name,
-                arguments,
-            },
-        };
-        self.push_native_callback(site);
-        let origin = callee.argument_binding.origin(ArgumentOrigin::Callback);
-        let result = match kind {
-            Kind::Map => PhpArray::with_capacity(input.len()),
-            Kind::Map2 => PhpArray::with_capacity(
-                input
-                    .len()
-                    .max(second.as_ref().map_or(0, |array| array.len())),
-            ),
-            Kind::Filter(_) | Kind::Reduce | Kind::Stepped | Kind::Forward => PhpArray::new(),
-        };
-        let sort = sort.map(|(which, variable)| NativeSort::new(which, &input, variable));
-        self.call_stack.native_loops.push(NativeLoop {
-            depth: self.call_stack.depth() + 1,
+        self.push_native_callback(site(retained));
+        let depth = self.call_stack.depth() + 1;
+        self.call_stack.native_loops.push(NativeLoop::new(
+            depth,
             destination,
-            kind,
+            Kind::Forward,
             callee,
-            origin,
-            input,
-            position: first,
-            second: second.map(|array| (array, second_first)),
-            key: ArrayKey::Int(0),
-            result,
-            carry,
-            sort: sort.map(Box::new),
-            extension: None,
-            converts_arguments: false,
-        });
-        match kind {
-            Kind::Stepped => self.sort_step(None)?,
-            // `start_forwarded_call` begins that one.
-            Kind::Forward => return Err(internal_error!("a call without elements")),
-            Kind::Map | Kind::Map2 | Kind::Filter(_) | Kind::Reduce => {
-                self.enter_element_callback()?
-            }
+        ));
+        if let Err(error) = self.enter_loop_callback_with(arguments) {
+            return Err(self.end_failed_loop(error));
         }
         Ok(Some(None))
-    }
-
-    /// A scalar expression needs no callback frames. Until every result fits,
-    /// keep the prepared call intact so the ordinary loop can report the first
-    /// warning or error with its trace. No callback effects can be repeated.
-    #[inline(never)]
-    fn binary_loop(
-        &self,
-        callee: &Callee,
-        kind: Kind,
-        input: &PhpArray,
-        carry: &Value,
-        sort: Option<UserSort>,
-    ) -> Option<Value> {
-        // A profile has to count every call of the callback.
-        if self.code.records_hot() {
-            return None;
-        }
-        use crate::calls::call_state::CallTarget;
-        use crate::classes::{Invocation, MethodBody};
-        use crate::closures::{ClosureOrigin, ClosureState};
-
-        if self.debugger.is_some()
-            || self.count_instructions
-            || self.call_stack.depth() >= self.frame_limit
-            || input.len() > super::execution_loop::YIELD_AFTER_STEPS
-        {
-            return None;
-        }
-        let native;
-        let (function, captures) = match &callee.target {
-            CallTarget::User(function) => (*function, &[][..]),
-            CallTarget::Method { method, context } if context.invocation == Invocation::Method => {
-                let MethodBody::User(function) = method.body else {
-                    return None;
-                };
-                (function, &[][..])
-            }
-            CallTarget::Closure(closure) => {
-                native = closure.native.try_borrow().ok()?;
-                let closure = native.as_ref()?.downcast_ref::<ClosureState>()?;
-                if closure.origin != ClosureOrigin::Lexical {
-                    return None;
-                }
-                (closure.callee.user_function()?, closure.captures.as_slice())
-            }
-            _ => return None,
-        };
-        let facts = self.code.facts(function);
-        match kind {
-            Kind::Map => map_binary_values(&self.code, function, captures, input).map(Value::from),
-            Kind::Filter(FilterArguments::Value) => {
-                literal_values(&self.code, function, input, false).map(Value::from)
-            }
-            Kind::Reduce | Kind::Stepped => {
-                if facts.parameters != 2
-                    || !facts.takes_values_only()
-                    || !plain_expression(&self.code, function)
-                {
-                    return None;
-                }
-                if let Some(sort) = sort {
-                    return integer_comparison_sort(facts, sort, input).map(Value::from);
-                }
-                let leaf = super::fast_leaf::BinaryLeaf::of(facts)?;
-                let mut sum = carry.clone();
-                for element in input.values() {
-                    let args = [&sum, element];
-                    for (i, arg) in args.iter().enumerate() {
-                        if facts.is_typed(i)
-                            && !self.code.parameter_masks(function)[i]
-                                .intersects(crate::types::own_type(arg))
-                        {
-                            return None;
-                        }
-                    }
-                    sum = leaf.evaluate(|i| args.get(i).copied(), captures)?;
-                }
-                Some(sum)
-            }
-            _ => None,
-        }
     }
 
     /// Runs `array_map` over 1 or 2 arrays synchronously when the callback is a
     /// plain synchronous native function (e.g. `strtolower`, `trim`, `intval`)
     /// and every element matches its parameter types without coercion or error
     /// handlers.
-    fn try_sync_native_array_map(
+    pub(super) fn try_sync_native_array_map(
         &mut self,
         callee: &Callee,
         first: &Rc<PhpArray>,
@@ -690,165 +567,99 @@ impl Vm {
         Ok(Some(None))
     }
 
-    /// Enters the callback for the element at the state's position.
-    fn enter_element_callback(&mut self) -> Result<(), NativeError> {
-        let arguments = self.element_arguments();
-        self.enter_loop_callback(arguments)
+    /// What the interpreter loop left to do for the innermost native loop.
+    pub(crate) fn continue_native_loop(&mut self, turn: LoopTurn) -> Result<(), NativeError> {
+        // PHP runs a destructor before the built-in goes on.
+        if self.destructors_due() {
+            self.delay_native_loop(turn);
+            return Ok(());
+        }
+        self.take_loop_turn(turn)
     }
 
-    /// The callback's arguments for the element at the state's position.
-    fn element_arguments(&mut self) -> Result<[Option<Value>; 2], NativeError> {
-        let Some(state) = self.call_stack.native_loops.last_mut() else {
-            return Err(internal_error!("native loop"));
-        };
-        if state.kind == Kind::Map2 {
-            let first = state
-                .position
-                .and_then(|pos| state.input.entry_at(pos))
-                .map(|(_, value)| value.deref().clone())
-                .unwrap_or_default();
-            let second = state
-                .second
-                .as_ref()
-                .and_then(|(array, pos)| pos.and_then(|pos| array.entry_at(pos)))
-                .map(|(_, value)| value.deref().clone())
-                .unwrap_or_default();
-            return Ok([Some(first), Some(second)]);
+    /// Does the next step of the innermost native loop, or the rest of it.
+    pub(super) fn take_loop_turn(&mut self, turn: LoopTurn) -> Result<(), NativeError> {
+        match turn {
+            LoopTurn::Returned(value) => self.resume_native_loop(value),
+            LoopTurn::Call(arguments) => self.enter_loop_callback(arguments),
+            LoopTurn::Finished => self.finish_native_loop(),
+            LoopTurn::Failed(error) => Err(self.fail_native_loop(error)),
         }
-        let Some(pos) = state.position else {
-            return Err(internal_error!("native loop element"));
-        };
-        let Some((key, element)) = state.input.entry_at(pos) else {
-            return Err(internal_error!("native loop element"));
-        };
-        let element = element.deref().clone();
-        let arguments = match state.kind {
-            Kind::Map | Kind::Filter(FilterArguments::Value) => [Some(element), None],
-            Kind::Filter(FilterArguments::Key) => [Some(Value::from(key.clone())), None],
-            Kind::Filter(FilterArguments::Both) => [Some(element), Some(Value::from(key.clone()))],
-            Kind::Reduce => [Some(std::mem::take(&mut state.carry)), Some(element)],
-            Kind::Map2 | Kind::Stepped | Kind::Forward => {
-                return Err(internal_error!("native loop element"));
-            }
-        };
-        state.key = key;
-        Ok(arguments)
     }
 
     /// A callback of a native loop returned `value`: its next step.
     #[inline(never)]
-    pub(crate) fn resume_native_loop(&mut self, value: Value) -> Result<(), NativeError> {
+    fn resume_native_loop(&mut self, value: Value) -> Result<(), NativeError> {
         let depth = self.call_stack.depth();
-        let nan = matches!(&value, Value::Double(float) if float.get().is_nan());
         let Some(state) = self.call_stack.native_loops.last_mut() else {
             return Err(internal_error!("native loop"));
         };
         if state.depth != depth + 1 {
             return Err(internal_error!("native loop depth"));
         }
-        let filter = matches!(state.kind, Kind::Filter(_));
-        let has_next = match state.kind {
-            Kind::Map => {
-                state.result.insert(state.key.clone(), value);
-                state.position = state
-                    .position
-                    .and_then(|pos| state.input.next_position(pos));
-                state.position.is_some()
+        if state.extension.is_some() {
+            return self.resume_extension_loop(value);
+        }
+        let queued = self.error_handlers.pending.len();
+        // A comparison's result can warn or be deprecated, for which the
+        // sort needs the whole VM.
+        let turn = if let Some(mut sort) = state.sort.take() {
+            let again = sort.answered(&value.deref().clone(), self);
+            let turn = next_comparison(&mut sort, again);
+            if let Some(state) = self.call_stack.native_loops.last_mut() {
+                state.sort = Some(sort);
             }
-            Kind::Map2 => {
-                state.result.push(value)?;
-                state.position = state
-                    .position
-                    .and_then(|pos| state.input.next_position(pos));
-                if let Some((array, pos)) = &mut state.second {
-                    *pos = pos.and_then(|p| array.next_position(p));
-                }
-                state.position.is_some()
-                    || state.second.as_ref().is_some_and(|(_, pos)| pos.is_some())
+            turn
+        } else {
+            let nan = matches!(state.kind, Kind::Filter(_) | Kind::Search(_)) && is_nan(&value);
+            let turn = state.advance(value, &mut self.state);
+            if nan {
+                self.warn("unexpected NAN value was coerced to bool".into());
             }
-            Kind::Filter(_) => {
-                if phera_value::to_bool(&value)
-                    && let Some(pos) = state.position
-                    && let Some((key, element)) = state.input.entry_at(pos)
-                {
-                    state.result.insert(key, element.clone());
-                }
-                state.position = state
-                    .position
-                    .and_then(|pos| state.input.next_position(pos));
-                state.position.is_some()
-            }
-            Kind::Reduce => {
-                state.carry = value.deref().clone();
-                state.position = state
-                    .position
-                    .and_then(|pos| state.input.next_position(pos));
-                state.position.is_some()
-            }
-            Kind::Stepped => return self.sort_step(Some(value)),
-            Kind::Forward => {
-                state.carry = value.deref().clone();
-                false
-            }
+            turn
         };
-        if nan && filter {
-            self.warn("unexpected NAN value was coerced to bool".into());
+        if self.error_handlers.pending.len() > queued {
+            self.delay_native_loop(turn.into());
+            return Ok(());
         }
-        if has_next {
-            return self.enter_element_callback();
+        self.take_loop_turn(turn.into())
+    }
+
+    /// Has the innermost native loop go on with `turn` after the PHP code
+    /// that is due now, which runs from inside the built-in: with the
+    /// built-in as the innermost frame of a trace.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn delay_native_loop(&mut self, turn: LoopTurn) {
+        if let Some(state) = self.call_stack.native_loops.last_mut() {
+            state.delayed = Some(Box::new(turn));
+            self.pending_callbacks = true;
         }
+    }
+
+    /// The innermost native loop is done: its caller's register gets the
+    /// result.
+    fn finish_native_loop(&mut self) -> Result<(), NativeError> {
         let Some(state) = self.call_stack.native_loops.pop() else {
             return Err(internal_error!("native loop"));
         };
+        let destination = state.destination;
+        // Before the built-in's arguments: a bound copy of a closure lets go
+        // of its `$this` first.
+        let result = state.into_result();
         self.finish_native_loop_site();
-        let result = match state.kind {
-            Kind::Reduce | Kind::Forward => state.carry,
-            Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(state.result)),
-            Kind::Stepped => Value::Bool(true),
-        };
-        self.store_result(state.destination, result);
+        self.store_result(destination, result);
         Ok(())
     }
 
-    /// The next step of a user sort: with the value its last callback
-    /// returned, if any, the sort runs to its next comparison and enters
-    /// the callback for it, or it is done and the call returns `true`. An
-    /// extension's built-in, the other stepped kind, steps itself.
-    fn sort_step(&mut self, returned: Option<Value>) -> Result<(), NativeError> {
-        let Some(mut sort) = self
-            .call_stack
-            .native_loops
-            .last_mut()
-            .and_then(|state| state.sort.take())
-        else {
-            // Not a sort: an extension's built-in, which steps itself.
-            return match returned {
-                Some(value) => self.resume_extension_loop(value),
-                None => Err(internal_error!("native loop sort")),
-            };
-        };
-        let again = returned.and_then(|value| sort.answered(&value.deref().clone(), self));
-        let step = match again {
-            Some(arguments) => SortStep::Compare(arguments),
-            None => sort.next_step(),
-        };
-        match step {
-            SortStep::Compare([left, right]) => {
-                if let Some(state) = self.call_stack.native_loops.last_mut() {
-                    state.sort = Some(sort);
-                }
-                self.enter_loop_callback(Ok([Some(left), Some(right)]))
-            }
-            SortStep::Done(result) => {
-                let Some(state) = self.call_stack.native_loops.pop() else {
-                    return Err(internal_error!("native loop"));
-                };
-                self.finish_native_loop_site();
-                result?;
-                self.set(state.destination, Value::Bool(true));
-                Ok(())
-            }
-        }
+    /// The built-in of the innermost native loop throws `error` itself.
+    #[cold]
+    #[inline(never)]
+    fn fail_native_loop(&mut self, error: NativeError) -> NativeError {
+        self.record_loop_failure(&error);
+        self.call_stack.native_loops.pop();
+        self.finish_native_loop_site();
+        error
     }
 
     /// An exception left the callback frame of the innermost native loop:
@@ -856,158 +667,23 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(crate) fn abandon_native_loop(&mut self) {
-        if let Some(state) = self.call_stack.native_loops.pop() {
-            if let Some(sort) = state.sort {
-                sort.abandon();
-            }
-            if let Some(mut state) = state.extension.and_then(|extension| extension.state) {
+        if let Some(mut state) = self.call_stack.native_loops.pop() {
+            state.abandon(&mut self.state);
+            let extension = state.extension.take();
+            if let Some(mut state) = extension.and_then(|extension| extension.state) {
                 state.abandon(self);
             }
+            drop(state);
             self.finish_native_loop_site();
         }
     }
 
     /// Takes the built-in out of traces again.
     pub(super) fn finish_native_loop_site(&mut self) {
-        if let Some(crate::error_traces::NativeCallbackSite {
-            native: NativeCaller::ArrayMap(arguments) | NativeCaller::Function { arguments, .. },
-            ..
-        }) = self.native_callback_sites.pop()
-        {
+        if let Some(arguments) = self.native_callback_sites.pop().and_then(loop_arguments) {
             self.call_stack.recycle_native_arguments(arguments);
         }
     }
-}
-
-/// Continues an active `array_map`/`array_filter`/`array_reduce` loop directly
-/// inside `Machine::run` when there is a next element whose callback enters via
-/// the direct PHP/closure fast path. Returns `None` with nothing mutated on the
-/// final element, on a stepped built-in (a user sort, an extension's), on a
-/// NaN filter verdict, or when the next element needs general coercion/binding.
-pub(crate) fn try_continue_in_machine(
-    code: &crate::code_table::CodeTable,
-    classes: &crate::classes::ClassTable,
-    stack: &mut crate::calls::call_stack::CallStack,
-    registers: &mut crate::calls::registers::Registers,
-    frame_limit: usize,
-    value: &mut Value,
-) -> Option<crate::calls::frame::Frame> {
-    let depth = stack.depth();
-    if depth >= frame_limit {
-        return None;
-    }
-    let nan = matches!(value, Value::Double(float) if float.get().is_nan());
-    let (kind, next_pos, next_second_pos, next_key, mut next_args, arg_count, target) = {
-        let state = stack.native_loops.last()?;
-        if state.depth != depth + 1 || matches!(state.kind, Kind::Stepped | Kind::Forward) {
-            return None;
-        }
-        if nan && matches!(state.kind, Kind::Filter(_)) {
-            return None;
-        }
-        let next_pos = state
-            .position
-            .and_then(|pos| state.input.next_position(pos));
-        let next_second_pos = if state.kind == Kind::Map2 {
-            state
-                .second
-                .as_ref()
-                .and_then(|(array, pos)| pos.and_then(|p| array.next_position(p)))
-        } else {
-            None
-        };
-        let has_next = match state.kind {
-            Kind::Map2 => next_pos.is_some() || next_second_pos.is_some(),
-            _ => next_pos.is_some(),
-        };
-        if !has_next {
-            return None;
-        }
-        let (next_key, args, count) = match state.kind {
-            Kind::Map2 => {
-                let first = next_pos
-                    .and_then(|pos| state.input.entry_at(pos))
-                    .map(|(_, v)| v.deref().clone())
-                    .unwrap_or_default();
-                let second = next_second_pos
-                    .and_then(|pos| state.second.as_ref()?.0.entry_at(pos))
-                    .map(|(_, v)| v.deref().clone())
-                    .unwrap_or_default();
-                (ArrayKey::Int(0), [first, second], 2)
-            }
-            Kind::Map | Kind::Filter(FilterArguments::Value) => {
-                let (key, elem) = state.input.entry_at(next_pos?)?;
-                (key, [elem.deref().clone(), Value::Null], 1)
-            }
-            Kind::Filter(FilterArguments::Key) => {
-                let (key, _) = state.input.entry_at(next_pos?)?;
-                let key_val = Value::from(key.clone());
-                (key, [key_val, Value::Null], 1)
-            }
-            Kind::Filter(FilterArguments::Both) => {
-                let (key, elem) = state.input.entry_at(next_pos?)?;
-                let key_val = Value::from(key.clone());
-                (key, [elem.deref().clone(), key_val], 2)
-            }
-            Kind::Reduce => {
-                let (key, elem) = state.input.entry_at(next_pos?)?;
-                (key, [value.deref().clone(), elem.deref().clone()], 2)
-            }
-            Kind::Stepped | Kind::Forward => return None,
-        };
-        (
-            state.kind,
-            next_pos,
-            next_second_pos,
-            next_key,
-            args,
-            count,
-            state.callee.target.clone(),
-        )
-    };
-    let mut env = crate::calls::native_loop_callbacks::DirectLoopEnv {
-        code,
-        classes,
-        stack,
-        registers,
-        frame_limit,
-    };
-    let next_frame = crate::calls::native_loop_callbacks::try_enter_direct_target(
-        &mut env,
-        &target,
-        &mut next_args[..arg_count],
-    )?;
-    // Direct entry succeeded; now commit the completed iteration and advance.
-    let state = stack.native_loops.last_mut()?;
-    match kind {
-        Kind::Map => {
-            state
-                .result
-                .insert(state.key.clone(), std::mem::take(value));
-        }
-        Kind::Map2 => {
-            let _ = state.result.push(std::mem::take(value));
-            if let Some((_, pos)) = &mut state.second {
-                *pos = next_second_pos;
-            }
-        }
-        Kind::Filter(_) => {
-            if phera_value::to_bool(value)
-                && let Some(pos) = state.position
-                && let Some((key, element)) = state.input.entry_at(pos)
-            {
-                state.result.insert(key, element.clone());
-            }
-            *value = Value::Null;
-        }
-        Kind::Reduce => {
-            *value = Value::Null;
-        }
-        Kind::Stepped | Kind::Forward => {}
-    }
-    state.position = next_pos;
-    state.key = next_key;
-    Some(next_frame)
 }
 
 /// Synchronous built-ins that never emit warnings or invoke user callbacks for
@@ -1065,145 +741,35 @@ fn is_infallible_sync_callback(name: &str) -> bool {
     )
 }
 
-/// Whether `callback` can be resolved synchronously without invoking an
-/// autoloader or emitting legacy `Class::method` array-callback deprecations.
-pub(super) fn callable_ready_for_loop(callback: &Value) -> bool {
-    match callback {
-        Value::Object(_) => true,
-        Value::InternedStr(string) => !string.as_bytes().windows(2).any(|pair| pair == b"::"),
-        Value::String(string) => !string.as_bytes().windows(2).any(|pair| pair == b"::"),
-        Value::Array(array) => {
-            array.len() == 2
-                && matches!(array.get(&ArrayKey::Int(0)), Some(Value::Object(_)))
-                && match array.get(&ArrayKey::Int(1)) {
-                    Some(Value::InternedStr(method)) => {
-                        !method.as_bytes().windows(2).any(|pair| pair == b"::")
-                    }
-                    Some(Value::String(method)) => {
-                        !method.as_bytes().windows(2).any(|pair| pair == b"::")
-                    }
-                    _ => false,
+impl Vm {
+    /// Whether `callback` can be resolved without running the autoloader
+    /// or raising the deprecation of a `Class::method` in an array. A
+    /// class name must be that of a class the request already has.
+    pub(super) fn callable_ready_for_loop(&self, callback: &Value) -> bool {
+        match callback {
+            Value::Object(_) => true,
+            Value::InternedStr(_) | Value::String(_) => {
+                let name = callback.as_str_bytes().unwrap_or_default();
+                match std::str::from_utf8(name).map(|name| name.split_once("::")) {
+                    Ok(None) => true,
+                    Ok(Some((class, method))) => self.is_static_callback(class, method),
+                    Err(_) => !name.windows(2).any(|pair| pair == b"::"),
                 }
-        }
-        _ => false,
-    }
-}
-
-/// Reuse the same all-or-nothing evaluation from the interpreter and VM.
-pub(super) fn map_binary_values(
-    code: &crate::code_table::CodeTable,
-    function: crate::code_table::FunctionIndex,
-    captures: &[Option<Value>],
-    input: &PhpArray,
-) -> Option<PhpArray> {
-    use super::fast_leaf::BinaryLeaf;
-    let facts = code.facts(function);
-    if facts.parameters != 1 || !facts.takes_value(0) || code.records_hot() {
-        return None;
-    }
-    let Some(leaf) = BinaryLeaf::of(facts) else {
-        return literal_values(code, function, input, true);
-    };
-    let mut result = PhpArray::with_capacity(input.len());
-    for (key, argument) in input.iter() {
-        if facts.is_typed(0)
-            && !code.parameter_masks(function)[0].intersects(crate::types::own_type(argument))
-        {
-            return None;
-        }
-        let value = leaf.evaluate(|index| (index == 0).then_some(argument), captures)?;
-        result.insert(key, value);
-    }
-    Some(result)
-}
-
-fn plain_expression(
-    code: &crate::code_table::CodeTable,
-    function: crate::code_table::FunctionIndex,
-) -> bool {
-    let body = code.function(function);
-    !body.returns_reference
-        && !body.is_generator
-        && code
-            .local(function)
-            .and_then(|index| code.unit(function).function_metadata.get(index))
-            .is_none_or(|metadata| metadata.declaration.attributes.is_empty())
-}
-
-/// Keep the parameter/literal case out of the captured-expression map loop.
-/// A filter preserves the original keys and values of retained entries.
-#[inline(never)]
-fn literal_values(
-    code: &crate::code_table::CodeTable,
-    function: crate::code_table::FunctionIndex,
-    input: &PhpArray,
-    map: bool,
-) -> Option<PhpArray> {
-    let facts = code.facts(function);
-    let crate::function_facts::FunctionLeaf::ReturnBinaryInt(op, literal) = facts.leaf else {
-        return None;
-    };
-    if facts.parameters != 1 || !facts.takes_value(0) || !plain_expression(code, function) {
-        return None;
-    }
-    let literal = Value::Int(i64::from(literal));
-    let mask = facts.is_typed(0).then(|| code.parameter_masks(function)[0]);
-    let mut result = PhpArray::with_capacity(input.len());
-    for (key, argument) in input.iter() {
-        if mask.is_some_and(|mask| !mask.intersects(crate::types::own_type(argument))) {
-            return None;
-        }
-        let value = super::fast_leaf::evaluate_binary(op, facts.return_mask, argument, &literal)?;
-        if map {
-            result.insert(key, value);
-        } else if matches!(value, Value::Double(f) if f.get().is_nan()) {
-            return None;
-        } else if phera_value::to_bool(&value) {
-            result.insert(key, argument.clone());
+            }
+            Value::Array(array) => match array.get(&ArrayKey::Int(0)) {
+                Some(Value::Object(_)) => {
+                    array.len() == 2
+                        && array
+                            .get(&ArrayKey::Int(1))
+                            .and_then(Value::as_str_bytes)
+                            .is_some_and(|name| !name.windows(2).any(|pair| pair == b"::"))
+                }
+                Some(Value::InternedStr(_) | Value::String(_)) => {
+                    self.array_method(array).is_some()
+                }
+                _ => false,
+            },
+            _ => false,
         }
     }
-    Some(result)
-}
-
-/// A spaceship comparison of two untyped integer arguments defines a total
-/// order. Preserve ties and the original keys where requested. References,
-/// mixed inputs and every other comparator need the regular PHP sort.
-fn integer_comparison_sort(
-    facts: &crate::function_facts::FunctionFacts,
-    sort: UserSort,
-    input: &PhpArray,
-) -> Option<PhpArray> {
-    use crate::function_facts::FunctionLeaf;
-    let FunctionLeaf::ReturnBinary(phera_bytecode::BinaryOp::Spaceship, left, right) = facts.leaf
-    else {
-        return None;
-    };
-    if facts.typed_parameters() != 0 || facts.return_mask.is_some() {
-        return None;
-    }
-    let reverse = match (left.index(), right.index()) {
-        (0, 1) => false,
-        (1, 0) => true,
-        _ => return None,
-    };
-    let mut entries = Vec::with_capacity(input.len());
-    for (key, value) in input.iter() {
-        let number = match (&key, value, sort) {
-            (ArrayKey::Int(n), _, UserSort::Keys) => *n,
-            (_, Value::Int(n), UserSort::Values | UserSort::ValuesWithKeys) => *n,
-            _ => return None,
-        };
-        entries.push((number, key, value));
-    }
-    entries.sort_by_key(|(n, _, _)| if reverse { !*n } else { *n });
-    let mut sorted = PhpArray::with_capacity(input.len());
-    for (_, key, value) in entries {
-        if sort == UserSort::Values {
-            sorted.push(value.clone()).ok()?;
-        } else {
-            sorted.insert(key, value.clone());
-        }
-    }
-    sorted.reset();
-    Some(sorted)
 }

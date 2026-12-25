@@ -133,7 +133,7 @@ impl Lease {
             })
             .ok_or_else(|| format!("it is busy with an operation{advice}"))?
             .map_err(|reason| format!("{reason}{advice}"))?;
-        // One text, for one turn of the database's thread in each fork.
+        // One text, for one hand-over in each fork.
         Ok(if statements.is_empty() {
             Vec::new()
         } else {
@@ -165,6 +165,14 @@ impl Lease {
             })
             .await?;
         Ok(self.connection.get_or_init(|| lease))
+    }
+
+    /// The SQLite connection, unless a fork did not open it yet.
+    pub fn sqlite(&self) -> Option<phera_sqlite::Database> {
+        self.connection.get()?.try_inspect(|driver| match driver {
+            Driver::Sqlite(sqlite) => Some(sqlite.database.clone()),
+            _ => None,
+        })?
     }
 
     fn log(&self) -> Option<&RefCell<SessionLog>> {
@@ -247,20 +255,6 @@ impl Lease {
                 driver.database.set_directory(directory.path());
             }
             Ok(())
-        })
-        .await
-    }
-
-    pub async fn prepare_sqlite_query(&self, sql: &Sql) -> Result<phera_sqlite::Query, DbError> {
-        self.run(async |driver| {
-            let Driver::Sqlite(driver) = driver else {
-                return Err(connection_error("Mismatched database driver"));
-            };
-            driver
-                .database
-                .prepare_query(sql.source.clone())
-                .await
-                .map_err(crate::drivers::sqlite::error)
         })
         .await
     }
@@ -363,9 +357,8 @@ impl Lease {
     pub async fn metadata(&self, column: &Column) -> Result<PhpArray, DbError> {
         let postgres = match &column.metadata {
             Metadata::Mysql(mysql) => return Ok(crate::metadata::mysql(mysql)),
-            Metadata::Sqlite(sqlite, kind) => {
-                return Ok(crate::drivers::sqlite::statement::metadata(sqlite, *kind));
-            }
+            // The statement knows them all.
+            Metadata::Sqlite(_) => return Ok(PhpArray::new()),
             Metadata::Postgres(postgres) => postgres,
         };
         let (length, table) = self

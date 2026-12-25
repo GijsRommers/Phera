@@ -113,6 +113,14 @@ impl Vm {
                     self.call_stack.recycle_native_arguments(arguments);
                     return Ok(value);
                 }
+                // The texts of an exception depend on settings of the request.
+                if matches!(method.declaring.as_str(), "Exception" | "Error")
+                    && let Some(object) = &context.receiver
+                    && let Some(text) = self.throwable_method_result(&method.name, object)
+                {
+                    self.call_stack.recycle_native_arguments(arguments);
+                    return Ok(text);
+                }
                 let previous = self.native_called_class.take();
                 if method.is_static {
                     self.native_called_class = Some(context.called.clone());
@@ -177,13 +185,6 @@ impl Vm {
                 .clone()
                 .map(Value::Object)
                 .unwrap_or_default());
-        }
-        if matches!(method.declaring.as_str(), "Exception" | "Error") {
-            return Ok(context
-                .receiver
-                .as_ref()
-                .and_then(|object| self.throwable_method_result(&method.name, object))
-                .unwrap_or(result));
         }
         Ok(result)
     }

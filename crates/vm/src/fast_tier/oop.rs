@@ -20,19 +20,21 @@ use crate::classes::class::ClassOrigin;
 use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
-use crate::fast_tier::stack::{FastFrame, FastStack, FreeSlots, PendingNew};
+use crate::fast_tier::stack::{Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags};
 use crate::fast_tier::{
     FastEntry, FastFunction, FastOp, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL,
     TAG_UNINIT,
 };
 use crate::function_facts::FunctionLeaf;
 use crate::unit_caches::{
-    CachedSite, MethodExpression, PropSite, SiteOutcome, SiteRecord, Static0Slot, StaticCallCache,
-    StaticCallMode, UnitCache,
+    CachedSite, MethodExpression, PropSite, SiteOutcome, SiteRecord, StaticCallCache,
+    StaticCallMode, StaticSlot, UnitCache,
 };
 
-/// Per-frame OOP metadata slices loaded once on frame entry / switch.
+/// The OOP metadata slices of one function. Its size is a power of two, so
+/// that [`OopTables`] finds one with a shift.
 #[derive(Clone, Copy)]
+#[repr(align(128))]
 pub(crate) struct FrameOop<'a> {
     pub(crate) cache: &'a UnitCache,
     pub(crate) consts: &'a [Value],
@@ -61,6 +63,56 @@ impl<'a> FrameOop<'a> {
     }
 }
 
+/// Entries of [`OopTables`] (a power of two).
+const TABLES: usize = 4;
+
+const _: () = assert!(std::mem::size_of::<FrameOop<'_>>() == 128);
+
+/// The OOP tables of the functions that ran last, by function number.
+pub(crate) struct OopTables<'a> {
+    functions: [FunctionIndex; TABLES],
+    tables: [FrameOop<'a>; TABLES],
+}
+
+impl<'a> OopTables<'a> {
+    pub(crate) fn new(code: &'a CodeTable, function: FunctionIndex) -> Self {
+        Self {
+            functions: [function; TABLES],
+            tables: [FrameOop::for_function(code, function); TABLES],
+        }
+    }
+
+    /// The tables of the running `function`. `place` is where they are, or
+    /// [`Self::UNKNOWN`] for the first op that asks since the function runs:
+    /// the ones after it need only `place`, and not the number of the function.
+    #[inline(always)]
+    pub(crate) fn of(
+        &mut self,
+        code: &'a CodeTable,
+        function: FunctionIndex,
+        place: &mut usize,
+    ) -> &FrameOop<'a> {
+        if *place == Self::UNKNOWN {
+            *place = function.0 as usize & (TABLES - 1);
+            if self.functions[*place] != function {
+                self.load(code, function);
+            }
+        }
+        &self.tables[*place & (TABLES - 1)]
+    }
+
+    /// See [`Self::of`].
+    pub(crate) const UNKNOWN: usize = usize::MAX;
+
+    #[cold]
+    #[inline(never)]
+    fn load(&mut self, code: &'a CodeTable, function: FunctionIndex) {
+        let at = function.0 as usize & (TABLES - 1);
+        self.functions[at] = function;
+        self.tables[at] = FrameOop::for_function(code, function);
+    }
+}
+
 /// The function whose property sites a Tier-2 op uses: the code and
 /// classes they resolve against, and the function's OOP tables.
 #[derive(Clone, Copy)]
@@ -74,8 +126,8 @@ pub(crate) struct PropScope<'c, 'a> {
 /// The register window of the running frame, for the helpers that write a
 /// register out of line.
 pub(crate) struct Window<'w, const DUE: bool> {
-    pub(crate) t: &'w mut [u8; 256],
-    pub(crate) v: &'w mut [u64; 256],
+    pub(crate) t: &'w mut Tags,
+    pub(crate) v: &'w mut Bits,
     pub(crate) heap: &'w mut Vec<Option<Value>>,
     pub(crate) free_heap: &'w mut FreeSlots<DUE>,
     /// How many registers are named variables: one of them holding a PHP
@@ -102,7 +154,7 @@ impl<const DUE: bool> Window<'_, DUE> {
 
     /// Writes a scalar into register `dst`, releasing the heap value it held.
     #[inline(always)]
-    fn write_scalar(&mut self, dst: usize, tag: u8, bit: u64) -> bool {
+    pub(crate) fn write_scalar(&mut self, dst: usize, tag: u8, bit: u64) -> bool {
         if self.is_kept(dst) {
             return false;
         }
@@ -225,6 +277,8 @@ pub(crate) fn fill_prop_site_fast(
         type_mask: packed.type_mask(),
     };
     site_cell.set(site);
+    oop.cache
+        .note_classes(classes, std::iter::once(class.index).chain(scope));
     Some(site)
 }
 
@@ -237,8 +291,8 @@ pub(crate) fn prop_add_assign_slow(
     at: PropScope<'_, '_>,
     (obj_heap_idx, path_idx): (usize, usize),
     loc: usize,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     heap: &[Option<Value>],
 ) -> bool {
     let (classes, oop) = (at.classes, at.oop);
@@ -521,8 +575,8 @@ pub(crate) fn prop_arr_push_fast(
     at: PropScope<'_, '_>,
     this_slot: u32,
     op: FastOp,
-    t: &[u8; 256],
-    v: &[u64; 256],
+    t: &Tags,
+    v: &Bits,
     heap: &[Option<Value>],
 ) -> bool {
     let (classes, oop) = (at.classes, at.oop);
@@ -610,11 +664,13 @@ pub(crate) fn resolve_method_site_fast(
     let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
         return SiteOutcome::Vm;
     };
+    code.cache(function)
+        .note_classes(classes, std::iter::once(class.index).chain(scope_index));
     let key = code.unit_name_key(function, site.method);
     let table = classes.method_table(class);
     let scope = scope_index.map(|idx| classes.class(idx));
     let outcome = match table.get(key) {
-        None => SiteOutcome::Vm,
+        None => crate::classes::magic::missing_method_site(code, classes, class, scope, key),
         Some(packed) if packed.is_abstract() || packed.is_static() => SiteOutcome::Vm,
         Some(packed) => match packed.kind() {
             MethodKind::User => match packed.user_function() {
@@ -925,136 +981,160 @@ pub(crate) fn return_class_fits_fast(
     crate::class_types::fast_class_type_matches_in(code, classes, function, declared, value, called)
 }
 
-/// Outcome of entering a method, static call, or constructor from Tier 2.
-pub(crate) enum OopCallResult<'a> {
+/// Outcome of a `new` in Tier 2.
+pub(crate) enum NewResult<'a> {
     /// Completed in place without pushing a frame (caller advances `ip += 1`).
-    InlineDone,
-    /// Pushed caller frame and prepared callee window at `new_base`.
+    Done,
+    /// Pushed the caller's frame and filled the window of the constructor,
+    /// whose `$this` is in heap slot `this_slot`.
     Enter {
-        callee_idx: FunctionIndex,
         callee: &'a FastFunction,
-        new_base: usize,
-        callee_has_heap: bool,
-        callee_this_slot: u32,
-        callee_this_borrowed: bool,
-        callee_is_constructor: bool,
+        has_heap: bool,
+        this_slot: u32,
     },
     /// Callee is `FastEntry::Unchecked`; compile it and retry Tier 2.
-    CompileCallee(FunctionIndex),
+    Compile(FunctionIndex),
     /// Deopt to Tier 1.
     Bail,
 }
 
-/// The parameters a Tier-2 call checks its arguments against: those of
-/// `function`, compiled as `func`, which `caller` calls.
+/// The parameters a Tier-2 call checks its arguments against: those of `func`.
 #[derive(Clone, Copy)]
-struct Params<'c> {
-    code: &'c CodeTable,
-    classes: &'c ClassTable,
-    caller: FunctionIndex,
-    function: FunctionIndex,
-    func: &'c FastFunction,
+pub(crate) struct Params<'c> {
+    pub(crate) code: &'c CodeTable,
+    pub(crate) classes: &'c ClassTable,
+    pub(crate) func: &'c FastFunction,
+    /// The literals of the caller's file, and whether that is another file
+    /// than the callee's: a literal then goes there as a value.
+    pub(crate) consts: &'c [Value],
+    pub(crate) foreign: bool,
 }
 
-/// Validate and copy one argument `(tag, bit)` against parameter `index` of
-/// `callee`, supporting PHP `int -> float` widening and class parameter types.
-#[inline(always)]
-fn prepare_arg_fast<const DUE: bool>(
-    params: Params<'_>,
-    index: usize,
-    (mut tag, mut bit): (u8, u64),
-    fast_stack: &mut FastStack<DUE>,
-    consts: &[Value],
-) -> Option<(u8, u64, bool)> {
-    let Params {
-        code,
-        classes,
-        caller,
-        function: callee_idx,
-        func: callee,
-    } = params;
-    let FastStack {
-        heap, free_heap, ..
-    } = fast_stack;
-    if tag == TAG_UNINIT {
-        return None;
-    }
-    // Validate and duplicate from the same borrow. In particular, a class
-    // check must run before the clone or any changes to the free list.
-    let typed = callee.typed_params & (1u64 << index) != 0;
-    if tag == TAG_HEAP {
-        let val = heap.get(bit as usize)?.as_ref()?;
-        if val.is_reference() {
-            return None;
-        }
-        if typed {
-            let mask = callee
-                .param_masks
-                .get(index)
-                .copied()
-                .unwrap_or(TypeMask(0));
-            if !mask.intersects(crate::types::own_type(val))
-                && !code.function(callee_idx).parameters[index]
-                    .ty
-                    .is_some_and(|declared| {
-                        crate::class_types::fast_class_type_matches(
-                            code, classes, callee_idx, declared, val,
-                        )
-                    })
-            {
-                return None;
-            }
-        }
-        let cloned = crate::fast::duplicate(val);
-        let new_idx = if let Some(slot) = free_heap.pop() {
-            heap[slot as usize] = Some(cloned);
-            slot
-        } else {
-            let slot = heap.len() as u32;
-            heap.push(Some(cloned));
-            slot
-        };
-        return Some((TAG_HEAP, u64::from(new_idx), true));
-    }
-    if typed {
-        let mask = callee
+impl Params<'_> {
+    /// Whether parameter `index` takes the PHP value `value`.
+    fn take_value(&self, index: usize, value: &Value) -> bool {
+        let mask = self
+            .func
             .param_masks
             .get(index)
             .copied()
             .unwrap_or(TypeMask(0));
-        let matches = match tag {
-            TAG_INT => {
-                if mask.intersects(TypeMask::INT) {
-                    true
-                } else if mask.intersects(TypeMask::FLOAT) {
-                    tag = TAG_FLOAT;
-                    bit = ((bit as i64) as f64).to_bits();
-                    true
-                } else {
-                    false
-                }
+        self.func.typed_params & (1u64 << index) == 0
+            || mask.intersects(crate::types::own_type(value))
+            || self.code.function(self.func.index).parameters[index]
+                .ty
+                .is_some_and(|declared| {
+                    crate::class_types::fast_class_type_matches(
+                        self.code,
+                        self.classes,
+                        self.func.index,
+                        declared,
+                        value,
+                    )
+                })
+    }
+}
+
+/// Validate one argument `(tag, bit)` against parameter `index` and give what
+/// the callee's register gets, supporting PHP `int -> float` widening and class
+/// parameter types. A heap value is copied, unless the call takes it (`taken`)
+/// from the caller.
+#[inline(always)]
+fn prepare_arg_fast<const DUE: bool>(
+    params: Params<'_>,
+    index: usize,
+    (tag, bit): (u8, u64),
+    taken: bool,
+    (heap, free_heap): (&mut Vec<Option<Value>>, &mut FreeSlots<DUE>),
+) -> Option<(u8, u64)> {
+    let copied = match tag {
+        TAG_UNINIT => return None,
+        TAG_HEAP => {
+            let value = heap.get(bit as usize)?.as_ref()?;
+            // The check runs before the copy and before any change to the
+            // free list.
+            if value.is_reference() || !params.take_value(index, value) {
+                return None;
             }
-            TAG_FLOAT => mask.intersects(TypeMask::FLOAT),
-            TAG_BOOL => mask.intersects(if bit != 0 {
-                TypeMask::TRUE
-            } else {
-                TypeMask::FALSE
-            }),
-            TAG_NULL => mask.intersects(TypeMask::NULL),
-            TAG_CONST => consts
-                .get(bit as usize)
-                .is_some_and(|v| mask.intersects(crate::types::own_type(v))),
-            _ => false,
-        };
-        if !matches {
-            return None;
+            if taken {
+                return Some((tag, bit));
+            }
+            crate::fast::duplicate(value)
         }
+        TAG_CONST => {
+            let value = params.consts.get(bit as usize)?;
+            if !params.take_value(index, value) {
+                return None;
+            }
+            if !params.foreign {
+                return Some((tag, bit));
+            }
+            value.clone()
+        }
+        _ => {
+            if params.func.accepts.get(index)? >> tag & 1 != 0 {
+                return Some((tag, bit));
+            }
+            let mask = params.func.param_masks.get(index)?;
+            return match tag {
+                TAG_INT if mask.intersects(TypeMask::FLOAT) => {
+                    Some((TAG_FLOAT, ((bit as i64) as f64).to_bits()))
+                }
+                TAG_BOOL
+                    if mask.intersects(if bit != 0 {
+                        TypeMask::TRUE
+                    } else {
+                        TypeMask::FALSE
+                    }) =>
+                {
+                    Some((tag, bit))
+                }
+                _ => None,
+            };
+        }
+    };
+    let slot = if let Some(slot) = free_heap.pop() {
+        heap[slot as usize] = Some(copied);
+        slot
+    } else {
+        let slot = heap.len() as u32;
+        heap.push(Some(copied));
+        slot
+    };
+    Some((TAG_HEAP, u64::from(slot)))
+}
+
+/// Puts the arguments of a call into the callee's registers, from `first` on
+/// in `window`, when one of them is not a scalar that its parameter takes as
+/// it is. Answers whether one is a heap value, or `None`, with the caller's
+/// registers as they were, when the interpreter has to make the call. (Copies
+/// made for earlier arguments go when Tier 2 is left.)
+#[inline(never)]
+pub(crate) fn pass_arguments<const DUE: bool>(
+    params: Params<'_>,
+    window: Window<'_, DUE>,
+    arguments: &[u8],
+    taken: u16,
+    first: usize,
+) -> Option<bool> {
+    let Window {
+        t,
+        v,
+        heap,
+        free_heap,
+        ..
+    } = window;
+    let mut has_heap = false;
+    for (index, &register) in arguments.iter().enumerate() {
+        let from = register as usize;
+        let slots = (&mut *heap, &mut *free_heap);
+        let taken = taken >> index & 1 != 0;
+        let (tag, bit) = prepare_arg_fast(params, index, (t[from], v[from]), taken, slots)?;
+        t[first + index] = tag;
+        v[first + index] = bit;
+        has_heap |= tag == TAG_HEAP;
     }
-    if tag == TAG_CONST && !code.same_file(caller, callee_idx) {
-        let slot = fast_stack.alloc_heap(consts.get(bit as usize)?.clone());
-        return Some((TAG_HEAP, u64::from(slot), true));
-    }
-    Some((tag, bit, false))
+    Some(has_heap)
 }
 
 #[inline(always)]
@@ -1144,320 +1224,104 @@ pub(crate) fn integer_method<const DUE: bool>(
     true
 }
 
-/// Enter a non-leaf `SiteOutcome::EnterPlain` PHP method directly in Tier 2.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn call_method_enter_fast<'a, const DUE: bool>(
-    code: &CodeTable,
-    classes: &ClassTable,
-    fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack<DUE>,
-    cur_fn_idx: FunctionIndex,
-    cur_local_count: u8,
-    cur_reg_count: u8,
-    cur_has_heap: bool,
-    cur_this_slot: u32,
-    cur_this_borrowed: bool,
-    cur_kind: CallKind,
-    cur_is_constructor: bool,
-    base: usize,
-    ip: usize,
-    dst: u8,
-    return_bc_ip: u32,
-    site: &MethodSite,
-    site_args: &[SiteArgument],
-    consts: &[Value],
-    callee_idx: FunctionIndex,
-    max_fast_frames: usize,
-) -> OopCallResult<'a> {
-    if fast_stack.frames.len() >= max_fast_frames
-        || dst_is_kept(fast_stack, base, dst as usize, cur_local_count)
-    {
-        return OopCallResult::Bail;
-    }
-    let callee = match fast_table.get(callee_idx.index()) {
-        Some(FastEntry::Compiled(f)) => f.as_ref(),
-        None | Some(FastEntry::Unchecked) => return OopCallResult::CompileCallee(callee_idx),
-        Some(FastEntry::Ineligible) => return OopCallResult::Bail,
-    };
-    let count = site.arguments as usize;
-    let callee_facts = code.facts(callee_idx);
-    if !callee.is_plain
-        || !callee.takes_values_only
-        || count > 4
-        || count < callee_facts.required as usize
-        || count > callee.param_count as usize
-    {
-        return OopCallResult::Bail;
-    }
-    let Some(args) = site_args.get(site.argument_range()) else {
-        return OopCallResult::Bail;
-    };
-    let receiver_reg = site.receiver.index();
-    if fast_stack.tags[base + receiver_reg] != TAG_HEAP {
-        return OopCallResult::Bail;
-    }
-    let recv_heap_idx = fast_stack.bits[base + receiver_reg] as u32;
-    let Some(Some(Value::Object(obj))) = fast_stack.heap.get(recv_heap_idx as usize) else {
-        return OopCallResult::Bail;
-    };
-    if classes.has_lazy_objects && obj.lazy().is_some() {
-        return OopCallResult::Bail;
-    }
-    let mut arg_tags = [TAG_UNINIT; 4];
-    let mut arg_bits = [0u64; 4];
-    let mut callee_has_heap = false;
-    for (idx, argument) in args.iter().enumerate() {
-        let r = base + argument.register().index();
-        let at = fast_stack.tags[r];
-        let ab = fast_stack.bits[r];
-        let params = Params {
-            code,
-            classes,
-            caller: cur_fn_idx,
-            function: callee_idx,
-            func: callee,
-        };
-        match prepare_arg_fast(params, idx, (at, ab), fast_stack, consts) {
-            Some((nt, nb, is_heap)) => {
-                arg_tags[idx] = nt;
-                arg_bits[idx] = nb;
-                callee_has_heap |= is_heap;
-            }
-            None => {
-                // Roll back any heap copies made for earlier arguments.
-                for j in 0..idx {
-                    if arg_tags[j] == TAG_HEAP {
-                        fast_stack.free_heap_slot(arg_bits[j] as u32);
-                    }
-                }
-                return OopCallResult::Bail;
-            }
-        }
-    }
-    // Zero-clone `$this`: move the heap slot when the receiver is taken, else
-    // borrow the caller's live receiver slot until the callee returns!
-    let (callee_this_slot, callee_this_borrowed) = if site.receiver_taken {
-        fast_stack.tags[base + receiver_reg] = TAG_UNINIT;
-        (recv_heap_idx, false)
-    } else {
-        (recv_heap_idx, true)
-    };
-    let new_base = base + cur_reg_count as usize;
-    fast_stack.frames.push(FastFrame {
-        function: cur_fn_idx,
-        base: base as u32,
-        this_slot: cur_this_slot,
-        this_borrowed: cur_this_borrowed,
-        reg_count: cur_reg_count,
-        has_heap: cur_has_heap,
-        kind: cur_kind,
-        is_constructor: cur_is_constructor,
-        passed: count as u8,
-        return_dst: dst,
-        return_fast_ip: (ip + 1) as u16,
-        return_bc_ip,
-    });
-    fast_stack.ensure_window(new_base);
-    fast_stack.tags[new_base..new_base + count].copy_from_slice(&arg_tags[..count]);
-    fast_stack.bits[new_base..new_base + count].copy_from_slice(&arg_bits[..count]);
-    let regs_n = callee.reg_count as usize;
-    if regs_n > count {
-        fast_stack.tags[new_base + count..new_base + regs_n].fill(TAG_UNINIT);
-    }
-    OopCallResult::Enter {
-        callee_idx,
-        callee,
-        new_base,
-        callee_has_heap,
-        callee_this_slot,
-        callee_this_borrowed,
-        callee_is_constructor: false,
-    }
+/// How a static call enters its callee.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StaticEntry {
+    /// Without `$this`.
+    Static,
+    /// With the `$this` of the caller: `self::run()` of an instance method.
+    Instance,
+    /// Not at all: the call has no arguments, and the body is `return 2;`.
+    Int(i32),
+    /// The same for `return;`.
+    Null,
 }
 
-/// Execute `Op::CallStatic0` (`InitStaticCall` + `Call { dst }`) in Tier 2,
-/// filling `oop.cache.static0_sites_slice()` so subsequent leaf hits run inline.
+/// The function that the static call `site` calls, and how, if Tier 2 can run
+/// it: the callee must run for the class that declares it, because a frame here
+/// does not say which class it was called for.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn call_static0_fast<'a, const DUE: bool>(
+pub(crate) fn resolve_static_call(
     code: &CodeTable,
     classes: &ClassTable,
-    fast_table: &'a [FastEntry],
-    fast_stack: &mut FastStack<DUE>,
-    cur_fn_idx: FunctionIndex,
-    cur_local_count: u8,
-    cur_reg_count: u8,
-    cur_has_heap: bool,
-    cur_this_slot: u32,
-    cur_this_borrowed: bool,
-    cur_kind: CallKind,
-    cur_is_constructor: bool,
     oop: &FrameOop<'_>,
-    base: usize,
-    ip: usize,
-    dst: usize,
-    init_bc_ip: usize,
-    max_fast_frames: usize,
-) -> OopCallResult<'a> {
-    if fast_stack.frames.len() >= max_fast_frames {
-        return OopCallResult::Bail;
-    }
-    let key = ((cur_fn_idx.0 as u64) << 32) | (init_bc_ip as u64);
-    let slot_idx = (cur_fn_idx.0 as usize ^ init_bc_ip) & 15;
-    let slot_cell = &oop.cache.static0_sites_slice()[slot_idx];
-    let existing = slot_cell.get();
-    let cached = if existing.key == key {
-        existing.cache
-    } else {
-        match code.read_site(cur_fn_idx, init_bc_ip + 1, |site| match site {
-            CachedSite::StaticCall(c) => Some(*c),
-            _ => None,
-        }) {
-            Some(Some(c)) => c,
-            _ => match resolve_static0_cold(code, classes, cur_fn_idx, oop.scope_index, init_bc_ip)
-            {
-                Some(c) => c,
-                None => return OopCallResult::Bail,
-            },
-        }
+    fast_stack_heap: &[Option<Value>],
+    caller: (FunctionIndex, u32),
+    (init_bc_ip, arguments): (usize, u8),
+) -> Option<(FunctionIndex, StaticEntry)> {
+    let (cur_fn_idx, this_slot) = caller;
+    let site = code.read_site(cur_fn_idx, init_bc_ip + 1, |site| match site {
+        CachedSite::StaticCall(call) => Some(*call),
+        _ => None,
+    });
+    let cached = match site.flatten() {
+        Some(call) => call,
+        None => resolve_static_cold(code, classes, cur_fn_idx, oop.scope_index, init_bc_ip)?,
     };
-    if cached.mode == StaticCallMode::Instance && cur_this_slot == u32::MAX {
-        return OopCallResult::Bail;
-    }
-    let callee_facts = code.facts(cached.function);
-    if callee_facts.shape != FunctionShape::Plain || callee_facts.required != 0 {
-        return OopCallResult::Bail;
-    }
-    // Zero-frame leaf fast path (`return 1;`, `return 2;`, `return;`).
-    match callee_facts.leaf {
+    let callee = code.facts(cached.function);
+    let declaring = callee.class();
+    // A body that is only a number or null cannot ask for the called class.
+    let returns = callee.return_mask;
+    let leaf = match callee.leaf {
+        _ if arguments != 0 || callee.shape != FunctionShape::Plain || callee.required != 0 => None,
         FunctionLeaf::ReturnInt(value)
-            if callee_facts
-                .return_mask
-                .is_none_or(|mask| mask.intersects(TypeMask::INT)) =>
+            if returns.is_none_or(|mask| mask.intersects(TypeMask::INT)) =>
         {
-            slot_cell.set(Static0Slot {
-                key,
-                cache: cached,
-                leaf_kind: 1,
-                leaf_int: value,
-            });
-            if write_scalar_fast(
-                fast_stack,
-                base,
-                dst,
-                TAG_INT,
-                i64::from(value) as u64,
-                cur_local_count,
-            ) {
-                return OopCallResult::InlineDone;
-            }
-            return OopCallResult::Bail;
+            Some(StaticEntry::Int(value))
         }
         FunctionLeaf::ReturnNull
-            if callee_facts.return_mask.is_none_or(|mask| {
+            if returns.is_none_or(|mask| {
                 mask.intersects(TypeMask::NULL) || mask.intersects(TypeMask::VOID)
             }) =>
         {
-            slot_cell.set(Static0Slot {
-                key,
-                cache: cached,
-                leaf_kind: 2,
-                leaf_int: 0,
-            });
-            if write_scalar_fast(fast_stack, base, dst, TAG_NULL, 0, cur_local_count) {
-                return OopCallResult::InlineDone;
-            }
-            return OopCallResult::Bail;
+            Some(StaticEntry::Null)
         }
-        _ => {
-            if existing.key != key {
-                slot_cell.set(Static0Slot {
-                    key,
-                    cache: cached,
-                    leaf_kind: 0,
-                    leaf_int: 0,
-                });
-            }
+        _ => None,
+    };
+    let this = fast_stack_heap
+        .get(this_slot as usize)
+        .and_then(Option::as_ref);
+    let (entry, class) = match (cached.mode, this) {
+        (StaticCallMode::Instance, Some(Value::Object(_))) => {
+            (leaf.unwrap_or(StaticEntry::Instance), 0)
         }
-    }
-    if dst_is_kept(fast_stack, base, dst, cur_local_count) {
-        return OopCallResult::Bail;
-    }
-    // Full non-leaf Tier-2 method entry (when called class matches declaring class
-    // or `$this` carries the called class).
-    if cached.mode == StaticCallMode::Static && Some(cached.called) != callee_facts.class() {
-        return OopCallResult::Bail;
-    }
-    if cached.mode == StaticCallMode::Forward {
-        let called_matches = if cur_this_slot != u32::MAX {
-            match fast_stack.heap.get(cur_this_slot as usize) {
-                Some(Some(Value::Object(this))) => {
-                    SiteRecord::address(&this.class)
-                        == Rc::as_ptr(classes.class(cached.called)).cast::<()>() as usize
-                        && Some(cached.called) == callee_facts.class()
-                }
-                _ => false,
+        (StaticCallMode::Instance, _) => return None,
+        _ if let Some(leaf) = leaf => (leaf, 0),
+        (StaticCallMode::Static, _) => {
+            if Some(cached.called) != declaring {
+                return None;
             }
-        } else {
+            (StaticEntry::Static, 0)
+        }
+        (StaticCallMode::Forward, Some(Value::Object(this))) => {
+            let called = Rc::as_ptr(classes.class(cached.called)).cast::<()>() as usize;
+            if SiteRecord::address(&this.class) != called || Some(cached.called) != declaring {
+                return None;
+            }
+            (StaticEntry::Static, called)
+        }
+        (StaticCallMode::Forward, _) => {
             // A static method runs here for the class that declares it, and
             // `parent::make()` passes that class on, not the parent.
-            code.facts(cur_fn_idx).class() == callee_facts.class()
-        };
-        if !called_matches {
-            return OopCallResult::Bail;
+            if code.facts(cur_fn_idx).class() != declaring {
+                return None;
+            }
+            (StaticEntry::Static, 0)
         }
-    }
-    let callee = match fast_table.get(cached.function.index()) {
-        Some(FastEntry::Compiled(f)) => f.as_ref(),
-        None | Some(FastEntry::Unchecked) => return OopCallResult::CompileCallee(cached.function),
-        Some(FastEntry::Ineligible) => return OopCallResult::Bail,
     };
-    let (callee_this_slot, callee_this_borrowed) = if cached.mode == StaticCallMode::Instance {
-        if !matches!(
-            fast_stack.heap.get(cur_this_slot as usize),
-            Some(Some(Value::Object(_)))
-        ) {
-            return OopCallResult::Bail;
-        }
-        (cur_this_slot, true)
-    } else {
-        (u32::MAX, false)
-    };
-    let new_base = base + cur_reg_count as usize;
-    fast_stack.frames.push(FastFrame {
-        function: cur_fn_idx,
-        base: base as u32,
-        this_slot: cur_this_slot,
-        this_borrowed: cur_this_borrowed,
-        reg_count: cur_reg_count,
-        has_heap: cur_has_heap,
-        kind: cur_kind,
-        is_constructor: cur_is_constructor,
-        passed: 0,
-        return_dst: dst as u8,
-        return_fast_ip: (ip + 1) as u16,
-        return_bc_ip: (init_bc_ip + 2) as u32,
+    let key = StaticSlot::key(cur_fn_idx, init_bc_ip);
+    oop.cache.static_slots()[StaticSlot::place(key)].set(StaticSlot {
+        key,
+        function: cached.function,
+        entry,
+        class,
     });
-    fast_stack.ensure_window(new_base);
-    let regs_n = callee.reg_count as usize;
-    if regs_n > 0 {
-        fast_stack.tags[new_base..new_base + regs_n].fill(TAG_UNINIT);
-    }
-    OopCallResult::Enter {
-        callee_idx: cached.function,
-        callee,
-        new_base,
-        callee_has_heap: false,
-        callee_this_slot,
-        callee_this_borrowed,
-        callee_is_constructor: false,
-    }
+    Some((cached.function, entry))
 }
 
 #[cold]
 #[inline(never)]
-fn resolve_static0_cold(
+fn resolve_static_cold(
     code: &CodeTable,
     classes: &ClassTable,
     function: FunctionIndex,
@@ -1516,6 +1380,9 @@ fn resolve_static0_cold(
         mode,
     };
     code.write_site(function, init_bc_ip + 1, CachedSite::StaticCall(entry));
+    // The caller copies it to the file's `static0_sites`.
+    code.cache(function)
+        .note_classes(classes, std::iter::once(class_ref.index).chain(scope_index));
     Some(entry)
 }
 
@@ -1671,36 +1538,30 @@ pub(crate) fn new_obj0_fast<'a, const DUE: bool>(
     classes: &mut ClassTable,
     fast_table: &'a [FastEntry],
     fast_stack: &mut FastStack<DUE>,
-    cur_fn_idx: FunctionIndex,
-    cur_local_count: u8,
-    cur_reg_count: u8,
+    caller: Running,
+    caller_fast: &FastFunction,
     cur_has_heap: &mut bool,
-    cur_this_slot: u32,
-    cur_this_borrowed: bool,
-    cur_kind: CallKind,
-    cur_is_constructor: bool,
     oop: &FrameOop<'_>,
-    base: usize,
     ip: usize,
     dst: usize,
     symbol: SymbolId,
-    bc_after: u32,
     max_fast_frames: usize,
-) -> OopCallResult<'a> {
+) -> NewResult<'a> {
     let scope = NewScope {
-        function: cur_fn_idx,
+        function: caller.function,
         oop,
-        this_slot: cur_this_slot,
+        this_slot: caller.this_slot,
     };
+    let (base, cur_local_count) = (caller.base, caller_fast.local_count);
     let Some(class_idx) =
         resolve_plain_new_class_index(code, classes, scope, &fast_stack.heap, symbol)
     else {
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     };
     let ctor_fn_opt = {
         let class = classes.class(class_idx);
         if class.property_template.is_none() {
-            return OopCallResult::Bail;
+            return NewResult::Bail;
         }
         match &class.constructor {
             None => None,
@@ -1709,22 +1570,22 @@ pub(crate) fn new_obj0_fast<'a, const DUE: bool>(
                     || method.visibility != Visibility::Public
                     || method.is_abstract
                 {
-                    return OopCallResult::Bail;
+                    return NewResult::Bail;
                 }
                 let MethodBody::User(ctor_fn) = method.body else {
-                    return OopCallResult::Bail;
+                    return NewResult::Bail;
                 };
                 Some(ctor_fn)
             }
         }
     };
     if dst_is_kept(fast_stack, base, dst, cur_local_count) {
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     }
     match ctor_fn_opt {
         None => {
             let Some(object) = allocate_plain_template(classes, class_idx) else {
-                return OopCallResult::Bail;
+                return NewResult::Bail;
             };
             if write_heap_fast(
                 fast_stack,
@@ -1735,56 +1596,42 @@ pub(crate) fn new_obj0_fast<'a, const DUE: bool>(
                 cur_local_count,
                 cur_has_heap,
             ) {
-                OopCallResult::InlineDone
+                NewResult::Done
             } else {
-                OopCallResult::Bail
+                NewResult::Bail
             }
         }
         Some(ctor_fn) => {
             if fast_stack.frames.len() >= max_fast_frames {
-                return OopCallResult::Bail;
+                return NewResult::Bail;
             }
             let ctor_facts = code.facts(ctor_fn);
             if ctor_facts.shape != FunctionShape::Plain || ctor_facts.required != 0 {
-                return OopCallResult::Bail;
+                return NewResult::Bail;
             }
             let callee = match fast_table.get(ctor_fn.index()) {
                 Some(FastEntry::Compiled(f)) => f.as_ref(),
-                None | Some(FastEntry::Unchecked) => return OopCallResult::CompileCallee(ctor_fn),
-                Some(FastEntry::Ineligible) => return OopCallResult::Bail,
+                None | Some(FastEntry::Unchecked) => return NewResult::Compile(ctor_fn),
+                Some(FastEntry::Ineligible) => return NewResult::Bail,
             };
             let Some(object) = allocate_plain_template(classes, class_idx) else {
-                return OopCallResult::Bail;
+                return NewResult::Bail;
             };
             let obj_slot = fast_stack.alloc_heap(Value::Object(object));
-            let new_base = base + cur_reg_count as usize;
-            fast_stack.frames.push(FastFrame {
-                function: cur_fn_idx,
-                base: base as u32,
-                this_slot: cur_this_slot,
-                this_borrowed: cur_this_borrowed,
-                reg_count: cur_reg_count,
+            let waiting = Running {
                 has_heap: *cur_has_heap,
-                kind: cur_kind,
-                is_constructor: cur_is_constructor,
-                passed: 0,
-                return_dst: dst as u8,
-                return_fast_ip: (ip + 1) as u16,
-                return_bc_ip: bc_after,
-            });
+                ..caller
+            };
+            let new_base = base + caller_fast.reg_count as usize;
+            fast_stack
+                .frames
+                .push(FastFrame::waiting(waiting, ip, 0, dst as u8));
             fast_stack.ensure_window(new_base);
-            let regs_n = callee.reg_count as usize;
-            if regs_n > 0 {
-                fast_stack.tags[new_base..new_base + regs_n].fill(TAG_UNINIT);
-            }
-            OopCallResult::Enter {
-                callee_idx: ctor_fn,
+            fast_stack.tags[new_base..new_base + callee.clean as usize].fill(TAG_UNINIT);
+            NewResult::Enter {
                 callee,
-                new_base,
-                callee_has_heap: false,
-                callee_this_slot: obj_slot,
-                callee_this_borrowed: false,
-                callee_is_constructor: true,
+                has_heap: false,
+                this_slot: obj_slot,
             }
         }
     }
@@ -1831,26 +1678,20 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     classes: &mut ClassTable,
     fast_table: &'a [FastEntry],
     fast_stack: &mut FastStack<DUE>,
-    cur_fn_idx: FunctionIndex,
-    cur_local_count: u8,
-    cur_reg_count: u8,
+    caller: Running,
+    caller_fast: &FastFunction,
     cur_has_heap: &mut bool,
-    cur_this_slot: u32,
-    cur_this_borrowed: bool,
-    cur_kind: CallKind,
-    cur_is_constructor: bool,
     consts: &[Value],
-    base: usize,
     ip: usize,
     dst: usize,
-    bc_after: u32,
     max_fast_frames: usize,
-) -> OopCallResult<'a> {
+) -> NewResult<'a> {
     let Some(&pending) = fast_stack.scratch.pending_news.last() else {
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     };
+    let (base, cur_local_count) = (caller.base, caller_fast.local_count);
     if dst_is_kept(fast_stack, base, dst, cur_local_count) {
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     }
     let class_idx = pending.class;
     let count = pending.arg_count as usize;
@@ -1866,10 +1707,10 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     };
     if !has_ctor {
         if count != 0 {
-            return OopCallResult::Bail;
+            return NewResult::Bail;
         }
         let Some(object) = allocate_plain_template(classes, class_idx) else {
-            return OopCallResult::Bail;
+            return NewResult::Bail;
         };
         fast_stack.scratch.pending_news.pop();
         if write_heap_fast(
@@ -1881,9 +1722,9 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
             cur_local_count,
             cur_has_heap,
         ) {
-            return OopCallResult::InlineDone;
+            return NewResult::Done;
         }
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     }
 
     // Fast path: plain promoted-property / direct-slot constructor — initialize
@@ -1924,9 +1765,9 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
                     cur_local_count,
                     cur_has_heap,
                 ) {
-                    return OopCallResult::InlineDone;
+                    return NewResult::Done;
                 }
-                return OopCallResult::Bail;
+                return NewResult::Bail;
             }
         } else if let Some(mut properties) = classes.class(class_idx).property_template.clone()
             && populate_promoted_properties(
@@ -1954,9 +1795,9 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
                 cur_local_count,
                 cur_has_heap,
             ) {
-                return OopCallResult::InlineDone;
+                return NewResult::Done;
             }
-            return OopCallResult::Bail;
+            return NewResult::Bail;
         }
     }
 
@@ -1964,64 +1805,50 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     // still open on `scratch.pending_news`, so deopt never attaches an outer
     // `PreparedCall` to the inner constructor frame).
     if fast_stack.scratch.pending_news.len() != 1 {
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     }
     let ctor_fn = {
         let class = classes.class(class_idx);
         if class.property_template.is_none() {
-            return OopCallResult::Bail;
+            return NewResult::Bail;
         }
         let Some(method) = &class.constructor else {
-            return OopCallResult::Bail;
+            return NewResult::Bail;
         };
         let MethodBody::User(ctor_fn) = method.body else {
-            return OopCallResult::Bail;
+            return NewResult::Bail;
         };
         ctor_fn
     };
     if fast_stack.frames.len() >= max_fast_frames {
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     }
     let callee = match fast_table.get(ctor_fn.index()) {
         Some(FastEntry::Compiled(f)) => f.as_ref(),
-        None | Some(FastEntry::Unchecked) => return OopCallResult::CompileCallee(ctor_fn),
-        Some(FastEntry::Ineligible) => return OopCallResult::Bail,
+        None | Some(FastEntry::Unchecked) => return NewResult::Compile(ctor_fn),
+        Some(FastEntry::Ineligible) => return NewResult::Bail,
     };
-    let ctor_facts = code.facts(ctor_fn);
-    if !callee.is_plain
-        || !callee.takes_values_only
-        || count < ctor_facts.required as usize
-        || count > callee.param_count as usize
-    {
-        return OopCallResult::Bail;
+    if !callee.takes(count) {
+        return NewResult::Bail;
     }
-    let mut arg_tags = [TAG_UNINIT; 4];
-    let mut arg_bits = [0u64; 4];
-    let mut callee_has_heap = false;
-    for idx in 0..count {
-        let params = Params {
-            code,
-            classes,
-            caller: cur_fn_idx,
-            function: ctor_fn,
-            func: callee,
+    let params = Params {
+        code,
+        classes,
+        func: callee,
+        consts,
+        foreign: callee.unit != caller_fast.unit,
+    };
+    let mut args = [(TAG_UNINIT, 0u64); 4];
+    let mut has_heap = false;
+    for (index, arg) in args.iter_mut().enumerate().take(count) {
+        let given = (pending.arg_tags[index], pending.arg_bits[index]);
+        let slots = (&mut fast_stack.heap, &mut fast_stack.free_heap);
+        // A failure leaves Tier 2, which gives back the copies made before.
+        let Some(passed) = prepare_arg_fast(params, index, given, false, slots) else {
+            return NewResult::Bail;
         };
-        let arg = (pending.arg_tags[idx], pending.arg_bits[idx]);
-        match prepare_arg_fast(params, idx, arg, fast_stack, consts) {
-            Some((nt, nb, is_heap)) => {
-                arg_tags[idx] = nt;
-                arg_bits[idx] = nb;
-                callee_has_heap |= is_heap;
-            }
-            None => {
-                for j in 0..idx {
-                    if arg_tags[j] == TAG_HEAP {
-                        fast_stack.free_heap_slot(arg_bits[j] as u32);
-                    }
-                }
-                return OopCallResult::Bail;
-            }
-        }
+        *arg = passed;
+        has_heap |= passed.0 == TAG_HEAP;
     }
     fast_stack.scratch.pending_news.pop();
     for j in 0..count {
@@ -2030,39 +1857,27 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         }
     }
     let Some(object) = allocate_plain_template(classes, class_idx) else {
-        return OopCallResult::Bail;
+        return NewResult::Bail;
     };
     let obj_slot = fast_stack.alloc_heap(Value::Object(object));
-    let new_base = base + cur_reg_count as usize;
-    fast_stack.frames.push(FastFrame {
-        function: cur_fn_idx,
-        base: base as u32,
-        this_slot: cur_this_slot,
-        this_borrowed: cur_this_borrowed,
-        reg_count: cur_reg_count,
+    let waiting = Running {
         has_heap: *cur_has_heap,
-        kind: cur_kind,
-        is_constructor: cur_is_constructor,
-        passed: count as u8,
-        return_dst: dst as u8,
-        return_fast_ip: (ip + 1) as u16,
-        return_bc_ip: bc_after,
-    });
+        ..caller
+    };
+    let new_base = base + caller_fast.reg_count as usize;
+    fast_stack
+        .frames
+        .push(FastFrame::waiting(waiting, ip, count, dst as u8));
     fast_stack.ensure_window(new_base);
-    fast_stack.tags[new_base..new_base + count].copy_from_slice(&arg_tags[..count]);
-    fast_stack.bits[new_base..new_base + count].copy_from_slice(&arg_bits[..count]);
-    let regs_n = callee.reg_count as usize;
-    if regs_n > count {
-        fast_stack.tags[new_base + count..new_base + regs_n].fill(TAG_UNINIT);
+    fast_stack.tags[new_base..new_base + callee.clean as usize].fill(TAG_UNINIT);
+    for (index, &(tag, bit)) in args.iter().enumerate().take(count) {
+        fast_stack.tags[new_base + index] = tag;
+        fast_stack.bits[new_base + index] = bit;
     }
-    OopCallResult::Enter {
-        callee_idx: ctor_fn,
+    NewResult::Enter {
         callee,
-        new_base,
-        callee_has_heap,
-        callee_this_slot: obj_slot,
-        callee_this_borrowed: false,
-        callee_is_constructor: true,
+        has_heap,
+        this_slot: obj_slot,
     }
 }
 
@@ -2254,28 +2069,6 @@ pub(crate) fn materialize_pending_news<const DUE: bool>(
             }
         }
     }
-}
-
-#[inline(always)]
-fn write_scalar_fast<const DUE: bool>(
-    fast_stack: &mut FastStack<DUE>,
-    base: usize,
-    dst: usize,
-    tag: u8,
-    bit: u64,
-    local_count: u8,
-) -> bool {
-    let slot = base + dst;
-    if fast_stack.tags[slot] == TAG_HEAP {
-        let idx = fast_stack.bits[slot] as usize;
-        if dst_is_kept(fast_stack, base, dst, local_count) {
-            return false;
-        }
-        fast_stack.free_heap_slot(idx as u32);
-    }
-    fast_stack.tags[slot] = tag;
-    fast_stack.bits[slot] = bit;
-    true
 }
 
 #[inline(always)]

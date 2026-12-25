@@ -19,6 +19,7 @@ use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::frame::Frame;
 use crate::calls::frame_extras::ArgumentFacts;
+use crate::calls::native_loop_steps::LoopArguments;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::classes::{ClassIndex, ClassTable, Invocation, MethodBody};
@@ -60,33 +61,47 @@ pub(super) fn callback_arguments_fit_direct(
         && (parameters >= count
             || env.code.function(function).argument_layout == phera_bytecode::ArgumentLayout::Fixed)
         && env.stack.depth() < env.frame_limit
-        && arguments
-            .iter()
-            .take(parameters)
-            .enumerate()
-            .all(|(index, argument)| {
-                facts.takes_value(index)
-                    && (!facts.is_typed(index)
-                        || env
-                            .code
-                            .parameter_masks(function)
-                            .get(index)
-                            .is_some_and(|mask| mask.intersects(crate::types::own_type(argument)))
-                        || env
-                            .code
-                            .function(function)
-                            .parameters
-                            .get(index)
-                            .and_then(|param| param.ty)
-                            .is_some_and(|declared| {
-                                crate::class_types::fast_class_type_matches(
-                                    env.code,
-                                    env.classes,
-                                    function,
-                                    declared,
-                                    argument,
-                                )
-                            }))
+        && (0..count.min(parameters))
+            .all(|index| facts.takes_value(index) || env.code.takes_reference(function, index))
+        && argument_types_fit(env.code, env.classes, function, arguments)
+}
+
+/// Whether the parameters' types take `arguments` as they are.
+#[inline]
+pub(super) fn argument_types_fit(
+    code: &CodeTable,
+    classes: &ClassTable,
+    function: FunctionIndex,
+    arguments: &[Value],
+) -> bool {
+    let typed = code.facts(function).typed_parameters();
+    typed == 0
+        || arguments.iter().enumerate().all(|(index, argument)| {
+            index >= 64
+                || typed & (1 << index) == 0
+                || argument_type_fits(code, classes, function, index, &argument.deref())
+        })
+}
+
+fn argument_type_fits(
+    code: &CodeTable,
+    classes: &ClassTable,
+    function: FunctionIndex,
+    index: usize,
+    argument: &Value,
+) -> bool {
+    code.parameter_masks(function)
+        .get(index)
+        .is_some_and(|mask| mask.intersects(crate::types::own_type(argument)))
+        || code
+            .function(function)
+            .parameters
+            .get(index)
+            .and_then(|param| param.ty)
+            .is_some_and(|declared| {
+                crate::class_types::fast_class_type_matches(
+                    code, classes, function, declared, argument,
+                )
             })
 }
 
@@ -106,7 +121,7 @@ pub(super) fn enter_php_callback_direct(
     let base = start + target.kind.prefix();
     let window = crate::calls::pending::php_window(env.code, target.function);
     let surplus = place_arguments(
-        env,
+        env.registers,
         usize::from(facts.parameters),
         (base, window),
         arguments,
@@ -136,27 +151,26 @@ pub(super) fn enter_php_callback_direct(
 /// call. Answers the facts the frame must keep when there are surplus
 /// arguments, as `Vm::save_window_arguments` makes them (a function with
 /// a fixed layout saves no copy).
-fn place_arguments(
-    env: &mut DirectLoopEnv<'_>,
+pub(super) fn place_arguments(
+    registers: &mut Registers,
     parameters: usize,
     (base, window): (usize, usize),
     arguments: &mut [Value],
 ) -> Option<ArgumentFacts> {
     let count = arguments.len();
     let extra = count.saturating_sub(parameters);
-    env.registers.grow_to(base + window + extra);
+    registers.grow_to(base + window + extra);
     for (index, argument) in arguments.iter_mut().enumerate() {
         let slot = match index < parameters {
             true => base + index,
             false => base + window + index - parameters,
         };
-        env.registers.put_empty(slot, std::mem::take(argument));
+        registers.put_empty(slot, std::mem::take(argument));
     }
     (extra > 0).then_some(ArgumentFacts {
         supplied: Some(count),
         count: Some(count),
         extra,
-        saved: None,
     })
 }
 
@@ -166,6 +180,21 @@ fn record_surplus(env: &mut DirectLoopEnv<'_>, frame: &mut Frame, surplus: Optio
     if let Some(arguments) = surplus {
         env.stack.current_extras_mut().arguments = arguments;
         frame.mark_extras();
+    }
+}
+
+/// Writes a closure's captured variables into their registers, the first
+/// at `first`.
+#[inline]
+pub(super) fn put_captures(
+    registers: &mut Registers,
+    first: usize,
+    closure: &crate::closures::ClosureState,
+) {
+    for (index, value) in closure.captures.iter().enumerate() {
+        if let Some(value) = value {
+            registers.put_empty(first + index, crate::fast::duplicate(value));
+        }
     }
 }
 
@@ -193,7 +222,7 @@ pub(super) fn enter_closure_callback_direct(
     let base = start + CallKind::Closure.prefix();
     let window = crate::calls::pending::php_window(env.code, function);
     let surplus = place_arguments(
-        env,
+        env.registers,
         usize::from(facts.parameters),
         (base, window),
         arguments,
@@ -207,13 +236,7 @@ pub(super) fn enter_closure_callback_direct(
     {
         env.registers.put_empty(start + 1, Value::Object(receiver));
     }
-    let captures = base + usize::from(facts.parameters);
-    for (index, value) in state.captures.iter().enumerate() {
-        if let Some(value) = value {
-            env.registers
-                .put_empty(captures + index, crate::fast::duplicate(value));
-        }
-    }
+    put_captures(env.registers, base + usize::from(facts.parameters), state);
     let mut frame = Frame::of_kind(function, CallKind::Closure, base, None);
     if usize::from(facts.parameters) > count {
         frame = frame.with_passed(count);
@@ -224,9 +247,26 @@ pub(super) fn enter_closure_callback_direct(
     Some(frame)
 }
 
+/// Direct entry for the callback of the innermost native loop.
+pub(super) fn enter_loop_target(
+    env: &mut DirectLoopEnv<'_>,
+    arguments: &mut [Value],
+) -> Option<Frame> {
+    // The entry needs the whole call stack, which has the loop: its target
+    // is lent out meanwhile, not copied.
+    let lent = CallTarget::User(FunctionIndex(u32::MAX));
+    let loops = &mut env.stack.native_loops;
+    let target = std::mem::replace(&mut loops.last_mut()?.callee.target, lent);
+    let entered = try_enter_direct_target(env, &target, arguments);
+    if let Some(state) = env.stack.native_loops.last_mut() {
+        state.callee.target = target;
+    }
+    entered
+}
+
 /// Direct entry for any loop-eligible PHP target (`Closure`, `User`, `Method`),
 /// returning the pushed `Frame` on success or `None` with nothing mutated.
-pub(super) fn try_enter_direct_target(
+fn try_enter_direct_target(
     env: &mut DirectLoopEnv<'_>,
     target: &CallTarget,
     arguments: &mut [Value],
@@ -267,39 +307,55 @@ pub(super) fn try_enter_direct_target(
     }
 }
 
+/// Whether `function` runs as an ordinary frame when a built-in calls it: it
+/// is no generator and takes every parameter by value.
+pub(super) fn by_value_code(code: &CodeTable, function: FunctionIndex) -> bool {
+    !code.function(function).is_generator && code.facts(function).takes_values_only()
+}
+
+/// The same for a function that takes its first parameter by reference and
+/// the others by value.
+pub(super) fn walks_by_reference(code: &CodeTable, function: FunctionIndex) -> bool {
+    !code.function(function).is_generator
+        && code.facts(function).takes_values_after_first()
+        && code.takes_reference(function, 0)
+}
+
+/// The PHP function a callback runs, if it is one.
+fn callback_function(callee: &Callee) -> Option<FunctionIndex> {
+    match &callee.target {
+        CallTarget::User(function) => Some(*function),
+        CallTarget::Method { method, .. } => match method.body {
+            MethodBody::User(function) => Some(function),
+            _ => None,
+        },
+        CallTarget::Closure(object) => crate::closures::closure_function(object),
+        _ => None,
+    }
+}
+
 impl Vm {
     /// Whether `callee` is PHP code that runs as an ordinary frame: not a
     /// generator, every parameter taken by value. Inspected directly without
     /// cloning `Callee` or touching the register/call stacks.
     pub(super) fn callback_runs_on_the_frame_stack(&self, callee: &Callee) -> bool {
-        let function = match &callee.target {
-            CallTarget::User(function) => Some(*function),
-            CallTarget::Method { method, .. } => match method.body {
-                MethodBody::User(function) => Some(function),
-                _ => None,
-            },
-            CallTarget::Closure(object) => object
-                .native
-                .borrow()
-                .as_ref()
-                .and_then(|state| state.downcast_ref::<crate::closures::ClosureState>())
-                .and_then(|state| state.callee.user_function()),
-            _ => None,
-        };
-        function.is_some_and(|function| {
-            !self.code.function(function).is_generator
-                && self.code.facts(function).takes_values_only()
-        })
+        callback_function(callee).is_some_and(|function| by_value_code(&self.code, function))
+    }
+
+    /// Whether `callee` is such code but for its first parameter, which it
+    /// takes by reference.
+    pub(super) fn callback_takes_a_reference(&self, callee: &Callee) -> bool {
+        callback_function(callee).is_some_and(|function| walks_by_reference(&self.code, function))
     }
 
     /// Enters the callback with `arguments`. When that fails (an argument
     /// the callback's type refuses), the built-in ends with the error.
     pub(super) fn enter_loop_callback(
         &mut self,
-        arguments: Result<[Option<Value>; 2], NativeError>,
+        mut arguments: LoopArguments,
     ) -> Result<(), NativeError> {
-        let entered = arguments.and_then(|arguments| self.try_enter_loop_callback(arguments));
-        entered.map_err(|error| self.end_failed_loop(error))
+        self.enter_loop_callback_with(arguments.as_mut_slice())
+            .map_err(|error| self.end_failed_loop(error))
     }
 
     /// Ends the innermost native loop with `error`, which gets its trace
@@ -312,16 +368,7 @@ impl Vm {
         error
     }
 
-    pub(super) fn try_enter_loop_callback(
-        &mut self,
-        arguments: [Option<Value>; 2],
-    ) -> Result<(), NativeError> {
-        let count = arguments.iter().flatten().count();
-        let mut arguments = arguments.map(Option::unwrap_or_default);
-        self.enter_loop_callback_with(arguments.get_mut(..count).unwrap_or_default())
-    }
-
-    /// The same with any number of arguments, which are moved out.
+    /// Enters the callback with any number of arguments, which are moved out.
     pub(super) fn enter_loop_callback_with(
         &mut self,
         arguments: &mut [Value],
@@ -330,7 +377,6 @@ impl Vm {
             return Err(internal_error!("native loop"));
         };
         let origin = state.origin;
-        let target = state.callee.target.clone();
         let mut env = DirectLoopEnv {
             code: &self.code,
             classes: &self.classes,
@@ -338,7 +384,7 @@ impl Vm {
             registers: &mut self.registers,
             frame_limit: self.frame_limit,
         };
-        if let Some(frame) = try_enter_direct_target(&mut env, &target, arguments) {
+        if let Some(frame) = enter_loop_target(&mut env, arguments) {
             self.code.record_hot_if_enabled(frame.function);
             return Ok(());
         }

@@ -87,6 +87,7 @@ impl Vm {
         error: NativeError,
         stop: usize,
     ) -> Result<(), NativeError> {
+        self.abandon_waiting_native_loop();
         let error = match crate::autoload::ClassMiss::take(error) {
             Ok(miss) => match self.resume_class_fetch(miss).await {
                 Ok(()) => return Ok(()),
@@ -249,7 +250,9 @@ impl Vm {
             if self.destructors_due() {
                 Box::pin(self.run_destructors()).await?;
             }
-            if self.pending_callbacks {
+            // The destructors' own code cleared the flag for a loop that
+            // waited for them.
+            if self.pending_callbacks || self.native_loop_waits() {
                 Box::pin(self.drain_pending_callbacks()).await?;
             }
             if self.generator_releases_pending() {
@@ -287,8 +290,18 @@ impl Vm {
         if let Some(returned) = returned_hook {
             self.resume_property_hook(returned).await?;
         }
-        if self.native_loop_wants_string() {
-            self.stringify_for_native_loop().await?;
+        while self.native_loop_waits() {
+            if !self.error_handlers.pending.is_empty() {
+                self.drain_error_handlers().await?;
+            }
+            if self.destructors_due() {
+                Box::pin(self.run_destructors()).await?;
+            }
+            self.continue_waiting_native_loop().await?;
+            // The built-in may be done, and have let go of its arguments.
+            if self.destructors_due() {
+                Box::pin(self.run_destructors()).await?;
+            }
         }
         self.refresh_pending_callbacks();
         Ok(())
@@ -298,7 +311,7 @@ impl Vm {
         self.pending_callbacks = !self.error_handlers.pending.is_empty()
             || self.output_pending()
             || self.returned_hook.is_some()
-            || self.native_loop_wants_string();
+            || self.native_loop_waits();
     }
 
     /// Backward branches consume the same fairness budget as calls.
@@ -332,7 +345,8 @@ mod future_sizes {
     //! a destructor, a property hook, a class miss) runs in futures boxed
     //! on their own, and an asynchronous native body in the one its handler
     //! boxed. These limits keep it that way: a new `.await` that makes one
-    //! of them larger belongs in a `Box::pin`.
+    //! of them larger belongs in a `Box::pin`. The same goes for
+    //! [`Vm::resume`], which is part of the future of every web request.
 
     use std::mem::size_of_val;
     use std::sync::Arc;
@@ -356,6 +370,7 @@ mod future_sizes {
         let native = size_of_val(&vm.finish_native_window());
         let callback = size_of_val(&vm.finish_callback(Ok(()), 0, 0, ArgumentOrigin::Php));
         let autoload = size_of_val(&vm.autoload_callable(&callable));
+        let request = size_of_val(&vm.resume());
         let sizes = [
             ("execution_path", execution, 512),
             ("interpret_frames", frames, 384),
@@ -363,6 +378,7 @@ mod future_sizes {
             ("finish_native_window", native, 240),
             ("finish_callback", callback, 512),
             ("autoload_callable", autoload, 96),
+            ("resume", request, 1280),
         ];
         for (name, size, limit) in sizes {
             assert!(

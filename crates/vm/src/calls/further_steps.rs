@@ -18,7 +18,8 @@
 //! case is not the plain one, and the VM runs the instruction.
 
 use phera_bytecode::{
-    FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, StaticId, SymbolId, Target,
+    BuiltinFrame, FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, StaticId,
+    SymbolId, Target,
 };
 use phera_value::Value;
 
@@ -36,8 +37,9 @@ impl Machine<'_> {
     pub(super) fn further_step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
-        position: Position,
+        position: &Position,
     ) -> Step {
+        let position = *position;
         match *instruction {
             // Large register windows and instrumented callers enter here.
             Instruction::GuardBuiltin { .. } => self.builtin_guard(position),
@@ -146,6 +148,19 @@ impl Machine<'_> {
                     .push(crate::closures::PendingCapture { base, value });
                 Step::Done(position.ip)
             }
+            Instruction::BuiltinFrame { op, dst } => {
+                let frame = self.frame_view(position.frame);
+                let value = match op {
+                    BuiltinFrame::ArgumentCount => Value::Int(frame.argument_count() as i64),
+                    BuiltinFrame::ArgumentsFrom(first) => frame.arguments_from(first as usize),
+                    BuiltinFrame::CalledClass => match frame.called() {
+                        Some(class) => class.name_value.clone(),
+                        None => return Step::Slow,
+                    },
+                    BuiltinFrame::AssertionsDisabled => return Step::Slow,
+                };
+                self.store_quiet::<GUARDED>(position, dst, value)
+            }
             Instruction::MakeClosure {
                 dst,
                 function,
@@ -183,10 +198,10 @@ impl Machine<'_> {
                 mode: FetchMode::Read,
                 ..
             } => match self.fetch_native_dimension(position, dst, base, index) {
-                Step::Slow => self.value_step::<GUARDED>(instruction, position),
+                Step::Slow => self.value_step::<GUARDED>(instruction, &position),
                 done => done,
             },
-            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(instruction, position),
+            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(instruction, &position),
             Instruction::InLiteralArray {
                 dst,
                 needle,
@@ -245,7 +260,7 @@ impl Machine<'_> {
             Instruction::IncDecPath { mode, dst, path } => {
                 self.inc_dec_path_step::<GUARDED>(position, (mode, dst), path)
             }
-            Instruction::UnsetPath { path } => self.unset_path_step::<GUARDED>(position, path),
+            Instruction::UnsetPath { path } => self.unset_path_step(position, path),
             Instruction::FetchNamedClassConstant { dst, class, name } => {
                 self.fetch_named_class_constant::<GUARDED>(position, dst, (class, name))
             }
@@ -323,7 +338,7 @@ impl Machine<'_> {
         path: PathId,
         src: Reg,
     ) -> Step {
-        match self.assign_property::<GUARDED>(position, path, (src, None)) {
+        let step = match self.assign_property::<GUARDED>(position, path, (src, None)) {
             Step::Slow => {
                 let written = if self.classes.has_dimensions {
                     self.write_dimension_path(position, path, src)
@@ -337,12 +352,16 @@ impl Machine<'_> {
                     done => done,
                 }
             }
+            done => return done,
+        };
+        match step {
+            Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, None)),
             done => done,
         }
     }
 
-    /// `AssignPathFromLocal`: only arrays are written here, so an
-    /// `ArrayAccess` object on the path is left to the VM as well.
+    /// `AssignPathFromLocal`: a declared property, then an array element,
+    /// then what a method of the object writes.
     #[inline(always)]
     pub(super) fn assign_path_from_local_step<const GUARDED: bool>(
         &mut self,
@@ -350,7 +369,11 @@ impl Machine<'_> {
         (path, src, dst): (PathId, Reg, Reg),
     ) -> Step {
         match self.assign_property::<GUARDED>(position, path, (src, Some(dst))) {
-            Step::Slow => self.assign_element::<GUARDED>(position, path, (src, Some(dst))),
+            Step::Slow => {}
+            done => return done,
+        }
+        match self.assign_element::<GUARDED>(position, path, (src, Some(dst))) {
+            Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, Some(dst))),
             done => done,
         }
     }
@@ -372,21 +395,21 @@ impl Machine<'_> {
     /// `UnsetPath`: an array element first, then a whole variable, then a
     /// native `ArrayAccess` element.
     #[inline(always)]
-    pub(super) fn unset_path_step<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        path: PathId,
-    ) -> Step {
-        let step = match self.unset_element::<GUARDED>(position, path) {
-            Step::Slow => self.unset_element_at::<GUARDED>(position, path),
+    pub(super) fn unset_path_step(&mut self, position: Position, path: PathId) -> Step {
+        let step = match self.unset_element(position, path) {
+            Step::Slow => self.unset_element_at(position, path),
             done => return done,
         };
         let step = match step {
             Step::Slow => self.unset_variable(position, path),
             done => return done,
         };
-        match step {
+        let step = match step {
             Step::Slow if self.classes.has_dimensions => self.unset_dimension_path(position, path),
+            done => done,
+        };
+        match step {
+            Step::Slow => self.unset_through_method(position, path),
             done => done,
         }
     }
@@ -507,7 +530,7 @@ impl Machine<'_> {
         let Some(value) = self
             .code
             .cache(position.frame.function)
-            .known_constant(constant.index(), self.constant_epoch)
+            .known_constant(constant.index(), self.constants.epoch())
         else {
             return Step::Slow;
         };
@@ -594,13 +617,13 @@ impl Machine<'_> {
     pub(super) fn value_step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
-        position: Position,
+        position: &Position,
     ) -> Step {
         let slots = &mut self.registers.tail_mut(position.frame.base());
         let (result, ip) = value_step_on_window::<GUARDED>(instruction, slots, position.ip);
         match result {
             ScalarStep::Fallback => {
-                self.operate_through_reference::<GUARDED>(instruction, position)
+                self.operate_through_reference::<GUARDED>(instruction, *position)
             }
             // A jump back is a loop round, like one in the inner loop.
             ScalarStep::Complete if ip < position.ip && self.spend_work() => {

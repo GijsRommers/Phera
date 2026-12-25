@@ -45,6 +45,8 @@ pub(crate) struct Class {
     /// once the rest of the class is linked.
     pub(crate) property_facts: std::cell::OnceCell<super::property_facts::PropertyFacts>,
     pub(crate) magic: Option<Box<super::magic::MagicMethods>>,
+    /// The `ArrayAccess` methods, for a class that has them.
+    pub(crate) offsets: Option<Box<super::offsets::OffsetMethods>>,
     pub(crate) methods: HashMap<String, Rc<Method>>,
     /// The same methods by name key, built on first use by a fast call.
     /// Name keys are numbers of the request's code table; a class shared by
@@ -440,6 +442,23 @@ impl ClassAncestry {
     #[inline(never)]
     fn contains_overflow(&self, target: super::ClassIndex) -> bool {
         self.overflow.binary_search(&target).is_ok()
+    }
+}
+
+impl Class {
+    /// The method of this class whose body is `function`.
+    pub(crate) fn method_running(
+        &self,
+        code: &crate::code_table::CodeTable,
+        function: crate::code_table::FunctionIndex,
+    ) -> Option<&Rc<Method>> {
+        let runs = |method: &&Rc<Method>| matches!(method.body, MethodBody::User(body) if body == function);
+        let mut buffer = [0; 64];
+        crate::class_member_queries::lowercase_method(&code.function(function).name, &mut buffer)
+            .and_then(|lower| self.methods.get(lower))
+            .filter(runs)
+            // A trait's method can have another name here.
+            .or_else(|| self.methods.values().find(runs))
     }
 }
 

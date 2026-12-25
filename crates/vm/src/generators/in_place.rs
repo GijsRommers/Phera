@@ -222,9 +222,9 @@ fn run<const DUE: bool>(
             break None;
         }
         let complete = match *instruction {
-            Instruction::IterNext { iter, value, end } => {
-                snapshot_step(iter, value, end, iterators, registers, &mut next)
-            }
+            Instruction::IterNext { iter, value, end } => iterators
+                .get_mut(iter.0)
+                .is_some_and(|running| snapshot_step(value, end, running, registers, &mut next)),
             Instruction::IterNextKeyed {
                 iter,
                 key,

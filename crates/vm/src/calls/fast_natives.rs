@@ -73,6 +73,17 @@ impl Machine<'_> {
         {
             return step;
         }
+        if let Some(super::call_state::Callee {
+            target: CallTarget::Method { method, .. },
+            ..
+        }) = self.stack.top_callee()
+            && let crate::classes::MethodBody::Closure(operation) = method.body
+        {
+            return self.call_closure_method(position, destination, call, operation);
+        }
+        if let Some(step) = self.start_prepared_loop(position, destination, call) {
+            return step;
+        }
         let Some(result) = self.general_native_answer(call) else {
             return Step::Slow;
         };
@@ -108,30 +119,7 @@ impl Machine<'_> {
                             && !self.count_instructions
                             && self.stack.depth() < self.frame_limit =>
                     {
-                        let [Some(callback), Some(Value::Array(input))] = window else {
-                            return None;
-                        };
-                        if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
-                            return None;
-                        }
-                        let Value::Object(callback) = callback else {
-                            let id = self.functions.resolved_native(callback.as_str_bytes()?)?;
-                            return map_native_scalars(self.registry.function_at(id)?, input);
-                        };
-                        let native = callback.native.try_borrow().ok()?;
-                        let closure = native
-                            .as_ref()?
-                            .downcast_ref::<crate::closures::ClosureState>()?;
-                        if closure.origin != crate::closures::ClosureOrigin::Lexical {
-                            return None;
-                        }
-                        super::native_loops::map_binary_values(
-                            self.code,
-                            closure.callee.user_function()?,
-                            &closure.captures,
-                            input,
-                        )
-                        .map(Value::from)
+                        self.map_by_native(window)
                     }
                     CallTarget::Intrinsic(intrinsic)
                         if matches!(
@@ -142,23 +130,6 @@ impl Machine<'_> {
                         self.intrinsic_answer(intrinsic, window)
                     }
                     CallTarget::Native(id) => match self.registry.function_at(id)?.name {
-                        // Empty searches still validate the callable. Only a
-                        // Closure is known callable without running PHP or loading
-                        // a class. A non-empty search needs the callback loop.
-                        name @ ("array_find" | "array_find_key" | "array_any" | "array_all") => {
-                            let [Some(Value::Array(input)), Some(Value::Object(callback))] = window
-                            else {
-                                return None;
-                            };
-                            if !input.is_empty() || callback.class.name() != "Closure" {
-                                return None;
-                            }
-                            Some(match name {
-                                "array_any" => Value::Bool(false),
-                                "array_all" => Value::Bool(true),
-                                _ => Value::Null,
-                            })
-                        }
                         "array_keys" => eval_pure_native(PureNative::ArrayKeys, window),
                         "in_array" => eval_pure_native(PureNative::InArray, window),
                         "is_numeric" => eval_pure_native(PureNative::IsNumeric, window),
@@ -169,6 +140,64 @@ impl Machine<'_> {
             })
     }
 
+    /// `array_map('trim', $lines)`: the result when the callback is the name
+    /// of a pure built-in that answers for every element.
+    pub(super) fn map_by_native(&self, window: &[Option<Value>]) -> Option<Value> {
+        let [Some(callback), Some(Value::Array(input))] = window else {
+            return None;
+        };
+        if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
+            return None;
+        }
+        let id = self.functions.resolved_native(callback.as_str_bytes()?)?;
+        map_native_scalars(self.registry.function_at(id)?, input)
+    }
+
+    /// `compact()` in a function, of names that all are defined variables.
+    fn compact_locals(&self, names: &[Option<Value>]) -> Option<Value> {
+        let frame = self.frame_view(*self.stack.frames().last()?);
+        // Code of a file can run in the global scope, which has more
+        // variables than its frame.
+        frame.function_id()?;
+        let mut array = PhpArray::with_capacity_for_key(names.len(), names.first()?.as_ref());
+        for name in names {
+            let name = name.as_ref()?;
+            let text = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+            if text == "this" {
+                return None;
+            }
+            let register = frame.named_register(text)?;
+            let value = self
+                .registers
+                .stored_at(frame.base() + register.index())?
+                .as_ref()?
+                .deref()
+                .clone();
+            let key = match name {
+                Value::InternedStr(name) => phera_value::ArrayKey::Interned(name),
+                Value::String(name) => phera_value::ArrayKey::String(name.clone()),
+                _ => return None,
+            };
+            array.insert(key, value);
+        }
+        Some(Value::from(array))
+    }
+
+    /// The running frame with everything needed to read about it.
+    pub(super) fn frame_view(
+        &self,
+        frame: super::frame::Frame,
+    ) -> super::frame_view::FrameView<'_> {
+        super::frame_view::FrameView {
+            frame,
+            code: self.code,
+            extras: self.stack.current_extras(),
+            called: self.stack.called(self.stack.depth().saturating_sub(1)),
+            registers: self.registers,
+            classes: self.classes,
+        }
+    }
+
     /// The answer of a question about the running call or a callable that
     /// loads no class and raises nothing.
     fn intrinsic_answer(
@@ -177,16 +206,32 @@ impl Machine<'_> {
         window: &[Option<Value>],
     ) -> Option<Value> {
         use crate::intrinsics::Intrinsic;
-        let named_function = |name: &Value| {
+        fn global_name(name: &Value) -> Option<&str> {
             // The general call converts bytes that are not UTF-8 first.
             let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-            (!name.contains(':')).then(|| {
-                let name = name.strip_prefix('\\').unwrap_or(name);
-                self.functions.exists(self.registry, name)
-            })
-        };
+            (!name.contains(':')).then(|| name.strip_prefix('\\').unwrap_or(name))
+        }
+        let named_function =
+            |name: &Value| global_name(name).map(|name| self.functions.exists(self.registry, name));
         match (intrinsic, window) {
+            (Intrinsic::Defined, [Some(name)]) => {
+                let name = global_name(name)?;
+                let defined = self.constants.contains_key(name) || literal_constant(name).is_some();
+                Some(Value::Bool(defined))
+            }
+            // An unknown or deprecated one has something to report.
+            (Intrinsic::Constant, [Some(name)]) => {
+                let name = global_name(name)?;
+                literal_constant(name).or_else(|| {
+                    let constant = self.constants.get(name)?;
+                    constant
+                        .deprecated
+                        .is_none()
+                        .then(|| constant.value.clone())
+                })
+            }
             (Intrinsic::FunctionExists, [Some(name)]) => named_function(name).map(Value::Bool),
+            (Intrinsic::Compact, names) => self.compact_locals(names),
             (Intrinsic::IsCallable, [Some(value)]) => match value {
                 Value::Object(object) if object.class.name() == "Closure" => {
                     Some(Value::Bool(true))
@@ -213,12 +258,13 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn call_native_direct<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         facts: &crate::function_facts::FunctionFacts,
         symbol: SymbolId,
         (args, count): (Reg, u16),
         destination: Reg,
     ) -> Step {
+        let position = *position;
         let cache = self.code.unit_cache(facts);
         let Some(link) = cache.direct_native(symbol.index()) else {
             return Step::Slow;
@@ -236,7 +282,11 @@ impl Machine<'_> {
             // What a pure built-in declines, such as `str_replace()` with
             // arrays, may still have a body of its own.
             if link.pure.is_none() || link.selects() {
-                return self.lean_direct(position, link, (arg_base, count), destination);
+                let window = (arg_base, count);
+                return match self.lean_direct(position, link, window, destination) {
+                    Step::Slow => self.start_direct_loop(position, link, window, destination),
+                    step => step,
+                };
             }
             return Step::Slow;
         };
@@ -1203,6 +1253,20 @@ fn clamped_range(len: usize, offset: i64, length: Option<i64>) -> std::ops::Rang
         Some(n) => (start + i128::from(n)).min(len_i),
     };
     (start as usize)..(end as usize)
+}
+
+/// `true`, `false` and `null` in any case, which are no entries of the
+/// constant table.
+fn literal_constant(name: &str) -> Option<Value> {
+    if name.eq_ignore_ascii_case("true") {
+        Some(Value::Bool(true))
+    } else if name.eq_ignore_ascii_case("false") {
+        Some(Value::Bool(false))
+    } else if name.eq_ignore_ascii_case("null") {
+        Some(Value::Null)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

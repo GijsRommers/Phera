@@ -1,0 +1,21 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+fill($p, 3);
+$p = null;
+$p = db();
+$p->exec('CREATE TEMP TABLE t(z)');
+$p->exec('INSERT INTO t VALUES(9)');
+t(fn() => $p->query('SELECT * FROM t')->fetchAll(PDO::FETCH_ASSOC));
+t(fn() => $p->query('SELECT count(*) FROM main.t')->fetchColumn());
+$p = null;
+$p = db();
+t(fn() => $p->query('SELECT * FROM t')->fetchAll(PDO::FETCH_NUM));
+$p->beginTransaction();
+$p->exec('CREATE TABLE k(a)');
+$s = $p->prepare('INSERT INTO k VALUES(?)');
+$s->execute([1]);
+$s->execute([2]);
+$p->rollBack();
+t(fn() => $s->execute([3]));
+t(fn() => $p->query('SELECT * FROM k'));

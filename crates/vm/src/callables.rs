@@ -156,7 +156,6 @@ impl Vm {
         &'a self,
         array: &'a phera_value::PhpArray,
     ) -> Option<ArrayMethod<'a>> {
-        use crate::classes::method_lookup::instance_method;
         if array.len() != 2 {
             return None;
         }
@@ -175,6 +174,21 @@ impl Vm {
                 (self.classes.get_ref(name)?.as_ref(), None)
             }
         };
+        let method = self.public_user_method(class, name)?;
+        (method.is_static || receiver.is_some()).then_some(ArrayMethod {
+            class,
+            method,
+            receiver,
+        })
+    }
+
+    /// The public method written in PHP that `name` means on `class` here.
+    fn public_user_method<'a>(
+        &'a self,
+        class: &'a crate::classes::Class,
+        name: &str,
+    ) -> Option<&'a Rc<crate::classes::Method>> {
+        use crate::classes::method_lookup::instance_method;
         if class.kind == phera_bytecode::ClassKind::Trait {
             return None;
         }
@@ -185,18 +199,22 @@ impl Vm {
             .and_then(|frame| frame.scope())
             .map(Rc::as_ref);
         let method = instance_method(class, lower, caller)?;
-        if method.visibility != phera_bytecode::Visibility::Public
-            || method.is_abstract
-            || (!method.is_static && receiver.is_none())
-            || !matches!(method.body, crate::classes::MethodBody::User(_))
-        {
-            return None;
-        }
-        Some(ArrayMethod {
-            class,
-            method,
-            receiver,
-        })
+        (method.visibility == phera_bytecode::Visibility::Public
+            && !method.is_abstract
+            && matches!(method.body, crate::classes::MethodBody::User(_)))
+        .then_some(method)
+    }
+
+    /// Whether the callable string `"$class::$method"` names a public static
+    /// method written in PHP of a class the request already has, so that
+    /// resolving it runs no autoloader and says nothing.
+    pub(crate) fn is_static_callback(&self, class: &str, method: &str) -> bool {
+        crate::callable_classes::relative_scope(class).is_none()
+            && self
+                .classes
+                .get_ref(class)
+                .and_then(|class| self.public_user_method(class, method))
+                .is_some_and(|method| method.is_static)
     }
 
     fn public_array_method(&self, array: &phera_value::PhpArray) -> Option<Callee> {

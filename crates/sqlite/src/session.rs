@@ -78,7 +78,7 @@ impl Database {
     /// Waits on the calling thread. It is for the boot of a worker, which
     /// serves nothing meanwhile.
     pub fn session(&self, opening: Opening) -> Result<Vec<String>, String> {
-        let files = self.files().clone();
+        let files = self.files().map_err(|_| "it is closed".to_owned())?;
         self.wait(move |connection| changes(connection, &opening, &files.attached_uris()))
             .unwrap_or_else(|closed| Err(closed.into()))
             .map_err(|refusal| match refusal {

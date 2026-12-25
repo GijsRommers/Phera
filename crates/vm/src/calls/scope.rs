@@ -26,9 +26,6 @@ impl Vm {
         self.registers.insert_undefined(insertion);
         self.registers.one_mut(insertion)[0] = value;
         let extras = self.call_stack.current_extras_mut();
-        if let Some(base) = &mut extras.arguments.saved {
-            *base += 1;
-        }
         extras.dynamic_count = Some(count + 1);
         extras.dynamic.insert(name.into(), register);
         self.call_stack.shift_calls_from(insertion);

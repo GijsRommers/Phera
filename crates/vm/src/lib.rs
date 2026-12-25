@@ -1,6 +1,6 @@
 //! Request-local async interpreter. PHP calls push detachable heap frames.
 
-use std::{rc::Rc, sync::Arc};
+use std::{pin::pin, rc::Rc, sync::Arc};
 
 use phera_bytecode::{CompiledUnit, Reg};
 use phera_extension_api::{Registry, RequestState};
@@ -133,6 +133,15 @@ pub fn is_intrinsic_function(name: &str) -> bool {
     intrinsics::Intrinsic::resolve(name).is_some()
 }
 
+/// Whether calls of `name`, a function of the engine or a built-in without a
+/// synchronous body, may pass their arguments by position in the caller's
+/// registers. The interpreter loop runs `array_map` and its like from there
+/// (`calls::native_loop_starts`); the others need a prepared call. `name` is
+/// in lowercase.
+pub fn loop_takes_direct_calls(name: &str) -> bool {
+    calls::native_loop_starts::takes_direct_calls(name)
+}
+
 /// Whether `PHERA_INSTRUCTION_COUNT` asks for the count of executed
 /// instructions, which `phera run` prints at the end. Read once per process.
 pub fn instruction_count_requested() -> bool {
@@ -189,6 +198,7 @@ mod references;
 mod reflection;
 mod request_callbacks;
 mod request_end;
+mod row_objects;
 mod scope_intrinsics;
 mod sensitive_parameters;
 mod serialization;
@@ -322,8 +332,6 @@ pub struct Vm {
     active_fiber: Option<Box<fibers::Active>>,
     fiber_bailout: bool,
     suspended_fibers: fibers::SuspendedFibers,
-    /// What `Phera\snapshot()` does here, and the state it kept.
-    snapshot: snapshot::SnapshotState,
     debugger: Option<Box<debugger::Session>>,
     debug_evaluating: bool,
     websocket_sink: Option<Arc<dyn phera_extension_api::websocket::WebSocketSink>>,
@@ -333,6 +341,10 @@ pub struct Vm {
     /// return its unmodified `CodeTable` and `ClassTable::local` back to the
     /// snapshot's recycle pool.
     code_recycle: Option<snapshot::CodeRecycle>,
+    /// What `Phera\snapshot()` does here, and the state it kept. The last
+    /// field: its drop looks whether everything above has let go of the
+    /// objects that the next request is to use.
+    snapshot: snapshot::SnapshotState,
 }
 
 impl Vm {
@@ -508,7 +520,7 @@ impl Vm {
     pub async fn run(&mut self, unit: Arc<CompiledUnit>) -> i32 {
         self.execution_time
             .clone()
-            .track(self.run_request(unit))
+            .track(pin!(self.run_request(unit)))
             .await
     }
 
@@ -580,7 +592,7 @@ impl Vm {
         self.finish_request_headers().await;
         self.finish_resource_finalizers().await;
         if self.debugger.is_some() {
-            self.finish_debugger().await;
+            Box::pin(self.finish_debugger()).await;
         }
         self.complete_streamed_response().await;
         self.status

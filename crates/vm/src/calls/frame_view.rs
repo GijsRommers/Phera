@@ -149,7 +149,7 @@ impl<'a> FrameView<'a> {
             .unwrap_or(self.code.facts(self.frame.function).registers as usize)
     }
 
-    /// Local operands address only this activation, excluding saved arguments.
+    /// Local operands address only this activation, excluding surplus arguments.
     #[inline]
     pub(crate) fn slots<'r>(&self, registers: &'r Registers) -> super::registers::Read<'r> {
         registers.window(self.base(), self.count())
@@ -170,7 +170,7 @@ impl<'a> FrameView<'a> {
             .unwrap_or_default()
     }
 
-    /// PHP exposes current fixed parameters, but keeps original variadic arguments separately.
+    /// PHP exposes current fixed parameters, but keeps the original variadic list separately.
     pub(crate) fn argument(
         &self,
         registers: &crate::calls::registers::Registers,
@@ -179,11 +179,16 @@ impl<'a> FrameView<'a> {
         let function = self.function();
         let fixed = function.parameters.len()
             - usize::from(function.argument_layout == phera_bytecode::ArgumentLayout::Variadic);
-        let arguments = &self.extras.arguments;
         let slot = if index < fixed {
             self.base() + index
-        } else if let Some(base) = arguments.saved {
-            base + index
+        } else if fixed < function.parameters.len() {
+            return self
+                .extras
+                .variadic
+                .as_ref()
+                .and_then(|values| values.get_int((index - fixed) as i64))
+                .map(|value| value.deref().clone())
+                .unwrap_or_default();
         } else {
             self.base() + self.count() + index - fixed
         };
@@ -194,6 +199,17 @@ impl<'a> FrameView<'a> {
             .and_then(Option::as_ref)
             .map(|value| value.deref().clone())
             .unwrap_or_default()
+    }
+
+    /// The arguments from number `first` on, as `func_get_args()` gives them:
+    /// what the parameters and surplus arguments hold now.
+    pub(crate) fn arguments_from(&self, first: usize) -> Value {
+        let count = self.argument_count();
+        let values = (first..count).map(|index| self.argument(self.registers, index));
+        Value::from(phera_value::PhpArray::from_values(
+            values,
+            count.saturating_sub(first),
+        ))
     }
 
     /// How many arguments the caller passed, for traces and `func_num_args()`.
@@ -214,14 +230,10 @@ impl<'a> FrameView<'a> {
             .unwrap_or(self.function().parameters.len())
     }
 
-    /// The first register past everything this frame owns: its registers,
-    /// surplus arguments and saved argument copies.
+    /// The first register past everything this frame owns: its registers
+    /// and surplus arguments.
     pub(crate) fn end(&self) -> usize {
-        let arguments = &self.extras.arguments;
-        match arguments.saved {
-            Some(saved) => saved + self.argument_count(),
-            None => self.base() + self.count() + arguments.extra,
-        }
+        self.base() + self.count() + self.extras.arguments.extra
     }
 
     /// IP has already advanced, so diagnostics use the previous instruction line.

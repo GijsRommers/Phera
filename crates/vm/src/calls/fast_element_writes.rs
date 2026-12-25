@@ -14,8 +14,9 @@
 //! level but the last an array already, the last element not a PHP
 //! reference. Anything else answers [`Step::Slow`] with nothing changed.
 //!
-//! The element's old value is let go of here, so the guarded loop (some
-//! object has a destructor due) leaves these writes to the VM.
+//! The element's old value is let go of here, once the array is no longer
+//! lent. The guarded loop (some object has a destructor due) looks for a
+//! destructor that became due after each of these steps.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -169,14 +170,7 @@ impl Machine<'_> {
     /// `UnsetPath` for single-index local array `unset($arr[$k])` (including
     /// reference-wrapped arrays) without leaving `Machine::run`.
     #[inline(never)]
-    pub(super) fn unset_element<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        path: PathId,
-    ) -> Step {
-        if GUARDED {
-            return Step::Slow;
-        }
+    pub(super) fn unset_element(&mut self, position: Position, path: PathId) -> Step {
         let Some(path_body) = self
             .code
             .function(position.frame.function)
@@ -208,7 +202,7 @@ impl Machine<'_> {
     }
 
     /// The keys of `steps`, when they are one to three `[$key]` steps with
-    /// integer or string keys, the last of which may be `[]` instead.
+    /// integer, string or bool keys, the last of which may be `[]` instead.
     pub(super) fn write_keys(&self, position: Position, steps: &[PathStep]) -> Option<Keys> {
         let (steps, target) = match steps.split_last() {
             Some((PathStep::Append, levels)) => (levels, Target::Append),
@@ -299,6 +293,7 @@ fn read_index_key(window: &[Option<Value>]) -> Option<IndexKey> {
         Value::Int(integer) => Some(IndexKey::Int(*integer)),
         Value::InternedStr(string) => Some(IndexKey::Interned(string)),
         Value::String(string) => Some(IndexKey::String(string.clone())),
+        Value::Boolean(flag) => Some(IndexKey::Int(i64::from(flag.get()))),
         _ => None,
     }
 }

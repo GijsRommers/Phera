@@ -1,48 +1,24 @@
-//! `exec('BEGIN; INSERT ...; COMMIT')` runs entirely on the database's owning thread.
+//! `new PDO('sqlite:app.db')`: a connection of one PHP worker, which goes to
+//! a thread for work that can take long. See `engine` and `trip`.
 
-use std::cell::Cell;
-#[cfg(unix)]
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
-use tokio::sync::{mpsc, oneshot};
 
-use crate::cursor::Start;
-use crate::data::{SQLITE_ERROR, SQLITE_LOCKED, SQLITE_MISUSE};
+use crate::data::{SQLITE_ERROR, SQLITE_MISUSE};
+use crate::engine::{Answer, Engine, Luggage, Op, Tried, in_use};
+use crate::idle::{self, Origin};
 use crate::paths::Files;
-use crate::{Error, Statement};
-
-/// Maximum idle SQLite worker threads kept parked for reuse. Each open
-/// connection exclusively owns its worker thread until closed/dropped (preserving
-/// full lock/transaction isolation without deadlocks), then returns the thread
-/// with its live Tokio runtime and allocator heap to avoid per-request OS thread
-/// creation and mimalloc segment abandonment under concurrent web load.
-const MAX_IDLE_WORKERS: usize = 64;
-
-/// How long an idle worker retains a clean, read-only file-backed SQLite
-/// connection before closing it while staying parked in the worker pool.
-#[cfg(unix)]
-const IDLE_CACHE_TTL: Duration = Duration::from_secs(5);
-
-type Operation = Box<dyn FnOnce(&mut Rc<Connection>) + Send>;
-enum Request {
-    Call {
-        operation: Operation,
-        mutates: bool,
-    },
-    Prepare {
-        database: Database,
-        sql: String,
-        start: Start,
-        ready: crate::cursor::PreparedReply,
-    },
-    Close(oneshot::Sender<()>),
-    FinishCursor(tokio::task::JoinHandle<()>),
-}
+use crate::trip::{self, Job, Left, Trip};
+use crate::{Error, Statement, turn};
 
 /// How a database is opened, to open it a second time.
 pub struct Opening {
@@ -53,576 +29,453 @@ pub struct Opening {
 
 impl Opening {
     pub(crate) fn open(&self) -> Result<Connection, Error> {
-        let flags = OpenFlags::from_bits_truncate(self.flags);
+        // One thread at a time has a connection, so SQLite needs no lock.
+        let flags = OpenFlags::from_bits_truncate(self.flags) | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let connection = Connection::open_with_flags(&self.filename, flags)?;
         connection.busy_timeout(Duration::from_millis(self.timeout_ms))?;
         Ok(connection)
     }
-}
 
-struct OpenTask {
-    filename: String,
-    flags: i32,
-    timeout_ms: u64,
-    ready: oneshot::Sender<Result<(), Error>>,
-    requests: mpsc::UnboundedReceiver<Request>,
-}
-
-enum WorkerMessage {
-    Open(OpenTask),
-    #[cfg(unix)]
-    Evict(std::sync::mpsc::SyncSender<()>),
-}
-
-struct IdleWorker {
-    sender: std::sync::mpsc::SyncSender<WorkerMessage>,
-    #[cfg(unix)]
-    cached_key: Option<(String, i32, (u64, u64))>,
-}
-
-struct PoolState {
-    workers: Vec<IdleWorker>,
-    #[cfg(unix)]
-    active_by_file: HashMap<(u64, u64), usize>,
-}
-
-#[cfg(unix)]
-struct CachedConnection {
-    filename: String,
-    flags: i32,
-    timeout_ms: u64,
-    file: FileStamp,
-    rollback_journal: bool,
-    connection: Rc<Connection>,
-}
-
-#[cfg(not(unix))]
-struct CachedConnection;
-
-// A retained pager must belong to the same unchanged regular file. In
-// particular, reopen on permissions changes, in-place writes or replacement.
-// SQLite still acquires its normal locks and checks the change counter on read.
-#[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    id: (u64, u64),
-    changed: (i64, i64),
-    modified: (i64, i64),
-    size: u64,
-}
-
-#[cfg(unix)]
-fn file_stamp(path: &str) -> Option<FileStamp> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).ok()?;
-    meta.is_file().then(|| FileStamp {
-        id: (meta.dev(), meta.ino()),
-        changed: (meta.ctime(), meta.ctime_nsec()),
-        modified: (meta.mtime(), meta.mtime_nsec()),
-        size: meta.len(),
-    })
-}
-
-fn cacheable_path(filename: &str, flags: OpenFlags) -> bool {
-    !filename.is_empty()
-        && filename != ":memory:"
-        && !filename.starts_with("file:")
-        && !flags.intersects(OpenFlags::SQLITE_OPEN_MEMORY | OpenFlags::SQLITE_OPEN_SHARED_CACHE)
-}
-
-fn idle_workers() -> &'static Mutex<PoolState> {
-    static POOL: OnceLock<Mutex<PoolState>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        Mutex::new(PoolState {
-            workers: Vec::new(),
-            #[cfg(unix)]
-            active_by_file: HashMap::new(),
-        })
-    })
-}
-
-fn pop_idle_worker(filename: &str, flags: i32) -> Option<IdleWorker> {
-    let mut pool = idle_workers()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    #[cfg(unix)]
-    if let Some(pos) = pool.workers.iter().rposition(|worker| {
-        worker
-            .cached_key
-            .as_ref()
-            .is_some_and(|(f, fl, _)| *fl == flags && f == filename)
-    }) {
-        return Some(pool.workers.swap_remove(pos));
+    /// Opens it. Like PHP, it leaves the schema to the first statement: that
+    /// makes the files of a write-ahead log.
+    fn load(&self, files: Arc<Files>) -> Result<Luggage, Error> {
+        let origin = Origin::new(&self.filename, self.flags);
+        let mut luggage = Luggage::new(self.open()?, files, self.timeout_ms)?;
+        if let Some(origin) = &origin {
+            origin.opened();
+        }
+        luggage.book.origin = origin;
+        Ok(luggage)
     }
-    let _ = (filename, flags);
-    pool.workers.pop()
-}
 
-#[cfg(unix)]
-fn register_active_file(id: (u64, u64)) {
-    let mut pool = idle_workers()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    *pool.active_by_file.entry(id).or_insert(0) += 1;
-}
-
-#[cfg(unix)]
-enum ReleaseOutcome {
-    /// Parked cleanly inside the pool while keeping our cached connection.
-    ParkedCached(std::sync::mpsc::Receiver<WorkerMessage>),
-    /// Pool was full; caller must drop its connection and exit the worker thread.
-    PoolFull,
-    /// Must drop our connection, evict any listed cached peers, then park clean.
-    DropAndEvict(Vec<std::sync::mpsc::SyncSender<WorkerMessage>>),
-}
-
-#[cfg(unix)]
-fn release_and_maybe_park(
-    id: (u64, u64),
-    can_cache: bool,
-    rollback_journal: bool,
-    filename: &str,
-    flags: i32,
-) -> ReleaseOutcome {
-    let mut pool = idle_workers()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let remaining = match pool.active_by_file.get_mut(&id) {
-        Some(count) if *count > 1 => {
-            *count -= 1;
-            *count
-        }
-        Some(_) => {
-            pool.active_by_file.remove(&id);
-            0
-        }
-        None => 0,
-    };
-    // A rollback-journal reader holds no locks after its final cursor
-    // resets. WAL readers must still leave together on last close.
-    if remaining > 0 || (can_cache && rollback_journal) {
-        if can_cache {
-            if pool.workers.len() < MAX_IDLE_WORKERS {
-                let (sender, receiver) = std::sync::mpsc::sync_channel::<WorkerMessage>(1);
-                pool.workers.push(IdleWorker {
-                    sender,
-                    cached_key: Some((filename.to_owned(), flags, id)),
-                });
-                return ReleaseOutcome::ParkedCached(receiver);
-            }
-            return ReleaseOutcome::PoolFull;
-        }
-        return ReleaseOutcome::DropAndEvict(Vec::new());
-    }
-    let mut evict = Vec::new();
-    let mut index = 0;
-    while index < pool.workers.len() {
-        let matches = pool.workers[index]
-            .cached_key
-            .as_ref()
-            .is_some_and(|(_, _, cached_id)| *cached_id == id);
-        if matches {
-            evict.push(pool.workers.swap_remove(index).sender);
-        } else {
-            index += 1;
-        }
-    }
-    ReleaseOutcome::DropAndEvict(evict)
-}
-
-#[cfg(unix)]
-fn evict_workers(senders: Vec<std::sync::mpsc::SyncSender<WorkerMessage>>) {
-    // Evict sequentially so the final WAL-attached connection closes alone
-    // without contending on SQLite's non-blocking WAL-close exclusive lock.
-    for sender in senders {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        if sender.send(WorkerMessage::Evict(tx)).is_ok() {
-            let _ = rx.recv();
-        }
+    fn is_in_memory(&self) -> bool {
+        self.filename == ":memory:"
     }
 }
 
-fn return_idle_worker(worker: IdleWorker) -> bool {
-    let mut pool = idle_workers()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if pool.workers.len() < MAX_IDLE_WORKERS {
-        pool.workers.push(worker);
-        true
-    } else {
-        false
-    }
+/// Where the connection is.
+enum Place {
+    Home(Box<Engine>),
+    /// On a trip, or on the thread of the last one if there is none now.
+    Away(Sender<Job>, Option<Arc<Trip>>),
+    Closed,
 }
 
-enum Served {
-    /// Connection was dropped; worker should park cleanly with no cached connection.
-    Clean,
-    /// Worker is already parked in the pool with a live cached connection and receiver.
-    #[cfg(unix)]
-    ParkedCached(CachedConnection, std::sync::mpsc::Receiver<WorkerMessage>),
-    /// Pool is full; worker thread should exit.
-    #[cfg(unix)]
-    Exit,
-}
-
-fn run_worker(first: OpenTask) {
-    let runtime = match tokio::runtime::Builder::new_current_thread().build() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = first.ready.send(Err(Error {
-                code: SQLITE_ERROR,
-                message: error.to_string(),
-            }));
-            return;
-        }
-    };
-    let mut served = serve_connection(&runtime, first, None);
-    loop {
-        let (mut cached, receiver) = match served {
-            Served::Clean => {
-                let (sender, receiver) = std::sync::mpsc::sync_channel::<WorkerMessage>(1);
-                let worker = IdleWorker {
-                    sender,
-                    #[cfg(unix)]
-                    cached_key: None,
-                };
-                if !return_idle_worker(worker) {
-                    return;
-                }
-                (None, receiver)
-            }
-            #[cfg(unix)]
-            Served::ParkedCached(entry, receiver) => (Some(entry), receiver),
-            #[cfg(unix)]
-            Served::Exit => return,
-        };
-        let next = recv_next_task(&receiver, &mut cached);
-        match next {
-            Some(WorkerMessage::Open(task)) => {
-                served = serve_connection(&runtime, task, cached);
-            }
-            #[cfg(unix)]
-            Some(WorkerMessage::Evict(ack)) => {
-                drop(cached);
-                let _ = ack.send(());
-                served = Served::Clean;
-            }
-            None => return,
-        }
-    }
-}
-
-#[cfg(unix)]
-fn recv_next_task(
-    receiver: &std::sync::mpsc::Receiver<WorkerMessage>,
-    cached: &mut Option<CachedConnection>,
-) -> Option<WorkerMessage> {
-    if cached.is_some() {
-        match receiver.recv_timeout(IDLE_CACHE_TTL) {
-            Ok(message) => return Some(message),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                // Drop the cached connection after an idle period so file locks
-                // and descriptors are released once traffic stops, while keeping
-                // the worker thread parked.
-                *cached = None;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
-        }
-    }
-    receiver.recv().ok()
-}
-
-#[cfg(not(unix))]
-fn recv_next_task(
-    receiver: &std::sync::mpsc::Receiver<WorkerMessage>,
-    _cached: &mut Option<CachedConnection>,
-) -> Option<WorkerMessage> {
-    receiver.recv().ok()
-}
-
-fn serve_connection(
-    runtime: &tokio::runtime::Runtime,
-    task: OpenTask,
-    cached: Option<CachedConnection>,
-) -> Served {
-    let OpenTask {
-        filename,
-        flags,
-        timeout_ms,
-        ready,
-        mut requests,
-    } = task;
-    let Some(open_flags) = OpenFlags::from_bits(flags) else {
-        drop(cached);
-        let _ = ready.send(Err(Error {
-            code: SQLITE_MISUSE,
-            message: "bad parameter or other API misuse".into(),
-        }));
-        return Served::Clean;
-    };
-
-    #[cfg(unix)]
-    let (mut connection, file, journal) = {
-        // Capture identity before opening as well as on return. A rename
-        // during open must not associate an old descriptor with a new file.
-        let file = if cacheable_path(&filename, open_flags) {
-            file_stamp(&filename)
-        } else {
-            None
-        };
-        let mut reused = None;
-        if let Some(entry) = cached
-            && entry.filename == filename
-            && entry.flags == flags
-            && file == Some(entry.file)
-        {
-            let ok = if entry.timeout_ms != timeout_ms {
-                entry
-                    .connection
-                    .busy_timeout(Duration::from_millis(timeout_ms))
-                    .is_ok()
-            } else {
-                true
-            };
-            if ok {
-                reused = Some((entry.connection, entry.file, entry.rollback_journal));
-            }
-        }
-        if let Some((conn, file, rollback)) = reused {
-            register_active_file(file.id);
-            (conn, Some(file), Some(rollback))
-        } else {
-            let opened = Connection::open_with_flags(&filename, open_flags)
-                .map_err(Error::from)
-                .and_then(|conn| {
-                    conn.busy_timeout(Duration::from_millis(timeout_ms))?;
-                    Ok(conn)
-                });
-            match opened {
-                Ok(conn) => {
-                    if let Some(file) = file {
-                        register_active_file(file.id);
-                    }
-                    (Rc::new(conn), file, None)
-                }
-                Err(error) => {
-                    let _ = ready.send(Err(error));
-                    return Served::Clean;
-                }
-            }
-        }
-    };
-
-    #[cfg(not(unix))]
-    let mut connection = {
-        drop(cached);
-        let opened = Connection::open_with_flags(&filename, open_flags)
-            .map_err(Error::from)
-            .and_then(|conn| {
-                conn.busy_timeout(Duration::from_millis(timeout_ms))?;
-                Ok(conn)
-            });
-        match opened {
-            Ok(conn) => Rc::new(conn),
-            Err(error) => {
-                let _ = ready.send(Err(error));
-                return Served::Clean;
-            }
-        }
-    };
-
-    let _ = ready.send(Ok(()));
-    let dirty = Rc::new(Cell::new(false));
-    let local = tokio::task::LocalSet::new();
-    let closed = local.block_on(runtime, async {
-        while let Some(request) = requests.recv().await {
-            match request {
-                Request::Call { operation, mutates } => {
-                    if mutates {
-                        dirty.set(true);
-                    }
-                    operation(&mut connection);
-                }
-                Request::Prepare {
-                    database,
-                    sql,
-                    start,
-                    ready,
-                } => {
-                    let conn = connection.clone();
-                    let dirty_flag = dirty.clone();
-                    let lifetime = std::sync::Arc::new(crate::lifetime::CursorTask {
-                        database,
-                        task: std::sync::OnceLock::new(),
-                    });
-                    let cursor_lifetime = lifetime.clone();
-                    let files = lifetime.database.files.clone();
-                    let task = tokio::task::spawn_local(async move {
-                        crate::cursor::serve(
-                            conn,
-                            cursor_lifetime,
-                            sql,
-                            start,
-                            ready,
-                            dirty_flag,
-                            files,
-                        )
-                        .await;
-                    });
-                    let _ = lifetime.task.set(task);
-                }
-                Request::Close(reply) => return Some(reply),
-                Request::FinishCursor(task) => {
-                    task.abort();
-                    let _ = task.await;
-                }
-            }
-        }
-        None
-    });
-    // Finalize all cursors before acknowledging close() or deciding cache eligibility.
-    drop(local);
-
-    #[cfg(unix)]
-    if let Some(file) = file {
-        let can_cache = closed.is_none()
-            && !dirty.get()
-            && Rc::strong_count(&connection) == 1
-            && connection.is_autocommit()
-            && matches!(
-                connection.transaction_state(None::<&str>),
-                Ok(rusqlite::TransactionState::None)
-            )
-            && connection.changes() == 0
-            && connection.last_insert_rowid() == 0
-            // Reading sqlite_temp_master opens the temporary database, which
-            // `PRAGMA database_list` then shows.
-            && connection.is_readonly("temp").is_err()
-            && file_stamp(&filename) == Some(file);
-        // Inspect the pager only once per physical connection. A journal
-        // change by this session dirties it, and an external mode switch
-        // rewrites the database header, invalidating the file stamp.
-        let rollback_journal = can_cache
-            && journal.unwrap_or_else(|| {
-                connection
-                    .query_row("PRAGMA main.journal_mode", [], |row| {
-                        Ok(row.get_ref(0)?.as_str() == Ok("delete"))
-                    })
-                    .unwrap_or(false)
-            });
-        match release_and_maybe_park(file.id, can_cache, rollback_journal, &filename, flags) {
-            ReleaseOutcome::ParkedCached(receiver) => {
-                return Served::ParkedCached(
-                    CachedConnection {
-                        filename,
-                        flags,
-                        timeout_ms,
-                        file,
-                        rollback_journal,
-                        connection,
-                    },
-                    receiver,
-                );
-            }
-            ReleaseOutcome::PoolFull => {
-                drop(connection);
-                if let Some(reply) = closed {
-                    let _ = reply.send(());
-                }
-                return Served::Exit;
-            }
-            ReleaseOutcome::DropAndEvict(evict_senders) => {
-                // Evict all cached peers first so this final connection closes
-                // alone without contending on SQLite's non-blocking WAL-close
-                // exclusive lock (which checkpoints and removes -wal/-shm).
-                evict_workers(evict_senders);
-                drop(connection);
-                if let Some(reply) = closed {
-                    let _ = reply.send(());
-                }
-                return Served::Clean;
-            }
-        }
-    }
-
-    drop(connection);
-    if let Some(reply) = closed {
-        let _ = reply.send(());
-    }
-    let _ = (&filename, open_flags, timeout_ms, dirty);
-    Served::Clean
-}
-
-#[derive(Clone)]
-pub struct Database {
-    sender: mpsc::UnboundedSender<Request>,
+pub(crate) struct Local {
+    place: RefCell<Place>,
     files: Arc<Files>,
 }
 
-impl Database {
-    pub async fn close(&self) -> Result<(), Error> {
-        let (sender, receiver) = oneshot::channel();
-        self.sender
-            .send(Request::Close(sender))
-            .map_err(|_| Error::closed())?;
-        receiver.await.map_err(|_| Error::closed())
+/// What became of an operation.
+pub(crate) enum Attempt {
+    Answer(Answer),
+    /// It left with the connection.
+    Left(Arc<Trip>),
+    /// It has to wait until another one is back.
+    Wait(Arc<Trip>, Op),
+}
+
+/// The end of a cursor on another thread.
+pub(crate) struct Closing {
+    pub trip: Arc<Trip>,
+    /// Whether the thread has nothing else to do first.
+    pub is_next: bool,
+}
+
+impl Local {
+    /// Does `op` here, or takes it to a thread.
+    pub fn attempt(&self, op: Op) -> Result<Attempt, Error> {
+        self.land();
+        let mut place = self.place.borrow_mut();
+        let op = match &mut *place {
+            Place::Home(engine) => match engine.at_home(op) {
+                Tried::Done(answer) => {
+                    turn::count_call();
+                    return Ok(Attempt::Answer(answer));
+                }
+                Tried::Refused(op) => op,
+            },
+            Place::Away(_, Some(trip)) => return Ok(Attempt::Wait(trip.clone(), op)),
+            Place::Away(thread, stays) => {
+                let (trip, ticket) = Trip::new();
+                if thread.send(Job::Run(op, ticket)).is_err() {
+                    *place = Place::Closed;
+                    return Err(Error::closed());
+                }
+                *stays = Some(trip.clone());
+                return Ok(Attempt::Left(trip));
+            }
+            Place::Closed => return Err(Error::closed()),
+        };
+        let Place::Home(engine) = std::mem::replace(&mut *place, Place::Closed) else {
+            return Err(Error::closed());
+        };
+        let (trip, ticket) = Trip::new();
+        let thread =
+            trip::send(Job::Board(Box::new(engine.depart()?), op, ticket)).map_err(no_thread)?;
+        *place = Place::Away(thread, Some(trip.clone()));
+        Ok(Attempt::Left(trip))
     }
 
+    /// Does `op` if the connection is here and it cannot take long. Not if
+    /// other requests waited long enough: `ask` lets them go first.
+    pub fn at_once(&self, op: Op) -> Tried {
+        if turn::is_over() {
+            return Tried::Refused(op);
+        }
+        turn::count_call();
+        self.land();
+        match &mut *self.place.borrow_mut() {
+            Place::Home(engine) => engine.at_home(op),
+            _ => Tried::Refused(op),
+        }
+    }
+
+    /// Lends the engine like `at_once`, for what is not an `Op`.
+    fn lend<T>(&self, work: impl FnOnce(&mut Engine) -> Option<T>) -> Option<T> {
+        if turn::is_over() {
+            return None;
+        }
+        turn::count_call();
+        self.at_home(work)
+    }
+
+    /// Lends the engine if the connection is here.
+    fn at_home<T>(&self, work: impl FnOnce(&mut Engine) -> Option<T>) -> Option<T> {
+        self.land();
+        match &mut *self.place.borrow_mut() {
+            Place::Home(engine) => work(engine),
+            _ => None,
+        }
+    }
+
+    pub async fn ask(&self, op: Op) -> Result<Answer, Error> {
+        turn::pass().await;
+        let mut op = op;
+        loop {
+            match self.attempt(op)? {
+                Attempt::Answer(answer) => return Ok(answer),
+                Attempt::Left(trip) => {
+                    trip.over().await;
+                    self.land();
+                    return trip.take_answer().ok_or_else(Error::closed);
+                }
+                Attempt::Wait(trip, waiting) => {
+                    trip.over().await;
+                    op = waiting;
+                }
+            }
+        }
+    }
+
+    /// Takes the connection back if its trip is over.
+    fn land(&self) {
+        let mut place = self.place.borrow_mut();
+        let Place::Away(_, trip) = &mut *place else {
+            return;
+        };
+        let Some(over) = trip.take_if(|trip| trip.is_over()) else {
+            return;
+        };
+        match over.take_connection() {
+            Left::Back(luggage) => {
+                *place = Engine::arrive(*luggage, true)
+                    .map_or(Place::Closed, |engine| Place::Home(Box::new(engine)));
+            }
+            Left::There => {}
+            Left::Nowhere => *place = Place::Closed,
+        }
+    }
+
+    /// Asks the connection for something that takes no time.
+    pub async fn look<T: Send + 'static>(
+        &self,
+        look: impl FnOnce(&mut Engine, bool) -> T + Send + 'static,
+    ) -> Result<T, Error> {
+        self.land();
+        if let Place::Home(engine) = &mut *self.place.borrow_mut() {
+            return Ok(look(engine, true));
+        }
+        self.call(move |engine| look(engine, false)).await
+    }
+
+    /// Runs `call` on a thread.
+    async fn call<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&mut Engine) -> T + Send + 'static,
+    ) -> Result<T, Error> {
+        let result = Arc::new(Mutex::new(None));
+        let slot = result.clone();
+        self.ask(Op::Call(Box::new(move |engine| {
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(call(engine));
+        })))
+        .await?;
+        let mut result = result.lock().unwrap_or_else(PoisonError::into_inner);
+        result.take().ok_or_else(Error::closed)
+    }
+
+    /// Runs `call` while this thread waits.
+    fn block<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Connection) -> T + Send + 'static,
+    ) -> Result<T, Error> {
+        self.wait_here();
+        // An open cursor kept it on its thread, and a snapshot has none.
+        if matches!(&*self.place.borrow(), Place::Away(..)) {
+            if let Attempt::Left(trip) = self.attempt(Op::Leave)? {
+                trip.block();
+            }
+            self.land();
+        }
+        let Place::Home(engine) = &mut *self.place.borrow_mut() else {
+            return Err(Error::closed());
+        };
+        let mut result = None;
+        engine.call(|engine| result = Some(call(engine.connection())), true);
+        result.ok_or_else(Error::closed)
+    }
+
+    fn wait_here(&self) {
+        let trip = match &*self.place.borrow() {
+            Place::Away(_, Some(trip)) => trip.clone(),
+            _ => return,
+        };
+        trip.block();
+        self.land();
+    }
+
+    /// Ends a statement's cursor if the connection is here.
+    pub fn try_close_cursor(&self, key: u64) -> bool {
+        self.at_home(|engine| {
+            engine.close(key);
+            Some(())
+        })
+        .is_some()
+    }
+
+    /// The end of a statement's cursor, also if its thread is busy. The
+    /// cursor has its lock until the trip that this returns is over.
+    pub fn close_cursor(&self, key: u64) -> Option<Closing> {
+        if self.try_close_cursor(key) {
+            return None;
+        }
+        let place = self.place.borrow();
+        let Place::Away(thread, busy) = &*place else {
+            return None;
+        };
+        let (trip, ticket) = Trip::new();
+        thread.send(Job::Close(key, ticket)).ok()?;
+        Some(Closing {
+            trip,
+            is_next: busy.is_none(),
+        })
+    }
+
+    pub fn files(&self) -> &Arc<Files> {
+        &self.files
+    }
+
+    async fn close(&self) -> Result<(), Error> {
+        // Its cursors end first, wherever they are.
+        loop {
+            self.land();
+            let trip = match &*self.place.borrow() {
+                Place::Home(_) => break,
+                Place::Away(_, trip) => trip.clone(),
+                Place::Closed => return Err(Error::closed()),
+            };
+            match trip {
+                Some(trip) => trip.over().await,
+                None => {
+                    self.ask(Op::Leave).await?;
+                }
+            }
+        }
+        let closed = std::mem::replace(&mut *self.place.borrow_mut(), Place::Closed);
+        let Place::Home(mut engine) = closed else {
+            return Err(Error::closed());
+        };
+        // The caller waits for the file, so it is not kept for another.
+        engine.book.clean = false;
+        engine.close_all();
+        let (done, over) = tokio::sync::oneshot::channel();
+        idle::release_with(engine.depart()?, Some(done));
+        let _ = over.await;
+        Ok(())
+    }
+}
+
+/// `$pdo = null; copy('app.db', 'backup.db')`: the file is closed when the
+/// script goes on. Only an operation that nobody waits for any more can end
+/// later, and its thread closes the file then.
+impl Drop for Local {
+    fn drop(&mut self) {
+        let release = |thread: Sender<Job>| {
+            let (trip, ticket) = Trip::new();
+            if thread.send(Job::Release(ticket)).is_ok() {
+                trip.block();
+            }
+        };
+        match std::mem::replace(self.place.get_mut(), Place::Closed) {
+            Place::Home(engine) => idle::release(*engine),
+            Place::Away(thread, None) => release(thread),
+            Place::Away(thread, Some(trip)) => match trip.abandon() {
+                Left::Back(luggage) => idle::release_luggage(*luggage),
+                Left::There => release(thread),
+                Left::Nowhere => {}
+            },
+            Place::Closed => {}
+        }
+    }
+}
+
+fn no_thread(error: std::io::Error) -> Error {
+    Error {
+        code: SQLITE_ERROR,
+        message: error.to_string(),
+    }
+}
+
+thread_local! {
+    /// The connections that this thread opened, for their handles.
+    static OPEN: RefCell<HashMap<u64, Rc<Local>, foldhash::fast::FixedState>> =
+        RefCell::default();
+    /// Whether `DROPPED` can have something for this thread.
+    static NUMBER: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Connections whose last handle went away on another thread than their own.
+static DROPPED: Mutex<Vec<(ThreadId, u64)>> = Mutex::new(Vec::new());
+
+/// A number that no other connection or statement of the process has.
+pub(crate) fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+struct Handle {
+    number: u64,
+    thread: ThreadId,
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.thread == thread::current().id() {
+            // The map is gone once the thread ends, and its connections too.
+            let closed = OPEN.try_with(|open| open.borrow_mut().remove(&self.number));
+            drop(closed);
+        } else {
+            DROPPED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((self.thread, self.number));
+        }
+    }
+}
+
+/// A connection. The handle can go to another thread, but works only on the
+/// one that opened it.
+#[derive(Clone)]
+pub struct Database(Arc<Handle>);
+
+impl Database {
     pub async fn open(filename: String, flags: i32, timeout_ms: u64) -> Result<Self, Error> {
-        let (sender, requests) = mpsc::unbounded_channel::<Request>();
-        let (ready, opened) = oneshot::channel();
+        if OpenFlags::from_bits(flags).is_none() {
+            return Err(Error {
+                code: SQLITE_MISUSE,
+                message: "bad parameter or other API misuse".into(),
+            });
+        }
         let files = Arc::new(Files::new(flags & OpenFlags::SQLITE_OPEN_URI.bits() != 0));
-        let mut task = OpenTask {
+        let opening = Opening {
             filename,
             flags,
             timeout_ms,
-            ready,
-            requests,
         };
-        while let Some(worker) = pop_idle_worker(&task.filename, task.flags) {
-            match worker.sender.send(WorkerMessage::Open(task)) {
-                Ok(()) => {
-                    opened.await.map_err(|_| Error::closed())??;
-                    return Ok(Self { sender, files });
-                }
-                Err(std::sync::mpsc::SendError(WorkerMessage::Open(returned))) => {
-                    task = returned;
-                }
-                #[cfg(unix)]
-                Err(std::sync::mpsc::SendError(WorkerMessage::Evict(_))) => unreachable!(),
+        let luggage = match idle::take(&opening.filename, flags) {
+            Some(mut luggage) => {
+                luggage.book.timeout = timeout_ms;
+                luggage
             }
-        }
-        // Even thread creation is moved off the PHP worker.
-        tokio::task::spawn_blocking(move || {
-            std::thread::Builder::new()
-                .name("phera-sqlite".into())
-                .spawn(move || run_worker(task))
-                .map_err(|error| Error {
-                    code: SQLITE_ERROR,
-                    message: error.to_string(),
-                })
-        })
-        .await
-        .map_err(|_| Error::closed())??;
-        opened.await.map_err(|_| Error::closed())??;
-        Ok(Self { sender, files })
+            None if opening.is_in_memory() => opening.load(files)?,
+            None => {
+                let (sender, opened) = tokio::sync::oneshot::channel();
+                trip::send(Job::Task(Box::new(move || {
+                    if let Err(Ok(unused)) = sender.send(opening.load(files)) {
+                        idle::release_luggage(unused);
+                    }
+                })))
+                .map_err(no_thread)?;
+                opened.await.map_err(|_| Error::closed())??
+            }
+        };
+        let handle = Handle {
+            number: next_number(),
+            thread: thread::current().id(),
+        };
+        let local = Rc::new(Local {
+            files: luggage.book.files.clone(),
+            place: RefCell::new(Place::Home(Box::new(Engine::arrive(luggage, true)?))),
+        });
+        close_dropped();
+        OPEN.with(|open| open.borrow_mut().insert(handle.number, local));
+        Ok(Self(Arc::new(handle)))
+    }
+
+    fn local(&self) -> Result<Rc<Local>, Error> {
+        OPEN.with(|open| open.borrow().get(&self.0.number).cloned())
+            .ok_or_else(Error::closed)
+    }
+
+    /// Like `prepare`, or `None` if that could take long.
+    pub fn try_prepare(&self, sql: &str) -> Option<Result<Statement, Error>> {
+        let local = self.local().ok()?;
+        let compiled = local.lend(|engine| engine.prepare(sql, true, true))?;
+        Some(compiled.map(|compiled| Statement::new(local, compiled)))
+    }
+
+    /// Like `exec`, or `None` if that could take long.
+    pub fn try_exec(&self, sql: &str) -> Option<Result<u64, Error>> {
+        self.local().ok()?.lend(|engine| engine.exec_one(sql))
+    }
+
+    /// Like `last_id`, or `None` if the connection is on a thread.
+    pub fn try_last_id(&self) -> Option<i64> {
+        self.local()
+            .ok()?
+            .at_home(|engine| Some(engine.connection().last_insert_rowid()))
+    }
+
+    /// Like `transaction`, or `None` if the connection is on a thread.
+    pub fn try_transaction(&self) -> Option<bool> {
+        self.local()
+            .ok()?
+            .at_home(|engine| Some(engine.in_transaction()))
+    }
+
+    /// Closes the file and waits for it. Statements are of no use after it.
+    pub async fn close(&self) -> Result<(), Error> {
+        self.local()?.close().await
     }
 
     /// Where the relative names in `ATTACH` and `VACUUM INTO` start. To call
     /// before a text for which `names_files` holds is prepared or run.
     pub fn set_directory(&self, directory: Option<&Path>) {
-        self.files.set_directory(directory);
+        if let Ok(local) = self.local() {
+            local.files.set_directory(directory);
+        }
     }
 
-    /// Runs `operation` with the connection on the database's thread and
-    /// waits for its result, without blocking the PHP worker.
+    /// Runs `operation` with the connection on a thread and waits for its
+    /// result, without blocking the PHP worker.
     pub async fn call<T, F>(&self, operation: F) -> Result<T, Error>
     where
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
     {
-        self.run(true, move |connection| operation(connection))
-            .await
+        self.local()?
+            .call(move |engine| operation(engine.connection()))
+            .await?
     }
 
     /// Like `call`, but blocks the calling thread.
@@ -631,135 +484,90 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&Connection) -> T + Send + 'static,
     {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        self.sender
-            .send(Request::Call {
-                operation: Box::new(move |connection| {
-                    let _ = sender.send(operation(connection));
-                }),
-                mutates: true,
-            })
-            .map_err(|_| Error::closed())?;
-        receiver.recv().map_err(|_| Error::closed())
+        self.local()?.block(operation)
     }
 
-    pub(crate) fn files(&self) -> &Arc<Files> {
-        &self.files
-    }
-
-    async fn run<T, F>(&self, mutates: bool, operation: F) -> Result<T, Error>
-    where
-        T: Send + 'static,
-        F: FnOnce(&mut Rc<Connection>) -> Result<T, Error> + Send + 'static,
-    {
-        let (sender, receiver) = oneshot::channel();
-        self.sender
-            .send(Request::Call {
-                operation: Box::new(move |connection| {
-                    let _ = sender.send(operation(connection));
-                }),
-                mutates,
-            })
-            .map_err(|_| Error::closed())?;
-        receiver.await.map_err(|_| Error::closed())?
+    pub(crate) fn files(&self) -> Result<Arc<Files>, Error> {
+        Ok(self.local()?.files.clone())
     }
 
     /// Prepares the first statement of `sql`.
     pub async fn prepare(&self, sql: String) -> Result<Statement, Error> {
-        Ok(self.start_statement(sql, Start::Prepare).await?.0)
-    }
-
-    /// Prepare a direct query and take the first step of a read-only query
-    /// on the same worker turn. None means the caller must execute normally.
-    /// Keep execution errors distinct from prepare errors for PDO diagnostics.
-    pub async fn prepare_query(&self, sql: String) -> Result<crate::Query, Error> {
-        let (statement, first) = self.start_statement(sql, Start::Query).await?;
-        let execution = match first {
-            Some(receiver) => Some(receiver.await.map_err(|_| Error::closed())?),
-            None => None,
-        };
-        Ok(crate::Query {
-            statement,
-            first: execution,
-        })
-    }
-
-    async fn start_statement(
-        &self,
-        sql: String,
-        start: Start,
-    ) -> Result<crate::cursor::Prepared, Error> {
-        let (sender, receiver) = oneshot::channel();
-        self.sender
-            .send(Request::Prepare {
-                database: self.clone(),
-                sql,
-                start,
-                ready: sender,
-            })
-            .map_err(|_| Error::closed())?;
-        receiver.await.map_err(|_| Error::closed())?
-    }
-
-    pub(crate) fn finish_cursor(&self, task: tokio::task::JoinHandle<()>) {
-        let _ = self.sender.send(Request::FinishCursor(task));
+        let local = self.local()?;
+        match local.ask(Op::Prepare(sql)).await? {
+            Answer::Prepared(compiled) => Ok(Statement::new(local, compiled?)),
+            _ => Err(Error::closed()),
+        }
     }
 
     /// Like `call`, with the connection mutable, which a backup needs; that
-    /// is only possible while no statement of this database is open.
+    /// is only possible while no statement of this database runs.
     pub async fn exclusive<T, F>(&self, operation: F) -> Result<T, Error>
     where
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, Error> + Send + 'static,
     {
-        self.run(true, move |connection| match Rc::get_mut(connection) {
-            Some(connection) => operation(connection),
-            None => Err(Error {
-                code: SQLITE_LOCKED,
-                message: "destination has outstanding prepared statements".into(),
-            }),
-        })
-        .await
+        self.local()?
+            .call(move |engine| {
+                engine
+                    .connection_mut()
+                    .map_or_else(|| Err(in_use()), operation)
+            })
+            .await?
     }
 
     pub fn same_connection(&self, other: &Self) -> bool {
-        self.sender.same_channel(&other.sender)
+        self.0.number == other.0.number
     }
 
+    /// Runs every statement of `sql`.
     pub async fn exec(&self, sql: String) -> Result<u64, Error> {
-        let files = self.files.clone();
-        self.call(move |connection| {
-            match files.locate(connection, &sql, true)? {
-                Some(located) => connection
-                    .execute_batch(&located.sql)
-                    .map_err(|error| files.restore(error.into()))?,
-                None => connection.execute_batch(&sql)?,
-            }
-            Ok(connection.changes())
-        })
-        .await
+        match self.local()?.ask(Op::Exec(sql)).await? {
+            Answer::Changed(changes) => changes,
+            _ => Err(Error::closed()),
+        }
     }
 
     pub async fn last_id(&self) -> Result<i64, Error> {
-        self.run(false, |connection| Ok(connection.last_insert_rowid()))
+        self.local()?
+            .look(|engine, _| engine.connection().last_insert_rowid())
             .await
     }
 
     pub async fn changes(&self) -> Result<u64, Error> {
-        self.run(false, |connection| Ok(connection.changes())).await
+        self.local()?
+            .look(|engine, _| engine.connection().changes())
+            .await
     }
 
     pub async fn transaction(&self) -> Result<bool, Error> {
-        self.run(false, |connection| Ok(!connection.is_autocommit()))
+        self.local()?
+            .look(|engine, _| engine.in_transaction())
             .await
     }
 
     pub async fn timeout(&self, milliseconds: u64) -> Result<(), Error> {
-        self.call(move |connection| {
-            connection.busy_timeout(Duration::from_millis(milliseconds))?;
-            Ok(())
-        })
-        .await
+        self.local()?
+            .look(move |engine, home| engine.set_timeout(milliseconds, home))
+            .await?
+    }
+}
+
+/// Closes the connections whose handles went away elsewhere.
+fn close_dropped() {
+    let own = thread::current().id();
+    let mut dropped = DROPPED.lock().unwrap_or_else(PoisonError::into_inner);
+    if dropped.is_empty() {
+        return;
+    }
+    let numbers: Vec<u64> = dropped
+        .extract_if(.., |(thread, _)| *thread == own)
+        .map(|(_, number)| number)
+        .collect();
+    drop(dropped);
+    for number in numbers {
+        let closed = OPEN.with(|open| open.borrow_mut().remove(&number));
+        drop(closed);
     }
 }
 

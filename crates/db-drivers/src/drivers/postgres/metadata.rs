@@ -13,7 +13,7 @@ impl Postgres {
         };
         let query = "SELECT t.typlen, c.relname FROM pg_type t \
             LEFT JOIN pg_class c ON c.oid=$2 WHERE t.oid=$1";
-        let mut cells = self
+        let row = self
             .single_row(
                 query,
                 &[
@@ -21,22 +21,20 @@ impl Postgres {
                     BoundValue::Int(i64::from(*table_oid)),
                 ],
             )
-            .await?
-            .into_iter();
-        let length = cells
-            .next()
-            .flatten()
+            .await?;
+        let length = row
+            .first_cell()
             .ok_or_else(|| connection_error("PostgreSQL did not return a type length"))?;
-        let length = std::str::from_utf8(&length)
+        let length = std::str::from_utf8(length)
             .map_err(connection_error)?
             .parse()
             .map_err(connection_error)?;
-        let table = cells
-            .next()
-            .flatten()
-            .map(String::from_utf8)
+        let table = row
+            .get(0)
+            .and_then(|row| row.get(1))
+            .map(std::str::from_utf8)
             .transpose()
             .map_err(connection_error)?;
-        Ok((length, table))
+        Ok((length, table.map(str::to_owned)))
     }
 }

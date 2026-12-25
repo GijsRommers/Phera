@@ -1803,7 +1803,7 @@ What changed, in structures:
 - A synchronous native function is prepared as its number in a flat `Vec<FunctionEntry>`, with no cloned callee record. Its `Call` runs from the batch loop.
 - `instanceof` of a linked class walks the linked ancestry by pointer, with no name hash.
 - Element writes, appends, compound assignments, `++` of elements, keyed `foreach`, sends of paths by value and integer bitwise operators run in the loop.
-- `array_map`, `array_filter`, `array_reduce` and the user sorts keep their state on a stack in the `CallStack` and run their callbacks as ordinary frames (`calls/native_loops.rs`, `calls/native_sorts.rs`). The callback's return hands the value back through `CallStack::handed_back`.
+- `array_map`, `array_filter`, `array_reduce`, `array_walk`, `array_find` and its like and the user sorts keep their state on a stack in the `CallStack` and run their callbacks as ordinary frames (`calls/native_loops.rs`, `calls/native_sorts.rs`). The callback's return hands the value back through `CallStack::handed_back`.
 - A `ReflectionMethod` made from a class's member list holds `(class, index)` instead of a name. Flag and name getters are direct native methods that the loop runs at their `InitMethodCall`, with no call frame.
 
 Where the Symfony and Doctrine request goes now, from a private counter of loop exits: about 39,000 exits from the interpreter loop per request, at 1,000 to 1,300 machine instructions each (40 to 50M):
@@ -2011,8 +2011,8 @@ The loop knows from the entry: `CallNativeDirect` (and the function form of the 
 #### What stays on the general path
 
 - Generators and fibers: their frames live outside the stack.
-- `__call`, `__get` and the other magic.
-- By-reference parameters, named and spread arguments, variadics.
+- Magic methods with coerced or by-reference parameters (the plain ones run in the loop, see 10.15).
+- Arguments to convert, and names that a variadic parameter collects (10.15).
 - Every native that needs the VM.
 - Exceptions: unwinding starts from the published position.
 - Includes.
@@ -2065,6 +2065,48 @@ copies the instruction when it needs to carry it out of the loop.
 - Every fixture, `make test`, both php-src trees on both machines, the 34 destructor timing cases, the three gates at twelve pairs, and all benchmarks pass, with no route rising.
 - At every daily push: the four shapes, and the three routes at twelve pairs each.
 - The count of loop exits per request by instruction kind, before and after. It should fall sharply; what remains is the list of what to move in next.
+
+### 10.15 Calls that are not written as plain calls
+
+PHP code often calls PHP code without a plain call: `$collection[$key]`,
+`$model->name = $value`, `$handler($event)`, `$this->target->$method(...$parameters)`.
+Each of these used to leave the loop for the VM, often for a boxed future, and
+cost 2,000 to 10,000 machine instructions. The loop now enters them itself:
+
+- **Magic methods and `ArrayAccess`** (`calls/fast_magic.rs`,
+  `calls/fast_offsets.rs`). A class knows its four offset methods
+  (`classes/offsets.rs`), and a property site remembers the `__get`, `__set` or
+  `__unset` it calls. Their frames are ordinary ones. What the result becomes
+  (`isset`, `??`, a guard to pop) is in the frame's side-table entry. PHP nests
+  such calls on its native stack, so `CallStack::recount_nested_calls` counts
+  them.
+- **Arguments that are not one per parameter** (`calls/fast_wide_calls.rs`):
+  variadics, surplus and named arguments, and unpacked arrays. They use the
+  prepared window of any other call. `f(...$list)` into an untyped `...$rest`
+  shares the caller's list instead of copying it.
+- **Callable values** (`calls/fast_callables.rs`): `[$object, 'method']`,
+  `'Class::method'`, function names, `strlen(...)` and `call_user_func`. The
+  loop finds what a value calls in the class table, without a `Callee`, and
+  prepares the same call as if it were written out.
+- **`Closure::bind`, `bindTo`, `fromCallable`** and `f(...)`
+  (`calls/fast_closures.rs`).
+- **Callbacks of built-ins** (`calls/native_loops.rs`). `array_map`,
+  `array_filter`, `array_reduce`, `array_find`, `array_find_key`, `array_any`,
+  `array_all`, `array_walk`, the user sorts, `call_user_func` and
+  `$closure->call()` are states on a stack in the `CallStack`. When a callback
+  returns, the loop makes the state's next step (`calls/native_loop_steps.rs`)
+  and runs the same frame again with the next arguments
+  (`calls/native_loop_returns.rs`): fifty elements cost one frame, and what
+  does not change between two of them is asked once (`Repeat`). With a closure
+  written in PHP the loop also starts and ends the built-in itself
+  (`calls/native_loop_starts.rs`), as most of these arrays are short. PHP code
+  that is due between two callbacks (the error handler for a warning of the
+  built-in, a destructor of what the callback released) runs first, with the
+  built-in as the innermost frame of a trace; the state is delayed meanwhile.
+
+All of it is out of line, behind a step that has already declined, so a plain
+call does not pay for it. What PHP reports or converts still goes to the VM,
+from the start of the instruction: nothing has changed by then.
 
 ## 11. Tools built into the runtime
 

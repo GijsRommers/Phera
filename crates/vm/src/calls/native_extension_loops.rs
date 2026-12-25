@@ -26,9 +26,9 @@ use phera_extension_api::{CallbackLoop, Context, FunctionEntry, LoopStep};
 use phera_extension_api::{NativeError, value::Value};
 
 use crate::Vm;
-use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::execution_loop::BatchExit;
-use crate::calls::native_loops::{ExtensionLoop, NativeLoop, callable_ready_for_loop};
+use crate::calls::native_loop_steps::{LoopArguments, LoopTurn};
+use crate::calls::native_loops::{ExtensionLoop, Kind, NativeLoop};
 use crate::error_traces::NativeCaller;
 
 impl Vm {
@@ -80,7 +80,6 @@ impl Vm {
             arguments,
         });
         let callee = callees[0].clone();
-        let origin = callee.argument_binding.origin(ArgumentOrigin::Callback);
         let depth = self.call_stack.depth() + 1;
         let extension = ExtensionLoop {
             state: Some(state),
@@ -88,13 +87,10 @@ impl Vm {
             current: 0,
             wants_string: None,
         };
-        self.call_stack.native_loops.push(NativeLoop::extension(
-            depth,
-            destination,
-            callee,
-            origin,
-            extension,
-        ));
+        self.call_stack.native_loops.push(NativeLoop {
+            extension: Some(Box::new(extension)),
+            ..NativeLoop::new(depth, destination, Kind::Stepped, callee)
+        });
         self.extension_loop_step(|state, context| state.start(context))?;
         Ok(Some(None))
     }
@@ -106,7 +102,7 @@ impl Vm {
     ) -> Option<Vec<crate::calls::call_state::Callee>> {
         let mut callees = Vec::with_capacity(callbacks.len());
         for callback in callbacks {
-            if !callable_ready_for_loop(callback) {
+            if !self.callable_ready_for_loop(callback) {
                 return None;
             }
             let callee = self.resolve_checked_callable(callback).ok()?;
@@ -133,15 +129,19 @@ impl Vm {
             .as_deref_mut()
     }
 
-    /// Whether the innermost native loop waits for a string
-    /// (`LoopStep::Stringify`, or an argument of its callback), a pending
-    /// callback.
-    pub(crate) fn native_loop_wants_string(&self) -> bool {
+    /// Whether the innermost native loop goes on with the pending callbacks:
+    /// it waits for a string (`LoopStep::Stringify`, or an argument of its
+    /// callback), or was delayed. Not while PHP code runs that it waits for.
+    pub(crate) fn native_loop_waits(&self) -> bool {
         self.call_stack
             .native_loops
             .last()
             .is_some_and(|native_loop| {
+                if native_loop.depth != self.call_stack.depth() + 1 {
+                    return false;
+                }
                 native_loop.converts_arguments
+                    || native_loop.delayed.is_some()
                     || native_loop
                         .extension
                         .as_ref()
@@ -149,10 +149,24 @@ impl Vm {
             })
     }
 
-    /// The string the innermost native loop asked for: the object's
-    /// `__toString()` runs here, with the pending callbacks, and the loop
-    /// goes on with its result. When it throws, the built-in ends with that.
-    pub(crate) async fn stringify_for_native_loop(&mut self) -> Result<(), NativeError> {
+    /// An exception came out of the PHP code the innermost native loop waited
+    /// for: the built-in ends with it. No frame does that, as the callback's
+    /// is gone.
+    pub(crate) fn abandon_waiting_native_loop(&mut self) {
+        if self.native_loop_waits() {
+            self.abandon_native_loop();
+        }
+    }
+
+    /// Goes on with a native loop that waits. The string it asked for is
+    /// made here: the object's `__toString()` runs with the pending
+    /// callbacks. When it throws, the built-in ends with that.
+    pub(crate) async fn continue_waiting_native_loop(&mut self) -> Result<(), NativeError> {
+        if let Some(state) = self.call_stack.native_loops.last_mut()
+            && let Some(turn) = state.delayed.take()
+        {
+            return self.take_loop_turn(*turn);
+        }
         if let Some(state) = self.call_stack.native_loops.last_mut()
             && std::mem::take(&mut state.converts_arguments)
         {
@@ -169,7 +183,7 @@ impl Vm {
         match self.stringify_value(&value).await {
             Ok(text) => self.resume_extension_loop(Value::String(text)),
             Err(error) => {
-                self.fail_extension_loop(&error);
+                self.record_loop_failure(&error);
                 self.abandon_native_loop();
                 Err(error)
             }
@@ -190,7 +204,9 @@ impl Vm {
         };
         let queued = self.error_handlers.pending.len();
         let next = step(&mut *state, self);
-        if self.error_handlers.pending.len() > queued {
+        let warned = self.error_handlers.pending.len() > queued;
+        // Otherwise the built-in is still in traces when the handler runs.
+        if warned && matches!(next, LoopStep::Done(_)) {
             self.attach_loop_trace(queued);
         }
         let Some(extension) = self.extension_loop() else {
@@ -208,7 +224,12 @@ impl Vm {
                         native_loop.callee = callee;
                     }
                 }
-                self.enter_loop_callback(Ok([Some(argument), None]))
+                let turn = LoopTurn::Call(LoopArguments::one(argument));
+                if warned {
+                    self.delay_native_loop(turn);
+                    return Ok(());
+                }
+                self.take_loop_turn(turn)
             }
             LoopStep::Stringify(value) => {
                 extension.wants_string = Some(value);
@@ -224,7 +245,7 @@ impl Vm {
                 Ok(())
             }
             LoopStep::Done(Err(error)) => {
-                self.fail_extension_loop(&error);
+                self.record_loop_failure(&error);
                 self.call_stack.native_loops.pop();
                 self.finish_native_loop_site();
                 Err(error)
@@ -245,7 +266,7 @@ impl Vm {
     /// An error the built-in itself raises gets its frame in the trace.
     #[cold]
     #[inline(never)]
-    fn fail_extension_loop(&mut self, error: &NativeError) {
+    pub(super) fn record_loop_failure(&mut self, error: &NativeError) {
         if self.needs_native_failure_frame(error) {
             self.failed_native = self.loop_trace();
         }

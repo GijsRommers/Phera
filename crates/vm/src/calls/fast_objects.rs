@@ -21,6 +21,7 @@ use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
+use crate::calls::native_loop_callbacks::put_captures;
 use crate::calls::php_windows::{push_constructed, push_lexical_closure_call, push_php_call};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::MethodBody;
@@ -217,11 +218,51 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let object = Rc::clone(object);
+        if !GUARDED {
+            return self.fill_closure_window(position, object);
+        }
         let parts = (&mut *self.stack, &mut *self.registers);
         if !push_lexical_closure_call(self.code, parts, &object) {
             return Step::Slow;
         }
         self.continue_call::<GUARDED>(position, true)
+    }
+
+    /// A closure call of any number of arguments: its window, with the
+    /// closure, `$this` and the captured values in place, is filled by the
+    /// sends as a function's is (`calls::direct_entry`).
+    fn fill_closure_window(&mut self, position: Position, object: Rc<phera_value::Object>) -> Step {
+        use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
+        let native = object.native.borrow();
+        let Some(state) = native
+            .as_ref()
+            .and_then(|state| state.downcast_ref::<ClosureState>())
+            .filter(|state| state.origin == ClosureOrigin::Lexical)
+        else {
+            return Step::Slow;
+        };
+        let Some(function) = state.callee.user_function() else {
+            return Step::Slow;
+        };
+        let start = self.registers.len();
+        let call = PreparedCall::of_kind(PreparedCallee::Php(function), CallKind::Closure, start);
+        let window = crate::calls::pending::php_window(self.code, function);
+        self.registers.grow_to(call.base() + window);
+        if let Some(this) = state
+            .context
+            .as_ref()
+            .and_then(|context| context.receiver.clone())
+        {
+            self.registers.put_empty(start + 1, Value::Object(this));
+        }
+        put_captures(
+            self.registers,
+            call.base() + usize::from(self.code.facts(function).parameters),
+            state,
+        );
+        drop(native);
+        self.registers.put_empty(start, Value::Object(object));
+        self.fill_window(position, function, call, false)
     }
 
     #[inline(never)]
@@ -325,13 +366,7 @@ impl Machine<'_> {
         if arg_send.is_some() {
             self.registers.put_empty(first, arg_value);
         }
-        let captures_base = first + facts.parameters as usize;
-        for (index, value) in state.captures.iter().enumerate() {
-            if let Some(value) = value {
-                self.registers
-                    .put_empty(captures_base + index, crate::fast::duplicate(value));
-            }
-        }
+        put_captures(self.registers, first + facts.parameters as usize, state);
         drop(native);
         self.registers.put_empty(start, Value::Object(object));
         self.publish(after_ip);
@@ -350,7 +385,8 @@ impl Machine<'_> {
     /// `FetchThis` and `ThisOrNull` in a frame that has `$this`. Without
     /// one, `FetchThis` throws, which the general path does.
     #[inline(never)]
-    pub(crate) fn fetch_this(&mut self, position: Position, destination: Reg) -> Step {
+    pub(crate) fn fetch_this(&mut self, position: &Position, destination: Reg) -> Step {
+        let position = *position;
         let frame = position.frame;
         if frame.kind() == CallKind::Function {
             return Step::Slow;

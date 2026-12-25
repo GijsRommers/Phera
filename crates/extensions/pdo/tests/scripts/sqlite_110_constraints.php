@@ -1,0 +1,28 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+$p->exec('CREATE TABLE c(a UNIQUE NOT NULL, b CHECK(b>0))');
+$s = $p->prepare('INSERT INTO c VALUES(?,?)');
+t(fn() => $s->execute([1, 1]));
+t(fn() => $s->execute([1, 1]));
+t(fn() => $s->execute([null, 1]));
+t(fn() => $s->execute([2, -1]));
+t(fn() => $s->errorInfo());
+t(fn() => $s->execute([2, 2]));
+$p->beginTransaction();
+t(fn() => $s->execute([3, 3]));
+t(fn() => $s->execute([3, 3]));
+t(fn() => $p->inTransaction());
+t(fn() => $p->commit());
+t(fn() => $p->exec("INSERT OR ROLLBACK INTO c VALUES(1,1)"));
+$p->beginTransaction();
+t(fn() => $p->exec("INSERT OR ROLLBACK INTO c VALUES(1,1)"));
+t(fn() => $p->inTransaction());
+t(fn() => $p->commit());
+$p->setAttribute(1002, true);
+t(fn() => $s->execute([1, 1]));
+t(fn() => $s->errorInfo());
+$p->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+var_dump($s->execute([1, 1]), $s->errorCode());
+$p->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_WARNING);
+var_dump($s->execute([1, 1]));

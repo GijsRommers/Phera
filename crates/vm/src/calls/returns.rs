@@ -5,6 +5,7 @@ use phera_extension_api::NativeError;
 use phera_value::Value;
 
 use crate::calls::frame_extras::IssetEntry;
+use crate::calls::native_loop_steps::LoopTurn;
 use crate::{Vm, destructors::is_thrown, dispatch::DispatchResult};
 
 /// Cold return variants keep handler futures out of the ordinary instruction dispatcher.
@@ -227,6 +228,7 @@ impl Vm {
                 .ok_or_else(|| internal_error!("include return without frame"))?;
         }
         let mut then_get = None;
+        let mut then_offset = None;
         let property_hook = if frame.has_extras() {
             let take_hook = frame.destination().is_none() && self.call_stack.depth() > stop + 1;
             let extras = self.call_stack.current_extras_mut();
@@ -240,6 +242,10 @@ impl Vm {
                 IssetEntry::Isset => value = crate::calls::fast_calls::isset_result(value),
                 IssetEntry::Empty | IssetEntry::Coalesce if !phera_value::to_bool(&value) => {
                     value = Value::Null;
+                }
+                // `offsetExists`: `offsetGet` of the same object follows.
+                IssetEntry::Empty | IssetEntry::Coalesce if extras.offset.is_some() => {
+                    then_offset = extras.offset.take();
                 }
                 IssetEntry::Empty | IssetEntry::Coalesce => {
                     let kept = usize::from(isset == IssetEntry::Empty).min(guards);
@@ -272,6 +278,11 @@ impl Vm {
         } else {
             None
         };
+        let then_offset =
+            then_offset.and_then(|offset| match self.registers.stored_at(frame.start()) {
+                Some(Some(Value::Object(this))) => Some((this.clone(), offset)),
+                _ => None,
+            });
         self.call_stack.pop_for_return();
         self.call_stack.abandon_calls_from(frame.start());
         if frame.has_iterators() {
@@ -291,8 +302,12 @@ impl Vm {
             then_get = None;
         }
         if frame.returns_to_native_loop() {
-            self.resume_native_loop(value)?;
-            return Ok(None);
+            self.continue_native_loop(LoopTurn::Returned(value))?;
+            // Without a frame above `stop` the built-in is done, and compiled
+            // code made the call (`crate::aot2::calls`): the frame on top is
+            // that code's, and not the interpreter's to run.
+            let done = self.call_stack.depth() <= stop && !self.native_loop_waits();
+            return Ok(done.then_some(Value::Null));
         }
         if self.call_stack.depth() == stop {
             return Ok(Some(value));
@@ -306,6 +321,19 @@ impl Vm {
                     return Ok(None);
                 }
                 self.pop_property_guards(kept);
+            }
+            if let Some((object, offset)) = then_offset {
+                value = Value::Null;
+                if let Some(class) = self.classes.for_object(&object)
+                    && let Some(function) = crate::classes::offsets::plain_offset_method(
+                        &self.code,
+                        &class,
+                        crate::classes::operations::NativeDimension::Get,
+                    )
+                {
+                    self.enter_offset_get(function, object, offset, destination)?;
+                    return Ok(None);
+                }
             }
             self.set(destination, value);
         } else if let Some(continuation) = property_hook {

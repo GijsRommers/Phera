@@ -33,7 +33,7 @@ impl Vm {
         }
         // Named arguments may leave a required parameter open below the last
         // one passed. PHP reports that gap before it checks any type.
-        let passed = (call.sent as usize).min(function.parameters.len());
+        let passed = (call.counted as usize).min(function.parameters.len());
         for (index, parameter) in function.parameters[..passed].iter().enumerate() {
             if !parameter.has_default
                 && !parameter.variadic
@@ -80,7 +80,13 @@ impl Vm {
     ) -> Result<(), NativeError> {
         let mut values = PhpArray::new();
         let mut failure = None;
-        for offset in index..call.sent as usize {
+        // The names follow the positions, also when an unpacked list with
+        // positions came after one with names.
+        let name_of = |offset: usize| extra_named.iter().find(|(slot, _)| *slot == offset);
+        let order = (index..call.sent as usize)
+            .filter(|&offset| extra_named.is_empty() || name_of(offset).is_none())
+            .chain(extra_named.iter().map(|&(slot, _)| slot));
+        for offset in order {
             let value = self.registers.one(slots.slot(offset)).as_slice()[0]
                 .clone()
                 .unwrap_or_default();
@@ -89,10 +95,7 @@ impl Vm {
             } else {
                 Ok(value.clone())
             };
-            let key = extra_named
-                .iter()
-                .find(|(slot, _)| *slot == offset)
-                .map(|(_, name)| ArrayKey::String(name.clone()));
+            let key = name_of(offset).map(|(_, name)| ArrayKey::String(name.clone()));
             let stored = checked.as_ref().unwrap_or(&value).clone();
             match key {
                 Some(key) => {
@@ -186,7 +189,7 @@ impl Vm {
         // PHP prints it as a C string, and the name of a closure of an
         // anonymous class has a NUL in it.
         let name = name.split('\0').next().unwrap_or_default();
-        let supplied = call.sent;
+        let supplied = call.counted;
         let function = self.code.function(entry);
         let required = function
             .parameters
@@ -212,35 +215,19 @@ impl Vm {
     }
 
     /// How the call passed its arguments, when the frame must remember it:
-    /// fewer or more arguments than parameters, named variadic entries, or a
-    /// variadic function that reads `func_get_args()`, which gets a copy of
-    /// the original arguments above the window.
-    pub(crate) fn save_window_arguments(
-        &mut self,
+    /// fewer or more arguments than parameters, or named variadic entries.
+    pub(crate) fn window_argument_facts(
+        &self,
         function: FunctionIndex,
         call: &PreparedCall,
-        slots: ArgumentSlots,
     ) -> Option<ArgumentFacts> {
-        let body = self.code.function(function);
-        let parameters = body.parameters.len();
+        let parameters = self.code.function(function).parameters.len();
         let (supplied, counted) = (call.sent as usize, call.counted as usize);
-        let mut facts = ArgumentFacts {
+        let facts = ArgumentFacts {
             supplied: (supplied != parameters).then_some(supplied),
             count: (counted != parameters).then_some(counted),
             extra: supplied.saturating_sub(parameters),
-            saved: None,
         };
-        if body.observes_arguments && body.argument_layout != ArgumentLayout::Fixed {
-            let base = self.registers.len();
-            self.registers.grow_to(base + counted);
-            for index in 0..counted {
-                if let Some(value) = self.registers.one(slots.slot(index)).as_slice()[0].clone() {
-                    self.registers.put_empty(base + index, value);
-                }
-            }
-            facts.saved = Some(base);
-        }
-        let needed = facts.supplied.is_some() || facts.count.is_some() || facts.saved.is_some();
-        needed.then_some(facts)
+        (facts.supplied.is_some() || facts.count.is_some()).then_some(facts)
     }
 }

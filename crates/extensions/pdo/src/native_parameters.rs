@@ -2,7 +2,7 @@
 
 use crate::dsn::DriverName;
 use crate::errors::DbError;
-use crate::parameters::{Binding, Registered};
+use crate::parameters::{Binding, Key, Registered};
 use crate::placeholders::{Parameter, Sql};
 
 pub fn ordered<'a>(
@@ -14,7 +14,7 @@ pub fn ordered<'a>(
     // Native $n tokens are left for PostgreSQL and do not create a PDO parameter map.
     if driver == DriverName::Postgres && sql.parameters.is_empty() {
         for key in bindings.keys() {
-            if key.parse::<usize>().is_err() {
+            if key.index().is_none() {
                 return Err(DbError::parameter(&format!(":{key}")));
             }
         }
@@ -27,7 +27,7 @@ pub fn ordered<'a>(
     for key in bindings.keys() {
         if !valid_key(sql, key) {
             let detail = match driver {
-                DriverName::Postgres if key.parse::<usize>().is_err() => format!(":{key}"),
+                DriverName::Postgres if key.index().is_none() => format!(":{key}"),
                 DriverName::Mysql if !named => String::new(),
                 _ => "parameter was not defined".into(),
             };
@@ -37,10 +37,10 @@ pub fn ordered<'a>(
     let mut ordered = Vec::with_capacity(bindings.len());
     for (index, parameter) in sql.parameters.iter().enumerate() {
         let binding = match parameter {
-            Parameter::Name(name) => bindings.get(name),
+            Parameter::Name(name) => bindings.get(&Key::named(name)),
             Parameter::Position(_) => None,
         }
-        .or_else(|| bindings.get(&index.to_string()));
+        .or_else(|| bindings.get(&Key::Position(index)));
         let Some(binding) = binding else {
             if driver == DriverName::Postgres {
                 continue;
@@ -58,14 +58,11 @@ pub fn ordered<'a>(
     Ok(ordered)
 }
 
-pub fn valid_key(sql: &Sql, key: &str) -> bool {
-    if let Ok(index) = key.parse::<usize>()
-        && index < sql.parameters.len()
-        && (key == "0" || matches!(key.as_bytes().first(), Some(b'1'..=b'9')))
-    {
+pub fn valid_key(sql: &Sql, key: &Key) -> bool {
+    if matches!(key, Key::Position(index) if *index < sql.parameters.len()) {
         return true;
     }
     sql.parameters
         .iter()
-        .any(|parameter| matches!(parameter, Parameter::Name(name) if name == key))
+        .any(|parameter| matches!(parameter, Parameter::Name(name) if Key::named(name) == *key))
 }

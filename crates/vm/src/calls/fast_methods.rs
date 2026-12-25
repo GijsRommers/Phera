@@ -24,6 +24,7 @@ use phera_bytecode::{
 use phera_value::{Object, SlotRead, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::fast_property_elements::FastKey;
 use crate::calls::frame::Frame;
 use crate::calls::native_signature::{direct_site, site_outcome};
 use crate::calls::php_windows::push_php_call;
@@ -137,10 +138,11 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn prepare_method<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         receiver: Reg,
         name: NameId,
     ) -> Step {
+        let position = *position;
         let slot = position.frame.base() + receiver.index();
         let operand = self.registers.one(slot);
         let object = match operand.as_slice() {
@@ -236,11 +238,12 @@ impl Machine<'_> {
     #[inline(never)]
     pub(crate) fn call_method<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         site_id: MethodSiteId,
         destination: Reg,
         work: &mut usize,
     ) -> Step {
+        let position = *position;
         let tables = self.method_sites_of(position.frame.function);
         let scope_index = self.caller_scope_index(position);
         let (method_sites, site_arguments, site_records) =
@@ -591,10 +594,15 @@ impl Machine<'_> {
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
         }
-        let key = self.array_key_ref(position, key)?;
-        let ty = match key {
-            super::fast_property_elements::FastKey::Int(_) => TypeMask::INT,
-            _ => TypeMask::STRING,
+        // The parameter's type decides, so a bool is not yet the key 0 or 1.
+        let argument = self
+            .registers
+            .value_at(position.frame.base() + key.index())?;
+        let (key, ty) = match argument {
+            Value::Int(integer) => (FastKey::Int(*integer), TypeMask::INT),
+            Value::InternedStr(string) => (FastKey::Interned(string), TypeMask::STRING),
+            Value::String(string) => (FastKey::Str(string), TypeMask::STRING),
+            _ => return None,
         };
         if !accepts.intersects(ty) {
             return None;
@@ -937,6 +945,10 @@ impl Machine<'_> {
                     scope: self.caller_scope_index(position),
                     outcome,
                 });
+                cache.note_classes(
+                    self.classes,
+                    std::iter::once(class.index).chain(self.caller_scope_index(position)),
+                );
             }
             outcome
         };
@@ -1083,7 +1095,13 @@ impl Machine<'_> {
             .unit_name_key(position.frame.function, site.method);
         let table = self.classes.method_table(class);
         let Some(packed) = table.get(key) else {
-            return self.resolve_magic_call_site(position, key, class);
+            return crate::classes::magic::missing_method_site(
+                self.code,
+                self.classes,
+                class,
+                self.caller_scope(position),
+                key,
+            );
         };
         if packed.is_abstract() || packed.is_static() {
             return SiteOutcome::Vm;
@@ -1346,7 +1364,7 @@ impl Machine<'_> {
         if !direct {
             return Step::Done(after.ip - 1);
         }
-        match self.enter_prepared::<true>(after, destination) {
+        match self.enter_prepared::<true>(&after, destination) {
             Step::Slow => Step::Done(after.ip - 1),
             step => step,
         }
@@ -1423,40 +1441,6 @@ impl Machine<'_> {
             return Step::Yield;
         }
         Step::Switched(0)
-    }
-
-    /// Resolves a missing method on `class` to `SiteOutcome::MagicCall` when
-    /// `class` has a plain public PHP `__call($name, $arguments)` handler and
-    /// no private method in the caller's scope shadows it.
-    #[cold]
-    #[inline(never)]
-    fn resolve_magic_call_site(
-        &self,
-        position: Position,
-        key: NameKey,
-        class: &Class,
-    ) -> SiteOutcome {
-        if class.name == phera_extension_api::serialization::INCOMPLETE_CLASS
-            || class
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.forward_method)
-                .is_some()
-        {
-            return SiteOutcome::Vm;
-        }
-        if let Some(scope) = self.caller_scope(position)
-            && self.classes.method_table(scope).private(key).is_some()
-        {
-            return SiteOutcome::Vm;
-        }
-        let Some(magic) = class.magic.as_deref().and_then(|magic| magic.call.as_ref()) else {
-            return SiteOutcome::Vm;
-        };
-        let Some(function) = crate::classes::magic::plain_handler(self.code, magic) else {
-            return SiteOutcome::Vm;
-        };
-        SiteOutcome::MagicCall(function)
     }
 
     /// Collapse a missing method, its positional sends and Call into the
@@ -1855,10 +1839,11 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn prepare_static<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         symbols: (SymbolId, SymbolId),
         binding: ClassBinding,
     ) -> Step {
+        let position = *position;
         if position.frame.kind() != CallKind::Closure
             && let Some(cached) = self.known_static_call(position)
         {
@@ -2129,6 +2114,10 @@ impl Machine<'_> {
                 },
             };
             cache.remember_static_site(at, site);
+            cache.note_classes(
+                self.classes,
+                std::iter::once(class_index).chain(scope.map(|scope| scope.index)),
+            );
         }
         // A call with `$this` takes its called class from `$this`; only a
         // static call needs it worked out here.

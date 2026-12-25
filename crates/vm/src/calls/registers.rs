@@ -221,6 +221,17 @@ impl Registers {
             self.truncate(start);
         }
     }
+    /// Empties a window from `base` for the frame's next call, `GUARDED`
+    /// where a value can have a destructor (see
+    /// [`Registers::release_frame`]).
+    #[inline]
+    pub(super) fn release_locals<const GUARDED: bool>(&mut self, ids: &ObjectIds, base: usize) {
+        if GUARDED {
+            self.release_frame(ids, base, base);
+        } else {
+            self.truncate(base);
+        }
+    }
     /// The same where a value can have a destructor: what comes after it
     /// waits until that has run, as PHP releases it then
     /// ([`phera_value::Unreleased`]).
@@ -427,6 +438,8 @@ impl Registers {
             Value::Int(n) => Some(FastKey::Int(*n)),
             Value::InternedStr(s) => Some(FastKey::Interned(s)),
             Value::String(s) => Some(FastKey::Str(s)),
+            // `$array[end($stack)]` of an empty stack: 0 or 1, without a word.
+            Value::Boolean(flag) => Some(FastKey::Int(i64::from(flag.get()))),
             _ => None,
         }
     }
