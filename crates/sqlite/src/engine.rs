@@ -13,9 +13,10 @@
 //!
 //! SQLite's cursors cannot move to another thread, so they start again there
 //! and pass the rows they had. They find the same rows: a transaction around
-//! the move keeps SQLite's view of the file, a statement with `random()` or a
-//! write never starts on the worker, and nothing writes there while a cursor
-//! is open.
+//! the move keeps SQLite's view of the file, nothing writes on the worker
+//! while a cursor is open, and only a cursor whose program repeats itself
+//! (`shape`) stays open there. Any other one, like that of a view with
+//! `random()`, runs on a thread from its first row and never moves.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -113,9 +114,14 @@ pub(crate) struct Book {
     pub unread: bool,
     /// Another number for each schema that was seen.
     schema: u64,
-    /// Whether the schema has virtual tables, once that is known. Their code
-    /// does not count SQLite's instructions.
-    has_virtual: Option<bool>,
+    /// How often SQLite's compiled statements expired. SQLite makes a setting
+    /// when it compiles it, so one that was prepared before is then made
+    /// again when it runs. After its own run it always is.
+    expired: u64,
+    /// Once that is known.
+    hidden: Option<Hidden>,
+    /// Whether something in the schema can ask for `changes()`.
+    asks_changes: Option<bool>,
     /// Whether another database was attached.
     has_attached: bool,
     /// Whether an open transaction is not the script's: see `guard`.
@@ -184,17 +190,29 @@ impl Written {
     }
 }
 
-/// The settings that a session made, to be made or undone for the next one.
+/// The settings that a session changed, with what they were before it. What
+/// they are now is for SQLite to say: any other text can change them too.
 #[derive(Default)]
 pub(crate) struct Settings {
-    made: Vec<Made>,
+    made: Vec<(&'static str, i64)>,
     /// Made by the session before, and not by this one yet.
-    inherited: Vec<Made>,
+    inherited: Vec<(&'static str, i64)>,
 }
 
-struct Made {
-    setting: Setting,
-    before: i64,
+/// What the schema has that does not show in the text of a query.
+#[derive(Clone, Copy)]
+struct Hidden {
+    /// Virtual tables, whose code does not count SQLite's instructions.
+    virtuals: bool,
+    /// Views, which can call a function.
+    views: bool,
+}
+
+impl Hidden {
+    const ALL: Self = Self {
+        virtuals: true,
+        views: true,
+    };
 }
 
 struct Live {
@@ -245,7 +263,9 @@ impl Luggage {
                 compiled: HashMap::default(),
                 unread: !private,
                 schema: 0,
-                has_virtual: None,
+                expired: 0,
+                hidden: None,
+                asks_changes: None,
                 has_attached: false,
                 guarded: false,
                 written: Written::default(),
@@ -285,7 +305,8 @@ impl Book {
         connection.flush_prepared_statement_cache();
         self.compiled.clear();
         self.schema += 1;
-        self.has_virtual = None;
+        self.hidden = None;
+        self.asks_changes = None;
     }
 }
 
@@ -499,10 +520,16 @@ impl Engine {
         if home && first {
             return None;
         }
-        if !matches!(text.class, Class::Setting(_)) {
+        let compiled = if let Class::Setting(setting) = &text.class {
+            self.apply(setting, sql, home)?.map(|()| {
+                let compiled = Compiled::new(sql.into(), None, text, None, self.book.schema);
+                compiled.set_made(Some(self.book.expired));
+                Arc::new(compiled)
+            })
+        } else {
             self.undo_settings();
-        }
-        let compiled = self.compile(sql, text, home);
+            self.compile(sql, text, home)
+        };
         match &compiled {
             Err(error) if home && self.must_wait(error) => return None,
             // SQLite looks at the schema again before it gives an error.
@@ -533,21 +560,6 @@ impl Engine {
     }
 
     fn compile(&mut self, sql: &str, text: sql::Text, home: bool) -> Result<Arc<Compiled>, Error> {
-        if let Class::Setting(setting) = &text.class {
-            return match self.apply(setting, sql, home) {
-                Some(made) => made,
-                None => Err(Error::busy()),
-            }
-            .map(|()| {
-                Arc::new(Compiled::new(
-                    sql.into(),
-                    None,
-                    text,
-                    None,
-                    self.book.schema,
-                ))
-            });
-        }
         if text.class == Class::Timeout {
             self.show_timeout();
         }
@@ -583,17 +595,22 @@ impl Engine {
         home: bool,
     ) -> Result<Walked, Batch> {
         if let Class::Setting(setting) = &compiled.class {
-            return match self.apply(setting, &compiled.sql, home) {
-                Some(made) => {
-                    let mut walked = match made {
-                        Ok(()) => Walked::done(batch),
-                        Err(error) => Walked::failed(error, batch),
-                    };
-                    walked.changes = self.connection.changes();
-                    Ok(walked)
+            let made = if compiled.is_made(self.book.expired) {
+                Ok(())
+            } else {
+                match self.apply(setting, &compiled.sql, home) {
+                    Some(made) => made,
+                    None => return Err(batch),
                 }
-                None => Err(batch),
             };
+            compiled.set_made(None);
+            self.book.expired += u64::from(sql::expires(setting.name));
+            let mut walked = match made {
+                Ok(()) => Walked::done(batch),
+                Err(error) => Walked::failed(error, batch),
+            };
+            walked.changes = self.connection.changes();
+            return Ok(walked);
         }
         self.undo_settings();
         if home && !self.may_start(compiled, bound) {
@@ -630,6 +647,19 @@ impl Engine {
                 walked.batch.clear();
                 return Err(walked.batch);
             }
+        }
+        if home
+            && compiled.class == Class::Read
+            && matches!(walked.outcome, Outcome::Paused)
+            && !self.can_stay(
+                compiled,
+                walked.recompiled.is_some() && description.is_some(),
+            )
+        {
+            // Nobody saw its first row, so a thread can take another one.
+            compiled.set_slow();
+            walked.batch.clear();
+            return Err(walked.batch);
         }
         if compiled.class == Class::Timeout {
             self.hide_timeout(home);
@@ -671,6 +701,22 @@ impl Engine {
         Ok(walked)
     }
 
+    /// Whether a query that stopped at a row can stay on the worker: a
+    /// thread that needs the connection has to find its other rows again.
+    fn can_stay(&mut self, compiled: &Compiled, is_changed: bool) -> bool {
+        if is_changed {
+            // Another process may have put a view in the place of a table.
+            self.forget();
+        }
+        // Without a function there is nothing to ask SQLite.
+        let hidden = self.hidden();
+        if !compiled.calls && !hidden.views && !hidden.virtuals {
+            return true;
+        }
+        self.book.budget.begin(Limit::None);
+        compiled.shape(&self.connection, self.book.schema).repeats
+    }
+
     /// The next steps of a statement. The rows until then come back if the
     /// next one could take long.
     fn step(&mut self, key: u64, want: Want, batch: Batch, home: bool) -> Result<Walked, Batch> {
@@ -682,6 +728,7 @@ impl Engine {
             return Err(batch);
         }
         // Only a cursor that may be stopped needs a transaction around it.
+        self.book.budget.begin(Limit::None);
         let limit = if !home || live.compiled.ends_soon(&self.connection, self.book.schema) {
             Limit::None
         } else if self.guard().is_ok() {
@@ -744,8 +791,8 @@ impl Engine {
         match compiled.class {
             Class::Read => {
                 !compiled.is_slow()
-                    && !compiled.unsteady
-                    && !(compiled.has_from && self.has_virtual())
+                    && !compiled.lists
+                    && !(compiled.has_from && self.hidden().virtuals)
                     && !(compiled.counts && self.has_many_pages())
             }
             Class::Inspect | Class::Timeout => true,
@@ -761,29 +808,54 @@ impl Engine {
             }
             Class::Write => {
                 quiet
-                    && !compiled.unsteady
                     && !self.book.has_attached
                     && (self.book.private || !self.connection.is_autocommit())
                     && compiled.description.columns.is_empty()
+                    && !(compiled.asks_changes || self.schema_asks_changes())
                     && self.has_room(compiled, bound)
             }
             Class::Setting(_) | Class::Pragma | Class::Other => false,
         }
     }
 
-    fn has_virtual(&mut self) -> bool {
-        if self.book.has_attached {
-            return true;
-        }
-        if let Some(known) = self.book.has_virtual {
+    fn hidden(&mut self) -> Hidden {
+        if let Some(known) = self.book.hidden {
             return known;
         }
-        let known = self.number(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema \
-             WHERE type = 'table' AND rootpage = 0)",
-        );
-        self.book.has_virtual = known.map(|found| found != 0);
-        known != Some(0)
+        let virtuals = "max(type = 'table' AND rootpage = 0)";
+        let known = if self.book.has_attached {
+            Hidden::ALL
+        } else {
+            Hidden {
+                virtuals: self.schema_has(virtuals),
+                views: self.schema_has("max(type = 'view')"),
+            }
+        };
+        self.book.hidden = Some(known);
+        known
+    }
+
+    /// Whether this is true of the tables and views, or SQLite cannot tell.
+    fn schema_has(&self, what: &str) -> bool {
+        let has = |table: &str| {
+            let sql = format!("SELECT coalesce({what}, 0) FROM {table}");
+            self.number(&sql) != Some(0)
+        };
+        // Reading it would open the temporary database.
+        let has_temporary = self.connection.is_readonly("temp").is_ok();
+        has("sqlite_schema") || has_temporary && has("sqlite_temp_schema")
+    }
+
+    /// Whether a view, a trigger or a default value can ask how many rows the
+    /// last statement changed. A question for the shape of a statement that
+    /// writes would change the answer. The function has no other name.
+    fn schema_asks_changes(&mut self) -> bool {
+        if let Some(known) = self.book.asks_changes {
+            return known;
+        }
+        let known = self.schema_has("max(instr(lower(sql), 'changes') > 0)");
+        self.book.asks_changes = Some(known);
+        known
     }
 
     fn has_many_pages(&self) -> bool {
@@ -908,6 +980,7 @@ impl Engine {
                 self.book.clean = false;
                 self.book.written.add_unknown();
                 self.book.has_attached |= compiled.located.is_some();
+                self.book.expired += u64::from(sql::expires(&compiled.sql));
                 self.forget();
                 if compiled.class == Class::Pragma {
                     self.read_timeout();
@@ -1000,28 +1073,22 @@ impl Engine {
             self.book.unread = false;
         }
         self.read_timeout();
+        self.book.expired += u64::from(sql::expires(sql));
         self.forget();
         self.settle();
         result.map(|()| self.connection.changes())
     }
 
     /// Makes a setting, which SQLite does while it compiles the statement.
-    /// `None` if it could take long.
+    /// `None` if it could take long. SQLite forgets its compiled statements
+    /// then, so it does nothing if the setting is like that now.
     fn apply(&mut self, setting: &Setting, sql: &str, home: bool) -> Option<Result<(), Error>> {
         let name = setting.name;
-        let settings = &mut self.book.settings;
-        let is_now = |made: &&Made| made.setting.name == name;
-        if let Some(made) = settings.made.iter().rev().find(is_now) {
-            if made.setting == *setting {
-                return Some(Ok(()));
-            }
-        } else if let Some(place) = settings
-            .inherited
-            .iter()
-            .position(|made| made.setting == *setting)
-        {
-            let made = settings.inherited.remove(place);
-            settings.made.push(made);
+        let now = self.read_setting(name);
+        // SQLite ignores some of them inside a transaction.
+        let can_set = now.is_some() && !self.in_transaction();
+        if can_set && now == setting.number() {
+            self.remember(name, now);
             return Some(Ok(()));
         }
         let quiet = self.live.is_empty() && self.connection.is_autocommit();
@@ -1030,7 +1097,6 @@ impl Engine {
         }
         self.unguard();
         self.book.budget.begin(Limit::None);
-        let before = self.read_setting(name);
         let made = self.connection.execute_batch(sql).map_err(Error::from);
         if let Err(error) = &made
             && home
@@ -1039,29 +1105,33 @@ impl Engine {
             return None;
         }
         self.book.written.room = None;
-        // SQLite forgets its statements after a setting.
         self.forget();
-        match before {
-            // SQLite ignores some of them inside a transaction.
-            Some(before) if self.connection.is_autocommit() => {
-                let settings = &mut self.book.settings;
-                // The first of the sessions knows what it was.
-                let first = settings
-                    .inherited
-                    .iter()
-                    .position(|made| made.setting.name == name)
-                    .map(|place| settings.inherited.remove(place).before);
-                settings.made.push(Made {
-                    setting: setting.clone(),
-                    before: first.unwrap_or(before),
-                });
-            }
-            _ => {
-                self.book.clean = false;
-                self.book.settings.made.clear();
-            }
+        if can_set {
+            self.remember(name, now);
+        } else {
+            self.book.clean = false;
         }
         Some(made)
+    }
+
+    /// Notes what a setting was before this session, and the ones before it
+    /// that left theirs.
+    fn remember(&mut self, name: &'static str, before: Option<i64>) {
+        let settings = &mut self.book.settings;
+        if settings.made.iter().any(|(made, _)| *made == name) {
+            return;
+        }
+        let inherited = settings
+            .inherited
+            .iter()
+            .position(|(made, _)| *made == name);
+        let before = inherited
+            .map(|place| settings.inherited.remove(place).1)
+            .or(before);
+        match before {
+            Some(before) => settings.made.push((name, before)),
+            None => self.book.clean = false,
+        }
     }
 
     /// Changes `PDO::ATTR_TIMEOUT`.
@@ -1103,18 +1173,17 @@ impl Engine {
 
     /// Undoes what the session before set and this one did not.
     fn undo_settings(&mut self) {
-        while let Some(made) = self.book.settings.inherited.pop() {
-            self.undo(&made);
+        while let Some((name, before)) = self.book.settings.inherited.pop() {
+            if self.read_setting(name) == Some(before) {
+                continue;
+            }
+            let undone = self
+                .connection
+                .execute_batch(&format!("PRAGMA {name} = {before}"));
+            self.book.clean &= undone.is_ok();
+            self.book.written.room = None;
+            self.forget();
         }
-    }
-
-    fn undo(&mut self, made: &Made) {
-        let undone = self
-            .connection
-            .execute_batch(&format!("PRAGMA {} = {}", made.setting.name, made.before));
-        self.book.clean &= undone.is_ok();
-        self.book.written.room = None;
-        self.forget();
     }
 
     fn forget(&mut self) {
@@ -1157,18 +1226,7 @@ impl Engine {
 impl Settings {
     /// Leaves the settings for the next session.
     pub fn hand_over(&mut self) {
-        for made in std::mem::take(&mut self.made) {
-            let name = made.setting.name;
-            // The last one of each counts, with what was before the first.
-            match self
-                .inherited
-                .iter_mut()
-                .find(|other| other.setting.name == name)
-            {
-                Some(other) => other.setting = made.setting,
-                None => self.inherited.push(made),
-            }
-        }
+        self.inherited.append(&mut self.made);
     }
 }
 

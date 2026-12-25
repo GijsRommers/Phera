@@ -2,10 +2,11 @@
 //!
 //! ```sql
 //! SELECT name FROM users WHERE id = ?   -- on the PHP worker, within a budget
-//! PRAGMA foreign_keys = 1               -- on the PHP worker, once per connection
+//! PRAGMA foreign_keys = 1               -- on the PHP worker, if it changes something
 //! ALTER TABLE users ADD COLUMN age      -- on a thread
 //! ```
 
+use crate::shape::PURE;
 use crate::tokens::{Kind, first_statement_end, tokens};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +52,38 @@ pub(crate) fn begins_later(sql: &str) -> bool {
 pub(crate) struct Setting {
     pub name: &'static str,
     pub value: String,
+}
+
+impl Setting {
+    /// What SQLite answers when it is asked for the setting afterwards, if
+    /// that is certain.
+    pub fn number(&self) -> Option<i64> {
+        let value = self.value.as_str();
+        match (self.name, value) {
+            ("cache_size", _) => value.parse::<i32>().ok().map(i64::from),
+            ("temp_store", "file") => Some(1),
+            ("temp_store", "memory") => Some(2),
+            ("temp_store", "0" | "1" | "2") => value.parse().ok(),
+            ("temp_store", _) => None,
+            (_, "0" | "off" | "no" | "false") => Some(0),
+            (_, "1" | "on" | "yes" | "true") => Some(1),
+            ("synchronous", "2" | "full") => Some(2),
+            ("synchronous", "3" | "extra") => Some(3),
+            ("synchronous", "normal") => Some(1),
+            _ => None,
+        }
+    }
+}
+
+/// Whether SQLite may compile every statement again after this text.
+pub(crate) fn expires(sql: &str) -> bool {
+    [&b"foreign_keys"[..], b"recursive_triggers"]
+        .iter()
+        .any(|name| {
+            sql.as_bytes()
+                .windows(name.len())
+                .any(|part| part.eq_ignore_ascii_case(name))
+        })
 }
 
 /// The settings that SQLite applies while it compiles them, without a row.
@@ -104,10 +137,77 @@ pub(crate) struct Text {
     /// Whether one step can be long without SQLite counting instructions:
     /// `count(*)` visits every page of a table.
     pub counts: bool,
-    /// Whether it can give other rows when it runs again: `random()`, or
-    /// asks how many rows the last statement changed: `changes()`.
-    pub unsteady: bool,
+    /// The same for the pages of a file and the lists of a pragma.
+    pub lists: bool,
+    /// Whether it can ask how many rows the last statement changed.
+    pub asks_changes: bool,
+    /// Whether it can call a function that is not in `shape::PURE`. One in a
+    /// view does not show here.
+    pub calls: bool,
     pub has_from: bool,
+}
+
+/// The words that can stand before a parenthesis without a call.
+const BEFORE_LIST: &[&str] = &[
+    "all",
+    "and",
+    "as",
+    "between",
+    "by",
+    "case",
+    "distinct",
+    "else",
+    "except",
+    "exists",
+    "from",
+    "having",
+    "in",
+    "intersect",
+    "is",
+    "join",
+    "limit",
+    "not",
+    "offset",
+    "on",
+    "or",
+    "over",
+    "select",
+    "then",
+    "union",
+    "using",
+    "values",
+    "when",
+    "where",
+];
+
+/// Whether what stands before a parenthesis can be the name of a function
+/// that depends on more than its arguments. After a quote or a comment it can.
+fn calls(before: &[u8]) -> bool {
+    let before = before.trim_ascii_end();
+    let length = before
+        .iter()
+        .rev()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+        .count();
+    let word = &before[before.len() - length..];
+    if word.is_empty() {
+        return !matches!(
+            before.last(),
+            None | Some(b'(' | b',' | b'=' | b'<' | b'>' | b'+' | b'-' | b'*' | b'|' | b'%')
+        );
+    }
+    let mut lower = [0; 24];
+    let Some(lower) = lower.get_mut(..word.len()) else {
+        return true;
+    };
+    lower.copy_from_slice(word);
+    lower.make_ascii_lowercase();
+    let known = |names: &[&str]| {
+        names
+            .binary_search_by(|name| name.as_bytes().cmp(lower))
+            .is_ok()
+    };
+    !known(BEFORE_LIST) && !known(PURE)
 }
 
 pub(crate) fn read(sql: &str) -> Text {
@@ -130,7 +230,9 @@ pub(crate) fn read(sql: &str) -> Text {
         class: class(&sql[start..]),
         whole: whole && !sql[..start].contains(';'),
         counts: false,
-        unsteady: false,
+        lists: false,
+        asks_changes: false,
+        calls: false,
         has_from: false,
     };
     if matches!(text.class, Class::Read | Class::Write) {
@@ -141,15 +243,18 @@ pub(crate) fn read(sql: &str) -> Text {
                     .is_some_and(|part| part.eq_ignore_ascii_case(word.as_bytes()))
             };
             match byte | 0x20 {
+                b'(' => text.calls = text.calls || calls(&bytes[..place]),
+                // The end of a comment can look like a keyword.
+                b'-' => text.calls |= starts("--"),
                 b'c' => {
-                    text.unsteady |= starts("changes");
+                    text.calls |= starts("current_");
+                    text.asks_changes |= starts("changes");
                     text.counts |= starts("count")
                         && !bytes.get(place + 5).is_some_and(u8::is_ascii_alphanumeric);
                 }
-                b'd' => text.unsteady |= starts("dbstat"),
+                b'd' => text.lists |= starts("dbstat"),
                 b'f' => text.has_from |= starts("from"),
-                b'p' => text.unsteady |= starts("pragma_"),
-                b'r' => text.unsteady |= starts("random"),
+                b'p' => text.lists |= starts("pragma_"),
                 _ => {}
             }
         }
@@ -274,10 +379,32 @@ mod tests {
 
     #[test]
     fn a_read_tells_what_it_uses() {
-        let text = read("SELECT COUNT(*) FROM t ORDER BY Random()");
-        assert!(text.counts && text.unsteady && text.has_from && text.whole);
+        let text = read("SELECT COUNT(*) FROM dbstat WHERE Changes() > 0");
+        assert!(text.counts && text.lists && text.asks_changes && text.has_from && text.whole);
         let text = read("SELECT name AS country");
-        assert!(!text.counts && !text.unsteady && !text.has_from);
+        assert!(!text.counts && !text.lists && !text.asks_changes && !text.has_from);
+        for (sql, calls) in [
+            (
+                "SELECT * FROM t WHERE a = (1) AND b IN (1, 2) OR (c) = - (2)",
+                false,
+            ),
+            (
+                "SELECT COUNT(*), max (a) FROM t WHERE name LIKE 'a%'",
+                false,
+            ),
+            ("VALUES (1), (2)", false),
+            ("SELECT Random () FROM t", true),
+            ("SELECT \"random\"() FROM t", true),
+            ("SELECT [random] () FROM t", true),
+            ("SELECT random/* in */() FROM t", true),
+            ("SELECT random -- in\n () FROM t", true),
+            ("SELECT date(a) FROM t", true),
+            ("SELECT current_time FROM t", true),
+            ("SELECT a_name_that_is_longer_than_that(a) FROM t", true),
+        ] {
+            assert_eq!(read(sql).calls, calls, "{sql}");
+        }
+        assert!(BEFORE_LIST.is_sorted());
         for (sql, whole) in [
             ("SELECT 1", true),
             ("SELECT ';' ; \n", true),
@@ -285,6 +412,32 @@ mod tests {
             ("SELECT 1; -- done", false),
         ] {
             assert_eq!(read(sql).whole, whole, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_setting_is_known_as_sqlite_reads_it() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        for name in APPLIED.iter().copied() {
+            for value in [
+                "0", "1", "2", "3", "7", "256", "-1", "-2000", "on", "off", "yes", "no", "true",
+                "false", "normal", "full", "extra", "memory", "file", "default", "other",
+            ] {
+                let setting = Setting {
+                    name,
+                    value: value.into(),
+                };
+                let Some(number) = setting.number() else {
+                    continue;
+                };
+                connection
+                    .execute_batch(&format!("PRAGMA {name} = {value}"))
+                    .unwrap();
+                let now: i64 = connection
+                    .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(number, now, "{name} = {value}");
+            }
         }
     }
 }

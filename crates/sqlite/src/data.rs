@@ -527,13 +527,6 @@ impl Error {
         }
     }
 
-    pub(crate) fn busy() -> Self {
-        Self {
-            code: SQLITE_BUSY,
-            message: "database is locked".into(),
-        }
-    }
-
     pub(crate) fn interrupted() -> Self {
         Self {
             code: SQLITE_INTERRUPT,

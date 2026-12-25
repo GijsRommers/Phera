@@ -8,7 +8,7 @@
 //! ```
 
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{CachedStatement, Connection};
@@ -27,7 +27,9 @@ pub(crate) struct Compiled {
     /// See `sql::Text`.
     pub whole: bool,
     pub counts: bool,
-    pub unsteady: bool,
+    pub lists: bool,
+    pub asks_changes: bool,
+    pub calls: bool,
     pub has_from: bool,
     /// Whether the text had no statement at all.
     pub empty: bool,
@@ -37,6 +39,8 @@ pub(crate) struct Compiled {
     slow: AtomicBool,
     /// Whether it gave a row on a PHP worker before.
     used: AtomicBool,
+    /// Of a setting that did not run yet: `Book::expired` when it was made.
+    made: AtomicU64,
     /// The number of the schema that `description` belongs to.
     schema: u64,
     /// What a later schema made of it.
@@ -71,12 +75,15 @@ impl Compiled {
             description: Arc::new(description),
             whole: text.whole,
             counts: text.counts,
-            unsteady: text.unsteady,
+            lists: text.lists,
+            asks_changes: text.asks_changes,
+            calls: text.calls,
             has_from: text.has_from,
             empty,
             located,
             slow: AtomicBool::new(false),
             used: AtomicBool::new(false),
+            made: AtomicU64::new(u64::MAX),
             schema,
             later: Mutex::default(),
         }
@@ -111,16 +118,24 @@ impl Compiled {
         self.slow.store(true, Ordering::Relaxed);
     }
 
+    /// Whether SQLite would still have the setting's statement as it compiled
+    /// it, and not make the setting again.
+    pub fn is_made(&self, expired: u64) -> bool {
+        self.made.load(Ordering::Relaxed) == expired
+    }
+
+    pub fn set_made(&self, expired: Option<u64>) {
+        self.made
+            .store(expired.unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
     /// Whether the rest of a query is a bounded amount of work, like that of
-    /// `SELECT * FROM users WHERE id = ?`. SQLite is asked at the second use,
-    /// and not while someone can still ask for `changes()`.
+    /// `SELECT * FROM users WHERE id = ?`. SQLite is asked at the second use.
     pub fn ends_soon(&self, connection: &Connection, schema: u64) -> bool {
         if let Some(shape) = self.known_shape(schema) {
             return shape.bounded;
         }
-        self.used.swap(true, Ordering::Relaxed)
-            && connection.changes() == 0
-            && self.shape(connection, schema).bounded
+        self.used.swap(true, Ordering::Relaxed) && self.shape(connection, schema).bounded
     }
 
     /// The columns in the schema with this number, if they are known.
@@ -140,8 +155,8 @@ impl Compiled {
         description
     }
 
-    /// Not bounded if SQLite cannot tell. The question makes SQLite forget
-    /// how many rows the last statement changed.
+    /// Not bounded if SQLite cannot tell. For a statement that writes, the
+    /// question makes SQLite forget how many rows the last one changed.
     pub fn shape(&self, connection: &Connection, schema: u64) -> Shape {
         if let Some(shape) = self.known_shape(schema) {
             return shape;

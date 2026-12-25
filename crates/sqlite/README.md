@@ -40,10 +40,15 @@ the next time.
 SQLite can only stop a statement that reads, and a cursor cannot change
 threads. A query that is stopped therefore starts again on the thread and
 passes the rows that it gave before. It finds the same ones: there is a read
-transaction around the move, and a statement with `random()` or the time in it
-does not start on the worker. `src/engine.rs` has the rules, and
-`src/shape.rs` reads from SQLite's own program whether a statement that writes
-has a loop.
+transaction around the move, and only a query that repeats itself stays open on
+the worker. Any other one, such as a query of a view with `ORDER BY random()`,
+runs on a thread from its first row until its last, and never starts again.
+`src/engine.rs` has the rules. `src/shape.rs` reads from SQLite's own program,
+which includes the views and triggers, whether a query repeats itself and
+whether a statement that writes has a loop.
+
+The value of a setting is always read from SQLite, as any other text can change
+it: `PRAGMA foreign_keys = 1` does nothing only if SQLite says that it is 1.
 
 Opening a file reads nothing from it, as in PHP: the first statement that needs
 the schema does, on a thread. For a write-ahead log that also makes the `-wal`

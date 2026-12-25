@@ -38,9 +38,15 @@ table.
 
 A cursor cannot change threads. A stopped query starts again and passes the
 rows it had. That finds the same rows because a transaction that the script
-does not see keeps SQLite's view of the file, and because a statement whose
-rows could differ (`random()`, `CURRENT_TIMESTAMP`) never starts on the
-worker.
+does not see keeps SQLite's view of the file, and because only a query that
+repeats itself stays open on the worker. A query whose rows could differ gives
+its rows on a thread from the first to the last, and never starts again.
+
+The text cannot tell which one it is: `SELECT id FROM shuffled` can be a view
+with `ORDER BY random()`. SQLite's program can, as it has the views in it. Its
+instructions and functions have to be on a list of those that depend on tables
+and values alone, so anything new or unknown counts as a query that differs.
+SQLite is not asked if the text calls nothing and the schema has no view.
 
 ## Turned down
 
@@ -50,3 +56,6 @@ worker.
 - Everything on the worker: one slow query would stop all requests there.
 - Reading ahead on the worker: it saves a fifth of a `while ($s->fetch())`
   loop, but has to take rows back when the script writes in between.
+- Remembering the settings that a script made, to skip a repeated
+  `PRAGMA foreign_keys = 1`: other texts change them too, and the skipped one
+  then left the checks off. SQLite is asked each time.

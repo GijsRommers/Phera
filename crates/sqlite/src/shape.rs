@@ -1,13 +1,17 @@
-//! Whether a statement does a bounded amount of work, read from its program:
+//! What a statement does, read from the program that SQLite made of it. The
+//! views and triggers that the text names are part of that:
 //!
 //! ```sql
-//! UPDATE users SET name = ? WHERE id = ?     -- finds one row
+//! UPDATE users SET name = ? WHERE id = ?     -- bounded: finds one row
 //! UPDATE users SET name = ? WHERE email = ?  -- walks the table without an index
+//! SELECT * FROM users                        -- repeats: finds the same rows again
+//! SELECT * FROM shuffled                     -- a view with ORDER BY random()
 //! ```
 //!
 //! A writing statement cannot be interrupted inside a transaction, as SQLite
-//! then rolls back all of it. So only one without loops over a table runs on
-//! the PHP worker.
+//! then rolls back all of it. So only a bounded one runs on the PHP worker. A
+//! cursor can only leave the worker if it can start again on a thread, so only
+//! one that repeats stays there.
 
 use rusqlite::Connection;
 
@@ -17,6 +21,130 @@ pub(crate) struct Shape {
     pub bounded: bool,
     /// The number of pages it can change at places that differ each time.
     pub scattered: u32,
+    /// Whether a second run can take over a cursor: it gives the same rows in
+    /// the same order, as long as the tables are the same. Or it has no loop,
+    /// like `SELECT date('now') FROM t WHERE id = ?`: after its one row there
+    /// is nothing to find again.
+    pub repeats: bool,
+}
+
+/// The instructions beside `BOUNDED` that depend on tables and values only.
+/// Not virtual tables, whose rows can come from anywhere.
+const REPEATING: &[&str] = &[
+    "AggInverse",
+    "AggStep1",
+    "AggValue",
+    "CollSeq",
+    "Count",
+    "Delete",
+    "Filter",
+    "FilterAdd",
+    "IfSizeBetween",
+    "Next",
+    "OpenAutoindex",
+    "OpenDup",
+    "OpenEphemeral",
+    "Prev",
+    "ResetSorter",
+    "RowSetAdd",
+    "RowSetRead",
+    "RowSetTest",
+    "SeekScan",
+    "SequenceTest",
+    "Sort",
+    "SorterCompare",
+    "SorterData",
+    "SorterInsert",
+    "SorterNext",
+    "SorterOpen",
+    "SorterSort",
+    "Stale",
+];
+
+/// SQLite's functions of their arguments alone. The ones for dates are not
+/// here: `date('now')` changes, and the word can come from a column. PHP code
+/// cannot replace one, as there is no `Pdo\Sqlite::createFunction()` yet.
+pub(crate) const PURE: &[&str] = &[
+    "->",
+    "->>",
+    "abs",
+    "avg",
+    "char",
+    "coalesce",
+    "concat",
+    "concat_ws",
+    "count",
+    "cume_dist",
+    "dense_rank",
+    "first_value",
+    "format",
+    "glob",
+    "group_concat",
+    "hex",
+    "ifnull",
+    "iif",
+    "instr",
+    "json",
+    "json_array",
+    "json_array_length",
+    "json_extract",
+    "json_group_array",
+    "json_group_object",
+    "json_insert",
+    "json_object",
+    "json_patch",
+    "json_quote",
+    "json_remove",
+    "json_replace",
+    "json_set",
+    "json_type",
+    "json_valid",
+    "lag",
+    "last_value",
+    "lead",
+    "length",
+    "like",
+    "lower",
+    "ltrim",
+    "max",
+    "min",
+    "nth_value",
+    "ntile",
+    "nullif",
+    "octet_length",
+    "percent_rank",
+    "printf",
+    "quote",
+    "rank",
+    "replace",
+    "round",
+    "row_number",
+    "rtrim",
+    "sign",
+    "string_agg",
+    "substr",
+    "substring",
+    "subtype",
+    "sum",
+    "total",
+    "trim",
+    "typeof",
+    "unhex",
+    "unicode",
+    "upper",
+    "zeroblob",
+];
+
+/// Whether an instruction with this name gives the same result again.
+/// `called` is its function, as `max(1)`.
+fn repeats(name: &str, called: &str) -> bool {
+    match name {
+        "Function" | "PureFunc" | "AggStep" | "AggStep1" | "AggFinal" | "AggValue"
+        | "AggInverse" => called
+            .rsplit_once('(')
+            .is_some_and(|(function, _)| PURE.binary_search(&function).is_ok()),
+        _ => BOUNDED.binary_search(&name).is_ok() || REPEATING.binary_search(&name).is_ok(),
+    }
 }
 
 /// The instructions that a bounded program may have. One that SQLite adds
@@ -148,6 +276,7 @@ const BOUNDED: &[&str] = &[
 ];
 
 impl Shape {
+    /// The answer for a statement that writes resets `changes()`.
     pub fn of(connection: &Connection, sql: &str) -> rusqlite::Result<Self> {
         let mut statement = connection.prepare(&format!("EXPLAIN {sql}"))?;
         let mut rows = statement.raw_query();
@@ -157,8 +286,25 @@ impl Shape {
         let mut own: u64 = 0;
         let mut written = 0;
         let mut appends = 0;
+        let mut bounded = true;
+        let mut repeated = true;
+        let mut single = true;
+        let mut results = 0;
         while let Some(row) = rows.next()? {
             let name = row.get_ref(1)?.as_str().unwrap_or_default();
+            repeated = repeated && repeats(name, row.get_ref(5)?.as_str().unwrap_or_default());
+            results += u32::from(name == "ResultRow");
+            // A coroutine or a subroutine can give more rows.
+            single = single
+                && results < 2
+                && !matches!(name, "Yield" | "Gosub")
+                && BOUNDED.binary_search(&name).is_ok();
+            if !bounded {
+                if !repeated && !single {
+                    break;
+                }
+                continue;
+            }
             let cursor: i64 = row.get(2)?;
             let bit = u32::try_from(cursor)
                 .ok()
@@ -166,9 +312,7 @@ impl Shape {
                 .unwrap_or(0);
             match name {
                 "OpenEphemeral" | "SorterOpen" => {
-                    if bit == 0 {
-                        return Ok(Self::default());
-                    }
+                    bounded = bit != 0;
                     own |= bit;
                 }
                 "Next" | "Prev" | "SorterNext" | "SorterSort" | "Sort" | "SorterInsert"
@@ -193,12 +337,17 @@ impl Shape {
                         appends = 1;
                     }
                 }
-                _ => return Ok(Self::default()),
+                _ => bounded = false,
             }
         }
         Ok(Self {
-            bounded: true,
-            scattered: written - appends.min(written),
+            bounded,
+            scattered: if bounded {
+                written - appends.min(written)
+            } else {
+                0
+            },
+            repeats: repeated || single,
         })
     }
 }
@@ -221,6 +370,89 @@ mod tests {
     #[test]
     fn the_list_can_be_searched() {
         assert!(BOUNDED.is_sorted());
+        assert!(REPEATING.is_sorted());
+        assert!(PURE.is_sorted());
+    }
+
+    #[test]
+    fn a_program_tells_what_can_give_other_rows() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE t(id INTEGER PRIMARY KEY, name, at); CREATE INDEX n ON t(name);
+                 INSERT INTO t VALUES (1, 'a', 'now'), (2, 'b', 'now');
+                 CREATE VIEW shuffled AS SELECT id FROM t ORDER BY random();
+                 CREATE VIEW outer_view AS SELECT * FROM shuffled;
+                 CREATE VIEW plain AS SELECT id, upper(name) AS name FROM t;
+                 CREATE TEMP VIEW mine AS SELECT * FROM main.outer_view;",
+            )
+            .unwrap();
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT * FROM t WHERE id = ?",
+            "SELECT * FROM plain ORDER BY name DESC LIMIT 5",
+            "SELECT count(*), max(name), group_concat(name) FROM t GROUP BY at ORDER BY 1",
+            "SELECT DISTINCT name FROM t WHERE name LIKE 'a%' OR id IN (SELECT id FROM t)",
+            "SELECT a.id FROM t a JOIN t b ON a.at = b.at LEFT JOIN t c USING (name)",
+            "SELECT id, row_number() OVER (PARTITION BY at ORDER BY name) FROM t",
+            "SELECT sum(id) OVER (ORDER BY id ROWS 1 PRECEDING) FROM t",
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 9) SELECT x FROM n",
+            "SELECT id FROM t UNION SELECT id FROM plain EXCEPT SELECT 3",
+            "SELECT * FROM t a FULL JOIN t b ON a.name = b.name ORDER BY a.name LIMIT 5 OFFSET 2",
+            "SELECT * FROM t WHERE at IN (1, 2) OR name = 3 OR id = 4",
+            "SELECT count(DISTINCT name), sum(id) FILTER (WHERE id > 1) FROM t GROUP BY at HAVING count(*) > 1",
+            "SELECT lag(id, 1) OVER (ORDER BY at), first_value(id) OVER (ORDER BY id) FROM t",
+            "SELECT CAST(name AS INTEGER), printf('%d', id), at ->> 'a', name GLOB 'a*' FROM t",
+            "SELECT EXISTS (SELECT 1 FROM t WHERE id = 5), (SELECT max(id) FROM t)",
+            "VALUES (1), (2)",
+            "SELECT random()",
+            "SELECT random(), date(at) FROM t WHERE id = 5 AND at < datetime('now')",
+            "SELECT id, random() FROM t WHERE id = 5 LIMIT 1",
+            "SELECT datetime('now'), changes()",
+        ] {
+            assert!(Shape::of(&connection, sql).unwrap().repeats, "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM shuffled",
+            "SELECT * FROM outer_view",
+            "SELECT * FROM mine",
+            "SELECT id FROM t WHERE id IN (SELECT id FROM shuffled LIMIT 1)",
+            "SELECT \"RANDOM\"() FROM t",
+            "SELECT 1 UNION ALL SELECT random()",
+            "VALUES (random()), (2)",
+            "SELECT random() FROM t LIMIT 1",
+            "SELECT random() FROM t WHERE id IN (5, 6)",
+            "SELECT random() FROM t WHERE id = 5 OR id = 6",
+            "SELECT random() FROM t WHERE name = 'a'",
+            "SELECT x FROM (SELECT random() x UNION ALL SELECT 2)",
+            "SELECT random() FROM t a JOIN t b ON a.id = b.id",
+            "SELECT randomblob(4) FROM t",
+            "SELECT changes() FROM t",
+            "SELECT total_changes(), id FROM t",
+            "SELECT last_insert_rowid() FROM t",
+            "SELECT date(at) FROM t",
+            "SELECT current_timestamp FROM t",
+            "SELECT name FROM pragma_table_info('t')",
+            "SELECT * FROM json_each('[1, 2]')",
+        ] {
+            assert!(!Shape::of(&connection, sql).unwrap().repeats, "{sql}");
+        }
+    }
+
+    #[test]
+    fn asking_about_a_query_keeps_the_number_of_changes() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)")
+            .unwrap();
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT changes()",
+            "SELECT max(a) FROM t GROUP BY a",
+        ] {
+            Shape::of(&connection, sql).unwrap();
+            assert_eq!(connection.changes(), 2, "{sql}");
+        }
     }
 
     #[test]
