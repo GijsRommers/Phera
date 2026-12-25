@@ -80,6 +80,10 @@ size. SQLite takes its usual locks on each query. The last user of a WAL
 database also closes any parked readers so SQLite can checkpoint and remove
 sidecars.
 
+A script goes on after `$pdo = null` or `$statement->closeCursor()` only once
+the file is closed or the lock is given up, wherever the connection was:
+`$pdo = null; copy('app.db', 'backup.db')` copies all of it.
+
 ## Build options
 
 `.cargo/config.toml` compiles the bundled SQLite with the options PHP 8.5's

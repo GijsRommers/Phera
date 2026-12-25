@@ -11,6 +11,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use crate::engine::{Answer, Engine, Luggage, Op};
 use crate::idle;
@@ -28,9 +29,9 @@ pub(crate) enum Job {
     /// For the connection that stayed here.
     Run(Op, Ticket),
     /// The end of a cursor on the connection that stayed here.
-    Close(u64),
+    Close(u64, Ticket),
     /// Nobody uses the connection that stayed here any more.
-    Release,
+    Release(Ticket),
 }
 
 /// Where a trip left the connection.
@@ -117,6 +118,11 @@ impl Trip {
 
     /// Like `over`, but blocks the calling thread.
     pub fn block(&self) {
+        self.block_until(None);
+    }
+
+    /// Blocks the calling thread until the trip or the time is over.
+    pub fn block_until(&self, end: Option<Instant>) {
         struct Unpark(std::thread::Thread);
         impl Wake for Unpark {
             fn wake(self: Arc<Self>) {
@@ -131,7 +137,11 @@ impl Trip {
             .poll(&mut Context::from_waker(&waker))
             .is_pending()
         {
-            std::thread::park();
+            match end.map(|end| end.saturating_duration_since(Instant::now())) {
+                None => std::thread::park(),
+                Some(Duration::ZERO) => return,
+                Some(rest) => std::thread::park_timeout(rest),
+            }
         }
     }
 }
@@ -215,15 +225,17 @@ fn work(first: Job, jobs: &Receiver<Job>, own: &Sender<Job>) {
                 (op, ticket)
             }
             Job::Run(op, ticket) => (op, ticket),
-            Job::Close(key) => {
+            Job::Close(key, ticket) => {
                 if let Some(engine) = &mut stays {
                     engine.close(key);
                 }
+                drop(ticket);
                 continue;
             }
-            Job::Release => {
+            Job::Release(ticket) => {
                 if let Some(engine) = stays.take() {
                     idle::release(engine);
+                    drop(ticket);
                     if !wait_for_more(own) {
                         return;
                     }

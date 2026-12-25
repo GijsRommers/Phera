@@ -5,15 +5,21 @@ use std::cell::{Cell as StdCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
 use crate::compiled::{Compiled, Held};
-use crate::connection::{Local, next_number};
+use crate::connection::{Closing, Local, next_number};
 use crate::engine::{Answer, Op, Tried};
 use crate::tokens::{Kind, tokens};
 use crate::walk::{Bound, Outcome, Walked, Want};
 use crate::{Batch, Cell, CellRef, Description, Error, Execution, Values};
+
+/// How long a worker waits for the cursor of a statement that went away. Only
+/// the commit of `INSERT ... RETURNING` can take longer, when it waits for a
+/// lock that perhaps another request of this worker has.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub struct Statement {
@@ -139,7 +145,7 @@ impl Statement {
     /// Runs the statement up to its first row, on this thread if it can.
     /// `None` if it has to be `start`ed, with `batch` as it was.
     pub fn try_start(&self, values: Values, batch: &mut Batch) -> Result<Option<Progress>, Error> {
-        self.stop();
+        self.stop_first();
         self.set(values)?;
         if self.is_empty() {
             return Err(Error::no_statement());
@@ -157,7 +163,7 @@ impl Statement {
     /// Runs the statement up to its first row. The cursor stays open for
     /// `next` until the last row.
     pub async fn start(&self, values: Values, batch: &mut Batch) -> Result<Progress, Error> {
-        self.stop();
+        self.stop_first();
         self.set(values)?;
         if self.is_empty() {
             return Err(Error::no_statement());
@@ -251,12 +257,30 @@ impl Statement {
         }
     }
 
-    /// Ends the cursor, which gives up its lock.
-    pub fn stop(&self) {
+    /// Ends the cursor before the next operation of this connection.
+    fn stop_first(&self) -> Option<Closing> {
         self.inner.broken.set(false);
-        if self.inner.busy.replace(false) {
-            self.inner.local.close_cursor(self.inner.key);
+        if !self.inner.busy.replace(false) {
+            return None;
         }
+        self.inner.local.close_cursor(self.inner.key)
+    }
+
+    /// Ends the cursor and waits until it gave up its lock.
+    pub async fn stop(&self) {
+        if let Some(closing) = self.stop_first() {
+            closing.trip.over().await;
+        }
+    }
+
+    /// Like `stop`, or `false` if it has to wait for a thread.
+    pub fn try_stop(&self) -> bool {
+        if self.inner.busy.get() && !self.inner.local.try_close_cursor(self.inner.key) {
+            return false;
+        }
+        self.inner.broken.set(false);
+        self.inner.busy.set(false);
+        true
     }
 
     /// Runs the statement and returns its first row, if any; the cursor
@@ -307,17 +331,17 @@ impl Statement {
     }
 
     pub async fn bind(&self, bindings: Vec<(usize, Cell)>) -> Result<(), Error> {
-        self.stop();
+        self.stop().await;
         self.set(self.listed(&bindings)?)
     }
 
     pub async fn reset(&self) -> Result<(), Error> {
-        self.stop();
+        self.stop().await;
         Ok(())
     }
 
     pub async fn clear(&self) -> Result<(), Error> {
-        self.stop();
+        self.stop().await;
         self.inner.bound.take();
         Ok(())
     }
@@ -420,8 +444,11 @@ impl Progress {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if self.busy.get() {
-            self.local.close_cursor(self.key);
+        if self.busy.get()
+            && let Some(closing) = self.local.close_cursor(self.key)
+            && closing.is_next
+        {
+            closing.trip.block_until(Some(Instant::now() + PATIENCE));
         }
     }
 }

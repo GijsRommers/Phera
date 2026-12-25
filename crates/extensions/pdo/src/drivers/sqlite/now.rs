@@ -256,7 +256,8 @@ pub fn close(
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
     match handle(&state) {
-        Some(handle) => handle.stop(),
+        Some(handle) if handle.try_stop() => {}
+        Some(_) => return None,
         None if is_received(&state) => {}
         None => return None,
     }

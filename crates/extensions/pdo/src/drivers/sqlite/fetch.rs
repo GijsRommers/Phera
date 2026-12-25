@@ -227,7 +227,7 @@ pub fn close<'a>(
             _ => None,
         };
         if let Some(handle) = handle {
-            handle.stop();
+            handle.stop().await;
         }
         crate::stream_fetch::close(context, &state).await?;
         crate::statement::close(context, this.as_ref(), &args)

@@ -16,12 +16,17 @@ pub(crate) use other::{Origin, release, release_luggage, release_with, take};
 /// Tells who waits that the file is closed.
 pub(crate) type Closed = Option<tokio::sync::oneshot::Sender<()>>;
 
-/// Closes a connection. Only a thread can wait for what SQLite writes then.
-fn close(luggage: crate::engine::Luggage, closed: Closed) {
-    drop(luggage);
-    if let Some(closed) = closed {
+/// Closes a file with `work`: on a thread if someone waits for it, or else at
+/// once. The last connection to a write-ahead log locks the file and copies
+/// the log into it, and the next line of a script can open or copy that file.
+fn close(work: impl FnOnce() + Send + 'static, closed: Closed) {
+    let Some(closed) = closed else {
+        return work();
+    };
+    crate::trip::run(move || {
+        work();
         let _ = closed.send(());
-    }
+    });
 }
 
 #[cfg(not(unix))]
@@ -53,7 +58,7 @@ mod other {
     }
 
     pub(crate) fn release_with(luggage: Luggage, closed: super::Closed) {
-        crate::trip::run(move || super::close(luggage, closed));
+        super::close(move || drop(luggage), closed);
     }
 }
 
@@ -200,12 +205,7 @@ mod unix {
     /// Keeps the connection for another session or closes it.
     pub(crate) fn release_with(mut luggage: Luggage, closed: super::Closed) {
         let Some(mut origin) = luggage.book.origin.take() else {
-            // Nothing is written for a database in memory.
-            if luggage.book.private {
-                super::close(luggage, closed);
-            } else {
-                trip::run(move || super::close(luggage, closed));
-            }
+            super::close(move || drop(luggage), closed);
             return;
         };
         let keep = is_clean(&luggage) && Stamp::of(&origin.filename) == Some(origin.stamp);
@@ -265,10 +265,11 @@ mod unix {
         }
         drop(idle);
         // One after the other: SQLite copies the log only if it closes alone.
-        trip::run(move || {
+        let work = move || {
             drop(peers);
-            super::close(luggage, closed);
-        });
+            drop(luggage);
+        };
+        super::close(work, closed);
     }
 
     fn is_clean(luggage: &Luggage) -> bool {
@@ -300,7 +301,8 @@ mod unix {
                     .map(|waiting| waiting.since + LIFETIME - now)
                     .min();
                 idle.is_watched = next.is_some();
-                drop(idle);
+                // Before the last user of the file can close it: with a
+                // write-ahead log, this thread would lock the file later.
                 drop(old);
                 next
             };

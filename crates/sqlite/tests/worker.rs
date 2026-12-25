@@ -506,3 +506,66 @@ fn an_old_schema_lasts_as_long_as_its_cursor() {
     }
     assert!(refused >= 8, "{refused}");
 }
+
+/// `$pdo = null; copy('app.db', 'backup.db')`: the last connection copied the
+/// log into the file and gave up its locks, wherever it was.
+#[test]
+fn a_connection_that_goes_away_has_closed_its_file() {
+    let files = Files::new();
+    drop(files.numbered("WAL"));
+    block_on(async {
+        for round in 0..60 {
+            let database = files.open(0).await;
+            database
+                .exec(format!("INSERT INTO t (a) VALUES ('{round}')"))
+                .await
+                .unwrap();
+            if round % 3 > 0 {
+                let statement = on_a_thread(&database).await;
+                if round % 3 > 1 {
+                    statement.stop().await;
+                }
+            }
+            drop(database);
+            let log = files.path() + "-wal";
+            assert!(!std::path::Path::new(&log).exists(), "round {round}");
+            let other = files.other();
+            let count: i64 = other
+                .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 101 + round);
+        }
+    });
+}
+
+/// Another process can write as soon as a cursor is closed, also if that is
+/// on a thread.
+#[test]
+fn a_closed_cursor_has_no_lock() {
+    let files = Files::new();
+    let other = files.numbered("DELETE");
+    block_on(async {
+        let database = files.open(0).await;
+        for round in 0..60 {
+            let statement = on_a_thread(&database).await;
+            assert!(other.execute_batch("VACUUM").is_err(), "it reads");
+            match round % 3 {
+                0 => statement.stop().await,
+                1 => statement.reset().await.unwrap(),
+                _ => {}
+            }
+            drop(statement);
+            other.execute_batch("VACUUM").unwrap();
+        }
+    });
+}
+
+/// A cursor of a query that took its connection to a thread.
+async fn on_a_thread(database: &Database) -> phera_sqlite::Statement {
+    let sql = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200000)
+        SELECT id FROM t WHERE (SELECT count(*) FROM n) > 0";
+    let statement = database.prepare(sql.into()).await.unwrap();
+    statement.execute(Vec::new()).await.unwrap();
+    assert!(database.try_last_id().is_none(), "the connection is here");
+    statement
+}

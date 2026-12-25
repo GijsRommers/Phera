@@ -75,6 +75,13 @@ pub(crate) enum Attempt {
     Wait(Arc<Trip>, Op),
 }
 
+/// The end of a cursor on another thread.
+pub(crate) struct Closing {
+    pub trip: Arc<Trip>,
+    /// Whether the thread has nothing else to do first.
+    pub is_next: bool,
+}
+
 impl Local {
     /// Does `op` here, or takes it to a thread.
     pub fn attempt(&self, op: Op) -> Result<Attempt, Error> {
@@ -237,16 +244,31 @@ impl Local {
         self.land();
     }
 
-    /// The end of a statement's cursor, also if its thread is busy.
-    pub fn close_cursor(&self, key: u64) {
-        self.land();
-        match &mut *self.place.borrow_mut() {
-            Place::Home(engine) => engine.close(key),
-            Place::Away(thread, _) => {
-                let _ = thread.send(Job::Close(key));
-            }
-            Place::Closed => {}
+    /// Ends a statement's cursor if the connection is here.
+    pub fn try_close_cursor(&self, key: u64) -> bool {
+        self.at_home(|engine| {
+            engine.close(key);
+            Some(())
+        })
+        .is_some()
+    }
+
+    /// The end of a statement's cursor, also if its thread is busy. The
+    /// cursor has its lock until the trip that this returns is over.
+    pub fn close_cursor(&self, key: u64) -> Option<Closing> {
+        if self.try_close_cursor(key) {
+            return None;
         }
+        let place = self.place.borrow();
+        let Place::Away(thread, busy) = &*place else {
+            return None;
+        };
+        let (trip, ticket) = Trip::new();
+        thread.send(Job::Close(key, ticket)).ok()?;
+        Some(Closing {
+            trip,
+            is_next: busy.is_none(),
+        })
     }
 
     pub fn files(&self) -> &Arc<Files> {
@@ -283,18 +305,23 @@ impl Local {
     }
 }
 
+/// `$pdo = null; copy('app.db', 'backup.db')`: the file is closed when the
+/// script goes on. Only an operation that nobody waits for any more can end
+/// later, and its thread closes the file then.
 impl Drop for Local {
     fn drop(&mut self) {
+        let release = |thread: Sender<Job>| {
+            let (trip, ticket) = Trip::new();
+            if thread.send(Job::Release(ticket)).is_ok() {
+                trip.block();
+            }
+        };
         match std::mem::replace(self.place.get_mut(), Place::Closed) {
             Place::Home(engine) => idle::release(*engine),
-            Place::Away(thread, None) => {
-                let _ = thread.send(Job::Release);
-            }
+            Place::Away(thread, None) => release(thread),
             Place::Away(thread, Some(trip)) => match trip.abandon() {
                 Left::Back(luggage) => idle::release_luggage(*luggage),
-                Left::There => {
-                    let _ = thread.send(Job::Release);
-                }
+                Left::There => release(thread),
                 Left::Nowhere => {}
             },
             Place::Closed => {}
