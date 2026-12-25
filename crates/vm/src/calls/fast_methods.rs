@@ -277,7 +277,7 @@ impl Machine<'_> {
                         parameters,
                         flags,
                     } => {
-                        if self.no_destructor_waits::<GUARDED>()
+                        if self.may_skip_frame::<GUARDED>()
                             && site.arguments == 0
                             && parameters == 0
                             && self.stack.depth() < self.frame_limit
@@ -365,7 +365,7 @@ impl Machine<'_> {
                         ));
                         // A temporary depth or work limit must not disable the
                         // site after the scheduler resumes the ordinary call.
-                        if self.no_destructor_waits::<GUARDED>()
+                        if self.may_skip_frame::<GUARDED>()
                             && self.stack.depth() + extra < self.frame_limit
                             && *work + extra < super::execution_loop::YIELD_AFTER_STEPS
                         {
@@ -403,7 +403,7 @@ impl Machine<'_> {
                         key,
                         accepts,
                     } => {
-                        if self.no_destructor_waits::<GUARDED>()
+                        if self.may_skip_frame::<GUARDED>()
                             && self.stack.depth() < self.frame_limit
                             && let Some(result) =
                                 self.isset_element(position, object, slot, key, accepts)
@@ -448,7 +448,7 @@ impl Machine<'_> {
                         parameters,
                         flags,
                     } => {
-                        if self.no_destructor_waits::<GUARDED>()
+                        if self.may_skip_frame::<GUARDED>()
                             && site.arguments == 0
                             && parameters == 0
                             && self.stack.depth() < self.frame_limit
@@ -719,7 +719,7 @@ impl Machine<'_> {
         work: &mut usize,
     ) -> Step {
         let base = position.frame.base();
-        if self.no_destructor_waits::<GUARDED>()
+        if self.may_skip_frame::<GUARDED>()
             && site.arguments == 1
             && parameters == 1
             && self.stack.depth() < self.frame_limit
@@ -799,7 +799,7 @@ impl Machine<'_> {
         (receiver, destination): (usize, Reg),
         (function, literal): (FunctionIndex, LeafLiteral),
     ) -> Step {
-        if self.no_destructor_waits::<GUARDED>()
+        if self.may_skip_frame::<GUARDED>()
             && site.arguments == 0
             && self.stack.depth() < self.frame_limit
             && let Some(value) = literal.value(&self.code.cache(function).constants)
@@ -2412,7 +2412,7 @@ impl Machine<'_> {
         if facts.shape != FunctionShape::Plain
             || facts.required != 0
             || self.stack.depth() >= self.frame_limit
-            || !self.no_destructor_waits::<GUARDED>()
+            || !self.may_skip_frame::<GUARDED>()
         {
             return None;
         }
@@ -2461,7 +2461,7 @@ impl Machine<'_> {
         receiver: Option<Rc<Object>>,
         called: Option<ClassIndex>,
     ) -> Step {
-        if receiver.is_none() && self.no_destructor_waits::<GUARDED>() {
+        if receiver.is_none() && self.may_skip_frame::<GUARDED>() {
             let step = match self.code.facts(function).leaf {
                 FunctionLeaf::ReturnNonNullPath(_) | FunctionLeaf::ReturnNonObjectParam => {
                     self.call_static_leaf::<GUARDED>(position, function, called)

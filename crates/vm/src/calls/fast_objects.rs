@@ -319,7 +319,7 @@ impl Machine<'_> {
         } else {
             None
         };
-        if self.no_destructor_waits::<GUARDED>()
+        if self.may_skip_frame::<GUARDED>()
             && let Some(leaf) = super::fast_leaf::BinaryLeaf::of(facts)
             && let Some(value) = leaf.evaluate(
                 |index| {

@@ -146,7 +146,7 @@ impl Machine<'_> {
             }
         }
         if !(GUARDED && !by_copy && self.registers.frees_any(from, from + count))
-            && self.no_destructor_waits::<GUARDED>()
+            && self.may_skip_frame::<GUARDED>()
             && let Some(value) = if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0 {
                 self.direct_leaf_value(function, facts, arguments)
             } else if count < usize::from(facts.parameters) {

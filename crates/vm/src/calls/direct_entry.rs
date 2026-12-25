@@ -65,8 +65,17 @@ impl Machine<'_> {
         self.fill_window::<GUARDED>(position, function, call, false)
     }
 
-    /// Whether the next instruction, or a call without a frame, may run
-    /// here: in the guarded loop a destructor that is due goes first.
+    /// Whether a call may be answered without a frame. In the guarded loop
+    /// a destructor that is due goes first, and the debugger, which steps
+    /// through that loop's instructions, has to stop inside every function.
+    #[inline(always)]
+    pub(super) fn may_skip_frame<const GUARDED: bool>(&self) -> bool {
+        // `echo` is absent only where instructions run one at a time.
+        !GUARDED || (!self.ids.has_doomed() && self.echo.is_some())
+    }
+
+    /// Whether the next instruction may run here: in the guarded loop a
+    /// destructor that is due goes first.
     #[inline(always)]
     pub(super) fn no_destructor_waits<const GUARDED: bool>(&self) -> bool {
         !GUARDED || !self.ids.has_doomed()
@@ -270,6 +279,7 @@ impl Machine<'_> {
         // by reference may hold one that was sent before this loop began.
         if matches!(kind, CallKind::Function | CallKind::Method)
             && facts.takes_values_only()
+            && self.may_skip_frame::<GUARDED>()
             && !(GUARDED && self.registers.frees_any(call.start(), base + sent))
             && let Some(value) = self.entered_leaf(function, facts, (call.start(), base, sent))
         {
