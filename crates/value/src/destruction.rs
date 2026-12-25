@@ -161,10 +161,19 @@ pub(crate) struct DoomedObjects {
 }
 
 impl DoomedObjects {
-    pub(crate) fn restart(&self) {
+    /// The queue of a fork of `source`'s request: nothing waits in it, and
+    /// the objects it copies were made in the same order.
+    pub(crate) fn fork(source: &Self) -> Self {
+        let queue = Self::default();
+        queue.restart(source);
+        queue
+    }
+
+    pub(crate) fn restart(&self, source: &Self) {
         debug_assert!(self.queue.borrow().is_empty());
         self.due.set(0);
-        self.count.set(0);
+        self.count.set(source.count.get());
+        self.made.borrow_mut().clone_from(&source.made.borrow());
         self.waiting.set(false);
         self.closed.set(false);
     }
@@ -230,6 +239,17 @@ impl Object {
         }
     }
 
+    /// Puts a fork's copy of an object where its original stands with its
+    /// destructor. Its place in the order of creation came with the pool.
+    pub(crate) fn stand_as(&self, original: Destruction) {
+        self.destruction.set(original);
+        if original == Destruction::Due
+            && let Some(pool) = &self.pool
+        {
+            pool.expect_close();
+        }
+    }
+
     /// The object's destructor is no longer due (it is queued, has run, or
     /// must not run): one fewer for the pool's count.
     fn no_longer_due(&self) {
@@ -282,6 +302,7 @@ impl Object {
             properties: RefCell::new(self.properties.take()),
             native: RefCell::new(self.native.take()),
             intact: Cell::new(false),
+            of_snapshot: false,
             destruction: Cell::new(Destruction::Done),
             attachments: Cell::new(self.attachments.take()),
             pool: Some(hold),

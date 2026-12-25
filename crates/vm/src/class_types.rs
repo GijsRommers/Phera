@@ -130,6 +130,7 @@ fn fast_class_type_matches_cold(
             && target.number() < RESOLVED_SLOW - 1
         {
             cell.set(target.number() + 1);
+            cache.note_classes(classes, [target]);
         }
         return class.derives_from_index(target);
     }

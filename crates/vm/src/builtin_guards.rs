@@ -47,7 +47,7 @@ impl CodeTable {
     }
 
     /// Resolve on first execution, including names installed by eval or an
-    /// include. The request's own entries are discarded when it is recycled.
+    /// include. The next request asks again (see `CodeTable::keep_sites`).
     #[cold]
     pub(crate) fn bind_builtin(
         &self,
@@ -57,8 +57,12 @@ impl CodeTable {
         ip: usize,
         symbol: SymbolId,
     ) -> Option<Resolution> {
+        let was_global = self.names_are_settled(functions.user_len())
+            && self.read_site(function, ip, |site| {
+                matches!(site, CachedSite::GlobalBuiltin)
+            }) == Some(true);
         let name = &self.unit(function).symbols.get(symbol.index())?.name;
-        let result = if functions.exists(registry, name) {
+        let result = if !was_global && functions.exists(registry, name) {
             Resolution::Namespaced
         } else {
             Resolution::Builtin
