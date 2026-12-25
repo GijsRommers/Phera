@@ -259,7 +259,7 @@ impl Machine<'_> {
             Instruction::IncDecPath { mode, dst, path } => {
                 self.inc_dec_path_step::<GUARDED>(position, (mode, dst), path)
             }
-            Instruction::UnsetPath { path } => self.unset_path_step::<GUARDED>(position, path),
+            Instruction::UnsetPath { path } => self.unset_path_step(position, path),
             Instruction::FetchNamedClassConstant { dst, class, name } => {
                 self.fetch_named_class_constant::<GUARDED>(position, dst, (class, name))
             }
@@ -394,13 +394,9 @@ impl Machine<'_> {
     /// `UnsetPath`: an array element first, then a whole variable, then a
     /// native `ArrayAccess` element.
     #[inline(always)]
-    pub(super) fn unset_path_step<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        path: PathId,
-    ) -> Step {
-        let step = match self.unset_element::<GUARDED>(position, path) {
-            Step::Slow => self.unset_element_at::<GUARDED>(position, path),
+    pub(super) fn unset_path_step(&mut self, position: Position, path: PathId) -> Step {
+        let step = match self.unset_element(position, path) {
+            Step::Slow => self.unset_element_at(position, path),
             done => return done,
         };
         let step = match step {

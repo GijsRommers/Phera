@@ -429,6 +429,8 @@ impl Registers {
             Value::Int(n) => Some(FastKey::Int(*n)),
             Value::InternedStr(s) => Some(FastKey::Interned(s)),
             Value::String(s) => Some(FastKey::Str(s)),
+            // `$array[end($stack)]` of an empty stack: 0 or 1, without a word.
+            Value::Boolean(flag) => Some(FastKey::Int(i64::from(flag.get()))),
             _ => None,
         }
     }

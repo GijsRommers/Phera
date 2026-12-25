@@ -84,12 +84,8 @@ impl Machine<'_> {
     }
 
     #[inline(always)]
-    pub(crate) fn aot_unset_path<const G: bool>(
-        &mut self,
-        position: Position,
-        path: PathId,
-    ) -> Step {
-        self.unset_path_step::<G>(position, path)
+    pub(crate) fn aot_unset_path(&mut self, position: Position, path: PathId) -> Step {
+        self.unset_path_step(position, path)
     }
 
     #[inline(always)]
