@@ -172,7 +172,7 @@ impl Vm {
             true => ArgumentOrigin::Callback,
             false => self.argument_origin,
         };
-        let arguments = self.save_window_arguments(function, &call, slots);
+        let arguments = self.window_argument_facts(function, &call);
         let result = self.with_argument_origin(origin, |vm| {
             vm.bind_window(function, &call, slots, &extra_named)
         });

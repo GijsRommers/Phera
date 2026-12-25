@@ -73,6 +73,14 @@ impl Machine<'_> {
         {
             return step;
         }
+        if let Some(super::call_state::Callee {
+            target: CallTarget::Method { method, .. },
+            ..
+        }) = self.stack.top_callee()
+            && let crate::classes::MethodBody::Closure(operation) = method.body
+        {
+            return self.call_closure_method(position, destination, call, operation);
+        }
         let Some(result) = self.general_native_answer(call) else {
             return Step::Slow;
         };

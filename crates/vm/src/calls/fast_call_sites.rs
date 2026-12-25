@@ -52,7 +52,19 @@ impl Machine<'_> {
                 step => step,
             };
         }
-        let step = self.send_one(position, instruction);
+        let step = match self.send_one(position, instruction) {
+            Step::Slow => {
+                let first = Position {
+                    ip: position.ip - 1,
+                    ..position
+                };
+                self.work = *work;
+                let step = self.continue_wide::<GUARDED>(first, self.runs_lean());
+                *work = self.work;
+                return step;
+            }
+            step => step,
+        };
         if !matches!(step, Step::Done(ip) if ip == position.ip) || !self.runs_lean() {
             return step;
         }

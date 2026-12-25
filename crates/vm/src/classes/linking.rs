@@ -625,6 +625,7 @@ impl Vm {
             property_facts: std::cell::OnceCell::new(),
             constructor: methods.get("__construct").cloned(),
             magic: super::magic::MagicMethods::link(&methods),
+            offsets: super::offsets::OffsetMethods::link(operations, &methods),
             methods,
             method_table: std::cell::OnceCell::new(),
             property_table: std::cell::OnceCell::new(),

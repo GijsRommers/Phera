@@ -194,11 +194,7 @@ impl Vm {
                 let method_context = context.method().ok_or_else(|| internal_error!("method"))?;
                 let method = method_context
                     .scope
-                    .methods
-                    .values()
-                    .find(
-                        |method| matches!(method.body, MethodBody::User(body) if body == function),
-                    )
+                    .method_running(&self.code, function)
                     .cloned()
                     .ok_or_else(|| internal_error!("method body"))?;
                 let signature = method.signature(&self.code);

@@ -18,6 +18,7 @@ pub(crate) mod method_lookup;
 pub(crate) mod method_table;
 mod methods;
 mod native;
+pub(crate) mod offsets;
 pub(crate) mod operations;
 pub(crate) mod parent_property_hooks;
 pub(crate) mod property_facts;

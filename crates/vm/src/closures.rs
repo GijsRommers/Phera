@@ -235,7 +235,7 @@ impl Vm {
 }
 
 /// The callee of a closure's body; captured values stay in each closure object.
-pub(super) fn closure_callee(
+pub(crate) fn closure_callee(
     code: &crate::code_table::CodeTable,
     function: FunctionIndex,
 ) -> Callee {

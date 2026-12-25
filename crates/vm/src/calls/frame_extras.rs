@@ -45,6 +45,10 @@ pub(crate) struct FrameExtras {
     /// or `??` of a property, and what its result becomes
     /// (`calls::fast_magic`).
     pub(crate) isset: IssetEntry,
+    /// The offset of an `offsetExists` the interpreter loop entered for
+    /// `empty()` or `??` of an element: what `offsetGet` gets next. The
+    /// callee may have changed its own parameter by then.
+    pub(crate) offset: Option<phera_value::Value>,
     /// The line of the parameter whose argument was refused, in a frame that
     /// was entered only for the trace of that error.
     pub(crate) refused_at: Option<u32>,
@@ -69,8 +73,8 @@ pub(crate) enum IssetEntry {
     /// `isset($object->name)`: `true` when the result is truthy, else null.
     Isset,
     /// `empty($object->name)`: null when the result is falsy, else what
-    /// `__get($name)` returns, which the VM enters next
-    /// (`Vm::finish_return_value`) with the `__isset` guard still set.
+    /// `__get($name)` returns, which runs next with the `__isset` guard
+    /// still set. For an element: `offsetExists`, then `offsetGet`.
     Empty,
     /// `$object->name ?? $default`: as `Empty`, but `__get` runs once the
     /// `__isset` guard is gone.
@@ -87,15 +91,12 @@ pub(crate) struct ArgumentFacts {
     pub(crate) count: Option<usize>,
     /// Arguments past the declared parameters, stored after the frame's registers.
     pub(crate) extra: usize,
-    /// Where a copy of the original arguments starts, for a variadic
-    /// function that calls `func_get_args()`.
-    pub(crate) saved: Option<usize>,
 }
 
 impl ArgumentFacts {
-    /// One argument per parameter, nothing saved.
+    /// One argument per parameter.
     fn is_default(&self) -> bool {
-        self.supplied.is_none() && self.count.is_none() && self.extra == 0 && self.saved.is_none()
+        self.supplied.is_none() && self.count.is_none() && self.extra == 0
     }
 }
 
@@ -118,6 +119,7 @@ impl FrameExtras {
             magic_guards: 0,
             returns_this: false,
             isset: IssetEntry::None,
+            offset: None,
             joined: None,
             refused_at: None,
         }
@@ -156,22 +158,22 @@ impl FrameExtras {
             || self.joined.is_some()
     }
 
+    /// Whether the frame's result decides if `__get` or `offsetGet` runs
+    /// next (`Machine::leave_isset`).
+    pub(crate) fn reads_after_isset(&self) -> bool {
+        matches!(self.isset, IssetEntry::Empty | IssetEntry::Coalesce) && self.joined.is_none()
+    }
+
     /// Whether the interpreter loop's own return (`Machine::leave_plain`)
     /// may release this entry. It pops a `__get` guard and hands a
     /// `__clone`'s `$this` back itself, so those two do not stop it.
     ///
-    /// `unguarded` says that no live object has a destructor, so that what
-    /// the return releases, and in which order, runs no PHP code. Then one
-    /// more case is allowed: a frame called with more arguments than it
-    /// declares, as `array_filter($items, $fn, ARRAY_FILTER_USE_BOTH)` calls
-    /// `fn ($item) => ...` with a key as well. The surplus arguments sit
-    /// above the frame's registers, so releasing the window releases them
-    /// too.
-    pub(crate) fn loop_return_can_release(&self, unguarded: bool) -> bool {
-        self.dynamic_count.is_none()
-            && self.dynamic.is_empty()
-            && (self.arguments.is_default() || (unguarded && self.arguments.saved.is_none()))
-            && self.variadic.is_none()
+    /// How many arguments the call passed does not matter. A variadic
+    /// function's list goes with this entry, before the registers, as in the
+    /// VM's return; surplus arguments sit above the registers, and go when
+    /// the window does.
+    pub(crate) fn loop_return_can_release(&self) -> bool {
+        self.dynamic_count.is_none() && self.dynamic.is_empty()
     }
 
     /// Releases what the frame owned, keeping the storage for the next frame
@@ -187,6 +189,7 @@ impl FrameExtras {
         self.magic_guards = 0;
         self.returns_this = false;
         self.isset = IssetEntry::None;
+        self.offset = None;
         self.joined = None;
     }
 }
@@ -210,6 +213,7 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             magic_guards: 0,
             returns_this: false,
             isset: IssetEntry::None,
+            offset: None,
             joined: None,
             refused_at: None,
         }

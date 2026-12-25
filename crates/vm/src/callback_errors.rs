@@ -10,7 +10,17 @@ impl Vm {
     pub(crate) fn callback_reason(&self, callable: &Value, error: NativeError) -> String {
         let deref = callable.deref();
         let Some(name) = deref.str_ref() else {
-            return callback_detail(error);
+            let detail = callback_detail(error);
+            let class = match &*deref {
+                Value::Array(pair) => pair
+                    .get_int(0)
+                    .and_then(|class| Some(class.deref().str_ref()?.to_string_lossy())),
+                _ => None,
+            };
+            return match class {
+                Some(class) => self.name_called_class(detail, &class),
+                None => detail,
+            };
         };
         if !name.as_bytes().contains(&b':') {
             return format!(
@@ -18,7 +28,21 @@ impl Vm {
                 name.to_string_lossy()
             );
         }
-        callback_detail(error)
+        let name = name.to_string_lossy();
+        let class = name.split("::").next().unwrap_or_default();
+        self.name_called_class(callback_detail(error), class)
+    }
+
+    /// A callback's error names the class of the callback, where a call's
+    /// error names the class that declares the method.
+    fn name_called_class(&self, detail: String, class: &str) -> String {
+        if let Some(method) = detail.strip_prefix("non-static method ")
+            && let Some((_, method)) = method.split_once("::")
+            && let Some(class) = self.classes.get_ref(class)
+        {
+            return format!("non-static method {}::{method}", class.name);
+        }
+        detail
     }
 
     pub(crate) fn invalid_callback(
@@ -67,6 +91,9 @@ fn callback_detail(error: NativeError) -> String {
     }
     if let Some(keyword) = message.strip_prefix("Cannot access ") {
         return format!("cannot access {keyword}");
+    }
+    if let Some(method) = message.strip_prefix("Cannot call abstract method ") {
+        return format!("cannot call abstract method {method}");
     }
     if let Some(class) = message.strip_prefix("Class ") {
         return format!("class {class}");

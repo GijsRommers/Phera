@@ -797,7 +797,10 @@ impl Machine<'_> {
         src: Reg,
     ) -> Step {
         self.try_fill_prop_site(position, path);
-        self.assign_property::<GUARDED>(position, path, (src, None))
+        match self.assign_property::<GUARDED>(position, path, (src, None)) {
+            Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, None)),
+            done => done,
+        }
     }
 
     /// Populate `prop_sites[path]` on an `IncDecProp` miss and execute via `increment_property`.
@@ -974,7 +977,12 @@ impl Machine<'_> {
         {
             return step;
         }
-        self.further_step::<GUARDED>(instruction, position)
+        match self.further_step::<GUARDED>(instruction, position) {
+            Step::Slow if self.classes.has_dimensions => {
+                self.enter_offset_path(position, destination, (path, mode))
+            }
+            done => done,
+        }
     }
 
     /// Consume only the taken edge's clear. A coalesce whose value

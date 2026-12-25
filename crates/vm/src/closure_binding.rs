@@ -8,8 +8,9 @@ use phera_value::{Object, Value};
 
 use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee};
-use crate::classes::{Class, Invocation, MethodContext};
+use crate::classes::{Class, ClassTable, Invocation, MethodContext};
 use crate::closures::{ClosureOrigin, ClosureState};
+use crate::code_table::CodeTable;
 
 /// Null selects global scope; an unknown class name cancels binding after its warning.
 enum BindingScope {
@@ -33,38 +34,13 @@ impl Vm {
         let BindingScope::Present(scope) = self.binding_scope(scope, original)? else {
             return Ok(None);
         };
-        if let Some(message) = self.invalid_closure_binding(original, receiver.as_deref(), &scope) {
-            self.warn(format!("{message}, this will be an error in PHP 9"));
-            return Ok(None);
-        }
-        let mut state = original.duplicate();
-        let receiver_class = receiver
-            .as_ref()
-            .and_then(|object| self.classes.for_object(object));
-        let effective_scope =
-            scope.or_else(|| receiver.as_ref().and_then(|_| self.classes.get("Closure")));
-        state.context = effective_scope.map(|scope| MethodContext {
-            called: receiver_class.unwrap_or_else(|| scope.clone()),
-            scope,
-            receiver,
-            invocation: Invocation::Method,
-        });
-        if let CallTarget::Method { method, context } = &state.callee.target {
-            let mut context = context.clone();
-            if let Some(bound) = &state.context {
-                context = bound.clone();
+        match bound_state(&self.code, &self.classes, original, (receiver, scope)) {
+            Ok(state) => Ok(Some(state)),
+            Err(message) => {
+                self.warn(format!("{message}, this will be an error in PHP 9"));
+                Ok(None)
             }
-            state.callee = Rc::new(Callee {
-                argument_binding: state.callee.argument_binding,
-                name: state.callee.name.clone(),
-                parameters: state.callee.parameters.clone(),
-                target: CallTarget::Method {
-                    method: method.clone(),
-                    context,
-                },
-            });
         }
-        Ok(Some(state))
     }
 
     /// An absent scope is valid; a missing named class must instead warn and cancel binding.
@@ -104,88 +80,125 @@ impl Vm {
         };
         Ok(BindingScope::Present(scope))
     }
+}
 
-    /// Method wrappers keep their original declaring scope; lexical closures may change it.
-    fn invalid_closure_binding(
-        &self,
-        state: &ClosureState,
-        receiver: Option<&Object>,
-        scope: &Option<Rc<Class>>,
-    ) -> Option<String> {
-        if let Some(message) = self.receiver_binding_error(state, receiver) {
-            return Some(message);
-        }
-        let original_scope = state.context.as_ref().map(|context| &context.scope);
-        let same_scope = match (original_scope, scope) {
-            (Some(left), Some(right)) => Rc::ptr_eq(left, right),
-            (None, None) => true,
-            _ => false,
+/// The state of `original` bound to `receiver`, in class `scope`; or why PHP
+/// does not bind it.
+pub(crate) fn bound_state(
+    code: &CodeTable,
+    classes: &ClassTable,
+    original: &ClosureState,
+    (receiver, scope): (Option<Rc<Object>>, Option<Rc<Class>>),
+) -> Result<ClosureState, String> {
+    let tables = (code, classes);
+    if let Some(message) = invalid_closure_binding(tables, original, receiver.as_deref(), &scope) {
+        return Err(message);
+    }
+    let mut state = original.duplicate();
+    let receiver_class = receiver
+        .as_ref()
+        .and_then(|object| classes.for_object(object));
+    let effective_scope = scope.or_else(|| receiver.as_ref().and_then(|_| classes.get("Closure")));
+    state.context = effective_scope.map(|scope| MethodContext {
+        called: receiver_class.unwrap_or_else(|| scope.clone()),
+        scope,
+        receiver,
+        invocation: Invocation::Method,
+    });
+    if let CallTarget::Method { method, context } = &state.callee.target {
+        let context = state.context.as_ref().unwrap_or(context).clone();
+        state.callee = Rc::new(Callee {
+            argument_binding: state.callee.argument_binding,
+            name: state.callee.name.clone(),
+            parameters: state.callee.parameters.clone(),
+            target: CallTarget::Method {
+                method: method.clone(),
+                context,
+            },
+        });
+    }
+    Ok(state)
+}
+
+/// Method wrappers keep their original declaring scope; lexical closures may change it.
+fn invalid_closure_binding(
+    (code, classes): (&CodeTable, &ClassTable),
+    state: &ClosureState,
+    receiver: Option<&Object>,
+    scope: &Option<Rc<Class>>,
+) -> Option<String> {
+    if let Some(message) = receiver_binding_error((code, classes), state, receiver) {
+        return Some(message);
+    }
+    let original_scope = state.context.as_ref().map(|context| &context.scope);
+    let same_scope = match (original_scope, scope) {
+        (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_scope
+        && let Some(scope) = scope
+        && scope.origin != crate::classes::class::ClassOrigin::User
+    {
+        return Some(format!(
+            "Cannot bind closure to scope of internal class {}",
+            scope.name
+        ));
+    }
+    if state.origin == ClosureOrigin::Callable && !same_scope {
+        let source = if original_scope.is_some() {
+            "method"
+        } else {
+            "function"
         };
-        if !same_scope
-            && let Some(scope) = scope
-            && scope.origin != crate::classes::class::ClassOrigin::User
+        return Some(format!(
+            "Cannot rebind scope of closure created from {source}"
+        ));
+    }
+    None
+}
+/// Static closures and method wrappers constrain receiver changes before checking scope.
+fn receiver_binding_error(
+    (code, classes): (&CodeTable, &ClassTable),
+    state: &ClosureState,
+    receiver: Option<&Object>,
+) -> Option<String> {
+    let original_scope = state.context.as_ref().map(|context| &context.scope);
+    if let Some(receiver) = receiver {
+        if state.binding == ClosureBinding::Static {
+            return Some("Cannot bind an instance to a static closure".into());
+        }
+        if state.origin == ClosureOrigin::Callable
+            && let Some(original) = original_scope
+            && !classes
+                .for_object(receiver)
+                .is_some_and(|class| class.derives_from_index(original.index))
         {
             return Some(format!(
-                "Cannot bind closure to scope of internal class {}",
-                scope.name
+                "Cannot bind method {}() to object of class {}",
+                state.callee.name,
+                receiver.class.name()
             ));
         }
-        if state.origin == ClosureOrigin::Callable && !same_scope {
-            let source = if original_scope.is_some() {
-                "method"
-            } else {
-                "function"
-            };
-            return Some(format!(
-                "Cannot rebind scope of closure created from {source}"
-            ));
-        }
-        None
+    } else if state.origin == ClosureOrigin::Callable
+        && original_scope.is_some()
+        && state.binding != ClosureBinding::Static
+    {
+        return Some("Cannot unbind $this of method".into());
+    } else if state.origin == ClosureOrigin::Lexical
+        && state
+            .context
+            .as_ref()
+            .is_some_and(|context| context.receiver.is_some())
+        && closure_uses_this(code, state)
+    {
+        return Some("Cannot unbind $this of closure using $this".into());
     }
-    /// Static closures and method wrappers constrain receiver changes before checking scope.
-    fn receiver_binding_error(
-        &self,
-        state: &ClosureState,
-        receiver: Option<&Object>,
-    ) -> Option<String> {
-        let original_scope = state.context.as_ref().map(|context| &context.scope);
-        if let Some(receiver) = receiver {
-            if state.binding == ClosureBinding::Static {
-                return Some("Cannot bind an instance to a static closure".into());
-            }
-            if state.origin == ClosureOrigin::Callable
-                && let Some(original) = original_scope
-                && !self
-                    .classes
-                    .for_object(receiver)
-                    .is_some_and(|class| class.derives_from_index(original.index))
-            {
-                return Some(format!(
-                    "Cannot bind method {}() to object of class {}",
-                    state.callee.name,
-                    receiver.class.name()
-                ));
-            }
-        } else if state.origin == ClosureOrigin::Callable
-            && original_scope.is_some()
-            && state.binding != ClosureBinding::Static
-        {
-            return Some("Cannot unbind $this of method".into());
-        } else if state.origin == ClosureOrigin::Lexical
-            && state
-                .context
-                .as_ref()
-                .is_some_and(|context| context.receiver.is_some())
-            && closure_uses_this(&self.code, state)
-        {
-            return Some("Cannot unbind $this of closure using $this".into());
-        }
-        None
-    }
+    None
 }
 
 /// The compiled receiver operations also cover `$this` used through property paths.
-fn closure_uses_this(code: &crate::code_table::CodeTable, state: &ClosureState) -> bool {
+fn closure_uses_this(code: &CodeTable, state: &ClosureState) -> bool {
     let CallTarget::User(function) = state.callee.target else {
         return false;
     };

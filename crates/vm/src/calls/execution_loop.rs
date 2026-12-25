@@ -1106,7 +1106,13 @@ impl<'a> Machine<'a> {
             },
             Instruction::AppendLocal { local, src } => {
                 match self.append_through_reference(position, local, src) {
-                    Step::Slow => self.write_native_dimension(position, local, None, src),
+                    Step::Slow => {}
+                    done => return done,
+                }
+                match self.write_native_dimension(position, local, None, src) {
+                    Step::Slow => self
+                        .enter_offset_set(position, local, None, src)
+                        .unwrap_or(Step::Slow),
                     done => done,
                 }
             }
@@ -1123,10 +1129,24 @@ impl<'a> Machine<'a> {
                 with: None,
             } if !GUARDED => self.clone_object(position, dst, src),
             Instruction::InitDynamicCall { callee } => {
-                self.prepare_closure::<GUARDED>(position, callee)
+                self.init_dynamic_call::<GUARDED>(position, callee)
+            }
+            Instruction::InitUserCallback { callback, .. } => {
+                self.prepare_callable::<GUARDED>(position, callback)
+            }
+            Instruction::MakeCallable { dst } => self.make_callable(position, dst),
+            Instruction::SendUserCallback { src, arguments } => {
+                self.send_user_callback::<GUARDED>(position, (src, arguments))
             }
             Instruction::DynamicMethodCall { receiver, method } => {
                 self.prepare_dynamic_method::<GUARDED>(position, receiver, method)
+            }
+            Instruction::NameArgument { .. } => {
+                let name = Position {
+                    ip: position.ip - 1,
+                    ..position
+                };
+                self.continue_wide::<GUARDED>(name, self.runs_lean())
             }
             Instruction::BindStatic {
                 local,
@@ -1690,8 +1710,12 @@ impl<'a> Machine<'a> {
             | Instruction::New { .. }
             | Instruction::Clone { with: None, .. }
             | Instruction::InitDynamicCall { .. }
+            | Instruction::InitUserCallback { .. }
+            | Instruction::SendUserCallback { .. }
+            | Instruction::MakeCallable { .. }
             | Instruction::DynamicMethodCall { .. }
-            | Instruction::BindStatic { .. } => {
+            | Instruction::BindStatic { .. }
+            | Instruction::NameArgument { .. } => {
                 self.work = *work;
                 let step = self.cold_step::<GUARDED>(*instruction, position);
                 *work = self.work;
