@@ -2,10 +2,13 @@
 
 use crate::column_keys::Layout;
 use crate::constants::FETCH_GROUP;
-use crate::fetch::{FetchMode, ValueOptions, convert, stringify};
+use crate::drivers::sqlite::statement::{take_rows, value};
+use crate::fetch::{FetchMode, ValueOptions, convert, group_key, stringify};
+use crate::fetch_options::Configuration;
 use crate::statement::{Statement, state};
-use phera_extension_api::value::to_php_string;
-use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value};
+use phera_sqlite::Batch;
+
+use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value};
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -22,18 +25,79 @@ pub fn all(
 ) -> NativeResult {
     let state = state(this)?;
     let mut statement = state.borrow_mut();
-    let configuration = crate::fetch_options::validate(
+    let configuration = configuration(&statement, arguments)?;
+    rows(context, &mut statement, arguments, &configuration, None)
+}
+
+pub fn configuration(
+    statement: &Statement,
+    arguments: &[Value],
+) -> Result<Configuration, NativeError> {
+    crate::fetch_options::validate(
         crate::fetch_options::Method::All,
         arguments,
         statement.fetch,
         statement.column,
         statement.fetch_flags,
-    )?;
-    let grouping = match configuration.flags {
-        0 => Grouping::None,
-        FETCH_GROUP => Grouping::Group,
-        _ => Grouping::Unique,
-    };
+    )
+}
+
+/// All rows that the statement read. SQLite's last ones have only the column
+/// `one`, if there is one.
+pub fn rows(
+    context: &mut dyn Context,
+    statement: &mut Statement,
+    arguments: &[Value],
+    configuration: &Configuration,
+    one: Option<usize>,
+) -> NativeResult {
+    let grouping = grouping(configuration);
+    let mode = configuration.mode;
+    let plain = matches!(grouping, Grouping::None) && !matches!(mode, FetchMode::KeyPair);
+    if !plain {
+        take_rows(statement);
+    }
+    let left = statement.rows_left();
+    if matches!(mode, FetchMode::KeyPair)
+        && matches!(grouping, Grouping::None)
+        && statement.rows.columns.len() != 2
+        && left > 0
+    {
+        statement.cursor += 1;
+        crate::fetch::not_a_pair(context, statement, "PDOStatement::fetchAll")?;
+        return Ok(Value::from(PhpArray::new()));
+    }
+    let mut batch = std::mem::take(&mut statement.sqlite_batch);
+    let mut row = std::mem::take(&mut statement.sqlite_row);
+    let result = collect(
+        context,
+        statement,
+        arguments,
+        configuration,
+        one,
+        left,
+        (&mut batch, &mut row),
+    );
+    match result {
+        Ok(_) => batch.clear(),
+        // PHP did not read further than this row.
+        Err(_) => statement.sqlite_row = row,
+    }
+    statement.sqlite_batch = batch;
+    result
+}
+
+/// `next` is the first row to take from the batch, and then the one after.
+fn collect(
+    context: &mut dyn Context,
+    statement: &mut Statement,
+    arguments: &[Value],
+    configuration: &Configuration,
+    one: Option<usize>,
+    left: usize,
+    (batch, next): (&mut Batch, &mut usize),
+) -> NativeResult {
+    let grouping = grouping(configuration);
     let mode = configuration.mode;
     let column = configuration.column;
     let Statement {
@@ -43,25 +107,20 @@ pub fn all(
         cursor,
         fetch_flags,
         ..
-    } = &mut *statement;
+    } = statement;
     let attributes = ValueOptions::from(&*connection.attributes.borrow());
     let keys = if mode.uses_names() {
         keys.get(&rows.columns)
     } else {
         Layout::default()
     };
-    let mut result = PhpArray::with_capacity(rows.values.len().saturating_sub(*cursor));
+    let mut result = PhpArray::with_capacity(left);
     while let Some(row) = rows.values.get_mut(*cursor) {
         *cursor += 1;
         match grouping {
             Grouping::None if matches!(mode, FetchMode::KeyPair) => {
                 let [first, second] = row else {
-                    return Err(crate::errors::exception(
-                        "SQLSTATE[HY000]: General error: PDO::FETCH_KEY_PAIR fetch mode \
-                         requires the result set to contain exactly 2 columns.",
-                        None,
-                        0,
-                    ));
+                    continue;
                 };
                 let key = stringify(context, std::mem::take(first), attributes)?;
                 result.insert(
@@ -143,10 +202,20 @@ pub fn all(
             }
         }
     }
+    // A batch of one column has it as its first.
+    let column = if one.is_some() { 0 } else { column };
+    while *next < batch.len() {
+        *next += 1;
+        let cells = batch.take_row(*next - 1).map(value);
+        result.push(convert(context, cells, keys, mode, column, attributes)?)?;
+    }
     Ok(Value::from(result))
 }
 
-fn group_key(context: &mut dyn Context, value: &Value) -> Result<ArrayKey, NativeError> {
-    let text = to_php_string(value, context.diagnostics())?;
-    Ok(ArrayKey::from_value(&Value::String(text))?)
+fn grouping(configuration: &Configuration) -> Grouping {
+    match configuration.flags {
+        0 => Grouping::None,
+        FETCH_GROUP => Grouping::Group,
+        _ => Grouping::Unique,
+    }
 }

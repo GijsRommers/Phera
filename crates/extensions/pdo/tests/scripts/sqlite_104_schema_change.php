@@ -1,0 +1,26 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+fill($p, 3);
+$s = $p->prepare('SELECT * FROM t');
+$s->execute();
+t(fn() => $s->fetch(PDO::FETCH_ASSOC));
+$s->closeCursor();
+$p->exec('ALTER TABLE t ADD COLUMN c DEFAULT 7');
+$s->execute();
+t(fn() => $s->fetch(PDO::FETCH_ASSOC));
+t(fn() => $s->columnCount());
+$s->closeCursor();
+$p->exec('ALTER TABLE t RENAME COLUMN c TO d');
+$s->execute();
+t(fn() => $s->fetch(PDO::FETCH_ASSOC));
+$s->closeCursor();
+$p->exec('DROP TABLE t');
+t(fn() => $s->execute());
+t(fn() => $p->prepare('SELECT * FROM t'));
+$p->exec('CREATE TABLE t(z)');
+$p->exec('INSERT INTO t VALUES(1)');
+t(fn() => $s->execute());
+t(fn() => $s->fetch(PDO::FETCH_ASSOC));
+$q = $p->query('SELECT * FROM t');
+$q->fetch();

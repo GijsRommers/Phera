@@ -101,9 +101,7 @@ pub fn table(_: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nati
         .await
         .ok()
         .and_then(|rows| rows.into_iter().next())
-        .and_then(|rows| rows.values.into_iter().next())
-        .and_then(|row| row.into_iter().next())
-        .flatten();
+        .and_then(|rows| rows.values.first_cell().map(<[u8]>::to_vec));
         Ok(output.map_or(Value::Bool(false), Value::from))
     })
 }

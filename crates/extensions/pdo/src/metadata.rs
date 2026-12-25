@@ -12,7 +12,7 @@ use crate::constants::{PARAM_BOOL, PARAM_INT, PARAM_LOB, PARAM_STR};
 
 use crate::statement::state;
 
-pub use phera_db_drivers::metadata::{Metadata, PostgresColumn};
+pub use phera_db_drivers::metadata::{Metadata, PostgresColumn, SqliteColumn};
 
 pub fn get<'a>(
     context: &'a mut dyn Context,
@@ -27,6 +27,7 @@ pub fn get<'a>(
             )
         })?;
         let statement = state(this.as_ref())?;
+        statement.borrow_mut().forget_error();
         if matches!(
             statement.borrow().prepared,
             crate::drivers::Prepared::Sqlite(_)
@@ -41,6 +42,16 @@ pub fn get<'a>(
                 statement.rows.columns.get(index).cloned(),
             )
         };
+        if let Some(column) = &column
+            && let Metadata::Sqlite(sqlite) = &column.metadata
+        {
+            // The last batch is empty after the last row.
+            let statement = statement.borrow();
+            let kind = statement.sqlite_batch.row(0).nth(index);
+            let kind = kind.map_or(phera_sqlite::kind::NULL, phera_sqlite::CellRef::kind);
+            let values = crate::drivers::sqlite::statement::metadata(&column.name, sqlite, kind);
+            return Ok(Value::from(values));
+        }
         let Some(column) = column else {
             if connection.name == crate::dsn::DriverName::Sqlite {
                 let active = match &statement.borrow().prepared {

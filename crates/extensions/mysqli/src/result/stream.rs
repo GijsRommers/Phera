@@ -161,12 +161,8 @@ pub async fn execute<const OP: usize>(
     if OP == COLUMN {
         let result = handle(object)?;
         let state = result.borrow();
-        let count = state.as_ref().ok_or_else(closed)?.rows.columns.len();
-        if usize::try_from(index).is_err() || index as usize >= count {
-            return Err(NativeError::value_error(format!(
-                "{call}(): Argument #{arg} ($column) must be a valid column index"
-            )));
-        }
+        let set = state.as_ref().ok_or_else(closed)?;
+        set.column(index, call, arg)?;
     }
     if !load(context, object, OP == ALL, call).await? {
         return Ok(Value::Bool(false));

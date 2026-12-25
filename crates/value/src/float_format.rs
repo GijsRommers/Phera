@@ -88,10 +88,62 @@ fn digits_from_scientific(text: &NumberText, negative: bool) -> Digits {
     }
 }
 
+/// The digits of a short decimal such as `19.99`, without a conversion of
+/// the exact binary value. A decimal of at most 15 digits that reads as
+/// `value` is also what `value` rounds to with 15 digits or less: it lies
+/// within half a step of the floats, and the next decimal is farther away.
+fn short_digits(value: f64) -> Option<Digits> {
+    const LARGEST: f64 = 1e15;
+    let size = value.abs();
+    if !(1e-3..LARGEST).contains(&size) {
+        return None;
+    }
+    let mut scale = 1.0;
+    for places in 0..=6 {
+        let scaled = (size * scale).round_ties_even();
+        if scaled >= LARGEST {
+            return None;
+        }
+        // Both are exact, so the quotient is the float nearest to the decimal.
+        if scaled / scale == size {
+            return Some(integer_digits(scaled as u64, places, value));
+        }
+        scale *= 10.0;
+    }
+    None
+}
+
+/// The digits of `number / 10^places`, with the sign of `value`.
+fn integer_digits(mut number: u64, places: i32, value: f64) -> Digits {
+    let mut reversed = [0; 17];
+    let mut count = 0;
+    let mut zeros = 0;
+    while number != 0 {
+        let digit = (number % 10) as u8;
+        number /= 10;
+        if count == 0 && digit == 0 {
+            zeros += 1;
+            continue;
+        }
+        reversed[count] = b'0' + digit;
+        count += 1;
+    }
+    reversed[..count].reverse();
+    Digits {
+        bytes: reversed,
+        len: count,
+        decpt: count as i32 + zeros - places,
+        negative: value.is_sign_negative(),
+    }
+}
+
 /// Shortest round-tripping digits (dtoa mode 0). At a tie PHP uses the
 /// ties-even decimal if it fits; a power of two has a narrower interval
 /// toward zero and can need the other decimal at the same precision.
 fn shortest_digits(value: f64) -> Digits {
+    if let Some(digits) = short_digits(value) {
+        return digits;
+    }
     let text = NumberText::formatted(format_args!("{:e}", value.abs()));
     let shortest = digits_from_scientific(&text, value.is_sign_negative());
     let rounded = scientific_digits(value, shortest.len);
@@ -107,6 +159,9 @@ fn shortest_digits(value: f64) -> Digits {
 /// Digits rounded to `count` significant digits with trailing zeros
 /// stripped (dtoa mode 2).
 fn rounded_digits(value: f64, count: usize) -> Digits {
+    if let Some(digits) = short_digits(value).filter(|digits| digits.len <= count.min(15)) {
+        return digits;
+    }
     let mut digits = scientific_digits(value, count);
     while digits.len > 1 && digits.bytes[digits.len - 1] == b'0' {
         digits.len -= 1;
@@ -254,6 +309,39 @@ mod tests {
         assert_eq!(float_to_string_precision14(f64::NAN), "NAN");
         assert_eq!(float_to_string_precision14(f64::INFINITY), "INF");
         assert_eq!(float_to_string_precision14(f64::NEG_INFINITY), "-INF");
+    }
+
+    #[test]
+    fn a_short_decimal_has_the_digits_of_the_exact_conversion() {
+        let exact = |value: f64, count: usize| {
+            let mut digits = scientific_digits(value, count);
+            while digits.len > 1 && digits.bytes[digits.len - 1] == b'0' {
+                digits.len -= 1;
+            }
+            gcvt_layout(&digits, 17).as_str().to_owned()
+        };
+        let mut found = 0;
+        let mut state = 1_u64;
+        for round in 0..200_000_u64 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(round | 1);
+            let number = (state >> 20) % 10_u64.pow((round % 16) as u32);
+            let value = number as f64 / 10_f64.powi((state % 9) as i32);
+            // The neighbours are no short decimals, or not this one.
+            for value in [value, -value, value.next_up(), value.next_down()] {
+                let Some(digits) = short_digits(value) else {
+                    continue;
+                };
+                found += 1;
+                let text = gcvt_layout(&digits, 17).as_str().to_owned();
+                assert_eq!(text.parse::<f64>(), Ok(value));
+                for count in digits.len..=15 {
+                    assert_eq!(text, exact(value, count), "{value:e} {count}");
+                }
+            }
+        }
+        assert!(found > 100_000, "{found}");
     }
 
     #[test]

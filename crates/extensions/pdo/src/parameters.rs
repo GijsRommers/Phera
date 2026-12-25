@@ -44,7 +44,47 @@ pub struct Binding {
 pub use phera_db_drivers::parameters::BoundValue;
 
 /// Parameters in the order PHP registered them, which is the order it converts them in.
-pub type Registered = IndexMap<String, Binding, RandomState>;
+pub type Registered = IndexMap<Key, Binding, RandomState>;
+
+/// What a parameter was registered under. PHP knows only names, so `:0` is
+/// the first position as well.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// Counted from 0.
+    Position(usize),
+    Name(Box<str>),
+}
+
+impl Key {
+    pub fn named(name: &str) -> Self {
+        match name.as_bytes() {
+            [b'0'] | [b'1'..=b'9', ..] => name
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| name.parse().ok())
+                .flatten()
+                .map_or_else(|| Self::Name(name.into()), Self::Position),
+            _ => Self::Name(name.into()),
+        }
+    }
+
+    /// The position, also of a name like `007`.
+    pub fn index(&self) -> Option<usize> {
+        match self {
+            Self::Position(position) => Some(*position),
+            Self::Name(name) => name.parse().ok(),
+        }
+    }
+}
+
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Position(position) => position.fmt(f),
+            Self::Name(name) => name.fmt(f),
+        }
+    }
+}
 
 /// The PHP array already puts sequential emulated parameters in SQL order.
 pub enum Bindings {
@@ -72,11 +112,11 @@ impl Bindings {
         execute_bindings(params).map(Self::Keyed)
     }
 
-    pub fn insert(&mut self, key: String, binding: Binding) {
+    pub fn insert(&mut self, key: Key, binding: Binding) {
         if let Self::Packed(array) = self {
             let bindings = array.iter().enumerate().map(|(index, (_, value))| {
                 (
-                    index.to_string(),
+                    Key::Position(index),
                     Binding {
                         value: value.clone(),
                         kind: ParameterType::String,
@@ -201,7 +241,7 @@ impl Binding {
     }
 }
 
-pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
+pub fn key(value: &Value, method: Option<&str>) -> Result<Key, NativeError> {
     match &*value.deref() {
         Value::Int(number) => {
             let position = if method.is_none() {
@@ -209,13 +249,13 @@ pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
             } else {
                 number.saturating_sub(1)
             };
-            if position < 0 {
+            let Ok(position) = usize::try_from(position) else {
                 return Err(NativeError::value_error(format!(
                     "{}(): Argument #1 ($param) must be greater than or equal to 1",
                     method.unwrap_or("PDOStatement::execute")
                 )));
-            }
-            Ok(position.to_string())
+            };
+            Ok(Key::Position(position))
         }
         Value::InternedStr(_) | Value::String(_) => {
             let name = value.deref();
@@ -227,9 +267,9 @@ pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
                     "{method}(): Argument #1 ($param) must not be empty"
                 )));
             }
-            Ok(String::from_utf8_lossy(name.as_bytes())
-                .trim_start_matches(':')
-                .to_owned())
+            Ok(Key::named(
+                String::from_utf8_lossy(name.as_bytes()).trim_start_matches(':'),
+            ))
         }
         _ => Err(NativeError::type_error(
             "Parameter must be an integer or string",
@@ -238,15 +278,15 @@ pub fn key(value: &Value, method: Option<&str>) -> Result<String, NativeError> {
 }
 
 /// The name a key of the `execute()` array registers under.
-pub fn execute_key(param: &ArrayKey) -> Result<String, NativeError> {
+pub fn execute_key(param: &ArrayKey) -> Result<Key, NativeError> {
     let name = match param {
         ArrayKey::Int(position) => return key(&Value::Int(*position), None),
         ArrayKey::Interned(name) => name.as_bytes(),
         ArrayKey::String(name) => name.as_bytes(),
     };
-    Ok(String::from_utf8_lossy(name)
-        .trim_start_matches(':')
-        .to_owned())
+    Ok(Key::named(
+        String::from_utf8_lossy(name).trim_start_matches(':'),
+    ))
 }
 
 fn execute_bindings(params: &Value) -> Result<Registered, NativeError> {
@@ -276,8 +316,8 @@ pub fn ordered<'a>(sql: &Sql, bindings: &'a Registered) -> Result<Vec<&'a Bindin
         .iter()
         .map(|parameter| {
             match parameter {
-                Parameter::Name(name) => bindings.get(name),
-                Parameter::Position(position) => bindings.get(&position.to_string()),
+                Parameter::Name(name) => bindings.get(&Key::named(name)),
+                Parameter::Position(position) => bindings.get(&Key::Position(*position)),
             }
             .ok_or_else(|| DbError::parameter("parameter was not defined"))
         })

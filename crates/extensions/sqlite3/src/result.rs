@@ -61,10 +61,7 @@ pub fn row(values: Vec<Cell>, columns: &[Column], mode: i64) -> NativeResult {
             result.insert(ArrayKey::Int(index as i64), value.clone());
         }
         if mode & 1 != 0 {
-            result.insert(
-                ArrayKey::from_value(&Value::from(column.name.clone()))?,
-                value,
-            );
+            result.insert(ArrayKey::from_value(&Value::from(&*column.name))?, value);
         }
     }
     Ok(Value::from(result))
@@ -174,7 +171,7 @@ pub fn name(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value])
     Ok(usize::try_from(args::int(arguments, 0).unwrap_or(0))
         .ok()
         .and_then(|i| s.handle.as_ref()?.description.columns.get(i))
-        .map_or(Value::Bool(false), |c| Value::from(c.name.clone())))
+        .map_or(Value::Bool(false), |c| Value::from(&*c.name)))
 }
 
 pub fn kind(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {

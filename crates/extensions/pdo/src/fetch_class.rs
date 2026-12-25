@@ -5,14 +5,16 @@ use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{ClassSelector, MemberKind};
-use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value, args};
+use phera_extension_api::{
+    ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value, args,
+};
 
 use crate::constants::{
     FETCH_CLASS, FETCH_CLASSTYPE, FETCH_GROUPING, FETCH_KNOWN_BITS, FETCH_MODE_BITS,
     FETCH_PROPS_LATE, FETCH_SERIALIZE,
 };
 use crate::fetch::{ValueOptions, stringify};
-use crate::statement::{Statement, state};
+use crate::statement::{NextRow, Statement, state};
 
 #[derive(Clone, Copy)]
 enum HydrationOrder {
@@ -146,62 +148,74 @@ impl RowClass {
     }
 
     pub async fn next(&self, context: &mut dyn Context, this: Option<&Rc<Object>>) -> NativeResult {
-        let state = state(this)?;
-        let fields = {
+        self.next_into(context, this, &mut Vec::new()).await
+    }
+
+    /// `fields` is only room for the columns, which it leaves empty.
+    async fn next_into(
+        &self,
+        context: &mut dyn Context,
+        this: Option<&Rc<Object>>,
+        fields: &mut Vec<(ArrayKey, Value)>,
+    ) -> NativeResult {
+        {
+            let state = state(this)?;
             let mut statement = state.borrow_mut();
             let Statement {
                 rows,
                 keys,
                 cursor,
                 connection,
+                sqlite_batch,
+                sqlite_row,
                 ..
             } = &mut *statement;
-            let Some(row) = rows.values.get_mut(*cursor) else {
+            let Some(row) = NextRow::take(&mut rows.values, cursor, sqlite_batch, sqlite_row)
+            else {
                 return Ok(Value::Bool(false));
             };
-            *cursor += 1;
             let attributes = ValueOptions::from(&*connection.attributes.borrow());
-            let mut fields = PhpArray::with_capacity(row.len());
-            for (value, key) in row.iter_mut().zip(keys.get(&rows.columns).keys) {
-                fields.insert(
-                    key.property.clone(),
-                    stringify(context, std::mem::take(value), attributes)?,
-                );
+            for (value, key) in row.zip(keys.get(&rows.columns).keys) {
+                let value = stringify(context, value, attributes)?;
+                fields.push((key.property.clone(), value));
             }
-            fields
-        };
+        }
         self.hydrate(context, fields).await
     }
 
-    async fn hydrate(&self, context: &mut dyn Context, fields: PhpArray) -> NativeResult {
-        let (early, late) = match self.order {
-            HydrationOrder::PropertiesFirst => (fields, None),
-            HydrationOrder::ConstructorFirst => (PhpArray::new(), Some(fields)),
+    async fn hydrate(
+        &self,
+        context: &mut dyn Context,
+        fields: &mut Vec<(ArrayKey, Value)>,
+    ) -> NativeResult {
+        let early = match self.order {
+            HydrationOrder::PropertiesFirst => fields.len(),
+            HydrationOrder::ConstructorFirst => 0,
         };
-        let Value::Object(object) = context.create_object(&self.name, early)? else {
+        let Value::Object(object) =
+            context.create_row_object(&self.name, &mut fields.drain(..early), false)?
+        else {
             return Err(NativeError::error("PDO did not allocate a row object"));
         };
-        let empty = PhpArray::new();
-        context
-            .call_hydration_constructor(object.clone(), self.arguments.as_deref().unwrap_or(&empty))
-            .await?;
-        if let Some(fields) = late {
-            for (name, value) in fields.iter() {
-                object.set(name, value.clone());
-            }
+        if context.has_constructor(&object) {
+            let empty = PhpArray::new();
+            let arguments = self.arguments.as_deref().unwrap_or(&empty);
+            context
+                .call_hydration_constructor(object.clone(), arguments)
+                .await?;
+        }
+        if !fields.is_empty() {
+            context.fill_row_object(&object, &mut fields.drain(..))?;
         }
         Ok(Value::Object(object))
     }
 
     pub async fn all(&self, context: &mut dyn Context, this: Option<&Rc<Object>>) -> NativeResult {
-        let remaining = {
-            let state = state(this)?;
-            let statement = state.borrow();
-            statement.rows.values.len().saturating_sub(statement.cursor)
-        };
+        let remaining = state(this)?.borrow().rows_left();
         let mut rows = PhpArray::with_capacity(remaining);
+        let mut fields = Vec::new();
         loop {
-            let row = self.next(context, this).await?;
+            let row = self.next_into(context, this, &mut fields).await?;
             if matches!(row, Value::Boolean(Flag::False)) {
                 return Ok(Value::from(rows));
             }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::Postgres;
+use super::{Postgres, TextRows};
 use crate::drivers::connection_error;
 use crate::errors::DbError;
 use crate::parameters::BoundValue;
@@ -63,7 +63,7 @@ impl Postgres {
                     &[BoundValue::Int(descriptor), BoundValue::Int(CHUNK as i64)],
                 )
                 .await?;
-            let hex = first_cell(row)?;
+            let hex = first_cell(&row)?;
             let (pairs, remainder) = hex.as_chunks::<2>();
             if !remainder.is_empty() {
                 return Err(connection_error("Invalid PostgreSQL large object data"));
@@ -103,18 +103,16 @@ impl Postgres {
         numbers: &[i64],
     ) -> Result<T, DbError> {
         let values: Vec<_> = numbers.iter().copied().map(BoundValue::Int).collect();
-        let cell = first_cell(self.single_row(sql, &values).await?)?;
-        std::str::from_utf8(&cell)
+        let row = self.single_row(sql, &values).await?;
+        std::str::from_utf8(first_cell(&row)?)
             .ok()
             .and_then(|text| text.parse().ok())
             .ok_or_else(|| connection_error("Invalid PostgreSQL large object number"))
     }
 }
 
-fn first_cell(row: Vec<Option<Vec<u8>>>) -> Result<Vec<u8>, DbError> {
-    row.into_iter()
-        .next()
-        .flatten()
+fn first_cell(row: &TextRows) -> Result<&[u8], DbError> {
+    row.first_cell()
         .ok_or_else(|| connection_error("PostgreSQL did not return a large object value"))
 }
 

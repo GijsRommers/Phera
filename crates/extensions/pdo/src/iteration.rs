@@ -8,6 +8,7 @@ use phera_extension_api::{
 };
 
 use crate::drivers::sqlite::fetch::next_row;
+use crate::drivers::sqlite::now::has_next;
 use crate::errors::{DbError, ErrorState, PdoError};
 use crate::fetch::FetchMode;
 use crate::statement::state;
@@ -121,11 +122,11 @@ impl Rows {
     }
 
     /// MySQL and PostgreSQL send a whole result, so its next row is here
-    /// already. Creating an object of a PHP class can still wait.
+    /// already, and SQLite mostly reads one at once. Creating an object of a
+    /// PHP class can still wait.
     fn is_ready(&self) -> bool {
         state(Some(&self.statement)).is_ok_and(|state| {
-            let statement = state.borrow();
-            statement.has_row() && !matches!(statement.fetch, FetchMode::Class)
+            !matches!(state.borrow().fetch, FetchMode::Class) && has_next(&state)
         })
     }
 }
@@ -133,7 +134,7 @@ impl Rows {
 impl NativeIterator for Rows {
     fn needs_input(&self, operation: IteratorStep) -> bool {
         match operation {
-            IteratorStep::Rewind => !self.started,
+            IteratorStep::Rewind => !self.started && !self.is_ready(),
             IteratorStep::Advance => !self.is_ready(),
             _ => false,
         }
@@ -158,9 +159,13 @@ impl NativeIterator for Rows {
         })
     }
 
-    fn rewind(&mut self, _: &mut dyn Context) -> Result<(), NativeError> {
+    fn rewind(&mut self, context: &mut dyn Context) -> Result<(), NativeError> {
         if self.moved {
             return Err(NativeError::error("Iterator does not support rewinding"));
+        }
+        if !self.started {
+            self.current = Some(crate::fetch::fetch(context, Some(&self.statement), &[])?);
+            self.started = true;
         }
         Ok(())
     }

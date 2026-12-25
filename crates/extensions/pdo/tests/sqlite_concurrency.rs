@@ -1,7 +1,7 @@
 //! SQLite under concurrent HTTP requests: 200 requests that write to one WAL
 //! database through two workers all succeed, in PHP's built-in server and in
 //! `phera serve`; and on one Phera worker a quick request is answered while a
-//! slow query is still running on the database's own thread.
+//! slow query is still running on another thread.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
