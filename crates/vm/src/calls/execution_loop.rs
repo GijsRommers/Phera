@@ -25,7 +25,7 @@ use phera_value::Value;
 
 use crate::Vm;
 use crate::calls::call_stack::CallStack;
-use crate::calls::frame::Frame;
+use crate::calls::frame::{Frame, Walked};
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
@@ -1077,24 +1077,7 @@ impl<'a> Machine<'a> {
         instruction: Instruction,
         position: Position,
     ) -> Step {
-        let base = position.frame.base();
-        let mut ip = position.ip;
         match instruction {
-            Instruction::IterNext { iter, value, end } if position.frame.has_iterators() => {
-                let Some(iterators) = self.stack.current_iterators_present() else {
-                    return Step::Slow;
-                };
-                let slots = &mut self.registers.tail_mut(base);
-                match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
-                    true => Step::Done(ip),
-                    false => {
-                        match self.next_generated::<GUARDED>(position, iter, (None, value), end) {
-                            Step::Slow => self.next_reference(position, iter, (None, value), end),
-                            done => done,
-                        }
-                    }
-                }
-            }
             Instruction::IterNextKeyed {
                 iter,
                 key,
@@ -1671,9 +1654,11 @@ impl<'a> Machine<'a> {
         work: &mut usize,
     ) -> Step {
         match *instruction {
+            Instruction::IterNext { iter, value, end } => {
+                self.next_element::<GUARDED>(position, iter, value, end)
+            }
             // Rare on the routes: out of `step`'s line (see `cold_step`).
-            Instruction::IterNext { .. }
-            | Instruction::IterNextKeyed { .. }
+            Instruction::IterNextKeyed { .. }
             | Instruction::AppendLocal { .. }
             | Instruction::StaticCall { .. }
             | Instruction::CheckType { .. }
@@ -1874,6 +1859,32 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// `IterNext`: the next element of a `foreach` without a key.
+    #[inline(never)]
+    pub(crate) fn next_element<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        iterator: phera_bytecode::IterId,
+        value: Reg,
+        end: Target,
+    ) -> Step {
+        if !position.frame.has_iterators() {
+            return Step::Slow;
+        }
+        let Some(iterators) = self.stack.current_iterators_present() else {
+            return Step::Slow;
+        };
+        let mut ip = position.ip;
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        match crate::iteration::snapshot_step(iterator, value, end, iterators, slots, &mut ip) {
+            true => Step::Done(ip),
+            false => match self.next_generated::<GUARDED>(position, iterator, (None, value), end) {
+                Step::Slow => self.next_reference(position, iterator, (None, value), end),
+                done => done,
+            },
+        }
+    }
+
     /// Advance the same iterator for interpreted and compiled keyed loops.
     #[inline]
     pub(crate) fn next_keyed<const GUARDED: bool>(
@@ -1896,7 +1907,14 @@ impl<'a> Machine<'a> {
         // Once an ordinary step has run, the loop cannot enter the bulk
         // operation. Only a bulk yield can resume one partway through.
         if !GUARDED
-            && (!state.started || state.bulk_resume)
+            && (!state.has_started()
+                || matches!(
+                    state.walked,
+                    Walked::Array {
+                        bulk_resume: true,
+                        ..
+                    }
+                ))
             && let Some(iter_ip) = ip.checked_sub(1)
         {
             let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);

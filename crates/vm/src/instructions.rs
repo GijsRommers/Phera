@@ -429,7 +429,7 @@ impl Vm {
             } => self.init_static(local, variable, src)?,
 
             I::IterStart { iter, src, .. } => {
-                if !self.iter_start(iter, src, None)? {
+                if !self.iter_start(iter, src)? {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
             }
