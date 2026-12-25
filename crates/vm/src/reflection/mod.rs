@@ -364,8 +364,8 @@ impl ReflectionContext for Vm {
     fn reflect_evaluate(&mut self, initializer: Initializer) -> LocalFuture<'_, NativeResult> {
         Box::pin(async move {
             let function = match self.reflection_initializer_code(&initializer).await? {
-                initializers::CompiledInitializer::Function(function) => function,
-                initializers::CompiledInitializer::Literal(value) => return Ok(value),
+                initializers::LoadedInitializer::Function(function) => function,
+                initializers::LoadedInitializer::Literal(value) => return Ok(value),
             };
             let callee =
                 if let Some(scope) = initializer.scope.and_then(|name| self.classes.get(&name)) {

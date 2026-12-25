@@ -1,18 +1,13 @@
 //! `#[Column(new Options)]` compiles its validated argument on the first read.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use phera_ast::{ExpressionKind, MemberName, StatementKind};
-use phera_bytecode::{CompiledUnit, reflection::InitializerSource};
+use phera_bytecode::{CompiledInitializer, UnitMetadata, reflection::InitializerSource};
 use phera_source::LineTable;
 
 use crate::{CompileError, Compiler, ir::Instruction};
-
-pub struct CompiledInitializer {
-    pub unit: CompiledUnit,
-    /// A direct class constant read can reuse an immutable native value.
-    pub class_constant: Option<(String, String)>,
-}
 
 /// Compile a fragment using the file and imports from its PHP declaration.
 pub fn compile_reflection_initializer(
@@ -91,8 +86,10 @@ fn compile_on_stack(
     compiler.emit(Instruction::Return(result), initializer.first_line);
     let mut unit = crate::pipeline::finish(compiler, &fragment)?;
     unit.reflection_lines = Some(lines);
+    // Kept with its file, so a request finds it as it finds any other file.
+    unit.metadata = Some(Arc::new(UnitMetadata::new(&unit)));
     Ok(CompiledInitializer {
-        unit,
+        unit: Arc::new(unit),
         class_constant,
     })
 }
