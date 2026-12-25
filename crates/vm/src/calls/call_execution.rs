@@ -25,7 +25,8 @@ use crate::diagnostics::SourceLocation;
 pub(crate) enum CallEntry {
     Php,
     Native,
-    ConvertStrings,
+    /// An argument needs PHP code first (`Vm::prepare_call_arguments`).
+    PrepareArguments,
 }
 
 impl Vm {
@@ -79,8 +80,8 @@ impl Vm {
         Ok(true)
     }
 
-    /// Enter ordinary PHP frames directly. Native calls and string conversions
-    /// that must run PHP code are left for the asynchronous interpreter.
+    /// Enter ordinary PHP frames directly. Native calls and arguments whose
+    /// check must run PHP code are left for the asynchronous interpreter.
     pub(crate) fn enter_prepared_call(
         &mut self,
         destination: Option<Reg>,
@@ -91,10 +92,10 @@ impl Vm {
                 return Ok(CallEntry::Native);
             }
             self.expand_magic_call()?;
-        } else if call.flags.contains(CallFlags::STRING_ARGUMENT)
-            && self.deferred_string_coercion(self.argument_origin)
+        } else if call.flags.contains(CallFlags::CODE_ARGUMENT)
+            && self.arguments_need_code(self.argument_origin)
         {
-            return Ok(CallEntry::ConvertStrings);
+            return Ok(CallEntry::PrepareArguments);
         }
         self.check_frame_limit()?;
         let (call, details) = self.call_stack.pop_call()?;
@@ -143,7 +144,7 @@ impl Vm {
         *work += 1;
         match self.enter_prepared_call(Some(destination))? {
             CallEntry::Php => Ok(None),
-            CallEntry::ConvertStrings => Ok(Some(BatchExit::BindCall(destination))),
+            CallEntry::PrepareArguments => Ok(Some(BatchExit::BindCall(destination))),
             CallEntry::Native => Err(internal_error!("native direct PHP call")),
         }
     }
@@ -180,9 +181,11 @@ impl Vm {
             .contains(CallFlags::TRACED_INVOKE)
             .then(|| self.sent_values(&call, slots, &extra_named));
         let arguments = self.window_argument_facts(function, &call);
+        self.diagnostic_reporter.muted = call.flags.contains(CallFlags::CHECKED_ONCE);
         let result = self.with_argument_origin(origin, |vm| {
             vm.bind_window(function, &call, slots, &extra_named)
         });
+        self.diagnostic_reporter.muted = false;
         let frame = Frame::of_kind(function, call.kind, call.base(), destination);
         if result.is_ok() {
             self.code.record_hot_if_enabled(function);

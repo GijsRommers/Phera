@@ -59,6 +59,19 @@ pub(crate) fn accepts_as_is(value: &Value, declaration: &Type) -> bool {
     !matches!(value, Value::Reference(_)) && declaration.mask.intersects(own_type(value))
 }
 
+/// Whether PHP code may run before `value` can be checked against
+/// `declaration`: `__toString()`, or the autoloader for a callable's class.
+/// Whether it has to is decided when the call starts.
+pub(crate) fn check_may_run_code(value: &Value, declaration: &Type) -> bool {
+    match &*value.deref() {
+        Value::Object(_) => declaration.mask.intersects(TypeMask::STRING),
+        Value::Array(_) | Value::String(_) | Value::InternedStr(_) => {
+            declaration.mask.intersects(TypeMask::CALLABLE)
+        }
+        _ => false,
+    }
+}
+
 /// Whether `value` is a closure where `callable` is declared: always
 /// callable, so the check needs neither the caller's scope nor a lookup.
 ///
@@ -149,18 +162,23 @@ pub(crate) fn coerce_in_scope(
     {
         return Ok(converted);
     }
-    let display = php_type_display(declaration_type);
+    Err(type_mismatch(&value, declaration_type))
+}
+
+/// The error for a value that a declared type refuses.
+pub(crate) fn type_mismatch(value: &Value, declaration: &Type) -> NativeError {
+    let display = php_type_display(declaration);
     let declared = diagnostic_type(&display);
-    Err(NativeError::type_error(format!(
+    NativeError::type_error(format!(
         "must be of type {}, {} given",
         declared,
-        match &value {
+        match value {
             Value::Boolean(b) => b.get().to_string(),
             Value::Object(object) =>
                 phera_value::class_display_name(object.class.name()).to_owned(),
             _ => value.type_name(),
         }
-    )))
+    ))
 }
 
 /// A closure reports its bound scope before its original source name.
