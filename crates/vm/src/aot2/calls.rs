@@ -24,13 +24,14 @@ use super::abi::{Aot2Exit, Aot2Site, Aot2Val, NO_THIS, ShadowFrame};
 use super::frames::{Entered, Leave, MAX_ARGUMENTS, SHADOWS, call_at};
 use super::program::Kind;
 use super::targets::Found;
-use super::world::Target;
+use super::world::{Query, Target};
 use crate::Vm;
 use crate::calls::call_execution::CallEntry;
 use crate::calls::call_view::CallView;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::fast_magic::copy_plain;
 use crate::calls::frame::Frame;
+use crate::calls::native_loop_starts::LoopBuiltin;
 use crate::calls::pending::php_window;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::method_table::MethodKind;
@@ -71,7 +72,7 @@ impl Vm {
     }
 
     /// The register the call being made puts its result in.
-    fn result_register(&self) -> Option<Reg> {
+    pub(super) fn result_register(&self) -> Option<Reg> {
         let (function, frame) = self.calling()?;
         Some(call_at(&self.code, function, frame.resume_pc as usize)?.dst)
     }
@@ -747,7 +748,13 @@ impl Vm {
         let stop = place.0;
         let mut turns = 0;
         loop {
+            let callback = native.is_some() && first.is_none() && self.at_callback_start();
             let exit = match first.take() {
+                Some(exit) => Some(exit),
+                None if callback => self.run_aot2(stop),
+                None => None,
+            };
+            let exit = match exit {
                 Some(exit) => exit,
                 None => {
                     debug_assert!(self.call_stack.depth() > stop);
@@ -969,7 +976,12 @@ impl Vm {
                 self.call_php(call, args, take)
             }
             Target::Native(id) => self.slow_native(id, args, take),
-            Target::Intrinsic(_) => {
+            Target::Intrinsic(query) => {
+                if query == Query::ArrayMap
+                    && let Some(exit) = self.answer_loop(LoopBuiltin::Map, args, take)
+                {
+                    return exit;
+                }
                 let Some((first, local)) = self.aot2_place(Kind::Symbol, symbol) else {
                     return Aot2Exit::DECLINED;
                 };
