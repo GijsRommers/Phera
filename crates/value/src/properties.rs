@@ -767,31 +767,49 @@ impl Properties {
         self.others.as_mut().map(Rc::make_mut)
     }
 
-    /// Only inline edges have an owner count that cannot be hidden
-    /// behind shared storage. Other non-leaf slabs are rebuilt on demand.
-    pub(crate) fn snapshot_inline(&self) -> bool {
-        matches!(self.slots, PropertySlots::Inline { .. }) && self.others.is_none()
+    /// The table of the properties that are not declared.
+    pub(crate) fn others_rc(&self) -> Option<&Rc<PhpArray>> {
+        self.others.as_ref()
+    }
+
+    /// The declared properties that have a value, with their slots.
+    pub(crate) fn slot_values(&self) -> impl Iterator<Item = (usize, &Value)> {
+        self.slots
+            .stored()
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, value)| Some((slot, value.as_ref()?)))
+    }
+
+    /// Whether every value is there to be read, with none deferred.
+    pub(crate) fn has_plain_slots(&self) -> bool {
+        !matches!(self.slots, PropertySlots::Heap(HeapSlots::Deferred { .. }))
+    }
+
+    /// Whether [`Properties::numeric_slots_match`] has something to check.
+    pub(crate) fn has_numeric_slots(&self) -> bool {
+        self.slots
+            .stored()
+            .iter()
+            .any(|slot| matches!(slot, None | Some(Value::Int(_) | Value::Double(_))))
+    }
+
+    /// Everything the object holds, which is left without any property.
+    pub(crate) fn take_all(&mut self) -> Self {
+        std::mem::take(self)
     }
 
     /// The fast numeric setters can only initialize a missing slot or
     /// replace a number of the same kind. A write to a shared slab detaches
-    /// it. Empty tables, including those cleared for refill, have no slots.
-    /// Structural changes and general writes invalidate Object::intact.
+    /// it, and a fork never has a slab of another kind. Structural changes
+    /// and general writes invalidate `Object::intact`.
     pub(crate) fn numeric_slots_match(&self, source: &Self) -> bool {
         match (&self.slots, &source.slots) {
-            (PropertySlots::Empty, _) => true,
-            (
-                PropertySlots::Heap(HeapSlots::Shared { .. }),
-                PropertySlots::Heap(HeapSlots::Shared { .. }),
-            ) => true,
-            (
-                PropertySlots::Inline { len, values },
-                PropertySlots::Inline {
-                    values: original, ..
-                },
-            ) => values[..usize::from(*len)]
+            (PropertySlots::Heap(copy), _) => matches!(copy, HeapSlots::Shared { .. }),
+            (PropertySlots::Inline { len, values }, PropertySlots::Inline { .. }) => values
+                [..usize::from(*len)]
                 .iter()
-                .zip(original)
+                .zip(source.slots.stored())
                 .all(|(a, b)| match (a, b) {
                     (Some(Value::Int(x)), Some(Value::Int(y))) => x == y,
                     (Some(Value::Double(x)), Some(Value::Double(y))) => {
@@ -801,6 +819,7 @@ impl Properties {
                     (Some(x), Some(y)) => std::mem::discriminant(x) == std::mem::discriminant(y),
                     _ => false,
                 }),
+            (PropertySlots::Empty, PropertySlots::Empty) => true,
             _ => false,
         }
     }

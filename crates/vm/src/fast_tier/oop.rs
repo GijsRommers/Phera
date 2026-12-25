@@ -225,6 +225,8 @@ pub(crate) fn fill_prop_site_fast(
         type_mask: packed.type_mask(),
     };
     site_cell.set(site);
+    oop.cache
+        .note_classes(classes, std::iter::once(class.index).chain(scope));
     Some(site)
 }
 
@@ -610,6 +612,8 @@ pub(crate) fn resolve_method_site_fast(
     let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
         return SiteOutcome::Vm;
     };
+    code.cache(function)
+        .note_classes(classes, std::iter::once(class.index).chain(scope_index));
     let key = code.unit_name_key(function, site.method);
     let table = classes.method_table(class);
     let scope = scope_index.map(|idx| classes.class(idx));
@@ -1516,6 +1520,9 @@ fn resolve_static0_cold(
         mode,
     };
     code.write_site(function, init_bc_ip + 1, CachedSite::StaticCall(entry));
+    // The caller copies it to the file's `static0_sites`.
+    code.cache(function)
+        .note_classes(classes, std::iter::once(class_ref.index).chain(scope_index));
     Some(entry)
 }
 

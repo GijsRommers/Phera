@@ -99,6 +99,9 @@ pub struct Object {
     /// The graph has had no structural writes since the snapshot copy.
     /// Numeric slot updates are checked at checkout, off the write path.
     pub(crate) intact: Cell<bool>,
+    /// The copy of an object of a snapshot, made for one of its forks (see
+    /// `crate::fork`): not an object the request made.
+    pub(crate) of_snapshot: bool,
     pub class: Rc<dyn ClassHandle>,
     /// Reached only through the methods below, so the representation can
     /// change (to slots indexed by declaration order, for example) without
@@ -149,6 +152,7 @@ impl Object {
             properties: RefCell::new(properties),
             native: RefCell::new(None),
             intact: Cell::new(false),
+            of_snapshot: false,
             destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
             pool: None,
@@ -191,6 +195,7 @@ impl Object {
             properties: RefCell::new(properties),
             native: RefCell::new(None),
             intact: Cell::new(false),
+            of_snapshot: false,
             destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
             pool: Some(PoolHold {
@@ -589,7 +594,7 @@ impl ObjectIds {
             }),
             free_epoch: Cell::new(0),
             free_len: Cell::new(free_len),
-            doomed: DoomedObjects::default(),
+            doomed: DoomedObjects::fork(&self.doomed),
             incarnations: RefCell::default(),
         })
     }
@@ -597,6 +602,7 @@ impl ObjectIds {
     /// Restore the snapshot's allocation order after the last request
     /// using this pool and all its non-snapshot objects have gone away.
     pub(crate) fn restart(&self, source: &Self) {
+        let doomed = &source.doomed;
         let source = source.state.borrow();
         let mut state = self.state.borrow_mut();
         state.highest = source.highest;
@@ -605,7 +611,7 @@ impl ObjectIds {
         self.free_len.set(state.free.len() as u32);
         self.free_epoch.set(0);
         self.incarnations.borrow_mut().clear();
-        self.doomed.restart();
+        self.doomed.restart(doomed);
     }
 
     /// From now on every object gets a new id.

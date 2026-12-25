@@ -895,6 +895,7 @@ impl Machine<'_> {
             type_mask: packed.type_mask(),
         };
         cell.set(site);
+        cache.note_classes(self.classes, crate::unit_caches::classes_of(object, scope));
         Some(site)
     }
 

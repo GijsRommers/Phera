@@ -937,6 +937,10 @@ impl Machine<'_> {
                     scope: self.caller_scope_index(position),
                     outcome,
                 });
+                cache.note_classes(
+                    self.classes,
+                    std::iter::once(class.index).chain(self.caller_scope_index(position)),
+                );
             }
             outcome
         };
@@ -2101,6 +2105,10 @@ impl Machine<'_> {
                 },
             };
             cache.remember_static_site(at, site);
+            cache.note_classes(
+                self.classes,
+                std::iter::once(class_index).chain(scope.map(|scope| scope.index)),
+            );
         }
         // A call with `$this` takes its called class from `$this`; only a
         // static call needs it worked out here.

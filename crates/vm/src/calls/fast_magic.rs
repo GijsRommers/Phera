@@ -342,6 +342,7 @@ impl Machine<'_> {
         {
             return false;
         }
+        let caller = scope;
         let scope = scope.map(|scope| &**self.classes.class(scope));
         if let Ok((_, Some(_))) =
             crate::properties::resolve_property_key_in(self.classes, scope, &object, name)
@@ -350,6 +351,10 @@ impl Machine<'_> {
             return false;
         }
         cell.set(PropSite::magic(address, scope_bits, hook, function));
+        self.code.cache(position.frame.function).note_classes(
+            self.classes,
+            crate::unit_caches::classes_of(&object, caller),
+        );
         true
     }
 
