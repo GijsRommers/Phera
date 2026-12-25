@@ -405,3 +405,32 @@ fn a_large_transaction_keeps_all_its_changes() {
         });
     }
 }
+
+#[test]
+fn many_quick_statements_leave_the_thread_to_others() {
+    block_on(async {
+        let files = Files::new();
+        files.numbered("DELETE");
+        let database = files.open(0).await;
+        // The form without a future stops as well, and `exec` then gives way.
+        assert!((0..2000).any(|_| database.try_exec("SELECT 1").is_none()));
+        let quick = database.prepare("SELECT a FROM t".into()).await.unwrap();
+        let busy = database
+            .prepare(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 300) \
+                 SELECT sum(x) FROM n"
+                    .into(),
+            )
+            .await
+            .unwrap();
+        for (statement, times) in [(&quick, 20_000), (&busy, 3000)] {
+            let ((), pause, took) = longest_pause(async {
+                for _ in 0..times {
+                    statement.execute(Vec::new()).await.unwrap();
+                }
+            })
+            .await;
+            assert!(pause * 4 < took, "{pause:?} of {took:?}");
+        }
+    });
+}

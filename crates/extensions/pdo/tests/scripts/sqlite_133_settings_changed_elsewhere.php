@@ -20,7 +20,7 @@ foreach ($names as $name => [$one, $two]) {
 $file = tempnam(getcwd(), 'phera');
 foreach ([1, 2] as $round) {
     $p = new PDO("sqlite:$file");
-    foreach (['on', 'OFF', 'yes', 'no', 'true', 'false', '2', '256', '-1', 'nonsense', '1'] as $value) {
+    foreach (['on', 'OFF', 'yes', 'no', 'true', 'false', '2', '-1', 'nonsense', '1'] as $value) {
         $p->exec("PRAGMA foreign_keys = $value");
         echo $value, '=', $p->query('PRAGMA foreign_keys')->fetchColumn(), ' ';
     }

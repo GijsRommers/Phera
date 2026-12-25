@@ -43,6 +43,7 @@ impl Budget {
         connection.progress_handler(
             INSTRUCTIONS,
             Some(move || {
+                crate::turn::count_work();
                 let limit = watched.limit.load(Ordering::Relaxed);
                 if limit == Limit::None as u8 {
                     return false;

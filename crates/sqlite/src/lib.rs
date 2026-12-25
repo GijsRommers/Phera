@@ -16,6 +16,7 @@ mod sql;
 mod statement;
 mod tokens;
 mod trip;
+mod turn;
 mod walk;
 
 pub use connection::{Database, Opening};

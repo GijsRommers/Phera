@@ -18,7 +18,7 @@ use crate::engine::{Answer, Engine, Luggage, Op, Tried, in_use};
 use crate::idle::{self, Origin};
 use crate::paths::Files;
 use crate::trip::{self, Job, Left, Trip};
-use crate::{Error, Statement};
+use crate::{Error, Statement, turn};
 
 /// How a database is opened, to open it a second time.
 pub struct Opening {
@@ -82,7 +82,10 @@ impl Local {
         let mut place = self.place.borrow_mut();
         let op = match &mut *place {
             Place::Home(engine) => match engine.at_home(op) {
-                Tried::Done(answer) => return Ok(Attempt::Answer(answer)),
+                Tried::Done(answer) => {
+                    turn::count_call();
+                    return Ok(Attempt::Answer(answer));
+                }
                 Tried::Refused(op) => op,
             },
             Place::Away(_, Some(trip)) => return Ok(Attempt::Wait(trip.clone(), op)),
@@ -107,13 +110,27 @@ impl Local {
         Ok(Attempt::Left(trip))
     }
 
-    /// Does `op` if the connection is here and it cannot take long.
+    /// Does `op` if the connection is here and it cannot take long. Not if
+    /// other requests waited long enough: `ask` lets them go first.
     pub fn at_once(&self, op: Op) -> Tried {
+        if turn::is_over() {
+            return Tried::Refused(op);
+        }
+        turn::count_call();
         self.land();
         match &mut *self.place.borrow_mut() {
             Place::Home(engine) => engine.at_home(op),
             _ => Tried::Refused(op),
         }
+    }
+
+    /// Lends the engine like `at_once`, for what is not an `Op`.
+    fn lend<T>(&self, work: impl FnOnce(&mut Engine) -> Option<T>) -> Option<T> {
+        if turn::is_over() {
+            return None;
+        }
+        turn::count_call();
+        self.at_home(work)
     }
 
     /// Lends the engine if the connection is here.
@@ -126,6 +143,7 @@ impl Local {
     }
 
     pub async fn ask(&self, op: Op) -> Result<Answer, Error> {
+        turn::pass().await;
         let mut op = op;
         loop {
             match self.attempt(op)? {
@@ -385,13 +403,13 @@ impl Database {
     /// Like `prepare`, or `None` if that could take long.
     pub fn try_prepare(&self, sql: &str) -> Option<Result<Statement, Error>> {
         let local = self.local().ok()?;
-        let compiled = local.at_home(|engine| engine.prepare(sql, true, true))?;
+        let compiled = local.lend(|engine| engine.prepare(sql, true, true))?;
         Some(compiled.map(|compiled| Statement::new(local, compiled)))
     }
 
     /// Like `exec`, or `None` if that could take long.
     pub fn try_exec(&self, sql: &str) -> Option<Result<u64, Error>> {
-        self.local().ok()?.at_home(|engine| engine.exec_one(sql))
+        self.local().ok()?.lend(|engine| engine.exec_one(sql))
     }
 
     /// Like `last_id`, or `None` if the connection is on a thread.

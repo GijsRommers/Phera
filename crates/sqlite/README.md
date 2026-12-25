@@ -37,6 +37,10 @@ a table to write, a wait for a lock, `VACUUM`, pragmas, backups. The worker
 serves other requests meanwhile. A text that once took long starts on a thread
 the next time.
 
+Many quick calls after each other can take long as well. After about a
+millisecond of them the worker lets its other requests go first
+(`src/turn.rs`).
+
 SQLite can only stop a statement that reads, and a cursor cannot change
 threads. A query that is stopped therefore starts again on the thread and
 passes the rows that it gave before. It finds the same ones: there is a read
