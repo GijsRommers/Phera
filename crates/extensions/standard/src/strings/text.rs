@@ -2,13 +2,20 @@
 //! and `count_chars`.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    ArrayKey, FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType,
     PhpArray, Value, args,
 };
 
 use super::trim::character_mask;
-use super::{alphabetic, buffer};
+use super::{alphabetic, buffer, filled};
 use crate::arrays::list;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("wordwrap", wordwrap),
+    ("chunk_split", chunk_split),
+    ("str_word_count", str_word_count),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] =
     &[WORDWRAP, CHUNK_SPLIT, STR_WORD_COUNT, COUNT_CHARS];
@@ -35,7 +42,7 @@ const WORDWRAP: FunctionEntry = FunctionEntry::lean(
     wordwrap,
 );
 
-fn wordwrap(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn wordwrap(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     // An empty string is returned before the other arguments are checked.
     if string.is_empty() {
@@ -57,6 +64,14 @@ fn wordwrap(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
         return Err(NativeError::value_error(
             "wordwrap(): Argument #4 ($cut_long_words) cannot be true when argument #2 ($width) is 0",
         ));
+    }
+    if let [line_break] = *line_break
+        && !cut
+    {
+        return filled(string.len(), |result| {
+            result.copy_from_slice(string);
+            break_lines(result, width, line_break);
+        });
     }
     let mut result = buffer(string.len().saturating_mul(line_break.len() + 1))?;
     // The current line starts at `line`; `space` is the last place it may
@@ -99,6 +114,32 @@ fn wordwrap(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(result))
 }
 
+/// Turns the spaces at which `text` is wrapped into `line_break`, where no
+/// word is cut and the length stays the same.
+fn break_lines(text: &mut [u8], width: i64, line_break: u8) {
+    // The current line starts at `line`; `space` is the last place it may
+    // be broken, the last space or the start of the line.
+    let mut line = 0;
+    let mut space = 0;
+    for cursor in 0..text.len() {
+        let byte = text[cursor];
+        if byte == line_break {
+            line = cursor + 1;
+            space = line;
+        } else if byte == b' ' {
+            if cursor.saturating_sub(line) as i64 >= width {
+                text[cursor] = line_break;
+                line = cursor + 1;
+            }
+            space = cursor;
+        } else if line < space && cursor.saturating_sub(line) as i64 >= width {
+            text[space] = line_break;
+            line = space + 1;
+            space = line;
+        }
+    }
+}
+
 /// `chunk_split(string $string, int $length = 76, string $separator =
 /// "\r\n"): string`, the separator after every `$length` bytes and at the
 /// end, even of an empty string.
@@ -117,7 +158,7 @@ const CHUNK_SPLIT: FunctionEntry = FunctionEntry::lean(
     chunk_split,
 );
 
-fn chunk_split(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn chunk_split(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let length = args::int(arguments, 1).unwrap_or(76);
     if length <= 0 {
@@ -159,7 +200,7 @@ fn chunk_split(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 /// str_word_count("Hello fri3nd", 1, "0..9");           // ["Hello", "fri3nd"]
 /// str_word_count("a bc", 2);                           // [0 => "a", 2 => "bc"]
 /// ```
-const STR_WORD_COUNT: FunctionEntry = FunctionEntry::sync(
+const STR_WORD_COUNT: FunctionEntry = FunctionEntry::lean(
     "str_word_count",
     &[
         Param::new("string", ParamType::String),
@@ -178,7 +219,7 @@ enum WordFormat {
     ByOffset,
 }
 
-fn str_word_count(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn str_word_count(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let format = match args::int(arguments, 1).unwrap_or_default() {
         0 => WordFormat::Count,

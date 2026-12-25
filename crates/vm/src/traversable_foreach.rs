@@ -13,7 +13,7 @@ use phera_value::{Value, to_bool};
 
 use crate::{
     Vm,
-    calls::frame::{IteratorState, TraversalMode},
+    calls::frame::{IteratorState, TraversalMode, Walked},
 };
 
 impl Vm {
@@ -29,9 +29,14 @@ impl Vm {
             .call_stack
             .current_iterators_mut()
             .get_mut(iterator.0)
-            .filter(|state| state.started && state.traversal_mode == TraversalMode::Generator)
-            .and_then(|state| state.traversal.as_deref()?.generator())
-            .cloned();
+            .filter(|state| state.has_started())
+            .and_then(|state| match &state.walked {
+                Walked::Traversal {
+                    cursor,
+                    mode: TraversalMode::Generator,
+                } => cursor.generator().cloned(),
+                _ => None,
+            });
         let Some(generator) = generator else {
             return Ok(false);
         };
@@ -58,26 +63,20 @@ impl Vm {
         let mut cursor = self.make_traversal(object, by_reference).await?;
         traversal::step(cursor.as_mut(), self, IteratorStep::Rewind).await?;
         let valid = to_bool(&traversal::step(cursor.as_mut(), self, IteratorStep::Valid).await?);
-        let traversal_mode = if by_reference {
+        let mode = if by_reference {
             TraversalMode::Reference
         } else if cursor.generator().is_some() {
             TraversalMode::Generator
         } else {
             TraversalMode::Value
         };
-        self.call_stack.current_iterators_mut().insert(
-            iterator.0,
-            IteratorState {
-                snapshot: None,
-                source: None,
-                traversal: valid.then_some(cursor),
-                traversal_mode,
-                property_hooks: None,
-                position: None,
-                started: false,
-                bulk_resume: false,
-            },
-        );
+        let walked = match valid {
+            true => Walked::Traversal { cursor, mode },
+            false => Walked::Nothing,
+        };
+        self.call_stack
+            .current_iterators_mut()
+            .insert(iterator.0, IteratorState::over(walked));
         Ok(())
     }
 
@@ -99,19 +98,20 @@ impl Vm {
             .current_iterators_mut()
             .remove(&iterator.0)
             .ok_or_else(|| internal_error!("missing Traversable iterator"))?;
-        let cursor = state
-            .traversal
-            .as_deref_mut()
-            .ok_or_else(|| internal_error!("missing Traversable cursor"))?;
-        if state.started {
+        let started = state.has_started();
+        let Walked::Traversal { cursor, mode } = &mut state.walked else {
+            return Err(internal_error!("missing Traversable cursor"));
+        };
+        let cursor = cursor.as_mut();
+        if started {
             traversal::step(cursor, self, IteratorStep::Advance).await?;
             if !to_bool(&traversal::step(cursor, self, IteratorStep::Valid).await?) {
                 return self.jump(end);
             }
         }
         let (value, index) = traversal::current(cursor, self, key.is_some()).await?;
-        let by_reference = state.traversal_mode == TraversalMode::Reference;
-        state.started = true;
+        let by_reference = *mode == TraversalMode::Reference;
+        state.next = 1;
         self.call_stack
             .current_iterators_mut()
             .insert(iterator.0, state);

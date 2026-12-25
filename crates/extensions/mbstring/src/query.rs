@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Registry, Value,
+    ArrayKey, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Registry, Value,
     args,
 };
 
@@ -17,7 +17,7 @@ use crate::codec::{decode, encode, hex_byte};
 use crate::state::Settings;
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_parse_str",
         MB_PARSE_STR,
         mb_parse_str,
@@ -33,7 +33,7 @@ const MB_PARSE_STR: &[Param] = &[
 ];
 
 /// `mb_parse_str(string $string, array &$result): bool`
-fn mb_parse_str(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_parse_str(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let settings = ctx.state().slot_or_default::<Settings>().clone();
     let input = args::bytes(a, 0);
     let mut result = PhpArray::new();

@@ -201,21 +201,17 @@ impl Fork<'_> {
     /// Build the VM's weak registry indexed by id, so tracking a new
     /// object never replaces a live object at an unrelated slot.
     pub(super) fn into_weak_copies(self, tracked_slots: usize) -> Vec<Weak<Object>> {
-        let mut weak = Vec::with_capacity(tracked_slots);
-        weak.resize_with(tracked_slots, Weak::new);
+        // A dense copy's place is its id, so the first pass has nothing to
+        // look up and finds no place taken.
+        let mut weak = Vec::with_capacity(tracked_slots.max(self.object_copies.len()));
+        weak.extend(self.object_copies.into_iter().map(|copy| match copy {
+            Some(copy) => track(&copy).unwrap_or_default(),
+            None => Weak::new(),
+        }));
+        weak.resize_with(tracked_slots.max(weak.len()), Weak::new);
         let mut overflow = Vec::new();
-        for copy in self
-            .object_copies
-            .into_iter()
-            .flatten()
-            .chain(self.objects.into_values())
-        {
-            if Rc::strong_count(&copy) == 1 {
-                copy.mark_destructed();
-                continue;
-            }
-            copy.intact.set(true);
-            let handle = Rc::downgrade(&copy);
+        for copy in self.objects.into_values() {
+            let Some(handle) = track(&copy) else { continue };
             let index = copy.id.saturating_sub(1) as usize;
             if let Some(slot) = weak.get_mut(index)
                 && slot.strong_count() == 0
@@ -228,4 +224,15 @@ impl Fork<'_> {
         weak.extend(overflow);
         weak
     }
+}
+
+/// The VM's handle on a finished copy, unless only a weak handle reached it.
+#[inline]
+fn track(copy: &Rc<Object>) -> Option<Weak<Object>> {
+    if Rc::strong_count(copy) == 1 {
+        copy.mark_destructed();
+        return None;
+    }
+    copy.intact.set(true);
+    Some(Rc::downgrade(copy))
 }

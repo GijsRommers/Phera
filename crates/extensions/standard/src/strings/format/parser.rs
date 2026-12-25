@@ -1,13 +1,13 @@
 //! Reading one `%` specifier: `%[argnum$][flags][width][.precision]conversion`,
 //! where width and precision may be `*` to take them from the values.
 
-use phera_extension_api::{NativeError, Value};
+use phera_extension_api::{NativeError, Value, args};
 
 use super::value::{Alignment, PrecisionSource, Sign, Specifier};
 
-pub(super) struct Parser<'a> {
+pub(super) struct Parser<'a, S> {
     pub(super) format: &'a [u8],
-    pub(super) values: &'a [Value],
+    pub(super) values: &'a [S],
     /// The next byte of the format to read.
     pub(super) cursor: usize,
     /// The next value to take when a specifier names none (`%2$s` does).
@@ -34,8 +34,8 @@ impl Field {
     }
 }
 
-impl<'a> Parser<'a> {
-    pub(super) fn new(format: &'a [u8], values: &'a [Value]) -> Self {
+impl<'a, S: args::Slot> Parser<'a, S> {
+    pub(super) fn new(format: &'a [u8], values: &'a [S]) -> Self {
         Self {
             format,
             values,
@@ -69,7 +69,7 @@ impl<'a> Parser<'a> {
             self.next += 1;
             index
         });
-        let Some(value) = self.values.get(index) else {
+        let Some(value) = args::get(self.values, index) else {
             self.needed = self.needed.max(index + 1);
             return Ok(None);
         };
@@ -159,7 +159,7 @@ impl<'a> Parser<'a> {
             self.next += 1;
             index
         });
-        let Some(value) = self.values.get(index) else {
+        let Some(value) = args::get(self.values, index) else {
             self.needed = self.needed.max(index + 1);
             return Ok(None);
         };

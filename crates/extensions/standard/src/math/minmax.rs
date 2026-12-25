@@ -11,8 +11,8 @@ use crate::arguments::given_type;
 pub(super) fn register(registry: &mut Registry) {
     registry.register_sync_selector("max", |slots| scalar_window(slots).then_some(max));
     registry.register_sync_selector("min", |slots| scalar_window(slots).then_some(min));
-    registry.register_quiet("min", |_, slots| integer_extremum(slots, Extremum::Minimum));
-    registry.register_quiet("max", |_, slots| integer_extremum(slots, Extremum::Maximum));
+    registry.register_quiet("min", |_, slots| plain_extremum(slots, Extremum::Minimum));
+    registry.register_quiet("max", |_, slots| plain_extremum(slots, Extremum::Maximum));
     registry.function_with_native_frame(MAX);
     registry.function_with_native_frame(MIN);
     registry.two_argument_function(
@@ -29,23 +29,40 @@ pub(super) fn register(registry: &mut Registry) {
     );
 }
 
-fn integer_extremum(slots: &[Option<Value>], extremum: Extremum) -> Option<Value> {
-    let [Some(Value::Array(array))] = slots else {
+/// The answer for numbers alone, given one by one or as an array of one
+/// type: nothing to convert, no diagnostic, no PHP code.
+fn plain_extremum(slots: &[Option<Value>], extremum: Extremum) -> Option<Value> {
+    if let [Some(Value::Array(array))] = slots {
+        let mut values = array.values();
+        let mut best = values.next()?;
+        for candidate in values {
+            let replace = match (best, candidate) {
+                (Value::Int(best), Value::Int(candidate)) => extremum.prefers(candidate, best),
+                (Value::Double(best), Value::Double(candidate)) => {
+                    extremum.prefers(0, threeway(best.get(), candidate.get()))
+                }
+                _ => return None,
+            };
+            if replace {
+                best = candidate;
+            }
+        }
+        return matches!(best, Value::Int(_) | Value::Double(_)).then(|| best.clone());
+    }
+    let [Some(first), rest @ ..] = slots else {
         return None;
     };
-    let mut values = array.values();
-    let Value::Int(mut best) = *values.next()? else {
+    if rest.is_empty() {
         return None;
-    };
-    for value in values {
-        let Value::Int(n) = value else {
-            return None;
-        };
-        if extremum.prefers(*n, best) {
-            best = *n;
+    }
+    let mut best = first;
+    for candidate in rest {
+        let candidate = candidate.as_ref()?;
+        if Path::Numeric.numeric(extremum, best, candidate)? {
+            best = candidate;
         }
     }
-    Some(Value::Int(best))
+    Some(best.clone())
 }
 
 fn scalar(value: &Value) -> bool {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use phera_dotenv::Environment;
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray,
+    ArrayKey, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
     Registry, Value, args,
 };
 
@@ -94,7 +94,7 @@ pub fn php_array<'a>(entries: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) ->
 }
 
 pub(crate) fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "getenv",
         const {
             &[
@@ -104,14 +104,14 @@ pub(crate) fn register(registry: &mut Registry) {
         },
         getenv,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "putenv",
         const { &[Param::new("assignment", ParamType::String)] },
         putenv,
     ));
 }
 
-fn getenv(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn getenv(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let env = context.state().get_or_default::<RequestEnvironment>();
     let Some(name) = args::string(arguments, 0) else {
         return Ok(Value::from(php_array(env.effective_environment())));
@@ -132,7 +132,7 @@ fn getenv(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(value.map_or(Value::Bool(false), Value::from))
 }
 
-fn putenv(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn putenv(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let assignment = args::bytes(arguments, 0);
     if assignment.is_empty() || assignment.starts_with(b"=") {
         return Err(NativeError::value_error(

@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use phera_extension_api::value::{float_repr_with_precision, split_property_key};
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray,
-    PropertyPurpose, PropertyViewContinuation, PropertyViewRequest, Registry, Value, args,
-    write_after_diagnostics,
+    ArrayKey, Context, FunctionEntry, LeanPair, LocalFuture, NativeEnv, NativeResult, Param,
+    ParamType, PhpArray, PropertyPurpose, PropertyViewContinuation, PropertyViewRequest, Registry,
+    Value, args, write_after_diagnostics,
 };
 
 use super::walker::{WalkView, Walker};
@@ -38,12 +38,17 @@ pub(crate) fn register(registry: &mut Registry) {
                 Some(Value::Boolean(flag))
             ] if flag.get()
         )
-        .then_some(|_, arguments| {
-            let mut out = Vec::new();
-            plain_source(&mut out, args::value(arguments, 0));
-            Ok(Value::from(out))
+        .then_some(LeanPair {
+            values: export_plain,
+            window: export_plain,
         })
     });
+}
+
+fn export_plain(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    let mut out = Vec::new();
+    plain_source(&mut out, args::value(arguments, 0));
+    Ok(Value::from(out))
 }
 
 /// Writes a value whose source depends on nothing else.

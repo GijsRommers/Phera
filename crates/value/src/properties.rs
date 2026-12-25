@@ -305,6 +305,42 @@ fn take_deferred_slots(
     push_owners(work, before.iter_mut().rev().filter_map(Option::take));
 }
 
+/// What a declared slot held that a fast numeric setter can change.
+#[derive(Clone, Copy)]
+pub(crate) struct Number {
+    slot: u32,
+    value: NumberValue,
+}
+
+#[derive(Clone, Copy)]
+enum NumberValue {
+    Missing,
+    Int(i64),
+    /// The bits, since `0.0 == -0.0`.
+    Double(u64),
+}
+
+impl NumberValue {
+    fn of(value: &Option<Value>) -> Option<Self> {
+        match value {
+            None => Some(Self::Missing),
+            Some(Value::Int(number)) => Some(Self::Int(*number)),
+            Some(Value::Double(number)) => Some(Self::Double(number.get().to_bits())),
+            Some(_) => None,
+        }
+    }
+
+    #[inline]
+    fn is(self, value: &Option<Value>) -> bool {
+        match (self, value) {
+            (Self::Int(number), Some(Value::Int(now))) => number == *now,
+            (Self::Double(bits), Some(Value::Double(now))) => bits == now.get().to_bits(),
+            (Self::Missing, None) => true,
+            _ => false,
+        }
+    }
+}
+
 /// The properties of one object.
 #[derive(Clone, Default)]
 pub struct Properties {
@@ -786,12 +822,15 @@ impl Properties {
         !matches!(self.slots, PropertySlots::Heap(HeapSlots::Deferred { .. }))
     }
 
-    /// Whether [`Properties::numeric_slots_match`] has something to check.
-    pub(crate) fn has_numeric_slots(&self) -> bool {
-        self.slots
-            .stored()
-            .iter()
-            .any(|slot| matches!(slot, None | Some(Value::Int(_) | Value::Double(_))))
+    /// The declared slots that a fast numeric setter can change.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = Number> {
+        let slots = self.slots.stored().iter().enumerate();
+        slots.filter_map(|(slot, value)| {
+            Some(Number {
+                slot: slot as u32,
+                value: NumberValue::of(value)?,
+            })
+        })
     }
 
     /// Everything the object holds, which is left without any property.
@@ -799,28 +838,24 @@ impl Properties {
         std::mem::take(self)
     }
 
-    /// The fast numeric setters can only initialize a missing slot or
+    /// Whether the slots of [`Properties::numbers`] still hold what they
+    /// held. The fast numeric setters can only initialize a missing slot or
     /// replace a number of the same kind. A write to a shared slab detaches
     /// it, and a fork never has a slab of another kind. Structural changes
     /// and general writes invalidate `Object::intact`.
-    pub(crate) fn numeric_slots_match(&self, source: &Self) -> bool {
-        match (&self.slots, &source.slots) {
-            (PropertySlots::Heap(copy), _) => matches!(copy, HeapSlots::Shared { .. }),
-            (PropertySlots::Inline { len, values }, PropertySlots::Inline { .. }) => values
-                [..usize::from(*len)]
-                .iter()
-                .zip(source.slots.stored())
-                .all(|(a, b)| match (a, b) {
-                    (Some(Value::Int(x)), Some(Value::Int(y))) => x == y,
-                    (Some(Value::Double(x)), Some(Value::Double(y))) => {
-                        x.get().to_bits() == y.get().to_bits()
-                    }
-                    (None, None) => true,
-                    (Some(x), Some(y)) => std::mem::discriminant(x) == std::mem::discriminant(y),
-                    _ => false,
-                }),
-            (PropertySlots::Empty, PropertySlots::Empty) => true,
-            _ => false,
+    #[inline]
+    pub(crate) fn has_numbers(&self, numbers: &[Number]) -> bool {
+        match &self.slots {
+            PropertySlots::Inline { len, values } => {
+                let values = &values[..usize::from(*len)];
+                numbers.iter().all(|number| {
+                    values
+                        .get(number.slot as usize)
+                        .is_some_and(|value| number.value.is(value))
+                })
+            }
+            PropertySlots::Heap(copy) => matches!(copy, HeapSlots::Shared { .. }),
+            PropertySlots::Empty => numbers.is_empty(),
         }
     }
 

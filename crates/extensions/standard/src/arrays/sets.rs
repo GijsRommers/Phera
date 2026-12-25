@@ -7,14 +7,20 @@ use std::cmp::Ordering;
 
 use phera_extension_api::Flag;
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType,
-    PhpArray, Registry, Value, args, finish_now,
+    ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
+    ParamType, PhpArray, Registry, Value, args, finish_now,
 };
 
 use super::ordering::SortFlags;
 use super::zend_sort;
 use crate::arguments::{required_array, stringify};
 use crate::constants::SORT_STRING;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("array_diff_key", array_diff_key),
+    ("array_intersect_key", array_intersect_key),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     ARRAY_DIFF,
@@ -92,7 +98,7 @@ async fn difference(context: &mut dyn Context, arguments: &[Value]) -> NativeRes
 }
 
 /// The arrays after the first, which every set function compares with.
-fn other_arrays(arguments: &[Value]) -> impl Iterator<Item = &PhpArray> {
+fn other_arrays(arguments: &[impl args::Slot]) -> impl Iterator<Item = &PhpArray> {
     (1..arguments.len()).map(|index| &**required_array(arguments, index))
 }
 
@@ -111,7 +117,7 @@ const ARRAY_DIFF_KEY: FunctionEntry = FunctionEntry::lean(
     array_diff_key,
 );
 
-fn array_diff_key(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_diff_key(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     keep_keys(arguments, Keep::InNone)
 }
 
@@ -156,7 +162,7 @@ const ARRAY_INTERSECT_KEY: FunctionEntry = FunctionEntry::lean(
     array_intersect_key,
 );
 
-fn array_intersect_key(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_intersect_key(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     keep_keys(arguments, Keep::InAll)
 }
 
@@ -180,10 +186,12 @@ enum Keep {
     InAll,
 }
 
-fn keep_keys(arguments: &[Value], keep: Keep) -> NativeResult {
+fn keep_keys(arguments: &[impl args::Slot], keep: Keep) -> NativeResult {
     // With two dense integer ranges, intersection is one slice. So is
     // difference unless it removes an interior range.
-    if let [Value::Array(a), Value::Array(b)] = arguments
+    if arguments.len() == 2
+        && let Some(a) = args::array(arguments, 0)
+        && let Some(b) = args::array(arguments, 1)
         && let Some((base, slots)) = a.dense_slots()
         && let Some((other, right)) = b.dense_slots()
     {
@@ -202,8 +210,8 @@ fn keep_keys(arguments: &[Value], keep: Keep) -> NativeResult {
             return Ok(Value::from(result));
         }
     }
-    let mut result = PhpArray::new();
     let array = required_array(arguments, 0);
+    let mut result = array.with_capacity_like(array.len().min(8));
     'entries: for (key, value) in array.iter() {
         for other in other_arrays(arguments) {
             if other.contains_key(&key) != (keep == Keep::InAll) {
@@ -309,7 +317,7 @@ fn selected(
         }
         return Some(Value::from(result));
     }
-    let mut result = PhpArray::with_capacity(array.len());
+    let mut result = array.with_capacity_like(array.len());
     for (key, value) in array.iter() {
         if keep(&key, value)? {
             result.insert(key, array.copy_element(value));

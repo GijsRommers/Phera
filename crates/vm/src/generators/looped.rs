@@ -33,7 +33,7 @@ use super::{Delegator, Generator, Item, State, Suspension, in_place, state};
 use crate::Vm;
 use crate::calls::call_stack::CallStack;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::frame::{IteratorState, TraversalMode};
+use crate::calls::frame::{IteratorState, TraversalMode, Walked};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::{Class, method_table::MethodExtra};
 use crate::unit_caches::SiteOutcome;
@@ -187,7 +187,7 @@ impl Stacks<'_> {
                             .current_iterators_present()
                             .and_then(|loops| loops.get_mut(iterator.0))
                         {
-                            running.started = false;
+                            running.next = 0;
                         }
                         return caller.ip() - 1;
                     }
@@ -505,16 +505,10 @@ impl Machine<'_> {
         }
         loops.insert(
             iterator.0,
-            IteratorState {
-                snapshot: None,
-                source: None,
-                traversal: Some(Box::new(cursor)),
-                traversal_mode: TraversalMode::Generator,
-                property_hooks: None,
-                position: None,
-                started: false,
-                bulk_resume: false,
-            },
+            IteratorState::over(Walked::Traversal {
+                cursor: Box::new(cursor),
+                mode: TraversalMode::Generator,
+            }),
         );
         if source.index() >= self.code.function(position.frame.function).locals.len() {
             drop(self.registers.take_defined(slot));
@@ -581,14 +575,15 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        if running.traversal_mode != TraversalMode::Generator {
-            return Step::Slow;
-        }
-        let Some(object) = running
-            .traversal
-            .as_deref()
-            .and_then(|cursor| cursor.generator())
+        let started = running.has_started();
+        let Walked::Traversal {
+            cursor,
+            mode: TraversalMode::Generator,
+        } = &running.walked
         else {
+            return Step::Slow;
+        };
+        let Some(object) = cursor.generator() else {
             return Step::Slow;
         };
         // A variable that is a reference is assigned to as such.
@@ -602,7 +597,7 @@ impl Machine<'_> {
         if is_reference(value) || key.is_some_and(is_reference) {
             return Step::Slow;
         }
-        if running.started && self.echo.is_some() {
+        if started && self.echo.is_some() {
             let mut executed = 0;
             let registers = &mut *self.registers;
             let take = |item: &Item| {
@@ -630,7 +625,7 @@ impl Machine<'_> {
             value,
             end,
         };
-        if running.started {
+        if started {
             return self.advance::<GUARDED>(position.ip, object, &Value::Null, landing);
         }
         let first = match observe(&object, &landing) {
@@ -638,7 +633,7 @@ impl Machine<'_> {
             Observed::Ended => None,
             _ => return Step::Slow,
         };
-        running.started = true;
+        running.next = 1;
         Step::Done(self.land_here(position.ip, landing, first))
     }
 

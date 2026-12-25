@@ -10,6 +10,7 @@ pub(super) fn register(registry: &mut Registry) {
     for entry in [parse::ENTRY, query::ENTRY, build::ENTRY] {
         registry.function(entry);
     }
+    registry.read_in_place(parse::IN_PLACE);
     for (index, (name, _)) in parse::COMPONENTS.iter().enumerate() {
         registry.constant(name, index as i64);
     }

@@ -10,7 +10,7 @@ use phera_extension_api::value::{NumVal, parse_numeric};
 use phera_extension_api::{Context, NativeError};
 
 use crate::constants::*;
-use crate::options::Options;
+use crate::options::{Flags, Options};
 
 fn trim(input: &[u8]) -> &[u8] {
     let Some(start) = input.iter().position(|byte| !filter_space(byte)) else {
@@ -51,18 +51,23 @@ pub fn integer(
 ) -> Result<Option<i64>, NativeError> {
     let min = options.int(context, "min_range")?;
     let max = options.int(context, "max_range")?;
-    Ok(parse_int(trim(input), options).filter(|&number| {
+    Ok(plain_integer(input, options.flags).filter(|&number| {
         min.is_none_or(|min| number >= min) && max.is_none_or(|max| number <= max)
     }))
 }
 
-fn parse_int(input: &[u8], options: &Options) -> Option<i64> {
+/// [`integer`] without options.
+pub fn plain_integer(input: &[u8], flags: Flags) -> Option<i64> {
+    parse_int(trim(input), flags)
+}
+
+fn parse_int(input: &[u8], flags: Flags) -> Option<i64> {
     let text = std::str::from_utf8(input).ok()?;
     match input {
         b"0" | b"+0" | b"-0" => Some(0),
-        [b'0', b'x' | b'X', digits @ ..] if options.flags.has(ALLOW_HEX) => radix(digits, 16),
-        [b'0', b'o' | b'O', digits @ ..] if options.flags.has(ALLOW_OCTAL) => radix(digits, 8),
-        [b'0', digits @ ..] if options.flags.has(ALLOW_OCTAL) => radix(digits, 8),
+        [b'0', b'x' | b'X', digits @ ..] if flags.has(ALLOW_HEX) => radix(digits, 16),
+        [b'0', b'o' | b'O', digits @ ..] if flags.has(ALLOW_OCTAL) => radix(digits, 8),
+        [b'0', digits @ ..] if flags.has(ALLOW_OCTAL) => radix(digits, 8),
         [b'0', ..] | [b'+' | b'-', b'0', ..] => None,
         _ => text.parse().ok(),
     }
@@ -77,6 +82,9 @@ fn radix(digits: &[u8], base: u32) -> Option<i64> {
         .ok()
         .map(|value| value as i64)
 }
+
+/// What may stand between groups of three digits unless an option says so.
+const GROUPING: &[u8] = b"',.";
 
 pub fn float(
     context: &mut dyn Context,
@@ -99,7 +107,7 @@ pub fn float(
     let grouping = match thousand.as_ref().map(|value| value.as_bytes()) {
         Some([]) => return Err(options.invalid("\"thousand\" option must not be empty")),
         Some(bytes) => bytes.split(|&byte| byte == 0).next().unwrap_or_default(),
-        None => b"',.",
+        None => GROUPING,
     };
 
     let min = options.float(context, "min_range")?;
@@ -108,6 +116,15 @@ pub fn float(
     Ok(parse_float(input, separator, grouping).filter(|&number| {
         !min.is_some_and(|min| number < min) && !max.is_some_and(|max| number > max)
     }))
+}
+
+/// [`float`] without options.
+pub fn plain_float(input: &[u8], flags: Flags) -> Option<f64> {
+    let input = trim(input);
+    if input.is_empty() {
+        return None;
+    }
+    parse_float(input, b'.', flags.has(ALLOW_THOUSAND).then_some(GROUPING))
 }
 
 fn parse_float(input: &[u8], decimal: u8, grouping: Option<&[u8]>) -> Option<f64> {

@@ -17,13 +17,7 @@ impl Vm {
         end: Target,
     ) -> Result<(), NativeError> {
         let properties = object.to_array();
-        let mut position = if state.started {
-            state
-                .position
-                .and_then(|position| properties.next_position(position))
-        } else {
-            properties.first_position()
-        };
+        let mut position = properties.live_from(state.next);
         while let Some(index) = position {
             let Some((stored_key, value)) = properties.entry_at(index) else {
                 break;
@@ -34,8 +28,7 @@ impl Vm {
                 .is_ok_and(|resolved| resolved == stored_key)
             {
                 let reference = self.object_iteration_cell(object, &stored_key, value.clone())?;
-                state.position = Some(index);
-                state.started = true;
+                state.next = index + 1;
                 if let Some(key) = key {
                     self.set_iteration_target(key, Value::from(name))?;
                 }

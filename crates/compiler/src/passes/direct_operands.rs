@@ -7,7 +7,10 @@
 //! Nops for later compaction. For example, Move(r1, r0); Return(r1) becomes
 //! Nop; Return(r0) when r0 is a local and r1 a temporary.
 
-use std::{collections::VecDeque, ops::Range};
+use std::{
+    collections::{HashSet, VecDeque},
+    ops::Range,
+};
 
 use phera_bytecode::{CaptureKind, FetchMode, Function, Instruction, PathBase, PathId, Reg, Step};
 
@@ -31,6 +34,7 @@ pub(crate) fn optimize(function: &mut Function) {
             *count += 1;
         }
     }
+    drop_unread_results(function, &boundaries, &defined);
     for index in 1..function.instructions.len() {
         if boundaries.contains(&index) {
             continue;
@@ -105,6 +109,47 @@ pub(crate) fn optimize(function: &mut Function) {
             }
             _ => {}
         }
+    }
+}
+
+/// `$this->id = $id;` as a statement: the value of the assignment, which
+/// goes to a temporary that is released right after, is not needed.
+///
+/// `AssignPathFromLocal` reads the variable once everything before the last
+/// step has been read, `AssignPath` before that. Only PHP code that runs in
+/// between (`__get`, `offsetGet`) could tell, so with more than one step the
+/// variable must be one that has a value and that no other code can reach.
+fn drop_unread_results(function: &mut Function, boundaries: &HashSet<usize>, defined: &[u64]) {
+    let mut aliases = None;
+    for index in 1..function.instructions.len() {
+        let Instruction::AssignPathFromLocal { path, src, dst } = function.instructions[index - 1]
+        else {
+            continue;
+        };
+        // Other temporaries of the statement may be released before it.
+        let released = (index..function.instructions.len())
+            .take_while(|at| {
+                !boundaries.contains(at)
+                    && matches!(function.instructions[*at], Instruction::Clear { .. })
+            })
+            .find(
+                |at| matches!(function.instructions[*at], Instruction::Clear { reg } if reg == dst),
+            );
+        let Some(released) = released else {
+            continue;
+        };
+        let steps = function
+            .paths
+            .get(path.index())
+            .map_or(usize::MAX, |path| path.steps.len());
+        if steps > 1 {
+            let reachable = *aliases.get_or_insert_with(|| aliased_locals(function));
+            if function.dynamic_scope || !local_is_defined(defined[index - 1] & !reachable, src) {
+                continue;
+            }
+        }
+        function.instructions[index - 1] = Instruction::AssignPath { path, src };
+        function.instructions[released] = Instruction::Nop;
     }
 }
 

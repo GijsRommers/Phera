@@ -4,78 +4,55 @@ use phera_bytecode::{IterId, Reg, Target};
 use phera_extension_api::NativeError;
 use phera_value::{ArrayKey, Value};
 
-use crate::{AccessPath, Vm, calls::frame};
+use crate::calls::frame::{IteratorState, TraversalMode, Walked};
+use crate::{AccessPath, Vm};
 
 impl Vm {
-    /// By-value foreach retains an array snapshot, so later writes separate by COW.
+    /// By-value foreach retains the array, so later writes separate by COW.
     pub(crate) fn iter_start(
         &mut self,
         iterator: IterId,
         source: Reg,
-        place: Option<AccessPath>,
     ) -> Result<bool, NativeError> {
         let element = self.get(source);
         if matches!(&element, Value::Object(object) if object.lazy().is_some()) {
             return Ok(false);
         }
-        self.iter_start_value(iterator, element, place)
+        self.iter_start_value(iterator, element)
     }
 
     pub(crate) fn iter_start_value(
         &mut self,
         iterator: IterId,
         element: Value,
-        place: Option<AccessPath>,
     ) -> Result<bool, NativeError> {
-        if let Value::Object(object) = &element
-            && object.class.is_traversable()
-        {
-            return Ok(false);
-        }
-        let object_snapshot = if let Value::Object(object) = &element {
-            if let Some(class) = self.hooked_property_class(object) {
-                self.start_hooked_property_iteration(
-                    iterator,
-                    object.clone(),
-                    class,
-                    crate::access_mode::Binding::ByValue,
-                );
-                return Ok(true);
-            }
-            Some(std::rc::Rc::new(self.visible_properties(
-                object,
-                phera_extension_api::PropertyPurpose::Foreach,
-            )?))
-        } else {
-            None
-        };
-        let object_iteration = object_snapshot.is_some();
-        let snapshot = if object_snapshot.is_some() {
-            object_snapshot
-        } else if let Value::Array(array) = element {
-            Some(array)
-        } else {
-            self.warn_not_iterable(&element);
-            None
-        };
-        self.call_stack.current_iterators_mut().insert(
-            iterator.0,
-            frame::IteratorState {
-                snapshot: if object_iteration || place.is_none() {
-                    snapshot
-                } else {
-                    None
-                },
-                traversal: None,
-                traversal_mode: frame::TraversalMode::Value,
-                property_hooks: None,
-                source: if object_iteration { None } else { place },
-                position: None,
-                started: false,
-                bulk_resume: false,
-            },
-        );
-
+        let state =
+            match element {
+                Value::Object(object) => {
+                    if object.class.is_traversable() {
+                        return Ok(false);
+                    }
+                    if let Some(class) = self.hooked_property_class(&object) {
+                        self.start_hooked_property_iteration(
+                            iterator,
+                            object,
+                            class,
+                            crate::access_mode::Binding::ByValue,
+                        );
+                        return Ok(true);
+                    }
+                    IteratorState::over_array(std::rc::Rc::new(self.visible_properties(
+                        &object,
+                        phera_extension_api::PropertyPurpose::Foreach,
+                    )?))
+                }
+                Value::Array(array) => IteratorState::over_array(array),
+                element => {
+                    self.warn_not_iterable(&element);
+                    IteratorState::over(Walked::Nothing)
+                }
+            };
+        self.keep_iterator(iterator, state);
         Ok(true)
     }
 
@@ -86,37 +63,31 @@ impl Vm {
         ));
     }
 
-    /// By-reference foreach follows a live place instead of an array snapshot.
+    /// By-reference foreach follows what `subject`, a reference, holds.
     pub(crate) fn iter_start_reference(
         &mut self,
         iterator: IterId,
-        place: AccessPath,
+        subject: Reg,
     ) -> Result<(), NativeError> {
-        let value = self.read_place(&place, crate::access_mode::Missing::Warn)?;
-        // Warned about here, once: without a source the loop has no rounds.
+        let value = self.read_place(
+            &AccessPath::local(subject),
+            crate::access_mode::Missing::Warn,
+        )?;
+        // Warned about here, once: the loop has no rounds.
         let iterable = value.is_array() || value.is_object();
         if !iterable {
             self.warn_not_iterable(&value);
         }
-        self.call_stack.current_iterators_mut().insert(
-            iterator.0,
-            frame::IteratorState {
-                snapshot: None,
-                traversal: None,
-                traversal_mode: frame::TraversalMode::Value,
-                property_hooks: None,
-                source: iterable.then_some(place),
-                position: None,
-                started: false,
-                bulk_resume: false,
-            },
-        );
-
+        let walked = match iterable {
+            true => Walked::Reference(subject),
+            false => Walked::Nothing,
+        };
+        self.keep_iterator(iterator, IteratorState::over(walked));
         Ok(())
     }
 
     /// Put a `foreach` state back among the running frame's loops.
-    fn keep_iterator(&mut self, iterator: IterId, state: frame::IteratorState) {
+    fn keep_iterator(&mut self, iterator: IterId, state: IteratorState) {
         self.call_stack
             .current_iterators_mut()
             .insert(iterator.0, state);
@@ -138,60 +109,81 @@ impl Vm {
             .current_iterators_mut()
             .remove(&iterator.0)
             .ok_or_else(|| internal_error!("missing iterator"))?;
-        if state.snapshot.is_none() && (state.traversal.is_some() || state.property_hooks.is_some())
-        {
-            self.keep_iterator(iterator, state);
-            return Ok(false);
-        }
-        if state.source.is_none() {
-            self.next_snapshot(&mut state, key, value, end)?;
-            self.keep_iterator(iterator, state);
-            return Ok(true);
-        }
-        let array = if let Some(position) = &state.source {
-            match self.read_place(position, crate::access_mode::Missing::Silent)? {
-                Value::Array(array) => Some(array),
-                Value::Object(object) => {
-                    self.next_object_reference(&mut state, &object, key, value, end)?;
-                    self.keep_iterator(iterator, state);
-                    return Ok(true);
-                }
-                value => {
-                    self.warn_not_iterable(&value);
-                    None
-                }
+        let subject = match state.walked {
+            Walked::Traversal { .. } | Walked::Hooks(_) => {
+                self.keep_iterator(iterator, state);
+                return Ok(false);
             }
-        } else {
-            state.snapshot.clone()
+            Walked::Array { .. } | Walked::Nothing => {
+                self.next_snapshot(&mut state, key, value, end)?;
+                self.keep_iterator(iterator, state);
+                return Ok(true);
+            }
+            Walked::Reference(subject) => subject,
         };
-        let position = array.as_ref().and_then(|array| {
-            if state.started {
-                state
-                    .position
-                    .and_then(|position| array.next_position(position))
-            } else {
-                array.first_position()
+        let array = match self.read_place(
+            &AccessPath::local(subject),
+            crate::access_mode::Missing::Silent,
+        )? {
+            Value::Array(array) => Some(array),
+            Value::Object(object) => {
+                self.next_object_reference(&mut state, &object, key, value, end)?;
+                self.keep_iterator(iterator, state);
+                return Ok(true);
             }
-        });
-        state.started = true;
-        state.position = position;
+            value => {
+                self.warn_not_iterable(&value);
+                None
+            }
+        };
         let entry = array
             .as_ref()
-            .and_then(|array| position.and_then(|position| array.entry_at(position)))
-            .map(|(element_key, element)| (element_key, element.deref().clone()));
+            .and_then(|array| array.live_entry(state.next))
+            .map(|(position, element_key, _)| (position, element_key));
         drop(array);
-        if let Some((element_key, element)) = entry {
-            self.bind_iteration_entry(element_key, element, state.source.as_ref(), key, value)?;
+        if let Some((position, element_key)) = entry {
+            state.next = position + 1;
+            self.bind_iteration_reference(element_key, subject, key, value)?;
         } else {
+            state.next = IteratorState::END;
             self.release_iterator_subject(&mut state)?;
             self.jump(end)?;
         }
         self.keep_iterator(iterator, state);
         Ok(true)
     }
-}
 
-impl Vm {
+    /// Snapshot iteration borrows its owner directly, avoiding a new array owner on every element.
+    #[inline]
+    fn next_snapshot(
+        &mut self,
+        state: &mut IteratorState,
+        key: Option<Reg>,
+        destination: Reg,
+        end: Target,
+    ) -> Result<(), NativeError> {
+        let entry = match &state.walked {
+            Walked::Array { array, .. } => array.live_entry(state.next),
+            _ => None,
+        };
+        let Some((position, element_key, element)) = entry else {
+            state.next = IteratorState::END;
+            return self.jump(end);
+        };
+        state.next = position + 1;
+        // Bind first: the entry's borrow must end before a local destination
+        // is assigned through a PHP reference.
+        let element_key = Value::from(element_key);
+        let element = element.deref().clone();
+        // PHP writes the value, then the key: an old value the loop variable
+        // held is released first.
+        self.set_iteration_target(destination, element)?;
+        if let Some(key) = key {
+            self.set_iteration_target(key, element_key)?;
+        }
+        Ok(())
+    }
+
     /// Write one iteration entry into its destination. A destination inside
     /// the locals prefix is a named variable, so it is assigned exactly as
     /// `Assign` does: iterators over the old value restart, and a PHP
@@ -213,78 +205,19 @@ impl Vm {
         self.assign_local(register, value)
     }
 
-    /// Snapshot iteration borrows its owner directly, avoiding a new array owner on every element.
-    #[inline]
-    fn next_snapshot(
-        &mut self,
-        state: &mut frame::IteratorState,
-        key: Option<Reg>,
-        destination: Reg,
-        end: Target,
-    ) -> Result<(), NativeError> {
-        let position = state.snapshot.as_ref().and_then(|array| {
-            if state.started {
-                state
-                    .position
-                    .and_then(|position| array.next_position(position))
-            } else {
-                array.first_position()
-            }
-        });
-        state.started = true;
-        state.position = position;
-        let Some((element_key, element)) = state
-            .snapshot
-            .as_ref()
-            .and_then(|array| position.and_then(|position| array.entry_at(position)))
-        else {
-            return self.jump(end);
-        };
-        // Bind first: the entry's borrow must end before a local destination
-        // is assigned through a PHP reference.
-        let element_key = match element_key {
-            ArrayKey::Int(integer) => Value::Int(integer),
-            ArrayKey::Interned(string) => Value::InternedStr(string),
-            ArrayKey::String(string) => Value::String(string.clone()),
-        };
-        let element = element.deref().clone();
-        // PHP writes the value, then the key: an old value the loop variable
-        // held is released first.
-        self.set_iteration_target(destination, element)?;
-        if let Some(key) = key {
-            self.set_iteration_target(key, element_key)?;
-        }
-        Ok(())
-    }
-
-    /// Publish the key before resolving a by-reference element path that uses its register.
-    fn bind_iteration_entry(
+    /// Binds the element at `element_key` of the array that `subject` refers
+    /// to. The key comes first: the element is found through its register.
+    fn bind_iteration_reference(
         &mut self,
         element_key: ArrayKey,
-        mut element: Value,
-        source: Option<&AccessPath>,
+        subject: Reg,
         key: Option<Reg>,
         destination: Reg,
     ) -> Result<(), NativeError> {
-        let element_key = match element_key {
-            ArrayKey::Int(i) => Value::Int(i),
-            ArrayKey::Interned(string) => Value::InternedStr(string),
-            ArrayKey::String(string) => Value::String(string),
-        };
-        let Some(position) = source else {
-            // By value, PHP writes the value, then the key.
-            self.set_iteration_target(destination, element)?;
-            if let Some(key) = key {
-                self.set_iteration_target(key, element_key)?;
-            }
-            return Ok(());
-        };
         let key_register = key.unwrap_or(destination);
-        self.set_iteration_target(key_register, element_key)?;
-        let position = position.clone().with_key(key_register);
-        element = self.reference(&position)?;
-        self.set_iteration_target(destination, element)?;
-        Ok(())
+        self.set_iteration_target(key_register, element_key.into())?;
+        let element = self.reference(&AccessPath::local(subject).with_key(key_register))?;
+        self.set_iteration_target(destination, element)
     }
 }
 
@@ -310,33 +243,19 @@ pub(crate) fn snapshot_step(
     let Some(state) = iterators.get_mut(iterator.0) else {
         return false;
     };
-    if state.source.is_some() {
-        return false;
-    }
-    let Some(array) = &state.snapshot else {
-        return state.traversal_mode == frame::TraversalMode::Value
-            && native_step(state, None, destination, slots);
+    let Walked::Array { array, .. } = &state.walked else {
+        return native_step(state, None, destination, slots);
     };
-    // Plain matches rather than `Option` combinators: this runs on every
-    // round of a `foreach`, and a closure is a separate function that the
-    // compiler need not inline.
-    let position = match (state.started, state.position) {
-        (true, Some(position)) => array.next_position(position),
-        (true, None) => None,
-        (false, _) => array.first_position(),
-    };
-    state.position = position;
-    state.started = true;
-    let entry = match position {
-        Some(position) => array.entry_at(position),
-        None => None,
-    };
-    match entry {
-        Some((_, value)) => {
-            let value = crate::fast::duplicate(&value.deref());
+    match array.live_value(state.next) {
+        Some((position, value)) => {
+            state.next = position + 1;
+            let value = element_value(value);
             put(slots, destination, value);
         }
-        None => *ip = end.index(),
+        None => {
+            state.next = IteratorState::END;
+            *ip = end.index();
+        }
     }
     true
 }
@@ -350,43 +269,27 @@ pub(crate) fn snapshot_step(
 pub(crate) fn keyed_step(
     (key, destination): (Reg, Reg),
     end: Target,
-    state: &mut frame::IteratorState,
+    state: &mut IteratorState,
     slots: &mut crate::calls::registers::Tail<'_>,
     ip: &mut usize,
 ) -> bool {
     if holds_reference(slots, destination) || holds_reference(slots, key) {
         return false;
     }
-    if state.source.is_some() {
-        return false;
-    }
-    let Some(array) = &state.snapshot else {
-        return state.traversal_mode == frame::TraversalMode::Value
-            && native_step(state, Some(key), destination, slots);
+    let Walked::Array { array, .. } = &state.walked else {
+        return native_step(state, Some(key), destination, slots);
     };
-    let position = match (state.started, state.position) {
-        (true, Some(position)) => array.next_position(position),
-        (true, None) => None,
-        (false, _) => array.first_position(),
-    };
-    state.position = position;
-    state.started = true;
-    let entry = match position {
-        Some(position) => array.entry_at(position),
-        None => None,
-    };
-    match entry {
-        Some((element_key, value)) => {
-            let element_key = match element_key {
-                ArrayKey::Int(integer) => Value::Int(integer),
-                ArrayKey::Interned(string) => Value::InternedStr(string),
-                ArrayKey::String(string) => Value::String(string.clone()),
-            };
-            let value = crate::fast::duplicate(&value.deref());
+    match array.live_entry(state.next) {
+        Some((position, element_key, value)) => {
+            state.next = position + 1;
+            let value = element_value(value);
             put(slots, destination, value);
-            put(slots, key, element_key);
+            put(slots, key, element_key.into());
         }
-        None => *ip = end.index(),
+        None => {
+            state.next = IteratorState::END;
+            *ip = end.index();
+        }
     }
     true
 }
@@ -412,7 +315,7 @@ pub(crate) fn keyed_add_loop_step(
     (key, value): (Reg, Reg),
     end: Target,
     (func, iter_next_ip): (&phera_bytecode::Function, usize),
-    state: &mut frame::IteratorState,
+    state: &mut IteratorState,
     slots: &mut crate::calls::registers::Tail<'_>,
     ip: &mut usize,
     budget: usize,
@@ -431,22 +334,18 @@ pub(crate) fn keyed_add_loop_step(
     {
         return KeyedAddStep::Fallback;
     }
-    if state.source.is_some() {
+    let from = state.next;
+    let Walked::Array { array, bulk_resume } = &mut state.walked else {
         return KeyedAddStep::Fallback;
-    }
-    // A fresh loop starts at the first entry. One that a bulk run left at
-    // its budget goes on after the entry it stands on, whose body has run.
+    };
+    // A fresh loop starts at the first entry, and one that a bulk run left
+    // at its budget goes on after the entry it stood on, whose body has run.
     // Any other started loop stays on the general path, which already met
     // an entry the bulk run cannot add.
-    let from = match (state.started, state.position) {
-        (false, _) => 0,
-        (true, Some(position)) if state.bulk_resume => position + 1,
-        _ => return KeyedAddStep::Fallback,
-    };
-    state.bulk_resume = false;
-    let Some(src_rc) = state.snapshot.clone() else {
+    if from != 0 && !std::mem::take(bulk_resume) {
         return KeyedAddStep::Fallback;
-    };
+    }
+    let src_rc = array.clone();
     let Some(Some(Value::Array(dst_rc))) = slots.get_mut(dst_arr.index()) else {
         return KeyedAddStep::Fallback;
     };
@@ -458,11 +357,7 @@ pub(crate) fn keyed_add_loop_step(
     let write_last =
         |slots: &mut crate::calls::registers::Tail<'_>, last_pos: usize, last_sum: i64| {
             if let Some((element_key, val)) = src_rc.entry_at(last_pos) {
-                let element_key = match element_key {
-                    ArrayKey::Int(integer) => Value::Int(integer),
-                    ArrayKey::Interned(string) => Value::InternedStr(string),
-                    ArrayKey::String(string) => Value::String(string.clone()),
-                };
+                let element_key = Value::from(element_key);
                 let val = crate::fast::duplicate(&val.deref());
                 put(slots, value, val);
                 put(slots, key, element_key);
@@ -478,8 +373,7 @@ pub(crate) fn keyed_add_loop_step(
             if let Some((last_pos, last_sum)) = last {
                 write_last(slots, last_pos, last_sum);
             }
-            state.started = true;
-            state.position = None;
+            state.next = IteratorState::END;
             *ip = end.index();
             KeyedAddStep::Done(count)
         }
@@ -489,9 +383,8 @@ pub(crate) fn keyed_add_loop_step(
             yielded,
         } => {
             write_last(slots, last_pos, last_sum);
-            state.started = true;
-            state.position = Some(last_pos);
-            state.bulk_resume = yielded;
+            state.next = last_pos + 1;
+            *bulk_resume = yielded;
             *ip = iter_next_ip;
             if yielded {
                 KeyedAddStep::Yield
@@ -506,19 +399,22 @@ pub(crate) fn keyed_add_loop_step(
 /// Consume a combined entry from a by-value cursor on the ordinary path:
 /// the value, then the key.
 pub(crate) fn native_step(
-    state: &mut frame::IteratorState,
+    state: &mut IteratorState,
     key: Option<Reg>,
     destination: Reg,
     slots: &mut crate::calls::registers::Tail<'_>,
 ) -> bool {
-    let Some((value, index)) = state
-        .traversal
-        .as_mut()
-        .and_then(|cursor| cursor.next_entry(key.is_some()))
+    let Walked::Traversal {
+        cursor,
+        mode: TraversalMode::Value,
+    } = &mut state.walked
     else {
         return false;
     };
-    state.started = true;
+    let Some((value, index)) = cursor.next_entry(key.is_some()) else {
+        return false;
+    };
+    state.next = 1;
     put(slots, destination, owned_value(value));
     if let Some((key, index)) = key.zip(index) {
         put(slots, key, owned_value(index));
@@ -542,6 +438,15 @@ fn put(slots: &mut crate::calls::registers::Tail<'_>, register: Reg, value: Valu
     slots.store::<false>(register, value);
 }
 
+/// The value a by-value round gets from an element.
+#[inline(always)]
+fn element_value(element: &Value) -> Value {
+    match element {
+        Value::Reference(cell) => crate::fast::duplicate(&cell.borrow()),
+        element => crate::fast::duplicate(element),
+    }
+}
+
 fn owned_value(value: Value) -> Value {
     if value.is_reference() {
         value.deref().clone()
@@ -554,13 +459,10 @@ impl Vm {
     /// Exhaustion and break must release the iterator's scratch alias to its subject.
     pub(crate) fn release_iterator_subject(
         &mut self,
-        state: &mut frame::IteratorState,
+        state: &mut IteratorState,
     ) -> Result<(), NativeError> {
-        if let Some(subject) = state
-            .source
-            .take()
-            .and_then(|source| source.local_register())
-        {
+        if let Walked::Reference(subject) = state.walked {
+            state.walked = Walked::Nothing;
             self.clear_local(subject)?;
         }
         Ok(())

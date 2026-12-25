@@ -7,7 +7,7 @@
 //! // JsonException "Syntax error", code 4; json_last_error() stays 4
 //! ```
 
-use phera_extension_api::{Context, NativeError, NativeResult, Value};
+use phera_extension_api::{NativeEnv, NativeError, NativeResult, Value};
 
 /// The values of PHP's `JSON_ERROR_*` constants. The error of the last call
 /// is kept in the request state.
@@ -54,7 +54,7 @@ impl Error {
 /// set, throws it instead. A throwing call leaves the last error as it was,
 /// even when it succeeds.
 pub(crate) fn finish(
-    context: &mut dyn Context,
+    context: &mut dyn NativeEnv,
     error: Error,
     throw: bool,
     value: Value,
@@ -76,14 +76,14 @@ pub(crate) fn finish(
 }
 
 /// `json_last_error()`. Reading the error does not clear it.
-pub(crate) fn last(context: &mut dyn Context, _: &[Value]) -> NativeResult {
+pub(crate) fn last(context: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::Int(
         *context.state().slot_or_default::<Error>() as i64
     ))
 }
 
 /// `json_last_error_msg()`.
-pub(crate) fn message(context: &mut dyn Context, _: &[Value]) -> NativeResult {
+pub(crate) fn message(context: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
     Ok(Value::from(
         context.state().slot_or_default::<Error>().message(),
     ))

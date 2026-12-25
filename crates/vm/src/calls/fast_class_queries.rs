@@ -228,6 +228,11 @@ impl ClassTable {
                     class, false, lower,
                 )))
             }
+            (ClassFunction::PropertyExists, [Some(first), Some(name)]) => {
+                let class = self.loaded_class(first)?;
+                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+                class_property_answer(class, first, name).map(Value::Bool)
+            }
             _ => None,
         }
     }
@@ -246,7 +251,67 @@ impl ClassTable {
     }
 }
 
+/// `property_exists` where neither the calling scope nor PHP code matters.
+/// A lazy object may have to run its initializer first, a native class can
+/// answer from its own state, and a name that a parent class declares
+/// private stands for a property of its own in each scope.
+fn class_property_answer(class: &Class, target: &Value, name: &str) -> Option<bool> {
+    let object = match target {
+        Value::Object(object) => Some(object),
+        _ => None,
+    };
+    if class.name == phera_extension_api::serialization::INCOMPLETE_CLASS
+        || object.is_some_and(|object| {
+            object.lazy().is_some() || crate::properties::native_property_access(object).is_some()
+        })
+    {
+        return None;
+    }
+    let mut inherited_private = false;
+    for property in class.defaults.iter().chain(&class.static_properties) {
+        if property.name == name {
+            if property.visibility != phera_bytecode::Visibility::Private
+                || property.declaring == class.name
+            {
+                return Some(true);
+            }
+            inherited_private = true;
+        }
+    }
+    match object {
+        None => Some(false),
+        Some(_) if inherited_private => None,
+        Some(_) if name.starts_with('\0') => Some(false),
+        Some(object) => Some(object.has(&phera_value::ArrayKey::property_name(name.as_bytes()))),
+    }
+}
+
 impl Vm {
+    /// `get_object_vars` of an object whose properties need no PHP code to
+    /// read: no lazy initializer and no property hooks.
+    #[inline(never)]
+    pub(super) fn object_vars_call(
+        &mut self,
+        call: PreparedCall,
+        destination: Reg,
+    ) -> Option<BatchExit> {
+        let object = self
+            .plain_window(call, &[1])
+            .and_then(|window| match window.as_slice() {
+                [Some(Value::Object(object))] => Some(object.clone()),
+                _ => None,
+            });
+        let answer = object
+            .filter(|object| {
+                object.lazy().is_none() && self.hooked_property_class(object).is_none()
+            })
+            .and_then(|object| {
+                self.visible_properties(&object, phera_extension_api::PropertyPurpose::ObjectVars)
+                    .ok()
+            });
+        self.finish_query(answer.map(Value::from), call, destination)
+    }
+
     /// [`ClassTable::plain_class_answer`] for a prepared call that did not
     /// run in the loop.
     #[inline(never)]

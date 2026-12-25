@@ -2,12 +2,15 @@
 //! `array_fill`, `array_fill_keys` and `array_pad`.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeError, NativeResult, Param,
-    ParamType, PhpArray, Value, args,
+    ArrayKey, Context, FunctionEntry, InPlace, LeanPair, LocalFuture, NativeEnv, NativeError,
+    NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use super::{IntegerKeys, append_entry};
 use crate::arguments::{required_array, stringify};
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("array_fill", array_fill), ("array_pad", array_pad)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     ARRAY_COMBINE,
@@ -79,14 +82,32 @@ fn plain_key(key: &Value) -> Result<ArrayKey, NativeError> {
     }
 }
 
+/// The error of a lean body with the frame of its call: its arguments are
+/// copied only here.
+#[cold]
+fn failed_call(
+    context: &mut dyn NativeEnv,
+    name: &str,
+    arguments: &[impl args::Slot],
+    error: NativeError,
+) -> NativeError {
+    context.native_call_error(name, &args::to_values(arguments), error)
+}
+
 /// Register the lean bodies of `array_combine` and `array_fill_keys` for
 /// keys that are ints and strings.
 pub(super) fn register_lean_selectors(registry: &mut phera_extension_api::Registry) {
     registry.register_lean_selector("array_combine", |slots| {
-        plain_keys(slots).then_some(combine_plain)
+        plain_keys(slots).then_some(LeanPair {
+            values: combine_plain,
+            window: combine_plain,
+        })
     });
     registry.register_lean_selector("array_fill_keys", |slots| {
-        plain_keys(slots).then_some(fill_plain_keys)
+        plain_keys(slots).then_some(LeanPair {
+            values: fill_plain_keys,
+            window: fill_plain_keys,
+        })
     });
 }
 
@@ -105,11 +126,12 @@ fn consecutive_keys(keys: &PhpArray) -> Option<i64> {
     Some(*start)
 }
 
-fn combine_plain(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn combine_plain(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let keys = required_array(arguments, 0);
     let values = required_array(arguments, 1);
     if keys.len() != values.len() {
-        return Err(context.native_call_error(
+        return Err(failed_call(
+            context,
             "array_combine",
             arguments,
             NativeError::value_error(
@@ -122,22 +144,22 @@ fn combine_plain(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResu
     {
         return Ok(Value::from(result));
     }
-    let mut result = PhpArray::with_capacity(keys.len());
+    let mut result = PhpArray::with_capacity_for_key(keys.len(), keys.values().next());
     for (key, value) in keys.values().zip(values.values()) {
         let key = plain_key(key)
-            .map_err(|error| context.native_call_error("array_combine", arguments, error))?;
+            .map_err(|error| failed_call(context, "array_combine", arguments, error))?;
         result.insert(key, values.copy_element(value));
     }
     Ok(Value::from(result))
 }
 
-fn fill_plain_keys(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let value = &arguments[1];
+fn fill_plain_keys(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    let value = args::value(arguments, 1);
     let keys = required_array(arguments, 0);
-    let mut result = PhpArray::with_capacity(keys.len());
+    let mut result = PhpArray::with_capacity_for_key(keys.len(), keys.values().next());
     for key in keys.values() {
         let key = plain_key(key)
-            .map_err(|error| context.native_call_error("array_fill_keys", arguments, error))?;
+            .map_err(|error| failed_call(context, "array_fill_keys", arguments, error))?;
         result.insert(key, value.clone());
     }
     Ok(Value::from(result))
@@ -151,7 +173,7 @@ async fn combine(context: &mut dyn Context, arguments: &[Value]) -> NativeResult
             "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements",
         ));
     }
-    let mut result = PhpArray::with_capacity(keys.len());
+    let mut result = PhpArray::with_capacity_for_key(keys.len(), keys.values().next());
     for (key, value) in keys.values().zip(values.values()) {
         result.insert(
             key_from_string(context, key).await?,
@@ -187,7 +209,7 @@ pub fn flip(
         let keys = (0..slots.len()).map(|i| Value::Int(base + i as i64));
         return Ok(PhpArray::from_indexed_values(start, keys)?);
     }
-    let mut result = PhpArray::with_capacity(array.len());
+    let mut result = PhpArray::with_capacity_for_key(array.len(), array.values().next());
     for (key, value) in array.iter() {
         if matches!(
             &*value.deref(),
@@ -219,7 +241,7 @@ const ARRAY_FILL: FunctionEntry = FunctionEntry::lean(
     array_fill,
 );
 
-fn array_fill(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_fill(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let count = args::int(arguments, 1).unwrap_or_default();
     if count < 0 {
         return Err(NativeError::value_error(
@@ -232,7 +254,7 @@ fn array_fill(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
         ));
     }
     let start = args::int(arguments, 0).unwrap_or_default();
-    let values = std::iter::repeat_n(arguments[2].clone(), count as usize);
+    let values = std::iter::repeat_n(args::value(arguments, 2).clone(), count as usize);
     Ok(Value::from(PhpArray::from_indexed_values(start, values)?))
 }
 
@@ -262,9 +284,9 @@ fn array_fill_keys(
 }
 
 async fn fill_keys(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let value = &arguments[1];
+    let value = args::value(arguments, 1);
     let keys = required_array(arguments, 0);
-    let mut result = PhpArray::with_capacity(keys.len());
+    let mut result = PhpArray::with_capacity_for_key(keys.len(), keys.values().next());
     for key in keys.values() {
         result.insert(key_from_string(context, key).await?, value.clone());
     }
@@ -290,7 +312,7 @@ const ARRAY_PAD: FunctionEntry = FunctionEntry::lean(
     array_pad,
 );
 
-fn array_pad(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_pad(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let length = args::int(arguments, 1).unwrap_or_default();
     let wanted = length.unsigned_abs();
     if wanted > MAX_ARRAY_SIZE {
@@ -303,7 +325,7 @@ fn array_pad(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
         return Ok(Value::Array(array.clone()));
     }
     let padding = wanted - array.len() as u64;
-    let value = &arguments[2];
+    let value = args::value(arguments, 2);
     if let Some(result) = array.pad_list(value, padding as usize, length < 0) {
         return Ok(Value::from(result));
     }

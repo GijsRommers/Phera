@@ -1,11 +1,13 @@
 //! Replacing by position and translating: `substr_replace("Hello", "J", 0,
 //! 1)` is `"Jello"`, `strtr("abc", "ab", "xy")` is `"xyc"`.
 
-use phera_extension_api::value::to_int;
+use phera_extension_api::value::{integer_digits, to_int};
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
-    PhpArray, Value, args, prepare_call, prepare_single_argument,
+    ArrayKey, Context, FunctionEntry, LocalFuture, MethodEnv, NativeError, NativeResult, Param,
+    ParamType, PhpArray, Value, args, prepare_call, prepare_single_argument,
 };
+
+use smallvec::SmallVec;
 
 use super::{buffer, reserve};
 use crate::arguments::stringify;
@@ -56,6 +58,28 @@ fn substr_replace(
             .await
             .map_err(|error| context.native_call_error("substr_replace", &arguments, error))
     })
+}
+
+/// `substr_replace()` of one string, with arguments of the declared types.
+pub(super) fn quiet_replace(_: &mut dyn MethodEnv, slots: &[Option<Value>]) -> Option<Value> {
+    let [
+        Some(string),
+        Some(replacement),
+        Some(Value::Int(offset)),
+        tail @ ..,
+    ] = slots
+    else {
+        return None;
+    };
+    let length = match tail {
+        [] | [Some(Value::Null)] => None,
+        [Some(Value::Int(length))] => Some(*length),
+        _ => return None,
+    };
+    let (string, replacement) = (string.as_str_bytes()?, replacement.as_str_bytes()?);
+    // A result too long for a string is an error, which the function throws.
+    let result = replace_bytes(string, replacement, *offset, length);
+    result.ok().map(Value::from)
 }
 
 async fn replace_substrings(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
@@ -261,10 +285,7 @@ async fn translate(context: &mut dyn Context, arguments: &[Value]) -> NativeResu
     ))
 }
 
-pub(super) fn quiet_translate(
-    _: &mut dyn phera_extension_api::MethodEnv,
-    args: &[Option<Value>],
-) -> Option<Value> {
+pub(super) fn quiet_translate(_: &mut dyn MethodEnv, args: &[Option<Value>]) -> Option<Value> {
     match args {
         [Some(text), Some(from), Some(to)] => Some(translate_bytes(
             text.as_str_bytes()?,
@@ -272,42 +293,163 @@ pub(super) fn quiet_translate(
             to.as_str_bytes()?,
         )),
         [Some(text), Some(Value::Array(pairs))] => {
-            let mut rest = text.as_str_bytes()?;
-            if rest.is_empty() {
+            let string = text.as_str_bytes()?;
+            if string.is_empty() {
                 return Some(text.clone());
             }
-            // Validate every replacement first. For string pairs, the
-            // longest matching key is unique, so no sort or scratch list
-            // is needed and the replacement is never scanned again.
-            for (key, value) in pairs.iter() {
-                if key.as_str_bytes()?.is_empty() || value.as_str_bytes().is_none() {
-                    return None;
-                }
-            }
-            let mut result = buffer(rest.len()).ok()?;
-            while let Some(&first) = rest.first() {
-                let mut matched = None;
-                let mut longest = 0;
-                for (key, value) in pairs.iter() {
-                    let key = key.as_str_bytes()?;
-                    if key.len() > longest && rest.starts_with(key) {
-                        longest = key.len();
-                        matched = value.as_str_bytes();
-                    }
-                }
-                if let Some(value) = matched {
-                    reserve(&mut result, value.len()).ok()?;
-                    result.extend_from_slice(value);
-                    rest = &rest[longest..];
-                } else {
-                    reserve(&mut result, 1).ok()?;
-                    result.push(first);
-                    rest = &rest[1..];
-                }
-            }
-            Some(Value::from(result))
+            // Every replacement is known before the first is used.
+            Replacements::of(pairs)?.apply(text, string)
         }
         _ => None,
+    }
+}
+
+/// The text one key of `strtr($text, $pairs)` is replaced by.
+#[derive(Clone, Copy)]
+enum Replacement<'a> {
+    Text(&'a [u8]),
+    Int(i64),
+}
+
+struct Pair<'a> {
+    key: &'a [u8],
+    replacement: Replacement<'a>,
+    /// The next pair of the same chain, plus one.
+    next: u32,
+}
+
+/// How many pairs are compared one by one, without chains.
+const FEW_PAIRS: usize = 8;
+
+/// The pairs of `strtr($text, $pairs)` when none of them can raise anything:
+/// keys that are strings, replacements that are strings or have a fixed text.
+struct Replacements<'a> {
+    pairs: SmallVec<[Pair<'a>; FEW_PAIRS]>,
+    /// The bytes that start a key: most of a text is copied without looking
+    /// at any pair.
+    starts: [u64; 4],
+    /// With more pairs, the first pair of each chain, plus one: chains by
+    /// the first two bytes of a key, then those by the byte of a key that
+    /// has only one.
+    chains: Vec<u32>,
+}
+
+impl<'a> Replacements<'a> {
+    fn of(pairs: &'a PhpArray) -> Option<Self> {
+        let mut starts = [0u64; 4];
+        let mut list: SmallVec<[Pair<'a>; FEW_PAIRS]> = SmallVec::with_capacity(pairs.len());
+        for position in 0..pairs.end_position() {
+            let Some(value) = pairs.value_at(position) else {
+                continue;
+            };
+            let key = pairs.key_bytes_at(position)?;
+            let first = usize::from(*key.first()?);
+            starts[first / 64] |= 1 << (first % 64);
+            let replacement = match value {
+                Value::Int(number) => Replacement::Int(*number),
+                Value::Null => Replacement::Text(b""),
+                Value::Boolean(flag) => Replacement::Text(if flag.get() { b"1" } else { b"" }),
+                value => Replacement::Text(value.as_str_bytes()?),
+            };
+            list.push(Pair {
+                key,
+                replacement,
+                next: 0,
+            });
+        }
+        let mut chains = Vec::new();
+        if list.len() > FEW_PAIRS {
+            chains.resize(512, 0);
+            for (index, pair) in list.iter_mut().enumerate() {
+                let chain = &mut chains[Self::chain(pair.key)];
+                pair.next = std::mem::replace(chain, u32::try_from(index + 1).ok()?);
+            }
+        }
+        Some(Self {
+            pairs: list,
+            starts,
+            chains,
+        })
+    }
+
+    /// The chain of the keys that start like `text`, which is not empty.
+    fn chain(text: &[u8]) -> usize {
+        match *text {
+            [first] => 256 + usize::from(first),
+            [first, second, ..] => usize::from(first.wrapping_mul(31).wrapping_add(second)),
+            [] => 0,
+        }
+    }
+
+    /// The pair with the longest key that `text` starts with; keys are
+    /// unique, so there is one.
+    fn longest(&self, text: &[u8]) -> Option<&Pair<'a>> {
+        if self.chains.is_empty() {
+            return self
+                .pairs
+                .iter()
+                .filter(|pair| text.starts_with(pair.key))
+                .max_by_key(|pair| pair.key.len());
+        }
+        let mut found: Option<&Pair<'a>> = None;
+        for chain in [Self::chain(text), 256 + usize::from(text[0])] {
+            let mut next = self.chains[chain];
+            while let Some(index) = next.checked_sub(1) {
+                let pair = &self.pairs[index as usize];
+                if found.is_none_or(|found| pair.key.len() > found.key.len())
+                    && text.starts_with(pair.key)
+                {
+                    found = Some(pair);
+                }
+                next = pair.next;
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+
+    /// `string`, the bytes of `text`, with every key replaced; `None` when
+    /// the result is too long for a string.
+    fn apply(&self, text: &Value, string: &[u8]) -> Option<Value> {
+        let mut result = Vec::new();
+        let mut copied = 0;
+        let mut at = 0;
+        while let Some(&byte) = string.get(at) {
+            if self.starts[usize::from(byte / 64)] & (1 << (byte % 64)) == 0 {
+                at += 1;
+                continue;
+            }
+            let Some(pair) = self.longest(&string[at..]) else {
+                at += 1;
+                continue;
+            };
+            let kept = &string[copied..at];
+            let digits;
+            let replacement = match pair.replacement {
+                Replacement::Text(text) => text,
+                Replacement::Int(number) => {
+                    let (buffer, start) = integer_digits(number);
+                    digits = buffer;
+                    &digits[start..]
+                }
+            };
+            at += pair.key.len();
+            copied = at;
+            if result.capacity() == 0 {
+                result = buffer(string.len()).ok()?;
+            }
+            reserve(&mut result, kept.len() + replacement.len()).ok()?;
+            result.extend_from_slice(kept);
+            result.extend_from_slice(replacement);
+        }
+        if copied == 0 {
+            return Some(text.clone());
+        }
+        reserve(&mut result, string.len() - copied).ok()?;
+        result.extend_from_slice(&string[copied..]);
+        Some(Value::from(result))
     }
 }
 

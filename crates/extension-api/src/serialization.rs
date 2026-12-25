@@ -24,7 +24,7 @@ impl UnserializePolicy {
         }
     }
 
-    pub fn from_ini(context: &mut dyn crate::Context) -> Self {
+    pub fn from_ini(context: &mut dyn crate::NativeEnv) -> Self {
         Self::with_max_depth(
             context
                 .ini_get(b"unserialize_max_depth")
@@ -73,6 +73,16 @@ impl ActiveUnserializePolicy {
             .get::<Self>()
             .and_then(|active| active.0.clone())
             .unwrap_or_else(|| UnserializePolicy::from_ini(context))
+    }
+
+    /// The policy of a decoder that no other one runs inside; `None` inside
+    /// a C: payload, which shares its decoder's.
+    pub fn outermost(context: &mut dyn crate::NativeEnv) -> Option<UnserializePolicy> {
+        let active = context.state().get::<Self>();
+        if active.is_some_and(|active| active.0.is_some()) {
+            return None;
+        }
+        Some(UnserializePolicy::from_ini(context))
     }
 
     pub fn replace(

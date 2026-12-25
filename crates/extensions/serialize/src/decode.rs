@@ -19,6 +19,7 @@ use phera_extension_api::{
 
 use crate::wire::{Diagnostic, ParseError, Reader, Token};
 use graph::{Content, Graph, Members, Place};
+pub(crate) use plain::quiet;
 
 struct Decoder<'a> {
     diagnostic_function: &'a str,
@@ -135,7 +136,7 @@ pub async fn try_unserialize(
     }
     let options = ActiveUnserializePolicy::current(context);
     if plain::applies(input) {
-        return Ok(plain::try_read(context, input, &options));
+        return Ok(plain::try_read(input, &options));
     }
     let mut decoder = Decoder {
         diagnostic_function: "unserialize",
@@ -167,8 +168,10 @@ pub async fn try_unserialize(
 
 /// A tag inside a string may conservatively select the general graph builder.
 fn has_wire_tags(bytes: &[u8], tags: &[&[u8; 2]]) -> bool {
-    tags.iter()
-        .any(|tag| memchr::memmem::find(bytes, *tag).is_some())
+    // Every tag is a letter before a colon, so the colons are looked at once
+    // for all of them.
+    memchr::memchr_iter(b':', bytes)
+        .any(|colon| colon > 0 && tags.iter().any(|tag| tag[0] == bytes[colon - 1]))
 }
 
 impl Decoder<'_> {
@@ -351,7 +354,10 @@ fn report_extra(context: &mut dyn Context, offset: usize, length: usize) {
 }
 
 fn php_string(bytes: Cow<'_, [u8]>) -> PhpString {
-    PhpString::from(bytes.into_owned())
+    match bytes {
+        Cow::Borrowed(bytes) => PhpString::from(bytes),
+        Cow::Owned(bytes) => PhpString::from(bytes),
+    }
 }
 
 fn array_key(token: Token<'_>, container: &Container) -> BuildResult<ArrayKey> {

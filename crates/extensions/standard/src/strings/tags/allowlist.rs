@@ -1,7 +1,7 @@
 //! strip_tags' allow-list: building it from the argument, and checking a
 //! tag against it.
 
-use phera_extension_api::{Context, NativeError, Value, args, value::to_php_string};
+use phera_extension_api::{NativeEnv, NativeError, args, value::to_php_string};
 
 use super::super::{find, reserve};
 
@@ -42,8 +42,8 @@ pub(super) fn permitted(tag: &[u8], allowed: &[u8]) -> bool {
 /// strings to wrap in `<>`, a string is used as it is. Like the C string it
 /// is in PHP, it ends at its first NUL.
 pub(super) fn allowed_tags(
-    context: &mut dyn Context,
-    arguments: &[Value],
+    context: &mut dyn NativeEnv,
+    arguments: &[impl args::Slot],
 ) -> Result<Vec<u8>, NativeError> {
     let mut allowed = Vec::new();
     if let Some(array) = args::array(arguments, 1) {

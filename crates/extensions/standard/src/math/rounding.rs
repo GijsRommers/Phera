@@ -6,13 +6,16 @@
 //! below 0.285 times 100.
 
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ClassKind, ConstantValue, FunctionEntry, NativeEnv, NativeError,
+    ArrayKey, ClassEntry, ClassKind, ConstantValue, FunctionEntry, InPlace, NativeEnv, NativeError,
     NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::constants::{
     PHP_ROUND_HALF_DOWN, PHP_ROUND_HALF_EVEN, PHP_ROUND_HALF_ODD, PHP_ROUND_HALF_UP,
 };
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("round", round)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[ROUND];
 
@@ -101,9 +104,9 @@ const ROUND: FunctionEntry = FunctionEntry::lean(
     round,
 );
 
-fn round(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn round(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let mode = match arguments.get(2) {
-        Some(value) => RoundingMode::from_case(value),
+        Some(value) => RoundingMode::from_case(value.argument()),
         None => Some(RoundingMode::HalfUp),
     };
     let Some(mode) = mode else {
@@ -113,7 +116,7 @@ fn round(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     };
     let number = args::float(arguments, 0).unwrap_or_default();
     let places = args::int(arguments, 1).unwrap_or_default();
-    if places >= 0 && matches!(arguments.first(), Some(Value::Int(_))) {
+    if places >= 0 && matches!(args::value(arguments, 0), Value::Int(_)) {
         return Ok(Value::Float(number));
     }
     Ok(Value::Float(round_to_places(number, places, mode)))

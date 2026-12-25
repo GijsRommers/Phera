@@ -168,7 +168,6 @@ pub fn strripos(s: &[u8], needle: &[u8], offset: i64) -> Result<Option<usize>, N
 
 pub use crate::arrays::{
     build::flip as array_flip,
-    combine::merge_pair as array_merge,
     keys::{
         contains as array_key_exists, contains as key_exists, keys as array_keys,
         values as array_values,
@@ -256,7 +255,7 @@ pub enum FramelessId {
     ArrayKeys,
     /// `array_values(&PhpArray) -> PhpArray`
     ArrayValues,
-    /// `array_merge(&PhpArray, &PhpArray) -> Result<PhpArray, NativeError>`
+    /// `PhpArray::merged` of the two arrays.
     ArrayMerge,
     /// `array_slice(&PhpArray, i64, Option<i64>, bool) -> Result<PhpArray, NativeError>`
     ArraySlice,

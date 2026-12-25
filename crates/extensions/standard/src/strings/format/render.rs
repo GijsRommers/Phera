@@ -2,7 +2,7 @@
 //! for `__toString` only when the format actually uses that object.
 
 use phera_extension_api::{
-    Context, NativeEnv, NativeError, Value,
+    Context, NativeEnv, NativeError, Value, args,
     value::{push_integer, to_php_string},
 };
 
@@ -26,16 +26,16 @@ pub async fn render(
     Ok(formatter.result)
 }
 
-pub(super) struct Formatter<'a> {
-    parser: parser::Parser<'a>,
+pub(super) struct Formatter<'a, S> {
+    parser: parser::Parser<'a, S>,
     pub(super) result: Vec<u8>,
     /// One converted value before it is padded into `result`, reused by
     /// every specifier of the format.
     text: Vec<u8>,
 }
 
-impl<'a> Formatter<'a> {
-    pub(super) fn new(format: &'a [u8], values: &'a [Value]) -> Result<Self, NativeError> {
+impl<'a, S: args::Slot> Formatter<'a, S> {
+    pub(super) fn new(format: &'a [u8], values: &'a [S]) -> Result<Self, NativeError> {
         Ok(Self {
             parser: parser::Parser::new(format, values),
             result: buffer(format.len().saturating_add(16))?,

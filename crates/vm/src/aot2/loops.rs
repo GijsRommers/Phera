@@ -31,7 +31,7 @@ use super::frames::Leave;
 use super::program::{LoopRow, Wanted};
 use crate::Vm;
 use crate::calls::execution_loop::{BatchExit, YIELD_AFTER_STEPS};
-use crate::calls::frame::{Frame, IteratorState, TraversalMode};
+use crate::calls::frame::{Frame, IteratorState, Walked};
 use crate::classes::Class;
 use crate::code_table::FunctionIndex;
 
@@ -408,9 +408,5 @@ impl Vm {
 }
 
 fn walks_array(state: &IteratorState) -> bool {
-    state.snapshot.is_some()
-        && state.traversal.is_none()
-        && state.traversal_mode == TraversalMode::Value
-        && state.property_hooks.is_none()
-        && state.source.is_none()
+    matches!(state.walked, Walked::Array { .. })
 }

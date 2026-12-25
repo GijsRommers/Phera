@@ -696,6 +696,9 @@ impl Vm {
                         | crate::class_intrinsics::ClassFunction::ClassUses => {
                             self.class_answer_call(function, call, destination)
                         }
+                        crate::class_intrinsics::ClassFunction::GetObjectVars => {
+                            self.object_vars_call(call, destination)
+                        }
                         _ => Some(BatchExit::NativeCall(destination)),
                     })
                 }

@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use phera_extension_api::value::{compare, to_float, to_php_string};
-use phera_extension_api::{Context, NativeError, Value};
+use phera_extension_api::{Context, Diagnostics, NativeError, Value};
 
 use crate::constants::{
     SORT_FLAG_CASE, SORT_LOCALE_STRING, SORT_NATURAL, SORT_NUMERIC, SORT_STRING,
@@ -89,23 +89,23 @@ impl SortFlags {
             Self::String { .. } | Self::Natural { .. } if left.is_object() || right.is_object() => {
                 let left = Value::String(context.stringify(left).await?);
                 let right = Value::String(context.stringify(right).await?);
-                self.compare(context, &left, &right)
+                self.compare(context.diagnostics(), &left, &right)
             }
-            _ => self.compare(context, left, right),
+            _ => self.compare(context.diagnostics(), left, right),
         }
     }
 
     pub(super) fn compare(
         self,
-        context: &mut dyn Context,
+        diagnostics: &mut dyn Diagnostics,
         left: &Value,
         right: &Value,
     ) -> Result<Ordering, NativeError> {
         Ok(match self {
-            Self::Regular => compare(left, right, context.diagnostics())?.cmp(&0),
+            Self::Regular => compare(left, right, diagnostics)?.cmp(&0),
             Self::Numeric => {
-                let left = to_float(left, context.diagnostics())?;
-                let right = to_float(right, context.diagnostics())?;
+                let left = to_float(left, diagnostics)?;
+                let right = to_float(right, diagnostics)?;
                 // ZEND_THREEWAY_COMPARE: a NAN on either side is "greater".
                 if left == right {
                     Ordering::Equal
@@ -116,8 +116,8 @@ impl SortFlags {
                 }
             }
             Self::String { ignore_case } => {
-                let left = to_php_string(left, context.diagnostics())?;
-                let right = to_php_string(right, context.diagnostics())?;
+                let left = to_php_string(left, diagnostics)?;
+                let right = to_php_string(right, diagnostics)?;
                 if ignore_case {
                     let left = left.as_bytes().iter().map(u8::to_ascii_lowercase);
                     left.cmp(right.as_bytes().iter().map(u8::to_ascii_lowercase))
@@ -126,8 +126,8 @@ impl SortFlags {
                 }
             }
             Self::Natural { ignore_case } => {
-                let left = to_php_string(left, context.diagnostics())?;
-                let right = to_php_string(right, context.diagnostics())?;
+                let left = to_php_string(left, diagnostics)?;
+                let right = to_php_string(right, diagnostics)?;
                 natural_compare(left.as_bytes(), right.as_bytes(), ignore_case)
             }
         })

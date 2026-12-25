@@ -1,12 +1,10 @@
 //! `convert_uuencode("A")` packages binary data into lines of printable bytes.
 
-use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args,
-};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     FunctionEntry::lean("convert_uuencode", PARAMS, encode),
-    FunctionEntry::sync("convert_uudecode", PARAMS, decode),
+    FunctionEntry::lean("convert_uudecode", PARAMS, decode),
 ];
 
 const PARAMS: &[Param] = &[Param::new("string", ParamType::String)];
@@ -44,7 +42,7 @@ fn printable(byte: u8) -> u8 {
     if byte == 0 { b'`' } else { byte + b' ' }
 }
 
-fn decode(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn decode(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     if input.is_empty() {
         return invalid(context);
@@ -77,7 +75,7 @@ fn six_bits(byte: u8) -> u8 {
     byte.wrapping_sub(b' ') & 63
 }
 
-fn invalid(context: &mut dyn Context) -> NativeResult {
+fn invalid(context: &mut dyn NativeEnv) -> NativeResult {
     context
         .warning("convert_uudecode(): Argument #1 ($data) is not a valid uuencoded string".into());
     Ok(Value::Bool(false))

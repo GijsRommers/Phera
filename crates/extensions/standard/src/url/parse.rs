@@ -3,9 +3,12 @@
 //! `parse_url('example.com:80/')` has a host and port but no scheme.
 
 use phera_extension_api::{
-    ArrayKey, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Value, args,
+    ArrayKey, FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Value, args,
 };
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("parse_url", parse_url)];
 
 pub(super) const ENTRY: FunctionEntry = FunctionEntry::lean(
     "parse_url",
@@ -39,35 +42,23 @@ struct Url<'a> {
     fragment: Option<&'a [u8]>,
 }
 
-fn parse_url(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn parse_url(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let Some(url) = parse(args::bytes(arguments, 0)) else {
         return Ok(Value::Bool(false));
     };
     let component = args::int(arguments, 1).unwrap_or(-1);
-    let components = [
-        url.scheme.map(sanitize),
-        url.host.map(sanitize),
-        url.port.map(Value::Int),
-        url.user.map(sanitize),
-        url.pass.map(sanitize),
-        url.path.map(sanitize),
-        url.query.map(sanitize),
-        url.fragment.map(sanitize),
-    ];
     if component >= 0 {
-        return components.into_iter().nth(component as usize).map_or_else(
-            || {
-                Err(NativeError::value_error(format!(
-                    "parse_url(): Argument #2 ($component) must be a valid URL component \
-                     identifier, {component} given"
-                )))
-            },
-            |value| Ok(value.unwrap_or_default()),
-        );
+        if component as usize >= COMPONENTS.len() {
+            return Err(NativeError::value_error(format!(
+                "parse_url(): Argument #2 ($component) must be a valid URL component \
+                 identifier, {component} given"
+            )));
+        }
+        return Ok(url.component(component as usize).unwrap_or_default());
     }
-    let mut result = PhpArray::new();
-    for ((_, name), value) in COMPONENTS.into_iter().zip(components) {
-        if let Some(value) = value {
+    let mut result = PhpArray::with_map_capacity(COMPONENTS.len());
+    for (index, (_, name)) in COMPONENTS.into_iter().enumerate() {
+        if let Some(value) = url.component(index) {
             result.insert(ArrayKey::str(name), value);
         }
     }
@@ -75,6 +66,9 @@ fn parse_url(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 }
 
 fn sanitize(bytes: &[u8]) -> Value {
+    if !bytes.iter().any(u8::is_ascii_control) {
+        return Value::from(bytes);
+    }
     Value::from(
         bytes
             .iter()
@@ -134,6 +128,21 @@ fn parse(input: &[u8]) -> Option<Url<'_>> {
 }
 
 impl<'a> Url<'a> {
+    /// The value of the component at `index` in [`COMPONENTS`].
+    fn component(&self, index: usize) -> Option<Value> {
+        let text = match index {
+            0 => self.scheme,
+            1 => self.host,
+            2 => return self.port.map(Value::Int),
+            3 => self.user,
+            4 => self.pass,
+            5 => self.path,
+            6 => self.query,
+            _ => self.fragment,
+        };
+        text.map(sanitize)
+    }
+
     fn possible_port(mut self, input: &'a [u8], after: &[u8]) -> Option<Self> {
         let digits = digit_count(after);
         if digits > 0 && digits <= 5 && (digits == after.len() || after[digits] == b'/') {

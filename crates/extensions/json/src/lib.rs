@@ -27,7 +27,7 @@ mod string;
 
 use error::Error;
 use phera_extension_api::{
-    ClassEntry, Extension, FunctionEntry, MethodEntry, Param, ParamType, Registry,
+    ClassEntry, Extension, FunctionEntry, LeanPair, MethodEntry, Param, ParamType, Registry,
 };
 
 /// Check JSON syntax without changing the request's `json_last_error()`.
@@ -96,8 +96,11 @@ impl Extension for Json {
             Param::new("depth", ParamType::Int).optional(),
         ];
         registry.function_with_callback_frame("json_encode", ENCODE, encode::json_encode);
-        registry.register_sync_selector("json_encode", |slots| {
-            encode::can_encode_sync(slots).then_some(encode::encode_sync)
+        registry.register_lean_selector("json_encode", |slots| {
+            encode::can_encode_sync(slots).then_some(LeanPair {
+                values: encode::encode_sync,
+                window: encode::encode_sync,
+            })
         });
 
         const DECODE: &[Param] = &[
@@ -119,13 +122,13 @@ impl Extension for Json {
             DECODE,
             decode::json_decode,
         ));
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean(
             "json_validate",
             VALIDATE,
             decode::json_validate,
         ));
-        registry.function(FunctionEntry::sync("json_last_error", &[], error::last));
-        registry.function(FunctionEntry::sync(
+        registry.function(FunctionEntry::lean("json_last_error", &[], error::last));
+        registry.function(FunctionEntry::lean(
             "json_last_error_msg",
             &[],
             error::message,
