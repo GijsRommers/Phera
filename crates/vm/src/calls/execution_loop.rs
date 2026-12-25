@@ -399,7 +399,7 @@ impl Vm {
                         Some(HandedBack::NativeLoop(value)) => {
                             // The built-in's next step (`calls::native_loops`).
                             self.resume_native_loop(value)?;
-                            if self.call_stack.depth() <= stop {
+                            if self.call_stack.depth() <= stop && !self.native_loop_waits() {
                                 // The built-in is done, and compiled code
                                 // made the call (`crate::aot2::calls`).
                                 return Ok(BatchExit::Returned(Value::Null));
