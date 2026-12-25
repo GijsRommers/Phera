@@ -2,11 +2,14 @@
 //! `array_chunk`.
 
 use phera_extension_api::{
-    ArrayKey, ColumnProperty, Context, FunctionEntry, LocalFuture, NativeEnv, NativeError,
+    ArrayKey, ColumnProperty, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeError,
     NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
 use crate::arguments::required_array;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("array_chunk", array_chunk)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[ARRAY_COUNT_VALUES, ARRAY_COLUMN, ARRAY_CHUNK];
 
@@ -16,15 +19,16 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[ARRAY_COUNT_VALUES, ARRAY_COLUM
 /// ```php
 /// array_count_values(["a", "b", "a", 1]); // ["a" => 2, "b" => 1, 1 => 1]
 /// ```
-const ARRAY_COUNT_VALUES: FunctionEntry = FunctionEntry::sync(
+const ARRAY_COUNT_VALUES: FunctionEntry = FunctionEntry::lean(
     "array_count_values",
     &[Param::new("array", ParamType::Array)],
     array_count_values,
 );
 
-fn array_count_values(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    let mut result = PhpArray::new();
-    for value in required_array(arguments, 0).values() {
+fn array_count_values(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+    let array = required_array(arguments, 0);
+    let mut result = PhpArray::with_capacity_for_key(array.len().min(8), array.values().next());
+    for value in array.values() {
         if !matches!(
             &*value.deref(),
             Value::Int(_) | Value::InternedStr(_) | Value::String(_)
@@ -236,7 +240,7 @@ const ARRAY_CHUNK: FunctionEntry = FunctionEntry::lean(
     array_chunk,
 );
 
-fn array_chunk(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_chunk(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let length = args::int(arguments, 1).unwrap_or_default();
     if length <= 0 {
         return Err(NativeError::value_error(

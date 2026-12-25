@@ -2,11 +2,21 @@
 //! "@")` is `"@b"`, `strspn("42 apples", "0123456789")` is 2.
 
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::CaseSensitivity;
 use crate::offsets::clamped_range;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("strstr", strstr),
+    ("stristr", stristr),
+    ("strrchr", strrchr),
+    ("strpbrk", strpbrk),
+    ("strspn", strspn),
+    ("strcspn", strcspn),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     SUBSTR, STRSTR, STRCHR, STRISTR, STRRCHR, STRPBRK, STRSPN, STRCSPN,
@@ -37,7 +47,7 @@ fn substr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let offset = args::int(arguments, 1).unwrap_or_default();
     let part = crate::frameless::substr(string, offset, args::int(arguments, 2));
     Ok(if part.len() == string.len() {
-        arguments[0].clone()
+        args::value(arguments, 0).clone()
     } else {
         Value::from(part)
     })
@@ -61,7 +71,7 @@ const STRSTR: FunctionEntry = FunctionEntry::lean(
     strstr,
 );
 
-fn strstr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strstr(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let found = CaseSensitivity::Sensitive.find(haystack, args::bytes(arguments, 1));
     Ok(split_at_match(arguments, haystack, found))
@@ -93,7 +103,7 @@ const STRISTR: FunctionEntry = FunctionEntry::lean(
     stristr,
 );
 
-fn stristr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn stristr(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let found = CaseSensitivity::Insensitive.find(haystack, args::bytes(arguments, 1));
     Ok(split_at_match(arguments, haystack, found))
@@ -118,7 +128,7 @@ const STRRCHR: FunctionEntry = FunctionEntry::lean(
     strrchr,
 );
 
-fn strrchr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strrchr(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let byte = args::bytes(arguments, 1).first().copied().unwrap_or(0);
     let found = haystack.iter().rposition(|&item| item == byte);
@@ -127,7 +137,11 @@ fn strrchr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 
 /// What the `strstr` family returns for a match at `position`: the rest of
 /// the haystack, or the part before it when `$before_needle` is true.
-fn split_at_match(arguments: &[Value], haystack: &[u8], position: Option<usize>) -> Value {
+fn split_at_match(
+    arguments: &[impl args::Slot],
+    haystack: &[u8],
+    position: Option<usize>,
+) -> Value {
     let Some(position) = position else {
         return Value::Bool(false);
     };
@@ -154,7 +168,7 @@ const STRPBRK: FunctionEntry = FunctionEntry::lean(
     strpbrk,
 );
 
-fn strpbrk(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strpbrk(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     let characters = args::bytes(arguments, 1);
     if characters.is_empty() {
@@ -189,7 +203,7 @@ const STRSPN: FunctionEntry = FunctionEntry::lean(
     strspn,
 );
 
-fn strspn(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strspn(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     Ok(Value::Int(span(arguments, Span::Inside)))
 }
 
@@ -209,7 +223,7 @@ const STRCSPN: FunctionEntry = FunctionEntry::lean(
     strcspn,
 );
 
-fn strcspn(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strcspn(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     Ok(Value::Int(span(arguments, Span::Outside)))
 }
 
@@ -220,7 +234,7 @@ enum Span {
     Outside,
 }
 
-fn span(arguments: &[Value], span: Span) -> i64 {
+fn span(arguments: &[impl args::Slot], span: Span) -> i64 {
     let string = args::bytes(arguments, 0);
     let characters = args::bytes(arguments, 1);
     let offset = args::int(arguments, 2).unwrap_or_default();

@@ -4,10 +4,11 @@ use std::borrow::Cow;
 use std::fs::{self, Metadata};
 use std::future::ready;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::Path;
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
-    PhpArray, Registry, Value, args,
+    ArrayKey, Context, FunctionEntry, LocalFuture, MethodEnv, NativeError, NativeResult, Param,
+    ParamType, PhpArray, Registry, Value, args,
 };
 use rustix::fs::{Access, access, statvfs};
 
@@ -54,6 +55,40 @@ pub fn register(registry: &mut Registry) {
     ] {
         registry.function(entry);
     }
+    register_quiet(registry);
+}
+
+/// The questions about an ordinary path need no warning and no PHP code, so
+/// the interpreter loop asks them itself: `file_exists($path)` is one system
+/// call. A path of a stream wrapper, and a failure to report, go to the
+/// functions above.
+fn register_quiet(registry: &mut Registry) {
+    macro_rules! quiet {
+        ($($name:literal => $query:expr),* $(,)?) => {
+            $(registry.register_quiet($name, |env, slots| $query.quiet_path(env, slots));)*
+        };
+    }
+    quiet! {
+        "file_exists" => Query::Access(Access::EXISTS),
+        "is_readable" => Query::Access(Access::READ_OK),
+        "is_writable" => Query::Access(Access::WRITE_OK),
+        "is_writeable" => Query::Access(Access::WRITE_OK),
+        "is_executable" => Query::Access(Access::EXEC_OK),
+        "is_file" => Query::IsFile,
+        "is_dir" => Query::IsDirectory,
+        "is_link" => Query::IsLink,
+        "filetype" => Query::Type,
+        "stat" => Query::Stat,
+        "lstat" => Query::LinkStat,
+        "filesize" => Query::Field(StatField::Size),
+        "filemtime" => Query::Field(StatField::Mtime),
+        "fileatime" => Query::Field(StatField::Atime),
+        "filectime" => Query::Field(StatField::Ctime),
+        "fileperms" => Query::Field(StatField::Mode),
+        "fileinode" => Query::Field(StatField::Inode),
+        "fileowner" => Query::Field(StatField::Uid),
+        "filegroup" => Query::Field(StatField::Gid),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +118,56 @@ impl Query {
 
     pub(crate) fn follow(self) -> bool {
         !matches!(self, Self::IsLink | Self::LinkStat | Self::Type)
+    }
+
+    /// The answer for an ordinary path, or `None` for the general function to
+    /// find it: another kind of path, a registered stream wrapper, or
+    /// anything PHP warns about.
+    fn quiet_path(self, env: &mut dyn MethodEnv, slots: &[Option<Value>]) -> Option<Value> {
+        let [Some(name)] = slots else {
+            return None;
+        };
+        let name = name.as_str_bytes()?;
+        if name.is_empty() {
+            return Some(Value::Bool(false));
+        }
+        if name.contains(&0) {
+            return self.quiet().then_some(Value::Bool(false));
+        }
+        let Target::File(file) = Target::parse(name) else {
+            return None;
+        };
+        let state = env.native().state();
+        if state
+            .get::<crate::request::Files>()
+            .is_some_and(|files| files.wrappers.is_some())
+        {
+            return None;
+        }
+        let file = path(file);
+        let resolved = if file.is_absolute() {
+            Cow::Borrowed(file)
+        } else {
+            let directory = state.get_or_default::<phera_extension_api::WorkingDirectory>();
+            Cow::Owned(directory.resolve(file).ok()?)
+        };
+        match self.look_up(&resolved) {
+            Some(answer) => answer.ok(),
+            None => self.quiet().then_some(Value::Bool(false)),
+        }
+    }
+
+    /// What the file system says of `path`; `None` when it has no such file.
+    fn look_up(self, path: &Path) -> Option<NativeResult> {
+        if let Self::Access(mode) = self {
+            return Some(Ok(Value::Bool(access(path, mode).is_ok())));
+        }
+        let metadata = if self.follow() {
+            fs::metadata(path)
+        } else {
+            fs::symlink_metadata(path)
+        };
+        Some(self.value(&metadata.ok()?))
     }
 
     fn run<'a>(
@@ -201,18 +286,8 @@ impl Query {
                 directory(context).resolve(file).ok().map(Cow::Owned)
             }
         });
-        if let Some(path) = resolved {
-            if let Self::Access(mode) = self {
-                return Ok(Value::Bool(access(path.as_ref(), mode).is_ok()));
-            }
-            let metadata = if self.follow() {
-                fs::metadata(path)
-            } else {
-                fs::symlink_metadata(path)
-            };
-            if let Ok(metadata) = metadata {
-                return self.value(&metadata);
-            }
+        if let Some(answer) = resolved.and_then(|path| self.look_up(&path)) {
+            return answer;
         }
         self.failed(context, name, function, throws)
     }

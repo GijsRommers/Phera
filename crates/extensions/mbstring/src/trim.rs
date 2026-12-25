@@ -8,7 +8,7 @@
 //! ```
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::codec::decode;
@@ -17,10 +17,10 @@ use crate::text::{character_count, decode_argument, substring};
 use crate::{ENCODING, STRING};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync("mb_trim", TRIM, mb_trim));
-    registry.function(FunctionEntry::sync("mb_ltrim", TRIM, mb_ltrim));
-    registry.function(FunctionEntry::sync("mb_rtrim", TRIM, mb_rtrim));
-    registry.function(FunctionEntry::sync("mb_str_pad", MB_STR_PAD, mb_str_pad));
+    registry.function(FunctionEntry::lean("mb_trim", TRIM, mb_trim));
+    registry.function(FunctionEntry::lean("mb_ltrim", TRIM, mb_ltrim));
+    registry.function(FunctionEntry::lean("mb_rtrim", TRIM, mb_rtrim));
+    registry.function(FunctionEntry::lean("mb_str_pad", MB_STR_PAD, mb_str_pad));
 }
 
 /// What PHP trims by default: NUL, the ASCII and Unicode spaces.
@@ -45,21 +45,21 @@ const TRIM: &[Param] = &[
 ];
 
 /// `mb_trim(string $string, ?string $characters = null, ?string $encoding = null): string`
-fn mb_trim(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_trim(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     trim(ctx, a, "mb_trim", Side::Both)
 }
 
 /// `mb_ltrim(string $string, ?string $characters = null, ?string $encoding = null): string`
-fn mb_ltrim(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_ltrim(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     trim(ctx, a, "mb_ltrim", Side::Left)
 }
 
 /// `mb_rtrim(string $string, ?string $characters = null, ?string $encoding = null): string`
-fn mb_rtrim(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_rtrim(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     trim(ctx, a, "mb_rtrim", Side::Right)
 }
 
-fn trim(ctx: &mut dyn Context, a: &[Value], function: &str, side: Side) -> NativeResult {
+fn trim(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, side: Side) -> NativeResult {
     let (points, encoding) = decode_argument(ctx, a, 2, function)?;
     let custom = args::string(a, 1).map(|characters| decode(characters.as_bytes(), encoding));
     let trimmed = custom.as_deref().unwrap_or(SPACES);
@@ -103,7 +103,7 @@ fn pad_side(pad_type: i64) -> Option<Side> {
 
 /// `mb_str_pad(string $string, int $length, string $pad_string = " ",
 /// int $pad_type = STR_PAD_RIGHT, ?string $encoding = null): string`
-fn mb_str_pad(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_str_pad(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let (points, encoding) = decode_argument(ctx, a, 4, "mb_str_pad")?;
     let length = args::int(a, 1).unwrap_or(0);
     if length <= points.len() as i64 {
@@ -153,7 +153,7 @@ struct Padding<'a> {
 impl Padding<'_> {
     /// Appends `count` characters of padding: whole copies, then the start
     /// of one more.
-    fn append(&self, ctx: &mut dyn Context, output: &mut Vec<u8>, count: usize) {
+    fn append(&self, ctx: &mut dyn NativeEnv, output: &mut Vec<u8>, count: usize) {
         for _ in 0..count / self.length {
             output.extend_from_slice(self.bytes);
         }

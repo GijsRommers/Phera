@@ -4,7 +4,7 @@
 //! pass through, including invalid encoded bytes and disallowed characters.
 
 use phera_extension_api::{
-    ArrayKey, ConstantValue, Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray,
+    ArrayKey, ConstantValue, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray,
     PhpString, Value, args,
 };
 
@@ -14,7 +14,7 @@ use super::{
 use entities::Entity;
 
 /// `html_entity_decode('&copy; &#x1F680;', ENT_HTML5)` returns `"© 🚀"`.
-pub(super) const HTML_ENTITY_DECODE: FunctionEntry = FunctionEntry::sync(
+pub(super) const HTML_ENTITY_DECODE: FunctionEntry = FunctionEntry::lean(
     "html_entity_decode",
     &[
         Param::new("string", ParamType::String),
@@ -26,10 +26,13 @@ pub(super) const HTML_ENTITY_DECODE: FunctionEntry = FunctionEntry::sync(
     html_entity_decode,
 );
 
-fn html_entity_decode(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub(super) fn html_entity_decode(
+    context: &mut dyn NativeEnv,
+    arguments: &[impl args::Slot],
+) -> NativeResult {
     let input = args::bytes(arguments, 0);
     if !input.contains(&b'&') {
-        return Ok(arguments[0].clone());
+        return Ok(args::value(arguments, 0).clone());
     }
     let options = Options::from_flags(args::int(arguments, 1).unwrap_or(DEFAULT_FLAGS));
     let encoding = Encoding::resolve(context, "html_entity_decode", args::bytes(arguments, 2));
@@ -103,7 +106,7 @@ fn includes(entity: Entity, options: Options) -> bool {
 }
 
 /// `get_html_translation_table()[">"]` returns `"&gt;"`.
-pub(super) const GET_HTML_TRANSLATION_TABLE: FunctionEntry = FunctionEntry::sync(
+pub(super) const GET_HTML_TRANSLATION_TABLE: FunctionEntry = FunctionEntry::lean(
     "get_html_translation_table",
     &[
         Param::new("table", ParamType::Int).with_default(ConstantValue::Int(0)),
@@ -113,7 +116,7 @@ pub(super) const GET_HTML_TRANSLATION_TABLE: FunctionEntry = FunctionEntry::sync
     get_html_translation_table,
 );
 
-fn get_html_translation_table(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn get_html_translation_table(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let options = Options::from_flags(args::int(arguments, 1).unwrap_or(DEFAULT_FLAGS));
     let encoding = Encoding::resolve(
         context,

@@ -51,7 +51,7 @@ pub(crate) fn borrowed_single(
     Some(answer)
 }
 
-pub(crate) fn all(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+pub(crate) fn all(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     run(context, arguments, Function::MatchAll)
 }
 

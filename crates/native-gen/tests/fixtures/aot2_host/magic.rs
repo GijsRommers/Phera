@@ -300,7 +300,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                                 if !release(rt, r7) {
                                     break 'd 8;
                                 }
-                                let t96 = rt.call_frameless_2(48, Aot2Val(0xfffb810000000020), r1, 0);
+                                let t96 = rt.call_frameless_2(52, Aot2Val(0xfffb810000000020), r1, 0);
                                 if t96.declined() {
                                     break 'd 9;
                                 }
@@ -1276,7 +1276,7 @@ pub fn aot2_u0_f12_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                             r9 = Aot2Val(0xfffb830000202f20);
                             // tried
                             let t54 = {
-                                let t55 = rt.call_frameless_3(80, r8, r9, r10, 4);
+                                let t55 = rt.call_frameless_3(85, r8, r9, r10, 4);
                                 if t55.declined() { slow_function(rt, &AOT2_U0_F12, 9, this, &[r8, r9, r10], &[r0]) } else { Aot2Exit::Return(t55.val()) }
                             };
                             let t56 = match t54 {
@@ -2522,6 +2522,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -2535,9 +2536,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -2566,6 +2569,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -2588,6 +2592,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",

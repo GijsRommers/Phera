@@ -1,10 +1,12 @@
 //! Asking what a value is, and converting it: `gettype`, the `is_*` family,
 //! `intval` and friends, `settype`.
 
-use phera_extension_api::value::{cast_to_bool, is_numeric, to_array, to_float, to_int};
+use phera_extension_api::value::{
+    NoDiagnostics, cast_to_bool, is_numeric, to_array, to_float, to_int, to_php_string,
+};
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Registry,
-    SyncFn, Value, args,
+    Context, FunctionEntry, LeanFn, LocalFuture, MethodEnv, NativeEnv, NativeError, NativeResult,
+    Param, ParamType, Registry, Value, args,
 };
 
 pub(crate) fn register(registry: &mut Registry) {
@@ -18,7 +20,7 @@ pub(crate) fn register(registry: &mut Registry) {
         Param::new("type", ParamType::String),
     ];
 
-    let one_value: &[(&str, SyncFn)] = &[
+    let one_value: &[(&str, LeanFn)] = &[
         ("gettype", gettype),
         ("get_debug_type", get_debug_type),
         ("is_null", is_null),
@@ -41,33 +43,51 @@ pub(crate) fn register(registry: &mut Registry) {
         ("boolval", boolval),
     ];
     for &(name, function) in one_value {
-        registry.function(FunctionEntry::sync(name, VALUE, function));
+        registry.function(FunctionEntry::lean(name, VALUE, function));
     }
-    registry.function(FunctionEntry::sync("intval", INTVAL, intval));
+    registry.function(FunctionEntry::lean("intval", INTVAL, intval));
     registry.function(FunctionEntry::asynchronous("strval", VALUE, strval));
     registry.function(FunctionEntry::asynchronous("settype", SETTYPE, settype));
+    registry.register_quiet("strval", quiet_strval);
 }
 
-fn gettype(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+/// `strval()` of a value whose conversion runs no PHP code and warns about
+/// nothing.
+fn quiet_strval(_: &mut dyn MethodEnv, slots: &[Option<Value>]) -> Option<Value> {
+    let [Some(value)] = slots else { return None };
+    match value {
+        Value::String(_) | Value::InternedStr(_) => Some(value.clone()),
+        Value::Double(number) if number.get().is_nan() => None,
+        Value::Null | Value::Boolean(_) | Value::Int(_) | Value::Double(_) => {
+            to_php_string(value, &mut NoDiagnostics)
+                .ok()
+                .map(Value::String)
+        }
+        _ => None,
+    }
+}
+
+fn gettype(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(args::value(arguments, 0).gettype_name()))
 }
 
-fn get_debug_type(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn get_debug_type(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(match args::value(arguments, 0) {
         Value::Resource(resource) if resource.is_closed() => Value::from("resource (closed)"),
         Value::Resource(resource) => Value::from(format!("resource ({})", resource.kind)),
         // An anonymous class without the file and line after its NUL byte.
-        other => {
-            let name = other.type_name();
-            Value::from(name.split('\0').next().unwrap_or(&name))
+        Value::Object(object) => {
+            let name = object.class.name();
+            Value::from(name.split('\0').next().unwrap_or(name))
         }
+        other => Value::from(other.plain_type_name()),
     })
 }
 
 /// Defines a type test that is true for the listed kinds of value.
 macro_rules! type_test {
     ($name:ident, $pattern:pat) => {
-        fn $name(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+        fn $name(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
             Ok(Value::Bool(matches!(args::value(arguments, 0), $pattern)))
         }
     };
@@ -78,7 +98,7 @@ type_test!(is_bool, Value::Boolean(_));
 type_test!(is_int, Value::Int(_));
 type_test!(is_float, Value::Double(_));
 type_test!(is_string, Value::InternedStr(_) | Value::String(_));
-fn is_array(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_array(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(crate::frameless::is_array(args::value(
         arguments, 0,
     ))))
@@ -88,11 +108,11 @@ type_test!(
     is_scalar,
     Value::Boolean(_) | Value::Int(_) | Value::Double(_) | Value::InternedStr(_) | Value::String(_)
 );
-fn is_iterable(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_iterable(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(args::value(arguments, 0).is_iterable()))
 }
 
-fn is_countable(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_countable(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(match args::value(arguments, 0) {
         Value::Array(_) => true,
         Value::Object(object) => object.class.is_countable(),
@@ -101,14 +121,14 @@ fn is_countable(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult
 }
 
 /// A closed resource is no longer a resource to `is_resource`.
-fn is_resource(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_resource(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(matches!(
         args::value(arguments, 0),
         Value::Resource(resource) if !resource.is_closed()
     )))
 }
 
-fn is_numeric_value(_context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn is_numeric_value(_context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(match args::value(arguments, 0) {
         Value::Int(_) | Value::Double(_) => true,
         Value::InternedStr(string) => is_numeric(string.as_bytes()),
@@ -117,7 +137,7 @@ fn is_numeric_value(_context: &mut dyn Context, arguments: &[Value]) -> NativeRe
     }))
 }
 
-fn intval(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn intval(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let value = args::value(arguments, 0);
     let base = args::int(arguments, 1).unwrap_or(10);
     match value {
@@ -211,7 +231,7 @@ fn digit_value(byte: u8) -> u32 {
     }
 }
 
-fn floatval(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn floatval(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let float = to_float(args::value(arguments, 0), context.diagnostics())?;
     Ok(Value::Float(float))
 }
@@ -223,7 +243,7 @@ fn strval(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, N
     })
 }
 
-fn boolval(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn boolval(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let flag = cast_to_bool(args::value(arguments, 0), context.diagnostics());
     Ok(Value::Bool(flag))
 }

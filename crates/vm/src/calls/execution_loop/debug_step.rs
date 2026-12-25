@@ -70,6 +70,7 @@ impl Vm {
             registers: &mut self.registers,
             fast_stack: &mut self.fast_stack,
             work,
+            tier_two_after: super::TIER_TWO_AFTER_STEPS,
             skip_aot2: true,
             executed: 0,
             stop,

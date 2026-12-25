@@ -234,7 +234,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exit
                         // tried
                         let t62 = {
                             let t63 = box_int(rt, i13);
-                            let t64 = rt.call_frameless_2(50, r12, t63, 1);
+                            let t64 = rt.call_frameless_2(54, r12, t63, 1);
                             let t65 = if t64.declined() { slow_function(rt, &AOT2_U0_F5, 6, this, &[r12, t63], &[Aot2Val::raw_int(i0)]) } else { Aot2Exit::Return(t64.val()) };
                             drop_ref(rt, t63);
                             t65
@@ -620,7 +620,7 @@ pub fn aot2_u0_f7_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Aot
                         }
                         i10 = -20;
                         let t37 = box_int(rt, i10);
-                        let t38 = rt.call_frameless_2(94, r9, t37, 1);
+                        let t38 = rt.call_frameless_2(99, r9, t37, 1);
                         drop_ref(rt, t37);
                         if t38.declined() {
                             break 'd 6;
@@ -953,7 +953,7 @@ pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exi
                         r15 = t88.val();
                         i16 = -9;
                         let t89 = box_int(rt, i16);
-                        let t90 = rt.call_frameless_2(94, r15, t89, 1);
+                        let t90 = rt.call_frameless_2(99, r15, t89, 1);
                         drop_ref(rt, t89);
                         if t90.declined() {
                             break 'd 3;
@@ -1251,7 +1251,7 @@ pub fn aot2_u0_f5_l8<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                     // tried
                     let t83 = {
                         let t84 = box_int(rt, i13);
-                        let t85 = rt.call_frameless_2(50, r12, t84, 1);
+                        let t85 = rt.call_frameless_2(54, r12, t84, 1);
                         let t86 = if t85.declined() { slow_function(rt, &AOT2_U0_F5_L8, 3, this, &[r12, t84], &[Aot2Val::raw_int(i0)]) } else { Aot2Exit::Return(t85.val()) };
                         drop_ref(rt, t84);
                         t86
@@ -1542,7 +1542,7 @@ pub fn aot2_u0_f7_l4<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) ->
                         }
                         i10 = -20;
                         let t50 = box_int(rt, i10);
-                        let t51 = rt.call_frameless_2(94, r9, t50, 1);
+                        let t51 = rt.call_frameless_2(99, r9, t50, 1);
                         drop_ref(rt, t50);
                         if t51.declined() {
                             break 'd 4;
@@ -1661,7 +1661,7 @@ pub fn aot2_u0_f11_l4<R: Aot2Runtime>(rt: &mut R, this: u32, regs: &[Aot2Val]) -
                         r15 = t125.val();
                         i16 = -9;
                         let t126 = box_int(rt, i16);
-                        let t127 = rt.call_frameless_2(94, r15, t126, 1);
+                        let t127 = rt.call_frameless_2(99, r15, t126, 1);
                         drop_ref(rt, t126);
                         if t127.declined() {
                             break 'd 3;
@@ -1947,6 +1947,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -1960,9 +1961,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -1991,6 +1994,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -2013,6 +2017,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",

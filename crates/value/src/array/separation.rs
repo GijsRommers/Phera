@@ -14,23 +14,32 @@ use super::storage::{Entry, OrderedMap, Storage};
 use super::{ArrayKey, PhpArray};
 use crate::value::Value;
 
+/// Room for the entries of a copy. A shared array is copied because it is
+/// about to change, often by appending: a few free slots save moving all
+/// the entries right after copying them.
+fn copied_capacity(length: usize) -> usize {
+    (length + 1).next_multiple_of(4)
+}
+
 impl Clone for PhpArray {
     fn clone(&self) -> Self {
         let storage = match &self.storage {
             Storage::List(values) => {
-                Storage::List(values.iter().map(|value| self.copy_slot(value)).collect())
+                let mut copy = Vec::with_capacity(copied_capacity(values.len()));
+                copy.extend(values.iter().map(|value| self.copy_slot(value)));
+                Storage::List(copy)
             }
-            Storage::Map(map) => Storage::Map(OrderedMap {
-                entries: map
-                    .entries
-                    .iter()
-                    .map(|entry| Entry {
-                        key: entry.key.clone(),
-                        value: self.copy_slot(&entry.value),
-                    })
-                    .collect(),
-                index: map.index.clone(),
-            }),
+            Storage::Map(map) => {
+                let mut entries = Vec::with_capacity(copied_capacity(map.entries.len()));
+                entries.extend(map.entries.iter().map(|entry| Entry {
+                    key: entry.key.clone(),
+                    value: self.copy_slot(&entry.value),
+                }));
+                Storage::Map(OrderedMap {
+                    entries,
+                    index: map.index.clone(),
+                })
+            }
         };
         Self {
             storage,

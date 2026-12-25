@@ -182,14 +182,45 @@ fn scan_numeric(bytes: &[u8]) -> Option<(NumVal, i8, usize)> {
     }
 }
 
-/// `is_numeric()`: whole string (with surrounding whitespace) numeric.
+/// `is_numeric()`: whole string (with surrounding whitespace) numeric. The
+/// number itself is not needed, so this only follows its grammar, the one
+/// of [`parse_numeric`].
 pub fn is_numeric(bytes: &[u8]) -> bool {
+    fn digits(bytes: &[u8]) -> usize {
+        bytes
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    }
     // Whitespace, signs, dot and digits are all at or below ASCII '9'.
     if bytes.first().is_none_or(|first| *first > b'9') {
         return false;
     }
-    let p = parse_numeric(bytes);
-    p.value.is_some() && p.exact
+    let start = bytes.iter().take_while(|byte| is_space(**byte)).count();
+    let mut number = &bytes[start..];
+    if let [b'-' | b'+', rest @ ..] = number {
+        number = rest;
+    }
+    let whole = digits(number);
+    let mut end = whole;
+    if number.get(end) == Some(&b'.') {
+        let fraction = digits(&number[end + 1..]);
+        if whole + fraction == 0 {
+            return false;
+        }
+        end += 1 + fraction;
+    } else if whole == 0 {
+        return false;
+    }
+    if let [b'e' | b'E', exponent @ ..] = &number[end..] {
+        let sign = usize::from(matches!(exponent.first(), Some(b'-' | b'+')));
+        let length = digits(&exponent[sign..]);
+        if length == 0 {
+            return false;
+        }
+        end += 1 + sign + length;
+    }
+    number[end..].iter().all(|byte| is_space(*byte))
 }
 
 /// `zend_strtod(string)` semantics as used by the explicit `(float)` cast:
@@ -485,5 +516,33 @@ pub fn to_array(v: &Value, diag: &mut dyn Diagnostics) -> PhpArray {
             };
             PhpArray::from_iter([(ArrayKey::Int(0), scalar)])
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_numeric, parse_numeric};
+
+    /// Every string of up to six of these bytes, compared with the parser
+    /// that also computes the number.
+    #[test]
+    fn is_numeric_follows_the_numeric_grammar() {
+        const BYTES: &[u8] = b"07 .e-+x";
+        let mut level: Vec<Vec<u8>> = vec![Vec::new()];
+        for _ in 0..6 {
+            let mut next = Vec::with_capacity(level.len() * BYTES.len());
+            for text in &level {
+                for &byte in BYTES {
+                    let mut text = text.clone();
+                    text.push(byte);
+                    let parsed = parse_numeric(&text);
+                    let numeric = parsed.value.is_some() && parsed.exact;
+                    assert_eq!(is_numeric(&text), numeric, "{}", text.escape_ascii());
+                    next.push(text);
+                }
+            }
+            level = next;
+        }
+        assert!(!is_numeric(b""));
     }
 }

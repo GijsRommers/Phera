@@ -47,6 +47,7 @@ pub(crate) fn register(registry: &mut Registry) {
     keys::register_sync_selectors(registry);
     search::register_sync_selectors(registry);
     sets::register_sync_selectors(registry);
+    sort::register_quiet(registry);
     tables::register_sync_selectors(registry);
     tables::register_quiet(registry);
     let modules = [
@@ -67,6 +68,18 @@ pub(crate) fn register(registry: &mut Registry) {
     ];
     for entry in modules.into_iter().flatten() {
         registry.function(*entry);
+    }
+    for functions in [
+        build::IN_PLACE,
+        combine::IN_PLACE,
+        keys::IN_PLACE,
+        range::IN_PLACE,
+        sets::IN_PLACE,
+        slice::IN_PLACE,
+        stack::IN_PLACE,
+        tables::IN_PLACE,
+    ] {
+        registry.read_in_place(functions);
     }
     // Their callbacks are not declared as such, so this says that the
     // functions are in their traces.
@@ -138,7 +151,7 @@ pub(super) fn append_entry(
 /// variable already be borrowed, the script gets an `Error`. Clone entries
 /// that may refer back to the array and resolve them after this call returns.
 pub(super) fn change_array_argument<T>(
-    arguments: &[Value],
+    arguments: &[impl args::Slot],
     change: impl FnOnce(&mut PhpArray) -> Result<T, NativeError>,
 ) -> Result<T, NativeError> {
     let variable = args::reference(arguments, 0).ok_or_else(not_a_variable)?;
