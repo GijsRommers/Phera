@@ -15,6 +15,7 @@
 //! application does not snapshot.
 
 use std::cell::{Cell, RefCell};
+use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -126,7 +127,7 @@ impl CodeRecycle {
 /// The state of a booted application, kept by one worker thread.
 pub struct Snapshot {
     /// Never run again: it is only copied.
-    pub(crate) frozen: Vm,
+    pub(crate) frozen: Box<Vm>,
     /// Warm `CodeTable` and `ClassTable::local` tables returned by clean
     /// finished forks of this snapshot.
     pub(crate) recycled: Rc<RefCell<Vec<RecycledTables>>>,
@@ -134,7 +135,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn new(mut frozen: Vm, layout: SnapshotLayout) -> Self {
+    pub(crate) fn new(mut frozen: Box<Vm>, layout: SnapshotLayout) -> Self {
         if cfg!(feature = "borrowed-output-calls") {
             frozen.code.link_string_arguments(
                 &frozen.classes,
@@ -271,7 +272,7 @@ impl Vm {
         }
         self.execution_time
             .clone()
-            .track(self.run_script_body())
+            .track(pin!(self.run_script_body()))
             .await
     }
 }
@@ -279,7 +280,7 @@ impl Vm {
 impl Snapshot {
     /// The state a request starts from: a copy that shares nothing a
     /// script can change with the snapshot or with other requests.
-    pub fn fork(&self) -> Result<Vm, String> {
+    pub fn fork(&self) -> Result<Box<Vm>, String> {
         let recycled = self.recycled.borrow_mut().pop();
         let recycle = CodeRecycle {
             plan: self.layout.recycle.clone(),

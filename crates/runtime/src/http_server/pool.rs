@@ -456,7 +456,7 @@ async fn fork_instance(
         .ok_or_else(|| "route snapshot is missing its Phera\\Http\\Router".to_owned())?;
     let (handlers, fallback, on_start) = extract_router_callbacks(&router_obj);
     let mut instance = Box::new(PooledVm {
-        vm,
+        vm: *vm,
         handlers,
         fallback,
     });
