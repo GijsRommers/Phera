@@ -12,6 +12,7 @@
 //! - 1-op counter+accumulator loops, run in closed form when nothing overflows
 //! - Exact overflow, division-by-zero, and yield fallback back to `FastVm`
 
+use crate::fast_tier::stack::{Bits, Tags};
 use crate::fast_tier::{
     CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastOp, Op,
     TAG_FLOAT, TAG_HEAP, TAG_INT,
@@ -154,8 +155,8 @@ pub(crate) enum ScalarExit {
 #[inline(always)]
 pub(crate) fn try_run_scalar_loop(
     sl: &ScalarLoop,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     budget: usize,
 ) -> Option<ScalarExit> {
     // 1. Entry guard: verify every live-in register has its exact expected tag,
@@ -244,8 +245,8 @@ pub(crate) fn try_run_scalar_loop(
 fn try_counted_loop(
     sl: &ScalarLoop,
     op: ScalarOp,
-    t: &mut [u8; 256],
-    v: &mut [u64; 256],
+    t: &mut Tags,
+    v: &mut Bits,
     budget: usize,
 ) -> Option<ScalarExit> {
     let reg = |slot: u8| sl.int_regs.get(slot as usize).map(|&r| r as usize);

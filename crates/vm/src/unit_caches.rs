@@ -80,8 +80,8 @@ pub(crate) struct UnitCache {
     /// Flat per-SymbolId resolved plain user `ClassIndex` cache for `new Class`
     /// (`0` = unresolved, `n` = `ClassIndex(n - 1)`). Lazily allocated on first `new`.
     pub(crate) resolved_new_classes: OnceCell<Box<[Cell<u32>]>>,
-    /// Direct-mapped 16-entry cache for Tier-2 0-arg `CallStatic0` sites.
-    pub(crate) static0_sites: OnceCell<Box<[Cell<Static0Slot>; 16]>>,
+    /// The static calls of Tier 2 (see [`StaticSlot`]).
+    pub(crate) static_slots: OnceCell<Box<[Cell<StaticSlot>; 16]>>,
     /// What each method site (`CallMethod`) of the file found the last time
     /// it ran: one flat array for the whole file, one fixed entry per site,
     /// made when the first of the file's sites runs, so a file whose sites
@@ -888,27 +888,36 @@ impl NamedCalls {
     }
 }
 
-/// Direct-mapped Tier-2 `Op::CallStatic0` slot (keyed by `(fn_idx << 32) | bc_ip`).
+/// What a static call of Tier 2 enters, direct-mapped by function and
+/// bytecode IP of its `InitStaticCall`.
 #[derive(Clone, Copy)]
-pub(crate) struct Static0Slot {
+pub(crate) struct StaticSlot {
     pub(crate) key: u64,
-    pub(crate) cache: StaticCallCache,
-    /// `0` = non-leaf, `1` = `ReturnInt(leaf_int)`, `2` = `ReturnNull`.
-    pub(crate) leaf_kind: u8,
-    pub(crate) leaf_int: i32,
+    pub(crate) function: crate::code_table::FunctionIndex,
+    pub(crate) entry: crate::fast_tier::oop::StaticEntry,
+    /// The class of the caller's `$this` for which this holds
+    /// ([`SiteRecord::address`]), or 0 when that makes no difference.
+    pub(crate) class: usize,
 }
 
-impl Static0Slot {
+impl StaticSlot {
     pub(crate) const EMPTY: Self = Self {
         key: u64::MAX,
-        cache: StaticCallCache {
-            function: crate::code_table::FunctionIndex(0),
-            called: crate::classes::ClassIndex::INVALID,
-            mode: StaticCallMode::Static,
-        },
-        leaf_kind: 0,
-        leaf_int: 0,
+        function: crate::code_table::FunctionIndex(0),
+        entry: crate::fast_tier::oop::StaticEntry::Static,
+        class: 0,
     };
+
+    #[inline(always)]
+    pub(crate) fn key(function: crate::code_table::FunctionIndex, init: usize) -> u64 {
+        u64::from(function.0) << 32 | init as u64
+    }
+
+    /// The place of the call with this key.
+    #[inline(always)]
+    pub(crate) fn place(key: u64) -> usize {
+        (key >> 32 ^ key) as usize & 15
+    }
 }
 
 /// One cache cell per unit/function/instruction, not a hash lookup per access.
@@ -1032,7 +1041,7 @@ impl UnitCache {
                 vec![Cell::new(SiteRecord::EMPTY); inherited.len()].into_boxed_slice(),
             );
         }
-        self.static0_sites.take();
+        self.static_slots.take();
     }
 
     /// The record of method site `site` of the function `facts` describes,
@@ -1153,11 +1162,11 @@ impl UnitCache {
             .get_or_init(|| (0..self.symbol_count).map(|_| Cell::new(0)).collect())
     }
 
-    /// Direct-mapped 16-entry cache for Tier-2 `Op::CallStatic0` sites.
+    /// The static calls of Tier 2 (see [`StaticSlot`]).
     #[inline(always)]
-    pub(crate) fn static0_sites_slice(&self) -> &[Cell<Static0Slot>; 16] {
-        self.static0_sites
-            .get_or_init(|| Box::new([const { Cell::new(Static0Slot::EMPTY) }; 16]))
+    pub(crate) fn static_slots(&self) -> &[Cell<StaticSlot>; 16] {
+        self.static_slots
+            .get_or_init(|| Box::new([const { Cell::new(StaticSlot::EMPTY) }; 16]))
     }
 
     #[cold]
@@ -1434,7 +1443,7 @@ impl UnitCache {
             resolved_new_classes: OnceCell::new(),
             class_links: ClassLinks::default(),
             type_class_links: ClassLinks::default(),
-            static0_sites: OnceCell::new(),
+            static_slots: OnceCell::new(),
             records: Records::new(),
             alternate_records: Records::new(),
             record_starts: {
@@ -1532,7 +1541,7 @@ impl UnitCache {
         self.static_sites.take();
         self.resolved_type_classes.take();
         self.resolved_new_classes.take();
-        self.static0_sites.take();
+        self.static_slots.take();
         self.class_links.0.take();
         self.type_class_links.0.take();
         self.global_constants.take();
@@ -1559,7 +1568,7 @@ impl UnitCache {
             resolved_new_classes: OnceCell::new(),
             class_links: ClassLinks::default(),
             type_class_links: ClassLinks::default(),
-            static0_sites: OnceCell::new(),
+            static_slots: OnceCell::new(),
             records: Records::new(),
             alternate_records: Records::new(),
             record_starts: self.record_starts.clone(),
