@@ -83,6 +83,9 @@ pub(super) struct Compiler<'ast> {
     pub(super) released: HashSet<u16>,
     /// Nesting depth of duplicated argument bytecode for namespace guards.
     pub(super) guarded_call_depth: u8,
+    /// The closure bodies compiled inside the guarded call being compiled
+    /// (see [`crate::expressions::namespaced_builtins`]).
+    pub(super) guarded_closures: Vec<crate::expressions::closures::GuardedClosure>,
     pub(super) native_functions: Option<&'ast crate::NativeFunctions<'ast>>,
 }
 impl<'ast> Compiler<'ast> {
@@ -132,6 +135,7 @@ impl<'ast> Compiler<'ast> {
             reflection,
             released: HashSet::new(),
             guarded_call_depth: 0,
+            guarded_closures: Vec::new(),
             native_functions: None,
         }
     }

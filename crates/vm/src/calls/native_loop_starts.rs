@@ -50,6 +50,13 @@ pub(super) enum LoopBuiltin {
     Sort(UserSort),
 }
 
+/// [`crate::loop_takes_direct_calls`].
+pub(crate) fn takes_direct_calls(name: &str) -> bool {
+    use crate::intrinsics::Intrinsic;
+    matches!(Intrinsic::resolve_folded(name), Some(Intrinsic::ArrayMap))
+        || LoopBuiltin::takes_direct_calls(name)
+}
+
 impl LoopBuiltin {
     /// `array_map` is an intrinsic, and has no entry to look up.
     pub(super) fn of(name: &str) -> Option<Self> {
@@ -61,6 +68,15 @@ impl LoopBuiltin {
                 .map(Self::Sort)
                 .or_else(|| Search::of(name).map(Self::Search)),
         }
+    }
+
+    /// Whether a direct call may pass the arguments of `name`, a built-in
+    /// without a synchronous body, in the caller's registers. Those that
+    /// change a variable (`usort`) keep the prepared call: `phera build` lends
+    /// a variable to a direct call only when nothing, such as the closure that
+    /// is passed, is made between the reference and the call.
+    pub(super) fn takes_direct_calls(name: &str) -> bool {
+        matches!(Self::of(name), Some(Self::Reduce | Self::Search(_)))
     }
 
     /// The one with number `id`, if that is one. They are all asynchronous.

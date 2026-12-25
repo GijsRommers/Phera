@@ -221,15 +221,29 @@ impl NativeLink {
     /// The link of `array_map`, which is not in the registry and so has no
     /// number. It accepts no arguments for a synchronous body: a direct call
     /// runs as a native loop, or is prepared as any other.
-    pub(crate) const ARRAY_MAP: Self = Self {
-        id: NativeId::NONE,
-        masks: [TypeMask(0); 4],
-        min: 2,
-        max: 4,
-        flags: 0,
-        lean: None,
-        pure: None,
-    };
+    pub(crate) const ARRAY_MAP: Self = Self::looping(NativeId::NONE, 2, 4);
+
+    /// The link of a built-in that calls back and has no synchronous body,
+    /// as `array_reduce`: a direct call runs as a native loop too.
+    fn of_loop(entry: &FunctionEntry) -> Option<Self> {
+        if !LoopBuiltin::takes_direct_calls(entry.name) {
+            return None;
+        }
+        let min = u8::try_from(entry.min_args()).ok()?;
+        Some(Self::looping(entry.id, min, entry.params.len() as u8))
+    }
+
+    const fn looping(id: NativeId, min: u8, max: u8) -> Self {
+        Self {
+            id,
+            masks: [TypeMask(0); 4],
+            min,
+            max,
+            flags: 0,
+            lean: None,
+            pure: None,
+        }
+    }
 
     /// Whether this is [`Self::ARRAY_MAP`]: every other link has a number.
     #[inline(always)]
@@ -481,10 +495,9 @@ impl Vm {
             return Err(internal_error!("direct native target"));
         };
         let link = match callee.target {
-            CallTarget::Native(id) => self
-                .registry
-                .function_at(id)
-                .and_then(|entry| NativeLink::new(*entry, &self.registry)),
+            CallTarget::Native(id) => self.registry.function_at(id).and_then(|entry| {
+                NativeLink::new(*entry, &self.registry).or_else(|| NativeLink::of_loop(entry))
+            }),
             CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap) => {
                 Some(NativeLink::ARRAY_MAP)
             }
