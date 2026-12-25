@@ -165,6 +165,9 @@ impl Vm {
             && let Some(call) = self.call_stack.last_call_mut()
         {
             call.flags.insert(CallFlags::INVOKE);
+            if &*callee.name == "Closure::__invoke" {
+                call.flags.insert(CallFlags::TRACED_INVOKE);
+            }
         }
         Ok(())
     }

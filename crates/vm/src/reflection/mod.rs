@@ -19,7 +19,7 @@ use crate::classes::{Class, Invocation, Method, MethodBody, MethodContext};
 use crate::code_table::FunctionIndex;
 
 mod cache;
-mod callables;
+pub(crate) mod callables;
 mod constants;
 mod construction;
 mod functions;

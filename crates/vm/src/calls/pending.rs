@@ -326,6 +326,7 @@ impl Vm {
                             (intrinsic, *name),
                             (crate::intrinsics::Intrinsic::CallUserFunc, "args")
                                 | (crate::intrinsics::Intrinsic::Compact, "var_names")
+                                | (crate::intrinsics::Intrinsic::ArrayMap, "arrays")
                         ),
                     })
                     .collect()

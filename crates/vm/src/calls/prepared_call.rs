@@ -114,9 +114,10 @@ impl CallFlags {
     pub(crate) const WINDOW_ARGUMENT: Self = Self(1 << 6);
     /// A legal simple native call may return straight from its argument window.
     pub(crate) const DIRECT_NATIVE: Self = Self(1 << 7);
-    /// The call is an explicit `Closure::__invoke`: it binds its arguments
-    /// as an internal function does (weakly typed, without the caller's
-    /// location in errors), and messages name it `Closure::__invoke`.
+    /// The call is an explicit `Closure::__invoke`, or one PHP itself makes
+    /// (`offsetGet`): it binds its arguments as an internal function does
+    /// (weakly typed, without the caller's location in errors), and messages
+    /// name it `Closure::__invoke`.
     pub(crate) const INVOKE: Self = Self(1 << 8);
     /// Either side entry: a test of one of them is a test of this. The two
     /// bits are next to each other, so that the test is one instruction (a
@@ -126,6 +127,9 @@ impl CallFlags {
     /// `method_exists`, which the loop may answer on an object
     /// (`calls::fast_class_queries`).
     pub(crate) const CLASS_QUERY: Self = Self(1 << 9);
+    /// With [`Self::INVOKE`]: it is `Closure::__invoke`, which has a frame of
+    /// its own in traces.
+    pub(crate) const TRACED_INVOKE: Self = Self(1 << 10);
 
     pub(crate) fn contains(self, flag: Self) -> bool {
         self.0 & flag.0 != 0

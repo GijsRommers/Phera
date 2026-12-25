@@ -10,25 +10,35 @@ impl Vm {
     pub(crate) fn callback_reason(&self, callable: &Value, error: NativeError) -> String {
         let deref = callable.deref();
         let Some(name) = deref.str_ref() else {
-            let detail = callback_detail(error);
-            let class = match &*deref {
-                Value::Array(pair) => pair
-                    .get_int(0)
-                    .and_then(|class| Some(class.deref().str_ref()?.to_string_lossy())),
-                _ => None,
+            let pair = match &*deref {
+                Value::Array(pair) => pair,
+                _ => return callback_detail(error),
             };
-            return match class {
+            let part = |index| Some(pair.get_int(index)?.deref().str_ref()?.to_string_lossy());
+            // `["C", "parent::m"]` names the class it says itself.
+            if let Some(method) = part(1).filter(|method| method.contains("::")) {
+                // A class that is not there is looked for first.
+                let found = part(0).is_none_or(|class| self.classes.get_ref(&class).is_some());
+                return missing_class(&method)
+                    .filter(|_| found)
+                    .unwrap_or_else(|| callback_detail(error));
+            }
+            let detail = callback_detail(error);
+            return match part(0) {
                 Some(class) => self.name_called_class(detail, &class),
                 None => detail,
             };
         };
-        if !name.as_bytes().contains(&b':') {
+        if !name.as_bytes().windows(2).any(|pair| pair == b"::") {
             return format!(
                 "function \"{}\" not found or invalid function name",
                 name.to_string_lossy()
             );
         }
         let name = name.to_string_lossy();
+        if let Some(detail) = missing_class(&name) {
+            return detail;
+        }
         let class = name.split("::").next().unwrap_or_default();
         self.name_called_class(callback_detail(error), class)
     }
@@ -36,11 +46,32 @@ impl Vm {
     /// A callback's error names the class of the callback, where a call's
     /// error names the class that declares the method.
     fn name_called_class(&self, detail: String, class: &str) -> String {
-        if let Some(method) = detail.strip_prefix("non-static method ")
-            && let Some((_, method)) = method.split_once("::")
-            && let Some(class) = self.classes.get_ref(class)
-        {
-            return format!("non-static method {}::{method}", class.name);
+        let Some(class) = self.classes.get_ref(class) else {
+            return detail;
+        };
+        for kind in [
+            "non-static method ",
+            "cannot access private method ",
+            "cannot access protected method ",
+        ] {
+            let Some((_, method)) = detail
+                .strip_prefix(kind)
+                .and_then(|method| method.split_once("::"))
+            else {
+                continue;
+            };
+            // That it needs an object comes before who may call it.
+            let lower = method.trim_end_matches("()").to_ascii_lowercase();
+            if kind.starts_with("cannot")
+                && class.methods.get(&*lower).is_some_and(|it| !it.is_static)
+                && self.receiver_class(class).is_none()
+            {
+                return format!(
+                    "non-static method {}::{method} cannot be called statically",
+                    class.name
+                );
+            }
+            return format!("{kind}{}::{method}", class.name);
         }
         detail
     }
@@ -68,6 +99,16 @@ impl Vm {
             "{function}(): Argument #{number}{parameter} {requirement}{null}, {detail}",
             requirement = "must be a valid callback"
         ))
+    }
+}
+
+/// Why no class can answer to `name`: PHP takes what is before the last `::`
+/// for the class, so that `"::m"` has none and `"a::b::m"` names `a::b`.
+fn missing_class(name: &str) -> Option<String> {
+    match name.rsplit_once("::")?.0 {
+        "" => Some("invalid function name".into()),
+        class if class.contains("::") => Some(format!("class \"{class}\" not found")),
+        _ => None,
     }
 }
 

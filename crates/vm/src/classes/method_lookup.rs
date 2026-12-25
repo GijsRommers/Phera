@@ -122,8 +122,13 @@ impl Vm {
             .ok_or_else(|| internal_error!("method scope"))?;
         Ok(Some(ResolvedMethod { method, scope }))
     }
-    /// Direct static access through a trait also warns when PHP uses __callStatic.
+    /// Direct static access through a trait also warns when PHP uses
+    /// __callStatic. A callback that names the method itself does not:
+    /// `array_map('T::m', $list)`.
     pub(super) fn deprecate_static_trait_method(&mut self, class: &Class, name: &str) {
+        if self.resolving_callback {
+            return;
+        }
         self.diagnostic(
             "Deprecated",
             format!(

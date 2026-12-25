@@ -406,9 +406,10 @@ impl Machine<'_> {
         // A `__get` the loop entered drops its guard; a `__clone` it
         // entered gives the copy (`$this`) as its result, an `__isset` a
         // bool, or the `__get` that follows it (`calls::fast_magic`).
+        let magic = frame.has_extras() && self.stack.extras(depth - 1).holds_magic_entry();
         let result = if kind == CallKind::Constructor {
             MagicResult::This
-        } else if frame.has_extras() && self.stack.extras(depth - 1).holds_magic_entry() {
+        } else if magic {
             if self.stack.extras(depth - 1).reads_after_isset() {
                 return self.leave_isset::<GUARDED>(frame, caller, (source, destination));
             }
@@ -432,13 +433,20 @@ impl Machine<'_> {
         };
         // An unused temporary result that is the last handle on its value
         // is freed before the registers, the slower way out (see
-        // `leave_plain`).
-        if GUARDED
-            && !returns_this
-            && frees_on_drop(&value)
-            && self.discards_result(frame, caller, source, destination)
-        {
-            return self.leave_in_order(frame, caller, (source, destination), value);
+        // `leave_plain`). PHP itself takes the result of a magic method. A
+        // frame with side state can hold the arguments of a variadic
+        // parameter, which go after its variables.
+        if GUARDED && !returns_this {
+            let source = source.filter(|_| !magic);
+            if frame.has_extras()
+                || (frees_on_drop(&value)
+                    && self.discards_result(frame, caller, source, destination))
+            {
+                return self.leave_in_order(frame, caller, (source, destination), value);
+            }
+        }
+        if GUARDED {
+            self.keep_collected(frame);
         }
         self.stack.pop_for_return();
         if GUARDED {
@@ -527,6 +535,7 @@ impl Machine<'_> {
         } else {
             Some(value)
         };
+        self.keep_collected(frame);
         self.stack.pop_for_return();
         self.registers
             .release_frame(self.ids, frame.start(), frame.base());
@@ -628,6 +637,9 @@ impl Machine<'_> {
         if frame.has_extras() {
             let guards = self.stack.current_extras_mut().take_magic_guards();
             self.pop_guards(guards);
+            if GUARDED {
+                self.keep_collected(frame);
+            }
         }
         self.stack.pop_for_return();
         if GUARDED {
@@ -638,6 +650,15 @@ impl Machine<'_> {
         }
         drop(unused);
         Step::Switched(caller.ip())
+    }
+
+    /// Has the arguments a variadic parameter of `frame`, the current one,
+    /// was given released in their place ([`super::registers::Registers::keep_past_locals`]).
+    pub(super) fn keep_collected(&mut self, frame: Frame) {
+        if frame.has_extras() {
+            let collected = self.stack.current_extras_mut().take_outliving();
+            self.registers.keep_past_locals(collected);
+        }
     }
 
     /// Whether the caller throws away what `frame` returns.

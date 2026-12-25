@@ -42,23 +42,43 @@ impl Vm {
                     method,
                 ),
             })?;
-            let receiver = match usage {
+            // `$this` goes along when the calling class is the named one or
+            // extends it. A static method is then called on its class.
+            let context = match usage {
                 CallableUse::Callback | CallableUse::Checked => {
-                    self.current().and_then(|frame| frame.this())
+                    self.current().and_then(|frame| frame.method())
                 }
-                CallableUse::Type(context) => context.and_then(|context| context.receiver.as_ref()),
+                CallableUse::Type(context) => context.cloned(),
                 _ => None,
-            }
-            .filter(|object| {
-                self.classes
-                    .for_object(object)
-                    .is_some_and(|called| called.derives_from_index(class.index))
-            })
-            .cloned();
+            };
+            let related = context
+                .as_ref()
+                .is_some_and(|context| context.scope.derives_from_index(class.index));
+            // `__call()` answers for any `$this` of the named class.
+            let receiver = context
+                .and_then(|context| context.receiver)
+                .filter(|object| {
+                    related
+                        || !class.methods.contains_key(&*method.to_ascii_lowercase())
+                            && self
+                                .classes
+                                .for_object(object)
+                                .is_some_and(|own| own.derives_from_index(class.index))
+                });
             if usage.allows_callback_syntax() && method.contains("::") {
                 return self.prepare_callback_method(class, receiver, method, usage);
             }
-            return self.prepare_static_callback(class, receiver, method, usage);
+            let called = match (&receiver, usage) {
+                (Some(object), CallableUse::Callback | CallableUse::Checked) if related => {
+                    self.classes.for_object(object)
+                }
+                _ => None,
+            };
+            self.prepare_static_callback(class, receiver, method, usage)?;
+            return match called {
+                Some(called) => self.forward_callback_class(called),
+                None => Ok(()),
+            };
         };
         let context = match usage {
             CallableUse::Type(context) => context.cloned(),
@@ -69,12 +89,6 @@ impl Vm {
                 "Cannot access \"{name}\" when no class scope is active"
             ))
         })?;
-        if !matches!(usage, CallableUse::Checked) {
-            self.diagnostic(
-                "Deprecated",
-                format!("Use of \"{name}\" in callables is deprecated"),
-            );
-        }
         let class = match name {
             "parent" => context.scope.parent.clone(),
             "static" => Some(context.called.clone()),
@@ -83,8 +97,26 @@ impl Vm {
         .ok_or_else(|| {
             NativeError::error("Cannot access \"parent\" when current class scope has no parent")
         })?;
+        if !matches!(usage, CallableUse::Checked) {
+            self.diagnostic(
+                "Deprecated",
+                format!("Use of \"{name}\" in callables is deprecated"),
+            );
+        }
         self.prepare_static_callback(class, context.receiver, method, usage)?;
         self.forward_callback_class(context.called)
+    }
+
+    /// The class a static method of `class` is called on when a callback
+    /// names it from the running frame: that of `$this`, when the calling
+    /// class is `class` or extends it.
+    pub(crate) fn receiver_class(&self, class: &Class) -> Option<Rc<Class>> {
+        let frame = self.current()?;
+        let object = frame.this()?;
+        if !frame.scope()?.derives_from_index(class.index) {
+            return None;
+        }
+        self.classes.for_object(object)
     }
 
     fn prepare_static_callback(

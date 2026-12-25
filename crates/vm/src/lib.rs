@@ -49,6 +49,7 @@ mod classes;
 mod closure_binding;
 mod closure_cycles;
 mod closure_drop;
+mod closure_dump;
 mod closure_equality;
 mod closure_initializers;
 mod closure_methods;
@@ -257,6 +258,8 @@ pub struct Vm {
     enum_cases: classes::enums::EnumCases,
     native_callback_sites: Vec<error_traces::NativeCallbackSite>,
     debug_objects: Vec<u32>,
+    /// The callable being resolved is a callback, not a call written `$f()`.
+    resolving_callback: bool,
     property_guards: Vec<magic_properties::PropertyGuard>,
     unset_typed_properties: foldhash::HashMap<u32, magic_properties::UnsetProperties>,
     closure_captures: Vec<closures::PendingCapture>,
@@ -400,6 +403,7 @@ impl Vm {
             code_recycle: None,
             native_callback_sites: Vec::new(),
             debug_objects: Vec::new(),
+            resolving_callback: false,
             property_guards: Vec::new(),
             unset_typed_properties: Default::default(),
             property_references: Default::default(),

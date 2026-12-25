@@ -210,13 +210,12 @@ impl Vm {
             .current()
             .is_some_and(|frame| frame.has_extras())
         {
-            let guards = self.call_stack.current_extras_mut().take_magic_guards();
+            let extras = self.call_stack.current_extras_mut();
+            let guards = extras.take_magic_guards();
+            self.registers.keep_past_locals(extras.take_outliving());
             self.pop_property_guards(guards);
         }
         if let Some(frame) = self.call_stack.pop() {
-            if frame.returns_to_native_loop() {
-                self.abandon_native_loop();
-            }
             self.closure_captures
                 .retain(|capture| capture.base < frame.base());
             self.abandon_calls_unconstructed(frame.start());
@@ -224,6 +223,10 @@ impl Vm {
             self.release_temporaries(&frame);
             self.registers
                 .release_frame(&self.object_ids, frame.start(), frame.base());
+            // The built-in that called it lets go of its result after that.
+            if frame.returns_to_native_loop() {
+                self.abandon_native_loop();
+            }
         }
         self.fail_looped_generator()?;
         self.restore_lexical_silence(None);
