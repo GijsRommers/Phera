@@ -73,3 +73,8 @@ fn abandoned_calls_and_loops_release_in_order() {
 fn calls_leave_destructors_where_they_were() {
     check("destructors");
 }
+
+#[test]
+fn objects_pass_the_types_php_lets_them_pass() {
+    check("objects");
+}
