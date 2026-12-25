@@ -1,6 +1,6 @@
 //! Request-local call stack state kept separate from register execution.
 
-use phera_bytecode::CompiledUnit;
+use phera_bytecode::{CompiledUnit, Instruction};
 use phera_extension_api::NativeError;
 
 use crate::calls::call_state::Callee;
@@ -22,6 +22,16 @@ const DEEP_FILES: usize = 512;
 fn is_entered_by_php(name: &str) -> bool {
     name.split_once("::").is_some_and(|(_, method)| {
         method.contains("::") || method.eq_ignore_ascii_case("__tostring")
+    })
+}
+
+/// Whether a function of this name is one of `ArrayAccess`, which PHP calls
+/// itself for `$object[$offset]`.
+fn is_offset_method(name: &str) -> bool {
+    name.split_once("::").is_some_and(|(_, method)| {
+        ["offsetget", "offsetset", "offsetexists", "offsetunset"]
+            .iter()
+            .any(|offset| method.eq_ignore_ascii_case(offset))
     })
 }
 
@@ -604,6 +614,8 @@ impl CallStack {
                         extras.property_hook.is_some() || extras.holds_magic_entry()
                     })
                 || is_entered_by_php(&code.function(frame.function).name)
+                || is_offset_method(&code.function(frame.function).name)
+                    && !self.is_called_by_name(code, *depth)
         };
         let nested = self.frames.iter().enumerate().filter(is_nested).count() as u32;
         let left = u32::try_from(phera_value::stack::nested_calls())
@@ -612,6 +624,20 @@ impl CallStack {
         // One of the calls that were refused can be asked about again.
         self.nested_allowance.set(left.max(1));
         left == 0
+    }
+
+    /// Whether the frame at `depth` was entered by a call written in PHP.
+    fn is_called_by_name(&self, code: &CodeTable, depth: usize) -> bool {
+        let caller = depth
+            .checked_sub(1)
+            .and_then(|caller| self.frames.get(caller));
+        caller.is_some_and(|caller| {
+            let before = caller.ip().checked_sub(1);
+            matches!(
+                before.and_then(|ip| code.instructions(caller.function).get(ip)),
+                Some(Instruction::Call { .. } | Instruction::CallMethod { .. })
+            )
+        })
     }
 
     /// Whether `unit`, a file or the code of an `eval()`, may not start

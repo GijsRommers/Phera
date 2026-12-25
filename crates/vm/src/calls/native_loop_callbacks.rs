@@ -156,7 +156,6 @@ fn place_arguments(
         supplied: Some(count),
         count: Some(count),
         extra,
-        saved: None,
     })
 }
 

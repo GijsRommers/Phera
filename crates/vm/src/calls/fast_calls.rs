@@ -245,9 +245,9 @@ impl Machine<'_> {
                 };
                 value
             };
-            // The registers go in PHP's order below; only an unused
-            // temporary result that is the last handle on its value is freed
-            // before them, the slower way out.
+            // The registers go in PHP's order below; an unused result that is
+            // the last handle on its value goes with them, the slower way
+            // out.
             if GUARDED
                 && frees_on_drop(&value)
                 && self.discards_result(frame, caller, source, destination)
@@ -346,7 +346,7 @@ impl Machine<'_> {
     ) -> Step {
         let Some(destination) = frame.destination() else {
             return if frame.discards_result() {
-                self.leave_discarded(frame, source)
+                self.leave_discarded::<GUARDED>(frame, source)
             } else if frame.returns_to_native_loop() {
                 self.leave_to_native_loop::<GUARDED>(frame, source)
             } else if !GUARDED && self.stack.depth() == self.stop + 1 {
@@ -409,6 +409,9 @@ impl Machine<'_> {
         let result = if kind == CallKind::Constructor {
             MagicResult::This
         } else if frame.has_extras() && self.stack.extras(depth - 1).holds_magic_entry() {
+            if self.stack.extras(depth - 1).reads_after_isset() {
+                return self.leave_isset::<GUARDED>(frame, caller, (source, destination));
+            }
             match self.release_magic_extras(depth) {
                 Some(result) => result,
                 None => return Step::Slow,
@@ -464,11 +467,7 @@ impl Machine<'_> {
     #[inline]
     fn releases_on_return<const GUARDED: bool>(&self, frame: Frame, depth: usize) -> bool {
         (!self.stack.current_iterates() || (!GUARDED && self.stack.current_iterates_only_arrays()))
-            && (!frame.has_extras()
-                || self
-                    .stack
-                    .extras(depth - 1)
-                    .loop_return_can_release(!GUARDED))
+            && (!frame.has_extras() || self.stack.extras(depth - 1).loop_return_can_release())
     }
 
     /// The side state a frame the loop entered for a magic method holds:
@@ -476,8 +475,9 @@ impl Machine<'_> {
     /// frame's result becomes. Only once the return can no longer fall
     /// back to the VM, which would pop the guard again; `None`, with
     /// nothing changed, for what the VM's return does
-    /// (`Vm::finish_return_value`): enter the `__get` that follows an
-    /// `__isset`, or join a `__toString` with the text beside it.
+    /// (`Vm::finish_return_value`): join a `__toString` with the text
+    /// beside it. ([`Machine::leave_isset`] has taken the `__isset` that a
+    /// `__get` follows.)
     #[cold]
     #[inline(never)]
     fn release_magic_extras(&mut self, depth: usize) -> Option<MagicResult> {
@@ -493,14 +493,14 @@ impl Machine<'_> {
         };
         extras.isset = IssetEntry::None;
         let guards = extras.take_magic_guards();
-        let kept = self.property_guards.len().saturating_sub(guards);
-        self.property_guards.truncate(kept);
+        self.pop_guards(guards);
         Some(result)
     }
 
-    /// A plain return whose unused temporary result is the last handle on
-    /// its value: the result is freed first (see `discarded_results`), then
-    /// the variables, then `$this` and the closure.
+    /// A plain return whose unused result is the last handle on its value: a
+    /// temporary is freed first (see `discarded_results`), then the
+    /// variables, a returned one in its own place, then `$this` and the
+    /// closure.
     #[cold]
     #[inline(never)]
     fn leave_in_order(
@@ -511,7 +511,14 @@ impl Machine<'_> {
         value: Value,
     ) -> Step {
         let value = if self.discards_result(frame, caller, source, destination) {
-            drop(value);
+            match source {
+                Some(source)
+                    if source.index() < self.code.function(frame.function).locals.len() =>
+                {
+                    self.registers.put(frame.base() + source.index(), value);
+                }
+                _ => drop(value),
+            }
             None
         } else {
             Some(value)
@@ -649,11 +656,16 @@ impl Machine<'_> {
         Step::Yield
     }
 
-    /// A setter with no suspended caller action returns without publishing a result.
+    /// A setter with no suspended caller action returns without publishing
+    /// a result: a property hook, `__set`, `__unset` (whose guard goes),
+    /// `offsetSet` or `offsetUnset`.
     #[inline(never)]
-    fn leave_discarded(&mut self, frame: Frame, source: Option<Reg>) -> Step {
-        if self.stack.depth() <= self.stop + 1
-            || frame.has_side_state()
+    fn leave_discarded<const GUARDED: bool>(&mut self, frame: Frame, source: Option<Reg>) -> Step {
+        let depth = self.stack.depth();
+        if depth <= self.stop + 1
+            || (frame.has_side_state()
+                && (!self.releases_on_return::<GUARDED>(frame, depth)
+                    || self.stack.extras(depth - 1).property_hook.is_some()))
             || self.stack.has_calls_from(frame.start())
         {
             return Step::Slow;
@@ -677,12 +689,25 @@ impl Machine<'_> {
         let Some(caller) = self.stack.caller().copied() else {
             return Step::Slow;
         };
+        // The result goes last, as the VM drops it.
+        let unused =
+            source.and_then(|source| self.registers.take_defined(frame.base() + source.index()));
+        if frame.has_extras() {
+            let guards = self.stack.current_extras_mut().take_magic_guards();
+            self.pop_guards(guards);
+        }
         self.stack.pop_for_return();
-        self.registers.truncate(frame.start());
+        if GUARDED {
+            self.registers
+                .release_frame(self.ids, frame.start(), frame.base());
+        } else {
+            self.registers.release_returned(frame.start(), frame.base());
+        }
+        drop(unused);
         Step::Switched(caller.ip())
     }
 
-    /// Whether the caller throws away the temporary that `frame` returns.
+    /// Whether the caller throws away what `frame` returns.
     #[inline(never)]
     fn discards_result(
         &self,
@@ -694,8 +719,7 @@ impl Machine<'_> {
         matches!(
             frame.kind(),
             CallKind::Function | CallKind::Method | CallKind::Closure
-        ) && source
-            .is_some_and(|source| source.index() >= self.code.function(frame.function).locals.len())
+        ) && source.is_some()
             && result_discarded(
                 self.code.instructions(caller.function),
                 caller.ip(),
@@ -900,12 +924,19 @@ impl Machine<'_> {
                 .parameters
                 .get(index)
                 .and_then(|parameter| parameter.ty)
-                .is_some_and(|declared| {
-                    crate::types::closure_for_callable(
-                        value,
-                        &self.code.unit(function).types[declared.index()],
-                    ) || self.class_type_matches(function, declared, value)
-                })
+                .is_some_and(|declared| self.accepts_declared_object(function, declared, value))
+    }
+
+    /// Whether object `value` has the type `declared` of `function` by its
+    /// class.
+    pub(super) fn accepts_declared_object(
+        &self,
+        function: FunctionIndex,
+        declared: phera_bytecode::TypeId,
+        value: &Value,
+    ) -> bool {
+        crate::types::closure_for_callable(value, &self.code.unit(function).types[declared.index()])
+            || self.class_type_matches(function, declared, value)
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,
@@ -1034,7 +1065,7 @@ impl Machine<'_> {
             || facts.shape != FunctionShape::Plain
             || self.stack.depth() >= self.frame_limit
         {
-            return Step::Slow;
+            return self.enter_wide(position, destination, call, function);
         }
         if !GUARDED && call.kind == CallKind::Method {
             let value = match facts.leaf {

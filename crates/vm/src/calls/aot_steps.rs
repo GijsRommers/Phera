@@ -132,7 +132,7 @@ impl Machine<'_> {
         position: Position,
         callee: Reg,
     ) -> Step {
-        self.prepare_closure::<G>(position, callee)
+        self.init_dynamic_call::<G>(position, callee)
     }
 
     #[inline(always)]

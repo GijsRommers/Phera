@@ -36,6 +36,7 @@ impl Vm {
         if crate::generators::generator_object(&object) {
             self.discard_generator_temporary(source);
         }
+        let mut named = false;
         let mut cursor = self.make_traversal(object, false).await?;
         cursor.step(self, IteratorStep::Rewind).await?;
         while to_bool(&cursor.step(self, IteratorStep::Valid).await?) {
@@ -55,7 +56,9 @@ impl Vm {
                         Rc::make_mut(array).insert(key, value);
                     }
                 }
-                SpreadTarget::Arguments => self.send_traversable_argument(key, value)?,
+                SpreadTarget::Arguments => {
+                    self.send_traversable_argument((key, value), &mut named)?
+                }
             }
             cursor.step(self, IteratorStep::Advance).await?;
         }
@@ -64,10 +67,10 @@ impl Vm {
 
     fn send_traversable_argument(
         &mut self,
-        key: ArrayKey,
-        mut value: Value,
+        (key, mut value): (ArrayKey, Value),
+        named: &mut bool,
     ) -> Result<(), NativeError> {
-        let index = self.unpack_index(&key)?;
+        let index = self.unpack_index(&key, named)?;
         let view = CallView::top(&self.code, &self.call_stack)?;
         let parameters = view.parameters();
         if parameters
