@@ -176,6 +176,20 @@ impl FrameExtras {
         self.dynamic_count.is_none() && self.dynamic.is_empty()
     }
 
+    /// Whether the entry says only how many arguments the call passed, so
+    /// that the frame can run again for a call that passes as many.
+    pub(crate) fn holds_only_argument_counts(&self) -> bool {
+        self.called.is_none()
+            && self.dynamic_count.is_none()
+            && self.dynamic.is_empty()
+            && self.iterators.is_empty()
+            && self.variadic.is_none()
+            && self.property_hook.is_none()
+            && self.offset.is_none()
+            && self.refused_at.is_none()
+            && !self.holds_magic_entry()
+    }
+
     /// Releases what the frame owned, keeping the storage for the next frame
     /// at this depth.
     pub(crate) fn clear(&mut self) {

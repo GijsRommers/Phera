@@ -212,6 +212,17 @@ impl Registers {
             self.truncate(start);
         }
     }
+    /// Empties a window from `base` for the frame's next call, `GUARDED`
+    /// where a value can have a destructor (see
+    /// [`Registers::release_frame`]).
+    #[inline]
+    pub(super) fn release_locals<const GUARDED: bool>(&mut self, ids: &ObjectIds, base: usize) {
+        if GUARDED {
+            self.release_frame(ids, base, base);
+        } else {
+            self.truncate(base);
+        }
+    }
     /// The same where a value can have a destructor: what comes after it
     /// waits until that has run, as PHP releases it then
     /// ([`phera_value::Unreleased`]).

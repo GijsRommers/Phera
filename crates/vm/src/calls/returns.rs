@@ -5,6 +5,7 @@ use phera_extension_api::NativeError;
 use phera_value::Value;
 
 use crate::calls::frame_extras::IssetEntry;
+use crate::calls::native_loop_steps::LoopTurn;
 use crate::{Vm, destructors::is_thrown, dispatch::DispatchResult};
 
 /// Cold return variants keep handler futures out of the ordinary instruction dispatcher.
@@ -301,7 +302,7 @@ impl Vm {
             then_get = None;
         }
         if frame.returns_to_native_loop() {
-            self.resume_native_loop(value)?;
+            self.continue_native_loop(LoopTurn::Returned(value))?;
             // Without a frame above `stop` the built-in is done, and compiled
             // code made the call (`crate::aot2::calls`): the frame on top is
             // that code's, and not the interpreter's to run.

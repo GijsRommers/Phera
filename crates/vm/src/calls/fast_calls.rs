@@ -465,7 +465,11 @@ impl Machine<'_> {
     /// inside `foreach` over arrays: no object has a destructor due, so
     /// dropping the loops' array handles first is not observable.
     #[inline]
-    fn releases_on_return<const GUARDED: bool>(&self, frame: Frame, depth: usize) -> bool {
+    pub(super) fn releases_on_return<const GUARDED: bool>(
+        &self,
+        frame: Frame,
+        depth: usize,
+    ) -> bool {
         (!self.stack.current_iterates() || (!GUARDED && self.stack.current_iterates_only_arrays()))
             && (!frame.has_extras() || self.stack.extras(depth - 1).loop_return_can_release())
     }
@@ -582,77 +586,6 @@ impl Machine<'_> {
         self.stack.pop_for_return();
         self.registers.release_returned(frame.start(), frame.base());
         self.stack.handed_back = Some(super::execution_loop::HandedBack::Native(value));
-        Step::Yield
-    }
-
-    /// A plain return of a callback of a native loop (`array_map`'s
-    /// closure), as the VM makes it: the frame goes, and the value goes to
-    /// the batch loop, which hands it to the built-in's next step
-    /// (`calls::native_loops`). The cases `leave_to_native` leaves to the
-    /// VM stay with it here too.
-    #[inline(never)]
-    fn leave_to_native_loop<const GUARDED: bool>(
-        &mut self,
-        frame: Frame,
-        source: Option<Reg>,
-    ) -> Step {
-        let facts = self.code.facts(frame.function);
-        let depth = self.stack.depth();
-        let function = self.code.function(frame.function);
-        if facts.local().is_none()
-            || function.is_generator
-            || function.returns_reference
-            || (frame.has_side_state()
-                && (self.stack.extras(depth - 1).holds_magic_entry()
-                    || !self.releases_on_return::<GUARDED>(frame, depth)))
-            || self.stack.has_calls_from(frame.start())
-        {
-            return Step::Slow;
-        }
-        let operand = source.map(|source| self.registers.one(frame.base() + source.index()));
-        let value = match &operand {
-            Some(slot) => match slot.as_slice() {
-                [Some(value)] if !value.is_reference() => value,
-                _ => return Step::Slow,
-            },
-            None => &Value::Null,
-        };
-        if let Some(mask) = facts.return_mask
-            && !return_fits(mask, value)
-            && !function
-                .return_type
-                .is_some_and(|declared| self.class_type_matches(frame.function, declared, value))
-        {
-            return Step::Slow;
-        }
-        let mut value = match source {
-            Some(source) => self.registers.take(frame.base() + source.index()),
-            None => Value::Null,
-        };
-        self.stack.pop_for_return();
-        if GUARDED {
-            self.registers
-                .release_frame(self.ids, frame.start(), frame.base());
-        } else {
-            self.registers.release_returned(frame.start(), frame.base());
-        }
-        if !self.ids.has_doomed()
-            && let Some(next_frame) = crate::calls::native_loops::try_continue_in_machine(
-                self.code,
-                self.classes,
-                self.stack,
-                self.registers,
-                self.frame_limit,
-                &mut value,
-            )
-        {
-            self.code.record_hot_if_enabled(next_frame.function);
-            if self.spend_work() {
-                return Step::Yield;
-            }
-            return Step::Switched(0);
-        }
-        self.stack.handed_back = Some(super::execution_loop::HandedBack::NativeLoop(value));
         Step::Yield
     }
 
@@ -943,7 +876,7 @@ impl Machine<'_> {
     /// or intersection type `declared` of `function` allows, checked directly
     /// by pre-interned `NameKey` and pointer-walk ancestry with no cache.
     #[inline]
-    fn class_type_matches(
+    pub(super) fn class_type_matches(
         &self,
         function: FunctionIndex,
         declared: phera_bytecode::TypeId,

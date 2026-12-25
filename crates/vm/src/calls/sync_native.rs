@@ -696,7 +696,16 @@ impl Vm {
         // Their callbacks run on the frame stack (`calls::native_loops`).
         if matches!(
             entry.name,
-            "array_filter" | "array_reduce" | "usort" | "uasort" | "uksort"
+            "array_filter"
+                | "array_reduce"
+                | "usort"
+                | "uasort"
+                | "uksort"
+                | "array_find"
+                | "array_find_key"
+                | "array_any"
+                | "array_all"
+                | "array_walk"
         ) && let Some(exit) = self.start_native_function_loop(destination, entry)?
         {
             return Ok(exit);

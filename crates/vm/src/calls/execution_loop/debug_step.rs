@@ -41,9 +41,9 @@ impl Vm {
                 Some(HandedBack::Lean(replay)) => self.replay_lean(*replay),
                 // A callback returned to its built-in, which takes its next
                 // step: `array_map()` has a frame again, or its result.
-                Some(HandedBack::NativeLoop(value)) => {
-                    self.resume_native_loop(value)?;
-                    Ok(None)
+                Some(HandedBack::NativeLoop(turn)) => {
+                    self.continue_native_loop(turn)?;
+                    Ok(self.native_loop_waits().then_some(BatchExit::Handlers))
                 }
                 Some(HandedBack::Method(call)) => self.after_site_call::<true>(*call, work),
                 Some(HandedBack::Native(value)) => Ok(Some(BatchExit::Returned(value))),
