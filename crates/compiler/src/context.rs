@@ -161,7 +161,7 @@ impl<'ast> Compiler<'ast> {
         self.next += 1;
         self.peak = self.peak.max(self.next);
         self.reach = self.reach.max(self.next);
-        self.released.remove(index);
+        self.released.fill(Reg(index), self.position());
         Ok(Reg(index))
     }
 
@@ -239,8 +239,11 @@ impl<'ast> Compiler<'ast> {
     }
 
     /// Append an IR instruction and its source line together; return its patch position.
-    pub(super) fn emit(&mut self, i: Instruction, line: usize) -> usize {
+    pub(super) fn emit(&mut self, mut i: Instruction, line: usize) -> usize {
         let index = self.function.instructions.len();
+        if i.target_mut().is_some_and(|target| *target == Target(0)) {
+            self.released.leave(index);
+        }
         self.function.instructions.push(i);
         self.function.lines.push(line);
         index
@@ -261,7 +264,7 @@ impl<'ast> Compiler<'ast> {
         {
             *target = Target(to);
         }
-        self.released.skip(i, to);
+        self.released.land(i, to);
     }
 
     /// Record a literal and load it into a fresh register.

@@ -169,13 +169,21 @@ impl Compiler<'_> {
         }
     }
 
-    /// Clears what an operand of `&&` or `||`, or the condition of `?:`, was
-    /// computed from, once it is decided: PHP frees it before what follows.
+    /// Clears what an operand of `&&` or `||` was computed from, once it is
+    /// decided: PHP frees it before what follows.
     /// Only what this operand wrote; the end of the statement or condition
     /// clears the rest.
     pub(crate) fn release_decided(&mut self, temporaries: &Temporaries, line: usize) {
         let owning = self.owning(temporaries, None, true, LocalCopies::Keep);
         self.clear_registers(&owning, line);
+    }
+
+    /// As [`Self::release_decided`], for the condition of `?:`, where each way
+    /// out clears for itself.
+    pub(super) fn release_condition(&mut self, temporaries: &Temporaries, line: usize) {
+        for register in self.owning(temporaries, None, true, LocalCopies::Keep) {
+            self.release(register, line);
+        }
     }
 
     /// Clears the temporaries of a part of a statement that no other clear
@@ -248,7 +256,8 @@ impl Compiler<'_> {
 
     pub(crate) fn clear_registers(&mut self, registers: &[Reg], line: usize) {
         for &register in registers {
-            self.emit(Instruction::Clear { register }, line);
+            let position = self.emit(Instruction::Clear { register }, line);
+            self.released.clear(register, position);
         }
     }
 

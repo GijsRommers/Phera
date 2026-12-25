@@ -69,7 +69,7 @@ impl Compiler<'_> {
             let decided = self.temporaries_since(mark);
             let frees = super::conditions::makes_a_value(condition);
             if frees {
-                self.release_decided(&decided, line);
+                self.release_condition(&decided, line);
             }
             self.compile_arm(dst, then_expression, line)?;
             let end = self.emit(Instruction::Jump(Target(0)), line);
@@ -77,7 +77,7 @@ impl Compiler<'_> {
                 self.patch(*jump, self.position());
             }
             if frees {
-                self.release_decided(&decided, line);
+                self.release_condition(&decided, line);
             }
             self.compile_arm(dst, otherwise, line)?;
             self.patch(end, self.position());

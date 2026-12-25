@@ -96,7 +96,7 @@ impl Compiler<'_> {
                     ));
                     if makes_a_value(condition) {
                         for register in self.condition_owning_temporaries(&operands) {
-                            self.clear_registers(&[register], line);
+                            self.release(register, line);
                             if !compared.contains(&register) {
                                 compared.push(register);
                             }
@@ -108,7 +108,9 @@ impl Compiler<'_> {
                 for jump in jumps {
                     self.patch(jump, self.position())
                 }
-                self.clear_registers(&compared, line);
+                for register in compared {
+                    self.release(register, line);
+                }
                 let mark = self.mark_temporaries();
                 self.compile_arm(dst, &arm.body, line)?;
                 self.release_temporaries(mark);
