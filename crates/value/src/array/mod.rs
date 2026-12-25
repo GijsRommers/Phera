@@ -65,17 +65,118 @@ pub struct PhpArray {
     /// The internal pointer of `current()` and `next()`: a slot position;
     /// see `pointer.rs`.
     pos: u32,
-    /// Starting integer key of `Storage::List` (0 when empty or map). Kept
-    /// beside `has_next_free` so `size_of::<PhpArray>()` stays 56 bytes.
+    /// Starting integer key of `Storage::List` (0 when empty or map).
     list_start: i32,
-    /// Whether any integer key has been inserted (so `next_free` is set).
-    has_next_free: bool,
+    /// Bit 0: `has_next_free`. Bits 1..=7: non-zero 7-bit tag of the request
+    /// charged for `heap_bytes()` (`0` = untracked). Packed into one byte so
+    /// `mark` keeps all 24 bits and `size_of::<PhpArray>()` stays 56 bytes.
+    meta: u8,
     /// Not zero when a `foreach` by reference walks this array, or did; see
     /// `walks.rs`.
     mark: walks::Mark,
 }
 
+const _: () = assert!(std::mem::size_of::<PhpArray>() == 56);
+
+const NEXT_FREE_BIT: u8 = 1;
+
+#[cold]
+#[inline(never)]
+fn grow_list_and_push(values: &mut Vec<Option<Value>>, meta: &mut u8, value: Option<Value>) {
+    let mut owner = *meta >> 1;
+    let old_cap = values.capacity();
+    let old_bytes = old_cap * std::mem::size_of::<Option<Value>>();
+    let needed = (values.len() + 1).saturating_mul(std::mem::size_of::<Option<Value>>());
+    if !crate::memory::can_grow_tag(owner, old_bytes, needed) {
+        return;
+    }
+    values.push(value);
+    let new_bytes = values.capacity() * std::mem::size_of::<Option<Value>>();
+    if new_bytes != old_bytes {
+        crate::memory::record_resize_tag(&mut owner, old_bytes, new_bytes);
+        *meta = (*meta & NEXT_FREE_BIT) | (owner << 1);
+    }
+}
+
+#[inline(always)]
+pub(super) fn push_list_tracked(
+    values: &mut Vec<Option<Value>>,
+    meta: &mut u8,
+    value: Option<Value>,
+) {
+    if values.len() < values.capacity() {
+        values.push(value);
+    } else {
+        grow_list_and_push(values, meta, value);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn sync_bytes_slow(meta: &mut u8, old_bytes: usize, new_bytes: usize) {
+    let mut owner = *meta >> 1;
+    crate::memory::record_resize_tag(&mut owner, old_bytes, new_bytes);
+    *meta = (*meta & NEXT_FREE_BIT) | (owner << 1);
+}
+
 impl PhpArray {
+    #[inline(always)]
+    pub(super) fn has_next_free(&self) -> bool {
+        self.meta & NEXT_FREE_BIT != 0
+    }
+
+    #[inline(always)]
+    pub(super) fn set_has_next_free(&mut self, value: bool) {
+        if value {
+            self.meta |= NEXT_FREE_BIT;
+        } else {
+            self.meta &= !NEXT_FREE_BIT;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn meta_with(has_next_free: bool, owner: u8) -> u8 {
+        u8::from(has_next_free) | (owner << 1)
+    }
+
+    #[inline]
+    pub(super) fn release_memory(&mut self) {
+        let owner = self.meta >> 1;
+        if owner != 0 {
+            let bytes = self.heap_bytes();
+            self.meta &= NEXT_FREE_BIT;
+            crate::memory::release_for_tag(owner, bytes);
+        }
+    }
+
+    #[inline]
+    pub(super) fn charge_initial(&mut self) {
+        let bytes = self.heap_bytes();
+        if bytes != 0 {
+            let owner = crate::memory::charge_tag(bytes);
+            self.meta = (self.meta & NEXT_FREE_BIT) | (owner << 1);
+        }
+    }
+
+    #[inline]
+    pub(super) fn sync_memory(&mut self, old_bytes: usize) {
+        let new_bytes = self.heap_bytes();
+        if new_bytes != old_bytes {
+            sync_bytes_slow(&mut self.meta, old_bytes, new_bytes);
+        }
+    }
+
+    #[inline]
+    pub(super) fn map_bytes(entries_cap: usize, index_cap: usize) -> usize {
+        use std::mem::size_of;
+        entries_cap * size_of::<storage::Entry>()
+            + if index_cap != 0 {
+                size_of::<storage::Index>() + index_cap * (size_of::<[u32; 2]>() + 1)
+            } else {
+                0
+            }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -94,16 +195,57 @@ impl PhpArray {
     }
 
     pub fn with_capacity(cap: usize) -> Self {
+        if cap == 0 {
+            return Self::new();
+        }
+        let Some(bytes) = cap.checked_mul(std::mem::size_of::<Option<Value>>()) else {
+            let _ = crate::memory::try_reserve_tag(usize::MAX);
+            return Self::new();
+        };
+        let Ok(mut owner) = crate::memory::try_reserve_tag(bytes) else {
+            return Self::new();
+        };
+        let mut values = Vec::new();
+        if values.try_reserve_exact(cap).is_err() {
+            crate::memory::release_for_tag(owner, bytes);
+            return Self::new();
+        }
+        let actual = values.capacity() * std::mem::size_of::<Option<Value>>();
+        if actual != bytes {
+            crate::memory::record_resize_tag(&mut owner, bytes, actual);
+        }
         Self {
-            storage: Storage::List(Vec::with_capacity(cap)),
+            storage: Storage::List(values),
+            meta: Self::meta_with(false, owner),
             ..Self::default()
         }
     }
 
     /// Reserves entries and lookup space for an associative array.
     pub fn with_map_capacity(capacity: usize) -> Self {
+        if capacity == 0 {
+            return Self {
+                storage: Storage::Map(storage::OrderedMap::with_capacity(0)),
+                ..Self::default()
+            };
+        }
+        let index_est = if capacity > storage::SCAN_LIMIT {
+            capacity
+        } else {
+            0
+        };
+        let est = Self::map_bytes(capacity, index_est);
+        let Ok(mut owner) = crate::memory::try_reserve_tag(est) else {
+            return Self::new();
+        };
+        let map = storage::OrderedMap::with_capacity(capacity);
+        let actual = Self::map_bytes(map.entries.capacity(), map.index_capacity());
+        if actual != est {
+            crate::memory::record_resize_tag(&mut owner, est, actual);
+        }
         Self {
-            storage: Storage::Map(storage::OrderedMap::with_capacity(capacity)),
+            storage: Storage::Map(map),
+            meta: Self::meta_with(false, owner),
             ..Self::default()
         }
     }
@@ -144,9 +286,21 @@ impl PhpArray {
 
     /// Builds a packed list, reserving the caller's known length up front.
     pub fn from_values(values: impl IntoIterator<Item = Value>, capacity: usize) -> Self {
-        let mut slots = Vec::with_capacity(capacity);
-        slots.extend(values.into_iter().map(Some));
-        Self::from_list_slots(slots)
+        let mut array = Self::with_capacity(capacity);
+        if crate::memory::is_exceeded() && capacity != 0 {
+            return array;
+        }
+        if let Storage::List(slots) = &mut array.storage {
+            for value in values {
+                push_list_tracked(slots, &mut array.meta, Some(value));
+                if crate::memory::is_exceeded() {
+                    break;
+                }
+            }
+            array.set_has_next_free(!slots.is_empty());
+            array.next_free = slots.len() as i64;
+        }
+        array
     }
 
     /// A list of these slots. The caller has established that every slot
@@ -155,12 +309,14 @@ impl PhpArray {
         debug_assert!(slots.iter().all(Option::is_some));
         let has_next_free = !slots.is_empty();
         let next_free = slots.len() as i64;
-        Self {
+        let mut array = Self {
             storage: Storage::List(slots),
             next_free,
-            has_next_free,
+            meta: Self::meta_with(has_next_free, 0),
             ..Self::default()
-        }
+        };
+        array.charge_initial();
+        array
     }
 
     /// Builds a fresh array with consecutive integer keys, starting at `start`.
@@ -171,8 +327,32 @@ impl PhpArray {
         use storage::{Entry, OrderedMap};
 
         let count = values.len();
-        if start == 0 || count == 0 {
-            return Ok(Self::from_values(values, count));
+        if count == 0 {
+            return Ok(Self::new());
+        }
+        if start == 0 {
+            let bytes = count
+                .checked_mul(std::mem::size_of::<Option<Value>>())
+                .ok_or_else(|| crate::OpError::error("Could not allocate array"))?;
+            let Ok(mut owner) = crate::memory::try_reserve_tag(bytes) else {
+                return Err(crate::OpError::error("Could not allocate array"));
+            };
+            let mut slots = Vec::new();
+            if slots.try_reserve_exact(count).is_err() {
+                crate::memory::release_for_tag(owner, bytes);
+                return Err(crate::OpError::error("Could not allocate array"));
+            }
+            slots.extend(values.map(Some));
+            let actual = slots.capacity() * std::mem::size_of::<Option<Value>>();
+            if actual != bytes {
+                crate::memory::record_resize_tag(&mut owner, bytes, actual);
+            }
+            return Ok(Self {
+                storage: Storage::List(slots),
+                next_free: count as i64,
+                meta: Self::meta_with(true, owner),
+                ..Self::default()
+            });
         }
         let last = i64::try_from(count - 1)
             .ok()
@@ -183,27 +363,57 @@ impl PhpArray {
                 )
             })?;
         if let Ok(base) = i32::try_from(start) {
-            let mut slots = Vec::with_capacity(count);
+            let bytes = count
+                .checked_mul(std::mem::size_of::<Option<Value>>())
+                .ok_or_else(|| crate::OpError::error("Could not allocate array"))?;
+            let Ok(mut owner) = crate::memory::try_reserve_tag(bytes) else {
+                return Err(crate::OpError::error("Could not allocate array"));
+            };
+            let mut slots = Vec::new();
+            if slots.try_reserve_exact(count).is_err() {
+                crate::memory::release_for_tag(owner, bytes);
+                return Err(crate::OpError::error("Could not allocate array"));
+            }
             slots.extend(values.map(Some));
+            let actual = slots.capacity() * std::mem::size_of::<Option<Value>>();
+            if actual != bytes {
+                crate::memory::record_resize_tag(&mut owner, bytes, actual);
+            }
             return Ok(Self {
                 storage: Storage::List(slots),
                 next_free: last.saturating_add(1),
                 list_start: base,
-                has_next_free: true,
+                meta: Self::meta_with(true, owner),
                 ..Self::default()
             });
         }
-        let entries = values
-            .enumerate()
-            .map(|(offset, value)| Entry {
-                key: ArrayKey::Int(start + offset as i64),
-                value: Some(value),
-            })
-            .collect();
+        let index_est = if count > storage::SCAN_LIMIT {
+            count
+        } else {
+            0
+        };
+        let est = Self::map_bytes(count, index_est);
+        let Ok(mut owner) = crate::memory::try_reserve_tag(est) else {
+            return Err(crate::OpError::error("Could not allocate array"));
+        };
+        let mut entries = Vec::new();
+        if entries.try_reserve_exact(count).is_err() {
+            crate::memory::release_for_tag(owner, est);
+            return Err(crate::OpError::error("Could not allocate array"));
+        }
+        entries.extend(values.enumerate().map(|(offset, value)| Entry {
+            key: ArrayKey::Int(start + offset as i64),
+            value: Some(value),
+        }));
+        let map = OrderedMap::new(entries);
+        let actual = Self::map_bytes(map.entries.capacity(), map.index_capacity());
+        if actual != est {
+            crate::memory::record_resize_tag(&mut owner, est, actual);
+        }
         Ok(Self {
-            storage: Storage::Map(OrderedMap::new(entries)),
+            storage: Storage::Map(map),
             next_free: last.saturating_add(1),
-            has_next_free: true,
+            meta: Self::meta_with(true, owner),
             ..Self::default()
         })
     }
@@ -235,13 +445,13 @@ impl PhpArray {
     /// The key `$a[]` would use next; see the field `next_free`.
     #[inline(always)]
     pub fn next_free_index(&self) -> Option<i64> {
-        self.has_next_free.then_some(self.next_free)
+        self.has_next_free().then_some(self.next_free)
     }
 
     #[inline(always)]
     pub(super) fn set_next_free(&mut self, value: i64) {
         self.next_free = value;
-        self.has_next_free = true;
+        self.set_has_next_free(true);
     }
 
     /// `array_is_list`: keys 0, 1, 2, ... in order. A list with holes is not

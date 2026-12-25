@@ -522,10 +522,34 @@ impl Vm {
 
     /// Run a compiled top-level function on the request heap stack and report its exit status.
     pub async fn run(&mut self, unit: Arc<CompiledUnit>) -> i32 {
+        let memory = self.call_stack.memory.budget();
         self.execution_time
             .clone()
-            .track(pin!(self.run_request(unit)))
+            .track(memory, pin!(self.run_request(unit)))
             .await
+    }
+
+    /// Runs a request handler call with this VM's `memory_limit` budget active.
+    pub fn memory_budget(&self) -> Rc<std::cell::Cell<phera_value::memory::BudgetSnapshot>> {
+        self.call_stack.memory.budget()
+    }
+
+    /// Runs `future` with the given `memory_limit` budget active on the current thread.
+    pub async fn with_memory_budget<T>(
+        memory: Rc<std::cell::Cell<phera_value::memory::BudgetSnapshot>>,
+        future: impl std::future::Future<Output = T>,
+    ) -> T {
+        let mut future = std::pin::pin!(future);
+        std::future::poll_fn(|context| {
+            let _guard = phera_value::memory::ActiveGuard::enter(memory.clone());
+            future.as_mut().poll(context)
+        })
+        .await
+    }
+
+    /// Whether this VM ended with a `memory_limit` fatal error.
+    pub fn memory_exhausted(&self) -> bool {
+        self.call_stack.memory.was_exhausted()
     }
 
     pub(crate) fn load_entry_unit(

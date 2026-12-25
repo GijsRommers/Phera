@@ -9,6 +9,7 @@ mod scenarios {
     mod environment;
     mod execution_time;
     mod limits;
+    mod memory_limit;
     mod new_project;
     mod preload;
     mod proxy;

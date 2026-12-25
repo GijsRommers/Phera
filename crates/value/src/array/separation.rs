@@ -41,15 +41,17 @@ impl Clone for PhpArray {
                 })
             }
         };
-        Self {
+        let mut copy = Self {
             storage,
             next_free: self.next_free,
             dead: self.dead,
             pos: self.copied_pointer(),
             list_start: self.list_start,
-            has_next_free: self.has_next_free,
+            meta: self.meta & 1,
             mark: self.mark.of_copy(),
-        }
+        };
+        copy.charge_initial();
+        copy
     }
 }
 
@@ -150,14 +152,16 @@ impl PhpArray {
                 index: map_data.index.clone(),
             }),
         };
-        Self {
+        let mut copy = Self {
             storage,
             next_free: self.next_free,
             dead: self.dead,
             pos: self.copied_pointer(),
             list_start: self.list_start,
-            has_next_free: self.has_next_free,
+            meta: self.meta & 1,
             mark: Default::default(),
-        }
+        };
+        copy.charge_initial();
+        copy
     }
 }

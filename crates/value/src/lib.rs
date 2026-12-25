@@ -13,6 +13,7 @@ mod integer_text;
 mod intern;
 mod key_hashes;
 mod lazy_object;
+pub mod memory;
 mod object;
 mod ops;
 mod properties;

@@ -823,7 +823,11 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
             let (Value::Array(a), Value::Array(b)) = (first, second) else {
                 return None;
             };
-            Some(Value::Array(PhpArray::merged([a, b].into_iter())))
+            let merged = PhpArray::merged([a, b].into_iter());
+            if merged.is_empty() && phera_value::memory::is_exceeded() {
+                return None;
+            }
+            Some(Value::Array(merged))
         }
         PureNative::StrRepeat => {
             let bytes = first.as_str_bytes()?;

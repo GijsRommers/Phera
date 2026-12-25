@@ -66,6 +66,7 @@ struct Buffer {
     name: String,
     callback: Option<Callee>,
     bytes: Vec<u8>,
+    owner: u64,
     chunk: usize,
     capacity: usize,
     settings: i64,
@@ -75,12 +76,21 @@ struct Buffer {
     produced_output: bool,
 }
 
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        if self.owner != 0 {
+            phera_value::memory::release_for(self.owner, self.bytes.capacity());
+        }
+    }
+}
+
 impl Buffer {
     fn new(name: String, callback: Option<Callee>, chunk: usize, flags: i64) -> Self {
         Self {
             name,
             callback,
             bytes: Vec::new(),
+            owner: 0,
             chunk,
             capacity: aligned_capacity(chunk),
             settings: i64::from(flags as i32 & !0xf00f),
@@ -99,7 +109,28 @@ impl Buffer {
                 .capacity
                 .saturating_add(aligned_capacity(self.chunk).max(aligned_capacity(needed)));
         }
+        if bytes.len() > self.bytes.capacity() - self.bytes.len() {
+            self.append_slow(bytes);
+        } else {
+            self.bytes.extend_from_slice(bytes);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn append_slow(&mut self, bytes: &[u8]) {
+        let old_cap = self.bytes.capacity();
+        let Some(needed) = self.bytes.len().checked_add(bytes.len()) else {
+            return;
+        };
+        if !phera_value::memory::can_grow(self.owner, old_cap, needed) {
+            return;
+        }
         self.bytes.extend_from_slice(bytes);
+        let new_cap = self.bytes.capacity();
+        if new_cap != old_cap {
+            phera_value::memory::record_resize(&mut self.owner, old_cap, new_cap);
+        }
     }
 
     fn status(&self, level: usize) -> Value {
@@ -204,6 +235,7 @@ impl crate::snapshot::ForkCopy for Buffers {
                     name: buffer.name.clone(),
                     callback: buffer.callback.fork_copy(fork),
                     bytes: Vec::new(),
+                    owner: 0,
                     chunk: buffer.chunk,
                     capacity: buffer.capacity,
                     settings: buffer.settings,

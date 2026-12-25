@@ -83,14 +83,18 @@ impl Vm {
         handler_class: &str,
         event: WebSocketEvent,
     ) -> WebSocketEventOutcome {
+        let memory = self.call_stack.memory.budget();
         self.execution_time
             .clone()
-            .track(pin!(self.run_websocket_event_inner(
-                unit,
-                connection_id,
-                handler_class,
-                event
-            )))
+            .track(
+                memory,
+                pin!(self.run_websocket_event_inner(
+                    unit,
+                    connection_id,
+                    handler_class,
+                    event
+                )),
+            )
             .await
     }
 

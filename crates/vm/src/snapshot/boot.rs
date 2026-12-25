@@ -270,9 +270,10 @@ impl Vm {
         if let Some(destination) = self.snapshot.resume {
             self.set(destination, Value::Bool(true));
         }
+        let memory = self.call_stack.memory.budget();
         self.execution_time
             .clone()
-            .track(pin!(self.run_script_body()))
+            .track(memory, pin!(self.run_script_body()))
             .await
     }
 }
