@@ -21,7 +21,11 @@ impl Compiler<'_> {
                 operand,
             } = &expression.kind
             {
-                return compiler.compile_expression(operand).map(drop);
+                // PHP does not read a variable that nothing uses.
+                return match compiler.compiled_variable(operand)? {
+                    Some(_) => Ok(()),
+                    None => compiler.compile_expression(operand).map(drop),
+                };
             }
             // A plain local already holds the result. Do not copy it out
             // just to clear it again, including inside try/finally.
@@ -53,6 +57,10 @@ impl Compiler<'_> {
         &mut self,
         expression: &ast::Expression,
     ) -> Result<(), CompileError> {
+        // PHP does not read a variable that nothing uses: `$undefined;`.
+        if self.compiled_variable(expression)?.is_some() {
+            return Ok(());
+        }
         if matches!(expression.kind, ast::ExpressionKind::MethodCall { .. })
             && contains_nullsafe(expression)
         {
@@ -66,7 +74,11 @@ impl Compiler<'_> {
         {
             let line = self.lines.line(expression.span.start);
             self.emit(Instruction::Suppress(true), line);
-            self.compile_unused_expression(operand)?;
+            // `@` makes it a read.
+            match self.compiled_variable(operand)? {
+                Some(_) => self.compile_expression(operand).map(drop)?,
+                None => self.compile_unused_expression(operand)?,
+            }
             self.emit(Instruction::Suppress(false), line);
             return Ok(());
         }

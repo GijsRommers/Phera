@@ -4,7 +4,7 @@ use phera_ast as ast;
 use phera_bytecode::Reg;
 
 use super::operand_order::{
-    OperandKind, is_arithmetic, is_constant_array, is_symmetric, operand_kind, trades_places,
+    OperandKind, is_arithmetic, is_constant_array, is_symmetric, trades_places,
 };
 use crate::ir::{Argument, Constant, Instruction, Unary};
 use crate::{CompileError, Compiler, binary};
@@ -190,7 +190,7 @@ impl Compiler<'_> {
                 self.compile_expression(node)?
             };
             // What the left operand is; after one operator, its result.
-            let mut left_kind = operand_kind(node);
+            let mut left_kind = self.operand_kind(node);
             let mut left_array = is_constant_array(node);
             for BinaryStep {
                 operator,
@@ -198,10 +198,10 @@ impl Compiler<'_> {
                 line,
             } in spine.into_iter().rev()
             {
-                let result_kind = if is_arithmetic(operator) {
-                    OperandKind::Number
-                } else {
-                    OperandKind::Temporary
+                let result_kind = match operator {
+                    ast::BinaryOperator::Pipe if self.pipes_into_call(right) => OperandKind::Result,
+                    _ if is_arithmetic(operator) => OperandKind::Number,
+                    _ => OperandKind::Temporary,
                 };
                 let kind = std::mem::replace(&mut left_kind, result_kind);
                 let left_array = std::mem::take(&mut left_array);
@@ -233,7 +233,7 @@ impl Compiler<'_> {
                             Some(local) => local,
                             None => self.compile_expression(right)?,
                         };
-                        let right_kind = operand_kind(right);
+                        let right_kind = self.operand_kind(right);
                         let right_array = is_constant_array(right);
                         let operation_line = if first_local.is_some() || right_local.is_some() {
                             self.operand_line(right)
@@ -323,7 +323,7 @@ impl Compiler<'_> {
     }
 }
 
-fn literal_truth(expression: &ast::Expression) -> Option<bool> {
+pub(super) fn literal_truth(expression: &ast::Expression) -> Option<bool> {
     match &expression.kind {
         ast::ExpressionKind::Literal(literal) => Some(match literal {
             ast::Literal::Null => false,

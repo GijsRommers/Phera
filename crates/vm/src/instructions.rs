@@ -157,7 +157,11 @@ impl Vm {
             I::LoadBool { dst, value } => self.set(dst, Value::Bool(value)),
             I::LoadInt { dst, value } => self.set(dst, Value::Int(i64::from(value))),
             I::LoadConst { dst, constant } => self.load_constant(dst, constant)?,
-            I::Move { dst, src } => self.move_local(dst, src)?,
+            I::Move { dst, src } => {
+                if !self.move_local(dst, src) {
+                    return Ok(Some(BatchExit::Instruction(instruction)));
+                }
+            }
             I::Clear { reg } | I::UnsetLocal { local: reg } => self.clear_local(reg)?,
             I::ClearSet { registers } => self.clear_set(registers)?,
             I::Assign { local, src } => return self.execute_assign(local, src),

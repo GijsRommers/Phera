@@ -167,10 +167,13 @@ impl Vm {
                     }
                     // Only the variable was read: PHP goes on with null.
                     let quiet = &mut phera_value::NoDiagnostics;
-                    if let Ok(value) = crate::ops::binary(op, &left, &right, quiet) {
-                        self.assign_local(local, value)?;
-                    }
-                    return Err(thrown);
+                    return Err(match crate::ops::binary(op, &left, &right, quiet) {
+                        Ok(value) => {
+                            self.assign_local(local, value)?;
+                            thrown
+                        }
+                        Err(_) => self.failed_after_warning(op, &left, &right, thrown),
+                    });
                 }
                 // The read made the variable null, which is what it stays
                 // when the operator throws.
@@ -197,6 +200,7 @@ impl Vm {
                     self.clear_local(src)?;
                 }
             }
+            Instruction::Move { dst, .. } => self.read_offsets_of_undefined(dst).await?,
             Instruction::Assign { local, src } => {
                 let value = self.coerce_stringable(self.get(src)).await?;
                 self.restart_subject_iterators(local, &value);

@@ -49,6 +49,8 @@ pub(crate) struct ErrorHandlers {
     pub(crate) lazy_site_count: u64,
     pub(crate) warning_site: Option<crate::exception_traces::WarningSite>,
     pub(crate) pending: Vec<DiagnosticEvent>,
+    /// The warning for which a handler threw last.
+    pub(crate) threw_for: PhpString,
     /// What the current instruction stores once `pending` is handled.
     pub(crate) stores: Vec<crate::deferred_stores::DeferredStore>,
     pub(crate) reporting: i64,
@@ -72,6 +74,7 @@ impl Default for ErrorHandlers {
             lazy_site_count: 0,
             warning_site: None,
             pending: Vec::new(),
+            threw_for: PhpString::default(),
             stores: Vec::new(),
             reporting: 30719,
             last_error: None,
@@ -284,6 +287,9 @@ impl Vm {
                 };
                 self.error_handlers.error.get_or_insert(handler);
                 self.error_handlers.warning_site = previous_site;
+                let result = result.inspect_err(|_| {
+                    self.error_handlers.threw_for = event.message.clone();
+                });
                 !matches!(result?, Value::Boolean(Flag::False))
             } else {
                 false

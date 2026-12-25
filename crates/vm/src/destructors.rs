@@ -56,14 +56,23 @@ impl Vm {
     /// held comes right after it.
     pub(crate) async fn run_destructors(&mut self) -> Result<(), NativeError> {
         // The instruction is not over: its handlers and stores come first.
-        if !self.error_handlers.stores.is_empty() {
-            Box::pin(self.drain_error_handlers()).await?;
-        }
-        Box::pin(self.collect_cycles_if_due()).await?;
+        // `$object = $undefined;` destroys the object also when the handler
+        // throws, and inside the destructor's call that would end the call.
         let mut failure: Option<NativeError> = None;
         // Next one last. What an object held is released with the object,
         // so its destructors go before those of the objects released later.
         let mut due: Vec<Doomed> = Vec::new();
+        if !self.error_handlers.stores.is_empty() || !self.error_handlers.pending.is_empty() {
+            // Out of the queue, or the handler's first instruction runs them.
+            self.classes.ids().take_doomed_into(&mut due);
+            failure = Box::pin(self.drain_error_handlers()).await.err();
+        }
+        if let Err(error) = Box::pin(self.collect_cycles_if_due()).await {
+            failure = Some(match failure {
+                Some(earlier) => self.chain_exceptions(earlier, error),
+                None => error,
+            });
+        }
         loop {
             self.classes.ids().take_doomed_into(&mut due);
             let Some(released) = due.pop() else {

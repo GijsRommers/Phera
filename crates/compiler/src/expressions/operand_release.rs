@@ -32,15 +32,18 @@
 //! instruction read the variable itself, and with that drops the clear.
 
 mod owned_values;
+mod released;
 
 use std::collections::HashSet;
 use std::ops::Range;
 
+use phera_ast as ast;
 use phera_bytecode::Reg;
 
-use crate::Compiler;
 use crate::ir::{Instruction, PlaceScope};
+use crate::{CompileError, Compiler};
 use owned_values::Expression;
+pub(crate) use released::Released;
 
 /// The temporaries of one expression: the registers allocated and the
 /// instructions emitted while it was compiled (as `start..end` pairs, so
@@ -141,8 +144,7 @@ impl Compiler<'_> {
         // A sibling operand may have handed a register back without
         // clearing it, so one this call never writes may own something.
         for register in self.owning(&operands, Some(result), false, local_copies) {
-            self.emit(Instruction::Clear { register }, line);
-            self.released.insert(register.0);
+            self.release(register, line);
         }
     }
 
@@ -163,8 +165,7 @@ impl Compiler<'_> {
         // What an earlier operand left in a register that this one never
         // writes is not this one's to release.
         for register in self.owning(&operands, None, true, LocalCopies::Keep) {
-            self.emit(Instruction::Clear { register }, line);
-            self.released.insert(register.0);
+            self.release(register, line);
         }
     }
 
@@ -194,9 +195,25 @@ impl Compiler<'_> {
     /// loop starts.
     pub(crate) fn release_all_but(&mut self, operands: &Temporaries, subject: Reg, line: usize) {
         for register in self.owning(operands, Some(subject), true, LocalCopies::Clear) {
-            self.emit(Instruction::Clear { register }, line);
-            self.released.insert(register.0);
+            self.release(register, line);
         }
+    }
+
+    /// Compiles an expression whose value the statement goes on with, and
+    /// clears what it was computed from: `(1 === new A)[$key]` destroys the
+    /// `A` before it reads `$key`.
+    pub(super) fn compile_subject(
+        &mut self,
+        expression: &ast::Expression,
+    ) -> Result<Reg, CompileError> {
+        let start = self.temporaries_start();
+        let subject = self.compile_expression(expression)?;
+        let operands = self.temporaries_since(start);
+        let line = self.lines.line(expression.span.start);
+        for register in self.owning(&operands, Some(subject), true, LocalCopies::Keep) {
+            self.release(register, line);
+        }
+        Ok(subject)
     }
 
     /// The temporaries of a used expression that may own an object. The end
@@ -221,6 +238,12 @@ impl Compiler<'_> {
         }
         self.owning(&temporaries, None, true, LocalCopies::Clear)
             .contains(&register)
+    }
+
+    /// Clears a temporary that nothing reads until it is allocated again.
+    pub(super) fn release(&mut self, register: Reg, line: usize) {
+        let position = self.emit(Instruction::Clear { register }, line);
+        self.released.insert(register, position);
     }
 
     pub(crate) fn clear_registers(&mut self, registers: &[Reg], line: usize) {
@@ -273,8 +296,7 @@ impl Compiler<'_> {
         temporaries
             .registers()
             .filter(|index| {
-                local_copies == LocalCopies::ClearAgain
-                    || !u16::try_from(*index).is_ok_and(|index| self.released.contains(&index))
+                local_copies == LocalCopies::ClearAgain || !self.released.contains(*index)
             })
             .map(|index| Reg(index as u16))
             .filter(|register| Some(*register) != keep)

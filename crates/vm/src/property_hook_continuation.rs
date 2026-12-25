@@ -141,12 +141,12 @@ impl Vm {
         mode: FetchMode,
         completion: ReadCompletion,
     ) -> Result<(), NativeError> {
-        let write = match completion {
-            ReadCompletion::AssignOp(..) => Some(PropertyWrite::Assign),
-            ReadCompletion::IncDec(..) => Some(PropertyWrite::Increment),
-            _ => None,
+        let (write, operand) = match completion {
+            ReadCompletion::AssignOp(_, _, operand) => (Some(PropertyWrite::Assign), Some(operand)),
+            ReadCompletion::IncDec(..) => (Some(PropertyWrite::Increment), None),
+            _ => (None, None),
         };
-        let path = self.start_read_path(place, mode, write)?;
+        let path = self.start_read_path(place, mode, write, operand)?;
         self.continue_property_path(path, completion).await
     }
 
@@ -285,7 +285,8 @@ impl Vm {
                 }
                 ReadCompletion::Argument(index) => self.store_sent_value(index, result.value),
                 ReadCompletion::AssignOp(op, dst, src) => {
-                    self.finish_magic_assign_op(&path.place, result, op, dst, src)
+                    let source = (!path.operand_reported).then_some(src);
+                    self.finish_magic_assign_op(&path.place, result, op, dst, source)
                         .await
                 }
                 ReadCompletion::IncDec(mode, dst) => {

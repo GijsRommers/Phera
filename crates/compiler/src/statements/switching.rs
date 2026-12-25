@@ -3,6 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 
+use crate::expressions::operand_order::chosen_arm;
 use crate::policies::DeclarationTiming;
 use crate::{
     CompileError, Compiler, Loop,
@@ -40,8 +41,17 @@ impl Compiler<'_> {
         let mut default = None;
         // What the test of a case leaves to clear where its body starts.
         let mut owned: Vec<(usize, Reg)> = vec![];
+        let mut looks_for_constants = true;
         for (i, case) in cases.iter().enumerate() {
             if let Some(expression) = &case.condition {
+                let expression = match looks_for_constants {
+                    true => chosen_arm(expression),
+                    false => expression,
+                };
+                looks_for_constants &= matches!(
+                    expression.kind,
+                    ast::ExpressionKind::Literal(ast::Literal::Int(_) | ast::Literal::String(_))
+                );
                 let mark = self.mark_temporaries();
                 // A boolean switch compares two booleans exactly when its case
                 // is isset/empty. Branch on the quiet read in the case itself.

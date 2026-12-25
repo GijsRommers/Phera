@@ -45,6 +45,26 @@ pub(crate) enum LoopCleanup {
 }
 
 impl Compiler<'_> {
+    /// What a `return` ends itself. PHP ends every loop and `switch` before it
+    /// frees the variables; the end of the frame does that for a `foreach`:
+    ///
+    /// ```php
+    /// $lock = new Lock;
+    /// switch (new Subject) { default: return 1; }    // the subject goes first
+    /// ```
+    pub(super) fn return_exits(&self) -> ExitDepth {
+        let ends_first =
+            |scope: &crate::Loop| matches!(scope.cleanup, Some(LoopCleanup::Switch(Some(_))));
+        let loops = match self.finalies.is_empty() {
+            true => self.loops.iter().position(ends_first),
+            false => Some(0),
+        };
+        ExitDepth {
+            loops: loops.unwrap_or(self.loops.len()),
+            finally_blocks: 0,
+        }
+    }
+
     /// Emit shared cleanup and optionally record sites whose destination is still unknown.
     pub(super) fn emit_control_exits(
         &mut self,

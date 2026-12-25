@@ -1,6 +1,6 @@
 //! Copy-only instruction dispatch over heap frames.
 
-use phera_bytecode::Target;
+use phera_bytecode::{Instruction as I, PathBase, Step, Target};
 use phera_extension_api::{LocalFuture, NativeError, NativeResult};
 use phera_value::to_bool;
 
@@ -105,7 +105,10 @@ impl Vm {
         } else {
             match self.drain_error_handlers().await {
                 Ok(()) => error,
-                Err(handler_error) => handler_error,
+                Err(thrown) if self.fails_after_a_warning() => {
+                    self.chain_after_handler(thrown, error)
+                }
+                Err(thrown) => thrown,
             }
         };
         let error = if self.generator_releases_pending() {
@@ -258,6 +261,75 @@ impl Vm {
             if self.generator_releases_pending() {
                 Box::pin(self.drain_released_generators()).await?;
             }
+        }
+    }
+
+    /// Whether PHP does the instruction that failed in one step, so that it
+    /// also fails when the handler of an earlier warning throws:
+    /// `$undefined % 0` is a `DivisionByZeroError`, and what the handler threw
+    /// is its previous exception. A handler that throws for a key, a missing
+    /// element or the array of `$array[1] %= 0` ends the instruction.
+    #[cold]
+    fn fails_after_a_warning(&self) -> bool {
+        let warning = self.error_handlers.threw_for.as_bytes();
+        let variable = warning.strip_prefix(b"Undefined variable $");
+        if variable.is_none() && !warning.starts_with(b"Undefined property: ") {
+            return false;
+        }
+        let Some(frame) = self.current() else {
+            return false;
+        };
+        let function = frame.function();
+        let failed = frame
+            .ip()
+            .checked_sub(1)
+            .and_then(|position| function.instructions.get(position));
+        match failed {
+            Some(
+                I::Binary { .. }
+                | I::BinaryInt { .. }
+                | I::Unary { .. }
+                | I::AssignOp { .. }
+                | I::AssignOpTake { .. }
+                | I::AppendLocal { .. },
+            ) => true,
+            // Each step but the last is an instruction of its own in PHP.
+            Some(
+                I::AssignPath { path, .. }
+                | I::AssignProp { path, .. }
+                | I::AssignPathFromLocal { path, .. }
+                | I::IncDecPath { path, .. }
+                | I::IncDecProp { path, .. },
+            ) => function
+                .paths
+                .get(path.index())
+                .is_some_and(|place| place.steps.len() == 1),
+            Some(I::AssignOpPath { path, src, .. }) => {
+                let Some(place) = function.paths.get(path.index()) else {
+                    return false;
+                };
+                let array = match place.base {
+                    PathBase::Register(base) => function
+                        .locals
+                        .get(base.index())
+                        .and_then(|name| frame.unit().names.get(name.index())),
+                    _ => None,
+                };
+                // The operator reads its operand once it has the place.
+                if place.steps.len() > 1 {
+                    let operand = function
+                        .locals
+                        .get(src.index())
+                        .and_then(|name| frame.unit().names.get(name.index()));
+                    return operand.is_some_and(|name| variable == Some(name.as_bytes()));
+                }
+                match *place.steps {
+                    [Step::Index(_)] => array.is_none_or(|name| variable != Some(name.as_bytes())),
+                    [_] => true,
+                    _ => false,
+                }
+            }
+            _ => false,
         }
     }
 

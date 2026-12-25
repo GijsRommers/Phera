@@ -7,7 +7,7 @@ mod builtin_literals;
 mod builtin_search;
 mod call_results;
 mod namespaced_builtins;
-mod operand_order;
+pub(crate) mod operand_order;
 
 use phera_ast as ast;
 use phera_bytecode::Reg;

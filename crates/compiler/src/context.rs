@@ -4,7 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     rc::Rc,
 };
 
@@ -14,6 +14,7 @@ use phera_bytecode::reflection::{Imports, InitializerSource};
 use phera_source::{CompileDiagnostic, LineTable};
 
 use crate::CompileError;
+use crate::expressions::operand_release::Released;
 use crate::ir::{Constant, Function, Instruction, Target};
 use crate::policies::{DeclarationTiming, NameKind};
 
@@ -79,10 +80,7 @@ pub(super) struct Compiler<'ast> {
     pub(super) uses_hook_backing: bool,
     pub(super) imports: Option<Imports>,
     pub(super) reflection: &'ast ReflectionInputs,
-    /// Temporaries cleared right after the call that consumed them (see
-    /// `expressions::operand_release`), which the statement's end need not
-    /// clear again until they are allocated anew.
-    pub(super) released: HashSet<u16>,
+    pub(super) released: Released,
     /// Nesting depth of duplicated argument bytecode for namespace guards.
     pub(super) guarded_call_depth: u8,
     /// The closure bodies compiled inside the guarded call being compiled
@@ -135,7 +133,7 @@ impl<'ast> Compiler<'ast> {
             uses_hook_backing: false,
             imports: None,
             reflection,
-            released: HashSet::new(),
+            released: Released::default(),
             guarded_call_depth: 0,
             guarded_closures: Vec::new(),
             native_functions: None,
@@ -163,7 +161,7 @@ impl<'ast> Compiler<'ast> {
         self.next += 1;
         self.peak = self.peak.max(self.next);
         self.reach = self.reach.max(self.next);
-        self.released.remove(&index);
+        self.released.remove(index);
         Ok(Reg(index))
     }
 
@@ -263,6 +261,7 @@ impl<'ast> Compiler<'ast> {
         {
             *target = Target(to);
         }
+        self.released.skip(i, to);
     }
 
     /// Record a literal and load it into a fresh register.

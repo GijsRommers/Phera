@@ -24,16 +24,21 @@ impl Vm {
         })
     }
 
+    /// `source` is `None` for a variable without a value that was reported.
     pub(crate) async fn finish_magic_assign_op(
         &mut self,
         place: &AccessPath,
         left: ReadPlace,
         operator: BinaryOp,
         destination: Reg,
-        source: Reg,
+        source: Option<Reg>,
     ) -> Result<(), NativeError> {
-        let raised = self.raised_by_place(place)?;
-        let right = self.read_local(source);
+        if self.raised_by_place(place)? == 0 {
+            self.settle_diagnostics().await?;
+        }
+        // A handler that throws for the operand does not end the operator.
+        let right = source.map_or(Value::Null, |source| self.read_local(source));
+        let raised = self.error_handlers.pending.len();
         let calculated = self.binary_with_strings(operator, left.value, right).await;
         let value = match calculated {
             Ok(value) => value,

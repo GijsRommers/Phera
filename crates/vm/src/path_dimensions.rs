@@ -184,11 +184,20 @@ impl Vm {
         &mut self,
         place: &crate::AccessPath,
         register: Reg,
+        source: Option<Reg>,
     ) -> Result<crate::inline_stack::InlineStack<crate::path_update::PathKey>, NativeError> {
         use crate::path_update::PathKey;
         let mut current = self.read_root(register, Missing::Silent);
         let mut keys = crate::inline_stack::InlineStack::new();
-        for step in place.steps()? {
+        let mut steps = place.steps()?.peekable();
+        while let Some(step) = steps.next() {
+            // An object refuses the value only when it gets it.
+            if current.is_object()
+                && steps.peek().is_none()
+                && let Some(source) = source
+            {
+                self.read_local(source);
+            }
             match step {
                 phera_bytecode::Step::Index(index) => {
                     let key = self.write_index_key(&current, index)?;

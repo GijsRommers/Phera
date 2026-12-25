@@ -112,9 +112,7 @@ impl Compiler<'_> {
         // allocated again since.
         let cleared: Vec<usize> = (mark.next..end)
             .filter(|index| !new_locals.contains(index))
-            .filter(|index| {
-                !u16::try_from(*index).is_ok_and(|index| self.released.contains(&index))
-            })
+            .filter(|index| !self.released.contains(*index))
             .collect();
         for index in cleared {
             if let Ok(index) = u16::try_from(index) {

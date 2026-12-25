@@ -67,21 +67,6 @@ pub(crate) fn optimize(function: &mut Function) {
                 function.instructions[index - 1] = Instruction::Nop;
                 function.instructions[index] = Instruction::AssignPath { path, src };
             }
-            // The operator reports the variable after the element, as PHP does.
-            Instruction::AssignOpPath {
-                op,
-                dst: out,
-                path,
-                src: operand,
-            } if operand == dst => {
-                function.instructions[index - 1] = Instruction::Nop;
-                function.instructions[index] = Instruction::AssignOpPath {
-                    op,
-                    dst: out,
-                    path,
-                    src,
-                };
-            }
             Instruction::FetchIndex {
                 dst: out,
                 base,

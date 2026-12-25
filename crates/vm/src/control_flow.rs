@@ -234,25 +234,7 @@ impl Vm {
         when: bool,
         work: &mut usize,
     ) -> Result<(), NativeError> {
-        let (left_missing, right_missing) =
-            if matches!(op, BinaryOp::Greater | BinaryOp::GreaterEqual) {
-                let right = self.warn_missing_operand(rhs).await?;
-                (self.warn_missing_operand(lhs).await?, right)
-            } else {
-                let left = self.warn_missing_operand(lhs).await?;
-                (left, self.warn_missing_operand(rhs).await?)
-            };
-        let left = if left_missing {
-            Value::Null
-        } else {
-            self.get(lhs)
-        };
-        let right = if right_missing {
-            Value::Null
-        } else {
-            self.get(rhs)
-        };
-        let value = self.settled_binary(op, left, right).await?;
+        let value = self.binary_of_undefined_operand(op, lhs, rhs).await?;
         if to_bool(&value) == when {
             if self.backward(target) {
                 *work += 1;

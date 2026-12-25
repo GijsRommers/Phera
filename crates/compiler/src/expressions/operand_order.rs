@@ -1,7 +1,9 @@
 //! A plain variable is read when its operator runs, not where it is written:
 //! `$a + ($a = 5)` is 10 in PHP.
 
-use phera_ast::{Arguments, BinaryOperator, Expression, ExpressionKind as E, Variable};
+use phera_ast::{
+    Arguments, BinaryOperator, Expression, ExpressionKind as E, UnaryOperator, Variable,
+};
 use phera_bytecode::Reg;
 
 use crate::{CompileError, Compiler};
@@ -34,6 +36,27 @@ impl Compiler<'_> {
         }
     }
 
+    pub(super) fn operand_kind(&self, operand: &Expression) -> OperandKind {
+        match &operand.kind {
+            E::Variable(Variable::Named(name))
+                if name != "this" && name != "GLOBALS" && !is_superglobal(name) =>
+            {
+                OperandKind::Variable
+            }
+            E::Yield { .. } | E::AssignReference { .. } => OperandKind::Result,
+            _ if self.is_call_result(operand) => OperandKind::Result,
+            // `@f()` is the result of the call.
+            E::Unary {
+                operator: UnaryOperator::ErrorSuppress,
+                operand,
+            } if self.is_call_result(operand) => OperandKind::Result,
+            E::Empty(value) if matches!(value.kind, E::Literal(_)) => OperandKind::Constant,
+            _ if is_constant(operand) || self.is_folded_call(operand) => OperandKind::Constant,
+            E::Binary { operator, .. } if is_arithmetic(*operator) => OperandKind::Number,
+            _ => OperandKind::Temporary,
+        }
+    }
+
     /// Use the line left by evaluating the operand, including the last
     /// argument of a multiline call.
     pub(super) fn operand_line(&self, mut expression: &Expression) -> usize {
@@ -58,6 +81,24 @@ impl Compiler<'_> {
     }
 }
 
+/// While PHP looks for constant cases of a `switch` or `match`, it drops the
+/// arm of `true ? $a : $b` that never runs, and is left with a plain variable.
+pub(crate) fn chosen_arm(mut expression: &Expression) -> &Expression {
+    while let E::Ternary {
+        condition,
+        then,
+        otherwise,
+    } = &expression.kind
+    {
+        expression = match (super::spine::literal_truth(condition), then) {
+            (Some(true), Some(then)) => then,
+            (Some(false), _) => otherwise,
+            _ => break,
+        };
+    }
+    expression
+}
+
 /// Where PHP finds an operand. The operands of a symmetric operator trade
 /// places when the left one comes earlier in this list, so a warning or
 /// error names the right one first:
@@ -71,27 +112,12 @@ pub(super) enum OperandKind {
     Constant,
     /// The result of arithmetic.
     Number,
-    /// The result of any other operator, or of reading an element or property.
+    /// The result of any other operator, of reading an element or property,
+    /// or of a function that PHP compiles into an operation of its own.
     Temporary,
-    /// The result of a call.
+    /// The result of a call or `include`, or what `yield` gives.
     Result,
     Variable,
-}
-
-pub(super) fn operand_kind(operand: &Expression) -> OperandKind {
-    match &operand.kind {
-        E::Variable(Variable::Named(name))
-            if name != "this" && name != "GLOBALS" && !is_superglobal(name) =>
-        {
-            OperandKind::Variable
-        }
-        E::Call { .. } | E::MethodCall { .. } | E::StaticCall { .. } | E::New { .. } => {
-            OperandKind::Result
-        }
-        _ if is_constant(operand) => OperandKind::Constant,
-        E::Binary { operator, .. } if is_arithmetic(*operator) => OperandKind::Number,
-        _ => OperandKind::Temporary,
-    }
 }
 
 /// The operators whose operands trade places in PHP and that may report both.

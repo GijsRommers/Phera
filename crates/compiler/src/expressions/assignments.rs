@@ -63,6 +63,8 @@ impl Compiler<'_> {
                 line,
             );
             dst
+        } else if matches!(target.kind, ast::ExpressionKind::List(_)) {
+            self.compile_subject(value)?
         } else {
             self.compile_expression(value)?
         };
@@ -208,7 +210,24 @@ impl Compiler<'_> {
         if *operator != ast::BinaryOperator::NullCoalesce {
             let mut indexes = Vec::new();
             let place = self.assignment_place(target, &mut indexes)?;
-            let source = self.compile_assigned_value(&place, &indexes, value)?;
+            // `$a[$i] += $b` reports a missing `$b` after the element, and
+            // `$a[1] .= $a` appends what `$a` was before it got the element.
+            let operand = match self.compiled_variable(value)? {
+                Some(variable)
+                    if place.scope != PlaceScope::Local
+                        || (!place.path.is_empty() && variable != place.base) =>
+                {
+                    Some(variable)
+                }
+                _ => None,
+            };
+            let source = match operand {
+                Some(variable) => {
+                    self.read_deferred_indexes(&indexes);
+                    variable
+                }
+                None => self.compile_assigned_value(&place, &indexes, value)?,
+            };
             let dst =
                 if !used && place.scope == crate::ir::PlaceScope::Local && place.path.is_empty() {
                     place.base

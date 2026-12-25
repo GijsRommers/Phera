@@ -186,8 +186,7 @@ impl Compiler<'_> {
             line,
         );
         for register in temporaries {
-            self.emit(Instruction::Clear { register }, line);
-            self.released.insert(register.0);
+            self.release(register, line);
         }
         Ok(destination)
     }
@@ -290,7 +289,7 @@ impl Compiler<'_> {
                 self.function.dynamic_scope = true;
                 (self.compile_expression(name)?, PlaceScope::Dynamic)
             }
-            _ => (self.compile_expression(node)?, PlaceScope::Local),
+            _ => (self.compile_subject(node)?, PlaceScope::Local),
         };
         let mut place = Place {
             base,

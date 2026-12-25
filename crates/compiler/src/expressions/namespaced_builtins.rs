@@ -166,7 +166,6 @@ impl Compiler<'_> {
             line,
         );
         self.guarded_call_depth += 1;
-        let released_at_entry = self.released.clone();
         let mark = self.mark_temporaries();
         let start = self.temporaries_start();
         let diagnostic_start = self.compile_diagnostics.borrow().len();
@@ -177,7 +176,6 @@ impl Compiler<'_> {
         let done = self.emit(Instruction::Jump(Target(0)), line);
         self.patch(guard, self.position());
 
-        let released_on_fast_path = std::mem::replace(&mut self.released, released_at_entry);
         // The slow arm compiles the original argument list and records its
         // source diagnostics. The duplicate fast arm must not report them twice.
         self.declaration_warnings.truncate(warning_start);
@@ -198,8 +196,6 @@ impl Compiler<'_> {
         self.compile_arguments_to(arguments, destination, line)?;
         self.release_guarded_call_operands(start, destination, line);
         self.release_scalar_temporaries(mark);
-        self.released
-            .retain(|register| released_on_fast_path.contains(register));
         self.guarded_call_depth -= 1;
         if self.guarded_call_depth == 0 {
             self.guarded_closures.clear();

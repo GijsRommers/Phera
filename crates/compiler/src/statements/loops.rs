@@ -277,10 +277,7 @@ impl Compiler<'_> {
             && self.finalies.is_empty()
         {
             self.emit_control_exits(
-                super::exits::ExitDepth {
-                    loops: self.loops.len(),
-                    finally_blocks: 0,
-                },
+                self.return_exits(),
                 phera_bytecode::FinallyEntry::Return,
                 line,
                 |_, _| {},
@@ -372,10 +369,7 @@ impl Compiler<'_> {
             self.emit(Instruction::CheckReturn { source }, line);
         }
         self.emit_control_exits(
-            super::exits::ExitDepth {
-                loops: self.loops.len(),
-                finally_blocks: 0,
-            },
+            self.return_exits(),
             phera_bytecode::FinallyEntry::Return,
             line,
             |_, _| {},

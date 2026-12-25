@@ -60,7 +60,7 @@ impl Vm {
         let register = self
             .base_register(place, Creation::Create, Missing::Silent)?
             .ok_or_else(|| internal_error!("missing place"))?;
-        let keys = self.write_keys_of(place, register)?;
+        let keys = self.write_keys_of(place, register, Some(source))?;
         let mut value = self.read_local(source);
         let mut binding = Binding::ByValue;
         // `$b = &$a; $a[] = $b;` puts the array in itself.
@@ -140,6 +140,12 @@ impl Vm {
                 }),
                 crate::access_mode::Missing::Silent,
             )?;
+            if let Value::Object(object) = &root {
+                return Err(NativeError::error(format!(
+                    "Cannot use object of type {} as array",
+                    object.class.name()
+                )));
+            }
             if !root.is_array() {
                 if !root.is_null() {
                     self.warn(format!("Cannot use {} as array", root.type_name()));
@@ -182,7 +188,8 @@ impl Vm {
                 src: source,
             })));
         }
-        let (register, keys, left) = self.read_indexed_update(&place, PropertyWrite::Assign)?;
+        let (register, keys, left) =
+            self.read_indexed_update(&place, PropertyWrite::Assign, Some(source))?;
         let found_in = self.update_found_in(register);
         let right = self.operand(source).clone();
         if (left.is_object() || right.is_object())
@@ -256,7 +263,8 @@ impl Vm {
                 path,
             })));
         }
-        let (register, keys, old) = self.read_indexed_update(&place, PropertyWrite::Increment)?;
+        let (register, keys, old) =
+            self.read_indexed_update(&place, PropertyWrite::Increment, None)?;
         let found_in = self.update_found_in(register);
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let value = if matches!(mode, IncDec::PreIncrement | IncDec::PostIncrement) {
@@ -293,6 +301,7 @@ impl Vm {
         &mut self,
         place: &AccessPath,
         write: PropertyWrite,
+        source: Option<Reg>,
     ) -> Result<(Option<Reg>, InlineStack<PathKey>, Value), NativeError> {
         let register = self.base_register(place, Creation::Existing, Missing::Warn)?;
         if let Some((class, name)) = crate::static_places::static_base(place.base()?) {
@@ -309,6 +318,13 @@ impl Vm {
         let mut keys = InlineStack::new();
         let mut steps = place.steps()?.peekable();
         while let Some(step) = steps.next() {
+            // An object refuses the operand only when it gets it.
+            if value.is_object()
+                && steps.peek().is_none()
+                && let Some(source) = source
+            {
+                self.read_local(source);
+            }
             let phera_bytecode::Step::Index(index) = step else {
                 self.check_append_update(&value)?;
                 value = Value::Null;
