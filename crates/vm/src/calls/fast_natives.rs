@@ -120,14 +120,7 @@ impl Machine<'_> {
                             && !self.count_instructions
                             && self.stack.depth() < self.frame_limit =>
                     {
-                        let [Some(callback), Some(Value::Array(input))] = window else {
-                            return None;
-                        };
-                        if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
-                            return None;
-                        }
-                        let id = self.functions.resolved_native(callback.as_str_bytes()?)?;
-                        map_native_scalars(self.registry.function_at(id)?, input)
+                        self.map_by_native(window)
                     }
                     CallTarget::Intrinsic(intrinsic)
                         if matches!(
@@ -146,6 +139,19 @@ impl Machine<'_> {
                     _ => None,
                 }
             })
+    }
+
+    /// `array_map('trim', $lines)`: the result when the callback is the name
+    /// of a pure built-in that answers for every element.
+    pub(super) fn map_by_native(&self, window: &[Option<Value>]) -> Option<Value> {
+        let [Some(callback), Some(Value::Array(input))] = window else {
+            return None;
+        };
+        if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
+            return None;
+        }
+        let id = self.functions.resolved_native(callback.as_str_bytes()?)?;
+        map_native_scalars(self.registry.function_at(id)?, input)
     }
 
     /// The answer of a question about the running call or a callable that
@@ -211,7 +217,7 @@ impl Machine<'_> {
         let Some(pure) = link.pure else {
             let window = (arg_base, count);
             return match self.lean_direct(position, link, window, destination) {
-                Step::Slow => self.start_direct_loop(position, link.id, window, destination),
+                Step::Slow => self.start_direct_loop(position, link, window, destination),
                 step => step,
             };
         };

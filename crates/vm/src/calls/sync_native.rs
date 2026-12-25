@@ -218,6 +218,25 @@ impl NativeLink {
     // Zero disables the borrowed handler for every arity.
     const STRING_ARITY_SHIFT: u32 = 6;
 
+    /// The link of `array_map`, which is not in the registry and so has no
+    /// number. It accepts no arguments for a synchronous body: a direct call
+    /// runs as a native loop, or is prepared as any other.
+    pub(crate) const ARRAY_MAP: Self = Self {
+        id: NativeId::NONE,
+        masks: [TypeMask(0); 4],
+        min: 2,
+        max: 4,
+        flags: 0,
+        lean: None,
+        pure: None,
+    };
+
+    /// Whether this is [`Self::ARRAY_MAP`]: every other link has a number.
+    #[inline(always)]
+    pub(crate) fn is_array_map(&self) -> bool {
+        self.id == NativeId::NONE
+    }
+
     #[inline(always)]
     pub(crate) fn accepts_string_window(&self, count: usize) -> bool {
         count != 0 && count <= usize::from(self.flags >> Self::STRING_ARITY_SHIFT)
@@ -432,8 +451,17 @@ impl Vm {
         let LinkedFunction::Other(callee) = self.linked_function(symbol)? else {
             return Err(internal_error!("direct native target"));
         };
-        if let CallTarget::Native(id) = callee.target
-            && let Some(entry) = self.registry.function_at(id).copied()
+        let link = match callee.target {
+            CallTarget::Native(id) => self
+                .registry
+                .function_at(id)
+                .and_then(|entry| NativeLink::new(*entry, &self.registry)),
+            CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap) => {
+                Some(NativeLink::ARRAY_MAP)
+            }
+            _ => None,
+        };
+        if link.is_some()
             && let Some(frame) = self.call_stack.current()
         {
             let cache = self.code.cache(frame.function);
@@ -441,7 +469,7 @@ impl Vm {
             if let Some(slot) = links.get(symbol.index())
                 && slot.get().is_none()
             {
-                slot.set(NativeLink::new(entry, &self.registry));
+                slot.set(link);
             }
         }
         self.prepare_call(callee)?;

@@ -34,6 +34,7 @@ use crate::calls::native_loop_steps::{LoopTurn, Walk};
 use crate::calls::native_loops::{FilterArguments, Kind, NativeLoop, Search};
 use crate::calls::native_sorts::{NativeSort, UserSort};
 use crate::calls::prepared_call::PreparedCall;
+use crate::calls::sync_native::NativeLink;
 use crate::closures::{ClosureOrigin, ClosureState};
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::error_traces::{NativeCallbackSite, NativeCaller};
@@ -395,22 +396,27 @@ impl Machine<'_> {
         })
     }
 
-    /// `CallNativeDirect` of function `id`, which may be a [`LoopBuiltin`],
-    /// with its arguments in the caller's registers.
-    #[cold]
+    /// `CallNativeDirect` of the function `link` names, which may be a
+    /// [`LoopBuiltin`], with its arguments in the caller's registers.
     #[inline(never)]
     pub(super) fn start_direct_loop(
         &mut self,
         position: Position,
-        id: NativeId,
-        window: (usize, usize),
+        link: NativeLink,
+        (first, count): (usize, usize),
         destination: Reg,
     ) -> Step {
-        if !self.passes_an_object(window.0, window.1) {
-            return Step::Slow;
-        }
-        LoopBuiltin::at(self.registry, id)
-            .and_then(|builtin| self.start_loop(position, builtin, window, None, destination))
+        let builtin = if link.is_array_map() {
+            Some(LoopBuiltin::Map)
+        } else if self.passes_an_object(first, count) {
+            LoopBuiltin::at(self.registry, link.id)
+        } else {
+            None
+        };
+        builtin
+            .and_then(|builtin| {
+                self.start_loop(position, builtin, (first, count), None, destination)
+            })
             .unwrap_or(Step::Slow)
     }
 
@@ -430,13 +436,33 @@ impl Machine<'_> {
             return None;
         }
         // Read where the arguments are: nothing is copied for these.
-        if !self.count_instructions
-            && let Some(result) = self.registers.with_arguments(first, count, |window| {
-                leaf_answer(self.code, builtin, window)
+        let answer = if self.count_instructions {
+            None
+        } else {
+            self.registers.with_arguments(first, count, |window| {
+                leaf_answer(self.code, builtin, window).or_else(|| match builtin {
+                    LoopBuiltin::Map => self.map_by_native(window),
+                    _ => None,
+                })
             })
-        {
+        };
+        if let Some(result) = answer {
             return self.end_without_calls(position, (first, count), prepared, destination, result);
         }
+        self.enter_loop(position, builtin, (first, count), prepared, destination)
+    }
+
+    /// The rest of [`Self::start_loop`], for a call that may have callbacks
+    /// to run.
+    #[inline(never)]
+    fn enter_loop(
+        &mut self,
+        position: Position,
+        builtin: LoopBuiltin,
+        (first, count): (usize, usize),
+        prepared: Option<usize>,
+        destination: Reg,
+    ) -> Option<Step> {
         let wanted = self
             .registers
             .with_arguments(first, count, |window| LoopCall::of(builtin, window))?;

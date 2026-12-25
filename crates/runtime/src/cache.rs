@@ -429,6 +429,12 @@ fn compile_unit_on_stack(
         lookup: &|name| {
             let name = phera_extension_api::folded_name(name);
             let Some(entry) = registry.get_called_function(&name) else {
+                if phera_vm::intrinsic_takes_direct_calls(&name) {
+                    return Some(phera_compiler::NativeFunction::Direct {
+                        positional: 4,
+                        by_reference: 0,
+                    });
+                }
                 return phera_vm::is_intrinsic_function(&name)
                     .then_some(phera_compiler::NativeFunction::General);
             };
