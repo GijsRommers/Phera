@@ -1,4 +1,4 @@
-//! Opening, executing and closing SQLite databases always awaits the database thread.
+//! Opening, executing and closing SQLite databases, which can wait for a thread.
 
 use crate::diagnostics::{Session, session};
 use phera_extension_api::{

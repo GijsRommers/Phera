@@ -1,0 +1,22 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+fill($p, 10);
+t(fn() => $p->lastInsertId());
+$s = $p->prepare('UPDATE t SET b=1 WHERE id<?');
+$s->execute([4]);
+t(fn() => $s->rowCount());
+$q = $p->prepare('SELECT 1');
+$q->execute();
+t(fn() => $q->rowCount());
+$q = $p->prepare('SELECT 1 WHERE 0');
+$q->execute();
+t(fn() => $q->rowCount());
+t(fn() => $p->exec('SELECT 1'));
+t(fn() => $p->exec('CREATE TABLE x(a)'));
+t(fn() => $p->exec('DELETE FROM t WHERE id=1000'));
+t(fn() => $p->exec('BEGIN'));
+$s->execute([3]);
+t(fn() => $s->rowCount());
+t(fn() => $p->query('SELECT changes(),total_changes(),last_insert_rowid()')->fetch(PDO::FETCH_NUM));
+t(fn() => $p->exec('COMMIT'));

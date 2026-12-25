@@ -242,7 +242,7 @@ impl ResultSet {
                 self.rows
                     .columns
                     .iter()
-                    .map(|column| ArrayKey::from_string(column.name.as_str().into()))
+                    .map(|column| ArrayKey::from_string((&*column.name).into()))
                     .collect()
             });
             for (index, (value, key)) in values.iter().zip(keys).enumerate() {

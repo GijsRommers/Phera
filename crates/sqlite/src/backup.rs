@@ -20,7 +20,7 @@ impl Drop for Snapshot {
     fn drop(&mut self) {
         if let Some(file) = self.0.take() {
             // Cancellation can drop the transfer on a PHP worker. Unlink off that worker.
-            tokio::task::spawn_blocking(move || drop(file));
+            crate::trip::run(move || drop(file));
         }
     }
 }

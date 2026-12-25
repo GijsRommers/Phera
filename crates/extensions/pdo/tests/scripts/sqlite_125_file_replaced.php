@@ -1,0 +1,24 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+fill($p, 3);
+$p = null;
+$p = db();
+t(fn() => $p->query('SELECT count(*) FROM t')->fetchColumn());
+$p = null;
+unlink($F);
+$p = db();
+t(fn() => $p->query('SELECT count(*) FROM t'));
+$p->exec('CREATE TABLE t(only)');
+$p = null;
+$p = db();
+t(fn() => $p->query('SELECT * FROM t')->columnCount());
+$q = db();
+$q->exec('DROP TABLE t');
+$q = null;
+t(fn() => $p->query('SELECT * FROM t'));
+$p = null;
+$p = db();
+t(fn() => $p->prepare('SELECT * FROM t'));
+clearstatcache();
+foreach(['-wal', '-shm', '-journal'] as $x) var_dump(file_exists($F.$x));

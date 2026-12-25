@@ -587,6 +587,35 @@ impl Context for Vm {
         self.create_linked_object(class, properties)
     }
 
+    fn create_row_object(
+        &mut self,
+        name: &str,
+        row: &mut dyn Iterator<Item = (phera_value::ArrayKey, Value)>,
+    ) -> NativeResult {
+        let class = self.factory_class(name)?;
+        self.create_row(class, row)
+    }
+
+    fn fill_row_object(
+        &mut self,
+        object: &phera_value::Object,
+        row: &mut dyn Iterator<Item = (phera_value::ArrayKey, Value)>,
+    ) -> Result<(), NativeError> {
+        let class = self
+            .classes
+            .for_object(object)
+            .ok_or_else(|| internal_error!("row object class"))?;
+        self.fill_row(&class, object, row)
+    }
+
+    fn has_constructor(&self, object: &phera_value::Object) -> bool {
+        object
+            .class
+            .as_any()
+            .downcast_ref::<crate::classes::Class>()
+            .is_none_or(|class| class.constructor.is_some())
+    }
+
     fn load_callback<'a>(
         &'a mut self,
         callable: &'a Value,
@@ -1252,23 +1281,7 @@ impl Vm {
         class: std::rc::Rc<crate::classes::Class>,
         properties: phera_value::PhpArray,
     ) -> NativeResult {
-        let object = if let Some(template) = self.classes.template(&class).cloned() {
-            self.classes
-                .allocate_with_properties(class.clone(), template)
-        } else {
-            let object = self.classes.allocate(class.clone());
-            for property in &class.defaults {
-                if property.initialized {
-                    let value = if let Some(initializer) = &property.initializer {
-                        self.evaluate_initializer(initializer, &property.declaring)?
-                    } else {
-                        property.value.clone()
-                    };
-                    object.set(property.key.clone(), value);
-                }
-            }
-            object
-        };
+        let object = self.allocate_linked_object(&class)?;
         if !properties.is_empty() {
             object.update(|storage| {
                 if storage.is_empty() {
@@ -1287,6 +1300,31 @@ impl Vm {
             self.initialize_throwable(&object, crate::exceptions::TraceOrigin::Construction)?;
         }
         Ok(Value::Object(object))
+    }
+
+    /// An object with the default values of its class.
+    pub(crate) fn allocate_linked_object(
+        &mut self,
+        class: &std::rc::Rc<crate::classes::Class>,
+    ) -> Result<std::rc::Rc<phera_value::Object>, NativeError> {
+        if let Some(template) = self.classes.template(class).cloned() {
+            Ok(self
+                .classes
+                .allocate_with_properties(class.clone(), template))
+        } else {
+            let object = self.classes.allocate(class.clone());
+            for property in &class.defaults {
+                if property.initialized {
+                    let value = if let Some(initializer) = &property.initializer {
+                        self.evaluate_initializer(initializer, &property.declaring)?
+                    } else {
+                        property.value.clone()
+                    };
+                    object.set(property.key.clone(), value);
+                }
+            }
+            Ok(object)
+        }
     }
 
     /// Native values are consumed directly into the same slots as PHP Send instructions.

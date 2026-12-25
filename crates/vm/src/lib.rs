@@ -189,6 +189,7 @@ mod references;
 mod reflection;
 mod request_callbacks;
 mod request_end;
+mod row_objects;
 mod scope_intrinsics;
 mod sensitive_parameters;
 mod serialization;

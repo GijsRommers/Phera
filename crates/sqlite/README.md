@@ -14,26 +14,48 @@ SQLite's file format with SQLite's locking and SQL. The crate itself has no
 ## Threads
 
 SQLite has no network protocol to wait on asynchronously: every call does file
-I/O and may wait for a lock. So each open database owns an OS thread with a
-current-thread Tokio runtime, and the connection and all its statements live
-there. Opening, preparing, stepping, resetting, finalizing, closing, busy
-waits, backup and restore all run on it. A PHP worker sends owned commands
-and awaits the answer, so it serves other requests meanwhile; even creating
-the thread and deleting a backup snapshot happen on Tokio's blocking pool.
+I/O and may wait for a lock. Most calls take a few microseconds, though, which
+is less than it costs to hand them to another thread. So the connection lives
+on the PHP worker, and travels when a call could take long:
+
+```php
+$s = $pdo->query('SELECT * FROM users WHERE id = 1'); // on the worker
+$pdo->query('SELECT * FROM log ORDER BY text');       // stopped after 1 ms, again on a thread
+$pdo->exec('DELETE FROM log');                        // on a thread
+```
+
+| On the worker | Until |
+| --- | --- |
+| Opening a connection that was parked, and compiling | |
+| `SELECT` and other reading statements | 1 ms, or a lock that someone else has |
+| `INSERT`, `UPDATE` and `DELETE` of a few rows, inside a transaction or in memory | SQLite would write pages to the disk before the commit |
+| `BEGIN`; `COMMIT` and `ROLLBACK` of nothing or in memory | |
+
+Everything else goes with the connection to a thread of a pool, and comes back
+with the answer: a commit that waits for the disk, a statement that walks over
+a table to write, a wait for a lock, `VACUUM`, pragmas, backups. The worker
+serves other requests meanwhile. A text that once took long starts on a thread
+the next time.
+
+SQLite can only stop a statement that reads, and a cursor cannot change
+threads. A query that is stopped therefore starts again on the thread and
+passes the rows that it gave before. It finds the same ones: there is a read
+transaction around the move, and a statement with `random()` or the time in it
+does not start on the worker. `src/engine.rs` has the rules, and
+`src/shape.rs` reads from SQLite's own program whether a statement that writes
+has a loop.
 
 A statement keeps a live cursor between fetches, as in PHP, which holds
-SQLite's read locks until the last row or a reset. Dropping the last handle
-of a statement finalizes it before the database's next command; closing the
-database waits for that.
+SQLite's read locks until the last row or a reset. If it was moved, the
+connection stays on that thread until the cursor ends.
 
-Each session has exclusive use of its thread and handle. On Unix an idle
-worker can retain a clean file connection for up to five seconds. It first
-finalizes all statements and checks for unfinished transactions. Only
-read-only query forms qualify. Calls that can change session state, explicit
-close, memory databases, SQLite URIs and shared-cache connections opt out.
-The next open checks the filename, flags, device, inode, timestamps and size.
-SQLite takes its usual locks on each query. The last user of a WAL database
-also closes any parked readers so SQLite can checkpoint and remove sidecars.
+On Unix an idle worker can retain a clean file connection for up to five
+seconds, with its compiled statements. Calls that can change session state,
+explicit close, memory databases, SQLite URIs and shared-cache connections opt
+out. The next open checks the filename, flags, device, inode, timestamps and
+size. SQLite takes its usual locks on each query. The last user of a WAL
+database also closes any parked readers so SQLite can checkpoint and remove
+sidecars.
 
 ## Build options
 
@@ -52,8 +74,8 @@ PHP's builds do.
 
 - **PHP callbacks in SQL**: `createFunction`, `createAggregate`,
   `createCollation`, `setAuthorizer` and the old `sqliteCreate*` methods.
-  SQLite calls a callback synchronously on the database's thread, while PHP
-  values live on the worker; it needs the worker to answer callback requests
+  SQLite calls a callback in the middle of a query, which can run on another
+  thread than the PHP values; it needs the worker to answer callback requests
   while its query waits, including callbacks that use the same database.
 - **Blob streams**: `openBlob` in PDO and SQLite3 (Phera has no PHP stream
   resources yet). BLOB values as strings work.

@@ -1,0 +1,20 @@
+<?php
+require __DIR__ . '/sqlite_helpers.inc';
+$p = db();
+$s = $p->prepare('SELECT ?,?');
+t(fn() => $s->execute([1]));
+t(fn() => $s->fetch(PDO::FETCH_NUM));
+t(fn() => $s->execute([1, 2, 3]));
+t(fn() => $s->execute([5 => 1]));
+t(fn() => $s->execute(['x' => 1]));
+t(fn() => $s->fetch(PDO::FETCH_NUM));
+$s = $p->prepare('SELECT :a, :a, :b');
+t(fn() => $s->execute(['a' => 1]));
+t(fn() => $s->fetch(PDO::FETCH_NUM));
+t(fn() => $s->execute([':a' => 1, 'b' => 2]));
+t(fn() => $s->fetch(PDO::FETCH_NUM));
+$s = $p->prepare('SELECT ?2, ?1');
+t(fn() => $s->execute(['x', 'y']));
+t(fn() => $s->fetch(PDO::FETCH_NUM));
+t(fn() => $s->execute(['z']));
+t(fn() => $s->fetch(PDO::FETCH_NUM));

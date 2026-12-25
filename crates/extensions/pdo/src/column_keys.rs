@@ -136,7 +136,7 @@ impl Naming {
             (Metadata::Mysql(mysql), true) => {
                 Cow::Owned(format!("{}.{}", mysql.table_str(), column.name))
             }
-            _ => Cow::Borrowed(column.name.as_str()),
+            _ => Cow::Borrowed(&*column.name),
         };
         match self.case {
             ColumnCase::Natural => {}
@@ -155,8 +155,9 @@ mod tests {
     use crate::metadata::PostgresColumn;
     use phera_extension_api::Value;
     use phera_extension_api::testing::TestContext;
+    use std::sync::Arc;
 
-    fn col(name: impl Into<String>) -> Column {
+    fn col(name: impl Into<Arc<str>>) -> Column {
         Column {
             name: name.into(),
             metadata: Metadata::Postgres(PostgresColumn {

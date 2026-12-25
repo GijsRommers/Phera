@@ -11,7 +11,7 @@ use crate::metadata::{Metadata, PostgresColumn};
 
 pub(super) fn column(field: Field) -> Column {
     Column {
-        name: field.name,
+        name: field.name.into(),
         metadata: Metadata::Postgres(PostgresColumn {
             oid: field.oid,
             table_oid: field.table,

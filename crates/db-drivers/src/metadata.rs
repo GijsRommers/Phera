@@ -1,10 +1,19 @@
 //! Result column information such as the type exposed by pg_field_type().
 
+use std::sync::Arc;
+
 #[derive(Clone, Debug)]
 pub enum Metadata {
     Postgres(PostgresColumn),
     Mysql(mysql_async::Column),
-    Sqlite(phera_sqlite::Column, i64),
+    Sqlite(SqliteColumn),
+}
+
+/// Which column of a SQLite result it is.
+#[derive(Clone, Debug)]
+pub struct SqliteColumn {
+    pub columns: Arc<[phera_sqlite::Column]>,
+    pub index: usize,
 }
 
 /// What PostgreSQL tells about a result column.

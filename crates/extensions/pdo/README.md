@@ -18,9 +18,10 @@ Every database wait is asynchronous: while one request waits for its query,
 its worker thread runs other requests. The drivers sit behind one interface,
 `src/drivers/mod.rs`, which also says what adding a driver takes.
 
-SQLite differs in two ways, described in `src/drivers/sqlite/mod.rs`: its
-calls block, so each database runs on a thread of its own and a statement
-streams its rows from a live cursor there; and its handles are never pooled.
+SQLite differs in two ways, described in `crates/sqlite/README.md`: its calls
+block, so what could take long goes with the connection to another thread and
+the rest runs on the worker, where a statement streams its rows from a live
+cursor; and its handles are not in the pool below.
 `Pdo\Sqlite` and the SQLite attributes are there; what SQLite does not have
 yet (SQL callbacks, blob streams) is listed in `crates/sqlite/README.md`.
 
@@ -109,9 +110,8 @@ the first NUL.
 
 These throw a PDOException that says "... is not supported yet":
 
-- Fetching into a class other than stdClass (`FETCH_CLASS`, `FETCH_INTO`,
-  `fetchObject('Foo')`), `FETCH_LAZY`, `FETCH_BOUND`, `FETCH_FUNC`,
-  scrollable cursors, `bindColumn`, `nextRowset`,
+- `FETCH_INTO`, `FETCH_LAZY`, `FETCH_BOUND`, `FETCH_FUNC`, the flags of
+  `FETCH_CLASS` other than `FETCH_PROPS_LATE`, scrollable cursors, `bindColumn`, `nextRowset`,
   `debugDumpParams` and the statement attributes.
 - LOB parameters and streams: `PARAM_LOB`, PostgreSQL `bytea`, output
   parameters, the `pgsqlCopy*` methods, statement driver options.
@@ -127,6 +127,8 @@ otherwise allow the server to request files from the application host.
 
 ## Differences from PHP 8.5
 
+- `FETCH_CLASS` and `fetchObject()` set a column that the class does not
+  declare without its `__set()`, and a property with hooks without its `set`.
 - PDO PostgreSQL emulation treats the entire nested comment `/* a /* ? */ :v */`
   as a comment. Binding `:v` for that text returns `HY093`. PHP 8.5 can treat
   `:v` as a placeholder because its scanner stops at the inner `*/`.

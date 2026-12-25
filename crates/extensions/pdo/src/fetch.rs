@@ -13,8 +13,8 @@ use crate::constants::{
     FETCH_ASSOC, FETCH_BOTH, FETCH_CLASS, FETCH_COLUMN, FETCH_DEFAULT, FETCH_KEY_PAIR, FETCH_NAMED,
     FETCH_NUM, FETCH_OBJ,
 };
-use crate::errors::unsupported;
-use crate::statement::{Statement, state};
+use crate::errors::{DbError, ErrorMode, ErrorState, PdoError, unsupported};
+use crate::statement::{NextRow, Statement, state};
 
 #[derive(Clone, Copy)]
 pub struct ValueOptions {
@@ -103,9 +103,14 @@ pub fn convert(
             .and_then(|value| stringify(context, value, attributes));
     }
     if matches!(mode, FetchMode::KeyPair) {
-        return Err(NativeError::value_error(
-            "PDO::FETCH_KEY_PAIR is only valid for fetchAll()",
-        ));
+        let (Some(key), Some(value)) = (row.next(), row.next()) else {
+            return Err(NativeError::error("a pair has two columns"));
+        };
+        let key = stringify(context, key, attributes)?;
+        let key = group_key(context, &key)?;
+        let mut pair = PhpArray::with_capacity(1);
+        pair.insert(key, stringify(context, value, attributes)?);
+        return Ok(Value::from(pair));
     }
     let keys = layout.keys;
     if layout.distinct
@@ -208,7 +213,12 @@ pub fn fetch(
     }
     let state = state(this)?;
     let mut statement = state.borrow_mut();
-    let mode = FetchMode::parse(args::int(arguments, 0).unwrap_or(0), statement.fetch)?;
+    let number = args::int(arguments, 0).unwrap_or(0);
+    let mode = match FetchMode::parse(number, statement.fetch)? {
+        // PHP makes pairs only for who asks here.
+        FetchMode::KeyPair if number == FETCH_DEFAULT => FetchMode::Assoc,
+        mode => mode,
+    };
     let column = statement.column;
     next(context, &mut statement, mode, column)
 }
@@ -220,16 +230,56 @@ pub fn column(
 ) -> NativeResult {
     let state = state(this)?;
     let mut statement = state.borrow_mut();
-    if statement.cursor >= statement.rows.values.len() {
+    if !statement.has_row() {
         return Ok(Value::Bool(false));
     }
     let Ok(column) = usize::try_from(args::int(arguments, 0).unwrap_or(0)) else {
-        statement.cursor += 1;
+        // PHP has read the row by then.
+        next(context, &mut statement, FetchMode::Num, 0)?;
         return Err(NativeError::value_error(
             "Column index must be greater than or equal to 0",
         ));
     };
     next(context, &mut statement, FetchMode::Column, column)
+}
+
+/// The error of PDO itself, without a message.
+fn general_error() -> DbError {
+    DbError {
+        state: "HY000".into(),
+        code: None,
+        detail: String::new(),
+    }
+}
+
+/// PHP warns of this mistake in the silent mode as well.
+pub fn not_a_pair(
+    context: &mut dyn Context,
+    statement: &mut Statement,
+    method: &str,
+) -> NativeResult {
+    statement.error = ErrorState::Failed(general_error());
+    let error = DbError {
+        detail: "PDO::FETCH_KEY_PAIR fetch mode requires the result set to contain exactly \
+                 2 columns."
+            .into(),
+        ..general_error()
+    };
+    let mode = statement.connection.attributes.borrow().errors;
+    match mode {
+        ErrorMode::Exception => error.report(context, mode, method),
+        ErrorMode::Silent => error.report(context, ErrorMode::Warning, method),
+        ErrorMode::Warning => {
+            error.report(context, mode, method)?;
+            // PHP looks at the statement's error once more.
+            general_error().report(context, mode, method)
+        }
+    }
+}
+
+pub fn group_key(context: &mut dyn Context, value: &Value) -> Result<ArrayKey, NativeError> {
+    let text = to_php_string(value, context.diagnostics())?;
+    Ok(ArrayKey::from_value(&Value::String(text))?)
 }
 
 fn next(
@@ -238,31 +288,32 @@ fn next(
     mode: FetchMode,
     column: usize,
 ) -> NativeResult {
+    if matches!(mode, FetchMode::KeyPair)
+        && statement.rows.columns.len() != 2
+        && statement.has_row()
+    {
+        next(context, statement, FetchMode::Num, 0)?;
+        return not_a_pair(context, statement, "PDOStatement::fetch");
+    }
     let Statement {
         rows,
         keys,
         cursor,
         connection,
+        sqlite_batch,
+        sqlite_row,
         ..
     } = statement;
-    let Some(row) = rows.values.get_mut(*cursor) else {
+    let Some(row) = NextRow::take(&mut rows.values, cursor, sqlite_batch, sqlite_row) else {
         return Ok(Value::Bool(false));
     };
-    *cursor += 1;
     let attributes = ValueOptions::from(&*connection.attributes.borrow());
     let keys = if mode.uses_names() {
         keys.get(&rows.columns)
     } else {
         Layout::default()
     };
-    convert(
-        context,
-        row.iter_mut().map(std::mem::take),
-        keys,
-        mode,
-        column,
-        attributes,
-    )
+    convert(context, row, keys, mode, column, attributes)
 }
 
 pub async fn set_mode(
