@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use phera_extension_api::{Context, Object};
 use rusqlite::Connection;
 
 use crate::compiled::{Compiled, Held};
@@ -16,9 +17,8 @@ use crate::tokens::{Kind, tokens};
 use crate::walk::{Bound, Outcome, Walked, Want};
 use crate::{Batch, Cell, CellRef, Description, Error, Execution, Values};
 
-/// How long a worker waits for the cursor of a statement that went away. Only
-/// the commit of `INSERT ... RETURNING` can take longer, when it waits for a
-/// lock that perhaps another request of this worker has.
+/// How long a program that is not PHP waits for the cursor of a statement that
+/// went away. Only the commit of `INSERT ... RETURNING` can take longer.
 const PATIENCE: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
@@ -66,6 +66,12 @@ impl Statement {
                 compiled,
             }),
         }
+    }
+
+    /// See `Database::work_for`.
+    #[inline]
+    pub fn work_for(&self, context: &mut dyn Context, object: &Object) {
+        self.inner.local.work_for(context, object);
     }
 
     pub fn busy(&self) -> bool {
@@ -448,7 +454,8 @@ impl Drop for Inner {
             && let Some(closing) = self.local.close_cursor(self.key)
             && closing.is_next
         {
-            closing.trip.block_until(Some(Instant::now() + PATIENCE));
+            let end = Instant::now() + PATIENCE;
+            self.local.wait_for(closing.trip, Some(end));
         }
     }
 }

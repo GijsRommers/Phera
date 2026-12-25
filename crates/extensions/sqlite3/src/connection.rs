@@ -48,6 +48,7 @@ pub fn open<'a>(
                 };
                 NativeError::throw("Exception", format!("Unable to open database: {message}"))
             })?;
+        database.work_for(context, &object);
         let session = previous.unwrap_or_else(|| {
             Rc::new(Session {
                 database: RefCell::new(None),

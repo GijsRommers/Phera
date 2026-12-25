@@ -3802,6 +3802,8 @@ name = "phera-sqlite"
 version = "0.1.0"
 dependencies = [
  "foldhash",
+ "phera-extension-api",
+ "phera-value",
  "rusqlite",
  "tempfile",
  "tokio",

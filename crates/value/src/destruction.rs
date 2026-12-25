@@ -45,6 +45,8 @@
 //! PHP frees what is left after it has run the destructors.
 
 use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::pin::Pin;
 use std::rc::Rc;
 
 use crate::array::PhpArray;
@@ -71,6 +73,8 @@ pub enum Destruction {
 pub enum Doomed {
     Object(Rc<Object>),
     Resource(Box<ReleasedResource>),
+    /// The script goes on when this is done.
+    Wait(Wait),
     /// The id of an object freed while what it held still waited for its
     /// destructor; see [`DeferredId`].
     Id(DeferredId),
@@ -80,6 +84,16 @@ pub enum Doomed {
     /// The rest of a release that stopped at the object before it in the
     /// queue; see [`Unreleased`].
     Rest(Unreleased),
+}
+
+/// What a release started outside PHP, such as the commit of
+/// `INSERT ... RETURNING` at the end of its cursor.
+pub struct Wait(pub Pin<Box<dyn Future<Output = ()>>>);
+
+impl fmt::Debug for Wait {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Wait")
+    }
 }
 
 /// Values that are still to be released, the next one last.
@@ -352,8 +366,9 @@ impl ObjectIds {
         self.doomed.holds_released()
     }
 
-    /// Counts a live generator that has a `finally` block: its release has
-    /// work for the interpreter, as one of an object with a destructor.
+    /// Counts a value whose release has work for the interpreter, as one of
+    /// an object with a destructor: a generator that has a `finally` block, or
+    /// a database cursor that is on a thread.
     pub fn expect_close(&self) {
         self.doomed.due.set(self.doomed.due.get() + 1);
     }
@@ -367,6 +382,14 @@ impl ObjectIds {
     pub fn close_generator(&self) {
         if !self.doomed.closed.get() {
             self.doomed.push(Doomed::Generator);
+        }
+    }
+
+    /// Lets the interpreter wait for `work` before the next instruction. A
+    /// request that is over does not.
+    pub fn wait_for(&self, work: impl Future<Output = ()> + 'static) {
+        if !self.doomed.closed.get() {
+            self.doomed.push(Doomed::Wait(Wait(Box::pin(work))));
         }
     }
 
