@@ -308,6 +308,22 @@ impl Frame {
         self.flags.0 & FrameFlags::FAST_RETURN != 0
     }
 
+    /// Whether returning from this frame only hands over the result and
+    /// empties its registers: PHP code called it, nothing is kept beside
+    /// it, and it is no constructor, whose result is its `$this`.
+    #[inline(always)]
+    pub(crate) fn returns_plainly(&self) -> bool {
+        let beside = FrameFlags::CALLBACK | FrameFlags::EXTRAS | FrameFlags::ITERATORS;
+        self.flags.0 & beside == 0 && self.kind() != CallKind::Constructor
+    }
+
+    /// Where the result of a frame that [`Self::returns_plainly`] goes.
+    #[inline(always)]
+    pub(crate) fn result_register(&self) -> Reg {
+        debug_assert!(self.returns_plainly());
+        self.destination
+    }
+
     /// Whether the side table holds state for this frame.
     #[inline]
     pub(crate) fn has_extras(&self) -> bool {

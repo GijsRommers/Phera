@@ -465,7 +465,12 @@ fn ordinary_name(name: &str) -> &str {
 /// them apart by where they start).
 #[inline]
 pub(crate) fn php_window(code: &CodeTable, function: FunctionIndex) -> usize {
-    let facts = code.facts(function);
+    window_of(code.facts(function))
+}
+
+/// [`php_window`] of a function whose facts are at hand.
+#[inline(always)]
+pub(crate) fn window_of(facts: &crate::function_facts::FunctionFacts) -> usize {
     (facts.registers.max(facts.parameters) as usize).max(1)
 }
 
