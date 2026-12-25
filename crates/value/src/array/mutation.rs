@@ -58,14 +58,17 @@ impl DistinctEntries {
 
 impl PhpArray {
     /// Appends keys present only in `source`, in that array's iteration order.
-    /// Each key is probed once, and neither key nor value is cloned when the
-    /// key is already here.
+    /// Probe each key once. Only references need separation before insertion.
     pub fn merge_missing(&mut self, source: &Self) {
         match &source.storage {
             Storage::List(slots) => {
                 let start = source.list_start;
                 for (position, slot) in slots.iter().enumerate() {
                     if let Some(value) = slot {
+                        let value = match value {
+                            Value::Reference(_) => &source.copy_element(value),
+                            _ => value,
+                        };
                         self.insert_int_if_absent(list_key(start, position), value);
                     }
                 }
@@ -73,6 +76,10 @@ impl PhpArray {
             Storage::Map(map) => {
                 for entry in &map.entries {
                     if let Some(value) = &entry.value {
+                        let value = match value {
+                            Value::Reference(_) => &source.copy_element(value),
+                            _ => value,
+                        };
                         self.insert_if_absent(&entry.key, value);
                     }
                 }
@@ -351,7 +358,7 @@ impl PhpArray {
     /// Negative keys count too, as in PHP 8.3 and later: after `[-5 => 1]`,
     /// `$a[]` uses -4.
     #[inline]
-    fn note_int_key(&mut self, key: i64) {
+    pub(super) fn note_int_key(&mut self, key: i64) {
         if !self.has_next_free || key >= self.next_free {
             self.set_next_free(key.saturating_add(1));
         }
