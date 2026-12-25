@@ -1,6 +1,10 @@
 //! Iterator state uses compiler-assigned dense slots rather than hashing IDs.
 
-use crate::calls::frame::IteratorState;
+use std::rc::Rc;
+
+use phera_value::PhpArray;
+
+use crate::calls::frame::{IteratorState, Walked};
 
 /// The `foreach` loops a frame has running, by the slot the compiler gave
 /// each loop.
@@ -9,7 +13,7 @@ use crate::calls::frame::IteratorState;
 /// a function with many loops they outnumber the loops most frames run.
 /// `occupied` says which hold a loop, one bit per slot, so that a return
 /// asks "any loop running?" with one comparison and clears only the slots
-/// that hold one, instead of walking every slot (96 bytes each).
+/// that hold one, instead of walking every slot.
 pub(crate) struct Iterators {
     /// A boxed slice, not a `Vec`, so that with `occupied` the table is as
     /// small as a `Vec` alone: a generator moves its frame's side table on
@@ -63,7 +67,7 @@ impl Iterators {
         self.slots
             .iter()
             .flatten()
-            .all(|state| state.traversal.is_none() && state.property_hooks.is_none())
+            .all(|state| !matches!(state.walked, Walked::Traversal { .. } | Walked::Hooks(_)))
     }
 
     /// Return releases every iterator owner without freeing its backing storage.
@@ -92,18 +96,14 @@ impl Iterators {
             return;
         };
         for state in self.slots.iter_mut().flatten() {
-            let Some(source) = &state.source else {
-                continue;
-            };
-            let Ok(phera_bytecode::PathBase::Register(register)) = source.base() else {
+            let Walked::Reference(register) = state.walked else {
                 continue;
             };
             if let Some(Some(phera_value::Value::Reference(reference))) =
                 slots.get(register.index()).as_deref()
                 && std::rc::Rc::ptr_eq(subject, reference)
             {
-                state.started = false;
-                state.position = None;
+                state.next = 0;
             }
         }
     }
@@ -123,22 +123,36 @@ impl Iterators {
         self.slots.get(index as usize).is_none_or(Option::is_none)
     }
 
+    /// Starts a by-value loop over `array` in a slot that holds no loop;
+    /// `false`, with nothing changed, when it holds one.
+    #[inline(always)]
+    pub(crate) fn start_array(&mut self, index: u16, array: &Rc<PhpArray>) -> bool {
+        let index = usize::from(index);
+        if self.slots.len() <= index {
+            self.grow(index + 1);
+        }
+        let Some(slot @ None) = self.slots.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(IteratorState::over_array(array.clone()));
+        self.occupied |= bit(index);
+        true
+    }
+
     /// Ends a by-value loop over an array (or an empty slot): `Some` with
     /// what the slot held. `None`, leaving it in place, for the state of a
     /// by-reference loop or of an object's own iteration, which need more
     /// to end.
+    #[inline(always)]
     pub(crate) fn take_by_value(&mut self, index: u16) -> Option<Option<IteratorState>> {
         let Some(slot) = self.slots.get_mut(index as usize) else {
             return Some(None);
         };
         match slot {
-            Some(state)
-                if state.source.is_some()
-                    || state.traversal.is_some()
-                    || state.property_hooks.is_some() =>
-            {
-                None
-            }
+            Some(IteratorState {
+                walked: Walked::Reference(_) | Walked::Traversal { .. } | Walked::Hooks(_),
+                ..
+            }) => None,
             _ => {
                 let taken = slot.take();
                 self.vacate(index as usize);
@@ -188,6 +202,7 @@ impl Iterators {
     }
 
     /// Borrow a snapshot cursor in place instead of moving the whole state per element.
+    #[inline(always)]
     pub(crate) fn get_mut(&mut self, index: u16) -> Option<&mut IteratorState> {
         self.slots.get_mut(index as usize)?.as_mut()
     }
@@ -202,21 +217,24 @@ impl crate::snapshot::ForkCopy for Iterators {
             .iter()
             .map(|slot| {
                 let state = slot.as_ref()?;
-                if state.traversal.is_some() || state.property_hooks.is_some() {
-                    fork.refuse_state(
-                        "foreach",
-                        "Phera\\snapshot() was called inside a foreach over an object",
-                    );
-                }
-                Some(crate::calls::frame::IteratorState {
-                    snapshot: state.snapshot.fork_copy(fork),
-                    traversal: None,
-                    traversal_mode: state.traversal_mode,
-                    property_hooks: None,
-                    source: state.source.clone(),
-                    position: state.position,
-                    started: state.started,
-                    bulk_resume: state.bulk_resume,
+                let walked = match &state.walked {
+                    Walked::Array { array, bulk_resume } => Walked::Array {
+                        array: array.fork_copy(fork),
+                        bulk_resume: *bulk_resume,
+                    },
+                    Walked::Reference(register) => Walked::Reference(*register),
+                    Walked::Nothing => Walked::Nothing,
+                    Walked::Traversal { .. } | Walked::Hooks(_) => {
+                        fork.refuse_state(
+                            "foreach",
+                            "Phera\\snapshot() was called inside a foreach over an object",
+                        );
+                        Walked::Nothing
+                    }
+                };
+                Some(IteratorState {
+                    walked,
+                    next: state.next,
                 })
             })
             .collect();

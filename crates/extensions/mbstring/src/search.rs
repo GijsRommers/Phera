@@ -16,7 +16,7 @@ use std::borrow::Cow;
 
 use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
     args,
 };
 
@@ -26,15 +26,15 @@ use crate::text;
 use crate::unicode::{self, Case};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync("mb_strpos", POSITION, mb_strpos));
-    registry.function(FunctionEntry::sync("mb_strrpos", POSITION, mb_strrpos));
-    registry.function(FunctionEntry::sync("mb_stripos", POSITION, mb_stripos));
-    registry.function(FunctionEntry::sync("mb_strripos", POSITION, mb_strripos));
-    registry.function(FunctionEntry::sync("mb_strstr", PORTION, mb_strstr));
-    registry.function(FunctionEntry::sync("mb_strrchr", PORTION, mb_strrchr));
-    registry.function(FunctionEntry::sync("mb_stristr", PORTION, mb_stristr));
-    registry.function(FunctionEntry::sync("mb_strrichr", PORTION, mb_strrichr));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean("mb_strpos", POSITION, mb_strpos));
+    registry.function(FunctionEntry::lean("mb_strrpos", POSITION, mb_strrpos));
+    registry.function(FunctionEntry::lean("mb_stripos", POSITION, mb_stripos));
+    registry.function(FunctionEntry::lean("mb_strripos", POSITION, mb_strripos));
+    registry.function(FunctionEntry::lean("mb_strstr", PORTION, mb_strstr));
+    registry.function(FunctionEntry::lean("mb_strrchr", PORTION, mb_strrchr));
+    registry.function(FunctionEntry::lean("mb_stristr", PORTION, mb_stristr));
+    registry.function(FunctionEntry::lean("mb_strrichr", PORTION, mb_strrichr));
+    registry.function(FunctionEntry::lean(
         "mb_substr_count",
         MB_SUBSTR_COUNT,
         mb_substr_count,
@@ -70,26 +70,26 @@ const POSITION: &[Param] = &[
 ];
 
 /// `mb_strpos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false`
-fn mb_strpos(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strpos(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     position(ctx, a, "mb_strpos", Search::First)
 }
 
 /// `mb_strrpos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false`
-fn mb_strrpos(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strrpos(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     position(ctx, a, "mb_strrpos", Search::Last)
 }
 
 /// `mb_stripos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false`
-fn mb_stripos(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_stripos(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     position(ctx, a, "mb_stripos", Search::FirstFolded)
 }
 
 /// `mb_strripos(string $haystack, string $needle, int $offset = 0, ?string $encoding = null): int|false`
-fn mb_strripos(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strripos(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     position(ctx, a, "mb_strripos", Search::LastFolded)
 }
 
-fn position(ctx: &mut dyn Context, a: &[Value], function: &str, search: Search) -> NativeResult {
+fn position(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, search: Search) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, function)?;
     let offset = args::int(a, 2).unwrap_or(0);
     let found = if encoding == Encoding::Utf8 && matches!(search, Search::First) {
@@ -151,27 +151,27 @@ const PORTION: &[Param] = &[
 ];
 
 /// `mb_strstr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false`
-fn mb_strstr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strstr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     portion(ctx, a, "mb_strstr", Search::First)
 }
 
 /// `mb_strrchr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false`
-fn mb_strrchr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strrchr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     portion(ctx, a, "mb_strrchr", Search::Last)
 }
 
 /// `mb_stristr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false`
-fn mb_stristr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_stristr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     portion(ctx, a, "mb_stristr", Search::FirstFolded)
 }
 
 /// `mb_strrichr(string $haystack, string $needle, bool $before_needle = false, ?string $encoding = null): string|false`
-fn mb_strrichr(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strrichr(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     portion(ctx, a, "mb_strrichr", Search::LastFolded)
 }
 
 /// The haystack from the needle on, or before it.
-fn portion(ctx: &mut dyn Context, a: &[Value], function: &str, search: Search) -> NativeResult {
+fn portion(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, search: Search) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, function)?;
     let haystack = args::bytes(a, 0);
     let ascii = encoding == Encoding::Utf8 && both_ascii(a);
@@ -196,7 +196,7 @@ const MB_SUBSTR_COUNT: &[Param] = &[HAYSTACK, NEEDLE, crate::ENCODING];
 
 /// `mb_substr_count(string $haystack, string $needle, ?string $encoding = null): int`:
 /// matches do not overlap.
-fn mb_substr_count(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_substr_count(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let (haystack, encoding) = text::decode_argument(ctx, a, 2, "mb_substr_count")?;
     let needle = decode(args::bytes(a, 1), encoding);
     if needle.is_empty() {

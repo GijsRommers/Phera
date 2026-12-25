@@ -1,9 +1,7 @@
 //! Backslash escapes: `addslashes("O'Reilly")` is `"O\'Reilly"`,
 //! `stripcslashes('\x41\n')` is `"A"` and a line break.
 
-use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args,
-};
+use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
 
 use super::buffer;
 use super::trim::character_mask;
@@ -131,7 +129,7 @@ fn quotemeta(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 /// addcslashes("foo[bar]", "A..Z"); // "foo[bar]"
 /// addcslashes("a\tb\x01", "\0..\37"); // 'a\tb\001'
 /// ```
-const ADDCSLASHES: FunctionEntry = FunctionEntry::sync(
+const ADDCSLASHES: FunctionEntry = FunctionEntry::lean(
     "addcslashes",
     &[
         Param::new("string", ParamType::String),
@@ -140,7 +138,7 @@ const ADDCSLASHES: FunctionEntry = FunctionEntry::sync(
     addcslashes,
 );
 
-fn addcslashes(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn addcslashes(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
     // PHP returns an empty string before reading the list, so a bad range
     // in it does not warn.

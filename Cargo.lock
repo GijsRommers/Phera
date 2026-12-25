@@ -3511,6 +3511,7 @@ dependencies = [
  "phera-dotenv",
  "phera-extension-api",
  "rustix",
+ "smallvec",
  "sysinfo",
  "tokio",
 ]

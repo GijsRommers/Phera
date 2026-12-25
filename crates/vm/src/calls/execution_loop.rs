@@ -25,7 +25,7 @@ use phera_value::Value;
 
 use crate::Vm;
 use crate::calls::call_stack::CallStack;
-use crate::calls::frame::Frame;
+use crate::calls::frame::{Frame, Walked};
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{Registers, WINDOW};
 use crate::classes::ClassTable;
@@ -43,6 +43,15 @@ use crate::unit_caches::{PropSite, SiteRecord};
 /// millisecond, which is still far shorter than anyone waiting for a response
 /// can notice.
 pub(crate) const YIELD_AFTER_STEPS: usize = 65_536;
+
+/// After this many backward jumps the interpreter asks whether Tier 2 can
+/// take over the running loop. A function that Tier 2 runs only in part
+/// (`FastCandidate::Mixed`) comes back to the interpreter for what Tier 2
+/// lacks, such as a built-in, and its next loop may be a hot one again.
+/// Each time that Tier 2 cannot, the distance doubles, up to
+/// [`TIER_TWO_AT_MOST`].
+const TIER_TWO_AFTER_STEPS: usize = 64;
+const TIER_TWO_AT_MOST: usize = 4096;
 
 /// Why the async shell got control back.
 pub(crate) enum BatchExit {
@@ -135,6 +144,8 @@ pub(crate) struct Machine<'a> {
     pub(super) fast_stack: &'a mut Option<Box<crate::fast_tier::FastStack>>,
     /// Loop rounds and calls since the last hand-over.
     pub(crate) work: usize,
+    /// How much more work until the loop asks for Tier 2 again.
+    tier_two_after: usize,
     /// The next AOT 2.0 body is interpreted: the VM did not enter it.
     skip_aot2: bool,
     /// Instructions run, for `Vm::executed_instructions`: counted by the
@@ -158,8 +169,9 @@ pub(crate) struct Machine<'a> {
     /// `global $name`.
     pub(super) globals: &'a crate::globals::Globals,
     pub(super) static_variables: &'a crate::static_variables::StaticVariables,
-    /// The constant table's epoch: which cached constant reads still hold.
-    pub(crate) constant_epoch: u64,
+    /// The request's constants; the table's epoch says which cached constant
+    /// reads still hold.
+    pub(crate) constants: &'a crate::constant_table::ConstantTable,
     /// Borrowed lazily only when `Assign` targets an actual PHP reference,
     /// avoiding a `RefCell::borrow()` on every `run_batch_loop` iteration.
     pub(super) property_references:
@@ -313,7 +325,6 @@ impl Vm {
         // loop for a callback or an attribute (see `Vm::strict_types`).
         let lean = self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php;
         loop {
-            let constant_epoch = self.constants.epoch();
             let mut machine = Machine {
                 code: &self.code,
                 classes: &mut self.classes,
@@ -322,6 +333,7 @@ impl Vm {
                 registers: &mut self.registers,
                 fast_stack: &mut self.fast_stack,
                 work: *work,
+                tier_two_after: TIER_TWO_AFTER_STEPS,
                 skip_aot2: std::mem::take(&mut self.aot2.skip),
                 executed: 0,
                 stop,
@@ -333,7 +345,7 @@ impl Vm {
                 enum_cases: &self.enum_cases,
                 globals: &self.globals,
                 static_variables: &self.static_variables,
-                constant_epoch,
+                constants: &self.constants,
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
                 property_guards: &mut self.property_guards,
@@ -830,6 +842,7 @@ impl<'a> Machine<'a> {
             }
         }
         let mut work = self.work;
+        let mut limit = self.work_limit();
 
         // A non-scalar step can reallocate the register stack, but the
         // instruction slice stays valid until we switch functions.
@@ -951,10 +964,21 @@ impl<'a> Machine<'a> {
                     // also covers fused compare-and-branch instructions.
                     if ip <= previous {
                         work += 1;
-                        if work >= YIELD_AFTER_STEPS {
-                            self.work = 0;
-                            self.publish(ip);
-                            return LoopExit::Yield;
+                        if work >= limit {
+                            self.work = work;
+                            match self.at_work_limit::<GUARDED>(Position { frame, ip }, COMPILED) {
+                                Ok(next) => {
+                                    frame = next.frame;
+                                    ip = next.ip;
+                                }
+                                Err(exit) => return exit,
+                            }
+                            work = self.work;
+                            limit = self.work_limit();
+                            facts = self.code.facts(frame.function);
+                            windowed = facts.registers as usize <= WINDOW;
+                            stream = &facts.instructions;
+                            continue 'frames;
                         }
                     }
                 }
@@ -1053,24 +1077,7 @@ impl<'a> Machine<'a> {
         instruction: Instruction,
         position: Position,
     ) -> Step {
-        let base = position.frame.base();
-        let mut ip = position.ip;
         match instruction {
-            Instruction::IterNext { iter, value, end } if position.frame.has_iterators() => {
-                let Some(iterators) = self.stack.current_iterators_present() else {
-                    return Step::Slow;
-                };
-                let slots = &mut self.registers.tail_mut(base);
-                match crate::iteration::snapshot_step(iter, value, end, iterators, slots, &mut ip) {
-                    true => Step::Done(ip),
-                    false => {
-                        match self.next_generated::<GUARDED>(position, iter, (None, value), end) {
-                            Step::Slow => self.next_reference(position, iter, (None, value), end),
-                            done => done,
-                        }
-                    }
-                }
-            }
             Instruction::IterNextKeyed {
                 iter,
                 key,
@@ -1421,6 +1428,44 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// The work at which the loop looks up next, see [`Self::at_work_limit`].
+    #[inline(always)]
+    fn work_limit(&self) -> usize {
+        (self.work + self.tier_two_after).min(YIELD_AFTER_STEPS)
+    }
+
+    /// What the loop does when its work reaches [`Self::work_limit`]: it hands over
+    /// to the VM after [`YIELD_AFTER_STEPS`], and before that it lets Tier 2
+    /// go on with the running loop, if it can.
+    #[cold]
+    #[inline(never)]
+    fn at_work_limit<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        compiled: bool,
+    ) -> Result<Position, LoopExit> {
+        if self.work >= YIELD_AFTER_STEPS {
+            self.work = 0;
+            self.publish(position.ip);
+            return Err(LoopExit::Yield);
+        }
+        let work = self.work;
+        let facts = self.code.facts(position.frame.function);
+        let next = if facts.fast_candidate == crate::function_facts::FastCandidate::None
+            || facts.fast_disabled.get()
+        {
+            position
+        } else {
+            self.try_run_fast_chain::<GUARDED>(position, compiled, false)?
+        };
+        self.tier_two_after = if self.work == work {
+            (self.tier_two_after * 2).min(TIER_TWO_AT_MOST)
+        } else {
+            TIER_TWO_AFTER_STEPS
+        };
+        Ok(next)
+    }
+
     /// Try running a chain of Tier-2 candidate frames without taking `&mut position`
     /// so `position` stays 100% register-allocated inside `Machine::run`.
     /// With `COMPILED`, a frame Tier 2 cannot run that has a compiled body
@@ -1609,9 +1654,11 @@ impl<'a> Machine<'a> {
         work: &mut usize,
     ) -> Step {
         match *instruction {
+            Instruction::IterNext { iter, value, end } => {
+                self.next_element::<GUARDED>(position, iter, value, end)
+            }
             // Rare on the routes: out of `step`'s line (see `cold_step`).
-            Instruction::IterNext { .. }
-            | Instruction::IterNextKeyed { .. }
+            Instruction::IterNextKeyed { .. }
             | Instruction::AppendLocal { .. }
             | Instruction::StaticCall { .. }
             | Instruction::CheckType { .. }
@@ -1782,6 +1829,7 @@ impl<'a> Machine<'a> {
             | Instruction::CheckReturn { .. }
             | Instruction::ReturnChecked { .. }
             | Instruction::MakeClosure { .. }
+            | Instruction::BuiltinFrame { .. }
             | Instruction::Capture { .. }
             | Instruction::InLiteralArray { .. }
             | Instruction::AssignPath { .. }
@@ -1811,6 +1859,32 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// `IterNext`: the next element of a `foreach` without a key.
+    #[inline(never)]
+    pub(crate) fn next_element<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        iterator: phera_bytecode::IterId,
+        value: Reg,
+        end: Target,
+    ) -> Step {
+        if !position.frame.has_iterators() {
+            return Step::Slow;
+        }
+        let Some(iterators) = self.stack.current_iterators_present() else {
+            return Step::Slow;
+        };
+        let mut ip = position.ip;
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        match crate::iteration::snapshot_step(iterator, value, end, iterators, slots, &mut ip) {
+            true => Step::Done(ip),
+            false => match self.next_generated::<GUARDED>(position, iterator, (None, value), end) {
+                Step::Slow => self.next_reference(position, iterator, (None, value), end),
+                done => done,
+            },
+        }
+    }
+
     /// Advance the same iterator for interpreted and compiled keyed loops.
     #[inline]
     pub(crate) fn next_keyed<const GUARDED: bool>(
@@ -1833,7 +1907,14 @@ impl<'a> Machine<'a> {
         // Once an ordinary step has run, the loop cannot enter the bulk
         // operation. Only a bulk yield can resume one partway through.
         if !GUARDED
-            && (!state.started || state.bulk_resume)
+            && (!state.has_started()
+                || matches!(
+                    state.walked,
+                    Walked::Array {
+                        bulk_resume: true,
+                        ..
+                    }
+                ))
             && let Some(iter_ip) = ip.checked_sub(1)
         {
             let budget = YIELD_AFTER_STEPS.saturating_sub(self.work).max(1);

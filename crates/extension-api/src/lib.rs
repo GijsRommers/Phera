@@ -49,8 +49,9 @@ mod property_view_request;
 mod ready;
 pub use error::{NativeError, NativeResult, Unwind};
 pub use function::{
-    AsyncFn, FunctionEntry, LeanFn, LeanSelector, NativeFn, NativeId, NativeNumericParameter,
-    Param, ParamType, Selector, SyncBody, SyncFn, SyncSelector, WindowFn, deprecated_method,
+    AsyncFn, FunctionEntry, LeanFn, LeanPair, LeanSelector, NativeFn, NativeId,
+    NativeNumericParameter, Param, ParamType, Selector, SyncBody, SyncFn, SyncSelector, WindowFn,
+    deprecated_method,
 };
 pub use object_handlers::{
     ClassHooks, DimensionReferenceMode, DirectDimensions, ElementUpdate, IteratorFactory,
@@ -61,7 +62,7 @@ pub use object_handlers::{
 pub use property_view_request::{PropertyViewContinuation, PropertyViewRequest};
 pub use ready::finish_now;
 pub use registry::{
-    BundledSource, ConstantValue, Registry, ResourceFork, StringOutputFn, StringWindowFn,
+    BundledSource, ConstantValue, InPlace, Registry, ResourceFork, StringOutputFn, StringWindowFn,
     folded_name,
 };
 pub use state::{

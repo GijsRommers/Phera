@@ -18,7 +18,7 @@ use crate::flags::EncodeFlags;
 use crate::string::{PlainBytes, encode_string};
 use phera_extension_api::value::{NumVal, parse_numeric, push_integer, with_float_repr};
 use phera_extension_api::{
-    ArrayKey, Context, LocalFuture, NativeResult, Object, PhpArray, PropertyPurpose,
+    ArrayKey, Context, LocalFuture, NativeEnv, NativeResult, Object, PhpArray, PropertyPurpose,
     PropertyViewContinuation, PropertyViewRequest, Value, args,
 };
 use std::cell::RefCell;
@@ -130,8 +130,11 @@ fn encode_checked_array(array: &PhpArray) -> Result<Vec<u8>, Error> {
     }
 }
 
-pub(crate) fn encode_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    if let Some(Value::Array(array)) = arguments.first()
+pub(crate) fn encode_sync(
+    context: &mut dyn NativeEnv,
+    arguments: &[impl args::Slot],
+) -> NativeResult {
+    if let Some(Value::Array(array)) = args::get(arguments, 0)
         && args::int(arguments, 1).unwrap_or(0) == 0
         && args::int(arguments, 2).unwrap_or(512) == 512
     {
@@ -141,7 +144,7 @@ pub(crate) fn encode_sync(context: &mut dyn Context, arguments: &[Value]) -> Nat
         };
     }
     let mut encoder = Encoder::new(arguments);
-    if let Some(value) = arguments.first() {
+    if let Some(value) = args::get(arguments, 0) {
         encoder.encode_value_borrowed(value, 0);
     }
     encoder.finish(context)
@@ -185,11 +188,11 @@ async fn complete_encoding(context: &mut dyn Context, mut encoder: Encoder) -> N
 }
 
 impl Encoder {
-    fn new(arguments: &[Value]) -> Self {
+    fn new(arguments: &[impl args::Slot]) -> Self {
         Self::with_options(
             args::int(arguments, 1).unwrap_or(0),
             args::int(arguments, 2).unwrap_or(512),
-            initial_capacity(arguments.first()),
+            initial_capacity(args::get(arguments, 0)),
         )
     }
     fn with_options(flags: i64, depth: i64, capacity: usize) -> Self {
@@ -206,7 +209,7 @@ impl Encoder {
         }
     }
 
-    fn finish(self, context: &mut dyn Context) -> NativeResult {
+    fn finish(self, context: &mut dyn NativeEnv) -> NativeResult {
         let result = if self.error == Error::None || self.flags.partial_output {
             Value::from(self.output)
         } else {

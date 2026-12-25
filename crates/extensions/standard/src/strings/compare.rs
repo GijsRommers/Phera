@@ -8,11 +8,20 @@
 use std::cmp::Ordering;
 
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
 };
 
 use super::CaseSensitivity;
 use super::search::offset_not_contained;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("strcmp", strcmp),
+    ("strcasecmp", strcasecmp),
+    ("strncmp", strncmp),
+    ("strncasecmp", strncasecmp),
+    ("substr_compare", substr_compare),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] =
     &[STRCMP, STRCASECMP, STRNCMP, STRNCASECMP, SUBSTR_COMPARE];
@@ -54,7 +63,7 @@ const STRCMP: FunctionEntry = FunctionEntry::lean(
     strcmp,
 );
 
-fn strcmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strcmp(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let (left, right) = (args::bytes(arguments, 0), args::bytes(arguments, 1));
     Ok(compare(left, right, CaseSensitivity::Sensitive))
 }
@@ -73,7 +82,7 @@ const STRCASECMP: FunctionEntry = FunctionEntry::lean(
     strcasecmp,
 );
 
-fn strcasecmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strcasecmp(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let (left, right) = (args::bytes(arguments, 0), args::bytes(arguments, 1));
     Ok(compare(left, right, CaseSensitivity::Insensitive))
 }
@@ -95,7 +104,7 @@ const STRNCMP: FunctionEntry = FunctionEntry::lean(
     strncmp,
 );
 
-fn strncmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strncmp(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     compare_prefixes(arguments, "strncmp", CaseSensitivity::Sensitive)
 }
 
@@ -114,11 +123,15 @@ const STRNCASECMP: FunctionEntry = FunctionEntry::lean(
     strncasecmp,
 );
 
-fn strncasecmp(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn strncasecmp(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     compare_prefixes(arguments, "strncasecmp", CaseSensitivity::Insensitive)
 }
 
-fn compare_prefixes(arguments: &[Value], function: &str, case: CaseSensitivity) -> NativeResult {
+fn compare_prefixes(
+    arguments: &[impl args::Slot],
+    function: &str,
+    case: CaseSensitivity,
+) -> NativeResult {
     let length = args::int(arguments, 2).unwrap_or_default();
     let Ok(length) = usize::try_from(length) else {
         return Err(NativeError::value_error(format!(
@@ -153,7 +166,7 @@ const SUBSTR_COMPARE: FunctionEntry = FunctionEntry::lean(
     substr_compare,
 );
 
-fn substr_compare(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn substr_compare(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);
     let needle = args::bytes(arguments, 1);
     let offset = args::int(arguments, 2).unwrap_or_default();

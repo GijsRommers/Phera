@@ -117,6 +117,24 @@ impl FixedDigits {
     }
 }
 
+/// The whole part and the first `places` decimals of a number that is not
+/// negative, as two integers: `19.99` with two places is 19 and 99. `None`
+/// unless the number is the double nearest to that decimal, as a price or
+/// the result of `round()` is; the exact digits then round to it.
+pub(super) fn exact_places(number: f64, places: usize) -> Option<(u64, u64)> {
+    const POWERS: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let power = *POWERS.get(places)?;
+    let scaled = (number * power).round();
+    // Below 2^52 the double lies within half a unit of the last place of
+    // the decimal it is nearest to. NAN and infinity fail the comparison.
+    (scaled < (1u64 << 52) as f64 && scaled / power == number).then(|| {
+        let (scaled, power) = (scaled as u64, power as u64);
+        (scaled / power, scaled % power)
+    })
+}
+
 /// The digit values (0 to 9) of formatted text, without its point.
 fn decimal_digits(text: &str) -> Vec<u8> {
     text.bytes()
@@ -142,7 +160,12 @@ fn significant_digits(number: f64, count: usize) -> (Vec<u8>, i32) {
 pub(super) fn push_fixed(text: &mut Vec<u8>, number: f64, precision: usize) {
     use std::io::Write;
     // Writing into a `Vec` cannot fail.
-    let _ = write!(text, "{:.*}", precision, number.abs());
+    let number = number.abs();
+    let _ = match exact_places(number, precision) {
+        Some((whole, _)) if precision == 0 => write!(text, "{whole}"),
+        Some((whole, fraction)) => write!(text, "{whole}.{fraction:0precision$}"),
+        None => write!(text, "{number:.precision$}"),
+    };
 }
 
 /// General formatting switches notation at the same decimal exponent as gcvt.

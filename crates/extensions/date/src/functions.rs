@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value, args};
+use phera_extension_api::{ArrayKey, NativeEnv, NativeResult, PhpArray, Value, args};
 
 use crate::calendar::month_days;
 use crate::format::{DAYS, DateFormat, MONTHS};
@@ -17,15 +17,15 @@ pub fn now() -> i64 {
     }
 }
 
-pub fn date(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn date(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     formatted(context, arguments, false)
 }
 
-pub fn gmdate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn gmdate(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     formatted(context, arguments, true)
 }
 
-fn formatted(context: &mut dyn Context, arguments: &[Value], gmt: bool) -> NativeResult {
+fn formatted(context: &mut dyn NativeEnv, arguments: &[Value], gmt: bool) -> NativeResult {
     let timestamp = args::int(arguments, 1).unwrap_or_else(now);
     let format = args::bytes(arguments, 0);
     Ok(if gmt {
@@ -35,7 +35,7 @@ fn formatted(context: &mut dyn Context, arguments: &[Value], gmt: bool) -> Nativ
     })
 }
 
-pub fn idate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn idate(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let format = args::bytes(arguments, 0);
     if format.len() != 1 {
         context.warning("idate(): idate format is one char".into());
@@ -67,7 +67,7 @@ pub fn idate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::Int(value))
 }
 
-pub fn getdate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn getdate(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let timestamp = args::int(arguments, 0).unwrap_or_else(now);
     let (civil, _) = zone::current(context).local(timestamp);
     let mut result = PhpArray::new();
@@ -95,7 +95,7 @@ pub fn getdate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(Value::from(result))
 }
 
-pub fn localtime(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn localtime(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let timestamp = args::int(arguments, 0).unwrap_or_else(now);
     let (civil, offset) = zone::current(context).local(timestamp);
     let associative = args::bool(arguments, 1).unwrap_or(false);
@@ -124,7 +124,7 @@ pub fn localtime(context: &mut dyn Context, arguments: &[Value]) -> NativeResult
     Ok(Value::from(result))
 }
 
-pub fn checkdate(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn checkdate(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let month = args::int(arguments, 0).unwrap_or_default();
     let day = args::int(arguments, 1).unwrap_or_default();
     let year = args::int(arguments, 2).unwrap_or_default();
@@ -135,15 +135,15 @@ pub fn checkdate(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     ))
 }
 
-pub fn mktime(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn mktime(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     make_time(context, arguments, false)
 }
 
-pub fn gmmktime(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub fn gmmktime(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     make_time(context, arguments, true)
 }
 
-fn make_time(context: &mut dyn Context, arguments: &[Value], gmt: bool) -> NativeResult {
+fn make_time(context: &mut dyn NativeEnv, arguments: &[Value], gmt: bool) -> NativeResult {
     let zone = if gmt {
         zone::Zone::default()
     } else {

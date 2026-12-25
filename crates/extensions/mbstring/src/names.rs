@@ -7,8 +7,7 @@
 //! ```
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Registry, Value,
-    args,
+    FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Registry, Value, args,
 };
 
 use crate::encoding::{self, Encoding};
@@ -19,12 +18,12 @@ pub fn register(registry: &mut Registry) {
         &[],
         mb_list_encodings,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_encoding_aliases",
         ONE_ENCODING,
         mb_encoding_aliases,
     ));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean(
         "mb_preferred_mime_name",
         ONE_ENCODING,
         mb_preferred_mime_name,
@@ -54,7 +53,7 @@ fn mb_list_encodings(_: &mut dyn NativeEnv, _: &[Value]) -> NativeResult {
 const ONE_ENCODING: &[Param] = &[Param::new("encoding", ParamType::String)];
 
 /// `mb_encoding_aliases(string $encoding): array`
-fn mb_encoding_aliases(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_encoding_aliases(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let encoding = given(ctx, a, "mb_encoding_aliases")?;
     Ok(list(
         encoding.aliases().iter().map(|&alias| Value::from(alias)),
@@ -62,13 +61,13 @@ fn mb_encoding_aliases(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
 }
 
 /// `mb_preferred_mime_name(string $encoding): string|false`
-fn mb_preferred_mime_name(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_preferred_mime_name(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let encoding = given(ctx, a, "mb_preferred_mime_name")?;
     Ok(Value::from(encoding.mime_name()))
 }
 
 fn given(
-    ctx: &mut dyn Context,
+    ctx: &mut dyn NativeEnv,
     a: &[Value],
     function: &str,
 ) -> Result<Encoding, phera_extension_api::NativeError> {

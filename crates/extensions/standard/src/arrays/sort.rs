@@ -6,12 +6,14 @@
 //! when sorting in reverse.
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
-use phera_extension_api::value::{NoDiagnostics, compare, compare_after_error};
+use phera_extension_api::value::compare_after_error;
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
-    PhpArray, Value, args,
+    ArrayKey, Context, Diagnostics, FunctionEntry, LocalFuture, MethodEnv, NativeError,
+    NativeResult, Param, ParamType, PhpArray, Registry, Value, args,
 };
+use smallvec::SmallVec;
 
 use super::ordering::SortFlags;
 use super::{IntegerKeys, zend_sort};
@@ -222,103 +224,257 @@ fn flags_argument(arguments: &[Value]) -> SortFlags {
     SortFlags::from_flags(args::int(arguments, 1).unwrap_or_default())
 }
 
-/// Integer and string comparisons cannot reenter PHP, but mixed numeric
-/// strings need Zend's exact comparison order. Sort positions over the
-/// borrowed slots so the array remains intact until every comparison ends.
-fn scalar_sort(array: &PhpArray, sort: Sort) -> Option<PhpArray> {
-    let (_, slots) = array.dense_slots()?;
-    if !slots.iter().all(|slot| {
-        matches!(
-            slot,
-            Some(Value::Int(_) | Value::String(_) | Value::InternedStr(_))
-        )
-    }) {
-        return None;
+/// Runs a sort in the interpreter loop (see [`sort_plain`]), or declines
+/// before it changes anything.
+fn quiet_sort(env: &mut dyn MethodEnv, slots: &[Option<Value>], sort: Sort) -> Option<Value> {
+    match slots {
+        [variable] => quiet_order(env, variable, sort, SortFlags::Regular),
+        [variable, Some(Value::Int(flags))] => {
+            quiet_order(env, variable, sort, SortFlags::from_flags(*flags))
+        }
+        _ => None,
     }
-    let at = |i: usize| slots[i].as_ref().expect("dense list");
-    let order = zend_sort::order(slots.len(), |left, right| {
-        let cmp = compare(at(left), at(right), &mut NoDiagnostics)?.cmp(&0);
-        let cmp = if sort.reverse { cmp.reverse() } else { cmp };
-        Ok(cmp.then_with(|| left.cmp(&right)))
-    })
-    .ok()?;
-    Some(if sort.keys == IntegerKeys::Preserve {
-        array.reordered(order.into_iter())
-    } else {
-        PhpArray::from_values(order.into_iter().map(|pos| at(pos).clone()), slots.len())
-    })
 }
 
-/// Plain integers have a total order under SORT_REGULAR. No comparison can
-/// reenter PHP, so keep the input borrowed until the new array is complete.
-/// A reference, even to an integer, needs the ordinary separation rules.
-fn regular_sort(array: &PhpArray, sort: Sort) -> Option<PhpArray> {
+fn quiet_natural(
+    env: &mut dyn MethodEnv,
+    slots: &[Option<Value>],
+    ignore_case: bool,
+) -> Option<Value> {
+    let [variable] = slots else { return None };
+    let sort = Sort {
+        by: SortBy::Values,
+        reverse: false,
+        keys: IntegerKeys::Preserve,
+    };
+    quiet_order(env, variable, sort, SortFlags::Natural { ignore_case })
+}
+
+fn quiet_order(
+    env: &mut dyn MethodEnv,
+    variable: &Option<Value>,
+    sort: Sort,
+    flags: SortFlags,
+) -> Option<Value> {
+    let Some(Value::Reference(variable)) = variable else {
+        return None;
+    };
+    let mut target = variable.try_borrow_mut().ok()?;
+    let Value::Array(array) = &mut *target else {
+        return None;
+    };
+    sort_plain(array, sort, flags, env.native().diagnostics()).then_some(Value::Bool(true))
+}
+
+/// Registers the sorts that the interpreter loop runs itself.
+pub(super) fn register_quiet(registry: &mut Registry) {
+    macro_rules! quiet {
+        ($($name:literal: $by:ident $reverse:literal $keys:ident),* $(,)?) => {
+            $(registry.register_quiet($name, |env, slots| {
+                quiet_sort(env, slots, Sort {
+                    by: SortBy::$by,
+                    reverse: $reverse,
+                    keys: IntegerKeys::$keys,
+                })
+            });)*
+        };
+    }
+    quiet! {
+        "sort": Values false Renumber,
+        "rsort": Values true Renumber,
+        "asort": Values false Preserve,
+        "arsort": Values true Preserve,
+        "ksort": Keys false Preserve,
+        "krsort": Keys true Preserve,
+    }
+    registry.register_quiet("natsort", |env, slots| quiet_natural(env, slots, false));
+    registry.register_quiet("natcasesort", |env, slots| quiet_natural(env, slots, true));
+}
+
+/// Sorts an array whose comparisons run no PHP code and raise nothing:
+/// integer and string keys, or values without arrays, objects, references,
+/// resources and NAN. False, with nothing changed, for any other array.
+fn sort_plain(
+    array: &mut Rc<PhpArray>,
+    sort: Sort,
+    flags: SortFlags,
+    diagnostics: &mut dyn Diagnostics,
+) -> bool {
+    // PHP leaves these alone, with their internal pointer.
     if array.is_empty() || (sort.keys == IntegerKeys::Preserve && array.len() == 1) {
-        return Some(array.clone());
+        return true;
     }
-    // Check tags before allocating or copying an integer prefix.
-    if sort.by == SortBy::Values && !array.values().all(|v| matches!(v, Value::Int(_))) {
-        return scalar_sort(array, sort);
-    }
-    if sort.by == SortBy::Keys && array.list_slots().is_some() {
-        if array.values().any(Value::is_reference) {
-            return None;
+    // One look at the tags decides how to compare.
+    let mut integers = true;
+    let mut strings = true;
+    match sort.by {
+        SortBy::Values => {
+            for value in array.values() {
+                match value {
+                    Value::Int(_) => strings = false,
+                    Value::String(_) | Value::InternedStr(_) => integers = false,
+                    Value::Null | Value::Boolean(_) => (integers, strings) = (false, false),
+                    Value::Double(number) if !number.get().is_nan() => {
+                        (integers, strings) = (false, false);
+                    }
+                    _ => return false,
+                }
+            }
         }
-        let positions = (0..array.end_position()).filter(|&i| array.value_at(i).is_some());
-        return Some(if sort.reverse {
-            array.reordered(positions.rev())
+        SortBy::Keys if array.list_slots().is_some() => strings = false,
+        SortBy::Keys => {
+            for key in array.keys() {
+                match key {
+                    ArrayKey::Int(_) => strings = false,
+                    _ => integers = false,
+                }
+            }
+        }
+    }
+    let array_order = match flags {
+        SortFlags::Regular if integers => integer_order(array, sort, |number| number),
+        // PHP compares integer keys as they are, but values as floats, which
+        // makes some large integers equal. Every float in range has its own
+        // integer, in the same order.
+        SortFlags::Numeric if integers => integer_order(
+            array,
+            sort,
+            match sort.by {
+                SortBy::Values => |number| number as f64 as i64,
+                SortBy::Keys => |number| number,
+            },
+        ),
+        SortFlags::Regular if strings => string_order(array, sort, starts_like_a_number),
+        SortFlags::String { ignore_case: false } if strings => string_order(array, sort, |_| false),
+        _ => None,
+    };
+    let Some(order) = array_order.or_else(|| compared_order(array, sort, flags, diagnostics))
+    else {
+        return false;
+    };
+    let order = order.iter().map(|&position| position as usize);
+    let renumber = sort.keys == IntegerKeys::Renumber;
+    if let Some(array) = Rc::get_mut(array) {
+        array.reorder(order, renumber);
+    } else if array.values().any(Value::is_reference) {
+        // The copy separates the references that only this array holds.
+        Rc::make_mut(array).reorder(order, renumber);
+    } else {
+        *array = Rc::new(if renumber {
+            let values = order.map(|position| {
+                let value = array.value_at(position).expect("live sort position");
+                value.clone()
+            });
+            PhpArray::from_values(values, array.len())
         } else {
-            array.reordered(positions)
+            array.reordered(order)
         });
     }
-    if sort.keys == IntegerKeys::Renumber {
-        let mut numbers = Vec::with_capacity(array.len());
-        for value in array.values() {
-            let Value::Int(number) = value else {
-                return None;
-            };
-            numbers.push(*number);
-        }
-        // Equal integers have neither identity nor retained keys.
-        numbers.sort_unstable();
-        if sort.reverse {
-            numbers.reverse();
-        }
-        return Some(PhpArray::from_values(
-            numbers.into_iter().map(Value::Int),
-            array.len(),
-        ));
-    }
+    true
+}
 
-    if sort.by == SortBy::Keys && !matches!(array.first()?, (ArrayKey::Int(_), _)) {
-        return None;
-    }
-    let mut entries = Vec::with_capacity(array.len());
-    for position in 0..array.end_position() {
-        let Some(value) = array.value_at(position) else {
-            continue;
-        };
+/// Physical positions of an array's live entries, in sorted order.
+type Order = SmallVec<[u32; 16]>;
+
+/// Each entry to sort beside a number that decides most comparisons, so
+/// that they do not read the entry itself.
+type Ranked<T> = SmallVec<[(T, u32); 16]>;
+
+fn live_positions(array: &PhpArray) -> impl Iterator<Item = usize> {
+    (0..array.end_position()).filter(|&position| array.value_at(position).is_some())
+}
+
+/// The order of integers. Equal ones keep their order, also in reverse.
+fn integer_order(array: &PhpArray, sort: Sort, rank: fn(i64) -> i64) -> Option<Order> {
+    let mut entries: Ranked<i64> = SmallVec::with_capacity(array.len());
+    for position in live_positions(array) {
         let number = match sort.by {
-            SortBy::Values => match value {
-                Value::Int(n) => *n,
+            SortBy::Values => match array.value_at(position) {
+                Some(Value::Int(number)) => *number,
                 _ => return None,
             },
             SortBy::Keys => match array.entry_at(position)? {
-                (ArrayKey::Int(n), v) if !v.is_reference() => n,
+                (ArrayKey::Int(number), _) => number,
                 _ => return None,
             },
         };
-        entries.push((number, position));
+        entries.push((rank(number), u32::try_from(position).ok()?));
     }
-    // Reverse the comparison, never the equal-key runs.
-    entries.sort_by(|a, b| {
-        if sort.reverse {
-            b.0.cmp(&a.0)
-        } else {
-            a.0.cmp(&b.0)
+    if sort.reverse {
+        entries.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    } else {
+        entries.sort_unstable();
+    }
+    Some(entries.into_iter().map(|(_, position)| position).collect())
+}
+
+/// Whether the string may be numeric, which PHP compares by value: a numeric
+/// string starts with white space, a sign, a dot or a digit.
+fn starts_like_a_number(string: &[u8]) -> bool {
+    matches!(
+        string.first(),
+        Some(b'0'..=b'9' | b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c | b'+' | b'-' | b'.')
+    )
+}
+
+/// The order of strings compared byte by byte, which is a total order: any
+/// stable sort finds PHP's result. `None` when `declines` one of them.
+fn string_order(array: &PhpArray, sort: Sort, declines: fn(&[u8]) -> bool) -> Option<Order> {
+    let bytes = |position: u32| match sort.by {
+        SortBy::Values => array.value_at(position as usize)?.as_str_bytes(),
+        SortBy::Keys => array.key_bytes_at(position as usize),
+    };
+    let mut entries: Ranked<u64> = SmallVec::with_capacity(array.len());
+    for position in live_positions(array) {
+        let position = u32::try_from(position).ok()?;
+        let string = bytes(position)?;
+        if declines(string) {
+            return None;
         }
+        let mut first = [0; 8];
+        let length = string.len().min(8);
+        first[..length].copy_from_slice(&string[..length]);
+        entries.push((u64::from_be_bytes(first), position));
+    }
+    entries.sort_unstable_by(|a, b| {
+        // Equal first bytes: a string of fewer than eight has zeros there.
+        let order = a.0.cmp(&b.0).then_with(|| bytes(a.1).cmp(&bytes(b.1)));
+        let order = if sort.reverse { order.reverse() } else { order };
+        order.then(a.1.cmp(&b.1))
     });
-    Some(array.reordered(entries.into_iter().map(|(_, pos)| pos)))
+    Some(entries.into_iter().map(|(_, position)| position).collect())
+}
+
+/// The order that PHP's own algorithm finds. Mixed values have no total
+/// order, so the result depends on which pairs it compares.
+fn compared_order(
+    array: &PhpArray,
+    sort: Sort,
+    flags: SortFlags,
+    diagnostics: &mut dyn Diagnostics,
+) -> Option<Order> {
+    let mut positions = Order::with_capacity(array.len());
+    for position in live_positions(array) {
+        positions.push(u32::try_from(position).ok()?);
+    }
+    let keys: Vec<Value> = match sort.by {
+        SortBy::Keys => array.keys().map(Value::from).collect(),
+        SortBy::Values => Vec::new(),
+    };
+    let entry = |index: usize| match sort.by {
+        SortBy::Keys => &keys[index],
+        SortBy::Values => array
+            .value_at(positions[index] as usize)
+            .expect("live sort position"),
+    };
+    let order = zend_sort::order(positions.len(), |left, right| {
+        let order = flags.compare(diagnostics, entry(left), entry(right))?;
+        let order = if sort.reverse { order.reverse() } else { order };
+        // PHP 8's stable sort: equal entries stay in their old order.
+        Ok(order.then_with(|| left.cmp(&right)))
+    })
+    .ok()?;
+    Some(order.into_iter().map(|index| positions[index]).collect())
 }
 
 async fn sort_array(
@@ -328,12 +484,10 @@ async fn sort_array(
     flags: SortFlags,
 ) -> NativeResult {
     let variable = args::reference(&arguments, 0).ok_or_else(super::not_a_variable)?;
-    if matches!(flags, SortFlags::Regular)
-        && let Ok(mut target) = variable.try_borrow_mut()
-        && let Value::Array(array) = &*target
-        && let Some(sorted) = regular_sort(array, sort)
+    if let Ok(mut target) = variable.try_borrow_mut()
+        && let Value::Array(array) = &mut *target
+        && sort_plain(array, sort, flags, context.diagnostics())
     {
-        *target = Value::from(sorted);
         return Ok(Value::Bool(true));
     }
     // Entries may refer to this variable, so comparison needs it unborrowed.
@@ -364,7 +518,7 @@ async fn sort_array(
                     .await
             }
             SortBy::Keys => flags.compare(
-                context,
+                context.diagnostics(),
                 &Value::from(left_entry.0.clone()),
                 &Value::from(right_entry.0.clone()),
             ),

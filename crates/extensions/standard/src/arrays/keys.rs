@@ -2,12 +2,15 @@
 //! `array_key_exists`, `array_first` and their relatives.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, NativeEnv, NativeResult, Param, ParamType,
-    PhpArray, PhpString, Registry, Value, args,
+    ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
+    ParamType, PhpArray, PhpString, Registry, Value, args,
 };
 
 use super::search;
 use crate::arguments::required_array;
+
+/// These read their arguments where the caller put them.
+pub(super) const IN_PLACE: &[InPlace] = &[("array_change_key_case", array_change_key_case)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     ARRAY_VALUES,
@@ -255,7 +258,7 @@ const ARRAY_CHANGE_KEY_CASE: FunctionEntry = FunctionEntry::lean(
     array_change_key_case,
 );
 
-fn array_change_key_case(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn array_change_key_case(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     // CASE_LOWER is 0; PHP takes every other number as CASE_UPPER.
     let upper = args::int(arguments, 1).is_some_and(|case| case != 0);
     let mut result = PhpArray::new();

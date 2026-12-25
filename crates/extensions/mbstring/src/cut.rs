@@ -8,7 +8,7 @@
 //! ```
 
 use phera_extension_api::{
-    Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::codec::{Substitute, boundaries, decode, encode};
@@ -17,8 +17,8 @@ use crate::text::{bounds, decode_argument, encode_result};
 use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::sync("mb_strcut", MB_STRCUT, mb_strcut));
-    registry.function(FunctionEntry::sync(
+    registry.function(FunctionEntry::lean("mb_strcut", MB_STRCUT, mb_strcut));
+    registry.function(FunctionEntry::lean(
         "mb_strimwidth",
         MB_STRIMWIDTH,
         mb_strimwidth,
@@ -35,7 +35,7 @@ const MB_STRCUT: &[Param] = &[
 /// `mb_strcut(string $string, int $start, ?int $length = null, ?string $encoding = null): string`:
 /// `$start` and `$length` count bytes; the cut moves back to the start of
 /// the character it falls in.
-fn mb_strcut(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strcut(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let encoding = crate::encoding::argument(ctx, a, 3, "mb_strcut")?;
     let bytes = args::bytes(a, 0);
     let (start, end) = bounds(bytes.len(), args::int(a, 1).unwrap_or(0), args::int(a, 2));
@@ -134,7 +134,7 @@ fn cut_at_boundaries(
 
 /// ISO-2022-JP's escape sequences make byte offsets depend on what came
 /// before, so PHP counts the bytes of each character encoded on its own.
-fn cut_iso2022jp(ctx: &mut dyn Context, points: &[u32], start: usize, end: usize) -> Vec<u8> {
+fn cut_iso2022jp(ctx: &mut dyn NativeEnv, points: &[u32], start: usize, end: usize) -> Vec<u8> {
     let mut offset = 0;
     let mut selected = Vec::new();
     for &point in points {
@@ -158,7 +158,7 @@ const MB_STRIMWIDTH: &[Param] = &[
 /// ?string $encoding = null): string`: the string from character `$start`,
 /// cut to `$width` columns including the marker, which is added only when
 /// something was cut.
-fn mb_strimwidth(ctx: &mut dyn Context, a: &[Value]) -> NativeResult {
+fn mb_strimwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let (points, encoding) = decode_argument(ctx, a, 4, "mb_strimwidth")?;
     let start = args::int(a, 1).unwrap_or(0);
     let start = if start < 0 {

@@ -33,7 +33,16 @@ pub type SyncSelector = fn(&[Option<Value>]) -> Option<SyncFn>;
 
 /// [`SyncSelector`] for a body that is a [`LeanFn`]: `sprintf('%d', 3)`
 /// formats scalars without calling PHP.
-pub type LeanSelector = fn(&[Option<Value>]) -> Option<LeanFn>;
+pub type LeanSelector = fn(&[Option<Value>]) -> Option<LeanPair>;
+
+/// One lean implementation in both forms its callers need: for bound
+/// arguments, and for the registers of the call, which it then reads where
+/// they are.
+#[derive(Clone, Copy)]
+pub struct LeanPair {
+    pub values: LeanFn,
+    pub window: WindowFn,
+}
 
 /// The selector an asynchronous function registered for its synchronous
 /// shapes (see [`crate::Registry::register_sync_selector`]).
@@ -54,7 +63,7 @@ impl Selector {
     pub fn select(self, slots: &[Option<Value>]) -> Option<SyncBody> {
         match self {
             Self::Full(select) => select(slots).map(SyncBody::Full),
-            Self::Lean(select) => select(slots).map(SyncBody::Lean),
+            Self::Lean(select) => select(slots).map(|pair| SyncBody::Lean(pair.values)),
             Self::Quiet(_, fallback) => fallback?(slots).map(SyncBody::Full),
         }
     }

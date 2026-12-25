@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use phera_extension_api::serialization::UnserializePolicy;
-use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value};
+use phera_extension_api::serialization::{ActiveUnserializePolicy, UnserializePolicy};
+use phera_extension_api::{ArrayKey, Context, MethodEnv, NativeResult, PhpArray, Value};
 
 use super::{emit_diagnostic, php_string};
 use crate::wire::{ParseError, Reader, Token};
@@ -18,6 +18,33 @@ pub(super) fn applies(bytes: &[u8]) -> bool {
     }
 }
 
+/// What happens when the input has something to report.
+enum Report<'a> {
+    /// `unserialize()` reports it to PHP.
+    To(&'a mut dyn Context),
+    /// It is left out, as for session data.
+    Never,
+    /// The value is not built; the general decoder starts over and reports.
+    Refuse,
+}
+
+/// `unserialize($text)` of text that holds no object and no reference and
+/// has nothing to report. Nothing is changed before that is known.
+pub(crate) fn quiet(env: &mut dyn MethodEnv, arguments: &[Option<Value>]) -> Option<Value> {
+    let [Some(text)] = arguments else {
+        return None;
+    };
+    let bytes = text.as_str_bytes()?;
+    let policy = ActiveUnserializePolicy::outermost(env.native())?;
+    let mut reader = Reader::new(bytes);
+    let value = build(&mut Report::Refuse, &mut reader, &policy).ok()?;
+    (reader.offset() == bytes.len()).then_some(value)
+}
+
+/// How many entries an array has room for before any is read: the count in
+/// the text is not to be trusted further.
+const TRUSTED_COUNT: usize = 64;
+
 struct Frame {
     array: PhpArray,
     remaining: usize,
@@ -30,7 +57,7 @@ pub(super) fn read(
     policy: &UnserializePolicy,
 ) -> NativeResult {
     let mut reader = Reader::new(bytes);
-    match build(context, &mut reader, policy, true) {
+    match build(&mut Report::To(context), &mut reader, policy) {
         Ok(value) => {
             super::report_extra(context, reader.offset(), bytes.len());
             Ok(value)
@@ -42,25 +69,20 @@ pub(super) fn read(
     }
 }
 
-pub(super) fn try_read(
-    context: &mut dyn Context,
-    bytes: &[u8],
-    policy: &UnserializePolicy,
-) -> Option<Value> {
+pub(super) fn try_read(bytes: &[u8], policy: &UnserializePolicy) -> Option<Value> {
     let mut reader = Reader::new(bytes);
-    build(context, &mut reader, policy, false).ok()
+    build(&mut Report::Never, &mut reader, policy).ok()
 }
 
 fn build(
-    context: &mut dyn Context,
+    report: &mut Report<'_>,
     reader: &mut Reader<'_>,
     policy: &UnserializePolicy,
-    emit_diagnostics: bool,
 ) -> Result<Value, ParseError> {
     let mut frames: Vec<Frame> = Vec::new();
     loop {
         if let Some(frame) = frames.last_mut() {
-            let key = read_token(context, reader, true, emit_diagnostics)?;
+            let key = read_token(report, reader, true)?;
             frame.key = Some(match key {
                 Token::Int(key) => ArrayKey::Int(key),
                 Token::String(key) => {
@@ -69,7 +91,7 @@ fn build(
                 _ => return Err(ParseError),
             });
         }
-        let mut value = match read_token(context, reader, false, emit_diagnostics)? {
+        let mut value = match read_token(report, reader, false)? {
             Token::Null => Value::Null,
             Token::Bool(value) => Value::Bool(value),
             Token::Int(value) => Value::Int(value),
@@ -81,13 +103,18 @@ fn build(
             }
             Token::Array(remaining) => {
                 if policy.depth_exceeded(frames.len()) {
-                    if emit_diagnostics {
+                    if let Report::To(context) = report {
                         context.warning(policy.depth_warning("unserialize"));
                     }
                     return Err(ParseError);
                 }
+                let room = remaining.min(TRUSTED_COUNT);
                 frames.push(Frame {
-                    array: PhpArray::new(),
+                    array: if reader.at_string() {
+                        PhpArray::with_map_capacity(room)
+                    } else {
+                        PhpArray::with_capacity(room)
+                    },
                     remaining,
                     key: None,
                 });
@@ -113,16 +140,18 @@ fn build(
 }
 
 fn read_token<'a>(
-    context: &mut dyn Context,
+    report: &mut Report<'_>,
     reader: &mut Reader<'a>,
     key: bool,
-    emit_diagnostics: bool,
 ) -> Result<Token<'a>, ParseError> {
     let token = reader.token(key);
-    if emit_diagnostics {
-        emit_diagnostic(context, reader);
-    } else {
-        let _ = reader.take_diagnostic();
+    match report {
+        Report::To(context) => emit_diagnostic(&mut **context, reader),
+        Report::Never => {
+            let _ = reader.take_diagnostic();
+        }
+        Report::Refuse if reader.take_diagnostic().is_some() => return Err(ParseError),
+        Report::Refuse => {}
     }
     token
 }

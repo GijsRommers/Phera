@@ -13,7 +13,7 @@ use crate::scan::{Scanner, matched_groups};
 use crate::{cache, errors, matches};
 use phera_extension_api::{InternedStr, NativeEnv, NativeResult, StrRef, Value, args};
 
-pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let Some(compiled) = cache::get_value(context, "preg_split", args::value(arguments, 0)) else {
         return Ok(Value::Bool(false));
     };

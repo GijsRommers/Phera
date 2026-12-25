@@ -637,16 +637,20 @@ impl Heap {
 
     /// A loop the interpreter began, which goes on where it stands.
     pub(super) fn continue_iter(&mut self, state: crate::calls::frame::IteratorState) -> Aot2Val {
-        let array = state.snapshot.unwrap_or_default();
-        let next = match (state.started, state.position) {
-            (true, at) => at.and_then(|at| array.next_position(at)),
-            (false, _) => array.first_position(),
+        let started = state.has_started();
+        let array = match state.walked {
+            crate::calls::frame::Walked::Array { array, .. } => array,
+            _ => Rc::default(),
         };
+        let next = array.live_from(state.next);
         let word = self.add_iter(array);
         if let Some(iter) = self.iter_mut(word) {
             iter.next = next;
-            iter.current = state.position;
-            iter.started = state.started;
+            iter.current = match state.next {
+                0 | crate::calls::frame::IteratorState::END => None,
+                next => Some(next - 1),
+            };
+            iter.started = started;
         }
         word
     }

@@ -13,7 +13,7 @@ use crate::{
     error::{self, Error},
     flags::{DecodeFlags, INVALID_UTF8_IGNORE},
 };
-use phera_extension_api::{Context, NativeError, NativeResult, PhpArray, Value, args};
+use phera_extension_api::{Context, NativeEnv, NativeError, NativeResult, PhpArray, Value, args};
 
 pub fn json_decode_assoc(bytes: &[u8]) -> Result<Value, Error> {
     let mut flags = DecodeFlags::from_bits(0);
@@ -83,7 +83,7 @@ pub(crate) fn decode_bytes(
 /// Like decoding, but builds nothing. Of the flags only
 /// `JSON_INVALID_UTF8_IGNORE` is allowed, and an object key starting with
 /// NUL is valid here.
-pub(crate) fn json_validate(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+pub(crate) fn json_validate(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let bits = args::int(arguments, 2).unwrap_or(0);
     if bits != 0 && bits != INVALID_UTF8_IGNORE {
         return Err(NativeError::value_error(
