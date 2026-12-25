@@ -673,6 +673,7 @@ impl Vm {
             Ok(None) if self.call_stack.depth() > place.0 => {
                 self.run_callee(place, None, Some(destination))
             }
+            // It goes on with the pending callbacks, in the interpreter.
             Ok(None) if self.native_loop_waits() => self.suspend(place, Ok(BatchExit::Handlers)),
             Ok(None) => self.native_result(destination),
             Ok(Some(exit)) => self.suspend(place, Ok(exit)),

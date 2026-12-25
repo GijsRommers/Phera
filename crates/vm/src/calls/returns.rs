@@ -303,7 +303,11 @@ impl Vm {
         }
         if frame.returns_to_native_loop() {
             self.continue_native_loop(LoopTurn::Returned(value))?;
-            return Ok(None);
+            // Without a frame above `stop` the built-in is done, and compiled
+            // code made the call (`crate::aot2::calls`): the frame on top is
+            // that code's, and not the interpreter's to run.
+            let done = self.call_stack.depth() <= stop && !self.native_loop_waits();
+            return Ok(done.then_some(Value::Null));
         }
         if self.call_stack.depth() == stop {
             return Ok(Some(value));
