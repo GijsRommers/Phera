@@ -2772,7 +2772,7 @@ pub fn aot2_u0_f26_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
             unview_cell(rt, r8, &mut r1);
             // tried
             let t17 = {
-                let t18 = rt.call_frameless_1(93, r4, 1);
+                let t18 = rt.call_frameless_1(98, r4, 1);
                 if t18.declined() { slow_function(rt, &AOT2_U0_F26, 1, this, &[r4], &[shown_cell(r7, r0), shown_cell(r8, r1)]) } else { Aot2Exit::Return(t18.val()) }
             };
             let t19 = match t17 {
@@ -3397,7 +3397,7 @@ pub fn aot2_u0_f33_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                         let t29 = {
                             let t30 = box_int(rt, i8);
                             let t31 = box_int(rt, i9);
-                            let t32 = rt.call_frameless_3(94, r7, t30, t31, 1);
+                            let t32 = rt.call_frameless_3(99, r7, t30, t31, 1);
                             let t33 = if t32.declined() { slow_function(rt, &AOT2_U0_F33, 2, this, &[r7, t30, t31], &[shown_cell(r12, r0)]) } else { Aot2Exit::Return(t32.val()) };
                             drop_ref(rt, t30);
                             drop_ref(rt, t31);
@@ -4709,7 +4709,7 @@ pub fn aot2_u0_f42_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             };
             if !release(rt, t25) { break 'x (1, Aot2Exit::Return(t25)); }
             r5 = own(rt, r0);
-            let t26 = rt.call_frameless_1(17, r5, 1);
+            let t26 = rt.call_frameless_1(19, r5, 1);
             if t26.declined() {
                 break 'd 2;
             }
@@ -6564,7 +6564,7 @@ pub fn aot2_u0_f79_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             r7 = t30.val();
             // tried
             let t31 = {
-                let t32 = rt.call_frameless_1(12, r7, 1);
+                let t32 = rt.call_frameless_1(13, r7, 1);
                 if t32.declined() { slow_function(rt, &AOT2_U0_F79, 5, this, &[r7], &[]) } else { Aot2Exit::Return(t32.val()) }
             };
             let t33 = match t31 {
@@ -6573,7 +6573,7 @@ pub fn aot2_u0_f79_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             };
             r6 = t33;
             r5 = Aot2Val(0xfffb81000000002c);
-            let t34 = rt.call_frameless_2(48, r5, r6, 2);
+            let t34 = rt.call_frameless_2(52, r5, r6, 2);
             if t34.declined() {
                 break 'd 6;
             }
@@ -6613,7 +6613,7 @@ pub fn aot2_u0_f79_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             r7 = t40.val();
             // tried
             let t41 = {
-                let t42 = rt.call_frameless_1(12, r7, 1);
+                let t42 = rt.call_frameless_1(13, r7, 1);
                 if t42.declined() { slow_function(rt, &AOT2_U0_F79, 12, this, &[r7], &[]) } else { Aot2Exit::Return(t42.val()) }
             };
             let t43 = match t41 {
@@ -6622,7 +6622,7 @@ pub fn aot2_u0_f79_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
             };
             r6 = t43;
             r5 = Aot2Val(0xfffb81000000002c);
-            let t44 = rt.call_frameless_2(48, r5, r6, 2);
+            let t44 = rt.call_frameless_2(52, r5, r6, 2);
             if t44.declined() {
                 break 'd 13;
             }
@@ -9424,6 +9424,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "abs",
         "array_change_key_case",
         "array_chunk",
+        "array_count_values",
         "array_diff_key",
         "array_fill",
         "array_first",
@@ -9437,9 +9438,11 @@ pub static TABLES: ProgramTables = ProgramTables {
         "array_last",
         "array_merge",
         "array_pad",
+        "array_product",
         "array_replace",
         "array_reverse",
         "array_slice",
+        "array_sum",
         "array_values",
         "assert",
         "base64_decode",
@@ -9468,6 +9471,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "hash",
         "hash_equals",
         "hash_hmac",
+        "hexdec",
         "htmlspecialchars",
         "implode",
         "in_array",
@@ -9490,6 +9494,7 @@ pub static TABLES: ProgramTables = ProgramTables {
         "number_format",
         "ord",
         "pi",
+        "range",
         "rawurldecode",
         "rawurlencode",
         "round",
