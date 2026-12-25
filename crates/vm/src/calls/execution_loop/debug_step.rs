@@ -43,7 +43,7 @@ impl Vm {
                 // step: `array_map()` has a frame again, or its result.
                 Some(HandedBack::NativeLoop(turn)) => {
                     self.continue_native_loop(turn)?;
-                    Ok(None)
+                    Ok(self.native_loop_waits().then_some(BatchExit::Handlers))
                 }
                 Some(HandedBack::Method(call)) => self.after_site_call::<true>(*call, work),
                 Some(HandedBack::Native(value)) => Ok(Some(BatchExit::Returned(value))),
