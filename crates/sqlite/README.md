@@ -45,6 +45,10 @@ does not start on the worker. `src/engine.rs` has the rules, and
 `src/shape.rs` reads from SQLite's own program whether a statement that writes
 has a loop.
 
+Opening a file reads nothing from it, as in PHP: the first statement that needs
+the schema does, on a thread. For a write-ahead log that also makes the `-wal`
+and `-shm` files.
+
 A statement keeps a live cursor between fetches, as in PHP, which holds
 SQLite's read locks until the last row or a reset. If it was moved, the
 connection stays on that thread until the cursor ends.

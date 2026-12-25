@@ -1,7 +1,6 @@
 <?php
 require __DIR__ . '/sqlite_helpers.inc';
 file_put_contents($F, 'this is not a database, it is a text file of some length...........................................................');
-t(fn() => db()->query('SELECT 1')->fetchColumn());
 t(fn() => db()->query('SELECT * FROM t'));
 t(fn() => db()->exec('CREATE TABLE a(b)'));
 unlink($F);

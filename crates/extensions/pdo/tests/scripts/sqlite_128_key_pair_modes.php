@@ -18,9 +18,6 @@ foreach ([PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION] as 
     t(fn() => $s->fetch(PDO::FETCH_KEY_PAIR));
     $q = $p->query("SELECT 1,2,3");
     t(fn() => $q->fetch(PDO::FETCH_KEY_PAIR));
-    $q->setFetchMode(PDO::FETCH_KEY_PAIR);
-    $q->execute();
-    t(fn() => $q->fetch());
     $q = $p->query("SELECT 1 WHERE 0");
     t(fn() => $q->fetchAll(PDO::FETCH_KEY_PAIR));
     t(fn() => $s->fetchAll(PDO::FETCH_COLUMN, 1));

@@ -171,7 +171,10 @@ mod unix {
         };
         let same = Stamp::of(filename) == Some(found.origin.stamp);
         // The file of a write-ahead log changes long after the schema did.
-        let same = same && (found.origin.rolls_back == Some(true) || found.luggage.read_schema());
+        let same = same
+            && (found.origin.rolls_back == Some(true)
+                || found.luggage.book.unread
+                || found.luggage.read_schema());
         found.luggage.book.origin = Some(found.origin);
         if !same {
             found.luggage.book.clean = false;
@@ -206,8 +209,10 @@ mod unix {
             return;
         };
         let keep = is_clean(&luggage) && Stamp::of(&origin.filename) == Some(origin.stamp);
+        // One that read nothing has no lock and no log.
+        let unread = luggage.book.unread;
         // Only when it can be kept, as the question takes a lock.
-        if keep && origin.rolls_back.is_none() {
+        if keep && !unread && origin.rolls_back.is_none() {
             origin.rolls_back = Some(
                 luggage
                     .connection
@@ -233,7 +238,7 @@ mod unix {
         // Without a transaction, a connection with a rollback journal holds
         // no lock. With a write-ahead log the last user has to close the
         // file: SQLite then copies the log into it.
-        if keep && (others || rolls_back) && idle.waiting.len() < MAX_IDLE {
+        if keep && (others || rolls_back || unread) && idle.waiting.len() < MAX_IDLE {
             luggage.book.settings.hand_over();
             idle.waiting.push(Waiting {
                 since: Instant::now(),

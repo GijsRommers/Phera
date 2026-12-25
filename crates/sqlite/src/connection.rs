@@ -36,7 +36,8 @@ impl Opening {
         Ok(connection)
     }
 
-    /// Opens it and reads its schema, which both can wait for the disk.
+    /// Opens it. Like PHP, it leaves the schema to the first statement: that
+    /// makes the files of a write-ahead log.
     fn load(&self, files: Arc<Files>) -> Result<Luggage, Error> {
         let origin = Origin::new(&self.filename, self.flags);
         let mut luggage = Luggage::new(self.open()?, files, self.timeout_ms)?;
@@ -44,9 +45,6 @@ impl Opening {
             origin.opened();
         }
         luggage.book.origin = origin;
-        if !luggage.book.private {
-            luggage.read_schema();
-        }
         Ok(luggage)
     }
 

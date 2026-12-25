@@ -108,6 +108,9 @@ pub(crate) struct Book {
     /// Whether the database is in memory, or a file that no one else has.
     pub private: bool,
     compiled: HashMap<Arc<str>, Arc<Compiled>, foldhash::fast::FixedState>,
+    /// Whether the file's schema was never read. The disk can make that
+    /// slow, so it happens on a thread.
+    pub unread: bool,
     /// Another number for each schema that was seen.
     schema: u64,
     /// Whether the schema has virtual tables, once that is known. Their code
@@ -240,6 +243,7 @@ impl Luggage {
                 timeout,
                 private,
                 compiled: HashMap::default(),
+                unread: !private,
                 schema: 0,
                 has_virtual: None,
                 has_attached: false,
@@ -491,6 +495,10 @@ impl Engine {
         if home && (text.class == Class::Pragma || crate::names_files(sql)) {
             return None;
         }
+        let first = self.book.unread && text.class.reads_schema();
+        if home && first {
+            return None;
+        }
         if !matches!(text.class, Class::Setting(_)) {
             self.undo_settings();
         }
@@ -502,6 +510,10 @@ impl Engine {
                 self.book.clean = false;
                 self.forget();
             }
+            Ok(_) if first => self.book.unread = false,
+            Ok(_) => {}
+        }
+        match &compiled {
             Ok(compiled) if keep && compiled.is_kept() => {
                 if self.book.compiled.len() >= 4 * STATEMENTS {
                     self.book.compiled.clear();
@@ -515,7 +527,7 @@ impl Engine {
                 self.forget();
                 self.read_timeout();
             }
-            Ok(_) => {}
+            _ => {}
         }
         Some(compiled)
     }
@@ -736,7 +748,8 @@ impl Engine {
                     && !(compiled.has_from && self.has_virtual())
                     && !(compiled.counts && self.has_many_pages())
             }
-            Class::Inspect | Class::Timeout | Class::Begin => true,
+            Class::Inspect | Class::Timeout => true,
+            Class::Begin => !self.book.unread || crate::sql::begins_later(&compiled.sql),
             Class::Journal(ref mode) => {
                 quiet
                     && self
@@ -982,6 +995,9 @@ impl Engine {
         self.book.written.add_unknown();
         if self.connection.is_autocommit() {
             self.book.written = Written::default();
+        }
+        if result.is_ok() && sql::read(sql).class.reads_schema() {
+            self.book.unread = false;
         }
         self.read_timeout();
         self.forget();

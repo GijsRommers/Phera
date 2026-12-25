@@ -31,6 +31,22 @@ pub(crate) enum Class {
     Other,
 }
 
+impl Class {
+    /// Whether SQLite surely needs the schema to compile such a statement.
+    pub fn reads_schema(&self) -> bool {
+        match self {
+            Self::Setting(setting) => matches!(setting.name, "synchronous" | "cache_size"),
+            Self::Begin | Self::End | Self::Timeout | Self::Pragma => false,
+            Self::Read | Self::Write | Self::Journal(_) | Self::Inspect | Self::Other => true,
+        }
+    }
+}
+
+/// Whether `BEGIN` leaves the file alone until the next statement.
+pub(crate) fn begins_later(sql: &str) -> bool {
+    !tokens(sql).any(|token| token.is_word(sql, "immediate") || token.is_word(sql, "exclusive"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Setting {
     pub name: &'static str,
@@ -246,6 +262,14 @@ mod tests {
         ] {
             assert_eq!(read(sql).class, class, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_plain_begin_leaves_the_file_alone() {
+        assert!(begins_later("BEGIN"));
+        assert!(begins_later("begin deferred transaction -- immediate"));
+        assert!(!begins_later("BEGIN IMMEDIATE"));
+        assert!(!begins_later("begin /* now */ exclusive transaction"));
     }
 
     #[test]
