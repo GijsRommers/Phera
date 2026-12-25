@@ -10,7 +10,8 @@ The sessions cover a line breakpoint, stack and variable inspection,
 assignment, evaluation, and stepping. They also cover a generator from an
 include, a conditional breakpoint, caught and uncaught exceptions, enum
 cases, a native date object, a lazy ghost, and a recursive array. Stream
-controls and boot-include breakpoints have separate Phera tests.
+controls, boot-include breakpoints and built-ins that call back have
+separate Phera tests.
 
 To refresh the recorded packets with a local Xdebug installation, set
 `PHERA_RECORD_DEBUG_ORACLE` to the PHP ini file that loads Xdebug and run
