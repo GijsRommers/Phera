@@ -53,6 +53,13 @@ whether a statement that writes has a loop.
 
 The value of a setting is always read from SQLite, as any other text can change
 it: `PRAGMA foreign_keys = 1` does nothing only if SQLite says that it is 1.
+SQLite carries out some pragmas while it compiles them, and again when a schema
+change makes it compile them again. Such a statement stays compiled on a thread
+as long as the script keeps it.
+
+The engine never starts a transaction that the script could notice, and never
+reads the schema while SQLite holds no lock on the file: `SELECT 1` inside a
+transaction must not lock out other connections.
 
 Opening a file reads nothing from it, as in PHP: the first statement that needs
 the schema does, on a thread. For a write-ahead log that also makes the `-wal`
