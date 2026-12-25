@@ -88,12 +88,7 @@ impl Vm {
             .clone()
             .track(
                 memory,
-                pin!(self.run_websocket_event_inner(
-                    unit,
-                    connection_id,
-                    handler_class,
-                    event
-                )),
+                pin!(self.run_websocket_event_inner(unit, connection_id, handler_class, event)),
             )
             .await
     }
