@@ -31,7 +31,7 @@ impl Machine<'_> {
     ) -> Step {
         self.fetch_path::<G>(
             &Instruction::Fetch { dst, path, mode },
-            position,
+            &position,
             (dst, path, mode),
         )
     }
@@ -43,7 +43,7 @@ impl Machine<'_> {
         position: Position,
         (dst, base, index, mode): (Reg, Reg, Reg, FetchMode),
     ) -> Step {
-        self.fetch_index::<G>(position, (dst, base, index, mode))
+        self.fetch_index::<G>(&position, (dst, base, index, mode))
     }
 
     #[inline(always)]
@@ -104,7 +104,7 @@ impl Machine<'_> {
         receiver: Reg,
         method: NameId,
     ) -> Step {
-        self.prepare_method::<G>(position, receiver, method)
+        self.prepare_method::<G>(&position, receiver, method)
     }
 
     #[inline(always)]
@@ -113,7 +113,7 @@ impl Machine<'_> {
         position: Position,
         function: SymbolId,
     ) -> Step {
-        self.init_call::<G>(position, function)
+        self.init_call::<G>(&position, function)
     }
 
     #[inline(always)]
@@ -123,7 +123,7 @@ impl Machine<'_> {
         (class, method): (SymbolId, SymbolId),
         binding: ClassBinding,
     ) -> Step {
-        self.prepare_static::<G>(position, (class, method), binding)
+        self.prepare_static::<G>(&position, (class, method), binding)
     }
 
     #[inline(always)]
@@ -243,7 +243,7 @@ impl Machine<'_> {
         position: Position,
         dst: Reg,
     ) -> Step {
-        self.enter_prepared::<G>(position, dst)
+        self.enter_prepared::<G>(&position, dst)
     }
 
     #[inline(always)]
@@ -253,7 +253,7 @@ impl Machine<'_> {
         (function, args, count, dst, _result): (SymbolId, Reg, u16, Reg, CallResult),
     ) -> Step {
         self.call_native_direct::<G>(
-            position,
+            &position,
             self.code.facts(position.frame.function),
             function,
             (args, count),
@@ -445,7 +445,7 @@ impl Machine<'_> {
         dst: Reg,
         path: PathId,
     ) -> Step {
-        self.make_local_reference(position, dst, path, false)
+        self.make_local_reference(&position, dst, path, false)
     }
 
     /// `Echo` of a string or an integer while the output allows collecting

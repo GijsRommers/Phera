@@ -385,7 +385,8 @@ impl Machine<'_> {
     /// `FetchThis` and `ThisOrNull` in a frame that has `$this`. Without
     /// one, `FetchThis` throws, which the general path does.
     #[inline(never)]
-    pub(crate) fn fetch_this(&mut self, position: Position, destination: Reg) -> Step {
+    pub(crate) fn fetch_this(&mut self, position: &Position, destination: Reg) -> Step {
+        let position = *position;
         let frame = position.frame;
         if frame.kind() == CallKind::Function {
             return Step::Slow;

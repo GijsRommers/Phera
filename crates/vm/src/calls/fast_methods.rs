@@ -138,10 +138,11 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn prepare_method<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         receiver: Reg,
         name: NameId,
     ) -> Step {
+        let position = *position;
         let slot = position.frame.base() + receiver.index();
         let operand = self.registers.one(slot);
         let object = match operand.as_slice() {
@@ -237,11 +238,12 @@ impl Machine<'_> {
     #[inline(never)]
     pub(crate) fn call_method<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         site_id: MethodSiteId,
         destination: Reg,
         work: &mut usize,
     ) -> Step {
+        let position = *position;
         let tables = self.method_sites_of(position.frame.function);
         let scope_index = self.caller_scope_index(position);
         let (method_sites, site_arguments, site_records) =
@@ -1362,7 +1364,7 @@ impl Machine<'_> {
         if !direct {
             return Step::Done(after.ip - 1);
         }
-        match self.enter_prepared::<true>(after, destination) {
+        match self.enter_prepared::<true>(&after, destination) {
             Step::Slow => Step::Done(after.ip - 1),
             step => step,
         }
@@ -1837,10 +1839,11 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn prepare_static<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         symbols: (SymbolId, SymbolId),
         binding: ClassBinding,
     ) -> Step {
+        let position = *position;
         if position.frame.kind() != CallKind::Closure
             && let Some(cached) = self.known_static_call(position)
         {

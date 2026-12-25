@@ -258,12 +258,13 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn call_native_direct<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         facts: &crate::function_facts::FunctionFacts,
         symbol: SymbolId,
         (args, count): (Reg, u16),
         destination: Reg,
     ) -> Step {
+        let position = *position;
         let cache = self.code.unit_cache(facts);
         let Some(link) = cache.direct_native(symbol.index()) else {
             return Step::Slow;

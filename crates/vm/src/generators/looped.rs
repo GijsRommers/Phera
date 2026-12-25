@@ -417,8 +417,9 @@ impl Machine<'_> {
     pub(crate) fn generator_step<const GUARDED: bool>(
         &mut self,
         instruction: Instruction,
-        position: Position,
+        position: &Position,
     ) -> Step {
+        let position = *position;
         match instruction {
             Instruction::Yield { dst, key, value } => {
                 self.yield_looped(position, dst, (key, value))

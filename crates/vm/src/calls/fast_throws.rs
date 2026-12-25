@@ -22,9 +22,10 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn throw_step<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         source: Reg,
     ) -> Step {
+        let position = *position;
         let thrown = position.frame.base() + source.index();
         let Some(Some(Value::Object(object))) = self.registers.stored_at(thrown) else {
             return Step::Slow;

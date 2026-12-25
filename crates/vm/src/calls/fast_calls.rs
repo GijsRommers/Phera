@@ -970,9 +970,10 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn enter_prepared<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         destination: Reg,
     ) -> Step {
+        let position = *position;
         let Some(call) = self.stack.last_call().copied() else {
             return Step::Slow;
         };

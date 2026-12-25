@@ -44,9 +44,10 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn init_call<const GUARDED: bool>(
         &mut self,
-        position: Position,
+        position: &Position,
         symbol: SymbolId,
     ) -> Step {
+        let position = *position;
         let call = match self.named_target(position, symbol) {
             NamedTarget::Php(function) => NamedCall::Php(function),
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),

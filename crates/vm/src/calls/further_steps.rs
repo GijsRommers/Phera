@@ -37,8 +37,9 @@ impl Machine<'_> {
     pub(super) fn further_step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
-        position: Position,
+        position: &Position,
     ) -> Step {
+        let position = *position;
         match *instruction {
             // Large register windows and instrumented callers enter here.
             Instruction::GuardBuiltin { .. } => self.builtin_guard(position),
@@ -197,10 +198,10 @@ impl Machine<'_> {
                 mode: FetchMode::Read,
                 ..
             } => match self.fetch_native_dimension(position, dst, base, index) {
-                Step::Slow => self.value_step::<GUARDED>(instruction, position),
+                Step::Slow => self.value_step::<GUARDED>(instruction, &position),
                 done => done,
             },
-            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(instruction, position),
+            Instruction::FetchIndex { .. } => self.value_step::<GUARDED>(instruction, &position),
             Instruction::InLiteralArray {
                 dst,
                 needle,
@@ -616,13 +617,13 @@ impl Machine<'_> {
     pub(super) fn value_step<const GUARDED: bool>(
         &mut self,
         instruction: &Instruction,
-        position: Position,
+        position: &Position,
     ) -> Step {
         let slots = &mut self.registers.tail_mut(position.frame.base());
         let (result, ip) = value_step_on_window::<GUARDED>(instruction, slots, position.ip);
         match result {
             ScalarStep::Fallback => {
-                self.operate_through_reference::<GUARDED>(instruction, position)
+                self.operate_through_reference::<GUARDED>(instruction, *position)
             }
             // A jump back is a loop round, like one in the inner loop.
             ScalarStep::Complete if ip < position.ip && self.spend_work() => {
