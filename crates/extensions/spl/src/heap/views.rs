@@ -11,7 +11,9 @@ use phera_extension_api::{
     Value, args,
 };
 
-use super::{Entry, Extract, Heap, PRIORITY_QUEUE, Status, operations::base, read, sift, update};
+use super::{
+    Entry, Extract, Heap, PRIORITY_QUEUE, Status, callbacks::Method, operations::base, read, update,
+};
 use crate::{This, receiver, store};
 
 fn members(heap: &Heap, object: &Object) -> Value {
@@ -153,7 +155,9 @@ pub(super) fn unserialize(
                     priority: None,
                 }
             };
-            sift::apply(context, object, sift::Change::Insert(entry)).await?;
+            Method::Unserialize(entry, &arguments)
+                .apply(context, object)
+                .await?;
         }
         Ok(Value::Null)
     })

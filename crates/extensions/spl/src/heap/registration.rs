@@ -30,7 +30,6 @@ const HOOKS: ClassHooks = ClassHooks {
     clone: Some(NativeClone::Copy(views::clone_heap)),
     properties: Some(views::view),
     iterator: Some(heap::cursor),
-    iterator_fallback_if_overridden: &["compare"],
     count: Some(heap::native_count),
     ..ClassHooks::EMPTY
 };
@@ -81,7 +80,9 @@ pub(crate) fn register(registry: &mut Registry) {
         hooks: Some(&HOOKS),
         methods: const {
             &with_common::<16, 2>([
-                Method::public_async("insert", &[VALUE], heap::insert).tentative_return("true"),
+                Method::public_async("insert", &[VALUE], heap::insert)
+                    .with_direct(heap::insert_direct)
+                    .tentative_return("true"),
                 Method::required("compare", HEAP_COMPARE)
                     .with_visibility(Visibility::Protected)
                     .tentative_return("int"),
