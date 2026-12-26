@@ -101,13 +101,13 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(key.clone(), value.clone());
-                self.maybe_compact();
+                self.after_insert();
                 true
             }
             Storage::Map(map) => {
                 let inserted = map.insert_if_absent(key, value);
                 if inserted {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 inserted
             }
@@ -143,7 +143,7 @@ impl PhpArray {
                     } else if position == values.len() {
                         values.push(Some(value.clone()));
                         self.note_int_key(index);
-                        self.maybe_compact();
+                        self.after_insert();
                         return true;
                     }
                 }
@@ -152,14 +152,14 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(ArrayKey::Int(index), value.clone());
-                self.maybe_compact();
+                self.after_insert();
                 true
             }
             Storage::Map(map) => {
                 let inserted = map.insert_if_absent(&ArrayKey::Int(index), value);
                 if inserted {
                     self.note_int_key(index);
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 inserted
             }
@@ -342,13 +342,13 @@ impl PhpArray {
             Storage::List(_) => {
                 self.list_start = 0;
                 self.storage.as_map(list_start).append(key, value);
-                self.maybe_compact();
+                self.after_insert();
                 None
             }
             Storage::Map(map) => {
                 let replaced = map.insert(key, value);
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 replaced
             }
@@ -405,7 +405,7 @@ impl PhpArray {
                 self.set_next_free(key.saturating_add(1));
             }
         }
-        self.maybe_compact();
+        self.after_insert();
         Ok(ArrayKey::Int(key))
     }
 
@@ -429,7 +429,7 @@ impl PhpArray {
                         }
                     } else if position == values.len() {
                         values.push(Some(value));
-                        self.maybe_compact();
+                        self.after_insert();
                         return None;
                     }
                 }
@@ -437,13 +437,13 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(ArrayKey::Int(index), value);
-                self.maybe_compact();
+                self.after_insert();
                 None
             }
             Storage::Map(map) => {
                 let replaced = map.insert(ArrayKey::Int(index), value);
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 replaced
             }
@@ -486,7 +486,7 @@ impl PhpArray {
                     } else if position == values.len() {
                         values.push(Some(value));
                         self.note_int_key(index);
-                        self.maybe_compact();
+                        self.after_insert();
                         return Ok(None);
                     }
                 }
@@ -495,14 +495,14 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(ArrayKey::Int(index), value);
-                self.maybe_compact();
+                self.after_insert();
                 Ok(None)
             }
             Storage::Map(map) => {
                 let replaced = map.insert_if_not_ref(ArrayKey::Int(index), value)?;
                 self.note_int_key(index);
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 Ok(replaced)
             }
@@ -526,13 +526,13 @@ impl PhpArray {
             Storage::List(_) => {
                 self.list_start = 0;
                 self.storage.as_map(list_start).append(key, value);
-                self.maybe_compact();
+                self.after_insert();
                 Ok(None)
             }
             Storage::Map(map) => {
                 let replaced = map.insert_if_not_ref(key, value)?;
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 Ok(replaced)
             }
@@ -589,6 +589,15 @@ impl PhpArray {
         };
         self.dead += 1;
         Some(value)
+    }
+
+    /// The common append has neither a moved pointer nor holes.
+    #[inline(always)]
+    fn after_insert(&mut self) {
+        if self.pos != 0 && self.pos as usize + 1 == self.storage.len() {
+            self.adjust_past_end_pointer();
+        }
+        self.maybe_compact();
     }
 
     /// Drops the holes once they outnumber the live entries. Runs after an

@@ -59,6 +59,51 @@ impl PhpArray {
         self.storage.len()
     }
 
+    /// Zend keeps gaps as slots in a packed array. Converting to a hash
+    /// table compacts those gaps *before* inserting the new entry, but a
+    /// past-end cursor keeps its old slot number. Phera may already use a
+    /// map for a gap, or a list starting above zero. Only reconstruct the
+    /// packed positions when an insertion would make the cursor live.
+    #[cold]
+    pub(super) fn adjust_past_end_pointer(&mut self) {
+        // A zero-based list without holes has no positions to lose.
+        if self.dead == 0 && self.list_start == 0 && matches!(self.storage, super::Storage::List(_))
+        {
+            return;
+        }
+        let end = self.pos as usize;
+        let mut capacity = 8; // HT_MIN_SIZE
+        let mut used = 0;
+        let mut live = 0;
+        for position in 0..=end {
+            let Some((key, _)) = self.entry_at(position) else {
+                continue;
+            };
+            let index = match key {
+                ArrayKey::Int(key) => usize::try_from(key).ok(),
+                _ => None,
+            };
+            // Zend grows a packed table only when the key fits a
+            // doubling and more than half of the old slots are live.
+            if let Some(key) = index
+                && key >= used
+                && (key < capacity || (key / 2 < capacity && live > capacity / 2))
+            {
+                if key >= capacity {
+                    capacity *= 2;
+                }
+                used = key + 1;
+                live += 1;
+            } else {
+                if position == end && used > live {
+                    // Our physical slots still include any unset entries.
+                    self.set_pointer(end + (used - live));
+                }
+                return;
+            }
+        }
+    }
+
     pub fn current(&self) -> Option<&Value> {
         self.storage.value(self.pointed()?)
     }

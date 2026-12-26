@@ -234,7 +234,11 @@ impl NativeSort {
     /// stored. The error itself is the caller's to pass on.
     pub(super) fn abandon(mut self) {
         self.failed = true;
-        self.answer(self.pair, Ordering::Equal);
+        // A throwing warning handler leaves the converted result in place.
+        // Only a callback that never answered needs a tie for this pair.
+        if self.comparisons.answer.get().is_none() {
+            self.answer(self.pair, Ordering::Equal);
+        }
         // After a failure every comparison is answered at once, so this
         // finishes without a callback.
         let _ = self.next_step();
