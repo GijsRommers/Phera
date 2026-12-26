@@ -15,6 +15,16 @@ pub(super) fn register(registry: &mut Registry) {
     registry.register_quiet("max", |_, slots| plain_extremum(slots, Extremum::Maximum));
     registry.function_with_native_frame(MAX);
     registry.function_with_native_frame(MIN);
+    registry.register_extra_named_handler("max", |_, _| {
+        Err(NativeError::argument_count_error(
+            "max() does not accept unknown named parameters",
+        ))
+    });
+    registry.register_extra_named_handler("min", |_, _| {
+        Err(NativeError::argument_count_error(
+            "min() does not accept unknown named parameters",
+        ))
+    });
     registry.two_argument_function(
         FunctionEntry::asynchronous(MAX.name, MAX.params, |context, arguments| {
             Extremum::Maximum.of_two(context, arguments)

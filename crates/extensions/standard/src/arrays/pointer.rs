@@ -28,15 +28,32 @@ fn pointed_entry(array: &PhpArray) -> Value {
 }
 
 /// `current(array|object $array): mixed`, the value at the pointer.
-const CURRENT: FunctionEntry =
-    FunctionEntry::lean("current", &[Param::new("array", ParamType::Array)], current);
+const CURRENT: FunctionEntry = FunctionEntry::lean(
+    "current",
+    &[Param::new("array", ParamType::ArrayOrObject)],
+    |env, args| current(env, args, "current"),
+);
 
 /// `pos()`, another name for `current()`.
-const POS: FunctionEntry =
-    FunctionEntry::lean("pos", &[Param::new("array", ParamType::Array)], current);
+const POS: FunctionEntry = FunctionEntry::lean(
+    "pos",
+    &[Param::new("array", ParamType::ArrayOrObject)],
+    |env, args| current(env, args, "pos"),
+);
 
-fn current(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let entry = pointed_entry(required_array(arguments, 0));
+fn current(env: &mut dyn NativeEnv, arguments: &[Value], name: &str) -> NativeResult {
+    let entry = match &arguments[0] {
+        Value::Object(object) => {
+            env.deprecated(format!(
+                "{name}(): Calling {name}() on an object is deprecated"
+            ));
+            object
+                .with_properties(|props| props.values().next().cloned())
+                .flatten()
+                .unwrap_or(Value::Bool(false))
+        }
+        _ => pointed_entry(required_array(arguments, 0)),
+    };
     Ok(entry.try_deref()?.clone())
 }
 
