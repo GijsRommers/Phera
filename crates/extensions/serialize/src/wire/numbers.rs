@@ -10,10 +10,18 @@ pub(super) fn digits_end(input: &[u8], start: usize) -> usize {
     start + length
 }
 
-pub(super) fn unsigned(digits: &[u8]) -> usize {
-    digits.iter().fold(0usize, |value, digit| {
-        value.wrapping_mul(10).wrapping_add((digit - b'0') as usize)
-    })
+/// Read the magnitude and locate its delimiter in one pass. String lengths
+/// and reference slots wrap at the native word size. Signed fields use the
+/// result directly only for up to 18 digits, which always fit in an i64.
+#[inline]
+pub(super) fn magnitude(input: &[u8], start: usize) -> (usize, u64) {
+    let mut value = 0u64;
+    let mut end = start;
+    while let Some(digit @ b'0'..=b'9') = input.get(end).copied() {
+        value = value.wrapping_mul(10).wrapping_add(u64::from(digit - b'0'));
+        end += 1;
+    }
+    (end, value)
 }
 
 pub(super) fn signed(digits: &[u8]) -> (i64, bool) {

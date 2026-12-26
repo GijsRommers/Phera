@@ -110,6 +110,20 @@ fn unserialize_php_matrix() {
         }
         inputs.push(input);
     }
+    // Exercise both sides of the short integer path, including malformed
+    // terminators that must fail before an overflow warning is published.
+    inputs.extend([
+        b"i:999999999999999999;".to_vec(),
+        b"i:-999999999999999999;".to_vec(),
+        b"i:+1000000000000000000;".to_vec(),
+        b"i:9223372036854775807;".to_vec(),
+        b"i:-9223372036854775809;".to_vec(),
+        b"i:9223372036854775808x".to_vec(),
+        b"s:00000000000000000001:\"x\";".to_vec(),
+        b"a:00000000000000000001:{s:2:\"01\";i:+1;}".to_vec(),
+        b"a:3:{s:1:\"1\";i:3;s:2:\"01\";i:4;i:1;i:5;}".to_vec(),
+        b"a:2:{s:1:\"a\";i:4;s:1:\"b\";R:02;}".to_vec(),
+    ]);
     let options = [
         ("[]", options([])),
         (
@@ -188,6 +202,27 @@ fn serialize_php_matrix() {
     ] {
         cases.push("serialize", expression, vec![value]);
     }
+    // Physical holes in either representation are skipped without
+    // renumbering the surviving keys, including across nested arrays.
+    let mut sparse = PhpArray::new();
+    for n in 0..5 {
+        sparse.push(Value::Int(n)).unwrap();
+    }
+    for n in [0, 2, 4] {
+        sparse.remove_int(n);
+    }
+    let mut map = PhpArray::new();
+    map.insert(ArrayKey::str("a"), Value::Null);
+    map.insert(ArrayKey::str("b"), Value::from(sparse));
+    map.insert(ArrayKey::str("c"), Value::Null);
+    map.insert(ArrayKey::str("d"), Value::Int(7));
+    map.remove(&ArrayKey::str("a"));
+    map.remove(&ArrayKey::str("c"));
+    cases.push(
+        "serialize",
+        "['b' => [1 => 1, 3 => 3], 'd' => 7]",
+        vec![Value::from(map)],
+    );
     let mut bits = 0xc3dc2db218da258du64;
     cases.push("serialize", "-0.0", vec![Value::Float(-0.0)]);
     for whole in [-274877906943.0, -7.0, -1.0, 0.0, 42.0, 274877906943.0] {

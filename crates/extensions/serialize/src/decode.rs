@@ -370,12 +370,6 @@ fn array_key(token: Token<'_>, container: &Container) -> BuildResult<ArrayKey> {
     }
 }
 
-fn emit_diagnostic(context: &mut dyn Context, reader: &mut Reader<'_>) {
-    if let Some(diagnostic) = reader.take_diagnostic() {
-        report_wire_diagnostic(context, diagnostic, "unserialize");
-    }
-}
-
 #[cold]
 fn report_wire_diagnostic(context: &mut dyn Context, diagnostic: Diagnostic, function: &str) {
     match diagnostic {

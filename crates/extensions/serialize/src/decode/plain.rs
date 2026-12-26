@@ -5,7 +5,7 @@ use std::rc::Rc;
 use phera_extension_api::serialization::{ActiveUnserializePolicy, UnserializePolicy};
 use phera_extension_api::{ArrayKey, Context, MethodEnv, NativeResult, PhpArray, Value};
 
-use super::{emit_diagnostic, php_string};
+use super::{php_string, report_wire_diagnostic};
 use crate::wire::{ParseError, Reader, Token};
 
 /// Without object or reference syntax, no later value can change an earlier
@@ -85,9 +85,7 @@ fn build(
             let key = read_token(report, reader, true)?;
             frame.key = Some(match key {
                 Token::Int(key) => ArrayKey::Int(key),
-                Token::String(key) => {
-                    ArrayKey::from_value(&Value::String(php_string(key))).map_err(|_| ParseError)?
-                }
+                Token::String(key) => ArrayKey::from_string(php_string(key)),
                 _ => return Err(ParseError),
             });
         }
@@ -139,19 +137,19 @@ fn build(
     }
 }
 
+#[inline]
 fn read_token<'a>(
     report: &mut Report<'_>,
     reader: &mut Reader<'a>,
     key: bool,
 ) -> Result<Token<'a>, ParseError> {
     let token = reader.token(key);
-    match report {
-        Report::To(context) => emit_diagnostic(&mut **context, reader),
-        Report::Never => {
-            let _ = reader.take_diagnostic();
+    if let Some(diagnostic) = reader.take_diagnostic() {
+        match report {
+            Report::To(context) => report_wire_diagnostic(*context, diagnostic, "unserialize"),
+            Report::Never => {}
+            Report::Refuse => return Err(ParseError),
         }
-        Report::Refuse if reader.take_diagnostic().is_some() => return Err(ParseError),
-        Report::Refuse => {}
     }
     token
 }
