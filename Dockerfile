@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
     cargo build --locked --release -p phera-cli \
     && install -D -m 0755 target/release/phera /out/phera \
-    && cp LICENSE-MIT LICENSE-APACHE /out/
+    && cp LICENSE /out/
 
 # --- Phera from a release archive --------------------------------------------
 # Unpacking is the same on every platform, so it runs on the build machine's.
@@ -45,7 +45,7 @@ RUN --mount=type=bind,source=dist,target=/dist \
     : "${PHERA_VERSION:?Set PHERA_VERSION with PHERA_BINARY=release.}"; \
     mkdir /out; \
     tar -xzf "/dist/phera-$PHERA_VERSION-linux-$arch.tar.gz" -C /out \
-        phera LICENSE-MIT LICENSE-APACHE
+        phera LICENSE
 
 FROM phera-${PHERA_BINARY} AS phera-binary
 
@@ -63,7 +63,7 @@ RUN apt-get update \
     && useradd --uid 1000 --gid phera --create-home --shell /bin/sh phera \
     && install -d -o phera -g phera /app
 COPY --from=phera-binary /out/phera /usr/local/bin/phera
-COPY --from=phera-binary /out/LICENSE-MIT /out/LICENSE-APACHE /usr/share/doc/phera/
+COPY --from=phera-binary /out/LICENSE /usr/share/doc/phera/
 WORKDIR /app
 # With PORT set, `phera serve` listens on every interface at that port.
 ENV PORT=8080
