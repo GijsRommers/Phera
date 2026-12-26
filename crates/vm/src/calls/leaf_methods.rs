@@ -429,13 +429,13 @@ impl Resolver<'_> {
                 null: false,
                 target: forward(target)?,
             },
-            I::JumpIf { cond, target } => LeafStep::If {
-                value: register(cond)?,
+            I::JumpIf { condition, target } => LeafStep::If {
+                value: register(condition)?,
                 when: true,
                 target: forward(target)?,
             },
-            I::JumpIfNot { cond, target } => LeafStep::If {
-                value: register(cond)?,
+            I::JumpIfNot { condition, target } => LeafStep::If {
+                value: register(condition)?,
                 when: false,
                 target: forward(target)?,
             },
@@ -573,8 +573,8 @@ impl LeafMethod {
                     when,
                     target,
                 } => match binary(op, &held, left, right)? {
-                    Value::Bool(result) if result == when => at = usize::from(target),
-                    Value::Bool(_) => {}
+                    Value::Boolean(result) if result.get() == when => at = usize::from(target),
+                    Value::Boolean(_) => {}
                     _ => return None,
                 },
                 LeafStep::CompareInt {
@@ -588,8 +588,8 @@ impl LeafMethod {
                     &held[usize::from(left)],
                     &Value::Int(right.into()),
                 )? {
-                    Value::Bool(result) if result == when => at = usize::from(target),
-                    Value::Bool(_) => {}
+                    Value::Boolean(result) if result.get() == when => at = usize::from(target),
+                    Value::Boolean(_) => {}
                     _ => return None,
                 },
                 LeafStep::IfNull {
@@ -606,8 +606,8 @@ impl LeafMethod {
                     when,
                     target,
                 } => match held[usize::from(value)] {
-                    Value::Bool(result) if result == when => at = usize::from(target),
-                    Value::Bool(_) => {}
+                    Value::Boolean(result) if result.get() == when => at = usize::from(target),
+                    Value::Boolean(_) => {}
                     _ => return None,
                 },
                 LeafStep::Jump { target } => at = usize::from(target),

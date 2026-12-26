@@ -246,7 +246,7 @@ impl IteratorLoop {
 #[inline(always)]
 fn is_true(value: &Value) -> bool {
     match value {
-        Value::Bool(value) => *value,
+        Value::Boolean(value) => value.get(),
         value => to_bool(&value.deref()),
     }
 }
