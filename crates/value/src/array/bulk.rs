@@ -210,10 +210,20 @@ impl PhpArray {
         if let Some(only) = Self::merged_with_empty(arrays.clone()) {
             return only;
         }
+        let mut keyed = arrays
+            .clone()
+            .enumerate()
+            .filter_map(|(i, array)| match &array.storage {
+                Storage::Map(map) if map.entries.iter().any(Entry::has_string_key) => Some(i),
+                _ => None,
+            });
+        if keyed.next().is_some() {
+            // No key can repeat before the second input with string keys.
+            let distinct = keyed.next().unwrap_or(usize::MAX);
+            return Rc::new(Self::merged_map(arrays, total, distinct));
+        }
         let mut slots = Vec::with_capacity(total);
-        let mut arrays = arrays;
-        // Without a string key so far, the result is a list.
-        while let Some(array) = arrays.next() {
+        for array in arrays {
             match &array.storage {
                 Storage::List(values) if array.dead == 0 => {
                     slots.extend(values.iter().map(|slot| array.copy_slot(slot)));
@@ -226,7 +236,7 @@ impl PhpArray {
                             .map(|slot| array.copy_slot(slot)),
                     );
                 }
-                Storage::Map(map) if !map.entries.iter().any(Entry::has_string_key) => {
+                Storage::Map(map) => {
                     slots.extend(
                         map.entries
                             .iter()
@@ -234,7 +244,6 @@ impl PhpArray {
                             .map(|entry| array.copy_slot(&entry.value)),
                     );
                 }
-                Storage::Map(_) => return Rc::new(Self::merged_map(slots, total, array, arrays)),
             }
         }
         Rc::new(Self::from_list_slots(slots))
@@ -273,54 +282,67 @@ impl PhpArray {
         }
     }
 
-    /// The rest of [`PhpArray::merged`] from `first`, the first array with
-    /// a string key, on; `slots` holds what came before it. Room for all
-    /// entries is made once.
+    /// All integer keys are renumbered and the first input with string
+    /// keys has no duplicates of its own. Copy that entire prefix directly
+    /// into the final entries before building the index for later inputs.
     fn merged_map<'a>(
-        slots: Vec<Option<Value>>,
+        mut arrays: impl Iterator<Item = &'a Rc<Self>>,
         total: usize,
-        first: &'a Rc<Self>,
-        rest: impl Iterator<Item = &'a Rc<Self>>,
+        distinct: usize,
     ) -> Self {
-        let mut result = OrderedMap::with_capacity(total);
+        let mut entries = Vec::with_capacity(total);
         let mut next = 0;
-        for value in slots.into_iter().flatten() {
-            result.append(ArrayKey::Int(next), value);
-            next += 1;
+        for array in arrays.by_ref().take(distinct) {
+            array.merge_entries(&mut next, |key, value| {
+                entries.push(Entry {
+                    key,
+                    value: Some(value),
+                });
+            });
         }
-        // The keys of one array differ, so the first array with string keys
-        // is appended without looking for them.
-        let mut appending = true;
-        for array in std::iter::once(first).chain(rest) {
-            match &array.storage {
-                Storage::List(values) => {
-                    for value in values.iter().flatten() {
-                        result.append(ArrayKey::Int(next), array.copy_element(value));
-                        next += 1;
-                    }
+        let mut result = OrderedMap::from_prefix(entries, total);
+        for array in arrays {
+            array.merge_entries(&mut next, |key, value| {
+                if matches!(key, ArrayKey::Int(_)) {
+                    result.append(key, value);
+                } else {
+                    result.insert(key, value);
                 }
-                Storage::Map(map) => {
-                    for entry in &map.entries {
-                        let Some(value) = &entry.value else { continue };
-                        let value = array.copy_element(value);
-                        if !entry.has_string_key() {
-                            result.append(ArrayKey::Int(next), value);
-                            next += 1;
-                        } else if appending {
-                            result.append(entry.key.clone(), value);
-                        } else {
-                            result.insert(entry.key.clone(), value);
-                        }
-                    }
-                }
-            }
-            appending = false;
+            });
         }
         Self {
             storage: Storage::Map(result),
             next_free: next,
             has_next_free: next > 0,
             ..Self::default()
+        }
+    }
+
+    /// Copy the live entries in order, renumbering only integer keys.
+    #[inline]
+    fn merge_entries(&self, next: &mut i64, mut write: impl FnMut(ArrayKey, Value)) {
+        let mut number = || {
+            let key = ArrayKey::Int(*next);
+            *next += 1;
+            key
+        };
+        match &self.storage {
+            Storage::List(slots) => {
+                for value in slots.iter().flatten() {
+                    write(number(), self.copy_element(value));
+                }
+            }
+            Storage::Map(map) => {
+                for entry in &map.entries {
+                    let Some(value) = &entry.value else { continue };
+                    let key = if entry.has_string_key() {
+                        entry.key.clone()
+                    } else {
+                        number()
+                    };
+                    write(key, self.copy_element(value));
+                }
+            }
         }
     }
 
