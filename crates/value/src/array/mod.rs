@@ -297,8 +297,9 @@ impl PhpArray {
                     break;
                 }
             }
-            array.set_has_next_free(!slots.is_empty());
-            array.next_free = slots.len() as i64;
+            let len = slots.len();
+            array.next_free = len as i64;
+            array.set_has_next_free(len != 0);
         }
         array
     }

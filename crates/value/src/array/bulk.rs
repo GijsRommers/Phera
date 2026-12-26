@@ -436,10 +436,11 @@ impl PhpArray {
         let old_cap = slots.capacity();
         let removed = slots.splice(range, replacement.map(Some)).collect();
         let new_cap = slots.capacity();
+        let len = slots.len();
         self.list_start = 0;
         self.pos = 0;
-        self.next_free = slots.len() as i64;
-        self.set_has_next_free(!slots.is_empty());
+        self.next_free = len as i64;
+        self.set_has_next_free(len != 0);
         if new_cap != old_cap {
             self.sync_memory(old_cap * std::mem::size_of::<Option<Value>>());
         }
