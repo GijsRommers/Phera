@@ -32,6 +32,7 @@ fn subjects() -> Vec<Vec<u8>> {
     subjects.push(b"Lorem ipsum dolor sit amet, consectet".to_vec()); // 37
     subjects.push(b"Lorem ipsum dolor sit amet, consectetur".to_vec()); // 39
     subjects.push("é".repeat(40).into_bytes());
+    subjects.push("aé東京😀".repeat(12).into_bytes());
     let mut long = b"long text ".repeat(100);
     long.extend_from_slice("é".as_bytes());
     subjects.push(long);
@@ -72,6 +73,12 @@ fn calls(subject: &Value) -> Vec<(&'static str, Vec<Value>)> {
         calls.push(("mb_str_split", vec![subject.clone(), int(length)]));
     }
     calls.push(("mb_strcut", vec![subject.clone(), int(1), int(4)]));
+    for needle in ["é", "éé", "東京", "x", ""] {
+        calls.push((
+            "mb_substr_count",
+            vec![subject.clone(), Value::from(needle)],
+        ));
+    }
     for name in ["mb_strpos", "mb_strrpos", "mb_stripos", "mb_strripos"] {
         for needle in ["l", "L", "o W", "é", "", "\u{FF}", "zz"] {
             for offset in [0, 2, -2, -1, 12] {

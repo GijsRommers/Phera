@@ -92,19 +92,15 @@ fn mb_strripos(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
 fn position(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, search: Search) -> NativeResult {
     let encoding = encoding::argument(ctx, a, 3, function)?;
     let offset = args::int(a, 2).unwrap_or(0);
-    let found = if encoding == Encoding::Utf8 && matches!(search, Search::First) {
-        mb_strpos_utf8(args::bytes(a, 0), args::bytes(a, 1), offset)?
-    } else {
-        position_bytes(
-            args::bytes(a, 0),
-            args::bytes(a, 1),
-            offset,
-            encoding,
-            search,
-            function,
-            encoding == Encoding::Utf8 && both_ascii(a),
-        )?
-    };
+    let found = position_bytes(
+        args::bytes(a, 0),
+        args::bytes(a, 1),
+        offset,
+        encoding,
+        search,
+        function,
+        encoding == Encoding::Utf8 && both_ascii(a),
+    )?;
     Ok(found.map_or(Value::Bool(false), |index| Value::Int(index as i64)))
 }
 
@@ -197,8 +193,22 @@ const MB_SUBSTR_COUNT: &[Param] = &[HAYSTACK, NEEDLE, crate::ENCODING];
 /// `mb_substr_count(string $haystack, string $needle, ?string $encoding = null): int`:
 /// matches do not overlap.
 fn mb_substr_count(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
-    let (haystack, encoding) = text::decode_argument(ctx, a, 2, "mb_substr_count")?;
-    let needle = decode(args::bytes(a, 1), encoding);
+    let encoding = encoding::argument(ctx, a, 2, "mb_substr_count")?;
+    let haystack = args::bytes(a, 0);
+    let needle = args::bytes(a, 1);
+    // A valid UTF-8 needle cannot begin inside another character.
+    if encoding == Encoding::Utf8
+        && !needle.is_empty()
+        && [0, 1]
+            .into_iter()
+            .all(|index| args::string(a, index).is_some_and(|s| s.text().is_utf8()))
+    {
+        return Ok(Value::Int(
+            memchr::memmem::find_iter(haystack, needle).count() as i64,
+        ));
+    }
+    let haystack = decode(haystack, encoding);
+    let needle = decode(needle, encoding);
     if needle.is_empty() {
         return Err(NativeError::value_error(
             "mb_substr_count(): Argument #2 ($needle) must not be empty",
@@ -267,7 +277,11 @@ fn find(
     ascii: bool,
 ) -> Option<Option<usize>> {
     let count = |utf8: &[u8]| {
-        if ascii { utf8.len() } else { characters(utf8) }
+        if ascii {
+            utf8.len()
+        } else {
+            text::utf8_characters(utf8)
+        }
     };
     let offset_of = |utf8: &[u8], offset: i64| {
         if ascii {
@@ -277,15 +291,6 @@ fn find(
         }
     };
     let position = offset_of(haystack, offset)?;
-    if ascii && !reverse {
-        let remaining = &haystack[position..];
-        let found = match needle {
-            [] => Some(0),
-            [byte] => memchr::memchr(*byte, remaining),
-            _ => memchr::memmem::find(remaining, needle),
-        };
-        return Some(found.map(|index| position + index));
-    }
     let (from, end) = if reverse && offset < 0 {
         let extra = offset_of(&haystack[position..], count(needle) as i64)
             .unwrap_or(haystack.len() - position);
@@ -293,28 +298,14 @@ fn find(
     } else {
         (position, haystack.len())
     };
-    if needle.is_empty() {
-        return Some(Some(count(&haystack[..if reverse { end } else { from }])));
-    }
-    if needle.len() > end - from {
-        return Some(None);
-    }
-    let mut matches =
-        (from..=end - needle.len()).filter(|&index| haystack[index..].starts_with(needle));
-    let found = if reverse {
-        matches.next_back()
-    } else {
-        matches.next()
+    let remaining = &haystack[from..end];
+    let found = match (reverse, needle) {
+        (false, [byte]) => memchr::memchr(*byte, remaining),
+        (true, [byte]) => memchr::memrchr(*byte, remaining),
+        (false, _) => memchr::memmem::find(remaining, needle),
+        (true, _) => memchr::memmem::rfind(remaining, needle),
     };
-    Some(found.map(|index| count(&haystack[..index])))
-}
-
-fn is_continuation(byte: u8) -> bool {
-    byte & 0xC0 == 0x80
-}
-
-fn characters(utf8: &[u8]) -> usize {
-    utf8.iter().filter(|&&byte| !is_continuation(byte)).count()
+    Some(found.map(|index| count(&haystack[..from + index])))
 }
 
 /// [`byte_offset`] in ASCII, where the character is the byte.
@@ -332,14 +323,7 @@ fn ascii_byte_offset(ascii: &[u8], offset: i64) -> Option<usize> {
 /// negative; `None` when the string is shorter.
 fn byte_offset(utf8: &[u8], offset: i64) -> Option<usize> {
     if offset < 0 {
-        let wanted = offset.unsigned_abs() as usize;
-        return utf8
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|&(_, &byte)| !is_continuation(byte))
-            .nth(wanted - 1)
-            .map(|(index, _)| index);
+        return text::negative_offset(utf8, offset);
     }
     let mut index = 0;
     for _ in 0..offset {
