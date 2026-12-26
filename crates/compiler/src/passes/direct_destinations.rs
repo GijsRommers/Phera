@@ -458,6 +458,7 @@ mod tests {
                 },
                 parameters: &|_| Vec::new(),
                 fold_string_call: &|_, _| None,
+                class_constant: &|_, _| None,
             },
         )
         .expect("compiles");

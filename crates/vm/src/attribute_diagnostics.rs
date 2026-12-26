@@ -79,8 +79,14 @@ impl Vm {
         Ok(())
     }
     pub(crate) fn attribute_deprecated(&mut self, message: String) {
+        self.deprecation(16384, message);
+    }
+
+    /// The program's own declarations are `E_USER_DEPRECATED` (16384), those
+    /// of PHP `E_DEPRECATED` (8192).
+    pub(crate) fn deprecation(&mut self, level: i64, message: String) {
         let event = crate::error_handlers::DiagnosticEvent {
-            level: 16384,
+            level,
             kind: "Deprecated".into(),
             message: message.into(),
             location: self.location(),

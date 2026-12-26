@@ -196,6 +196,7 @@ impl Vm {
         for (offset, argument) in arguments[..count].iter_mut().enumerate() {
             *argument = self.registers.take(call.base() + offset);
         }
+        let pending = self.error_handlers.pending.len();
         let Some(result) = ready(self, &receiver, &arguments[..count]) else {
             for (offset, argument) in arguments.into_iter().take(count).enumerate() {
                 self.registers.put(call.base() + offset, argument);
@@ -204,6 +205,15 @@ impl Vm {
         };
         let (_, details) = self.call_stack.pop_call()?;
         self.registers.truncate(call.start());
+        if pending != self.error_handlers.pending.len()
+            && let Some(CallTarget::Method { method, .. }) = details
+                .as_ref()
+                .and_then(|details| details.callee.as_ref())
+                .map(|callee| &callee.target)
+        {
+            let name = format!("{}->{}", method.declaring, method.name);
+            self.attach_native_diagnostics(pending, &name, &arguments[..count]);
+        }
         match result {
             Ok(value) => {
                 self.set(

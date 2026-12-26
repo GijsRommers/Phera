@@ -41,6 +41,7 @@ fn body(source: &str) -> Vec<Instruction> {
             _ => Vec::new(),
         },
         fold_string_call: &|_, _| None,
+        class_constant: &|_, _| None,
     };
     let source = format!("<?php function add($a, $b, $c = 3) {{ return $a; }} {source}");
     let unit = phera_compiler::compile_bytes_with_natives(source.as_bytes(), "test.php", &natives)

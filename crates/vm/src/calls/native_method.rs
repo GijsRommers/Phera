@@ -153,6 +153,7 @@ impl Vm {
                     }
                     handler => {
                         let retained = self.retain_native_arguments(&arguments);
+                        let start = self.error_handlers.pending.len();
                         let result = match handler {
                             phera_extension_api::NativeMethod::Async(handler) => {
                                 handler(self, context.receiver.clone(), arguments).await
@@ -165,6 +166,10 @@ impl Vm {
                             }
                             _ => Err(NativeError::error("Cannot call abstract method")),
                         };
+                        if self.error_handlers.pending.len() > start {
+                            let trace = self.native_method_trace(method, retained.as_slice());
+                            self.attach_missing_native_trace(start, trace);
+                        }
                         // Kept for a second call (see `calls::native_retries`).
                         if let Err(error) = &result
                             && crate::autoload::ClassMiss::is(error)

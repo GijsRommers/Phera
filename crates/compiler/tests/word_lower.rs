@@ -261,6 +261,7 @@ fn actual_namespaced_fallback_needs_a_pinned_binding() {
             lookup: &|name| (name == "is_null").then_some(NativeFunction::General),
             parameters: &|_| Vec::new(),
             fold_string_call: &|_, _| None,
+            class_constant: &|_, _| None,
         },
     )
     .unwrap();

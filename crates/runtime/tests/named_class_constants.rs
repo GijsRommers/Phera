@@ -30,6 +30,12 @@ unlink($file);
 /// expressions that read them.
 const LITERALS: &str = include_str!("named_class_constants/literals.php");
 
+/// Constants of built-in classes, whose values the compiler puts into the code.
+const BUILT_IN: &str = include_str!("named_class_constants/built_in.php");
+
+/// Each of them, in the code and read by its name.
+const EVERY_BUILT_IN: &str = include_str!("named_class_constants/every_built_in.php");
+
 #[test]
 fn named_class_constants_behave_as_in_php() {
     compare("named-class-constants", SCRIPT);
@@ -38,6 +44,16 @@ fn named_class_constants_behave_as_in_php() {
 #[test]
 fn literal_class_constants_behave_as_in_php() {
     compare("literal-class-constants", LITERALS);
+}
+
+#[test]
+fn constants_of_built_in_classes_behave_as_in_php() {
+    compare("built-in-class-constants", BUILT_IN);
+}
+
+#[test]
+fn written_and_named_constants_of_built_in_classes_are_the_same() {
+    compare("every-built-in-class-constant", EVERY_BUILT_IN);
 }
 
 fn compare(name: &str, source: &str) {
