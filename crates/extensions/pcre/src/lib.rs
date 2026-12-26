@@ -69,7 +69,7 @@ pub fn validate_pattern(pattern: &[u8]) -> Result<(), String> {
 /// Match without altering the request's preg_last_error state.
 pub fn simple_match(pattern: &[u8], subject: &[u8]) -> bool {
     cache::lookup(pattern, settings::Settings::default())
-        .is_ok_and(|compiled| compiled.regex.is_match(subject).unwrap_or(false))
+        .is_ok_and(|compiled| compiled.matcher.regex.is_match(subject).unwrap_or(false))
 }
 
 const CONSTANTS: &[(&str, i64)] = &[

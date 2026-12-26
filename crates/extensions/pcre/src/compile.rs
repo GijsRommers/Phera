@@ -23,7 +23,7 @@ use pcre2_sys::{
     PCRE2_ERROR_UNMATCHED_CLOSING_PARENTHESIS, PCRE2_ERROR_UNRECOGNIZED_AFTER_QUERY_P,
 };
 use phera_extension_api::ArrayKey;
-use std::cell::{Cell, OnceCell};
+use std::cell::{OnceCell, RefCell, RefMut};
 
 /// `PCRE_JIT_STACK_MAX_SIZE` in php-src's php_pcre.c.
 const JIT_STACK_MAX_SIZE: usize = 192 * 1024;
@@ -42,8 +42,32 @@ const REPORTED_ONE_BYTE_LATER: [u32; 9] = [
     PCRE2_ERROR_INVALID_HEXADECIMAL,
 ];
 
-pub(crate) struct Compiled {
+/// Keep PCRE2's match context, capture offsets and JIT stack with the regex
+/// that created them. Validation alone doesn't need any of this storage.
+pub(crate) struct Matcher {
     pub regex: Regex,
+    locations: OnceCell<RefCell<CaptureLocations>>,
+}
+
+impl Matcher {
+    pub(crate) fn new(regex: Regex) -> Self {
+        Self {
+            regex,
+            locations: OnceCell::new(),
+        }
+    }
+
+    /// Release before calling PHP. A callback can start a new scan of the
+    /// same pattern after its match array has been built.
+    pub(crate) fn locations(&self) -> RefMut<'_, CaptureLocations> {
+        self.locations
+            .get_or_init(|| RefCell::new(self.regex.capture_locations()))
+            .borrow_mut()
+    }
+}
+
+pub(crate) struct Compiled {
+    pub matcher: Matcher,
     /// The `$matches` key of each named group, by group number, made once
     /// here rather than for every match.
     pub names: Box<[Option<ArrayKey>]>,
@@ -54,31 +78,19 @@ pub(crate) struct Compiled {
     /// The pattern for the retry after an empty match (see `scan.rs`),
     /// compiled the first time it is needed.
     retry_source: String,
-    retry_regex: OnceCell<Result<Regex, pcre2::Error>>,
+    retry_regex: OnceCell<Result<Box<Matcher>, pcre2::Error>>,
     builder: RegexBuilder,
-    /// Match data for `regex`, kept from one call to the next. Making it
-    /// allocates a match context, the capture offsets and a JIT stack of up
-    /// to `JIT_STACK_MAX_SIZE`, which costs more than a short match does.
-    spare_locations: Cell<Option<CaptureLocations>>,
 }
 
 impl Compiled {
-    /// Match data for `regex`: the spare one, or a new one when it is in use
-    /// (a callback that matches the same pattern again).
-    pub(crate) fn take_locations(&self) -> CaptureLocations {
-        self.spare_locations
-            .take()
-            .unwrap_or_else(|| self.regex.capture_locations())
-    }
-
-    pub(crate) fn put_back_locations(&self, locations: CaptureLocations) {
-        self.spare_locations.set(Some(locations));
-    }
-
-    pub(crate) fn retry(&self) -> Result<&Regex, pcre2::Error> {
+    pub(crate) fn retry(&self) -> Result<&Matcher, pcre2::Error> {
         self.retry_regex
-            .get_or_init(|| self.builder.build(&self.retry_source))
-            .as_ref()
+            .get_or_init(|| {
+                self.builder
+                    .build(&self.retry_source)
+                    .map(|regex| Box::new(Matcher::new(regex)))
+            })
+            .as_deref()
             .map_err(Clone::clone)
     }
 
@@ -87,7 +99,9 @@ impl Compiled {
     /// backtrack limit hit there makes it return false.
     pub(crate) fn check_retry(&self, subject: &[u8], position: usize) -> Result<(), Error> {
         let retry = self.retry()?;
-        retry.captures_read_at(&mut retry.capture_locations(), subject, position)?;
+        retry
+            .regex
+            .captures_read_at(&mut retry.locations(), subject, position)?;
         Ok(())
     }
 }
@@ -161,7 +175,7 @@ pub(crate) fn compile(bytes: &[u8], settings: Settings) -> Result<Compiled, Stri
         })
         .collect();
     Ok(Compiled {
-        regex,
+        matcher: Matcher::new(regex),
         named_groups: names.iter().flatten().count(),
         names,
         marks,
@@ -169,7 +183,6 @@ pub(crate) fn compile(bytes: &[u8], settings: Settings) -> Result<Compiled, Stri
         retry_source: format!("(*NOTEMPTY_ATSTART){anchored}"),
         retry_regex: OnceCell::new(),
         builder,
-        spare_locations: Cell::new(None),
     })
 }
 

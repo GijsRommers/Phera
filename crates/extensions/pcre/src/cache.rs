@@ -307,6 +307,6 @@ mod tests {
             lookup(format!("/entry{index}/").as_bytes(), Settings::default()).unwrap();
         }
         CACHE.with(|cache| assert!(cache.borrow().entries.len() <= CAPACITY));
-        assert!(plain.regex.is_match(b"a").unwrap());
+        assert!(plain.matcher.regex.is_match(b"a").unwrap());
     }
 }
