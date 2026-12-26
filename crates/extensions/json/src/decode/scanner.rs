@@ -18,17 +18,9 @@ pub(super) enum Container {
 }
 
 #[derive(Debug)]
-pub(super) enum Token<'a> {
-    /// The text is kept only when decoding.
-    String(Option<Cow<'a, [u8]>>),
-    /// A number, `true`, `false` or `null`.
+pub(super) enum Token {
     Value(Value),
     Open(Container),
-    Close(Container),
-    Colon,
-    Comma,
-    /// The end of the document.
-    End,
 }
 
 pub(super) struct Scanner<'a> {
@@ -59,19 +51,74 @@ impl<'a> Scanner<'a> {
     }
 
     /// Outside strings PHP accepts only the four JSON whitespace characters.
-    pub fn next(&mut self) -> Result<Token<'a>, Error> {
+    fn whitespace(&mut self) {
         while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
             self.pos += 1;
         }
+    }
+
+    pub fn consume(&mut self, expected: u8) -> bool {
+        self.whitespace();
+        if self.peek() != Some(expected) {
+            return false;
+        }
+        self.pos += 1;
+        true
+    }
+
+    /// A mismatched closer is a state error only where a closer is legal.
+    /// After a comma or colon it is an ordinary syntax error.
+    pub fn closed(&mut self, container: Container) -> Result<bool, Error> {
+        self.whitespace();
+        let closing = match self.peek() {
+            Some(b']') => Container::Array,
+            Some(b'}') => Container::Object,
+            _ => return Ok(false),
+        };
+        if container != closing {
+            return Err(Error::State);
+        }
+        self.pos += 1;
+        Ok(true)
+    }
+
+    /// PHP scans even an unexpected token. A lexical error such as a
+    /// malformed UTF-8 sequence takes precedence over the missing separator.
+    #[cold]
+    pub fn unexpected(&mut self) -> Error {
+        self.next().err().unwrap_or(Error::Syntax)
+    }
+
+    pub fn end(&mut self) -> Result<(), Error> {
+        self.whitespace();
+        if self.pos == self.bytes.len() {
+            Ok(())
+        } else {
+            Err(self.unexpected())
+        }
+    }
+
+    pub fn member_name(&mut self) -> Result<Option<Cow<'a, [u8]>>, Error> {
+        if !self.consume(b'"') {
+            return Err(self.unexpected());
+        }
+        let name = self.string()?;
+        if !self.consume(b':') {
+            return Err(self.unexpected());
+        }
+        Ok(name)
+    }
+
+    pub fn next(&mut self) -> Result<Token, Error> {
+        self.whitespace();
         Ok(match self.take() {
-            None => Token::End,
             Some(b'[') => Token::Open(Container::Array),
             Some(b'{') => Token::Open(Container::Object),
-            Some(b']') => Token::Close(Container::Array),
-            Some(b'}') => Token::Close(Container::Object),
-            Some(b':') => Token::Colon,
-            Some(b',') => Token::Comma,
-            Some(b'"') => Token::String(self.string()?),
+            Some(b'"') => Token::Value(match self.string()? {
+                Some(Cow::Borrowed(bytes)) => Value::from(bytes),
+                Some(Cow::Owned(bytes)) => Value::from(bytes),
+                None => Value::Null,
+            }),
             Some(b'-' | b'0'..=b'9') => {
                 self.pos -= 1;
                 Token::Value(self.number()?)
