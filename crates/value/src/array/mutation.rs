@@ -13,11 +13,42 @@
 use super::key::numeric_string_key;
 use super::lookup::list_position;
 use super::storage::{Entry, Storage, list_index, list_key};
-use super::{ArrayKey, KeyRef, PhpArray};
+use super::{ArrayKey, KeyRef, PhpArray, push_list_tracked};
 use crate::error::OpError;
 use crate::intern::InternedStr;
 use crate::string::PhpString;
 use crate::value::Value;
+
+/// The scan-only map can gain an index on its ninth entry. Below
+/// that point an insertion into spare capacity cannot change its charge.
+#[inline(always)]
+fn map_insert_tracked<R>(
+    meta: &mut u8,
+    map: &mut super::storage::OrderedMap,
+    op: impl FnOnce(&mut super::storage::OrderedMap) -> R,
+) -> R {
+    let old_ec = map.entries.capacity();
+    if map.entries.len() < old_ec
+        && map.entries.len() < super::storage::SCAN_LIMIT
+        && map.index.is_none()
+    {
+        return op(map);
+    }
+    let address = map.entries.as_ptr() as usize;
+    let old_ic = map.index_bytes();
+    let out = op(map);
+    if map.entries.capacity() != old_ec || map.index_bytes() != old_ic {
+        super::sync_bytes_slow(
+            meta,
+            (PhpArray::map_bytes(old_ec, old_ic), address),
+            (
+                PhpArray::map_bytes(map.entries.capacity(), map.index_bytes()),
+                map.entries.as_ptr() as usize,
+            ),
+        );
+    }
+    out
+}
 
 /// Result of [`PhpArray::add_matching_map_entries_from`].
 pub enum MapAddOutcome {
@@ -101,7 +132,8 @@ impl PhpArray {
                 true
             }
             Storage::Map(map) => {
-                let inserted = map.insert_if_absent(key, value);
+                let inserted =
+                    map_insert_tracked(&mut self.meta, map, |map| map.insert_if_absent(key, value));
                 if inserted {
                     self.after_insert();
                 }
@@ -120,7 +152,7 @@ impl PhpArray {
                 if values.is_empty() {
                     if let Ok(base) = i32::try_from(index) {
                         self.list_start = base;
-                        values.push(Some(value.clone()));
+                        push_list_tracked(values, &mut self.meta, Some(value.clone()));
                         self.note_int_key(index);
                         return true;
                     }
@@ -134,7 +166,7 @@ impl PhpArray {
                             return false;
                         }
                     } else if position == values.len() {
-                        values.push(Some(value.clone()));
+                        push_list_tracked(values, &mut self.meta, Some(value.clone()));
                         self.note_int_key(index);
                         self.after_insert();
                         return true;
@@ -146,7 +178,9 @@ impl PhpArray {
                 true
             }
             Storage::Map(map) => {
-                let inserted = map.insert_if_absent(&ArrayKey::Int(index), value);
+                let inserted = map_insert_tracked(&mut self.meta, map, |map| {
+                    map.insert_if_absent(&ArrayKey::Int(index), value)
+                });
                 if inserted {
                     self.note_int_key(index);
                     self.after_insert();
@@ -189,6 +223,7 @@ impl PhpArray {
         let (list_start, storage) = Storage::from_entries(storage);
         array.list_start = list_start;
         array.storage = storage;
+        array.charge_initial();
         Ok(array)
     }
 
@@ -312,13 +347,15 @@ impl PhpArray {
         };
         fill(&mut entries);
         let (list_start, storage) = Storage::from_entries(entries.storage);
-        Self {
+        let mut array = Self {
             storage,
             next_free: entries.next_free.unwrap_or(0),
             list_start,
-            has_next_free: entries.next_free.is_some(),
+            meta: Self::meta_with(entries.next_free.is_some(), 0),
             ..Self::default()
-        }
+        };
+        array.charge_initial();
+        array
     }
 
     /// Replaces the value of an existing key in place, or appends the entry
@@ -334,7 +371,8 @@ impl PhpArray {
                 None
             }
             Storage::Map(map) => {
-                let replaced = map.insert(key, value);
+                let replaced =
+                    map_insert_tracked(&mut self.meta, map, |map| map.insert(key, value));
                 if replaced.is_none() {
                     self.after_insert();
                 }
@@ -347,7 +385,7 @@ impl PhpArray {
     /// `$a[]` uses -4.
     #[inline]
     pub(super) fn note_int_key(&mut self, key: i64) {
-        if !self.has_next_free || key >= self.next_free {
+        if !self.has_next_free() || key >= self.next_free {
             self.set_next_free(key.saturating_add(1));
         }
     }
@@ -365,7 +403,7 @@ impl PhpArray {
         match &mut self.storage {
             Storage::List(values) if key == list_key(self.list_start, values.len()) => {
                 // An i32 base plus a Vec of Value slots cannot reach PHP_INT_MAX.
-                values.push(Some(value));
+                push_list_tracked(values, &mut self.meta, Some(value));
                 self.set_next_free(key + 1);
             }
             Storage::List(values) => {
@@ -375,7 +413,7 @@ impl PhpArray {
                     && let Ok(base) = i32::try_from(key)
                 {
                     self.list_start = base;
-                    values.push(Some(value));
+                    push_list_tracked(values, &mut self.meta, Some(value));
                 } else {
                     self.promote_and_append(ArrayKey::Int(key), value);
                 }
@@ -388,7 +426,9 @@ impl PhpArray {
                         "Cannot add element to the array as the next element is already occupied",
                     ));
                 }
-                map.append(ArrayKey::Int(key), value);
+                map_insert_tracked(&mut self.meta, map, |map| {
+                    map.append(ArrayKey::Int(key), value)
+                });
                 self.set_next_free(key.saturating_add(1));
             }
         }
@@ -406,7 +446,7 @@ impl PhpArray {
                 if values.is_empty() {
                     if let Ok(base) = i32::try_from(index) {
                         self.list_start = base;
-                        values.push(Some(value));
+                        push_list_tracked(values, &mut self.meta, Some(value));
                         return None;
                     }
                 } else if let Some(position) = list_index(list_start, index) {
@@ -415,7 +455,7 @@ impl PhpArray {
                             return Some(std::mem::replace(existing, value));
                         }
                     } else if position == values.len() {
-                        values.push(Some(value));
+                        push_list_tracked(values, &mut self.meta, Some(value));
                         self.after_insert();
                         return None;
                     }
@@ -425,7 +465,9 @@ impl PhpArray {
                 None
             }
             Storage::Map(map) => {
-                let replaced = map.insert(ArrayKey::Int(index), value);
+                let replaced = map_insert_tracked(&mut self.meta, map, |map| {
+                    map.insert(ArrayKey::Int(index), value)
+                });
                 if replaced.is_none() {
                     self.after_insert();
                 }
@@ -453,7 +495,9 @@ impl PhpArray {
                 }
             }
             Storage::Map(map) => {
-                let (position, added) = map.position_or_append(integer.map_or(key, KeyRef::Int));
+                let (position, added) = map_insert_tracked(&mut self.meta, map, |map| {
+                    map.position_or_append(integer.map_or(key, KeyRef::Int))
+                });
                 match added {
                     true => (self.note_appended(integer), true),
                     false => (position, false),
@@ -511,7 +555,7 @@ impl PhpArray {
                 if values.is_empty() {
                     if let Ok(base) = i32::try_from(index) {
                         self.list_start = base;
-                        values.push(Some(value));
+                        push_list_tracked(values, &mut self.meta, Some(value));
                         self.note_int_key(index);
                         return Ok(None);
                     }
@@ -528,7 +572,7 @@ impl PhpArray {
                             return Ok(Some(std::mem::replace(existing, value)));
                         }
                     } else if position == values.len() {
-                        values.push(Some(value));
+                        push_list_tracked(values, &mut self.meta, Some(value));
                         self.note_int_key(index);
                         self.after_insert();
                         return Ok(None);
@@ -540,7 +584,9 @@ impl PhpArray {
                 Ok(None)
             }
             Storage::Map(map) => {
-                let replaced = map.insert_if_not_ref(ArrayKey::Int(index), value)?;
+                let replaced = map_insert_tracked(&mut self.meta, map, |map| {
+                    map.insert_if_not_ref(ArrayKey::Int(index), value)
+                })?;
                 self.note_int_key(index);
                 if replaced.is_none() {
                     self.after_insert();
@@ -569,7 +615,9 @@ impl PhpArray {
                 Ok(None)
             }
             Storage::Map(map) => {
-                let replaced = map.insert_if_not_ref(key, value)?;
+                let replaced = map_insert_tracked(&mut self.meta, map, |map| {
+                    map.insert_if_not_ref(key, value)
+                })?;
                 if replaced.is_none() {
                     self.after_insert();
                 }
@@ -657,6 +705,7 @@ impl PhpArray {
         }
         self.move_loops_past_holes();
         let pointer = self.pointer_after_compaction();
+        self.release_memory();
         let list_start = self.list_start;
         let entries: Vec<Entry> = match std::mem::take(&mut self.storage) {
             Storage::List(values) => values
@@ -677,6 +726,7 @@ impl PhpArray {
         let (new_start, new_storage) = Storage::from_entries(entries);
         self.list_start = new_start;
         self.storage = new_storage;
+        self.charge_initial();
         self.dead = 0;
         self.set_pointer(pointer);
     }
@@ -715,7 +765,7 @@ impl PhpArray {
             // Zend uses PHP_INT_MIN as its unset next-index sentinel.
             // Popping that key restores the initial append state.
             self.next_free = key;
-            self.has_next_free = key != i64::MIN;
+            self.set_has_next_free(key != i64::MIN);
         }
         self.maybe_compact();
         value
@@ -741,6 +791,7 @@ impl PhpArray {
         let first = self.first_position()?;
         self.move_loops_for_shift(|| self.shift_renumbers());
         let value = self.storage.slot_mut(first)?.take();
+        self.release_memory();
         let mut next = 0;
         let (new_start, new_storage) = match std::mem::take(&mut self.storage) {
             Storage::List(mut values) => {
@@ -761,6 +812,7 @@ impl PhpArray {
         };
         self.list_start = new_start;
         self.storage = new_storage;
+        self.charge_initial();
         self.dead = 0;
         self.set_next_free(next);
         self.reset();

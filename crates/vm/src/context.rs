@@ -121,6 +121,28 @@ impl Context for Vm {
         i64::from(self.client_aborted()) | (i64::from(self.timed_out()) << 1)
     }
 
+    fn memory_usage(&self) -> i64 {
+        let bytes = self
+            .call_stack
+            .memory
+            .used_bytes(self.object_ids.live(), self.vm_buffer_bytes());
+        i64::try_from(bytes.max(1)).unwrap_or(i64::MAX)
+    }
+
+    fn memory_peak_usage(&self) -> i64 {
+        let bytes = self
+            .call_stack
+            .memory
+            .peak_bytes(self.object_ids.live(), self.vm_buffer_bytes());
+        i64::try_from(bytes.max(1)).unwrap_or(i64::MAX)
+    }
+
+    fn reset_memory_peak(&mut self) {
+        self.call_stack
+            .memory
+            .reset_peak(self.object_ids.live(), self.vm_buffer_bytes());
+    }
+
     fn finish_response(&mut self, function: &'static str) -> LocalFuture<'_, NativeResult> {
         Box::pin(Vm::finish_response_early(self, function))
     }

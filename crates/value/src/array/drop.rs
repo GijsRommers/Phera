@@ -22,6 +22,7 @@ impl PhpArray {
     /// and run no code, so the moment they go is not observable, and a list
     /// of flat rows is freed without the work list growing at all.
     pub(crate) fn take_values(&mut self, work: &mut Vec<Value>) {
+        self.release_memory();
         match std::mem::take(&mut self.storage) {
             Storage::List(values) => push_owners(work, values.into_iter().rev().flatten()),
             Storage::Map(map) => push_owners(
@@ -193,6 +194,7 @@ fn is_inert(value: &Value) -> bool {
 
 impl Drop for PhpArray {
     fn drop(&mut self) {
+        self.release_memory();
         let nested = |value: &Option<Value>| {
             matches!(
                 value,

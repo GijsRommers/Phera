@@ -1,12 +1,12 @@
-//! `memory_get_usage(true)` reports process resident bytes. The request has
-//! no separate PHP allocator, so both values of `real_usage` use RSS.
-//! `memory_reset_peak_usage()` starts a fresh high-water mark sampled by
-//! subsequent memory calls in that request.
+//! `memory_get_usage(false)` reports the request's tracked memory usage
+//! consistent with `memory_limit`; `memory_get_usage(true)` reports process
+//! resident bytes. `memory_reset_peak_usage()` starts a fresh high-water mark
+//! sampled by subsequent memory calls in that request.
 
 use nix::sys::resource::{UsageWho, getrusage};
 use phera_extension_api::{
     ConstantValue, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, Registry,
-    Value,
+    Value, args,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, get_current_pid};
 
@@ -55,8 +55,15 @@ fn process_peak() -> i64 {
     })
 }
 
-fn usage(context: &mut dyn Context, _: Vec<Value>) -> LocalFuture<'_, NativeResult> {
+fn usage(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
+    let real = args::bool(&arguments, 0).unwrap_or(false);
     Box::pin(async move {
+        if !real {
+            let tracked = context.memory_usage();
+            if tracked > 0 {
+                return Ok(Value::Int(tracked));
+            }
+        }
         let size = resident().await;
         if let Some(peak) = &mut context.state().get_or_default::<Peak>().since_reset {
             *peak = (*peak).max(size);
@@ -65,8 +72,15 @@ fn usage(context: &mut dyn Context, _: Vec<Value>) -> LocalFuture<'_, NativeResu
     })
 }
 
-fn peak(context: &mut dyn Context, _: Vec<Value>) -> LocalFuture<'_, NativeResult> {
+fn peak(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
+    let real = args::bool(&arguments, 0).unwrap_or(false);
     Box::pin(async move {
+        if !real {
+            let tracked = context.memory_peak_usage();
+            if tracked > 0 {
+                return Ok(Value::Int(tracked));
+            }
+        }
         let size = resident().await;
         let peak = context.state().get_or_default::<Peak>();
         let value = match &mut peak.since_reset {
@@ -82,6 +96,7 @@ fn peak(context: &mut dyn Context, _: Vec<Value>) -> LocalFuture<'_, NativeResul
 
 fn reset(context: &mut dyn Context, _: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
+        context.reset_memory_peak();
         let size = resident().await;
         context.state().get_or_default::<Peak>().since_reset = Some(size);
         Ok(Value::Null)

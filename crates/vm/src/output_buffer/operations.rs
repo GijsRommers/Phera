@@ -186,7 +186,7 @@ impl Vm {
         if operation.removes() {
             stack.pop();
         } else {
-            buffer.bytes = Vec::new();
+            drop(buffer.take_bytes());
             buffer.started = true;
             buffer.processed = true;
         }
@@ -353,7 +353,7 @@ impl Vm {
             .stack
             .get_mut(index)
             .ok_or_else(|| internal_error!("output buffer index after handler"))?;
-        let original = std::mem::take(&mut buffer.bytes);
+        let original = buffer.take_bytes();
         buffer.started = true;
         if !matches!(&replacement, Ok(Some(_))) && buffer.callback.is_some() {
             buffer.disabled = true;

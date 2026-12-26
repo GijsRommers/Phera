@@ -134,7 +134,6 @@ pub(crate) struct Registers {
 }
 
 impl Registers {
-    #[cfg(debug_assertions)]
     pub(crate) fn heap_bytes(&self) -> usize {
         self.slots.capacity() * size_of::<Slot>()
     }

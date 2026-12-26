@@ -1,20 +1,44 @@
 use std::{collections::hash_map::Entry as IndexEntry, rc::Rc};
 
 use foldhash::HashMap;
+use phera_extension_api::value::memory::CapacityCharge;
 use phera_extension_api::{Object, Value};
 
 use super::Entry;
 
 /// Consecutive handles can be addressed directly in insertion order. Use a
 /// separate index for arbitrary handle order; iteration always reads the vector.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct Handles {
     pub(super) entries: Vec<Entry>,
     first: u32,
     sparse: Option<HashMap<u32, usize>>,
+    charge: CapacityCharge,
+}
+
+impl Clone for Handles {
+    fn clone(&self) -> Self {
+        let mut copy = Self {
+            entries: self.entries.clone(),
+            first: self.first,
+            sparse: self.sparse.clone(),
+            charge: CapacityCharge::default(),
+        };
+        copy.account_capacity();
+        copy
+    }
 }
 
 impl Handles {
+    fn account_capacity(&mut self) {
+        let slots = self.entries.capacity() * size_of::<Entry>();
+        let index = self
+            .sparse
+            .as_ref()
+            .map_or(0, |map| map.capacity() * (size_of::<(u32, usize)>() + 1));
+        self.charge.resize(slots + index);
+    }
+
     #[inline]
     pub(super) fn get(&self, id: u32) -> Option<&Entry> {
         self.entries.get(self.position(id)?)
@@ -35,6 +59,7 @@ impl Handles {
         let id = object.id;
         let slot = self.entries.len();
         if let Some(index) = &mut self.sparse {
+            let old = index.capacity();
             match index.entry(id) {
                 IndexEntry::Occupied(existing) => {
                     self.entries[*existing.get()].info = info;
@@ -42,6 +67,9 @@ impl Handles {
                 }
                 IndexEntry::Vacant(entry) => entry.insert(slot),
             };
+            if index.capacity() != old {
+                self.account_capacity();
+            }
         } else if slot == 0 {
             self.first = id;
         } else if let Some(existing) = self.entries.get_mut(id.wrapping_sub(self.first) as usize) {
@@ -49,18 +77,24 @@ impl Handles {
             return;
         } else if id.wrapping_sub(self.first) as usize != slot {
             self.sparse_index().insert(id, slot);
+            self.account_capacity();
         }
+        let growing = slot == self.entries.capacity();
         self.entries.push(Entry {
             object: object.clone(),
             info,
         });
+        if growing {
+            self.account_capacity();
+        }
     }
 
     pub(super) fn detach(&mut self, id: u32) -> Option<(usize, Entry)> {
         let slot = self.position(id)?;
         let last = self.entries.len() - 1;
-        if slot != 0 && slot < last {
+        if slot != 0 && slot < last && self.sparse.is_none() {
             self.sparse_index();
+            self.account_capacity();
         }
         let removed = self.entries.remove(slot);
         if let Some(index) = &mut self.sparse {
@@ -72,6 +106,7 @@ impl Handles {
             }
             if self.entries.is_empty() {
                 self.sparse = None;
+                self.account_capacity();
             }
         } else if slot == 0 {
             self.first = self.first.wrapping_add(1);

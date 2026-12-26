@@ -49,6 +49,7 @@ impl Vm {
             }
         }
         self.out(text.as_bytes());
+        self.check_buffer_limit()?;
         thrown.map_or(Ok(()), Err)
     }
 
@@ -69,12 +70,20 @@ impl Vm {
                 EchoText::Static(bytes) => self.out(bytes),
                 EchoText::Shared(text) => self.out(text.as_bytes()),
             }
-            return Ok(());
+            return self.check_buffer_limit();
         }
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         let text = to_php_string(&diagnostics.vm.operand(source), &mut diagnostics.buffer)?;
         drop(diagnostics);
         self.out(text.as_bytes());
+        self.check_buffer_limit()
+    }
+
+    pub(crate) fn check_buffer_limit(&mut self) -> Result<(), NativeError> {
+        if self.output_writer.buffers.memory_exceeded {
+            self.output_writer.buffers.memory_exceeded = false;
+            return Err(self.memory_error());
+        }
         Ok(())
     }
 }
