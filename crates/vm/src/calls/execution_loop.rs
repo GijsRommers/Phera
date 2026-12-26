@@ -691,7 +691,7 @@ impl<'a> Machine<'a> {
         }
         let mut facts = self.code.facts(frame.function);
         if !hot
-            && facts.fast_candidate != crate::function_facts::FastCandidate::None
+            && facts.fast_candidate > crate::function_facts::FastCandidate::Late
             && facts.fast_state.get() == FastState::Active
         {
             let position = Position { frame, ip };
@@ -873,7 +873,7 @@ impl<'a> Machine<'a> {
                 }
             }
             let mut facts = self.code.facts(position.frame.function);
-            if facts.fast_candidate != crate::function_facts::FastCandidate::None
+            if facts.fast_candidate > crate::function_facts::FastCandidate::Late
                 && facts.fast_state.get() == FastState::Active
             {
                 match self.try_run_fast_chain::<GUARDED>(
@@ -1615,20 +1615,24 @@ impl<'a> Machine<'a> {
         let function = position.frame.function;
         let state = facts.fast_state.get();
         let depth = self.stack.depth();
+        let late = facts.fast_candidate == crate::function_facts::FastCandidate::Late;
         let next = if facts.fast_candidate == crate::function_facts::FastCandidate::None
             || state == FastState::Disabled
-            || (state == FastState::Resting && self.code.still_rests(function, self.tier_two_after))
+            || (state == FastState::Resting
+                && self.code.still_rests(function, self.tier_two_after, late))
         {
             position
         } else {
             self.try_run_fast_chain::<GUARDED>(position, compiled, false)?
         };
         // It ran long enough, or to the end of the function: the values that
-        // Tier 2 does not take may be gone.
-        if state == FastState::Resting
-            && (self.work.saturating_sub(work) >= WORTH_ENTERING || self.stack.depth() < depth)
-        {
+        // Tier 2 does not take may be gone. The end of a function that is
+        // late says nothing: its loops may be too short to come in for.
+        let long_enough = self.work.saturating_sub(work) >= WORTH_ENTERING;
+        if state == FastState::Resting && (long_enough || (!late && self.stack.depth() < depth)) {
             self.code.facts(function).fast_state.set(FastState::Active);
+        } else if late && !long_enough && self.work != work {
+            self.code.rest_from_fast(function, function);
         }
         self.tier_two_after = if self.work == work {
             (self.tier_two_after * 2).min(TIER_TWO_AT_MOST)
@@ -1728,7 +1732,7 @@ impl<'a> Machine<'a> {
     /// Try to run the current frame on the Tier-2 compact register VM.
     #[cold]
     #[inline(never)]
-    fn try_run_fast(&mut self, position: Position) -> Option<crate::fast_tier::FastExit> {
+    fn try_run_fast(&mut self, mut position: Position) -> Option<crate::fast_tier::FastExit> {
         let frame = position.frame;
         let extras_blocked = frame.has_called()
             || (frame.has_extras()
@@ -1769,6 +1773,11 @@ impl<'a> Machine<'a> {
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()));
         fast_stack.scratch.echo_open = self.echo.is_some_and(crate::output::EchoGate::allows);
         let waiting = cfg!(debug_assertions) && self.ids.holds_released();
+        if frame.has_iterators() && entry_fast.loops > 0 {
+            let loops = &mut fast_stack.scratch.loops;
+            position.frame =
+                crate::fast_tier::foreach::take_loops(loops, self.stack, entry_fast, frame);
+        }
         macro_rules! run_fast {
             ($stack:expr) => {
                 crate::fast_tier::exec::run_fast(

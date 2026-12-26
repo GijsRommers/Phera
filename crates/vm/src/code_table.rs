@@ -1548,6 +1548,10 @@ impl CodeTable {
         }
     }
 
+    /// The rounds that a function with only `foreach` loops runs before Tier 2
+    /// compiles it, which costs as much as some hundreds of rounds.
+    const LATE_AFTER: u16 = 1024;
+
     /// Tier 2 left `function` soon after it took over `entry`, which is the
     /// same one or a caller, and not for the first time. Both rest: `entry`
     /// too, as its loop would otherwise come straight back. Each rest is twice
@@ -1568,11 +1572,18 @@ impl CodeTable {
     }
 
     /// Whether `function` still rests from Tier 2 after `rounds` more rounds
-    /// of a loop in the interpreter.
+    /// of a loop in the interpreter. One that is `late` starts with a rest.
     #[cold]
-    pub(crate) fn still_rests(&self, function: FunctionIndex, rounds: usize) -> bool {
+    pub(crate) fn still_rests(&self, function: FunctionIndex, rounds: usize, late: bool) -> bool {
         let mut rests = self.fast_rests.borrow_mut();
-        let left = &mut Rest::of(&mut rests, function).left;
+        let rest = Rest::of(&mut rests, function);
+        if late && rest.length == 0 {
+            *rest = Rest {
+                length: 32,
+                left: Self::LATE_AFTER,
+            };
+        }
+        let left = &mut rest.left;
         *left = left.saturating_sub(u16::try_from(rounds).unwrap_or(u16::MAX));
         *left > 0
     }
@@ -1715,6 +1726,7 @@ impl LoadParts {
                     );
                     if has_fast {
                         entry.0.fast_candidate = fast_candidates.get(offset);
+                        entry.0.fast_state.set(entry.0.fast_candidate.first_state());
                     }
                     entry
                 },

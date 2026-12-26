@@ -29,26 +29,30 @@ use crate::code_table::{FunctionIndex, UnitIndex};
 /// Tier-2 eligibility classification computed once at unit load time.
 ///
 /// Kept in 1 byte so `FunctionFacts` stays compact, and ordered so the
-/// `Step::Switched` fast check (`fc >= FastCandidate::EntryLoop`) rejects both
-/// `None` and `Mixed` in a single comparison.
+/// `Step::Switched` fast check (`fc >= FastCandidate::EntryLoop`) rejects
+/// `None`, `Late` and `Mixed` in a single comparison.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FastCandidate {
     /// Never enters Tier 2.
     #[default]
     None = 0,
+    /// Has no loop that Tier 2 runs but a `foreach`. Most of those are short,
+    /// so Tier 2 takes one over only once it has run for a while, and never
+    /// starts the function.
+    Late = 1,
     /// Contains both a Tier-2-clean loop and unsupported ops (`Op::Deopt`)
     /// reachable from function entry. Entered only on batch start/yield at
     /// `bc_to_fast` IPs proven not to reach `Op::Deopt` before a clean loop,
     /// never re-probed on `Step::Switched` returns inside dirty loops.
-    Mixed = 1,
+    Mixed = 2,
     /// Function entry (`ip == 0`) reaches a Tier-2-clean loop without hitting
     /// `Op::Deopt`, though later code (e.g. trailing `echo`) may deopt.
     /// Entered on batch start/yield and on `Step::Switched` at `ip == 0`.
-    EntryLoop = 2,
+    EntryLoop = 3,
     /// Every instruction is natively handled by Tier 2 (zero `Op::Deopt`).
     /// Safe to enter on any call entry or return.
-    All = 3,
+    All = 4,
 }
 
 /// Where Tier 2 may take over a function that [`FastCandidate`] lets it run.
@@ -69,11 +73,20 @@ pub(crate) enum FastState {
 impl FastCandidate {
     #[inline(always)]
     pub(crate) const fn from_bits(bits: u8) -> Self {
-        match bits & 0b11 {
-            1 => Self::Mixed,
-            2 => Self::EntryLoop,
-            3 => Self::All,
+        match bits {
+            1 => Self::Late,
+            2 => Self::Mixed,
+            3 => Self::EntryLoop,
+            4 => Self::All,
             _ => Self::None,
+        }
+    }
+
+    /// Where Tier 2 may take such a function over at first.
+    pub(crate) fn first_state(self) -> FastState {
+        match self {
+            Self::Late => FastState::Resting,
+            _ => FastState::Active,
         }
     }
 }

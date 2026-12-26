@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicU8, AtomicU32};
 
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function, IncDec,
-    Instruction as I, PathBase, Reg, Step, Target, TypeMask, UnaryOp,
+    Instruction as I, IterId, PathBase, Reg, Step, Target, TypeMask, UnaryOp,
 };
 use smallvec::SmallVec;
 
+use crate::calls::execution_loop::match_keyed_add_loop_fn;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
+use crate::fast_tier::foreach;
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
     CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, StaticCall, TAG_BOOL, TAG_CONST,
@@ -42,6 +44,35 @@ pub(crate) fn classify_fast_candidate(
 ) -> crate::function_facts::FastCandidate {
     use crate::function_facts::FastCandidate;
 
+    match classify(function, self_local, false) {
+        FastCandidate::None
+            if foreach_registers(function) > 0
+                && classify(function, self_local, true) != FastCandidate::None =>
+        {
+            FastCandidate::Late
+        }
+        found => found,
+    }
+}
+
+/// How many registers the `foreach` loops of `function` take above its own in
+/// Tier 2: none when it has no loop, or no room for them all.
+fn foreach_registers(function: &Function) -> usize {
+    let wanted = foreach::REGISTERS * function.iterators as usize;
+    match function.registers as usize + wanted <= MAX_FAST_REGS {
+        true => wanted,
+        false => 0,
+    }
+}
+
+/// [`classify_fast_candidate`], with or without what Tier 2 runs of `foreach`.
+fn classify(
+    function: &Function,
+    self_local: Option<u32>,
+    foreach: bool,
+) -> crate::function_facts::FastCandidate {
+    use crate::function_facts::FastCandidate;
+
     if (function.registers as usize) > MAX_FAST_REGS
         || function.instructions.is_empty()
         || function.instructions.len() > MAX_FAST_OPS
@@ -61,7 +92,7 @@ pub(crate) fn classify_fast_candidate(
     for (ip, &inst) in insts.iter().enumerate() {
         if let Some(target) = jump_target(inst) {
             let start = target.index();
-            if start <= ip && range_is_supported(function, insts, start, ip + 1) {
+            if start <= ip && range_is_supported((function, foreach), insts, start, ip + 1) {
                 has_clean_loop = true;
                 for slot in &mut clean_loop_ip[start..=ip] {
                     *slot = true;
@@ -71,7 +102,7 @@ pub(crate) fn classify_fast_candidate(
     }
 
     if has_clean_loop {
-        if range_is_supported(function, insts, 0, n) {
+        if range_is_supported((function, foreach), insts, 0, n) {
             return FastCandidate::All;
         }
         // Mark loops that contain an unsupported op and NO inner clean loop
@@ -82,7 +113,7 @@ pub(crate) fn classify_fast_candidate(
             if let Some(target) = jump_target(inst) {
                 let start = target.index();
                 if start <= ip
-                    && !range_is_supported(function, insts, start, ip + 1)
+                    && !range_is_supported((function, foreach), insts, start, ip + 1)
                     && !clean_loop_ip[start..=ip].iter().any(|&c| c)
                 {
                     for slot in &mut in_dirty_only_loop[start..=ip] {
@@ -100,7 +131,7 @@ pub(crate) fn classify_fast_candidate(
                 if safe[i] || in_dirty_only_loop[i] {
                     continue;
                 }
-                let Some(next_i) = supported_span(function, insts, i, n) else {
+                let Some(next_i) = supported_span((function, foreach), insts, i, n) else {
                     continue;
                 };
                 let can_enter = if next_i > i + 1 {
@@ -150,7 +181,7 @@ pub(crate) fn classify_fast_candidate(
                 break;
             }
         }
-        if calls_self && range_is_supported(function, insts, 0, n) {
+        if calls_self && range_is_supported((function, foreach), insts, 0, n) {
             return FastCandidate::All;
         }
     }
@@ -247,7 +278,8 @@ fn match_static_call(
                     return None;
                 }
                 // Room for the arguments that are put above the frame.
-                let fits = function.registers as usize + sent <= MAX_FAST_REGS;
+                let fits = function.registers as usize + foreach_registers(function) + sent
+                    <= MAX_FAST_REGS;
                 return (sent <= MAX_ARGUMENTS && fits).then_some(k + 1);
             }
             I::SendValue { .. } | I::SendLocal { .. } | I::SendConst { .. } => sent += 1,
@@ -325,9 +357,18 @@ fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
 /// If `insts[i..next]` is natively supported in Tier 2 (including multi-instruction
 /// OOP spans such as `CallMethod..site.after`, `InitStaticCall..Call`, and
 /// `New..Send*..Call`), return `Some(next)`.
-fn supported_span(function: &Function, insts: &[I], i: usize, limit: usize) -> Option<usize> {
+fn supported_span(
+    (function, foreach): (&Function, bool),
+    insts: &[I],
+    i: usize,
+    limit: usize,
+) -> Option<usize> {
     let inst = *insts.get(i)?;
     match inst {
+        I::IterStart { .. } | I::IterNext { .. } | I::IterNextKeyed { .. } | I::IterEnd { .. } => {
+            (foreach && foreach_registers(function) > 0 && walks_value(function, insts, i))
+                .then_some(i + 1)
+        }
         I::CallMethod { site, .. } => {
             let site_def = function.method_sites.get(site.index())?;
             let after = site_def.after.index();
@@ -345,7 +386,28 @@ fn supported_span(function: &Function, insts: &[I], i: usize, limit: usize) -> O
     }
 }
 
-fn range_is_supported(function: &Function, insts: &[I], start: usize, end: usize) -> bool {
+/// Whether the instruction at `i` belongs to a `foreach` that Tier 2 runs: not
+/// by reference, and not one with only `$sum[$key] += $value` in it, which the
+/// interpreter runs in bulk (`iteration::keyed_add_loop_step`).
+fn walks_value(function: &Function, insts: &[I], i: usize) -> bool {
+    let own = match insts[i] {
+        I::IterStart { iter, .. } | I::IterNext { iter, .. } | I::IterEnd { iter } => iter,
+        I::IterNextKeyed {
+            iter, key, value, ..
+        } => {
+            if match_keyed_add_loop_fn(function, i, key, value).is_some() {
+                return false;
+            }
+            iter
+        }
+        _ => return false,
+    };
+    !insts
+        .iter()
+        .any(|inst| matches!(inst, I::IterStartReference { iter, .. } if *iter == own))
+}
+
+fn range_is_supported(function: (&Function, bool), insts: &[I], start: usize, end: usize) -> bool {
     let mut k = start;
     while k < end {
         let Some(next_k) = supported_span(function, insts, k, end) else {
@@ -466,6 +528,11 @@ fn lower_body(
     let instructions = &function.instructions;
     let len = instructions.len();
     let locals = function.locals.len();
+    let foreach_registers = foreach_registers(function);
+    let frame_registers = function.registers as usize + foreach_registers;
+    let walks_value = |at: usize| foreach_registers > 0 && walks_value(function, instructions, at);
+    let loop_register =
+        |iter: IterId| (function.registers as usize + foreach::REGISTERS * iter.0 as usize) as u8;
 
     // Mark jump targets so peephole fusions never cross a control-flow boundary.
     let mut is_target = vec![false; len + 1];
@@ -1313,7 +1380,7 @@ fn lower_body(
                 if written(instructions, i + 1..open.call, src) {
                     // Another argument needs the register before the call:
                     // this one goes where the callee's frame starts.
-                    let above = (function.registers as usize + position) as u8;
+                    let above = (frame_registers + position) as u8;
                     let op = if take { Op::AssignTake } else { Op::Move };
                     ops.push(FastOp::new(op, above, src.0 as u8, 0, 0));
                     bc_ip.push(i as u32);
@@ -1324,7 +1391,7 @@ fn lower_body(
                 }
             }
             I::SendConst { constant } if let Some(open) = &mut open_static => {
-                let above = (function.registers as usize + open.registers.len()) as u8;
+                let above = (frame_registers + open.registers.len()) as u8;
                 ops.push(lower_load_const(above, constant.0, unit, &mut f64_consts));
                 bc_ip.push(i as u32);
                 open.registers.push(above);
@@ -1534,6 +1601,47 @@ fn lower_body(
                 ops.push(FastOp::new(Op::ReturnNull, 0, 0, 0, 0));
                 bc_ip.push(i as u32);
             }
+            I::IterStart { iter, src, .. } if walks_value(i) => {
+                ops.push(FastOp::new(
+                    Op::IterStart,
+                    src.0 as u8,
+                    loop_register(iter),
+                    0,
+                    0,
+                ));
+                bc_ip.push(i as u32);
+            }
+            I::IterNext { iter, value, end } if walks_value(i) => {
+                patch_jumps.push((ops.len(), end.index(), JumpPatch::Imm));
+                ops.push(FastOp::new(
+                    Op::IterNext,
+                    value.0 as u8,
+                    loop_register(iter),
+                    0,
+                    0,
+                ));
+                bc_ip.push(i as u32);
+            }
+            I::IterNextKeyed {
+                iter,
+                key,
+                value,
+                end,
+            } if walks_value(i) => {
+                patch_jumps.push((ops.len(), end.index(), JumpPatch::Imm));
+                ops.push(FastOp::new(
+                    Op::IterNextKeyed,
+                    value.0 as u8,
+                    loop_register(iter),
+                    key.0 as u8,
+                    0,
+                ));
+                bc_ip.push(i as u32);
+            }
+            I::IterEnd { iter } if walks_value(i) => {
+                ops.push(FastOp::new(Op::IterEnd, loop_register(iter), 0, 0, 0));
+                bc_ip.push(i as u32);
+            }
             I::Echo { src } => {
                 ops.push(FastOp::new(Op::Echo, src.0 as u8, 0, 0, 0));
                 bc_ip.push(i as u32);
@@ -1668,7 +1776,8 @@ fn lower_body(
             leaf_body,
             type_deopts: AtomicU8::new(0),
             closure_scope: AtomicU32::new(u32::MAX),
-            reg_count: function.registers as u8,
+            reg_count: frame_registers as u8,
+            loops: (foreach_registers / foreach::REGISTERS) as u8,
             local_count,
             typed_params: facts.typed_parameters(),
             param_masks: code.cold_facts(self_idx).parameter_masks.clone(),
@@ -1689,7 +1798,7 @@ fn lower_body(
             } else {
                 0
             },
-            clean: function.registers
+            clean: frame_registers as u16
                 + if static_calls.is_empty() {
                     0
                 } else {
@@ -1969,7 +2078,9 @@ fn set_fast_op_branch_target(op: &mut FastOp, target: usize) {
         | Op::IncLoopLtReg
         | Op::IncLoopLeReg
         | Op::DecLoopGeReg
-        | Op::DecLoopGtReg => {
+        | Op::DecLoopGtReg
+        | Op::IterNext
+        | Op::IterNextKeyed => {
             op.imm = target as i32;
         }
         Op::IncLoopLtImm | Op::IncLoopLeImm | Op::DecLoopGeImm | Op::DecLoopGtImm => {
@@ -2886,7 +2997,9 @@ fn remap_fast_op_target(op: &mut FastOp, old_to_new: &[usize]) {
         | Op::IncLoopLtReg
         | Op::IncLoopLeReg
         | Op::DecLoopGeReg
-        | Op::DecLoopGtReg => {
+        | Op::DecLoopGtReg
+        | Op::IterNext
+        | Op::IterNextKeyed => {
             if let Some(&mapped) = old_to_new.get(op.imm as usize) {
                 op.imm = mapped as i32;
             }

@@ -889,5 +889,5 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
 /// Tier 2 entered where the interpreter enters it, not as compiled code.
 #[inline(always)]
 pub(crate) fn prefers_fast_tier(facts: &FunctionFacts) -> bool {
-    facts.fast_candidate != FastCandidate::None && facts.fast_state.get() == FastState::Active
+    facts.fast_candidate > FastCandidate::Late && facts.fast_state.get() == FastState::Active
 }

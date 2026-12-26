@@ -8,8 +8,11 @@ use phera_value::{Object, Value};
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::code_table::FunctionIndex;
+use crate::fast_tier::foreach::{self, Waiting};
 use crate::fast_tier::int_rec::{RecFrame, WaitingCall};
-use crate::fast_tier::{TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT};
+use crate::fast_tier::{
+    FastFunction, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+};
 
 /// How many registers the loop can index from the base of the running frame
 /// without a bounds check: its own (at most 255), and as many above them for
@@ -173,6 +176,8 @@ pub(crate) struct FastScratch {
     /// a later write of the same bytes is the same as writing them now (see
     /// `EchoGate::allows`).
     pub(crate) echo_open: bool,
+    /// The `foreach` loops that run in the frame Tier 2 is about to enter.
+    pub(crate) loops: Vec<Waiting>,
 }
 
 /// The vacant slots of [`FastStack::heap`], and whether a release has to be
@@ -249,6 +254,7 @@ impl<const DUE: bool> FastStack<DUE> {
                 pending_news: Vec::new(),
                 echo: Vec::new(),
                 echo_open: false,
+                loops: Vec::new(),
             },
         }
     }
@@ -355,20 +361,20 @@ impl<const DUE: bool> FastStack<DUE> {
         }
     }
 
-    /// Load `reg_count` registers from `Registers[vm_base..]` into
-    /// `FastStack[0..reg_count]` by moving ownership out of `Registers`.
-    /// Returns whether any loaded register holds a heap value. The tags from
-    /// there up to `clean` are made empty.
+    /// Load the registers of `function` from `Registers[vm_base..]` into
+    /// `FastStack[0..]` by moving ownership out of `Registers`, and its running
+    /// loops from [`FastScratch::loops`]. Returns whether any register holds a
+    /// heap value. The other tags up to `clean` are made empty.
     #[inline]
     pub(crate) fn load_entry_from_vm(
         &mut self,
         registers: &mut Registers,
         vm_base: usize,
-        reg_count: usize,
-        clean: usize,
+        function: &FastFunction,
     ) -> bool {
         self.ensure_window(0);
-        self.tags[reg_count..clean].fill(TAG_UNINIT);
+        let reg_count = function.bytecode_registers();
+        self.tags[reg_count..function.clean as usize].fill(TAG_UNINIT);
         let mut has_heap = false;
         for r in 0..reg_count {
             match registers.take_defined(vm_base + r) {
@@ -399,7 +405,7 @@ impl<const DUE: bool> FastStack<DUE> {
                 }
             }
         }
-        has_heap
+        has_heap | foreach::load_loops(self, function)
     }
 
     /// Write `reg_count` registers from `FastStack[fast_base..]` back into

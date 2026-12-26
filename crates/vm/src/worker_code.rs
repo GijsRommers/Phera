@@ -28,15 +28,15 @@ use phera_bytecode::CompiledUnit;
 /// computed once when the worker first numbers that revision so subsequent web
 /// requests pay zero bytecode scanning cost in `CodeTable::load`.
 ///
-/// Packs 2 bits per function (`FastCandidate`, 32 functions per `u64`).
+/// Packs 4 bits per function (`FastCandidate`, 16 functions per `u64`).
 #[derive(Clone, Default)]
 pub(crate) enum FastCandidates {
     /// No function in this unit is a Tier-2 candidate.
     #[default]
     None,
-    /// Packed 2-bit entries for units with at most 32 functions (`main` + declared).
+    /// Packed 4-bit entries for units with at most 16 functions (`main` + declared).
     Small(u64),
-    /// Packed 2-bit entries for units with more than 32 functions.
+    /// Packed 4-bit entries for units with more than 16 functions.
     Large(Rc<[u64]>),
 }
 
@@ -46,10 +46,10 @@ impl FastCandidates {
     fn scan(unit: &CompiledUnit) -> Self {
         use crate::function_facts::FastCandidate;
         let total = 1 + unit.functions.len();
-        let mut words = vec![0u64; total.div_ceil(32)];
+        let mut words = vec![0u64; total.div_ceil(16)];
         let mut mark = |offset: usize, kind: FastCandidate| {
             if kind != FastCandidate::None {
-                words[offset / 32] |= u64::from(kind as u8) << ((offset % 32) * 2);
+                words[offset / 16] |= u64::from(kind as u8) << ((offset % 16) * 4);
             }
         };
         mark(
@@ -80,14 +80,14 @@ impl FastCandidates {
         match self {
             Self::None => FastCandidate::None,
             Self::Small(mask) => {
-                if offset < 32 {
-                    FastCandidate::from_bits(((mask >> (offset * 2)) & 0b11) as u8)
+                if offset < 16 {
+                    FastCandidate::from_bits(((mask >> (offset * 4)) & 0b1111) as u8)
                 } else {
                     FastCandidate::None
                 }
             }
-            Self::Large(words) => words.get(offset / 32).map_or(FastCandidate::None, |word| {
-                FastCandidate::from_bits(((word >> ((offset % 32) * 2)) & 0b11) as u8)
+            Self::Large(words) => words.get(offset / 16).map_or(FastCandidate::None, |word| {
+                FastCandidate::from_bits(((word >> ((offset % 16) * 4)) & 0b1111) as u8)
             }),
         }
     }
