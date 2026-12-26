@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Column, Value};
 
-use super::{Mysql, error};
+use super::{Mysql, TextFacts, error};
 use crate::errors::DbError;
 
 /// The server statements a connection keeps without a PHP statement.
@@ -108,6 +108,8 @@ struct Moment {
 
 struct Kept {
     sql: Arc<[u8]>,
+    /// See [`TextFacts::keeps_reading`].
+    keeps_reading: bool,
     server: mysql_async::Statement,
     /// The types of the parameters it ran with; `None` if it never ran.
     types: Option<Types>,
@@ -259,6 +261,7 @@ impl Drop for Owned {
         } else {
             shelf.put(Kept {
                 sql: held.kept.sql.clone(),
+                keeps_reading: held.kept.keeps_reading,
                 server,
                 types: take(&mut held.kept.types),
             });
@@ -271,9 +274,11 @@ impl Mysql {
         lock(&self.statements)
     }
 
-    /// Before SQL text runs: whether statements can be kept after it.
-    pub(super) async fn note_text(&mut self, sql: &[u8]) {
-        if sql.contains(&b';') || !keeps_reading(sql) {
+    /// Before SQL text runs: whether it changes the database, and whether
+    /// statements can be kept after it.
+    pub(super) async fn note_text(&mut self, facts: TextFacts) {
+        self.db_changed |= facts.uses_database;
+        if facts.separated || !facts.keeps_reading {
             self.change_reading().await;
         }
     }
@@ -317,6 +322,7 @@ impl Mysql {
         }
         match connection.prep(&*sql).await {
             Ok(server) => Ok(Kept {
+                keeps_reading: TextFacts::of(&sql).keeps_reading,
                 sql,
                 server,
                 types: None,
@@ -337,8 +343,11 @@ impl Mysql {
         values: &[Value],
     ) -> Result<mysql_async::Statement, DbError> {
         let held = &statement.0.held;
-        let sql = lock(held).kept.sql.clone();
-        if !keeps_reading(&sql) {
+        let (sql, keeps_reading) = {
+            let kept = &lock(held).kept;
+            (kept.sql.clone(), kept.keeps_reading)
+        };
+        if !keeps_reading {
             self.change_reading().await;
         }
         let types: Types = {
@@ -374,34 +383,9 @@ impl Mysql {
     }
 }
 
-/// Whether the session reads the same SQL in the same way after this
-/// statement: `USE` and `SET` change its database, SQL mode or character set.
-fn keeps_reading(sql: &[u8]) -> bool {
-    let sql = sql.trim_ascii_start();
-    let length = sql.iter().take_while(|b| b.is_ascii_alphabetic()).count();
-    let word = &sql[..length];
-    [
-        "SELECT",
-        "INSERT",
-        "UPDATE",
-        "DELETE",
-        "REPLACE",
-        "WITH",
-        "BEGIN",
-        "START",
-        "COMMIT",
-        "ROLLBACK",
-        "SAVEPOINT",
-        "RELEASE",
-        "SHOW",
-    ]
-    .iter()
-    .any(|kept| word.eq_ignore_ascii_case(kept.as_bytes()))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Kind, keeps_reading};
+    use super::Kind;
 
     #[test]
     fn text_for_a_number_is_told_apart_by_its_digits() {
@@ -422,24 +406,6 @@ mod tests {
             ("1234567890123456789", Kind::OddText),
         ] {
             assert_eq!(Kind::number(text.as_bytes()), kind, "{text}");
-        }
-    }
-
-    #[test]
-    fn only_known_statements_keep_the_session_as_it_is() {
-        for sql in ["select 1", "\n INSERT INTO t VALUES (?)", "COMMIT", "begin"] {
-            assert!(keeps_reading(sql.as_bytes()), "{sql}");
-        }
-        for sql in [
-            "USE other",
-            "SET sql_mode=''",
-            "set names latin1",
-            "/* a */ USE other",
-            "CALL change()",
-            "SELECTED",
-            "",
-        ] {
-            assert!(!keeps_reading(sql.as_bytes()), "{sql}");
         }
     }
 }

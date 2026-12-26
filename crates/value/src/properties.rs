@@ -690,6 +690,13 @@ impl Properties {
             .chain(self.others.as_deref().into_iter().flat_map(PhpArray::iter))
     }
 
+    /// Whether a property holds a PHP reference.
+    pub fn holds_reference(&self) -> bool {
+        let others = self.others.as_deref();
+        self.slots.entries().flatten().any(Value::is_reference)
+            || others.is_some_and(|others| others.values().any(Value::is_reference))
+    }
+
     /// The values in PHP's order.
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.slots.entries().flatten().chain(

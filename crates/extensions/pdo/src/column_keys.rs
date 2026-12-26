@@ -4,20 +4,17 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use foldhash::{HashSet, HashSetExt};
-use phera_extension_api::{ArrayKey, InternedStr, PhpString};
+use phera_extension_api::{ArrayKey, InternedStr, PhpString, RowShape};
 
 use crate::attributes::{Attributes, ColumnCase};
 use crate::drivers::Column;
+use crate::fetch::FetchMode;
 use crate::metadata::Metadata;
 
 /// Column names up to this length are interned so downstream array index builds
 /// and `$row['col']` lookups reuse cached hashes and pointer equality without
 /// letting gigantic ad-hoc SQL aliases fill the process-wide interner.
 const MAX_INTERNED_COLUMN_LEN: usize = 128;
-
-/// Distinct-key fast-path limit: wide ORM tables (9–64 columns) build row maps
-/// via `try_from_distinct_with_capacity` instead of per-column inserts.
-const MAX_DISTINCT_COLUMNS: usize = 64;
 
 #[derive(Default)]
 pub struct ColumnKeys {
@@ -29,6 +26,16 @@ struct Described {
     keys: Vec<Key>,
     distinct: bool,
     has_number: bool,
+    shapes: Shapes,
+}
+
+/// What the rows have in common, made for the fetch modes that are used.
+#[derive(Default)]
+struct Shapes {
+    array: OnceCell<Option<RowShape>>,
+    /// Each name followed by the number of its column.
+    both: OnceCell<Option<RowShape>>,
+    object: OnceCell<Option<RowShape>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -37,14 +44,43 @@ pub struct Layout<'a> {
     pub distinct: bool,
     /// A name like `"1"`, which can be the number of another column.
     pub has_number: bool,
+    /// The number of the first column in `FETCH_BOTH`.
+    pub first: usize,
+    shapes: Option<&'a Shapes>,
 }
 
 impl<'a> Layout<'a> {
     pub fn without_first(self) -> Self {
         Self {
             keys: self.keys.get(1..).unwrap_or_default(),
+            first: self.first + 1,
+            shapes: None,
             ..self
         }
+    }
+
+    /// The keys of a row in this mode, if no name comes twice in it.
+    #[inline]
+    pub fn shape(self, mode: FetchMode) -> Option<&'a RowShape> {
+        let shapes = self.shapes.filter(|_| self.distinct)?;
+        let keys = self.keys.iter();
+        match mode {
+            FetchMode::Assoc => shapes
+                .array
+                .get_or_init(|| RowShape::new(keys.map(|key| key.array.clone()))),
+            FetchMode::Object => shapes
+                .object
+                .get_or_init(|| RowShape::new(keys.map(|key| key.property.clone()))),
+            FetchMode::Both if !self.has_number => {
+                shapes.both.get_or_init(|| {
+                    RowShape::new(keys.enumerate().flat_map(|(number, key)| {
+                        [key.array.clone(), ArrayKey::Int(number as i64)]
+                    }))
+                })
+            }
+            _ => return None,
+        }
+        .as_ref()
     }
 }
 
@@ -98,12 +134,15 @@ impl ColumnKeys {
                 keys,
                 distinct,
                 has_number,
+                shapes: Shapes::default(),
             }
         });
         Layout {
             keys: &described.keys,
             distinct: described.distinct,
             has_number: described.has_number,
+            first: 0,
+            shapes: Some(&described.shapes),
         }
     }
 }
@@ -125,9 +164,6 @@ fn key_from_name(name: Cow<'_, str>) -> Key {
 }
 
 fn are_keys_distinct(keys: &[Key]) -> bool {
-    if keys.len() > MAX_DISTINCT_COLUMNS {
-        return false;
-    }
     if keys.len() <= 8 {
         return keys.iter().enumerate().all(|(index, key)| {
             !keys[..index]
@@ -279,17 +315,16 @@ mod tests {
     }
 
     #[test]
-    fn distinct_limit_and_intern_length_cap_are_enforced() {
+    fn wide_rows_are_distinct_and_the_intern_length_cap_is_enforced() {
         let attributes = default_attributes();
-        let cols_64: Vec<_> = (0..64).map(|i| col(format!("c_{i}"))).collect();
-        let mut keys_64 = ColumnKeys::default();
-        keys_64.describe(&[], &cols_64, &attributes);
-        assert!(keys_64.get(&cols_64).distinct);
-
-        let cols_65: Vec<_> = (0..65).map(|i| col(format!("c_{i}"))).collect();
-        let mut keys_65 = ColumnKeys::default();
-        keys_65.describe(&[], &cols_65, &attributes);
-        assert!(!keys_65.get(&cols_65).distinct);
+        let mut wide: Vec<_> = (0..500).map(|i| col(format!("c_{i}"))).collect();
+        let mut keys = ColumnKeys::default();
+        keys.describe(&[], &wide, &attributes);
+        assert!(keys.get(&wide).distinct);
+        wide.push(col("c_499"));
+        let mut keys = ColumnKeys::default();
+        keys.describe(&[], &wide, &attributes);
+        assert!(!keys.get(&wide).distinct);
 
         let exact_128 = "a".repeat(MAX_INTERNED_COLUMN_LEN);
         let over_128 = "b".repeat(MAX_INTERNED_COLUMN_LEN + 1);

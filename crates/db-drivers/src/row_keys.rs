@@ -1,22 +1,21 @@
 //! `mysqli_fetch_assoc($result)` and `pg_fetch_assoc($result)` name the cells
 //! of each row in the same way, so the names are made once per result.
 
-use std::convert::Infallible;
+use std::cell::OnceCell;
 
-use phera_extension_api::{ArrayKey, InternedStr, PhpArray, Value};
+use phera_extension_api::{ArrayKey, InternedStr, PhpArray, RowShape, Value};
 
 /// Interned up to this length, like the column names of PDO.
 const MAX_INTERNED: usize = 128;
 
-/// More columns than this are inserted one by one.
-const MAX_DISTINCT: usize = 64;
-
 pub struct RowKeys {
     keys: Vec<ArrayKey>,
-    /// No name comes twice, so a row needs no lookup to be made.
-    distinct: bool,
-    /// A name like `"1"`, which can be the number of another column.
-    has_number: bool,
+    /// `None` when a name comes twice.
+    named: Option<RowShape>,
+    /// The names with the numbers, each before its name or after it. `None`
+    /// when a name is like `"1"`, the number of another column.
+    numbers_first: OnceCell<Option<RowShape>>,
+    numbers_last: OnceCell<Option<RowShape>>,
 }
 
 /// What a row has beside its names.
@@ -53,17 +52,34 @@ impl RowKeys {
 
     fn of(keys: impl Iterator<Item = ArrayKey>) -> Self {
         let keys: Vec<_> = keys.collect();
-        let distinct = keys.len() <= MAX_DISTINCT
-            && keys
-                .iter()
-                .enumerate()
-                .all(|(index, key)| !keys[..index].contains(key));
-        let has_number = keys.iter().any(|key| matches!(key, ArrayKey::Int(_)));
         Self {
+            named: RowShape::new(keys.iter().cloned()),
             keys,
-            distinct,
-            has_number,
+            numbers_first: OnceCell::new(),
+            numbers_last: OnceCell::new(),
         }
+    }
+
+    fn numbered(&self, first: bool) -> Option<&RowShape> {
+        let shape = if first {
+            &self.numbers_first
+        } else {
+            &self.numbers_last
+        };
+        let make = || {
+            if self.keys.iter().any(|key| matches!(key, ArrayKey::Int(_))) {
+                return None;
+            }
+            RowShape::new(self.keys.iter().enumerate().flat_map(|(number, name)| {
+                let number = ArrayKey::Int(number as i64);
+                if first {
+                    [number, name.clone()]
+                } else {
+                    [name.clone(), number]
+                }
+            }))
+        };
+        shape.get_or_init(make).as_ref()
     }
 
     pub fn entries(
@@ -74,29 +90,17 @@ impl RowKeys {
     }
 
     pub fn row(&self, cells: impl Iterator<Item = Value>, numbers: Numbers) -> PhpArray {
-        let named = self.entries(cells);
         if numbers == Numbers::None {
-            if self.distinct {
-                let named = named.map(Ok::<_, Infallible>);
-                let Ok(row) = PhpArray::try_from_distinct(named);
-                return row;
-            }
-            return named.collect();
+            return match &self.named {
+                Some(shape) => shape.row(cells),
+                None => self.entries(cells).collect(),
+            };
         }
+        if let Some(shape) = self.numbered(numbers == Numbers::First) {
+            return shape.row(cells.flat_map(|value| [value.clone(), value]));
+        }
+        let named = self.entries(cells);
         let capacity = 2 * self.keys.len();
-        if self.distinct && !self.has_number {
-            let entries = named.enumerate().flat_map(|(index, (key, value))| {
-                let index = ArrayKey::Int(index as i64);
-                let (first, second) = match numbers {
-                    Numbers::Last => (key, index),
-                    _ => (index, key),
-                };
-                [(first, value.clone()), (second, value)]
-            });
-            let entries = entries.map(Ok::<_, Infallible>);
-            let Ok(row) = PhpArray::try_from_distinct_with_capacity(entries, capacity);
-            return row;
-        }
         let mut row = PhpArray::with_capacity(capacity);
         for (index, (key, value)) in named.enumerate() {
             if numbers == Numbers::Last {

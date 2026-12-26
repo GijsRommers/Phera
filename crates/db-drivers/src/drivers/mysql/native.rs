@@ -7,7 +7,7 @@ use mysql_async::consts::StatusFlags;
 use mysql_async::prelude::Queryable;
 use mysql_async::{ChangeUserOpts, Params, Row, Value};
 
-use super::{Mysql, Statement, error};
+use super::{Mysql, Statement, TextFacts, error};
 use crate::drivers::RawRows;
 use crate::errors::DbError;
 
@@ -89,9 +89,7 @@ impl Mysql {
 
     pub async fn prepare_native(&mut self, sql: &[u8]) -> Result<Statement, DbError> {
         self.check_pending().await?;
-        if !self.session_dirty && !super::is_clean_dml_sql(sql) {
-            self.session_dirty = true;
-        }
+        self.session_dirty |= !TextFacts::of(sql).clean;
         self.prepare_statement(sql).await
     }
 
@@ -153,10 +151,7 @@ impl Mysql {
     ) -> Result<Outcome, DbError> {
         self.check_pending().await?;
         self.session_dirty = true;
-        if !self.db_changed && super::contains_use_keyword(&sql) {
-            self.db_changed = true;
-        }
-        self.note_text(&sql).await;
+        self.note_text(TextFacts::of(&sql)).await;
         self.validate_native_text(&sql).await?;
         self.stream(super::stream::Query::Text(sql), owner).await
     }
@@ -178,13 +173,9 @@ impl Mysql {
         multiple: bool,
     ) -> Result<Vec<Result<Outcome, DbError>>, DbError> {
         self.check_pending().await?;
-        if !self.db_changed && super::contains_use_keyword(sql) {
-            self.db_changed = true;
-        }
-        self.note_text(sql).await;
-        if multiple || (!self.session_dirty && !super::is_clean_dml_sql(sql)) {
-            self.session_dirty = true;
-        }
+        let facts = TextFacts::of(sql);
+        self.note_text(facts).await;
+        self.session_dirty |= multiple || !facts.clean;
         if !multiple {
             self.validate_native_text(sql).await?;
         }
