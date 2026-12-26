@@ -370,51 +370,42 @@ impl PhpArray {
         self.set_next_free(self.len() as i64);
     }
 
-    /// Appends an entry whose key is not in the array. A list stays a list
-    /// only when the key is the next position: a key that fills a hole or
-    /// skips ahead goes at the end in PHP, so the list becomes a map.
+    /// `$a[] = $value` uses the remembered next key, even after unset.
     #[inline]
-    fn push_entry(&mut self, key: ArrayKey, value: Value) {
-        let list_start = self.list_start;
+    pub fn push(&mut self, value: Value) -> Result<ArrayKey, OpError> {
+        let key = self.next_free_index().unwrap_or(0);
         match &mut self.storage {
-            Storage::List(values) if values.is_empty() => {
-                if let ArrayKey::Int(index) = key
-                    && let Ok(base) = i32::try_from(index)
+            Storage::List(values) if key == list_key(self.list_start, values.len()) => {
+                // An i32 base plus a Vec of Value slots cannot reach PHP_INT_MAX.
+                values.push(Some(value));
+                self.set_next_free(key + 1);
+            }
+            Storage::List(values) => {
+                // A pop can leave an empty list with a nonzero next key.
+                // Otherwise a gap or a reused hole must go at the end in a map.
+                if values.is_empty()
+                    && let Ok(base) = i32::try_from(key)
                 {
                     self.list_start = base;
                     values.push(Some(value));
                 } else {
-                    self.list_start = 0;
-                    self.storage.as_map(list_start).append(key, value);
+                    let start = std::mem::take(&mut self.list_start);
+                    self.storage.as_map(start).append(ArrayKey::Int(key), value);
                 }
+                self.set_next_free(key.saturating_add(1));
             }
-            Storage::List(values) if matches!(key, ArrayKey::Int(index) if index == list_key(list_start, values.len())) =>
-            {
-                values.push(Some(value));
-            }
-            storage => {
-                self.list_start = 0;
-                storage.as_map(list_start).append(key, value);
+            Storage::Map(map) => {
+                // Only a map can already hold PHP_INT_MAX, where the key saturates.
+                if key == i64::MAX && map.find_int(key).is_some() {
+                    return Err(OpError::error(
+                        "Cannot add element to the array as the next element is already occupied",
+                    ));
+                }
+                map.append(ArrayKey::Int(key), value);
+                self.set_next_free(key.saturating_add(1));
             }
         }
-        if self.dead != 0 {
-            self.maybe_compact();
-        }
-    }
-
-    /// `$a[] = $value`: appends at the next free integer key. That key
-    /// stops at `PHP_INT_MAX`, which can be used once: `$a[]` fails only
-    /// when the entry `PHP_INT_MAX` exists.
-    #[inline]
-    pub fn push(&mut self, value: Value) -> Result<ArrayKey, OpError> {
-        let key = self.next_free_index().unwrap_or(0);
-        if key == i64::MAX && self.contains_key(&ArrayKey::Int(key)) {
-            return Err(OpError::error(
-                "Cannot add element to the array as the next element is already occupied",
-            ));
-        }
-        self.set_next_free(key.saturating_add(1));
-        self.push_entry(ArrayKey::Int(key), value);
+        self.maybe_compact();
         Ok(ArrayKey::Int(key))
     }
 
