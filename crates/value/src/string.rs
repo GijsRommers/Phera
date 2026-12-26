@@ -63,13 +63,70 @@ struct StringData {
     text: Cell<Option<TextKind>>,
 }
 
+struct HeapBytes {
+    data: Vec<u8>,
+    /// Non-zero id of the request charged for `data.capacity()`.
+    owner: u64,
+}
+
+impl HeapBytes {
+    #[inline]
+    fn from_vec(data: Vec<u8>) -> Self {
+        let owner = crate::memory::charge(data.capacity());
+        Self { data, owner }
+    }
+
+    #[inline]
+    fn into_vec(mut self) -> Vec<u8> {
+        let cap = self.data.capacity();
+        let owner = std::mem::replace(&mut self.owner, 0);
+        crate::memory::release_for(owner, cap);
+        std::mem::take(&mut self.data)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn extend_slow(&mut self, extra: &[u8]) -> bool {
+        let old_cap = self.data.capacity();
+        let Some(needed) = self.data.len().checked_add(extra.len()) else {
+            return false;
+        };
+        if !crate::memory::can_grow(self.owner, old_cap, needed) {
+            return false;
+        }
+        self.data.extend_from_slice(extra);
+        let new_cap = self.data.capacity();
+        if new_cap != old_cap {
+            crate::memory::record_resize(&mut self.owner, old_cap, new_cap);
+        }
+        true
+    }
+}
+
+impl Clone for HeapBytes {
+    fn clone(&self) -> Self {
+        Self::from_vec(self.data.clone())
+    }
+}
+
+impl Drop for HeapBytes {
+    #[inline]
+    fn drop(&mut self) {
+        if self.owner != 0 {
+            crate::memory::release_for(self.owner, self.data.capacity());
+        }
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<HeapBytes>() == 32);
+
 #[derive(Clone)]
 enum Bytes {
     Inline {
         len: u8,
         buffer: [u8; INLINE_CAPACITY],
     },
-    Heap(Vec<u8>),
+    Heap(HeapBytes),
 }
 
 impl Default for StringData {
@@ -99,7 +156,20 @@ impl Bytes {
                 buffer,
             }
         } else {
-            Bytes::Heap(bytes.to_vec())
+            let Some(owner) = crate::memory::try_reserve(bytes.len()) else {
+                return Bytes::EMPTY;
+            };
+            let mut data = Vec::new();
+            if data.try_reserve_exact(bytes.len()).is_err() {
+                crate::memory::release_for(owner, bytes.len());
+                return Bytes::EMPTY;
+            }
+            data.extend_from_slice(bytes);
+            let mut owner = owner;
+            if data.capacity() != bytes.len() {
+                crate::memory::record_resize(&mut owner, bytes.len(), data.capacity());
+            }
+            Bytes::Heap(HeapBytes { data, owner })
         }
     }
 
@@ -119,11 +189,22 @@ impl Bytes {
                 buffer,
             }
         } else {
-            let mut vec = Vec::with_capacity(total);
-            for part in parts {
-                vec.extend_from_slice(part);
+            let Some(owner) = crate::memory::try_reserve(total) else {
+                return Bytes::EMPTY;
+            };
+            let mut data = Vec::new();
+            if data.try_reserve_exact(total).is_err() {
+                crate::memory::release_for(owner, total);
+                return Bytes::EMPTY;
             }
-            Bytes::Heap(vec)
+            for part in parts {
+                data.extend_from_slice(part);
+            }
+            let mut owner = owner;
+            if data.capacity() != total {
+                crate::memory::record_resize(&mut owner, total, data.capacity());
+            }
+            Bytes::Heap(HeapBytes { data, owner })
         }
     }
 
@@ -135,10 +216,29 @@ impl Bytes {
         if total <= INLINE_CAPACITY {
             return Bytes::joined(&[left, right]);
         }
-        let mut vec = Vec::with_capacity(total.saturating_mul(2));
-        vec.extend_from_slice(left);
-        vec.extend_from_slice(right);
-        Bytes::Heap(vec)
+        let target = total.saturating_mul(2);
+        let (capacity, owner) = match crate::memory::try_reserve_soft(target) {
+            Some(owner) => (target, owner),
+            None => match crate::memory::try_reserve(total) {
+                Some(owner) => {
+                    // Exact size fits even though 2x growth would exceed limit.
+                    (total, owner)
+                }
+                None => return Bytes::EMPTY,
+            },
+        };
+        let mut data = Vec::new();
+        if data.try_reserve_exact(capacity).is_err() {
+            crate::memory::release_for(owner, capacity);
+            return Bytes::EMPTY;
+        }
+        data.extend_from_slice(left);
+        data.extend_from_slice(right);
+        let mut owner = owner;
+        if data.capacity() != capacity {
+            crate::memory::record_resize(&mut owner, capacity, data.capacity());
+        }
+        Bytes::Heap(HeapBytes { data, owner })
     }
 
     #[inline(always)]
@@ -147,14 +247,14 @@ impl Bytes {
             // `min` instead of indexing by `len` alone keeps a panic branch
             // out of every read; `len` never exceeds the capacity.
             Bytes::Inline { len, buffer } => &buffer[..usize::from(*len).min(INLINE_CAPACITY)],
-            Bytes::Heap(vec) => vec,
+            Bytes::Heap(heap) => &heap.data,
         }
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
         match self {
             Bytes::Inline { len, buffer } => &mut buffer[..usize::from(*len).min(INLINE_CAPACITY)],
-            Bytes::Heap(vec) => vec,
+            Bytes::Heap(heap) => &mut heap.data,
         }
     }
 
@@ -173,20 +273,38 @@ impl Bytes {
                 } else {
                     // Room to grow, so a `.=` loop does not reallocate on
                     // every step after leaving the inline buffer.
-                    let mut vec = Vec::with_capacity(new.max(2 * INLINE_CAPACITY));
-                    vec.extend_from_slice(&buffer[..old]);
-                    vec.extend_from_slice(extra);
-                    *self = Bytes::Heap(vec);
+                    let capacity = new.max(2 * INLINE_CAPACITY);
+                    let Some(owner) = crate::memory::try_reserve(capacity) else {
+                        return;
+                    };
+                    let mut data = Vec::new();
+                    if data.try_reserve_exact(capacity).is_err() {
+                        crate::memory::release_for(owner, capacity);
+                        return;
+                    }
+                    data.extend_from_slice(&buffer[..old]);
+                    data.extend_from_slice(extra);
+                    let mut owner = owner;
+                    if data.capacity() != capacity {
+                        crate::memory::record_resize(&mut owner, capacity, data.capacity());
+                    }
+                    *self = Bytes::Heap(HeapBytes { data, owner });
                 }
             }
-            Bytes::Heap(vec) => vec.extend_from_slice(extra),
+            Bytes::Heap(heap) => {
+                if extra.len() > heap.data.capacity() - heap.data.len() {
+                    heap.extend_slow(extra);
+                } else {
+                    heap.data.extend_from_slice(extra);
+                }
+            }
         }
     }
 
     fn into_vec(self) -> Vec<u8> {
         match self {
             Bytes::Inline { .. } => self.as_slice().to_vec(),
-            Bytes::Heap(vec) => vec,
+            Bytes::Heap(heap) => heap.into_vec(),
         }
     }
 }
@@ -237,7 +355,7 @@ impl PhpString {
         let mut bytes = Bytes::copied(bytes);
         let slice = match &mut bytes {
             Bytes::Inline { buffer, len } => &mut buffer[..usize::from(*len)],
-            Bytes::Heap(vec) => vec.as_mut_slice(),
+            Bytes::Heap(heap) => heap.data.as_mut_slice(),
         };
         if uppercase {
             slice.make_ascii_uppercase();
@@ -271,11 +389,19 @@ impl PhpString {
                 buffer,
             }
         } else {
-            let mut vec = Vec::new();
-            vec.try_reserve_exact(length).ok()?;
-            vec.resize(length, 0);
-            fill(&mut vec);
-            Bytes::Heap(vec)
+            let owner = crate::memory::try_reserve(length)?;
+            let mut data = Vec::new();
+            if data.try_reserve_exact(length).is_err() {
+                crate::memory::release_for(owner, length);
+                return None;
+            }
+            data.resize(length, 0);
+            fill(&mut data);
+            let mut owner = owner;
+            if data.capacity() != length {
+                crate::memory::record_resize(&mut owner, length, data.capacity());
+            }
+            Bytes::Heap(HeapBytes { data, owner })
         };
         Some(Self::from_bytes(bytes))
     }
@@ -316,11 +442,23 @@ impl PhpString {
     /// longer one gets room to grow, so that the appends after it need no
     /// new buffer.
     pub fn append_growing(&mut self, more: &[u8]) {
+        let _ = self.try_append_growing(more);
+    }
+
+    /// Like [`Self::append_growing`], returning `false` when `memory_limit`
+    /// prevented allocating the grown buffer.
+    #[inline]
+    pub fn try_append_growing(&mut self, more: &[u8]) -> bool {
         if let Some(data) = Rc::get_mut(&mut self.0) {
             data.text.set(None);
             data.hash.set(0);
             match &mut data.bytes {
-                Bytes::Heap(buffer) => buffer.extend_from_slice(more),
+                Bytes::Heap(heap) => {
+                    if more.len() > heap.data.capacity() - heap.data.len() {
+                        return heap.extend_slow(more);
+                    }
+                    heap.data.extend_from_slice(more);
+                }
                 Bytes::Inline { len, buffer } => {
                     let old = usize::from(*len).min(INLINE_CAPACITY);
                     let new = old.saturating_add(more.len());
@@ -328,17 +466,33 @@ impl PhpString {
                         buffer[old..new].copy_from_slice(more);
                         *len = new as u8;
                     } else {
-                        let mut vec =
-                            Vec::with_capacity(new.saturating_mul(2).max(2 * INLINE_CAPACITY));
+                        let capacity = new.saturating_mul(2).max(2 * INLINE_CAPACITY);
+                        let Some(owner) = crate::memory::try_reserve(capacity) else {
+                            return false;
+                        };
+                        let mut vec = Vec::new();
+                        if vec.try_reserve_exact(capacity).is_err() {
+                            crate::memory::release_for(owner, capacity);
+                            return false;
+                        }
                         vec.extend_from_slice(&buffer[..old]);
                         vec.extend_from_slice(more);
-                        data.bytes = Bytes::Heap(vec);
+                        let mut owner = owner;
+                        if vec.capacity() != capacity {
+                            crate::memory::record_resize(&mut owner, capacity, vec.capacity());
+                        }
+                        data.bytes = Bytes::Heap(HeapBytes { data: vec, owner });
                     }
                 }
             }
-            return;
+            return true;
         }
-        *self = Self::from_bytes(Bytes::grown(self.as_bytes(), more));
+        let grown = Bytes::grown(self.as_bytes(), more);
+        if matches!(&grown, Bytes::Inline { len: 0, .. }) && !more.is_empty() {
+            return false;
+        }
+        *self = Self::from_bytes(grown);
+        true
     }
 
     /// Borrows mutable bytes only when this PHP string owns its buffer.
@@ -476,10 +630,18 @@ impl StringBuilder {
         if length <= INLINE_CAPACITY {
             return Some(Self::new());
         }
-        let mut vec = Vec::new();
-        vec.try_reserve_exact(length).ok()?;
+        let owner = crate::memory::try_reserve(length)?;
+        let mut data = Vec::new();
+        if data.try_reserve_exact(length).is_err() {
+            crate::memory::release_for(owner, length);
+            return None;
+        }
+        let mut owner = owner;
+        if data.capacity() != length {
+            crate::memory::record_resize(&mut owner, length, data.capacity());
+        }
         Some(StringBuilder {
-            bytes: Bytes::Heap(vec),
+            bytes: Bytes::Heap(HeapBytes { data, owner }),
         })
     }
 
@@ -533,7 +695,7 @@ impl From<Vec<u8>> for PhpString {
     /// builds a short string should build it with [`PhpString::concat`] or
     /// from a slice instead.
     fn from(bytes: Vec<u8>) -> Self {
-        Self::from_bytes(Bytes::Heap(bytes))
+        Self::from_bytes(Bytes::Heap(HeapBytes::from_vec(bytes)))
     }
 }
 
@@ -624,7 +786,7 @@ mod tests {
         let Bytes::Heap(buffer) = &text.0.bytes else {
             panic!("expected a heap buffer");
         };
-        assert!(buffer.capacity() >= 2 * (6 + INLINE_CAPACITY));
+        assert!(buffer.data.capacity() >= 2 * (6 + INLINE_CAPACITY));
         let grown = PhpString::concat_growing(&long, b"yz");
         assert_eq!(grown.len(), INLINE_CAPACITY + 2);
         assert!(!is_inline(&grown));

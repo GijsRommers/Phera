@@ -272,6 +272,9 @@ impl Vm {
             None => false,
         };
         drop(diagnostics);
+        if !changed && self.call_stack.memory.is_exceeded() {
+            return Err(self.memory_error());
+        }
         Ok(changed)
     }
 }

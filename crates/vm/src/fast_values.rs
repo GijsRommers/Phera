@@ -476,12 +476,17 @@ pub(crate) fn append_operand(target: &mut Value, operand: &Value) -> bool {
         return true;
     }
     match target {
-        Value::String(text) => text.append_growing(more),
+        Value::String(text) => {
+            if !text.try_append_growing(more) {
+                return false;
+            }
+        }
         Value::InternedStr(text) => {
-            *target = Value::String(phera_value::PhpString::concat_growing(
-                text.as_bytes(),
-                more,
-            ));
+            let grown = phera_value::PhpString::concat_growing(text.as_bytes(), more);
+            if grown.is_empty() {
+                return false;
+            }
+            *target = Value::String(grown);
         }
         _ => return false,
     }

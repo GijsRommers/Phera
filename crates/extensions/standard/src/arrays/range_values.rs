@@ -161,7 +161,11 @@ impl RangeValues {
     pub(super) fn collect(self) -> NativeResult {
         let count = self.count()?;
         if matches!(self.kind, RangeKind::Integer) {
-            return Ok(Value::from(self.integers(count)));
+            let array = self.integers(count);
+            if array.is_empty() && phera_extension_api::value::memory::is_exceeded() {
+                return Err(NativeError::error("Could not allocate array"));
+            }
+            return Ok(Value::from(array));
         }
         let values = (0..count)
             .map(|index| self.value_at(index))
@@ -172,6 +176,10 @@ impl RangeValues {
                 },
                 _ => true,
             });
-        Ok(Value::from(PhpArray::from_values(values, count as usize)))
+        let array = PhpArray::from_values(values, count as usize);
+        if array.is_empty() && phera_extension_api::value::memory::is_exceeded() {
+            return Err(NativeError::error("Could not allocate array"));
+        }
+        Ok(Value::from(array))
     }
 }

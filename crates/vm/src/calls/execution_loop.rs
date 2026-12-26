@@ -286,6 +286,7 @@ impl Vm {
         if matches!(exit, BatchExit::Yield) || *work >= YIELD_AFTER_STEPS {
             *work = 0;
             self.check_execution_time()?;
+            self.check_memory_limit()?;
             if matches!(exit, BatchExit::Yield)
                 && self
                     .code

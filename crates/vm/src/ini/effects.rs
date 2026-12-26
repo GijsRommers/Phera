@@ -133,13 +133,19 @@ impl Vm {
             self.warn("fiber.stack_size must be a positive number".into());
             return false;
         }
-        // Zend allocates its heap in 2 MiB segments. The request has no Zend heap,
-        // but a value that cannot fit even the first segment is still rejected.
-        if name == "memory_limit" && (0..2_097_152).contains(&number) {
-            self.warn(format!(
-                "Failed to set memory limit to {number} bytes (Current memory usage is 2097152 bytes)"
-            ));
-            return false;
+        // Zend allocates its heap in 2 MiB segments and rejects a limit below
+        // the current usage (at least one 2 MiB segment).
+        if name == "memory_limit" && number >= 0 {
+            let current = self
+                .call_stack
+                .memory
+                .real_usage_bytes(self.object_ids.live(), self.vm_buffer_bytes());
+            if (number as u64) < current {
+                self.warn(format!(
+                    "Failed to set memory limit to {number} bytes (Current memory usage is {current} bytes)"
+                ));
+                return false;
+            }
         }
         true
     }

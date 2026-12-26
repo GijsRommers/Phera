@@ -249,6 +249,14 @@ impl Storage {
 }
 
 impl OrderedMap {
+    #[inline(always)]
+    pub fn index_capacity(&self) -> usize {
+        match &self.index {
+            None => 0,
+            Some(index) => index.positions.capacity(),
+        }
+    }
+
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             entries: Vec::with_capacity(capacity),

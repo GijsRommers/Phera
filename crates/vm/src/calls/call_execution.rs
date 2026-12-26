@@ -287,12 +287,49 @@ impl Vm {
         error
     }
 
-    /// The fatal error of a recursion that took more than `memory_limit`.
+    /// Checks `memory_limit` against tracked allocations, long traces, live objects, and VM buffers.
+    #[inline]
+    pub(crate) fn check_memory_limit(&mut self) -> Result<(), NativeError> {
+        let limit = self.call_stack.memory.limit();
+        if limit == u64::MAX {
+            return Ok(());
+        }
+        let extra = self.vm_buffer_bytes();
+        if self
+            .call_stack
+            .memory
+            .exceeds_limit(self.object_ids.live(), extra)
+        {
+            return Err(self.memory_error());
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn vm_buffer_bytes(&self) -> u64 {
+        (self.registers.heap_bytes() + self.output.capacity()) as u64
+    }
+
+    /// The fatal error of a recursion or allocation that took more than `memory_limit`.
     #[cold]
     #[inline(never)]
     pub(crate) fn memory_error(&mut self) -> NativeError {
         let message = self.call_stack.memory.message();
+        self.call_stack.memory.mark_exhausted();
+        phera_value::memory::clear_exceeded_for(&self.call_stack.memory.budget());
+        self.set_hidden_fatal_status();
         self.fatal_error(1, message, self.location())
+    }
+
+    /// Like [`Self::memory_error`], keeping the failing native function at the top of the trace.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn memory_native_error(&mut self, name: &str, arguments: &[Value]) -> NativeError {
+        let message = self.call_stack.memory.message();
+        self.call_stack.memory.mark_exhausted();
+        phera_value::memory::clear_exceeded_for(&self.call_stack.memory.budget());
+        self.set_hidden_fatal_status();
+        self.fatal_native_error(1, message, name, arguments)
     }
 
     /// The line the current function goes on at. For one that has just been

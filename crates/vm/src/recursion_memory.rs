@@ -17,20 +17,26 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// `memory_limit` where nothing sets it.
-const DEFAULT_LIMIT: u64 = 128 * 1024 * 1024;
+use phera_value::memory::{self, BudgetSnapshot, DEFAULT_LIMIT, MIN_REAL_USAGE, OBJECT_BYTES};
 
 /// The traces of ordinary code are shorter, and not counted.
 pub(crate) const LONG_TRACE: usize = 256;
 
+/// Default allocation size reported when no specific allocation size triggered exhaustion.
+const DEFAULT_EXHAUSTED_ALLOC: u64 = 2_097_152;
+
 pub(crate) struct RecursionMemory {
     /// `u64::MAX` for no limit.
     limit: Cell<u64>,
+    /// Shared per-request allocation ledger activated during each async poll.
+    budget: Rc<Cell<BudgetSnapshot>>,
     /// What the long traces take that exist now.
     traces: Rc<Cell<u64>>,
     /// How many bytes of code may start before the running code is measured
     /// again.
     code_allowance: Cell<u64>,
+    /// Whether this request ended due to `memory_limit` exhaustion.
+    exhausted: Cell<bool>,
 }
 
 /// A long trace, counted until it is dropped.
@@ -57,22 +63,105 @@ impl RecursionMemory {
     pub(crate) fn new() -> Self {
         Self {
             limit: Cell::new(DEFAULT_LIMIT),
+            budget: Rc::new(Cell::new(BudgetSnapshot::new(DEFAULT_LIMIT))),
             traces: Rc::default(),
             code_allowance: Cell::new(0),
+            exhausted: Cell::new(false),
         }
     }
 
     /// The same limit, for another request.
     pub(crate) fn fresh(&self) -> Self {
+        let limit = self.limit.get();
         let fresh = Self::new();
-        fresh.limit.set(self.limit.get());
+        fresh.set_limit_u64(limit);
         fresh
+    }
+
+    /// Shared budget handle activated during request polling.
+    pub(crate) fn budget(&self) -> Rc<Cell<BudgetSnapshot>> {
+        self.budget.clone()
     }
 
     /// `ini_set('memory_limit', ...)`; -1 is no limit.
     pub(crate) fn set_limit(&self, bytes: i64) {
-        self.limit.set(u64::try_from(bytes).unwrap_or(u64::MAX));
+        self.set_limit_u64(u64::try_from(bytes).unwrap_or(u64::MAX));
+    }
+
+    fn set_limit_u64(&self, limit: u64) {
+        self.limit.set(limit);
+        memory::set_limit(&self.budget, limit);
         self.code_allowance.set(0);
+    }
+
+    /// Current limit in bytes (`u64::MAX` for unlimited).
+    #[inline]
+    pub(crate) fn limit(&self) -> u64 {
+        self.limit.get()
+    }
+
+    /// Tracked live bytes including long traces, live objects, and VM buffers.
+    #[inline]
+    pub(crate) fn used_bytes(&self, live_objects: usize, extra_bytes: u64) -> u64 {
+        let snapshot = memory::current_for(&self.budget);
+        snapshot
+            .used
+            .saturating_add(self.traces.get())
+            .saturating_add((live_objects as u64).saturating_mul(OBJECT_BYTES))
+            .saturating_add(extra_bytes)
+    }
+
+    /// Current usage as PHP reports it when rejecting `ini_set('memory_limit', ...)`.
+    pub(crate) fn real_usage_bytes(&self, live_objects: usize, extra_bytes: u64) -> u64 {
+        self.used_bytes(live_objects, extra_bytes)
+            .max(MIN_REAL_USAGE)
+    }
+
+    /// Peak tracked bytes observed in this request.
+    pub(crate) fn peak_bytes(&self, live_objects: usize, extra_bytes: u64) -> u64 {
+        let total = self.used_bytes(live_objects, extra_bytes);
+        memory::note_peak_for(&self.budget, total);
+        memory::current_for(&self.budget).peak.max(total)
+    }
+
+    /// Resets the peak usage high-water mark to the current usage.
+    pub(crate) fn reset_peak(&self, live_objects: usize, extra_bytes: u64) {
+        let extra = self
+            .traces
+            .get()
+            .saturating_add((live_objects as u64).saturating_mul(OBJECT_BYTES))
+            .saturating_add(extra_bytes);
+        memory::reset_peak_for(&self.budget, extra);
+    }
+
+    /// Whether a tracked allocation already crossed `memory_limit`.
+    #[inline]
+    pub(crate) fn is_exceeded(&self) -> bool {
+        if self.limit.get() == u64::MAX {
+            return false;
+        }
+        memory::current_for(&self.budget).exceeded != 0
+    }
+
+    /// Whether total tracked memory (including objects, traces, and buffers) exceeds `limit`.
+    #[inline]
+    pub(crate) fn exceeds_limit(&self, live_objects: usize, extra_bytes: u64) -> bool {
+        let limit = self.limit.get();
+        if limit == u64::MAX {
+            return false;
+        }
+        memory::current_for(&self.budget).exceeded != 0
+            || self.used_bytes(live_objects, extra_bytes) > limit
+    }
+
+    /// Marks that this request terminated with a `memory_limit` fatal error.
+    pub(crate) fn mark_exhausted(&self) {
+        self.exhausted.set(true);
+    }
+
+    /// Whether this request terminated with a `memory_limit` fatal error.
+    pub(crate) fn was_exhausted(&self) -> bool {
+        self.exhausted.get()
     }
 
     /// Counts a trace of `bytes`.
@@ -118,9 +207,12 @@ impl RecursionMemory {
     /// The message of the fatal error.
     #[cold]
     pub(crate) fn message(&self) -> String {
-        // PHP asks the system for memory in pieces of this size.
+        let alloc = match memory::current_for(&self.budget).exceeded {
+            0 => DEFAULT_EXHAUSTED_ALLOC,
+            bytes => bytes,
+        };
         format!(
-            "Allowed memory size of {} bytes exhausted (tried to allocate 2097152 bytes)",
+            "Allowed memory size of {} bytes exhausted (tried to allocate {alloc} bytes)",
             self.limit.get()
         )
     }

@@ -60,9 +60,11 @@ impl ExecutionTime {
     /// place in this future as well as in the caller's.
     pub(crate) async fn track<T>(
         self: Rc<Self>,
+        memory: Rc<Cell<phera_value::memory::BudgetSnapshot>>,
         mut future: Pin<&mut impl Future<Output = T>>,
     ) -> T {
         poll_fn(|context| {
+            let _memory_guard = phera_value::memory::ActiveGuard::enter(memory.clone());
             self.polling.set(true);
             self.started
                 .set((self.seconds.get() > 0).then(thread_cpu_time));

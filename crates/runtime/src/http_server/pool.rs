@@ -408,7 +408,8 @@ impl WebWorker {
                     if !instance.vm.output.is_empty() {
                         eprint!("{}", String::from_utf8_lossy(&instance.vm.output));
                     }
-                    (HttpResponse::plain(500, "Internal Server Error"), true)
+                    let keep = !instance.vm.memory_exhausted();
+                    (HttpResponse::plain(500, "Internal Server Error"), keep)
                 }
                 // `exit()` in a handler discards this VM instance cleanly; the next
                 // request forks a fresh instance from the route snapshot.
@@ -489,7 +490,8 @@ async fn run_handler(
     data: RequestData,
 ) -> Result<HttpResponse, phera_extension_api::NativeError> {
     let request = request::new_object(vm, data)?;
-    let result = vm.call_callable(handler, vec![request]).await?;
+    let memory = vm.memory_budget();
+    let result = Vm::with_memory_budget(memory, vm.call_callable(handler, vec![request])).await?;
     response::from_handler_result(vm, result).await
 }
 

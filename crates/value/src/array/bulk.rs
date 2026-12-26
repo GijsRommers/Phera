@@ -2,7 +2,7 @@
 //! start at a nonzero key and can contain holes left by unset.
 
 use super::storage::{Entry, OrderedMap};
-use super::{ArrayKey, PhpArray, Storage};
+use super::{ArrayKey, PhpArray, SMALL_ARRAY_BYTES, Storage};
 use crate::Value;
 use std::ops::Range;
 use std::rc::Rc;
@@ -50,12 +50,14 @@ impl PhpArray {
                 }
             })
             .collect();
-        Self {
+        let mut result = Self {
             storage: Storage::Map(OrderedMap::new(entries)),
             next_free: self.next_free,
-            has_next_free: self.has_next_free,
+            meta: self.meta & 1,
             ..Self::default()
-        }
+        };
+        result.charge_initial();
+        result
     }
 
     /// Puts the live entries in the order of `positions`, a permutation of
@@ -64,6 +66,7 @@ impl PhpArray {
     /// sorted without touching the reference count of any element.
     pub fn reorder(&mut self, positions: impl ExactSizeIterator<Item = usize>, renumber: bool) {
         let mark = self.mark_in_place();
+        self.release_memory();
         let start = self.list_start;
         let mut old = std::mem::take(&mut self.storage);
         let count = positions.len();
@@ -90,13 +93,15 @@ impl PhpArray {
             let (key, value) = take(position);
             Entry { key, value }
         }));
-        *self = Self {
+        let mut result = Self {
             storage: Storage::Map(OrderedMap::new(entries)),
             next_free: self.next_free,
-            has_next_free: self.has_next_free,
+            meta: self.meta & 1,
             mark,
             ..Self::default()
         };
+        result.charge_initial();
+        *self = result;
     }
 
     /// Copy a dense run with consecutive output keys. The first key must
@@ -111,13 +116,15 @@ impl PhpArray {
         }
         let list_start = i32::try_from(first).ok()?;
         let slots = source.iter().map(|slot| self.copy_slot(slot)).collect();
-        Some(Self {
+        let mut copy = Self {
             storage: Storage::List(slots),
             list_start,
             next_free: first + source.len() as i64,
-            has_next_free: true,
+            meta: Self::meta_with(true, 0),
             ..Self::default()
-        })
+        };
+        copy.charge_initial();
+        Some(copy)
     }
 
     /// Array `+`. The left keys win. Both operands copy elements as on
@@ -128,7 +135,7 @@ impl PhpArray {
         // insertion starts a packed table for keys below HT_MIN_SIZE,
         // resetting even the append index left by unset or array_pop.
         const HT_MIN_SIZE: i64 = 8;
-        if self.has_next_free
+        if self.has_next_free()
             && self.is_empty()
             && matches!(right.first(), Some((ArrayKey::Int(0..HT_MIN_SIZE), _)))
         {
@@ -165,7 +172,7 @@ impl PhpArray {
                 let mut result = Self {
                     storage: Storage::default(),
                     next_free: self.next_free,
-                    has_next_free: self.has_next_free,
+                    meta: self.meta & 1,
                     pos: self.copied_pointer(),
                     ..Self::default()
                 };
@@ -191,6 +198,7 @@ impl PhpArray {
                     });
                 }
                 result.storage = Storage::Map(OrderedMap::new(entries));
+                result.charge_initial();
                 self.continued_by(result)
             }
             _ => {
@@ -207,7 +215,7 @@ impl PhpArray {
     /// two arrays of which one is empty give the other one itself, with its
     /// internal pointer, when its keys stay as they are.
     pub fn merged<'a>(arrays: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Rc<Self> {
-        let total = arrays.clone().map(|array| array.len()).sum();
+        let total: usize = arrays.clone().map(|array| array.len()).sum();
         if total == 0 {
             return Self::empty_rc();
         }
@@ -226,7 +234,23 @@ impl PhpArray {
             let distinct = keyed.next().unwrap_or(usize::MAX);
             return Rc::new(Self::merged_map(arrays, total, distinct));
         }
-        let mut slots = Vec::with_capacity(total);
+        let Some(est) = total.checked_mul(std::mem::size_of::<Option<Value>>()) else {
+            let _ = crate::memory::try_reserve_tag(usize::MAX);
+            return Self::empty_rc();
+        };
+        let active_tag = if est >= SMALL_ARRAY_BYTES {
+            let Some(tag) = crate::memory::try_reserve_tag(est) else {
+                return Self::empty_rc();
+            };
+            tag
+        } else {
+            0
+        };
+        let mut slots = Vec::new();
+        if slots.try_reserve_exact(total).is_err() {
+            crate::memory::release_for_tag(active_tag, est);
+            return Self::empty_rc();
+        }
         for array in arrays {
             match &array.storage {
                 Storage::List(values) if array.dead == 0 => {
@@ -250,6 +274,7 @@ impl PhpArray {
                 }
             }
         }
+        crate::memory::release_for_tag(active_tag, est);
         Rc::new(Self::from_list_slots(slots))
     }
 
@@ -294,7 +319,23 @@ impl PhpArray {
         total: usize,
         distinct: usize,
     ) -> Self {
-        let mut entries = Vec::with_capacity(total);
+        let Some(est) = total.checked_mul(std::mem::size_of::<Entry>()) else {
+            let _ = crate::memory::try_reserve_tag(usize::MAX);
+            return Self::new();
+        };
+        let active_tag = if est >= SMALL_ARRAY_BYTES {
+            let Some(tag) = crate::memory::try_reserve_tag(est) else {
+                return Self::new();
+            };
+            tag
+        } else {
+            0
+        };
+        let mut entries = Vec::new();
+        if entries.try_reserve_exact(total).is_err() {
+            crate::memory::release_for_tag(active_tag, est);
+            return Self::new();
+        }
         let mut next = 0;
         for array in arrays.by_ref().take(distinct) {
             array.merge_entries(&mut next, |key, value| {
@@ -314,12 +355,15 @@ impl PhpArray {
                 }
             });
         }
-        Self {
+        crate::memory::release_for_tag(active_tag, est);
+        let mut merged = Self {
             storage: Storage::Map(result),
             next_free: next,
-            has_next_free: next > 0,
+            meta: Self::meta_with(next > 0, 0),
             ..Self::default()
-        }
+        };
+        merged.charge_initial();
+        merged
     }
 
     /// Copy the live entries in order, renumbering only integer keys.
@@ -355,8 +399,13 @@ impl PhpArray {
     pub fn replaced<'a>(&self, others: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Self {
         let mut result = self.clone();
         if let Storage::Map(map) = &mut result.storage {
+            let old_ec = map.entries.capacity();
+            let old_ic = map.index_capacity();
             map.entries
                 .reserve(others.clone().map(|other| other.len()).sum());
+            if map.entries.capacity() != old_ec {
+                result.sync_memory(Self::map_bytes(old_ec, old_ic));
+            }
         }
         for other in others {
             for (key, value) in other.iter() {
@@ -394,11 +443,17 @@ impl PhpArray {
         let Storage::List(slots) = &mut self.storage else {
             return None;
         };
+        let old_cap = slots.capacity();
         let removed = slots.splice(range, replacement.map(Some)).collect();
+        let new_cap = slots.capacity();
+        let len = slots.len();
         self.list_start = 0;
         self.pos = 0;
-        self.next_free = slots.len() as i64;
-        self.has_next_free = !slots.is_empty();
+        self.next_free = len as i64;
+        self.set_has_next_free(len != 0);
+        if new_cap != old_cap {
+            self.sync_memory(old_cap * std::mem::size_of::<Option<Value>>());
+        }
         Some(Self::from_list_slots(removed))
     }
 
