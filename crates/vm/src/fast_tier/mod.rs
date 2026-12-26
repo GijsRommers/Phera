@@ -281,7 +281,8 @@ pub(crate) struct FastFunction {
     pub(crate) int_rec: Option<int_rec::IntRecFunc>,
     /// Optional pure straight-line scalar leaf body for a call without a frame.
     pub(crate) leaf_body: Option<LeafBody>,
-    /// Count of runtime type-deopts; after 2 strikes the function is disabled.
+    /// How often Tier 2 left this function for a value of a type it does not
+    /// take. Only whether that is the first time counts.
     pub(crate) type_deopts: AtomicU8,
     /// For the body of a closure, the class scope it runs in here: another
     /// closure of the same body can be bound to another class
@@ -426,9 +427,10 @@ pub(crate) enum FastExit {
     Deopt {
         position: Position,
         yield_now: bool,
-        /// When `Some`, `CodeTable::mark_fast_ineligible` should disable this
-        /// function after repeated runtime type-deopts.
-        disable_fn: Option<FunctionIndex>,
+        /// The function that Tier 2 left for a value of a type it does not
+        /// take, when that was not the first time. If it did so soon after
+        /// coming in, the function has to rest (`CodeTable::rest_from_fast`).
+        left_again: Option<FunctionIndex>,
         /// When `Some`, compile this newly reached Tier-2 callee method/ctor
         /// and immediately resume Tier 2 without bouncing through Tier 1.
         compile_callee: Option<FunctionIndex>,
