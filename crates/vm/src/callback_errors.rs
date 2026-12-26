@@ -63,7 +63,7 @@ impl Vm {
             // That it needs an object comes before who may call it.
             let lower = method.trim_end_matches("()").to_ascii_lowercase();
             if kind.starts_with("cannot")
-                && class.methods.get(&*lower).is_some_and(|it| !it.is_static)
+                && class.methods.get(&lower).is_some_and(|it| !it.is_static)
                 && self.receiver_class(class).is_none()
             {
                 return format!(

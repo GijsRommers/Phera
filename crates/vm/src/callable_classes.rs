@@ -59,7 +59,7 @@ impl Vm {
                 .and_then(|context| context.receiver)
                 .filter(|object| {
                     related
-                        || !class.methods.contains_key(&*method.to_ascii_lowercase())
+                        || !class.methods.contains_key(&method.to_ascii_lowercase())
                             && self
                                 .classes
                                 .for_object(object)

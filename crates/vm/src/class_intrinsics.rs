@@ -166,7 +166,7 @@ impl Vm {
                         .as_ref()
                         .map_or(Value::Bool(false), |parent| parent.name_value.clone()))
                 } else {
-                    self.class_methods(&class)
+                    Ok(self.class_methods(&class))
                 }
             }
             Operation::GetClassVars => {

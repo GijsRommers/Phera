@@ -148,14 +148,36 @@ impl Vm {
         method: &Method,
         invocation: Invocation,
     ) -> Result<(), NativeError> {
-        let initializer_scope = self
-            .initializer_scope
+        if method.visibility == Visibility::Public {
+            return Ok(());
+        }
+        self.check_visibility_in_scope(method, invocation, self.visibility_scope())
+    }
+
+    /// The class whose private and protected methods the running code may use.
+    pub(crate) fn visibility_scope(&self) -> Option<&Rc<Class>> {
+        self.initializer_scope
             .as_ref()
-            .and_then(|name| self.classes.get(name));
-        let scope = initializer_scope
-            .as_ref()
-            .or_else(|| self.current().and_then(|frame| frame.scope()));
-        self.check_visibility_in_scope(method, invocation, scope)
+            .and_then(|name| self.classes.get_ref(name))
+            .or_else(|| self.current().and_then(|frame| frame.scope()))
+    }
+
+    /// Whether code in the class `scope` may call `method`.
+    pub(crate) fn is_method_visible(&self, method: &Method, scope: Option<&Rc<Class>>) -> bool {
+        match method.visibility {
+            Visibility::Public => true,
+            Visibility::Private => scope.is_some_and(|scope| scope.name == method.declaring),
+            Visibility::Protected => scope.is_some_and(|scope| {
+                scope.name == method.declaring
+                    || self
+                        .classes
+                        .get_ref(&method.declaring)
+                        .is_some_and(|declaring| {
+                            scope.is_related_to(declaring)
+                                || protected_prototype_applies(scope, declaring, method)
+                        })
+            }),
+        }
     }
 
     pub(super) fn check_visibility_in_scope(
@@ -164,19 +186,7 @@ impl Vm {
         invocation: Invocation,
         scope: Option<&Rc<Class>>,
     ) -> Result<(), NativeError> {
-        let allowed = match method.visibility {
-            Visibility::Public => true,
-            Visibility::Private => scope.is_some_and(|scope| scope.name == method.declaring),
-            Visibility::Protected => scope.is_some_and(|scope| {
-                self.classes
-                    .get_ref(&method.declaring)
-                    .is_some_and(|declaring| {
-                        scope.is_related_to(declaring)
-                            || protected_prototype_applies(scope, declaring, method)
-                    })
-            }),
-        };
-        if allowed {
+        if self.is_method_visible(method, scope) {
             return Ok(());
         }
         let visibility = if method.visibility == Visibility::Private {

@@ -47,7 +47,7 @@ pub(crate) struct Class {
     pub(crate) magic: Option<Box<super::magic::MagicMethods>>,
     /// The `ArrayAccess` methods, for a class that has them.
     pub(crate) offsets: Option<Box<super::offsets::OffsetMethods>>,
-    pub(crate) methods: HashMap<String, Rc<Method>>,
+    pub(crate) methods: super::methods_in_order::Methods,
     /// The same methods by name key, built on first use by a fast call.
     /// Name keys are numbers of the request's code table; a class shared by
     /// the forks of a snapshot has its table built when the snapshot is

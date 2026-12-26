@@ -7,11 +7,10 @@
 
 use std::rc::Rc;
 
-use foldhash::HashMap;
 use phera_bytecode::Visibility;
 
 use super::operations::{ClassOperations, NativeDimension};
-use super::{Class, Method, MethodBody};
+use super::{Class, Method, MethodBody, methods_in_order::Methods};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 
 /// What `$object[...]` calls on an object with `ArrayAccess`.
@@ -25,10 +24,7 @@ pub(crate) struct OffsetMethods {
 impl OffsetMethods {
     /// The methods of a class with these `methods`; none for a class
     /// without `ArrayAccess`.
-    pub(super) fn link(
-        operations: ClassOperations,
-        methods: &HashMap<String, Rc<Method>>,
-    ) -> Option<Box<Self>> {
+    pub(super) fn link(operations: ClassOperations, methods: &Methods) -> Option<Box<Self>> {
         operations.has(ClassOperations::ARRAY_ACCESS).then(|| {
             Box::new(Self {
                 get: methods.get("offsetget").cloned(),

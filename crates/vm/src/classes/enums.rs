@@ -129,7 +129,7 @@ impl Vm {
     pub(super) fn install_enum_methods(
         &self,
         declaration: &ClassDeclaration,
-        methods: &mut HashMap<String, Rc<Method>>,
+        methods: &mut super::methods_in_order::Methods,
     ) -> Result<Option<EnumInfo>, NativeError> {
         if declaration.kind != ClassKind::Enum {
             return Ok(None);
@@ -234,7 +234,7 @@ impl Vm {
 pub(super) fn native_unit_enum(
     class: &str,
     cases: &[&str],
-    methods: &mut HashMap<String, Rc<Method>>,
+    methods: &mut super::methods_in_order::Methods,
     defaults: &mut Vec<PropertyDefault>,
     constants: &mut HashMap<String, Rc<LinkedConstant>>,
 ) -> EnumInfo {
@@ -295,7 +295,7 @@ pub(super) fn enum_property(class: &str, name: &str) -> PropertyDefault {
 
 pub(super) fn check_magic_methods(
     name: &str,
-    methods: &HashMap<String, Rc<Method>>,
+    methods: &super::methods_in_order::Methods,
 ) -> Result<(), NativeError> {
     for forbidden in [
         "__construct",

@@ -42,7 +42,7 @@ impl ClassDefinitions {
                 is_readonly: false,
                 allows_dynamic_properties: true,
                 property_facts: std::cell::OnceCell::new(),
-                methods: HashMap::new(),
+                methods: super::methods_in_order::Methods::default(),
                 method_table: std::cell::OnceCell::new(),
                 property_table: std::cell::OnceCell::new(),
                 constant_table: std::cell::OnceCell::new(),
@@ -96,10 +96,7 @@ impl ClassDefinitions {
             )
         {
             let parent = entry.parent.and_then(|name| table.get(name));
-            let mut methods = parent
-                .as_ref()
-                .map(|class| class.methods.clone())
-                .unwrap_or_default();
+            let mut methods = super::methods_in_order::Methods::default();
             for method in entry.methods {
                 methods.insert(
                     method.name.to_ascii_lowercase(),
@@ -141,6 +138,9 @@ impl ClassDefinitions {
                         }),
                     );
                 }
+            }
+            if let Some(parent) = &parent {
+                methods.inherit(&parent.methods);
             }
             let mut defaults = parent
                 .as_ref()
@@ -198,11 +198,7 @@ impl ClassDefinitions {
                 .collect();
             if entry.kind == NativeKind::Interface {
                 for interface in &interfaces {
-                    for (name, method) in &interface.methods {
-                        methods
-                            .entry(name.clone())
-                            .or_insert_with(|| method.clone());
-                    }
+                    methods.inherit(&interface.methods);
                 }
             }
             let mut constants = parent
