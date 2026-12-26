@@ -14,7 +14,11 @@ use phera_value::{Object, Value};
 
 use crate::{
     Vm,
-    calls::execution_loop::YIELD_AFTER_STEPS,
+    calls::{
+        execution_loop::YIELD_AFTER_STEPS,
+        frame::{IteratorState, TraversalMode, Walked},
+        registers::Tail,
+    },
     code_table::CodeTable,
     fast::{ScalarStep, clear_set, scalar_step},
     fast_values::value_step_on_window,
@@ -105,8 +109,8 @@ impl Vm {
         }
         let executed = &mut self.executed_instructions;
         match self.object_ids.has_due() {
-            true => run::<true>(&self.code, generator, sent, executed),
-            false => run::<false>(&self.code, generator, sent, executed),
+            true => run::<true>(&self.code, generator, sent, executed, 0),
+            false => run::<false>(&self.code, generator, sent, executed, 0),
         }
     }
 }
@@ -133,7 +137,7 @@ pub(super) fn resume<const DUE: bool>(
         if generator.needs_frame || generator.reference {
             return Progress::Stopped;
         }
-        if run::<DUE>(code, generator, sent, executed).is_some()
+        if run::<DUE>(code, generator, sent, executed, 0).is_some()
             && let Some(item) = &generator.item
         {
             take(item);
@@ -143,7 +147,9 @@ pub(super) fn resume<const DUE: bool>(
     };
     state(object, |generator| {
         let progress = match &generator.state {
-            State::Yielded(_) => step(generator, executed),
+            State::Yielded(_) | State::Delegating(_, Delegate::Array { .. }) => {
+                step(generator, executed)
+            }
             State::Delegating(_, Delegate::Generator(_)) => match generator.delegation_leaf() {
                 Some(leaf) => {
                     state(&leaf, |leaf| step(leaf, executed)).unwrap_or(Progress::Stopped)
@@ -170,9 +176,24 @@ fn run<const DUE: bool>(
     generator: &mut Generator,
     sent: &Value,
     executed: &mut u64,
+    depth: u8,
 ) -> Option<()> {
-    let State::Yielded(received) = &mut generator.state else {
-        return None;
+    let received = match &mut generator.state {
+        State::Yielded(received) => received,
+        State::Delegating(_, Delegate::Array { values, position })
+            if !DUE && !generator.activation.is_silenced() =>
+        {
+            // The caller copies the yielded value directly. A referenced
+            // element requires the slow path's dereference. Leave the last
+            // position untouched when the driver must finish delegation.
+            let value = values.value_at((*position)?)?;
+            if value.is_reference() {
+                return None;
+            }
+            generator.item = Some(super::delegation::next_array_item(values, position)?);
+            return Some(());
+        }
+        _ => return None,
     };
     let instructions = code.instructions(generator.activation.frame.function);
     let mut ip = generator.activation.frame.ip();
@@ -222,9 +243,20 @@ fn run<const DUE: bool>(
             break None;
         }
         let complete = match *instruction {
-            Instruction::IterNext { iter, value, end } => iterators
-                .get_mut(iter.0)
-                .is_some_and(|running| snapshot_step(value, end, running, registers, &mut next)),
+            Instruction::IterNext { iter, value, end } => {
+                iterators.get_mut(iter.0).is_some_and(|running| {
+                    snapshot_step(value, end, running, registers, &mut next)
+                        || (!DUE
+                            && nested_element(
+                                code,
+                                running,
+                                (None, value),
+                                registers,
+                                executed,
+                                depth,
+                            ))
+                })
+            }
             Instruction::IterNextKeyed {
                 iter,
                 key,
@@ -232,6 +264,15 @@ fn run<const DUE: bool>(
                 end,
             } => iterators.get_mut(iter.0).is_some_and(|running| {
                 keyed_step((key, value), end, running, registers, &mut next)
+                    || (!DUE
+                        && nested_element(
+                            code,
+                            running,
+                            (Some(key), value),
+                            registers,
+                            executed,
+                            depth,
+                        ))
             }),
             Instruction::ClearSet { registers: cleared } => {
                 clear_set::<false, _>(cleared, registers, &mut next) == ScalarStep::Complete
@@ -279,6 +320,64 @@ fn run<const DUE: bool>(
         generator.state = State::Ready;
         None
     }
+}
+
+/// A suspended foreach can pull from another suspended generator without
+/// installing either window on the VM stack. Only follow a bounded number
+/// of edges here. Deep chains and pending destructors use the normal driver.
+///
+/// If the inner generator stops at a call or its return, run leaves its IP
+/// on that instruction with the input already bound. The outer IP stays on
+/// IterNext, which resumes the inner frame in State::Ready exactly once.
+#[inline(never)]
+fn nested_element(
+    code: &CodeTable,
+    running: &IteratorState,
+    (key, value): (Option<Reg>, Reg),
+    registers: &mut Tail<'_>,
+    executed: &mut u64,
+    depth: u8,
+) -> bool {
+    if depth >= 4 || !running.has_started() {
+        return false;
+    }
+    let Walked::Traversal {
+        cursor,
+        mode: TraversalMode::Generator,
+    } = &running.walked
+    else {
+        return false;
+    };
+    let Some(object) = cursor.generator() else {
+        return false;
+    };
+    let writable = |reg: Reg| {
+        registers
+            .get(reg.index())
+            .is_some_and(|old| !matches!(old.as_ref(), Some(Value::Reference(_))))
+    };
+    if !writable(value) || key.is_some_and(|reg| !writable(reg)) {
+        return false;
+    }
+    state(object, |inner| {
+        if inner.reference
+            || inner.needs_frame
+            || inner.activation.is_silenced()
+            || run::<false>(code, inner, &Value::Null, executed, depth + 1).is_none()
+        {
+            return false;
+        }
+        let Some(item) = &inner.item else {
+            return false;
+        };
+        inner.first_yield = false;
+        registers.store::<false>(value, crate::fast::duplicate(&item.value));
+        if let Some(key) = key {
+            registers.store::<false>(key, crate::fast::duplicate(&item.key));
+        }
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// Whether what one of the instructions that run in place gives up would run
