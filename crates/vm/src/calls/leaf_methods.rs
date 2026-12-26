@@ -37,7 +37,87 @@ const INSTRUCTIONS: usize = 24;
 pub(crate) struct LeafMethod {
     function: FunctionIndex,
     returns: Option<TypeMask>,
+    short: Short,
     steps: Box<[LeafStep]>,
+}
+
+/// A body of a single step, which needs no registers either.
+enum Short {
+    /// `return $this->name;`
+    Property { slot: u16 },
+    /// `++$this->name;`
+    Add { slot: u16, by: i64 },
+    /// `return $this->name < $this->other;` of two integers
+    Compare {
+        op: BinaryOp,
+        left: u16,
+        right: Operand,
+    },
+    /// Anything else.
+    None,
+}
+
+/// The right side of a comparison.
+#[derive(Clone, Copy)]
+enum Operand {
+    Slot(u16),
+    Int(i32),
+}
+
+impl Short {
+    fn of(steps: &[LeafStep], returns: Option<TypeMask>) -> Self {
+        use LeafStep as S;
+        let whole = returns.is_none_or(|mask| mask.contains(TypeMask::BOOL));
+        let (left, op, right, to, value) = match *steps {
+            [S::Add { slot, by }, ..] => return Self::Add { slot, by },
+            [S::Property { to, slot }, S::Return { value }, ..] if to == value => {
+                return Self::Property { slot };
+            }
+            [
+                S::Property { to: a, slot: left },
+                S::Property { to: b, slot: right },
+                S::Binary {
+                    op,
+                    to,
+                    left: first,
+                    right: second,
+                },
+                S::Return { value },
+                ..,
+            ] if a != b && (a, b) == (first, second) => (left, op, Operand::Slot(right), to, value),
+            [
+                S::Property { to: a, slot: left },
+                S::BinaryInt {
+                    op,
+                    to,
+                    left: first,
+                    right,
+                },
+                S::Return { value },
+                ..,
+            ] if a == first => (left, op, Operand::Int(right), to, value),
+            _ => return Self::None,
+        };
+        if whole && to == value && compare(op, 0, 0).is_some() {
+            Self::Compare { op, left, right }
+        } else {
+            Self::None
+        }
+    }
+}
+
+/// How PHP compares two integers; `None` when `op` is no comparison.
+#[inline(always)]
+fn compare(op: BinaryOp, left: i64, right: i64) -> Option<bool> {
+    Some(match op {
+        BinaryOp::Less => left < right,
+        BinaryOp::LessEqual => left <= right,
+        BinaryOp::Greater => left > right,
+        BinaryOp::GreaterEqual => left >= right,
+        BinaryOp::Equal | BinaryOp::Identical => left == right,
+        BinaryOp::NotEqual | BinaryOp::NotIdentical => left != right,
+        _ => return None,
+    })
 }
 
 /// One instruction of such a body. Jumps go forward, to a step.
@@ -118,6 +198,12 @@ enum LeafStep {
     Add {
         slot: u16,
         by: i64,
+    },
+    /// `$this->name += value` of integers, and the end of the body.
+    AddValue {
+        slot: u16,
+        value: u8,
+        subtract: bool,
     },
     /// `$this->name = value` of an integer, and the end of the body.
     Set {
@@ -233,6 +319,7 @@ impl LeafMethod {
         Some(Self {
             function,
             returns: facts.return_mask,
+            short: Short::of(&steps, facts.return_mask),
             steps: steps.into_boxed_slice(),
         })
     }
@@ -462,6 +549,19 @@ impl Resolver<'_> {
                     },
                 }
             }
+            I::AssignOpPath {
+                op: op @ (BinaryOp::Add | BinaryOp::Subtract),
+                path,
+                src,
+                ..
+            } => {
+                self.ends(body, at + 1)?;
+                LeafStep::AddValue {
+                    slot: self.written(path)?,
+                    value: register(src)?,
+                    subtract: op == BinaryOp::Subtract,
+                }
+            }
             I::AssignProp {
                 src,
                 path,
@@ -487,9 +587,68 @@ impl LeafMethod {
     #[inline]
     pub(super) fn answer(
         &self,
-        (code, classes, registry): (&CodeTable, &ClassTable, &Registry),
+        tables: (&CodeTable, &ClassTable, &Registry),
         object: &Object,
     ) -> Option<Value> {
+        let int = |slot: u16| match object.read_slot_fast(usize::from(slot)) {
+            SlotRead::Int(value) => Some(value),
+            _ => None,
+        };
+        let value = match self.short {
+            Short::Property { slot } => {
+                let value = match object.read_slot_fast(usize::from(slot)) {
+                    SlotRead::Int(value) => Value::Int(value),
+                    SlotRead::Float(value) => Value::Float(value),
+                    SlotRead::Value(value) => value,
+                    _ => return None,
+                };
+                self.returned(tables, object, value)?
+            }
+            Short::Add { slot, by } => {
+                object.inc_dec_slot_int_fast(usize::from(slot), by, false)?;
+                Value::Null
+            }
+            Short::Compare { op, left, right } => {
+                let right = match right {
+                    Operand::Slot(slot) => int(slot),
+                    Operand::Int(value) => Some(value.into()),
+                };
+                match int(left).zip(right) {
+                    Some((left, right)) => Value::Bool(compare(op, left, right)?),
+                    None => self.evaluate(tables, object)?,
+                }
+            }
+            Short::None => self.evaluate(tables, object)?,
+        };
+        tables.0.record_hot_if_enabled(self.function);
+        Some(value)
+    }
+
+    /// `value` as the method's result, when it needs no conversion to the
+    /// declared type.
+    #[inline(always)]
+    fn returned(
+        &self,
+        (code, classes, _): (&CodeTable, &ClassTable, &Registry),
+        object: &Object,
+        value: Value,
+    ) -> Option<Value> {
+        let fits = self.returns.is_none_or(|mask| {
+            return_fits(mask, &value)
+                || value.is_object()
+                    && returns_class((code, classes), self.function, &value, class_of(object))
+        });
+        fits.then_some(value)
+    }
+
+    /// Runs the steps.
+    #[inline(never)]
+    fn evaluate(
+        &self,
+        tables: (&CodeTable, &ClassTable, &Registry),
+        object: &Object,
+    ) -> Option<Value> {
+        let (code, _, registry) = tables;
         let mut held = [const { Value::Null }; REGISTERS];
         let mut at = 0;
         let value = loop {
@@ -613,19 +772,7 @@ impl LeafMethod {
                 LeafStep::Jump { target } => at = usize::from(target),
                 LeafStep::Return { value } => {
                     let value = std::mem::take(&mut held[usize::from(value)]);
-                    if let Some(mask) = self.returns
-                        && !return_fits(mask, &value)
-                        && !(value.is_object()
-                            && returns_class(
-                                (code, classes),
-                                self.function,
-                                &value,
-                                class_of(object),
-                            ))
-                    {
-                        return None;
-                    }
-                    break value;
+                    break self.returned(tables, object, value)?;
                 }
                 LeafStep::ReturnNull => {
                     if self
@@ -640,6 +787,21 @@ impl LeafMethod {
                     object.inc_dec_slot_int_fast(usize::from(slot), by, false)?;
                     break Value::Null;
                 }
+                LeafStep::AddValue {
+                    slot,
+                    value,
+                    subtract,
+                } => {
+                    let Value::Int(value) = held[usize::from(value)] else {
+                        return None;
+                    };
+                    let by = match subtract {
+                        true => value.checked_neg()?,
+                        false => value,
+                    };
+                    object.inc_dec_slot_int_fast(usize::from(slot), by, false)?;
+                    break Value::Null;
+                }
                 LeafStep::Set { slot, value } => {
                     let Value::Int(value) = held[usize::from(value)] else {
                         return None;
@@ -651,7 +813,6 @@ impl LeafMethod {
                 }
             }
         };
-        code.record_hot_if_enabled(self.function);
         Some(value)
     }
 }

@@ -62,8 +62,7 @@ impl Machine<'_> {
         end: Target,
     ) -> Step {
         let base = position.frame.base();
-        let result = result_register(self.code.facts(position.frame.function).registers);
-        let enters = self.resumes_generators() && !self.stack.nests_too_deep(self.code);
+        let enters = self.resumes_generators();
         let Some(state) = self
             .stack
             .current_iterators_present()
@@ -80,6 +79,7 @@ impl Machine<'_> {
             Stage::Opens => Round::Open,
             Stage::Ready => Round::Element,
             Stage::Awaits(method) => {
+                let result = result_register(self.code.facts(position.frame.function).registers);
                 let answer = self.registers.take(base + result.index());
                 let round = walk.answer(method, answer, key.is_some());
                 if GUARDED && self.ids.has_doomed() {
@@ -105,12 +105,14 @@ impl Machine<'_> {
         }
         match round {
             Round::Call(method) => {
+                let enters = enters && !self.stack.nests_too_deep(self.code);
                 let Some(callee) = walk.plan.function(method).filter(|_| enters) else {
                     walk.stage = Stage::Calls(method);
                     return Step::Slow;
                 };
                 walk.stage = Stage::Awaits(method);
                 let object = walk.object.clone();
+                let result = result_register(self.code.facts(position.frame.function).registers);
                 self.enter_iterator_method(position, callee, object, result)
             }
             Round::Element => {

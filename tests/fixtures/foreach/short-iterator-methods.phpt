@@ -79,6 +79,12 @@ $o = new B; $o->items = [new \stdClass, new \stdClass]; foreach ($o as $v) { $v-
 abstract class W implements \Iterator { public function rewind(): void {} public function valid(): bool { return false; } public function next(): void {} public function key(): mixed { return 1; } public function current(): mixed { return 1; } }
 show('anonymous', new class extends W { });
 $lazy = (new \ReflectionClass(B::class))->newLazyGhost(function ($o) { echo "init\n"; }); show('lazy', $lazy);
+class T1 extends A { public $by = 2; public function next(): void { $this->p += 2; } public function valid(): bool { return $this->p != 6; } } show('step of two', new T1);
+class T2 extends A { public function rewind(): void { $this->p = 4; } public function next(): void { $this->p -= 1; } public function valid(): bool { return $this->p >= 0; } } show('backwards', new T2);
+class T3 extends T1 { public function next(): void { $this->p += $this->by; } public function current(): mixed { return $this->p; } } $t = new T3; show('step from a property', $t);
+foreach ([1.5, '3', null, [1], 'x', PHP_INT_MAX] as $by) { $t->by = $by; show('step by ' . json_encode($by), $t, 3); }
+class T4 extends A { public $limit = 2; public function current(): mixed { return $this->p; } public function valid(): bool { return $this->p < $this->limit; } public function key(): int { return $this->p === $this->limit; } }
+$t = new T4; show('key converts', $t); foreach ([2.5, '2', null, true, [], 'x'] as $limit) { $t->limit = $limit; show('limit ' . json_encode($limit), $t, 3); }
 --EXPECTF--
 == list to null
 0 => 1
@@ -394,3 +400,103 @@ init
 3.5
 null
 [5]
+== step of two
+0 => 1
+2 => 3.5
+4 => [5]
+1
+3.5
+[5]
+== backwards
+4 => [5]
+3 => null
+2 => 3.5
+1 => "two"
+0 => 1
+[5]
+null
+3.5
+"two"
+1
+== step from a property
+0 => 0
+2 => 2
+4 => 4
+0
+2
+4
+== step by 1.5
+0 => 0
+1.5 => 1.5
+3 => 3
+0
+1.5
+3
+== step by "3"
+0 => 0
+3 => 3
+0
+3
+== step by null
+0 => 0
+0 => 0
+0 => 0
+0
+0
+0
+== step by [1]
+0 => 0
+TypeError: Unsupported operand types: int + array @81 #0 %s(7): App\T3->next()
+#1 %s(82): App\show('step by [1]', Object(App\T3), 3)
+#2 {main}
+0
+TypeError: Unsupported operand types: int + array @81
+== step by "x"
+0 => 0
+TypeError: Unsupported operand types: int + string @81 #0 %s(7): App\T3->next()
+#1 %s(82): App\show('step by "x"', Object(App\T3), 3)
+#2 {main}
+0
+TypeError: Unsupported operand types: int + string @81
+== step by 9223372036854775807
+0 => 0
+9223372036854775807 => 9223372036854775807
+1.8446744073709552e+19 => 1.8446744073709552e+19
+0
+9223372036854775807
+1.8446744073709552e+19
+== key converts
+0 => 0
+0 => 1
+0
+1
+== limit 2.5
+0 => 0
+0 => 1
+0 => 2
+0
+1
+2
+== limit "2"
+0 => 0
+0 => 1
+0
+1
+== limit null
+== limit true
+0 => 0
+0
+== limit []
+0 => 0
+0 => 1
+0 => 2
+0
+1
+2
+== limit "x"
+0 => 0
+0 => 1
+0 => 2
+0
+1
+2
