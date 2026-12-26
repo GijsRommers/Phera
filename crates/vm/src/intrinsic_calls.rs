@@ -80,7 +80,10 @@ impl Vm {
                         "call_user_func() expects at least 1 argument, 0 given",
                     ));
                 }
-                diagnostics.vm.autoload_callable(&argument).await?;
+                diagnostics
+                    .vm
+                    .load_user_callable(&argument, "call_user_func")
+                    .await?;
                 let callee = diagnostics
                     .vm
                     .resolve_callable(&argument)
@@ -146,7 +149,8 @@ impl Vm {
         let Value::Array(array) = array else {
             return Err(Self::callback_array_type_error(array));
         };
-        self.autoload_callable(&argument).await?;
+        self.load_user_callable(&argument, "call_user_func_array")
+            .await?;
         let callee = self.resolve_callable(&argument).map_err(|error| {
             self.invalid_callback(
                 "call_user_func_array",

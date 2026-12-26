@@ -84,7 +84,7 @@ impl Vm {
                     return Ok(callee);
                 }
                 let written = String::from_utf8_lossy(bytes);
-                if let Some((class, method)) = written.split_once("::") {
+                if let Some((class, method)) = written.rsplit_once("::") {
                     self.prepare_callable_class(class, method, usage)?;
                     self.take_resolved_callable()?
                 } else {

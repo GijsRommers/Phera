@@ -341,6 +341,31 @@ impl Vm {
         Ok(())
     }
 
+    /// These callback APIs report a failed class lookup as a TypeError,
+    /// retaining the loader's exception as its previous exception.
+    pub(crate) async fn load_user_callable(
+        &mut self,
+        callable: &Value,
+        function: &str,
+    ) -> Result<(), NativeError> {
+        if let Err(error) = self.autoload_callable(callable).await {
+            if !crate::destructors::is_thrown(&error) {
+                return Err(error);
+            }
+            let Some(name) = class_of_callable(callable) else {
+                return Err(error);
+            };
+            let missing = NativeError::error(format!(r#"Class "{name}" not found"#));
+            let wrapper = if function == "Closure::fromCallable" {
+                self.closure_callable_error(callable, missing)
+            } else {
+                self.invalid_callback(function, 1, "callback", callable, missing, false)
+            };
+            return Err(self.chain_exceptions(error, wrapper));
+        }
+        Ok(())
+    }
+
     /// Named static callbacks can trigger the same class lookup before their method is resolved.
     pub(crate) async fn autoload_callable(&mut self, callable: &Value) -> Result<(), NativeError> {
         if self.autoload.callbacks.is_empty() {
@@ -361,7 +386,7 @@ fn class_of_callable(callable: &Value) -> Option<String> {
     let name = match &*callable.deref() {
         text @ (Value::InternedStr(_) | Value::String(_)) => {
             let bytes = text.as_str_bytes()?;
-            let end = bytes.windows(2).position(|pair| pair == b"::")?;
+            let end = bytes.windows(2).rposition(|pair| pair == b"::")?;
             String::from_utf8_lossy(&bytes[..end]).into_owned()
         }
         Value::Array(values) if values.len() == 2 => {

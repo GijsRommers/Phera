@@ -90,7 +90,8 @@ impl Vm {
             )
         })?;
         if matches!(operation, ClosureMethod::FromCallable) {
-            self.autoload_callable(&arguments[0]).await?;
+            self.load_user_callable(&arguments[0], "Closure::fromCallable")
+                .await?;
             return self.closure_from_value(&arguments[0]);
         }
         let object = self.closure_receiver(operation, receiver, &mut arguments)?;
@@ -224,14 +225,18 @@ impl Vm {
         if let Some(object) = existing_closure(value) {
             return Ok(Value::Object(object));
         }
-        let callee = self.resolve_callable(value).map_err(|error| {
-            if crate::unsupported_items::is_unsupported(&error) {
-                return error;
-            }
-            let reason = self.callback_reason(value, error);
-            NativeError::type_error(format!("Failed to create closure from callable: {reason}"))
-        })?;
+        let callee = self
+            .resolve_callable(value)
+            .map_err(|error| self.closure_callable_error(value, error))?;
         self.closure_from_callee(callee).map(Value::Object)
+    }
+
+    pub(crate) fn closure_callable_error(&self, value: &Value, error: NativeError) -> NativeError {
+        if crate::unsupported_items::is_unsupported(&error) {
+            return error;
+        }
+        let reason = self.callback_reason(value, error);
+        NativeError::type_error(format!("Failed to create closure from callable: {reason}"))
     }
 
     /// First-class callables retain validated access after their creating scope returns.
