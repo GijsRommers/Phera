@@ -12,6 +12,7 @@
 //! body, `compile` builds it); `scan` finds the matches and `matches` turns
 //! them into PHP arrays. `errors` keeps what `preg_last_error()` reports.
 
+mod anchored;
 mod cache;
 mod callable;
 mod callbacks;

@@ -75,6 +75,23 @@ pub(crate) fn single(
     capture: bool,
     retry: bool,
 ) -> Result<(bool, Option<PhpArray>), Error> {
+    if let Some(anchored) = &compiled.anchored {
+        if position != 0 {
+            return Ok((false, None));
+        }
+        let source = compiled.matcher.regex.as_str().as_bytes();
+        let Some(end) = anchored.match_len(source, subject.bytes) else {
+            return Ok((false, None));
+        };
+        let row = capture.then(|| {
+            let count = compiled.names.len();
+            PhpArray::from_values(
+                (0..count).map(|_| matches::captured(subject, Some((0, end)), flags)),
+                count,
+            )
+        });
+        return Ok((true, row));
+    }
     crate::scan::Cursor::validate(compiled, subject.bytes, position)?;
     let mut locations = compiled.matcher.locations();
     let Some(found) =
@@ -94,7 +111,13 @@ pub(crate) fn single(
             .marks
             .as_deref()
             .and_then(|marks| marks.find(subject.bytes, position, false, span));
-        let row = matches::row_array(subject, &locations, compiled, flags, mark);
+        // PCRE2 already gave us the complete match. With no subgroups
+        // or mark there are no other locations to look up.
+        let row = if compiled.names.len() == 1 && mark.is_none() {
+            PhpArray::from_values([matches::captured(subject, Some(span), flags)], 1)
+        } else {
+            matches::row_array(subject, &locations, compiled, flags, mark)
+        };
         return Ok((true, Some(row)));
     }
     if retry && found.start() == found.end() {

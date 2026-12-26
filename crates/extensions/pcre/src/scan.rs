@@ -109,6 +109,7 @@ impl Cursor {
     /// With `/u`, the subject from `position` on must be UTF-8, and
     /// `position` must not fall inside a character. A subject that itself
     /// starts with a continuation byte is malformed, not badly offset.
+    #[inline]
     pub(crate) fn validate(
         compiled: &Compiled,
         subject: &[u8],

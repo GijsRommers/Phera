@@ -59,6 +59,7 @@ impl Matcher {
 
     /// Release before calling PHP. A callback can start a new scan of the
     /// same pattern after its match array has been built.
+    #[inline]
     pub(crate) fn locations(&self) -> RefMut<'_, CaptureLocations> {
         self.locations
             .get_or_init(|| RefCell::new(self.regex.capture_locations()))
@@ -69,6 +70,7 @@ impl Matcher {
 pub(crate) struct Compiled {
     pub matcher: Matcher,
     pub runs: Option<Box<crate::runs::Runs>>,
+    pub anchored: Option<crate::anchored::Anchored>,
     /// The `$matches` key of each named group, by group number, made once
     /// here rather than for every match.
     pub names: Box<[Option<ArrayKey>]>,
@@ -176,6 +178,16 @@ pub(crate) fn compile(bytes: &[u8], settings: Settings) -> Result<Compiled, Stri
         })
         .collect();
     Ok(Compiled {
+        anchored: if startup == 0 {
+            crate::anchored::Anchored::compile(
+                regex.as_str().as_bytes(),
+                prefix.len(),
+                options,
+                settings,
+            )
+        } else {
+            None
+        },
         matcher: Matcher::new(regex),
         runs: crate::runs::Runs::compile(&parsed, settings),
         named_groups: names.iter().flatten().count(),

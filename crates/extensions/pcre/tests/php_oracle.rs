@@ -395,3 +395,59 @@ fn literal_replacements_over_byte_runs() {
     }
     matrix.compare("literal replacements over byte runs");
 }
+
+#[test]
+fn anchored_literals_and_alternatives() {
+    let mut matrix = Matrix::new();
+    for pattern in [
+        "/^ab/",
+        "/^ab$/",
+        "/^ab$/D",
+        r"/\Aab\z/",
+        "/^(ab|a)/",
+        "/^(a|ab)/",
+        "/^(a|ab)$/",
+        "/^(?:a|ab)$/",
+        "/^(x|ab|a|AB|xw)/",
+        r"/\A(a|ab)\z/",
+        "/^a b$/",
+        // An anchor on only one branch, an empty alternative, metacharacters
+        // and modes that change the meaning of an anchor or group.
+        "/^ab|cd$/",
+        "/^(a|)$/",
+        "/^a.b$/",
+        r"/^a\|b$/",
+        "/^ab$/m",
+        "/^ab$/i",
+        "/^ab$/u",
+        "/^(ab)$/n",
+        "/^a b$/x",
+        "/ab/A",
+        "/^(?<word>ab)$/",
+    ] {
+        for subject in [
+            "", "a", "ab", "abc", "ab\n", "ab\r\n", "ab\n\n", "x\nab", "AB", "xcd", "a|b", "a b",
+            "a\0b",
+        ] {
+            matrix.case(
+                "preg_match",
+                vec![Value::from(pattern), Value::from(subject)],
+            );
+            for offset in [0, 1, -1, -5] {
+                for flags in [0, 256, 512, 768] {
+                    matrix.case(
+                        "preg_match",
+                        vec![
+                            Value::from(pattern),
+                            Value::from(subject),
+                            reference(),
+                            Value::Int(flags),
+                            Value::Int(offset),
+                        ],
+                    );
+                }
+            }
+        }
+    }
+    matrix.compare("anchored literals and alternatives");
+}
