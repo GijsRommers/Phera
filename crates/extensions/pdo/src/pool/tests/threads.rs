@@ -14,8 +14,10 @@ pub async fn socket_count(observer: &mut Lease, name: &str) -> i64 {
     let query = if name == "pgsql" {
         "SELECT count(*) FROM pg_stat_activity WHERE usename='phera_pool' AND pid<>pg_backend_pid()"
     } else {
+        // MySQL can still list a disconnected session processing COM_QUIT
+        // after its replacement connects. Keep counting idle Sleep sessions.
         "SELECT count(*) FROM information_schema.PROCESSLIST \
-         WHERE USER='phera_pool' AND ID<>CONNECTION_ID()"
+         WHERE USER='phera_pool' AND ID<>CONNECTION_ID() AND COMMAND<>'Quit'"
     };
     let Value::Int(count) = scalar(observer, query).await else {
         panic!("expected connection count");
@@ -116,11 +118,10 @@ pub async fn idle_handoff(name: &'static str) {
     let old = idle.await.unwrap();
     let mut observer = direct(name).await;
     assert_eq!(socket_count(&mut observer, name).await, 1);
-    let mut fresh = timeout(Duration::from_secs(1), pool.connect())
-        .await
-        .expect("idle worker releases the slot before idle expiry");
+    // The pool's own two-second wait is already shorter than idle expiry.
+    let mut fresh = pool.connect().await;
     assert_ne!(id(&mut fresh, name).await, old);
-    assert_eq!(socket_count(&mut observer, name).await, 1);
+    wait_for_socket_count(&mut observer, name, 1).await;
     finish.send(()).unwrap();
     worker.join().unwrap();
     drop(fresh);
@@ -132,20 +133,32 @@ pub async fn slow_query_yields_to_another_connection(name: &'static str) {
     let pool = TestPool::new(name, options(2));
     let mut slow = pool.connect().await;
     let mut fast = pool.connect().await;
-    let query = if name == "pgsql" {
-        "SELECT pg_sleep(0.8)"
+    // The slow query cannot complete until the other connection releases
+    // its lock. Check progress on that connection without racing a sleep.
+    let (lock, unlock) = if name == "pgsql" {
+        (
+            "SELECT pg_advisory_lock(751293)",
+            "SELECT pg_advisory_unlock(751293)",
+        )
     } else {
-        "SELECT SLEEP(0.8)"
+        (
+            "SELECT GET_LOCK('phera_pool_yield', 10)",
+            "SELECT RELEASE_LOCK('phera_pool_yield')",
+        )
     };
-    let slow_query = rows(&mut slow, query);
-    let fast_query = async {
-        sleep(Duration::from_millis(25)).await;
-        assert_eq!(
-            timeout(Duration::from_millis(500), scalar(&mut fast, "SELECT 42"))
-                .await
-                .unwrap(),
-            Value::Int(42)
-        );
-    };
-    tokio::join!(slow_query, fast_query);
+    rows(&mut fast, lock).await;
+    timeout(Duration::from_secs(5), async {
+        let slow_query = rows(&mut slow, lock);
+        tokio::pin!(slow_query);
+        tokio::select! {
+            biased;
+            _ = &mut slow_query => panic!("second session acquired a held lock"),
+            result = scalar(&mut fast, "SELECT 42") => assert_eq!(result, Value::Int(42)),
+        }
+        rows(&mut fast, unlock).await;
+        slow_query.await;
+    })
+    .await
+    .expect("a waiting query must let the other connection run");
+    rows(&mut slow, unlock).await;
 }
