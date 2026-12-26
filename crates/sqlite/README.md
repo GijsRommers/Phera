@@ -97,6 +97,15 @@ They differ in the compiler, in `HAVE_ISNAN` (platform detection) and in
 `loadExtension()` and SQLite3 reports "SQLite Extensions are disabled", as
 PHP's builds do.
 
+Two more options differ on purpose. PHP's build counts the memory of all
+connections of the process (`DEFAULT_MEMSTATUS`) and gives them one page cache
+(`ENABLE_MEMORY_MANAGEMENT`), each behind one lock. PHP has a process per
+request, so nobody waits for them. Phera's workers are threads of one process
+and stood in line for every allocation: without the two, four workers answer
+almost five times as many requests that open a file and read a row.
+[The decision](../../docs/decisions/2026-12-26-sqlite-counts-no-memory.md)
+has the numbers.
+
 ## What is not there
 
 - **PHP callbacks in SQL**: `createFunction`, `createAggregate`,
@@ -108,6 +117,9 @@ PHP's builds do.
   resources yet). BLOB values as strings work.
 - **Backup** needs the destination to have no open statement at all; PHP
   allows idle ones.
+- **`PRAGMA hard_heap_limit`** and `soft_heap_limit` give back the value that
+  was set, but limit nothing: SQLite would have to count the memory of all
+  connections. In PHP a query over the hard limit fails with "out of memory".
 - **Setting the explain mode**: `Pdo\Sqlite::ATTR_EXPLAIN_STATEMENT` and
   `SQLite3Stmt::setExplain` (rusqlite has no safe setter).
 - Error state is kept by the wrapper, as rusqlite exposes no
