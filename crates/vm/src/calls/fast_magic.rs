@@ -38,7 +38,10 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{ClassKind, FetchMode, NameId, PathId, Reg, Step as PathStep, Visibility};
+use phera_bytecode::{
+    ClassKind, FetchMode, Instruction, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask,
+    Visibility,
+};
 use phera_extension_api::NativeClone;
 use phera_value::{ArrayKey, Object, Value};
 
@@ -52,6 +55,7 @@ use crate::classes::property_facts::PropertyFacts;
 use crate::classes::{Class, ClassTable, Method, MethodBody};
 use crate::closures::ClosureState;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
+use crate::function_facts::FunctionLeaf;
 use crate::magic_properties::{PropertyGuard, PropertyHook};
 use crate::unit_caches::{PropSite, SiteRecord};
 
@@ -214,6 +218,17 @@ pub(crate) fn copy_plain(
     copy.is_ok().then_some((cloned, hook))
 }
 
+/// Whether `$array[$name]` has `name` itself as its key: not a string that
+/// may be a number, which PHP makes an integer key.
+#[inline(always)]
+fn is_element_key(name: &ArrayKey) -> bool {
+    name.as_str_bytes().is_none_or(|bytes| {
+        bytes
+            .first()
+            .is_some_and(|byte| !byte.is_ascii_digit() && *byte != b'-')
+    })
+}
+
 impl Machine<'_> {
     /// A read path whose last step is a named property, `$object->name`:
     /// the object that step reads (`$object` itself, or what the steps
@@ -364,6 +379,22 @@ impl Machine<'_> {
         true
     }
 
+    /// Whether the site of path `path` holds magic method `hook`, of
+    /// whichever class.
+    #[inline(always)]
+    pub(super) fn site_holds_magic(
+        &mut self,
+        position: Position,
+        path: PathId,
+        hook: PropertyHook,
+    ) -> bool {
+        self.prop_sites_of(position.frame.function)
+            .get(path.index())
+            .is_some_and(|site| {
+                site.get().scope_flags & !PropSite::SCOPE_MASK == PropSite::magic_bits(hook)
+            })
+    }
+
     /// The receiver and name of an access at a site that holds magic method
     /// `hook`, when PHP would call a magic method for it now: the site is
     /// for this receiver and scope, the object has no dynamic property of
@@ -476,6 +507,11 @@ impl Machine<'_> {
         {
             return None;
         }
+        if let Some(value) = self.element_answer(callee, &object, &key)
+            && let Some(step) = self.finish_magic_answer(position, callee, destination, value)
+        {
+            return Some(step);
+        }
         Some(self.enter_magic_property(
             position,
             (callee, PropertyHook::Get, IssetEntry::None),
@@ -527,6 +563,11 @@ impl Machine<'_> {
         ) {
             return None;
         }
+        if let Some(value) = self.magic_isset_answer(callee, class, (&object, &key), mode)
+            && let Some(step) = self.finish_magic_answer(position, callee, destination, value)
+        {
+            return Some(step);
+        }
         let then = match mode {
             FetchMode::Isset => IssetEntry::Isset,
             FetchMode::Empty => IssetEntry::Empty,
@@ -538,6 +579,293 @@ impl Machine<'_> {
             (object, key),
             destination,
         ))
+    }
+
+    /// What `callee`, a `__get($name)` or `offsetGet($name)` of `object`,
+    /// returns, when all it does is a plain read of an element of the
+    /// object's own array:
+    ///
+    /// ```php
+    /// public function __get($name) { return $this->data[$name]; }
+    /// public function __get($name) { return $this->data[$name] ?? null; }
+    /// public function __get($name) {
+    ///     if (isset($this->data[$name])) { return $this->data[$name]; }
+    ///     // ...
+    /// }
+    /// ```
+    ///
+    /// Nothing can see that no frame ran, so there is none, and no guard. An
+    /// element that needs the rest of the body, or the warning that it is
+    /// missing, needs the method's frame: `None`.
+    #[inline(always)]
+    pub(super) fn element_answer(
+        &self,
+        callee: FunctionIndex,
+        object: &Object,
+        name: &ArrayKey,
+    ) -> Option<Value> {
+        let facts = self.code.facts(callee);
+        let value = match facts.leaf {
+            FunctionLeaf::ReturnPath(path) => self.own_element(callee, path, object, name)??,
+            FunctionLeaf::ReturnPathOrNull(path) => self
+                .own_element(callee, path, object, name)?
+                .unwrap_or(Value::Null),
+            FunctionLeaf::ReturnNonNullPath(path) => self
+                .own_element(callee, path, object, name)?
+                .filter(|value| !value.is_null())?,
+            FunctionLeaf::ReturnIfIsset(path) => {
+                let Some(Instruction::Fetch { path: test, .. }) = facts.instructions.first() else {
+                    return None;
+                };
+                let paths = &self.code.function(callee).paths;
+                let (test, read) = (paths.get(test.index())?, paths.get(path.index())?);
+                if !matches!(test.base, PathBase::This { .. }) || test.steps != read.steps {
+                    return None;
+                }
+                self.own_element(callee, path, object, name)?
+                    .filter(|value| !value.is_null())?
+            }
+            _ => return None,
+        };
+        facts
+            .return_mask
+            .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
+            .then_some(value)
+    }
+
+    /// Whether element `name` is set, when `callee`, an `__isset($name)` or
+    /// `offsetExists($name)` of `object`, only asks that of the object's own
+    /// array: `return isset($this->data[$name]);`.
+    #[inline(always)]
+    pub(super) fn isset_answer(
+        &self,
+        callee: FunctionIndex,
+        object: &Object,
+        name: &ArrayKey,
+    ) -> Option<bool> {
+        let facts = self.code.facts(callee);
+        let FunctionLeaf::ReturnIsset(path) = facts.leaf else {
+            return None;
+        };
+        let set = self
+            .own_element(callee, path, object, name)?
+            .is_some_and(|value| !value.is_null());
+        facts
+            .return_mask
+            .is_none_or(|mask| mask.contains(if set { TypeMask::TRUE } else { TypeMask::FALSE }))
+            .then_some(set)
+    }
+
+    /// What a quiet read of a missing property gives when neither its
+    /// `__isset`, which is `callee`, nor the `__get` that `empty()` and `??`
+    /// go on with needs a frame ([`Self::element_answer`]).
+    #[inline(always)]
+    fn magic_isset_answer(
+        &self,
+        callee: FunctionIndex,
+        class: &Class,
+        (object, name): (&Object, &ArrayKey),
+        mode: FetchMode,
+    ) -> Option<Value> {
+        if !self.isset_answer(callee, object, name)? {
+            return Some(Value::Null);
+        }
+        if mode == FetchMode::Isset {
+            return Some(Value::Bool(true));
+        }
+        let getter = plain_magic_get(self.code, class)?;
+        if crate::magic_properties::guarded(
+            self.property_guards,
+            object,
+            name,
+            PropertyHook::Get,
+            self.classes.has_lazy_objects,
+        ) {
+            return None;
+        }
+        self.element_answer(getter, object, name)
+    }
+
+    /// The slot of the array that path `path` of `callee`, a method of
+    /// `object` with the element's key as its first parameter, reaches into
+    /// (`$this->data[$name]`), when the method may access that property
+    /// plainly in every way `access` asks for (`PropSite::PROP_*`).
+    #[inline(always)]
+    fn own_array_slot(
+        &self,
+        callee: FunctionIndex,
+        path: PathId,
+        object: &Object,
+        access: u32,
+    ) -> Option<usize> {
+        // Under the debugger the method runs, and may have a breakpoint.
+        self.echo.as_ref()?;
+        let (body, cache, facts) = self.code.function_parts(callee);
+        let steps = body.paths.get(path.index())?;
+        let (PathBase::This { .. }, [PathStep::Property(_), PathStep::Index(Reg(0))]) =
+            (steps.base, steps.steps.as_slice())
+        else {
+            return None;
+        };
+        let scope = facts.class();
+        let mut site = cache
+            .prop_sites_slice(facts, body.paths.len())
+            .get(path.index())?
+            .get();
+        let expected = PropSite::scope_bits(scope) | access;
+        let holds = |site: PropSite| {
+            site.class == SiteRecord::address(&object.class)
+                && site.scope_flags & (PropSite::SCOPE_MASK | access) == expected
+        };
+        if !holds(site) {
+            site = self.fill_prop_site(callee, path, object, scope)?;
+            if !holds(site) {
+                return None;
+            }
+        }
+        Some(site.slot.into())
+    }
+
+    /// Element `name` of the array that path `path` of `callee` reads
+    /// (`$this->data[$name]`, see [`Self::own_array_slot`]): `Some(None)`
+    /// when it is not there. `None` for any other path, and for what is not
+    /// a plain read: a property that is no array, an element that is a
+    /// reference, and a name PHP may make an integer key.
+    #[inline(always)]
+    fn own_element(
+        &self,
+        callee: FunctionIndex,
+        path: PathId,
+        object: &Object,
+        name: &ArrayKey,
+    ) -> Option<Option<Value>> {
+        if !is_element_key(name) {
+            return None;
+        }
+        let slot = self.own_array_slot(callee, path, object, PropSite::PROP_READABLE)?;
+        object.with_properties(|properties| {
+            let Value::Array(array) = properties.slot_entry_fast(slot)?.as_ref()? else {
+                return None;
+            };
+            match array.get(name) {
+                Some(Value::Reference(_)) => None,
+                Some(value) => Some(Some(value.clone())),
+                None => Some(None),
+            }
+        })?
+    }
+
+    /// Runs `callee`, a `__set($name, $value)` or `offsetSet` of `object`,
+    /// without a frame when all it does is `$this->data[$name] = $value;`.
+    /// `false`, with nothing changed, when it does more, or when the value
+    /// that is replaced may run a destructor, which would see the frame.
+    #[inline(always)]
+    pub(super) fn assign_own_element(
+        &self,
+        callee: FunctionIndex,
+        object: &Object,
+        name: &ArrayKey,
+        value: &Value,
+    ) -> bool {
+        let FunctionLeaf::AssignPath(path) = self.code.facts(callee).leaf else {
+            return false;
+        };
+        let access = PropSite::PROP_READABLE | PropSite::PROP_WRITABLE;
+        let slot = is_element_key(name)
+            .then(|| self.own_array_slot(callee, path, object, access))
+            .flatten();
+        let Some(slot) = slot else {
+            return false;
+        };
+        let due = self.ids.has_due();
+        let replaced = object.update(|properties| {
+            let Some(Some(Value::Array(array))) = properties.slot_entry_mut_fast(slot) else {
+                return Err(());
+            };
+            // A shared array is copied, which must not happen in vain.
+            if (due || Rc::strong_count(array) > 1)
+                && let Some(old) = array.get(name)
+                && (old.is_reference()
+                    || (due
+                        && matches!(old, Value::Array(_) | Value::Object(_) | Value::Resource(_))))
+            {
+                return Err(());
+            }
+            Rc::make_mut(array)
+                .insert_if_not_ref(name.clone(), value.clone())
+                .map_err(drop)
+        });
+        // The properties are no longer lent when the old value goes.
+        matches!(replaced, Some(Ok(_)))
+    }
+
+    /// Runs `callee`, an `__unset($name)` or `offsetUnset` of `object`,
+    /// without a frame when all it does is `unset($this->data[$name]);`.
+    /// `false`, with nothing changed, as for [`Self::assign_own_element`].
+    #[inline(always)]
+    pub(super) fn unset_own_element(
+        &self,
+        callee: FunctionIndex,
+        object: &Object,
+        name: &ArrayKey,
+    ) -> bool {
+        let FunctionLeaf::UnsetPath(path) = self.code.facts(callee).leaf else {
+            return false;
+        };
+        let access = PropSite::PROP_READABLE | PropSite::PROP_WRITABLE;
+        let slot = is_element_key(name)
+            .then(|| self.own_array_slot(callee, path, object, access))
+            .flatten();
+        let Some(slot) = slot else {
+            return false;
+        };
+        let due = self.ids.has_due();
+        let removed = object.update(|properties| {
+            let Some(Some(Value::Array(array))) = properties.slot_entry_mut_fast(slot) else {
+                return Err(());
+            };
+            match array.get(name) {
+                // A shared array is not copied to take nothing from it.
+                None => Ok(None),
+                Some(
+                    Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_),
+                ) if due => Err(()),
+                Some(_) => Ok(Rc::make_mut(array).remove(name)),
+            }
+        });
+        // The properties are no longer lent when the old value goes.
+        matches!(removed, Some(Ok(_)))
+    }
+
+    /// Stores what a magic method that needed no frame answered. `None`,
+    /// with nothing changed, when the register holds a value whose release
+    /// may run PHP code.
+    #[inline(always)]
+    pub(super) fn finish_magic_answer(
+        &mut self,
+        position: Position,
+        callee: FunctionIndex,
+        destination: Reg,
+        value: Value,
+    ) -> Option<Step> {
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        let stored = if self.ids.has_due() {
+            crate::fast::store::<true, _>(slots, destination, value)
+        } else {
+            crate::fast::store::<false, _>(slots, destination, value)
+        };
+        (stored != crate::fast::ScalarStep::Fallback).then(|| self.count_answer(position, callee))
+    }
+
+    /// Counts a call of `callee` that needed no frame, and goes on.
+    #[inline(always)]
+    pub(super) fn count_answer(&mut self, position: Position, callee: FunctionIndex) -> Step {
+        self.code.record_hot_if_enabled(callee);
+        if self.spend_work() {
+            self.publish(position.ip);
+            return Step::Yield;
+        }
+        Step::Done(position.ip)
     }
 
     /// Enters `__get($name)` or `__isset($name)` on `object`, with the
@@ -624,6 +952,9 @@ impl Machine<'_> {
         if !self.takes_engine_argument(callee, 1, &value) {
             return None;
         }
+        if self.assign_own_element(callee, &object, &name, &value) {
+            return Some(self.count_answer(position, callee));
+        }
         Some(self.enter_magic_write(
             position,
             callee,
@@ -640,6 +971,9 @@ impl Machine<'_> {
     pub(super) fn enter_magic_unset(&mut self, position: Position, path: PathId) -> Option<Step> {
         let (object, name, callee) =
             self.magic_write_target(position, path, PropertyHook::Unset)?;
+        if self.unset_own_element(callee, &object, &name) {
+            return Some(self.count_answer(position, callee));
+        }
         Some(self.enter_magic_write(position, callee, (object, name), PropertyHook::Unset, None))
     }
 

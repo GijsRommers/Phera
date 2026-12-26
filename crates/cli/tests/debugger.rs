@@ -131,6 +131,39 @@ fn uncaught_exception_stops_before_the_request_reports_it() {
     compare(&actual, include_str!("debugger/uncaught.xdebug.xml"));
 }
 
+/// `__get` and its like need no frame when all they do is reach into the
+/// object's own array, but a breakpoint in one must stop there.
+#[test]
+fn breakpoints_stop_in_short_magic_methods() {
+    if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {
+        return;
+    }
+    let script = Path::new(FIXTURES).join("magic-methods.php");
+    let breakpoints: String = (4..=11)
+        .map(|line| format!("breakpoint_set -t line -f {{file}} -n {line}\n"))
+        .collect();
+    let runs = "run\n".repeat(17);
+    for (scenario, stops) in [
+        ("run\nstop\n".to_owned(), 0),
+        // Each of the eight methods once per round.
+        (format!("{breakpoints}{runs}stop\n"), 16),
+    ] {
+        let (packets, output) = Peer::launch(|port| phera(port, &script))
+            .expect("Phera peer")
+            .collect(&commands(&script, &scenario))
+            .expect("Phera session");
+        assert!(output.status.success(), "{:?}", output.status);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "1truetrue2truetrue\n1truetrue2truetrue\n"
+        );
+        let stopped = packets
+            .iter()
+            .filter(|packet| packet.contains(r#"status="break""#));
+        assert_eq!(stopped.count(), stops);
+    }
+}
+
 #[test]
 fn built_ins_go_on_after_their_callbacks() {
     if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {
