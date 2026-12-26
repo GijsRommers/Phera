@@ -465,6 +465,11 @@ impl Vm {
                 let function = closure.user_function()?;
                 leaf_result(&self.code, function, &closure.captures, call)
             }
+            CallTarget::Native(id) => {
+                let (sort, _) = call.sort.as_ref()?;
+                let entry = self.registry.function_at(*id)?;
+                text_comparison_sort(entry.name, *sort, &call.input).map(Value::from)
+            }
             _ => None,
         }
     }
@@ -950,8 +955,57 @@ fn integer_comparison_sort(
         entries.push((number, key, value));
     }
     entries.sort_by_key(|(n, _, _)| if reverse { !*n } else { *n });
-    let mut sorted = PhpArray::with_capacity(input.len());
-    for (_, key, value) in entries {
+    let entries = entries.into_iter().map(|(_, key, value)| (key, value));
+    sorted_copy(sort, input.len(), entries)
+}
+
+/// `usort($names, 'strcmp')`: the order of strings by their bytes, which is
+/// total and calls nothing, so that no comparison can be observed.
+fn text_comparison_sort(name: &str, sort: UserSort, input: &PhpArray) -> Option<PhpArray> {
+    let ignores_case = match name {
+        "strcmp" => false,
+        "strcasecmp" => true,
+        _ => return None,
+    };
+    if input.len() > YIELD_AFTER_STEPS {
+        return None;
+    }
+    fn text<'a>(sort: UserSort, (key, value): &'a (ArrayKey, &'a Value)) -> Option<&'a [u8]> {
+        match (sort, key) {
+            (UserSort::Keys, ArrayKey::Int(_)) => None,
+            (UserSort::Keys, ArrayKey::String(key)) => Some(key.as_bytes()),
+            (UserSort::Keys, ArrayKey::Interned(key)) => Some(key.as_bytes()),
+            _ => value.as_str_bytes(),
+        }
+    }
+    let mut entries: Vec<_> = input.iter().collect();
+    if !entries.iter().all(|entry| text(sort, entry).is_some()) {
+        return None;
+    }
+    entries.sort_by(|left, right| {
+        let (left, right) = (
+            text(sort, left).unwrap_or_default(),
+            text(sort, right).unwrap_or_default(),
+        );
+        match ignores_case {
+            true => {
+                let left = left.iter().map(u8::to_ascii_lowercase);
+                left.cmp(right.iter().map(u8::to_ascii_lowercase))
+            }
+            false => left.cmp(right),
+        }
+    });
+    sorted_copy(sort, input.len(), entries.into_iter())
+}
+
+/// The array that `sort` puts in the variable, of `entries` in their order.
+fn sorted_copy<'a>(
+    sort: UserSort,
+    length: usize,
+    entries: impl Iterator<Item = (ArrayKey, &'a Value)>,
+) -> Option<PhpArray> {
+    let mut sorted = PhpArray::with_capacity(length);
+    for (key, value) in entries {
         if sort == UserSort::Values {
             sorted.push(value.clone()).ok()?;
         } else {

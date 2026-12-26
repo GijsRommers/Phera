@@ -439,6 +439,12 @@ pub fn threeway(x: f64, y: f64) -> i8 {
 /// `zendi_smart_strcmp`: numeric comparison when both strings are numeric
 /// (no trailing data), byte comparison otherwise.
 pub fn smart_strcmp(s1: &[u8], s2: &[u8]) -> i8 {
+    // A numeric string starts with a space, a sign, a point or a digit, all
+    // of them at most `9`. Most strings show that they are none right here.
+    let is_text = |s: &[u8]| s.first().is_some_and(|byte| *byte > b'9');
+    if is_text(s1) || is_text(s2) {
+        return cmp3(s1.cmp(s2));
+    }
     let p1 = parse_numeric(s1);
     let p2 = parse_numeric(s2);
     match (p1.value, p2.value) {

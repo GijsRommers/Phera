@@ -254,6 +254,14 @@ impl NativeLoop {
         )
     }
 
+    /// The same for every kind whose step releases nothing but `value`: a
+    /// sort answers a comparison, and in the end replaces an array by one
+    /// with the same elements.
+    #[inline]
+    pub(super) fn steps_without_release(&self) -> bool {
+        self.walks_one_array() || self.sort.is_some()
+    }
+
     /// [`NativeLoop::advance`], with the next arguments given to `place` by
     /// their index. `false` when the built-in is done.
     #[inline]

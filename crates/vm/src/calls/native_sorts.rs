@@ -139,17 +139,27 @@ impl NativeSort {
 
     /// Runs the sort up to its next comparison that needs a callback.
     pub(super) fn next_step(&mut self) -> SortStep {
+        match self.next_pair() {
+            None => SortStep::Compare(self.arguments()),
+            Some(result) => SortStep::Done(result),
+        }
+    }
+
+    /// The same, where `None` means that [`NativeSort::arguments`] has the
+    /// arguments of the comparison.
+    #[inline]
+    pub(super) fn next_pair(&mut self) -> Option<Result<(), NativeError>> {
         loop {
             let polled = self
                 .sorting
                 .as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()));
             match polled {
-                Poll::Ready(order) => return SortStep::Done(self.store(order)),
+                Poll::Ready(order) => return Some(self.store(order)),
                 Poll::Pending => {}
             }
             let Some(pair) = self.comparisons.asked.take() else {
-                return SortStep::Done(Err(internal_error!("user sort")));
+                return Some(Err(internal_error!("user sort")));
             };
             if self.failed {
                 // After a failure every comparison is "equal".
@@ -158,12 +168,13 @@ impl NativeSort {
             }
             self.pair = pair;
             self.swapped = false;
-            return SortStep::Compare(self.arguments());
+            return None;
         }
     }
 
     /// The callback's arguments for the pair.
-    fn arguments(&self) -> [Value; 2] {
+    #[inline]
+    pub(super) fn arguments(&self) -> [Value; 2] {
         let (left, right) = self.pair;
         let (left, right) = match self.swapped {
             false => (left, right),
@@ -227,6 +238,14 @@ impl NativeSort {
         };
         self.answer(self.pair, order);
         None
+    }
+
+    /// The same for an integer, which always answers the pair.
+    #[inline]
+    pub(super) fn answer_number(&mut self, number: i64) {
+        let order = number.cmp(&0);
+        let order = if self.swapped { order.reverse() } else { order };
+        self.answer(self.pair, order);
     }
 
     /// The callback for the pair failed (it threw, or could not be

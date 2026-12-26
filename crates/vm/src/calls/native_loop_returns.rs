@@ -19,13 +19,16 @@
 
 use phera_bytecode::Reg;
 use phera_value::Value;
+use smallvec::SmallVec;
 
 use crate::Vm;
+use crate::calls::callback_bodies::BodyEnd;
 use crate::calls::execution_loop::{HandedBack, Machine, Step};
 use crate::calls::fast_calls::return_fits;
 use crate::calls::frame::Frame;
 use crate::calls::native_loop_callbacks::{
-    DirectLoopEnv, argument_types_fit, enter_loop_target, place_arguments, put_captures,
+    DirectLoopEnv, argument_type_fits, argument_types_fit, enter_loop_target, place_arguments,
+    put_captures,
 };
 use crate::calls::native_loop_steps::{LoopArguments, LoopTurn};
 use crate::calls::native_loops::Repeat;
@@ -106,6 +109,16 @@ impl Machine<'_> {
                 // The step may have dropped the last handle on an object.
                 let settled = !GUARDED || !self.ids.has_doomed();
                 if stays && settled && self.run_frame_again(frame, &mut arguments) {
+                    // The first frame of a function given by its name was
+                    // not entered here.
+                    if self
+                        .stack
+                        .native_loops
+                        .last()
+                        .is_some_and(|state| state.repeat.is_none())
+                    {
+                        self.remember_repeat(frame, arguments.as_mut_slice().len());
+                    }
                     return self.callback_entered(frame);
                 }
                 if stays {
@@ -130,6 +143,9 @@ impl Machine<'_> {
 
     /// The same for a frame the loop entered itself (see [`Repeat`]). `None`,
     /// with nothing changed, for what needs the closer look above.
+    ///
+    /// A callback with a short body goes on running here, element after
+    /// element (`calls::callback_bodies`).
     #[inline]
     fn repeat_callback<const GUARDED: bool>(
         &mut self,
@@ -137,80 +153,138 @@ impl Machine<'_> {
         source: Option<Reg>,
     ) -> Option<Step> {
         let depth = self.stack.depth();
-        let state = self.stack.native_loops.last()?;
-        let repeat = state.repeat.as_ref()?;
-        let base = repeat.base;
+        let repeat = self.stack.native_loops.last()?.repeat?;
+        let Repeat {
+            base,
+            parameters,
+            window,
+            surplus,
+            ..
+        } = repeat;
         if base != frame.base()
             || (frame.has_side_state()
                 && (frame.has_iterators() || !self.keeps_only_registers(frame, depth)))
-            || (repeat.surplus != 0 && !frame.keeps_arguments())
+            || (surplus != 0 && !frame.keeps_arguments())
             || self.stack.has_calls_from(frame.start())
         {
             return None;
         }
+        // Whoever watches single instructions watches those of a body too.
+        let runs_bodies = repeat.short && !self.count_instructions && self.echo.is_some();
+        if runs_bodies
+            && let Some(source) = source
+            && let Some(step) = self.run_sort::<GUARDED>(frame, &repeat, source)
+        {
+            return Some(step);
+        }
+        let mut source = source;
+        // Where the `return` is, once a body has run here.
+        let mut returns_at = None;
+        loop {
+            if !self.steps_plainly::<GUARDED>(depth, &repeat, source) {
+                return returns_at.map(Step::Switched);
+            }
+            let value = match source {
+                Some(source) => self.registers.take(base + source.index()),
+                None => Value::Null,
+            };
+            self.registers.release_locals::<GUARDED>(self.ids, base);
+            if GUARDED && self.ids.has_doomed() {
+                self.drop_callback_frame(frame);
+                return Some(self.hand_to_native_loop(LoopTurn::Returned(value)));
+            }
+            let state = self.stack.native_loops.last_mut()?;
+            let registers = &mut *self.registers;
+            registers.grow_to(base + window + surplus);
+            let step = state.advance_into(value, self.natives.state, |index, argument| {
+                registers.put_empty(repeat.place(index), argument);
+            });
+            match step {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.drop_callback_frame(frame);
+                    return Some(self.finish_loop());
+                }
+                Err(error) => {
+                    self.drop_callback_frame(frame);
+                    return Some(self.hand_to_native_loop(LoopTurn::Failed(error)));
+                }
+            }
+            if repeat.typed && !self.window_types_fit(frame, &repeat) {
+                let mut values: [Value; 3] = Default::default();
+                for (index, value) in values.iter_mut().enumerate().take(repeat.arguments) {
+                    *value = self.registers.take(repeat.place(index));
+                }
+                self.drop_callback_frame(frame);
+                let arguments = LoopArguments::of(values, repeat.arguments);
+                return Some(self.hand_to_native_loop(LoopTurn::Call(arguments)));
+            }
+            if repeat.captures {
+                self.put_captures_again(frame, base + parameters);
+            }
+            if self.spend_work() {
+                self.publish(0);
+                return Some(Step::Yield);
+            }
+            if !runs_bodies {
+                return Some(Step::Switched(0));
+            }
+            let facts = self.code.facts(frame.function);
+            match self.run_callback_body::<GUARDED>(frame, facts) {
+                BodyEnd::Returned { source: from, next } => {
+                    source = from;
+                    returns_at = Some(next - 1);
+                }
+                BodyEnd::Left(step) => return Some(step),
+            }
+        }
+    }
+
+    /// Whether the built-in's step can take what register `source` of the
+    /// callback's frame holds, and needs no look at anything else.
+    #[inline]
+    fn steps_plainly<const GUARDED: bool>(
+        &self,
+        depth: usize,
+        repeat: &Repeat,
+        source: Option<Reg>,
+    ) -> bool {
         let null = Value::Null;
         let value = match source {
-            Some(source) => match self.registers.stored_at(base + source.index()) {
+            Some(source) => match self.registers.stored_at(repeat.base + source.index()) {
                 Some(Some(value)) if !value.is_reference() => value,
-                _ => return None,
+                _ => return false,
             },
             None => &null,
         };
-        if repeat.returns.is_some_and(|mask| !return_fits(mask, value))
-            || !state.steps_quietly(depth, value)
-            // The step must not release what has a destructor.
-            || (GUARDED
-                && (!state.walks_one_array()
-                    || matches!(value, Value::Array(_) | Value::Object(_) | Value::Resource(_))
-)) {
-            return None;
-        }
-        let value = match source {
-            Some(source) => self.registers.take(base + source.index()),
-            None => Value::Null,
-        };
-        self.registers.release_locals::<GUARDED>(self.ids, base);
-        if GUARDED && self.ids.has_doomed() {
-            self.drop_callback_frame(frame);
-            return Some(self.hand_to_native_loop(LoopTurn::Returned(value)));
-        }
-        let state = self.stack.native_loops.last_mut()?;
-        let Repeat {
-            parameters,
-            window,
-            surplus,
-            captures,
-            ..
-        } = state.repeat?;
-        let registers = &mut *self.registers;
-        registers.grow_to(base + window + surplus);
-        let step = state.advance_into(value, self.natives.state, |index, argument| {
-            let slot = match index < parameters {
-                true => base + index,
-                false => base + window + index - parameters,
-            };
-            registers.put_empty(slot, argument);
-        });
-        match step {
-            Ok(true) => {
-                if captures {
-                    self.put_captures_again(frame, base + parameters);
-                }
-                if self.spend_work() {
-                    self.publish(0);
-                    return Some(Step::Yield);
-                }
-                Some(Step::Switched(0))
-            }
-            Ok(false) => {
-                self.drop_callback_frame(frame);
-                Some(self.finish_loop())
-            }
-            Err(error) => {
-                self.drop_callback_frame(frame);
-                Some(self.hand_to_native_loop(LoopTurn::Failed(error)))
-            }
-        }
+        repeat.returns.is_none_or(|mask| return_fits(mask, value))
+            && self.stack.native_loops.last().is_some_and(|state| {
+                state.steps_quietly(depth, value)
+                    // The step must not release what has a destructor.
+                    && (!GUARDED
+                        || (state.steps_without_release()
+                            && !matches!(
+                                value,
+                                Value::Array(_) | Value::Object(_) | Value::Resource(_)
+                            )))
+            })
+    }
+
+    /// Whether the arguments in the window of `frame` have the types that
+    /// the callback declares.
+    #[inline(never)]
+    pub(super) fn window_types_fit(&self, frame: Frame, repeat: &Repeat) -> bool {
+        let facts = self.code.facts(frame.function);
+        (0..repeat.arguments.min(repeat.parameters)).all(|index| {
+            !facts.is_typed(index)
+                || self
+                    .registers
+                    .value_at(repeat.place(index))
+                    .is_some_and(|value| {
+                        let (code, classes) = (self.code, &*self.classes);
+                        argument_type_fits(code, classes, frame.function, index, &value.deref())
+                    })
+        })
     }
 
     /// Remembers what [`Machine::repeat_callback`] need not ask again about
@@ -218,8 +292,7 @@ impl Machine<'_> {
     fn remember_repeat(&mut self, frame: Frame, arguments: usize) {
         let facts = self.code.facts(frame.function);
         let function = self.code.function(frame.function);
-        if facts.typed_parameters() != 0
-            || facts.local().is_none()
+        if facts.local().is_none()
             || function.is_generator
             || function.returns_reference
             || self.code.records_hot()
@@ -235,6 +308,9 @@ impl Machine<'_> {
         let repeat = Repeat {
             base: frame.base(),
             parameters,
+            arguments,
+            typed: facts.typed_parameters() != 0,
+            short: facts.has_short_body(),
             window: super::pending::php_window(self.code, frame.function),
             surplus: arguments.saturating_sub(parameters),
             returns: facts.return_mask,
@@ -254,7 +330,7 @@ impl Machine<'_> {
 
     /// Takes a callback's frame, whose own registers are released, off the
     /// stack, and lets go of the closure or `$this` below them.
-    fn drop_callback_frame(&mut self, frame: Frame) {
+    pub(super) fn drop_callback_frame(&mut self, frame: Frame) {
         self.stack.pop_for_return();
         self.registers.truncate(frame.start());
     }
@@ -296,7 +372,7 @@ impl Machine<'_> {
 
     /// Writes the captured variables of a closure's frame again: the last
     /// call may have changed its copies.
-    fn put_captures_again(&mut self, frame: Frame, first: usize) {
+    pub(super) fn put_captures_again(&mut self, frame: Frame, first: usize) {
         let Some(Value::Object(closure)) = self.registers.value_at(frame.start()) else {
             return;
         };
@@ -308,6 +384,23 @@ impl Machine<'_> {
         {
             put_captures(self.registers, first, state);
         }
+    }
+
+    /// Copies of the variables that the closure of `frame` captured, by the
+    /// number of the capture.
+    pub(super) fn captures_of(&self, frame: Frame) -> SmallVec<[(usize, Value); 4]> {
+        let Some(Value::Object(closure)) = self.registers.value_at(frame.start()) else {
+            return SmallVec::new();
+        };
+        let native = closure.native.borrow();
+        let state = native
+            .as_ref()
+            .and_then(|state| state.downcast_ref::<ClosureState>());
+        let captures = state.iter().flat_map(|state| state.captures.iter());
+        captures
+            .enumerate()
+            .filter_map(|(index, value)| Some((index, crate::fast::duplicate(value.as_ref()?))))
+            .collect()
     }
 
     /// Enters the next callback in a frame of its own.

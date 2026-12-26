@@ -24,6 +24,7 @@ pub(crate) mod call_state;
 pub(crate) mod call_view;
 pub(crate) mod callback_arguments;
 pub(crate) mod callback_binding;
+mod callback_bodies;
 pub(crate) mod callback_execution;
 pub(crate) mod callback_references;
 pub(crate) mod closure_calls;

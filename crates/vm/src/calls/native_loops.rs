@@ -95,13 +95,19 @@ pub(crate) struct NativeLoop {
 }
 
 /// What stays the same from one callback in a frame to the next, so that
-/// `Machine::leave_to_native_loop` asks it once. Only for a callback without
-/// parameter types that returns by value.
+/// `Machine::leave_to_native_loop` asks it once. Only for a callback that
+/// returns by value.
 #[derive(Clone, Copy)]
 pub(super) struct Repeat {
     /// Where the frame's parameters start.
     pub(super) base: usize,
     pub(super) parameters: usize,
+    /// How many arguments the built-in passes.
+    pub(super) arguments: usize,
+    /// Whether a parameter has a type, which each argument has to fit.
+    pub(super) typed: bool,
+    /// Whether `calls::callback_bodies` runs the body.
+    pub(super) short: bool,
     /// The registers of its window, and the surplus arguments above it.
     pub(super) window: usize,
     pub(super) surplus: usize,
@@ -109,6 +115,17 @@ pub(super) struct Repeat {
     pub(super) returns: Option<phera_bytecode::TypeMask>,
     /// Whether captured variables have to be written again.
     pub(super) captures: bool,
+}
+
+impl Repeat {
+    /// The register of argument `index`.
+    #[inline(always)]
+    pub(super) fn place(&self, index: usize) -> usize {
+        match index < self.parameters {
+            true => self.base + index,
+            false => self.base + self.window + index - self.parameters,
+        }
+    }
 }
 
 /// An extension's built-in in a native loop (`calls::native_extension_loops`).

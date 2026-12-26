@@ -33,7 +33,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use phera_bytecode::{BinaryOp, CastKind, FetchMode, Instruction, Reg, Target, UnaryOp};
-use phera_value::{ArrayKey, Diagnostics, PhpArray, StrRef, Value, to_bool};
+use phera_value::{
+    ArrayKey, Diagnostics, PhpArray, StrRef, Value, smart_strcmp, threeway, to_bool,
+};
 
 use crate::fast::{ScalarStep, store};
 
@@ -222,6 +224,39 @@ pub(crate) fn binary_value<const GUARDED: bool>(
     drop(right);
     match result {
         Some(value) => store::<GUARDED, _>(slots, dst, value),
+        None => ScalarStep::Fallback,
+    }
+}
+
+/// `$a <=> $b` on two numbers or two strings: -1, 0 or 1.
+#[inline(always)]
+fn plain_order(left: &Value, right: &Value) -> Option<i64> {
+    Some(match (left, right) {
+        (Value::Int(left), Value::Int(right)) => left.cmp(right) as i64,
+        (Value::Double(left), Value::Double(right)) => threeway(left.get(), right.get()).into(),
+        (Value::String(_) | Value::InternedStr(_), Value::String(_) | Value::InternedStr(_)) => {
+            smart_strcmp(left.as_str_bytes()?, right.as_str_bytes()?).into()
+        }
+        _ => return None,
+    })
+}
+
+/// `<=>` on a register window, for [`plain_order`]'s operands.
+#[inline]
+pub(crate) fn order_step<const GUARDED: bool, const FIXED: bool>(
+    slots: &mut crate::calls::registers::Tail<'_, FIXED>,
+    dst: Reg,
+    (lhs, rhs): (Reg, Reg),
+) -> ScalarStep {
+    let order = {
+        let (left, right) = (slots.slot(lhs), slots.slot(rhs));
+        match (left.as_deref(), right.as_deref()) {
+            (Some(Some(left)), Some(Some(right))) => plain_order(left, right),
+            _ => None,
+        }
+    };
+    match order {
+        Some(order) => store::<GUARDED, _>(slots, dst, Value::Int(order)),
         None => ScalarStep::Fallback,
     }
 }
@@ -720,6 +755,11 @@ pub(crate) fn plain_binary(op: BinaryOp, left: &Value, right: &Value) -> Option<
         BinaryOp::Identical | BinaryOp::NotIdentical | BinaryOp::Equal | BinaryOp::NotEqual => {
             if let Some(equal) = simple_comparison(op, left, right) {
                 return Some(Value::Bool(equal));
+            }
+        }
+        BinaryOp::Spaceship => {
+            if let Some(order) = plain_order(left, right) {
+                return Some(Value::Int(order));
             }
         }
         // Strings and integers convert without a diagnostic or the

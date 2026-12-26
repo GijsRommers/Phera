@@ -3292,7 +3292,8 @@ fn branch_imm_op(op: BinaryOp) -> Option<Op> {
     }
 }
 
-fn jump_target(inst: I) -> Option<Target> {
+/// Where `inst` may go on, other than at the next instruction.
+pub(crate) fn jump_target(inst: I) -> Option<Target> {
     match inst {
         I::Jump { target }
         | I::IncLocalJump { target, .. }
