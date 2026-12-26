@@ -354,7 +354,7 @@ impl Machine<'_> {
     /// `IterNext` and `IterNextKeyed` of such a loop: the next element
     /// becomes a reference, and `value` gets another handle on it.
     #[inline(never)]
-    pub(super) fn next_reference(
+    pub(crate) fn next_reference(
         &mut self,
         position: Position,
         iterator: IterId,

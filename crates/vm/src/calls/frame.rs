@@ -50,6 +50,11 @@ pub(crate) enum Walked {
         /// from `next`.
         bulk_resume: bool,
     },
+    /// By value: an object, as it is at each round.
+    Object {
+        walk: crate::object_iteration::ObjectWalk,
+        visible: crate::object_iteration::Visible,
+    },
     /// By reference: the array or object in the reference that `subject`, a
     /// temporary, holds, as it is at each round. `walk` has the position,
     /// which moves when the body moves the elements;
