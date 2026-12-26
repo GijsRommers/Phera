@@ -143,6 +143,13 @@ impl Vm {
         self.jump(Target(read.fetch as u32 + 1))
     }
 
+    /// Moves the value out of a register; null for an empty one.
+    pub(crate) fn take_local(&mut self, register: Reg) -> Value {
+        self.current_slot_mut(register)
+            .and_then(Option::take)
+            .unwrap_or_default()
+    }
+
     /// Implements PHP Clear semantics outside the dispatch loop.
     pub(crate) fn clear_local(&mut self, register: Reg) -> Result<(), NativeError> {
         if let Some(slot) = self.current_slot_mut(register) {

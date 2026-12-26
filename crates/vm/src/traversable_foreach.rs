@@ -60,7 +60,20 @@ impl Vm {
         let Value::Object(object) = subject else {
             return Err(internal_error!("traversal subject"));
         };
-        let mut cursor = self.make_traversal(object, by_reference).await?;
+        if !by_reference && self.start_iterated(iterator, &object) {
+            return Ok(());
+        }
+        let cursor = self.make_traversal(object, by_reference).await?;
+        self.begin_traversal(iterator, cursor, by_reference).await
+    }
+
+    /// Rewinds `cursor`, which a loop is to walk.
+    pub(crate) async fn begin_traversal(
+        &mut self,
+        iterator: IterId,
+        mut cursor: Box<dyn traversal::Traversal>,
+        by_reference: bool,
+    ) -> Result<(), NativeError> {
         traversal::step(cursor.as_mut(), self, IteratorStep::Rewind).await?;
         let valid = to_bool(&traversal::step(cursor.as_mut(), self, IteratorStep::Valid).await?);
         let mode = if by_reference {
@@ -91,6 +104,9 @@ impl Vm {
             .next_hooked_property(iterator, key, destination, end)
             .await?
         {
+            return Ok(());
+        }
+        if self.next_iterated(iterator, key, destination, end).await? {
             return Ok(());
         }
         let mut state = self

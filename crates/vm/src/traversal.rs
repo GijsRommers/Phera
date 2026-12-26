@@ -107,6 +107,37 @@ pub(crate) fn reference_error() -> NativeError {
     NativeError::error("An iterator cannot be used with foreach by reference")
 }
 
+/// The iterator that `getIterator()` of `aggregate` returned.
+pub(crate) fn aggregated(
+    aggregate: &Rc<Object>,
+    returned: &Value,
+) -> Result<Rc<Object>, NativeError> {
+    match &*returned.deref() {
+        Value::Object(iterator)
+            if iterator.class.is_traversable() && !Rc::ptr_eq(iterator, aggregate) =>
+        {
+            Ok(iterator.clone())
+        }
+        _ => Err(not_traversable(aggregate)),
+    }
+}
+
+#[cold]
+fn not_traversable(aggregate: &Object) -> NativeError {
+    let class = aggregate
+        .class
+        .as_any()
+        .downcast_ref::<crate::classes::Class>()
+        .map(|class| class.display_name().to_string())
+        .unwrap_or_default();
+    NativeError::throw(
+        "Exception",
+        format!(
+            "Objects returned by {class}::getIterator() must be traversable or implement interface Iterator"
+        ),
+    )
+}
+
 impl Vm {
     /// Aggregate chains resolve without growing a Rust stack.
     pub(crate) async fn make_traversal(
@@ -146,29 +177,14 @@ impl Vm {
                     .and_then(|hooks| hooks.iterator_advance);
                 return Ok(Box::new(Cursor::Php(object, advance)));
             }
-            let invalid = || {
-                NativeError::throw(
-                    "Exception",
-                    format!(
-                        "Objects returned by {}::getIterator() must be traversable or implement interface Iterator",
-                        class.display_name()
-                    ),
-                )
-            };
             if !class.operations.has(ClassOperations::AGGREGATE) {
-                return Err(invalid());
+                return Err(not_traversable(&object));
             }
             self.nested_call(level, 0)?;
             let value = self
                 .call_protocol_method(object.clone(), "getIterator", Vec::new())
                 .await?;
-            let Value::Object(iterator) = value.deref().clone() else {
-                return Err(invalid());
-            };
-            if !iterator.class.is_traversable() || Rc::ptr_eq(&iterator, &object) {
-                return Err(invalid());
-            }
-            object = iterator;
+            object = aggregated(&object, &value)?;
         }
         Err(internal_error!("end of an iterator chain"))
     }
