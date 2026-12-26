@@ -33,6 +33,7 @@ use phera_bytecode::{
 use phera_value::{ArrayKey, Object, SlotRead, StrRef, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::path_reads::path_read_step;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex, ClassTable};
@@ -74,6 +75,62 @@ fn assign_prop_over_other<const GUARDED: bool>(
             }
         }
         Err(_) => ScalarStep::Fallback,
+    }
+}
+
+/// `++` or `--` of the property that `site`, a writable one of `object`'s
+/// class, describes; `None`, with nothing changed, for what is not an
+/// integer before and after.
+#[inline(always)]
+fn inc_dec_through_site(object: &Rc<Object>, mode: IncDec, site: PropSite) -> Option<i64> {
+    if (site.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) == 0 {
+        return None;
+    }
+    let delta = match mode {
+        IncDec::PreIncrement | IncDec::PostIncrement => 1,
+        IncDec::PreDecrement | IncDec::PostDecrement => -1,
+    };
+    let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
+    object.inc_dec_slot_int_fast(site.slot as usize, delta, post)
+}
+
+/// Writes `value` to the property that `site`, a writable one of `object`'s
+/// class, describes. `Fallback`, with nothing changed, for a type that must
+/// be converted or refused, a PHP reference, and a slot without a value that
+/// a write may not fill.
+#[inline(always)]
+pub(super) fn assign_through_site<const GUARDED: bool>(
+    object: &Rc<Object>,
+    value: &Value,
+    site: PropSite,
+) -> ScalarStep {
+    let slot = site.slot as usize;
+    let fill_missing = (site.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
+    let takes_float = (site.scope_flags & PropSite::PROP_UNTYPED) != 0
+        || site.type_mask.intersects(TypeMask::FLOAT);
+    let written = match *value {
+        Value::Int(integer)
+            if (site.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) != 0 =>
+        {
+            object.write_slot_int_fast(slot, integer, fill_missing)
+        }
+        // An integer that a `float` property takes.
+        Value::Int(integer) => {
+            return match site.type_mask.intersects(TypeMask::FLOAT)
+                && object.write_slot_float_fast(slot, integer as f64, fill_missing)
+            {
+                true => ScalarStep::Complete,
+                false => ScalarStep::Fallback,
+            };
+        }
+        Value::Double(float) => {
+            takes_float && object.write_slot_float_fast(slot, float.get(), fill_missing)
+        }
+        _ => false,
+    };
+    match written {
+        true => ScalarStep::Complete,
+        false => assign_prop_over_other::<GUARDED>(object, value, site),
     }
 }
 
@@ -620,51 +677,121 @@ impl Machine<'_> {
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
             return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
         };
-        let cached = site_cell.get();
+        let site = site_cell.get();
         let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_READABLE;
-        if cached.class != SiteRecord::address(&object.class)
-            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)) != expected
+        if site.class != SiteRecord::address(&object.class)
+            || (site.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)) != expected
             || (self.classes.has_lazy_objects && object.lazy().is_some())
         {
-            return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+            return match site.is_magic() {
+                true => self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode),
+                false => {
+                    self.fetch_prop_past_site::<GUARDED>(position, dst, path, mode, receiver_idx)
+                }
+            };
         }
-        match object.read_slot_fast(cached.slot as usize) {
+        // Each kind of value leaves by itself: joining them first costs
+        // every read a second look at what was read.
+        match object.read_slot_fast(site.slot as usize) {
             SlotRead::Int(integer) => {
                 let slots = &mut self.registers.tail_mut(base);
                 if store_integer::<GUARDED, _>(slots, dst, integer) != ScalarStep::Fallback {
                     return Step::Done(position.ip);
                 }
             }
-            SlotRead::Float(float) => {
-                let slots = &mut self.registers.tail_mut(base);
-                if store::<GUARDED, _>(slots, dst, Value::Float(float)) != ScalarStep::Fallback {
+            SlotRead::Value(value) if !GUARDED => {
+                self.registers.put_fast(base + dst.index(), value);
+                return Step::Done(position.ip);
+            }
+            read => {
+                if self.store_slot::<GUARDED>(base + dst.index(), read, site, mode) {
                     return Step::Done(position.ip);
                 }
             }
-            SlotRead::Value(value) => {
-                if !GUARDED {
-                    self.registers.put_fast(base + dst.index(), value);
-                    return Step::Done(position.ip);
-                }
-                let slots = &mut self.registers.tail_mut(base);
-                if store::<GUARDED, _>(slots, dst, value) != ScalarStep::Fallback {
-                    return Step::Done(position.ip);
-                }
+        }
+        self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode)
+    }
+
+    /// Stores what a property's slot gave in register `destination` of the
+    /// stack; `false`, with nothing changed, for a read that the general
+    /// path answers.
+    #[inline(always)]
+    fn store_slot<const GUARDED: bool>(
+        &mut self,
+        destination: usize,
+        read: SlotRead,
+        site: PropSite,
+        mode: FetchMode,
+    ) -> bool {
+        let value = match read {
+            SlotRead::Int(integer) => {
+                let slots = &mut self.registers.tail_mut(destination);
+                return store_integer::<GUARDED, _>(slots, Reg(0), integer) != ScalarStep::Fallback;
             }
+            SlotRead::Float(float) => Value::Float(float),
+            SlotRead::Value(value) => value,
             SlotRead::Missing
                 if mode != FetchMode::Read
-                    && (cached.scope_flags & PropSite::PROP_QUIET_NULL) != 0 =>
+                    && (site.scope_flags & PropSite::PROP_QUIET_NULL) != 0 =>
             {
-                if !GUARDED {
-                    self.registers.put_fast(base + dst.index(), Value::Null);
-                    return Step::Done(position.ip);
+                Value::Null
+            }
+            SlotRead::Missing | SlotRead::Slow => return false,
+        };
+        if !GUARDED {
+            self.registers.put_fast(destination, value);
+            return true;
+        }
+        let slots = &mut self.registers.tail_mut(destination);
+        store::<GUARDED, _>(slots, Reg(0), value) != ScalarStep::Fallback
+    }
+
+    /// [`Machine::fetch_prop_fast`] of an object that the path's site does
+    /// not describe: one of another class than the last, or a property that
+    /// the class does not declare.
+    #[inline(never)]
+    fn fetch_prop_past_site<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        dst: Reg,
+        path: PathId,
+        mode: FetchMode,
+        receiver: usize,
+    ) -> Step {
+        let function = position.frame.function;
+        let destination = position.frame.base() + dst.index();
+        let scope = self.fast_frame_scope(position.frame);
+        let last = self.prop_sites_of(function).get(path.index());
+        if let Some(last) = last.map(std::cell::Cell::get)
+            && !last.is_magic()
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
+            && !(self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            let class = SiteRecord::address(&object.class);
+            // Only `$this` is before the registers.
+            let is_this = receiver < position.frame.base();
+            let known = last.holds_for(object, is_this)
+                && last.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)
+                    == scope | PropSite::PROP_READABLE;
+            let site = match known {
+                true => Some(last),
+                false => self.other_class_site(position, path, object, (last, scope)),
+            };
+            if let Some(site) = site {
+                if site.scope_flags & PropSite::PROP_READABLE != 0 {
+                    let read = object.read_slot_fast(site.slot as usize);
+                    if self.store_slot::<GUARDED>(destination, read, site, mode) {
+                        return Step::Done(position.ip);
+                    }
                 }
-                let slots = &mut self.registers.tail_mut(base);
-                if store::<GUARDED, _>(slots, dst, Value::Null) != ScalarStep::Fallback {
+            } else if last.is_undeclared(class, scope, PropSite::READS)
+                && let Some(value) = self.read_undeclared(function, path, object, mode)
+            {
+                let slots = &mut self.registers.tail_mut(destination);
+                if store::<GUARDED, _>(slots, Reg(0), value) != ScalarStep::Fallback {
                     return Step::Done(position.ip);
                 }
             }
-            SlotRead::Missing | SlotRead::Slow => {}
         }
         self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode)
     }
@@ -699,46 +826,19 @@ impl Machine<'_> {
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         };
-        let cached = site_cell.get();
+        let site = site_cell.get();
         let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_WRITABLE;
-        if cached.class != SiteRecord::address(&object.class)
-            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
+        if site.class != SiteRecord::address(&object.class)
+            || (site.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
             || (self.classes.has_lazy_objects && object.lazy().is_some())
         {
-            return self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src));
+            return self.assign_prop_past_site::<GUARDED>(position, path, src, receiver_idx);
         }
         let operand = self.registers.slot_at(base + src.index());
         let Some(Some(source_val)) = operand.as_deref() else {
             return self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src));
         };
-        let fill_missing = (cached.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
-        if let Value::Int(integer) = *source_val {
-            if (cached.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) != 0 {
-                if object.write_slot_int_fast(cached.slot as usize, integer, fill_missing)
-                    || assign_prop_over_other::<GUARDED>(object, source_val, cached)
-                        != ScalarStep::Fallback
-                {
-                    return Step::Done(position.ip);
-                }
-            } else if cached.type_mask.intersects(TypeMask::FLOAT)
-                && object.write_slot_float_fast(cached.slot as usize, integer as f64, fill_missing)
-            {
-                return Step::Done(position.ip);
-            }
-            return self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src));
-        }
-        if let Value::Double(float) = *source_val {
-            if ((cached.scope_flags & PropSite::PROP_UNTYPED) != 0
-                || cached.type_mask.intersects(TypeMask::FLOAT))
-                && (object.write_slot_float_fast(cached.slot as usize, float.get(), fill_missing)
-                    || assign_prop_over_other::<GUARDED>(object, source_val, cached)
-                        != ScalarStep::Fallback)
-            {
-                return Step::Done(position.ip);
-            }
-            return self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src));
-        }
-        if assign_prop_over_other::<GUARDED>(object, source_val, cached) != ScalarStep::Fallback {
+        if assign_through_site::<GUARDED>(object, source_val, site) != ScalarStep::Fallback {
             return Step::Done(position.ip);
         }
         self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src))
@@ -841,6 +941,68 @@ impl Machine<'_> {
             .ok()
     }
 
+    /// [`Machine::assign_prop_fast`] of an object that the path's site does
+    /// not describe, as [`Machine::fetch_prop_past_site`].
+    #[inline(never)]
+    fn assign_prop_past_site<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+        src: Reg,
+        receiver: usize,
+    ) -> Step {
+        let function = position.frame.function;
+        let base = position.frame.base();
+        let scope = self.fast_frame_scope(position.frame);
+        let last = self.prop_sites_of(function).get(path.index());
+        if let Some(last) = last.map(std::cell::Cell::get)
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
+            && !(self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            if let Some(site) =
+                self.site_to_write(position, path, object, (last, scope), receiver < base)
+            {
+                let operand = self.registers.slot_at(base + src.index());
+                if let Some(Some(value)) = operand.as_deref()
+                    && assign_through_site::<GUARDED>(object, value, site) != ScalarStep::Fallback
+                {
+                    return Step::Done(position.ip);
+                }
+            } else if last.is_undeclared(
+                SiteRecord::address(&object.class),
+                scope,
+                PropSite::WRITES,
+            ) && let Some(value) = self.registers.value_at(base + src.index())
+                && self.write_undeclared(function, path, object, &value.deref())
+            {
+                return Step::Done(position.ip);
+            }
+        }
+        self.assign_prop_at_site::<GUARDED>(position, path, (receiver, src))
+    }
+
+    /// The site to write property path `path` of `object` through: `last`
+    /// when it also holds for this class, or a new one.
+    #[inline(always)]
+    fn site_to_write(
+        &self,
+        position: Position,
+        path: PathId,
+        object: &Object,
+        (last, scope): (PropSite, u32),
+        is_this: bool,
+    ) -> Option<PropSite> {
+        let known = last.holds_for(object, is_this)
+            && last.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)
+                == scope | PropSite::PROP_WRITABLE;
+        match known {
+            true => Some(last),
+            false => self
+                .other_class_site(position, path, object, (last, scope))
+                .filter(|site| site.scope_flags & PropSite::PROP_WRITABLE != 0),
+        }
+    }
+
     /// Fast out-of-line `IncDecProp` using `Machine`'s cached flat `prop_sites`
     /// slice and direct slot access (zero `this_and_window_at`).
     #[inline(never)]
@@ -872,22 +1034,50 @@ impl Machine<'_> {
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
             return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
         };
-        let cached = site_cell.get();
+        let site = site_cell.get();
         let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_WRITABLE;
-        if cached.class != SiteRecord::address(&object.class)
-            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
-            || (cached.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) == 0
+        if site.class != SiteRecord::address(&object.class)
+            || (site.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
             || (self.classes.has_lazy_objects && object.lazy().is_some())
         {
-            return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
+            return self.inc_dec_prop_past_site::<GUARDED>(
+                position,
+                (mode, dst),
+                path,
+                receiver_idx,
+            );
         }
-        let delta = if matches!(mode, IncDec::PreIncrement | IncDec::PostIncrement) {
-            1
-        } else {
-            -1
-        };
-        let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
-        if let Some(result) = object.inc_dec_slot_int_fast(cached.slot as usize, delta, post) {
+        if let Some(result) = inc_dec_through_site(object, mode, site) {
+            let slots = &mut self.registers.tail_mut(base);
+            if store_integer::<GUARDED, _>(slots, dst, result) != ScalarStep::Fallback {
+                return Step::Done(position.ip);
+            }
+        }
+        self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path)
+    }
+
+    /// [`Machine::inc_dec_prop_fast`] of an object that the path's site does
+    /// not describe, as [`Machine::fetch_prop_past_site`].
+    #[inline(never)]
+    fn inc_dec_prop_past_site<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (mode, dst): (IncDec, Reg),
+        path: PathId,
+        receiver: usize,
+    ) -> Step {
+        let base = position.frame.base();
+        let scope = self.fast_frame_scope(position.frame);
+        let last = self
+            .prop_sites_of(position.frame.function)
+            .get(path.index());
+        if let Some(last) = last.map(std::cell::Cell::get)
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
+            && !(self.classes.has_lazy_objects && object.lazy().is_some())
+            && let Some(site) =
+                self.site_to_write(position, path, object, (last, scope), receiver < base)
+            && let Some(result) = inc_dec_through_site(object, mode, site)
+        {
             let slots = &mut self.registers.tail_mut(base);
             if store_integer::<GUARDED, _>(slots, dst, result) != ScalarStep::Fallback {
                 return Step::Done(position.ip);
@@ -952,6 +1142,27 @@ impl Machine<'_> {
         self.fill_prop_site(position.frame.function, path, object, scope);
     }
 
+    /// The site of path `path` for `object`, when `last` is for another class
+    /// or scope: a method of a base class reads `$this->name` of whichever
+    /// subclass it runs on. `None` when `last` is what is known about this
+    /// object's class.
+    #[inline(never)]
+    fn other_class_site(
+        &self,
+        position: Position,
+        path: PathId,
+        object: &Object,
+        (last, scope): (PropSite, u32),
+    ) -> Option<PropSite> {
+        if last.class == SiteRecord::address(&object.class)
+            && last.scope_flags & PropSite::SCOPE_MASK == scope
+        {
+            return None;
+        }
+        let scope = self.caller_scope_index(position);
+        self.fill_prop_site(position.frame.function, path, object, scope)
+    }
+
     /// Resolves the property of path `path` of `function` on `object`, as
     /// seen from class `scope`, and caches it in the path's [`PropSite`],
     /// which it answers. `None` when the path or the property is not one a
@@ -967,13 +1178,16 @@ impl Machine<'_> {
         let cell = cache
             .prop_sites_slice(facts, body.paths.len())
             .get(path.index())?;
-        // A single property, or a property whose elements the path reads
+        // A single property, or a property whose elements the path names
         // (`$this->items[$key]`): the site describes the property either way.
-        let [PathStep::Property(name), rest @ ..] = body.paths.get(path.index())?.steps.as_slice()
-        else {
+        let path_body = body.paths.get(path.index())?;
+        let [PathStep::Property(name), rest @ ..] = path_body.steps.as_slice() else {
             return None;
         };
-        if !rest.iter().all(|step| matches!(step, PathStep::Index(_))) {
+        if !rest
+            .iter()
+            .all(|step| matches!(step, PathStep::Index(_) | PathStep::Append))
+        {
             return None;
         }
         let scope_bits = PropSite::scope_bits(scope);
@@ -981,43 +1195,150 @@ impl Machine<'_> {
         if scope.is_some() && scope_bits == PropSite::NO_SCOPE {
             return None;
         }
-        let (table, packed) = self.resolve_prop_in(function, object, *name, scope)?;
-        let mut flags = scope_bits;
-        if packed.is_plain_readable() {
-            flags |= PropSite::PROP_READABLE;
-        }
-        if table.quiet_null_when_missing() {
-            flags |= PropSite::PROP_QUIET_NULL;
-        }
-        if packed.is_plain_writable() {
-            flags |= PropSite::PROP_WRITABLE;
-        }
-        if packed.is_untyped() {
-            flags |= PropSite::PROP_UNTYPED;
-        }
-        if table.fills_missing_directly() {
-            flags |= PropSite::PROP_FILLS_MISSING;
-        }
-        if packed.allows_int() {
-            flags |= PropSite::PROP_ALLOWS_INT;
-        }
-        if packed.has_class_type() {
-            flags |= PropSite::PROP_HAS_CLASS_TYPE;
-        }
+        let Some((table, packed)) = self.resolve_prop_in(function, object, *name, scope) else {
+            if rest.is_empty()
+                && let Some(accesses) = self.undeclared_accesses(function, object, *name, scope)
+            {
+                let class = SiteRecord::address(&object.class);
+                let last = cell.get();
+                // The magic method that this access calls stays known.
+                if !(last.is_magic()
+                    && last.class == class
+                    && last.scope_flags & PropSite::SCOPE_MASK == scope_bits)
+                {
+                    cell.set(PropSite::undeclared(class, scope_bits, accesses));
+                    cache.note_classes(self.classes, crate::unit_caches::classes_of(object, scope));
+                }
+            }
+            return None;
+        };
+        let class = SiteRecord::address(&object.class);
+        let mut site = table.site(packed, class, scope_bits)?;
         if packed.is_direct_assignable()
             && (!packed.has_set_visibility() || packed.set_visible_to(scope, self.classes))
         {
-            flags |= PropSite::PROP_DIRECT_ASSIGN;
+            site.scope_flags |= PropSite::PROP_DIRECT_ASSIGN;
         }
-        let site = PropSite {
-            class: SiteRecord::address(&object.class),
-            scope_flags: flags,
-            slot: u16::try_from(packed.slot()).ok()?,
-            type_mask: packed.type_mask(),
-        };
+        // `$this->name` in a method that several classes inherit. Only in a
+        // method is `$this` sure to be an object of the scope's class: a
+        // closure can be bound to one of any class, for any scope.
+        if matches!(path_body.base, PathBase::This { .. })
+            && site.scope_flags & (PropSite::PROP_READABLE | PropSite::PROP_WRITABLE) != 0
+            && table.is_plain()
+            && let Some(scope) = scope
+            && facts.class() == Some(scope)
+        {
+            let declared = self.classes.class(scope).property_table();
+            let key = self.code.unit_prop_key(function, *name);
+            if declared.is_plain()
+                && declared
+                    .resolve(key, Some(scope))
+                    .is_some_and(|own| own.slot() == packed.slot())
+            {
+                site.scope_flags |= PropSite::PROP_INHERITED;
+            }
+        }
         cell.set(site);
         cache.note_classes(self.classes, crate::unit_caches::classes_of(object, scope));
         Some(site)
+    }
+
+    /// Whether property `name` of `function`'s file, which `object`'s class
+    /// does not declare for `scope`, can be read and written without a magic
+    /// method, a native handler or a message, as a site records it.
+    #[cold]
+    #[inline(never)]
+    fn undeclared_accesses(
+        &self,
+        function: FunctionIndex,
+        object: &Object,
+        name: NameId,
+        scope: Option<ClassIndex>,
+    ) -> Option<u16> {
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let table = class.property_table();
+        // Declared, but not visible here.
+        if table
+            .resolve(self.code.unit_prop_key(function, name), scope)
+            .is_some()
+        {
+            return None;
+        }
+        let text = self.code.unit(function).names.get(name.index())?;
+        if text.starts_with('\0') {
+            return None;
+        }
+        let reads = u16::from(table.allows_dynamic_read()) * PropSite::READS;
+        let writes = u16::from(table.allows_dynamic_write()) * PropSite::WRITES;
+        (reads | writes != 0).then_some(reads | writes)
+    }
+
+    /// The key of the property that is the whole of path `path`.
+    #[inline(always)]
+    fn property_key(&self, function: FunctionIndex, path: PathId) -> Option<&ArrayKey> {
+        let (body, cache, _) = self.code.function_parts(function);
+        let [PathStep::Property(name)] = body.paths.get(path.index())?.steps.as_slice() else {
+            return None;
+        };
+        Some(&cache.names.get(name.index())?.key)
+    }
+
+    /// Reads the undeclared property of a site ([`PropSite::undeclared`]).
+    /// `None` for a reference, and for a missing one in a plain read.
+    #[inline(never)]
+    fn read_undeclared(
+        &self,
+        function: FunctionIndex,
+        path: PathId,
+        object: &Object,
+        mode: FetchMode,
+    ) -> Option<Value> {
+        let key = self.property_key(function, path)?;
+        let found = object.with_properties(|properties| {
+            properties
+                .others()
+                .and_then(|others| others.get(key))
+                .map(duplicate)
+        })?;
+        match found {
+            Some(Value::Reference(_)) => None,
+            None if mode != FetchMode::Read => Some(Value::Null),
+            found => found,
+        }
+    }
+
+    /// Writes the undeclared property of a site, or answers `false` with
+    /// nothing changed when it holds a reference.
+    #[inline(never)]
+    fn write_undeclared(
+        &self,
+        function: FunctionIndex,
+        path: PathId,
+        object: &Object,
+        value: &Value,
+    ) -> bool {
+        let Some(key) = self.property_key(function, path) else {
+            return false;
+        };
+        let mut value = Some(duplicate(value));
+        // What the property held goes once the object is no longer lent.
+        let old = object.update(|properties| {
+            match properties
+                .others_mut()
+                .and_then(|others| others.get_mut(key))
+            {
+                Some(Value::Reference(_)) => None,
+                Some(place) => Some(std::mem::replace(place, value.take()?)),
+                None => {
+                    properties.insert(key.clone(), value.take()?);
+                    Some(Value::Null)
+                }
+            }
+        });
+        matches!(old, Some(Some(_)))
     }
 
     /// `Fetch` of an element of a declared array property, in any mode:
@@ -1039,8 +1360,27 @@ impl Machine<'_> {
         let Some(path_body) = function.paths.get(path.index()) else {
             return Step::Slow;
         };
+        // What the steps below decline is asked for first: a decline costs
+        // as much as a read.
+        let in_one_walk = match (path_body.base, path_body.steps.as_slice()) {
+            (PathBase::NamedStaticProperty { .. }, _) => self
+                .prop_sites_of(position.frame.function)
+                .get(path.index())
+                .is_some_and(|site| site.get().class == PropSite::STATIC),
+            (_, []) => false,
+            _ => true,
+        };
+        if in_one_walk {
+            let read = self.access(position, |running, slots, ip| {
+                path_read_step::<GUARDED, _>(instruction, path_body, running, slots, ip)
+            });
+            if let Some(step) = read {
+                return step;
+            }
+        }
         match (path_body.base, path_body.steps.as_slice()) {
             (PathBase::NamedStaticProperty { .. }, _) if mode != FetchMode::Destructure => {
+                self.fill_static_site(position, path, path_body);
                 return self.fetch_static_path::<GUARDED>(position, destination, path_body, mode);
             }
             (PathBase::This { .. }, []) if mode == FetchMode::Read => {
@@ -1210,6 +1550,38 @@ impl Machine<'_> {
                 }
             })
             .flatten()
+    }
+
+    /// The object that `body`, path `path`, starts from and the site of its
+    /// first step, a declared property that a plain write can change: not
+    /// readonly, hooked, or of a lazy object. `cell` is the path's site,
+    /// filled if need be.
+    #[inline(always)]
+    pub(super) fn writable_site(
+        &self,
+        position: Position,
+        (path, cell): (PathId, &std::cell::Cell<PropSite>),
+        body: &phera_bytecode::Path,
+    ) -> Option<(&Rc<Object>, PropSite)> {
+        let object = self.property_object(position, body.base)?;
+        let address = SiteRecord::address(&object.class);
+        let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_WRITABLE;
+        let hit = |site: PropSite| {
+            site.class == address
+                && (site.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) == expected
+        };
+        let mut site = cell.get();
+        if !hit(site) {
+            let scope = self.caller_scope_index(position);
+            site = self.fill_prop_site(position.frame.function, path, object, scope)?;
+            if !hit(site) {
+                return None;
+            }
+        }
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        Some((object, site))
     }
 
     /// `Fetch` in read mode of a property or chained property/index path.
@@ -1498,7 +1870,7 @@ impl Machine<'_> {
         position: Position,
         path: &phera_bytecode::Path,
         value: Value,
-    ) -> Option<Option<Value>> {
+    ) -> Option<Value> {
         let steps = path.steps.as_slice();
         let property = steps
             .iter()

@@ -8,11 +8,11 @@
 //! ```
 
 use phera_bytecode::{NameId, PathBase, PathId, Reg, Step as PathStep};
-use phera_value::{Object, PhpArray, Value};
+use phera_value::{Object, Value};
 
 use super::execution_loop::{Machine, Position, Step};
-use super::fast_element_writes::Keys;
-use crate::element_writes::{writable_creating, write_creating};
+use crate::element_writes::NO_KEYS;
+use crate::fast::{ScalarStep, quiet_index_step};
 use crate::{classes::operations::NativeDimension, dimensions};
 
 impl Machine<'_> {
@@ -43,6 +43,15 @@ impl Machine<'_> {
             return match step {
                 Step::Slow => self.enter_offset_index(position, destination, (base, index), mode),
                 done => done,
+            };
+        }
+        if !mode.warns() {
+            let code = self.code.instructions(position.frame.function);
+            let slots = self.registers.tail_mut(position.frame.base());
+            let operands = (destination, base, index);
+            return match quiet_index_step::<GUARDED, _>(operands, code, slots, position.ip) {
+                (ScalarStep::Fallback, _) => Step::Slow,
+                (_, next) => Step::Done(next),
             };
         }
         let Some(value) = crate::fast_values::array_element(slots, base, index, mode) else {
@@ -145,17 +154,13 @@ impl Machine<'_> {
         ) else {
             return Step::Slow;
         };
-        let Some(unset) = dimensions::native(object, NativeDimension::Unset)
+        let unset = dimensions::native(object, NativeDimension::Unset)
             .and_then(|native| native.direct)
-            .and_then(|direct| direct.unset)
-        else {
-            return Step::Slow;
-        };
-        if unset(object, offset) {
-            Step::Done(position.ip)
-        } else {
-            Step::Slow
+            .and_then(|direct| direct.unset);
+        if unset.is_some_and(|unset| unset(object, offset)) {
+            return Step::Done(position.ip);
         }
+        Step::Slow
     }
 
     pub(super) fn write_dimension_path(
@@ -337,7 +342,7 @@ impl Machine<'_> {
     /// `$holder->name[$offset] = $value`, or with more `steps`
     /// `$holder->name[$offset][$key] = $value`, when the property holds an
     /// object with native dimensions. `Some` of the replaced value once
-    /// written; `None` with nothing changed.
+    /// written (null for a new element); `None` with nothing changed.
     #[cold]
     #[inline(never)]
     pub(super) fn write_native_elements(
@@ -347,7 +352,7 @@ impl Machine<'_> {
         name: NameId,
         steps: &[PathStep],
         value: Value,
-    ) -> Option<Option<Value>> {
+    ) -> Option<Value> {
         let (PathStep::Index(register), rest) = steps.split_first()? else {
             return None;
         };
@@ -358,17 +363,17 @@ impl Machine<'_> {
             let write = dimensions::native(&object, NativeDimension::Set)?
                 .direct?
                 .write;
-            return write(&object, offset, &value).then_some(None);
+            return write(&object, offset, &value).then_some(Value::Null);
         }
-        let keys = self.write_keys(position, rest)?;
+        let mut room = NO_KEYS;
+        let keys = self.write_keys(position, rest, &mut room)?;
         let update = dimensions::native(&object, NativeDimension::Get)?
             .direct?
             .update?;
         let mut value = Some(value);
         update(&object, offset, &mut |element| {
-            write_into_element(element, &keys, &mut value)
+            keys.write(element, &mut value)
         })
-        .map(Some)
     }
 
     /// `unset($holder->name[$offset])` when the property holds an object with
@@ -397,35 +402,4 @@ impl Machine<'_> {
             None => Step::Slow,
         }
     }
-}
-
-/// Writes `value` at `keys` below a native element that is an array (or a
-/// PHP reference to one, as an entry becomes once the VM wrote below it):
-/// the replaced value (null for a new element), or `None` with nothing
-/// changed.
-fn write_into_element(
-    element: &mut Value,
-    keys: &Keys,
-    value: &mut Option<Value>,
-) -> Option<Value> {
-    match element {
-        Value::Array(array) => write_into_array(array, keys, value),
-        Value::Reference(cell) => match &mut *cell.try_borrow_mut().ok()? {
-            Value::Array(array) => write_into_array(array, keys, value),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn write_into_array(
-    array: &mut std::rc::Rc<PhpArray>,
-    keys: &Keys,
-    value: &mut Option<Value>,
-) -> Option<Value> {
-    if !writable_creating(array, keys.as_slice(), keys.target) {
-        return None;
-    }
-    let replaced = write_creating(array, keys.as_slice(), keys.target, value.take()?)?;
-    Some(replaced.unwrap_or(Value::Null))
 }

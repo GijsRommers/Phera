@@ -9,7 +9,7 @@
 //! Resolves the target class (`Post::`, `self::`, `static::`, `parent::`)
 //! directly against its flat [`StaticPropTable`] indexed by case-sensitive
 //! [`PropKey`], with zero per-instruction site cache, zero `RefCell` borrows,
-//! and borrowed [`FastKey`] lookups for up to [`MOST_KEYS`] index steps.
+//! and borrowed [`KeyRef`](phera_value::KeyRef) lookups for up to [`MOST_KEYS`] index steps.
 //!
 //! Everything else goes to the VM ([`Step::Slow`]):
 //! - an undeclared class or property, a trait's own static (which deprecates),
@@ -18,12 +18,13 @@
 //! - a level that is not an array, or a PHP reference on the way;
 //! - a key that is not an integer or a string.
 
-use phera_bytecode::name_keys::{key_parent, key_self};
+use phera_bytecode::name_keys::{key_parent, key_self, key_static};
 use phera_bytecode::{FetchMode, PathBase, PathId, Reg, Step as PathStep};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::element_writes::MOST_KEYS;
+use crate::unit_caches::PropSite;
 
 impl Machine<'_> {
     /// `Fetch` of a static property, or of an element of one, in `mode`.
@@ -58,6 +59,51 @@ impl Machine<'_> {
             _ => return Step::Slow,
         };
         self.store_path_read::<GUARDED>(position, destination, mode, value)
+    }
+
+    /// Remembers in the site of path `path`, `body`, which static property it
+    /// starts from, for the steps of the innermost loop. Not of
+    /// `static::$name`, which each called class answers.
+    pub(super) fn fill_static_site(
+        &mut self,
+        position: Position,
+        path: PathId,
+        body: &phera_bytecode::Path,
+    ) {
+        let PathBase::NamedStaticProperty { class, .. } = body.base else {
+            return;
+        };
+        let function = position.frame.function;
+        if self.code.unit_symbol_key(function, class) == key_static() {
+            return;
+        }
+        let scope = self.caller_scope_index(position);
+        let bits = PropSite::scope_bits(scope);
+        let Some(cell) = self.prop_sites_of(function).get(path.index()) else {
+            return;
+        };
+        let known = cell.get();
+        if (known.class == PropSite::STATIC && known.scope_flags & PropSite::SCOPE_MASK == bits)
+            || (scope.is_some() && bits == PropSite::NO_SCOPE)
+        {
+            return;
+        }
+        if let Some(packed) = self.static_slot(function, body, scope, || None)
+            && let Ok(slot) = u16::try_from(packed.slot().0)
+        {
+            cell.set(PropSite {
+                class: PropSite::STATIC,
+                scope_flags: bits | PropSite::PROP_READABLE,
+                slot,
+                type_mask: packed.direct_types(),
+            });
+            let class = self
+                .static_class(function, body, scope, || None)
+                .map(|class| class.index);
+            self.code
+                .cache(function)
+                .note_classes(self.classes, class.into_iter().chain(scope));
+        }
     }
 
     /// The value `path` names: `Some(None)` when a key on the way is
@@ -137,7 +183,9 @@ impl Machine<'_> {
         src: Reg,
     ) -> Option<Step> {
         let function = position.frame.function;
+        let id = path;
         let path = self.code.function(function).paths.get(path.index())?;
+        self.fill_static_site(position, id, path);
         let (PathBase::NamedStaticProperty { scratch, .. }, []) =
             (path.base, path.steps.as_slice())
         else {

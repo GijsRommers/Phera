@@ -13,7 +13,7 @@
 use super::key::numeric_string_key;
 use super::lookup::list_position;
 use super::storage::{Entry, Storage, list_index, list_key};
-use super::{ArrayKey, PhpArray};
+use super::{ArrayKey, KeyRef, PhpArray};
 use crate::error::OpError;
 use crate::intern::InternedStr;
 use crate::string::PhpString;
@@ -431,6 +431,69 @@ impl PhpArray {
                 }
                 replaced
             }
+        }
+    }
+
+    /// The element at `key`, to write to, and whether it is new: a missing
+    /// one is added at the end, holding null, as `$a[$key] = null` adds it.
+    /// A replaced value, a new level and an element that is a reference are
+    /// then the caller's, with one lookup for all of them.
+    #[inline]
+    pub fn element_or_null(&mut self, key: KeyRef<'_>) -> (&mut Value, bool) {
+        let integer = key.as_int();
+        let list_start = self.list_start;
+        let (position, added) = match &mut self.storage {
+            Storage::List(values) => {
+                let position = integer
+                    .and_then(|integer| list_index(list_start, integer))
+                    .filter(|&position| matches!(values.get(position), Some(Some(_))));
+                match position {
+                    Some(position) => (position, false),
+                    None => (self.append_null(key), true),
+                }
+            }
+            Storage::Map(map) => {
+                let (position, added) = map.position_or_append(integer.map_or(key, KeyRef::Int));
+                match added {
+                    true => (self.note_appended(integer), true),
+                    false => (position, false),
+                }
+            }
+        };
+        let element = self
+            .storage
+            .slot_mut(position)
+            .and_then(Option::as_mut)
+            .expect("an element was found or added here");
+        (element, added)
+    }
+
+    /// Adds null at `key`, which this list does not have, and answers its
+    /// position.
+    #[inline(never)]
+    fn append_null(&mut self, key: KeyRef<'_>) -> usize {
+        self.insert(key.to_key(), Value::Null);
+        self.storage.len() - 1
+    }
+
+    /// What an entry just added to a map, with key `integer` if that is one,
+    /// changes besides the entries. Answers its position.
+    #[inline(never)]
+    fn note_appended(&mut self, integer: Option<i64>) -> usize {
+        if let Some(integer) = integer {
+            self.note_int_key(integer);
+        }
+        self.after_insert();
+        self.storage.len() - 1
+    }
+
+    /// `unset($a[$key])` with a borrowed key.
+    #[inline]
+    pub fn remove_ref(&mut self, key: KeyRef<'_>) -> Option<Value> {
+        match key {
+            KeyRef::Int(integer) => self.remove_int(integer),
+            KeyRef::Interned(string) => self.remove_interned(string),
+            KeyRef::Str(string) => self.remove_str(string),
         }
     }
 

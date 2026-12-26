@@ -85,6 +85,14 @@ pub trait ClassHandle: Any {
         false
     }
 
+    /// Whether a method inherited by this class may use the declared
+    /// properties of `$this` as it uses them in its own class: each has the
+    /// slot it has there, and nothing runs PHP or native code when it is
+    /// read or written.
+    fn inherits_plain_properties(&self) -> bool {
+        false
+    }
+
     /// The declared instance properties' keys, in PHP's order, for classes
     /// that keep them in slots (see `crate::properties`).
     fn property_layout(&self) -> Option<Rc<crate::properties::PropertyLayout>> {
@@ -372,7 +380,7 @@ impl Object {
             Some(Some(Value::Int(integer))) => SlotRead::Int(*integer),
             Some(Some(Value::Double(float))) => SlotRead::Float(float.get()),
             Some(Some(Value::Reference(_))) => SlotRead::Slow,
-            Some(Some(value)) => SlotRead::Value(value.clone()),
+            Some(Some(value)) => SlotRead::Value(value.duplicate()),
             Some(None) => SlotRead::Missing,
             None => SlotRead::Slow,
         }

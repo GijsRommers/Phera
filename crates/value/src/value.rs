@@ -82,6 +82,25 @@ impl std::ops::Deref for ValueRef<'_> {
     reason = "the constructors read like the kinds beside them"
 )]
 impl Value {
+    /// A copy, the same as `clone` gives. It is written out so that it is
+    /// always inlined: the derived `clone` has so many callers that the
+    /// compiler leaves it a call in some of the interpreter's own steps.
+    #[inline(always)]
+    pub fn duplicate(&self) -> Self {
+        match self {
+            Self::Null => Self::Null,
+            Self::Boolean(boolean) => Self::Bool(boolean.get()),
+            Self::Int(integer) => Self::Int(*integer),
+            Self::Double(float) => Self::Float(float.get()),
+            Self::InternedStr(string) => Self::InternedStr(string),
+            Self::String(string) => Self::String(string.clone()),
+            Self::Array(array) => Self::Array(array.clone()),
+            Self::Object(object) => Self::Object(object.clone()),
+            Self::Resource(resource) => Self::Resource(resource.clone()),
+            Self::Reference(cell) => Self::Reference(cell.clone()),
+        }
+    }
+
     #[inline(always)]
     pub const fn Bool(value: bool) -> Self {
         Self::Boolean(Flag::new(value))
@@ -174,6 +193,7 @@ impl Value {
     /// Follows a `Reference` to the value it points at; non-reference values
     /// return themselves. The borrow is held through a guard because the
     /// referred value lives in a `RefCell`.
+    #[inline]
     pub fn deref(&self) -> ValueRef<'_> {
         match self {
             Value::Reference(r) => ValueRef::Indirect(r.borrow()),

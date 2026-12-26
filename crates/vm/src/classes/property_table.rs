@@ -12,6 +12,7 @@ use phera_bytecode::{ClassKind, NameKey, PropKey, TypeMask, Visibility};
 use super::class::{Class, LinkedConstant};
 use super::property_facts::PropertyFacts;
 use super::{ClassIndex, ClassTable};
+use crate::unit_caches::PropSite;
 
 const EMPTY_KEY: u32 = u32::MAX;
 const UNRESOLVED_OWNER: u32 = u32::MAX;
@@ -32,14 +33,16 @@ const SET_VIS_SHIFT: u16 = 9;
 /// because the property is virtual.
 const HOOKS_READ: u16 = 1 << 11;
 
-const TABLE_HAS_NATIVE_PROPS: u8 = 1 << 0;
-const TABLE_HAS_MAGIC_GET: u8 = 1 << 1;
-const TABLE_HAS_MAGIC_ISSET: u8 = 1 << 2;
-const TABLE_HAS_STATICS: u8 = 1 << 3;
-const TABLE_HASHED: u8 = 1 << 4;
-const TABLE_HAS_MAGIC_SET: u8 = 1 << 5;
-const TABLE_ALLOWS_DYNAMIC_WRITE: u8 = 1 << 6;
-const TABLE_ALLOWS_DYNAMIC_READ: u8 = 1 << 7;
+const TABLE_HAS_NATIVE_PROPS: u16 = 1 << 0;
+const TABLE_HAS_MAGIC_GET: u16 = 1 << 1;
+const TABLE_HAS_MAGIC_ISSET: u16 = 1 << 2;
+const TABLE_HAS_STATICS: u16 = 1 << 3;
+const TABLE_HASHED: u16 = 1 << 4;
+const TABLE_HAS_MAGIC_SET: u16 = 1 << 5;
+const TABLE_ALLOWS_DYNAMIC_WRITE: u16 = 1 << 6;
+const TABLE_ALLOWS_DYNAMIC_READ: u16 = 1 << 7;
+const TABLE_PLAIN: u16 = 1 << 8;
+const TABLE_HAS_HIDDEN: u16 = 1 << 9;
 
 const SHADOW_BIT: u16 = 1 << 15;
 const UNMAPPED_SLOT: u16 = u16::MAX;
@@ -142,11 +145,6 @@ impl PackedProp {
     }
 
     #[inline(always)]
-    pub(crate) fn allows_array(self) -> bool {
-        self.allows_type(TypeMask::ARRAY)
-    }
-
-    #[inline(always)]
     pub(crate) fn allows_int(self) -> bool {
         self.allows_type(TypeMask::INT)
     }
@@ -159,6 +157,16 @@ impl PackedProp {
     #[inline(always)]
     fn is_private(self) -> bool {
         (self.flags & VIS_MASK) == VIS_PRIVATE
+    }
+
+    /// Whether code in `scope` may use this property, and means this one
+    /// with its name. `false` also for a protected property used outside the
+    /// class that declares it, which [`PackedProp::visible_to`] finds out.
+    #[inline(always)]
+    pub(crate) fn open_to(self, scope: Option<ClassIndex>) -> bool {
+        self.flags & HAS_PRIVATE_SHADOW == 0
+            && (self.flags & VIS_MASK == VIS_PUBLIC
+                || scope.is_some_and(|scope| scope.number() == self.owner))
     }
 
     /// Whether code executing in `scope` may access this property.
@@ -217,13 +225,13 @@ pub(crate) struct PropertyTable {
     by_slot: Box<[u16]>,
     class_type_rules: Box<[ClassTypeRule]>,
     class_type_keys: Box<[NameKey]>,
-    table_flags: u8,
+    table_flags: u16,
 }
 
 impl PropertyTable {
     pub(crate) fn build(class: &Class) -> Self {
         let facts = class.property_facts();
-        let mut table_flags = 0u8;
+        let mut table_flags = 0u16;
         if class.property_access.is_some() || phera_value::ClassHandle::has_native_properties(class)
         {
             table_flags |= TABLE_HAS_NATIVE_PROPS;
@@ -239,6 +247,13 @@ impl PropertyTable {
         }
         if !class.static_properties.is_empty() {
             table_flags |= TABLE_HAS_STATICS;
+        }
+        if class
+            .defaults
+            .iter()
+            .any(|property| property.visibility != Visibility::Public)
+        {
+            table_flags |= TABLE_HAS_HIDDEN;
         }
         if class.kind != ClassKind::Trait
             && table_flags & (TABLE_HAS_NATIVE_PROPS | TABLE_HAS_STATICS) == 0
@@ -394,6 +409,20 @@ impl PropertyTable {
         } else {
             Box::new([])
         };
+        let special = HAS_HOOKS | STATIC_COLLISION | HAS_SET_VISIBILITY;
+        if table_flags
+            & (TABLE_HAS_NATIVE_PROPS
+                | TABLE_HAS_MAGIC_GET
+                | TABLE_HAS_MAGIC_ISSET
+                | TABLE_HAS_MAGIC_SET)
+            == 0
+            && !slots
+                .iter()
+                .chain(&shadows)
+                .any(|entry| entry.flags & special != 0)
+        {
+            table_flags |= TABLE_PLAIN;
+        }
         Self {
             slots,
             shadows,
@@ -442,6 +471,16 @@ impl PropertyTable {
         self.table_flags & TABLE_HAS_NATIVE_PROPS != 0
     }
 
+    /// Whether no property has hooks, a visibility of its own for writes or
+    /// a static one of the same name, and none is answered by a magic method
+    /// or by native code. What such a class inherits is then used as in the
+    /// class that declares it: a property keeps its slot, type and
+    /// `readonly` in every class below.
+    #[inline(always)]
+    pub(crate) fn is_plain(&self) -> bool {
+        self.table_flags & TABLE_PLAIN != 0
+    }
+
     /// True when an unset/uninitialized declared property silently yields `null`
     /// in quiet (`??`, `isset`, `empty`) modes without invoking `__isset`/`__get`.
     #[inline(always)]
@@ -472,6 +511,54 @@ impl PropertyTable {
     #[inline(always)]
     pub(crate) fn allows_dynamic_read(&self) -> bool {
         self.table_flags & TABLE_ALLOWS_DYNAMIC_READ != 0
+    }
+
+    /// What a [`PropSite`] says of `property`, one of this table, for objects
+    /// of the class at `class` and code in `scope_bits`. Whether it may be
+    /// assigned once, or by this scope alone, is for the caller to add.
+    #[inline]
+    pub(crate) fn site(
+        &self,
+        property: PackedProp,
+        class: usize,
+        scope_bits: u32,
+    ) -> Option<PropSite> {
+        let mut flags = scope_bits;
+        if property.is_plain_readable() {
+            flags |= PropSite::PROP_READABLE;
+        }
+        if self.quiet_null_when_missing() {
+            flags |= PropSite::PROP_QUIET_NULL;
+        }
+        if property.is_plain_writable() {
+            flags |= PropSite::PROP_WRITABLE;
+        }
+        if property.is_untyped() {
+            flags |= PropSite::PROP_UNTYPED;
+        }
+        if self.fills_missing_directly() {
+            flags |= PropSite::PROP_FILLS_MISSING;
+        }
+        if property.allows_int() {
+            flags |= PropSite::PROP_ALLOWS_INT;
+        }
+        if property.has_class_type() {
+            flags |= PropSite::PROP_HAS_CLASS_TYPE;
+        }
+        Some(PropSite {
+            class,
+            scope_flags: flags,
+            slot: Some(property.slot).filter(|slot| *slot != PropSite::UNDECLARED)?,
+            type_mask: property.type_mask,
+        })
+    }
+
+    /// Whether a property is protected or private. Objects store those under
+    /// another key than their name (`"\0*\0name"`), so a name that an object
+    /// has no slot for can still be declared.
+    #[inline(always)]
+    pub(crate) fn has_hidden(&self) -> bool {
+        self.table_flags & TABLE_HAS_HIDDEN != 0
     }
 
     /// O(1) lookup of a declared property's [`PackedProp`] by its declaration
@@ -749,7 +836,12 @@ impl PackedStaticProp {
     /// The upper half holds the directly accepted types. Zero also
     /// excludes asymmetric writes and properties needing a hook.
     pub(crate) fn accepts_write(self, ty: TypeMask) -> bool {
-        TypeMask((self.flags >> 16) as u16).intersects(ty)
+        self.direct_types().intersects(ty)
+    }
+
+    /// The types that a write may store without a look at the declaration.
+    pub(crate) fn direct_types(self) -> TypeMask {
+        TypeMask((self.flags >> 16) as u16)
     }
 
     const EMPTY: Self = Self {

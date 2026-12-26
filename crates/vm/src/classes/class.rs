@@ -164,6 +164,11 @@ impl ClassHandle for Class {
             .has(super::operations::ClassOperations::TRAVERSABLE)
     }
 
+    #[inline]
+    fn inherits_plain_properties(&self) -> bool {
+        self.property_table().is_plain()
+    }
+
     fn is_countable(&self) -> bool {
         self.operations
             .has(super::operations::ClassOperations::COUNTABLE)

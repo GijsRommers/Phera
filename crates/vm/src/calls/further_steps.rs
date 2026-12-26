@@ -18,8 +18,8 @@
 //! case is not the plain one, and the VM runs the instruction.
 
 use phera_bytecode::{
-    BuiltinFrame, FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, StaticId,
-    SymbolId, Target,
+    BuiltinFrame, FetchMode, IncDec, Instruction, NameId, Path, PathBase, PathId, Reg, StaticId,
+    Step as PathStep, SymbolId, Target,
 };
 use phera_value::Value;
 
@@ -328,9 +328,18 @@ impl Machine<'_> {
         }
     }
 
-    /// `AssignPath`: a declared property first (disjoint from `[Index]` and
-    /// `[Append]` dimensions), then `ArrayAccess` dimensions, then plain
-    /// array element writes.
+    /// The path `path` of the running function.
+    #[inline(always)]
+    fn path_body(&self, position: Position, path: PathId) -> Option<&'_ Path> {
+        self.code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())
+    }
+
+    /// `AssignPath`: the last step says what is written, a property, an
+    /// array element (of an `ArrayAccess` object when it is not an array),
+    /// or with no step at all a static property.
     #[inline(always)]
     pub(super) fn assign_path_step<const GUARDED: bool>(
         &mut self,
@@ -338,21 +347,27 @@ impl Machine<'_> {
         path: PathId,
         src: Reg,
     ) -> Step {
-        let step = match self.assign_property::<GUARDED>(position, path, (src, None)) {
-            Step::Slow => {
-                let written = if self.classes.has_dimensions {
-                    self.write_dimension_path(position, path, src)
-                } else {
-                    Step::Slow
-                };
-                match written {
-                    Step::Slow => self.write_static(position, path, src).unwrap_or_else(|| {
-                        self.assign_element::<GUARDED>(position, path, (src, None))
-                    }),
+        let Some(body) = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())
+        else {
+            return Step::Slow;
+        };
+        let step = match body.steps.last() {
+            Some(PathStep::Property(_) | PathStep::DynamicProperty(_)) => {
+                self.assign_property::<GUARDED>(position, path, (src, None))
+            }
+            Some(PathStep::Index(_) | PathStep::Append) => {
+                match self.assign_element::<GUARDED>(position, (path, body), (src, None)) {
+                    Step::Slow if self.classes.has_dimensions => {
+                        self.write_dimension_path(position, path, src)
+                    }
                     done => done,
                 }
             }
-            done => return done,
+            None => self.write_static(position, path, src).unwrap_or(Step::Slow),
         };
         match step {
             Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, None)),
@@ -368,17 +383,30 @@ impl Machine<'_> {
         position: Position,
         (path, src, dst): (PathId, Reg, Reg),
     ) -> Step {
-        match self.assign_property::<GUARDED>(position, path, (src, Some(dst))) {
-            Step::Slow => {}
-            done => return done,
-        }
-        match self.assign_element::<GUARDED>(position, path, (src, Some(dst))) {
+        let Some(body) = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())
+        else {
+            return Step::Slow;
+        };
+        let step = match body.steps.last() {
+            Some(PathStep::Property(_) | PathStep::DynamicProperty(_)) => {
+                self.assign_property::<GUARDED>(position, path, (src, Some(dst)))
+            }
+            Some(PathStep::Index(_) | PathStep::Append) => {
+                self.assign_element::<GUARDED>(position, (path, body), (src, Some(dst)))
+            }
+            None => Step::Slow,
+        };
+        match step {
             Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, Some(dst))),
             done => done,
         }
     }
 
-    /// `IncDecPath`: a declared property first, then an array element.
+    /// `IncDecPath`: a declared property, or an array element.
     #[inline(always)]
     pub(super) fn inc_dec_path_step<const GUARDED: bool>(
         &mut self,
@@ -386,7 +414,14 @@ impl Machine<'_> {
         (mode, dst): (IncDec, Reg),
         path: PathId,
     ) -> Step {
+        let element = self
+            .path_body(position, path)
+            .is_some_and(|body| matches!(body.steps.last(), Some(PathStep::Index(_))));
+        if element {
+            return self.increment_element::<GUARDED>(position, (mode, dst), path);
+        }
         match self.increment_property::<GUARDED>(position, (mode, dst), path) {
+            // A property that holds a float.
             Step::Slow => self.increment_element::<GUARDED>(position, (mode, dst), path),
             done => done,
         }
@@ -396,13 +431,17 @@ impl Machine<'_> {
     /// native `ArrayAccess` element.
     #[inline(always)]
     pub(super) fn unset_path_step(&mut self, position: Position, path: PathId) -> Step {
-        let step = match self.unset_element(position, path) {
-            Step::Slow => self.unset_element_at(position, path),
-            done => return done,
+        let Some(body) = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())
+        else {
+            return Step::Slow;
         };
-        let step = match step {
-            Step::Slow => self.unset_variable(position, path),
-            done => return done,
+        let step = match body.steps.as_slice() {
+            [] => self.unset_variable(position, path),
+            _ => self.unset_element_at(position, path),
         };
         let step = match step {
             Step::Slow if self.classes.has_dimensions => self.unset_dimension_path(position, path),

@@ -33,24 +33,10 @@ fn integer_at<const FIXED: bool>(slots: &Tail<'_, FIXED>, register: Reg) -> Opti
     slots.integer(register)
 }
 
-/// A copy of a value read by a simple instruction. The same as
-/// `Value::clone`, written out so that it is always inlined into the loop:
-/// with two copies of the loop (see `execution_loop`), the derived `clone`
-/// has enough callers that the compiler stops inlining it.
+/// A copy of a value read by a simple instruction ([`Value::duplicate`]).
 #[inline(always)]
 pub(crate) fn duplicate(value: &Value) -> Value {
-    match value {
-        Value::Null => Value::Null,
-        Value::Boolean(boolean) => Value::Bool(boolean.get()),
-        Value::Int(integer) => Value::Int(*integer),
-        Value::Double(float) => Value::Float(float.get()),
-        Value::InternedStr(string) => Value::InternedStr(string),
-        Value::String(string) => Value::String(string.clone()),
-        Value::Array(array) => Value::Array(array.clone()),
-        Value::Object(object) => Value::Object(object.clone()),
-        Value::Resource(resource) => Value::Resource(resource.clone()),
-        Value::Reference(cell) => Value::Reference(cell.clone()),
-    }
+    value.duplicate()
 }
 
 #[inline(always)]
@@ -310,7 +296,7 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
         Instruction::LoadBool { dst, value } => store::<GUARDED, _>(slots, dst, Value::Bool(value)),
         Instruction::BuiltinUnary { op, dst, src }
         | Instruction::NamespacedBuiltin { op, dst, src } => {
-            builtin_step::<GUARDED, _>(op, dst, src, slots)
+            builtin_step::<GUARDED, _>(op, dst, src, &mut slots.lent())
         }
         Instruction::Unary {
             op: phera_bytecode::UnaryOp::Negate,
@@ -322,6 +308,14 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             };
             store_integer::<GUARDED, _>(slots, dst, negative)
         }
+        Instruction::Unary {
+            op: phera_bytecode::UnaryOp::Not,
+            dst,
+            src,
+        } => match slots.truthy(src) {
+            Some(truthy) => store::<GUARDED, _>(slots, dst, Value::Bool(!truthy)),
+            None => ScalarStep::Fallback,
+        },
         Instruction::Move { dst, src } => {
             if let Some(integer) = integer_at(slots, src) {
                 return store_integer::<GUARDED, _>(slots, dst, integer);
@@ -714,48 +708,185 @@ pub(crate) fn assign_literal<const GUARDED: bool, const FIXED: bool>(
     }
 }
 
-/// Keep this out of scalar_step's arithmetic dispatch; every failed guard uses
-/// the normal PHP offset/reference/diagnostic handler.
-#[inline(never)]
-pub(crate) fn array_index_step<const GUARDED: bool, const FIXED: bool>(
+/// A `FetchIndex` outside the interpreter loop, which has a step for each of
+/// the two kinds of read.
+#[inline(always)]
+pub(crate) fn any_index_step<const GUARDED: bool, const FIXED: bool>(
     destination: Reg,
     base: Reg,
     index: Reg,
     mode: phera_bytecode::FetchMode,
     slots: &mut Tail<'_, FIXED>,
 ) -> ScalarStep {
+    match mode.warns() {
+        true => array_index_step::<GUARDED, _>(destination, base, index, slots.lent()),
+        false => {
+            let operands = (destination, base, index);
+            quiet_index_step::<GUARDED, _>(operands, &[], slots.lent(), 0).0
+        }
+    }
+}
+
+/// Keep this out of scalar_step's arithmetic dispatch; every failed guard uses
+/// the normal PHP offset/reference/diagnostic handler, and so does a missing
+/// element.
+#[inline(never)]
+pub(crate) fn array_index_step<const GUARDED: bool, const FIXED: bool>(
+    destination: Reg,
+    base: Reg,
+    index: Reg,
+    mut slots: Tail<'_, FIXED>,
+) -> ScalarStep {
+    let slots = &mut slots;
     let operand = slots.slot(base);
     let Some(Some(Value::Array(array))) = operand.as_deref() else {
         return ScalarStep::Fallback;
     };
-    // Keep quiet string reads on the path that fuses their null test.
     let element = match slots.slot(index).as_deref() {
         Some(Some(Value::Int(index))) => crate::array_slots::read_integer(array, *index),
-        Some(Some(Value::InternedStr(key))) if mode == phera_bytecode::FetchMode::Read => {
-            array.get_interned(key)
-        }
-        Some(Some(Value::String(key))) if mode == phera_bytecode::FetchMode::Read => {
-            array.get_str(key)
-        }
+        Some(Some(Value::InternedStr(key))) => array.get_interned(key),
+        Some(Some(Value::String(key))) => array.get_str(key),
         _ => return ScalarStep::Fallback,
     };
-    let Some(value) = element else {
-        return if matches!(
-            mode,
-            phera_bytecode::FetchMode::Quiet
-                | phera_bytecode::FetchMode::Isset
-                | phera_bytecode::FetchMode::Empty
-        ) {
-            store::<GUARDED, _>(slots, destination, Value::Null)
-        } else {
-            ScalarStep::Fallback
-        };
+    let value = match element {
+        None => return ScalarStep::Fallback,
+        Some(Value::Int(integer)) => {
+            return store_integer::<GUARDED, _>(slots, destination, *integer);
+        }
+        Some(Value::Reference(cell)) => duplicate(&cell.borrow()),
+        Some(value) => duplicate(value),
     };
-    if let Value::Int(integer) = value {
-        return store_integer::<GUARDED, _>(slots, destination, *integer);
-    }
-    let value = duplicate(&value.deref());
     store::<GUARDED, _>(slots, destination, value)
+}
+
+/// `isset($array[$key])`, `$array[$key] ?? $other` and `empty($array[$key])`
+/// with the key in a register. The null test that mostly follows is made
+/// here, where a value that nothing but the test reads is not copied. Also
+/// says where the loop goes on; `ip` is the next instruction.
+#[inline(never)]
+pub(crate) fn quiet_index_step<const GUARDED: bool, const FIXED: bool>(
+    (destination, base, index): (Reg, Reg, Reg),
+    code: &[Instruction],
+    mut slots: Tail<'_, FIXED>,
+    ip: usize,
+) -> (ScalarStep, usize) {
+    let slots = &mut slots;
+    let mut after = ip;
+    let clears = matches!(code.get(ip), Some(Instruction::Clear { reg })
+        if *reg == index && *reg != destination);
+    if clears {
+        after += 1;
+    }
+    let test = null_test(code, after, destination, slots);
+    let read = {
+        let operand = slots.slot(index);
+        match operand.as_deref() {
+            Some(Some(key)) => read_element(slots, (base, key), test, code, after),
+            _ => None,
+        }
+    };
+    let Some((value, next)) = read else {
+        return (ScalarStep::Fallback, ip);
+    };
+    if clears {
+        // An integer or a string: nothing can tell when it is released.
+        slots.clear::<false>(index);
+    }
+    match value {
+        Some(value) => (store::<GUARDED, _>(slots, destination, value), next),
+        None => (ScalarStep::Complete, next),
+    }
+}
+
+/// Where a null test of `register` at `at` goes with null and with anything
+/// else. `None` when there is no such test, for a backward jump (which counts
+/// as work), and when the register holds something that must go first.
+#[inline(always)]
+pub(crate) fn null_test<const FIXED: bool>(
+    code: &[Instruction],
+    at: usize,
+    register: Reg,
+    slots: &Tail<'_, FIXED>,
+) -> Option<(usize, usize)> {
+    let (null, other) = match *code.get(at)? {
+        Instruction::JumpIfNull { value, target } if value == register => (target.index(), at + 1),
+        Instruction::JumpIfNotNull { value, target } if value == register => {
+            (at + 1, target.index())
+        }
+        _ => return None,
+    };
+    let empty = matches!(slots.slot(register).as_deref(), Some(None));
+    (empty && null > at && other > at).then_some((null, other))
+}
+
+/// The element at `key` of the array in `base`, and the instruction to go on
+/// with: `after`, or where `test` leads. No value when the next instruction
+/// would only clear it. The read has null for a missing element and for
+/// a variable without a value; any other base or key is not for this step.
+#[inline(always)]
+fn read_element<const FIXED: bool>(
+    slots: &Tail<'_, FIXED>,
+    (base, key): (Reg, &Value),
+    test: Option<(usize, usize)>,
+    code: &[Instruction],
+    after: usize,
+) -> Option<(Option<Value>, usize)> {
+    let key = phera_value::KeyRef::of(key)?;
+    let held;
+    let base = match slots.slot(base)?.stored() {
+        Some(Value::Reference(cell)) => {
+            held = cell.try_borrow().ok()?;
+            Some(&*held)
+        }
+        base => base,
+    };
+    let found = match base {
+        Some(Value::Array(array)) => key.get(array),
+        None | Some(Value::Null) => None,
+        _ => return None,
+    };
+    match found {
+        Some(Value::Reference(cell)) => {
+            let value = cell.try_borrow().ok()?;
+            Some(read_result(Some(&*value), test, code, after))
+        }
+        found => Some(read_result(found, test, code, after)),
+    }
+}
+
+/// What [`read_element`] gives for the element it found, `None` for a
+/// missing one.
+#[inline(always)]
+pub(crate) fn read_result(
+    found: Option<&Value>,
+    test: Option<(usize, usize)>,
+    code: &[Instruction],
+    after: usize,
+) -> (Option<Value>, usize) {
+    let next = match test {
+        Some((null, other)) => {
+            let next = match matches!(found, None | Some(Value::Null)) {
+                true => null,
+                false => other,
+            };
+            if let Some(Instruction::Clear { reg }) = code.get(next)
+                && let Some(
+                    Instruction::JumpIfNull { value, .. }
+                    | Instruction::JumpIfNotNull { value, .. },
+                ) = code.get(after)
+                && reg == value
+            {
+                return (None, next + 1);
+            }
+            next
+        }
+        None => after,
+    };
+    let value = match found {
+        Some(value) => duplicate(value),
+        None => Value::Null,
+    };
+    (Some(value), next)
 }
 
 /// Runs a simple store that fell back only because the register it writes

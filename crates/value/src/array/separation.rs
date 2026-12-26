@@ -54,6 +54,22 @@ impl Clone for PhpArray {
 }
 
 impl PhpArray {
+    /// `Rc::make_mut`, whose check that nothing else holds the array, true for
+    /// nearly every one, is made inline.
+    #[inline(always)]
+    pub fn separate(self: &mut Rc<Self>) -> &mut Self {
+        if Rc::get_mut(self).is_none() {
+            Self::leave_owners(self);
+        }
+        Rc::get_mut(self).expect("nothing else holds an array that was separated")
+    }
+
+    /// Weak owners, which a snapshot has, lose the array; others keep theirs.
+    #[inline(never)]
+    fn leave_owners(array: &mut Rc<Self>) {
+        Rc::make_mut(array);
+    }
+
     /// PHP's `array_values` shares a dense, zero-based list, including its
     /// cursor. Checking only the visible keys would also accept a map or
     /// a list with trailing holes, whose next append could skip a key.

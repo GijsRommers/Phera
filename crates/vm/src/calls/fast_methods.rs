@@ -21,11 +21,10 @@ use phera_bytecode::{
     ClassBinding, Instruction, MethodSite, MethodSiteId, NameId, Reg, Step as PathStep, SymbolId,
     TypeMask, Visibility,
 };
-use phera_value::{Object, SlotRead, Value};
+use phera_value::{KeyRef, Object, SlotRead, Value};
 
 use crate::calls::closure_sites::ClosureSite;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::fast_property_elements::FastKey;
 use crate::calls::frame::Frame;
 use crate::calls::native_signature::{direct_site, site_outcome};
 use crate::calls::prepared_call::CallKind;
@@ -616,9 +615,9 @@ impl Machine<'_> {
             .registers
             .value_at(position.frame.base() + key.index())?;
         let (key, ty) = match argument {
-            Value::Int(integer) => (FastKey::Int(*integer), TypeMask::INT),
-            Value::InternedStr(string) => (FastKey::Interned(string), TypeMask::STRING),
-            Value::String(string) => (FastKey::Str(string), TypeMask::STRING),
+            Value::Int(integer) => (KeyRef::Int(*integer), TypeMask::INT),
+            Value::InternedStr(string) => (KeyRef::Interned(string), TypeMask::STRING),
+            Value::String(string) => (KeyRef::Str(string), TypeMask::STRING),
             _ => return None,
         };
         if !accepts.intersects(ty) {

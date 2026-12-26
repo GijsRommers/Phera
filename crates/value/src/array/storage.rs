@@ -10,7 +10,7 @@ use hashbrown::hash_table::Entry as HashEntry;
 use std::hash::BuildHasher;
 use std::sync::OnceLock;
 
-use super::ArrayKey;
+use super::{ArrayKey, KeyRef};
 use crate::intern::InternedStr;
 use crate::string::PhpString;
 use crate::value::Value;
@@ -309,19 +309,38 @@ impl OrderedMap {
     }
 
     /// Position of the live entry with non-numeric interned string key `key`.
+    ///
+    /// Nearly every constant key of a small array is found by its address.
+    /// The text of other keys is compared in a second function, so that this
+    /// one calls nothing in its loop and has no registers to save.
     #[inline]
     pub fn find_interned(&self, key: &'static InternedStr) -> Option<usize> {
-        match &self.index {
-            None => self.entries.iter().position(|entry| {
-                entry.value.is_some()
-                    && match &entry.key {
-                        ArrayKey::Interned(k) => std::ptr::eq(*k, key),
-                        ArrayKey::String(k) => k.eq_interned(key),
-                        ArrayKey::Int(_) => false,
+        let Some(index) = &self.index else {
+            let mut other_strings = false;
+            for (position, entry) in self.entries.iter().enumerate() {
+                match &entry.key {
+                    ArrayKey::Interned(k) if std::ptr::eq(*k, key) && entry.value.is_some() => {
+                        return Some(position);
                     }
-            }),
-            Some(index) => index.find_interned(&self.entries, key),
-        }
+                    ArrayKey::String(_) => other_strings = true,
+                    _ => {}
+                }
+            }
+            return match other_strings {
+                true => self.find_interned_text(key),
+                false => None,
+            };
+        };
+        index.find_interned(&self.entries, key)
+    }
+
+    /// Position of the live entry whose key has the text of `key` in a
+    /// string of its own, in a map without an index.
+    #[inline(never)]
+    fn find_interned_text(&self, key: &'static InternedStr) -> Option<usize> {
+        self.entries.iter().position(|entry| {
+            entry.value.is_some() && matches!(&entry.key, ArrayKey::String(k) if k.eq_interned(key))
+        })
     }
 
     /// Position of the live entry with non-numeric dynamic string key `key`.
@@ -463,6 +482,47 @@ impl OrderedMap {
         }
     }
 
+    /// Position of the live entry with this key, and whether it is new: a
+    /// missing one is added at the end, holding null. `key` is not a string
+    /// that names an integer. A stored key is made only for a new entry,
+    /// and the key is hashed once.
+    pub fn position_or_append(&mut self, key: KeyRef<'_>) -> (usize, bool) {
+        let Some(index) = &mut self.index else {
+            let found = match key {
+                KeyRef::Int(integer) => self.find_int(integer),
+                KeyRef::Interned(string) => self.find_interned(string),
+                KeyRef::Str(string) => self.find_str(string),
+            };
+            if let Some(position) = found {
+                return (position, false);
+            }
+            self.append(key.to_key(), Value::Null);
+            return (self.entries.len() - 1, true);
+        };
+        let short = match key {
+            KeyRef::Int(integer) => short_hash(hash_int_key(integer)),
+            KeyRef::Interned(string) => string.array_hash(),
+            KeyRef::Str(string) => string.array_hash(),
+        };
+        let entries = &mut self.entries;
+        match index.positions.entry(
+            spread(short),
+            |slot| slot.hash == short && names(&entries[slot.position()].key, key),
+            |slot| slot.table_hash(),
+        ) {
+            HashEntry::Occupied(occupied) => (occupied.get().position(), false),
+            HashEntry::Vacant(vacant) => {
+                let position = entries.len();
+                vacant.insert(Slot::new(position, short));
+                entries.push(Entry {
+                    key: key.to_key(),
+                    value: Some(Value::Null),
+                });
+                (position, true)
+            }
+        }
+    }
+
     /// Single-probe insert of an entry whose key is not in the map yet:
     /// returns `false` without cloning `key` or `value` when a live entry
     /// with the key exists, otherwise appends one and returns `true`. The
@@ -572,6 +632,20 @@ impl OrderedMap {
     }
 }
 
+/// Whether a stored key is the one `key` names (see
+/// [`OrderedMap::position_or_append`]).
+#[inline(always)]
+fn names(stored: &ArrayKey, key: KeyRef<'_>) -> bool {
+    match (stored, key) {
+        (ArrayKey::Int(stored), KeyRef::Int(key)) => *stored == key,
+        (ArrayKey::Interned(stored), KeyRef::Interned(key)) => std::ptr::eq(*stored, key),
+        (ArrayKey::String(stored), KeyRef::Interned(key)) => stored.eq_interned(key),
+        (ArrayKey::Interned(stored), KeyRef::Str(key)) => key.eq_interned(stored),
+        (ArrayKey::String(stored), KeyRef::Str(key)) => stored == key,
+        _ => false,
+    }
+}
+
 impl Index {
     /// The index for `entries`, or `None` when they are few enough to scan.
     fn build(entries: &[Entry]) -> Option<Box<Self>> {
@@ -614,7 +688,7 @@ impl Index {
             .map(|slot| slot.position())
     }
 
-    #[inline]
+    #[inline(never)]
     fn find_interned(&self, entries: &[Entry], key: &'static InternedStr) -> Option<usize> {
         let short = key.array_hash();
         self.positions
