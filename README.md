@@ -4,7 +4,7 @@
 
 ![status](https://img.shields.io/badge/status-early%20development-orange)
 ![rust](https://img.shields.io/badge/rust-2024%20edition-b7410e?logo=rust)
-![license](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue)
+![license](https://img.shields.io/badge/license-MIT-blue)
 
 PHP runs a huge share of the web, but its classic execution model starts every
 request from scratch and leans on process managers to scale. Phera takes a
@@ -890,11 +890,7 @@ PHERA_PHPT_BIN="php -n -d fatal_error_backtraces=0 -d display_errors=1" make php
 
 ## 📜 License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option.
-
-Unless you explicitly state otherwise, any contribution you intentionally submit
-for inclusion in Phera, as defined in the Apache 2.0 license, is dual-licensed as
-above, without any additional terms or conditions.
+Licensed under the [MIT License](LICENSE).
 
 ---
 

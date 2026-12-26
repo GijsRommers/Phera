@@ -9,7 +9,7 @@ name = "phera-security-fuzz"
 version = "0.1.0"
 edition = "2021"
 description = "Defensive security fuzzing harness for the Phera PHP runtime: mutation fuzzer, structure-aware generator and hostile-argument campaigns."
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [[bin]]
 name = "phera-fuzz"

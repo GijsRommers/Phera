@@ -95,9 +95,9 @@ jobs:
             exit 1
           fi
           mkdir package
-          cp "$binary" LICENSE-MIT LICENSE-APACHE package/
+          cp "$binary" LICENSE package/
           COPYFILE_DISABLE=1 tar --format ustar -czf "phera-$VERSION-$PLATFORM.tar.gz" \
-            -C package phera LICENSE-MIT LICENSE-APACHE
+            -C package phera LICENSE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.os }}-${{ matrix.arch }}
@@ -160,7 +160,7 @@ jobs:
       LABELS: |
         org.opencontainers.image.title=Phera
         org.opencontainers.image.description=A PHP 8.5 runtime, web server and toolchain written in safe Rust
-        org.opencontainers.image.licenses=MIT OR Apache-2.0
+        org.opencontainers.image.licenses=MIT
         org.opencontainers.image.version=${{ needs.version.outputs.version }}
         org.opencontainers.image.revision=${{ needs.version.outputs.commit }}
     steps:
