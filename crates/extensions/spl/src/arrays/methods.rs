@@ -196,7 +196,12 @@ pub(super) fn native_count(_: &mut dyn Context, object: &Object) -> Result<i64, 
 }
 
 pub(super) fn direct_count(object: &Object, _: &[Option<Value>]) -> Option<Value> {
-    stored_count(object).ok().map(Value::Int)
+    state::read(object, |state| match &state.storage {
+        Storage::Array(array) => Some(Value::Int(array.len() as i64)),
+        _ => None,
+    })
+    .ok()?
+    .or_else(|| stored_count(object).ok().map(Value::Int))
 }
 
 fn stored_count(object: &Object) -> Result<i64, NativeError> {

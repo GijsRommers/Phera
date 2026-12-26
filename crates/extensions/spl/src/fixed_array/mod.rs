@@ -84,7 +84,10 @@ fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult
 
 fn to_array(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     read(receiver(this)?, |fixed| {
-        crate::list(fixed.slots.iter().cloned())
+        Value::from(PhpArray::from_values(
+            fixed.slots.iter().cloned(),
+            fixed.slots.len(),
+        ))
     })
 }
 
@@ -93,7 +96,14 @@ fn from_array(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> Na
         .ok_or_else(|| NativeError::error("Missing SplFixedArray source array"))?;
     let preserve = args::bool(arguments, 1).unwrap_or(true);
     let mut fixed = Fixed::default();
-    if preserve {
+    if let Some((start, slots)) = array.dense_slots()
+        && (!preserve || start == 0)
+    {
+        fixed.slots = slots
+            .iter()
+            .map(|slot| slot.as_ref().expect("dense array").deref().duplicate())
+            .collect();
+    } else if preserve {
         let mut length = 0;
         for key in array.keys() {
             let ArrayKey::Int(key) = key else {
@@ -117,6 +127,7 @@ fn from_array(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> Na
             }
         }
     } else {
+        fixed.slots.reserve_exact(array.len());
         fixed
             .slots
             .extend(array.values().map(|value| value.deref().clone()));
