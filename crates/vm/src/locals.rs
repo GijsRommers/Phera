@@ -61,7 +61,6 @@ impl Vm {
                 src: source,
             })));
         }
-        self.restart_subject_iterators(local, &value);
         self.assign_local(local, value)?;
         Ok(None)
     }
@@ -84,7 +83,6 @@ impl Vm {
         declaration_type: TypeId,
     ) -> Result<(), NativeError> {
         let value = self.check_default(local, declaration_type)?;
-        self.restart_subject_iterators(local, &value);
         self.assign_local(local, value)?;
         Ok(())
     }

@@ -26,7 +26,7 @@ use foldhash::HashMap;
 use smallvec::SmallVec;
 
 use super::Fork;
-use crate::array::PhpArray;
+use crate::array::{LiveWalk, PhpArray, new_mark};
 use crate::value::Value;
 
 /// An array being visited, with the nested arrays still to visit.
@@ -45,7 +45,8 @@ fn scan(
     done: &HashMap<usize, Rc<PhpArray>>,
 ) -> (SmallVec<[Rc<PhpArray>; 4]>, bool) {
     let mut children = SmallVec::new();
-    let mut has_identity = false;
+    // A loop by reference goes on in the fork's own copy.
+    let mut has_identity = array.walked_mark().is_some();
     for value in array.values() {
         match value {
             Value::Array(child) => {
@@ -84,16 +85,9 @@ impl Fork<'_> {
         }
         let (children, has_identity) = scan(root, pure, &self.arrays);
         if children.is_empty() {
-            let copy = if !has_identity {
-                root.clone()
-            } else {
-                Rc::new(root.clone_mapped(|value| {
-                    if needs_copy(value) {
-                        self.value(value)
-                    } else {
-                        value.clone()
-                    }
-                }))
+            let copy = match has_identity {
+                true => self.rebuilt(root),
+                false => root.clone(),
             };
             self.arrays.insert(root_addr, copy.clone());
             return copy;
@@ -130,24 +124,50 @@ impl Fork<'_> {
 
     /// One array whose nested arrays have all been handled.
     fn copy_array(&mut self, array: &Rc<PhpArray>) -> Rc<PhpArray> {
-        let changes = array.values().any(|value| match value {
-            Value::Array(child) => self
-                .arrays
-                .get(&address(child))
-                .is_some_and(|copy| !Rc::ptr_eq(copy, child)),
-            Value::Object(_) | Value::Reference(_) | Value::Resource(_) => true,
-            _ => false,
-        });
+        let changes = array.walked_mark().is_some()
+            || array.values().any(|value| match value {
+                Value::Array(child) => self
+                    .arrays
+                    .get(&address(child))
+                    .is_some_and(|copy| !Rc::ptr_eq(copy, child)),
+                Value::Object(_) | Value::Reference(_) | Value::Resource(_) => true,
+                _ => false,
+            });
         if !changes {
             return array.clone();
         }
-        Rc::new(array.clone_mapped(|value| {
+        self.rebuilt(array)
+    }
+
+    /// The array with the fork's version of each element.
+    fn rebuilt(&mut self, array: &Rc<PhpArray>) -> Rc<PhpArray> {
+        let mut copy = array.clone_mapped(|value| {
             if needs_copy(value) {
                 self.value(value)
             } else {
                 value.clone()
             }
-        }))
+        });
+        if let Some(mark) = array.walked_mark() {
+            copy.set_mark(self.mark(mark));
+        }
+        Rc::new(copy)
+    }
+
+    /// The mark that the copy of a walked array has (see `array/walks.rs`):
+    /// the same for the array and for the loop, whichever is copied first.
+    fn mark(&mut self, original: u32) -> u32 {
+        if let Some((_, copy)) = self.marks.iter().find(|(known, _)| *known == original) {
+            return *copy;
+        }
+        let copy = new_mark();
+        self.marks.push((original, copy));
+        copy
+    }
+
+    /// The fork's version of a running `foreach` by reference.
+    pub fn live_walk(&mut self, walk: &LiveWalk) -> LiveWalk {
+        walk.fork(|mark| self.mark(mark))
     }
 }
 

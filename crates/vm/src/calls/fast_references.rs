@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{BuiltinUnary, Instruction, IterId, PathBase, PathId, Reg, Target};
-use phera_value::Value;
+use phera_value::{LiveWalk, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_places::as_reference;
@@ -243,8 +243,7 @@ impl Machine<'_> {
     }
 
     /// Stores `value` in the reference that `local` holds, as the VM's
-    /// `Assign` does. A `foreach` by reference over the same variable starts
-    /// again. The guarded loop looks for a destructor that became due after
+    /// `Assign` does. The guarded loop looks for a destructor that became due after
     /// every step, so what the reference held can go here.
     pub(super) fn store_through_reference(
         &mut self,
@@ -261,14 +260,6 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        if position.frame.has_iterators() && !crate::iterators::is_held(&cell, &old) {
-            let subject = Value::Reference(cell);
-            let count = self.code.facts(position.frame.function).registers as usize;
-            let registers = self.registers.window(position.frame.base(), count);
-            if let Some(iterators) = self.stack.current_iterators_present() {
-                iterators.restart_for(&subject, registers);
-            }
-        }
         drop(old);
         Step::Done(position.ip)
     }
@@ -341,9 +332,13 @@ impl Machine<'_> {
         }
         self.registers
             .put(position.frame.base() + subject.index(), reference);
-        self.stack
-            .current_iterators_mut()
-            .insert(iterator.0, IteratorState::over(Walked::Reference(subject)));
+        self.stack.current_iterators_mut().insert(
+            iterator.0,
+            IteratorState::over(Walked::Reference {
+                subject,
+                walk: LiveWalk::start(),
+            }),
+        );
         Step::Switched(position.ip)
     }
 
@@ -371,7 +366,7 @@ impl Machine<'_> {
         else {
             return Step::Slow;
         };
-        let Walked::Reference(subject) = state.walked else {
+        let Walked::Reference { subject, walk } = &state.walked else {
             return Step::Slow;
         };
         let subject = base + subject.index();
@@ -385,15 +380,26 @@ impl Machine<'_> {
             let Value::Array(array) = &mut *held else {
                 return Step::Slow;
             };
-            let position = array.live_from(state.next);
-            state.next = position.map_or(IteratorState::END, |position| position + 1);
-            position.and_then(|position| {
-                let (key, element) = Rc::make_mut(array).entry_at_mut(position)?;
-                Some((key, as_reference(element)))
-            })
+            let array = Rc::make_mut(array);
+            let next = walk.position_in(array);
+            match array.live_from(next) {
+                Some(position) => {
+                    walk.go_to(position + 1);
+                    array
+                        .entry_at_mut(position)
+                        .map(|(key, element)| (key, as_reference(element)))
+                }
+                None => {
+                    if let Walked::Reference { walk, .. } =
+                        std::mem::replace(&mut state.walked, Walked::Nothing)
+                    {
+                        walk.leave(array);
+                    }
+                    None
+                }
+            }
         };
         let Some((element_key, element)) = entry else {
-            state.walked = Walked::Nothing;
             self.release_register(subject);
             return Step::Done(end.index());
         };
@@ -410,7 +416,7 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let Some(&mut IteratorState {
-            walked: Walked::Reference(subject),
+            walked: Walked::Reference { subject, .. },
             ..
         }) = iterators.get_mut(iterator.0)
         else {

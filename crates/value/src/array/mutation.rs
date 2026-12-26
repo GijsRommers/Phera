@@ -607,6 +607,7 @@ impl PhpArray {
         if self.dead as usize <= self.len() {
             return;
         }
+        self.move_loops_past_holes();
         let pointer = self.pointer_after_compaction();
         let list_start = self.list_start;
         let entries: Vec<Entry> = match std::mem::take(&mut self.storage) {
@@ -672,10 +673,25 @@ impl PhpArray {
         value
     }
 
+    /// Whether [`PhpArray::shift`] changes a remaining integer key. A list
+    /// counts as changed, as in PHP.
+    fn shift_renumbers(&self) -> bool {
+        let Storage::Map(map) = &self.storage else {
+            return true;
+        };
+        let live = map.entries.iter().filter(|entry| entry.value.is_some());
+        let integers = live.skip(1).filter_map(|entry| match entry.key {
+            ArrayKey::Int(key) => Some(key),
+            _ => None,
+        });
+        (0..).zip(integers).any(|(number, key)| key != number)
+    }
+
     /// `array_shift`: removes the first entry, drops every hole and numbers
     /// the integer keys again from 0. String keys keep their place.
     pub fn shift(&mut self) -> Option<Value> {
         let first = self.first_position()?;
+        self.move_loops_for_shift(|| self.shift_renumbers());
         let value = self.storage.slot_mut(first)?.take();
         let mut next = 0;
         let (new_start, new_storage) = match std::mem::take(&mut self.storage) {

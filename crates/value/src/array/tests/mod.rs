@@ -9,6 +9,7 @@ mod contracts;
 mod keys;
 mod model;
 mod storage;
+mod walks;
 
 use super::ArrayKey;
 use crate::value::Value;

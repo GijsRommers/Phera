@@ -270,6 +270,9 @@ impl NativeSort {
         let Ok(mut variable) = self.variable.try_borrow_mut() else {
             return Err(internal_error!("user sort variable"));
         };
+        if let Value::Array(array) = &*variable {
+            sorted = array.sorted_into(sorted);
+        }
         *variable = Value::from(sorted);
         drop(variable);
         match self.failure.take() {

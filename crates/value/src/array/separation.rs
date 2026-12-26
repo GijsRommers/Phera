@@ -48,6 +48,7 @@ impl Clone for PhpArray {
             pos: self.copied_pointer(),
             list_start: self.list_start,
             has_next_free: self.has_next_free,
+            mark: self.mark.of_copy(),
         }
     }
 }
@@ -119,7 +120,8 @@ impl PhpArray {
 
     /// Clones the array in a single pass while transforming each element,
     /// preserving copy-on-write unaliasing of sole-owner references, next free
-    /// key, dead count, and internal cursor position.
+    /// key, dead count, and internal cursor position. No loop by reference
+    /// goes on in it unless the caller says so.
     pub fn clone_mapped(&self, mut map: impl FnMut(&Value) -> Value) -> Self {
         let mut map_slot = |slot: &Option<Value>| {
             slot.as_ref().map(|value| {
@@ -155,6 +157,7 @@ impl PhpArray {
             pos: self.copied_pointer(),
             list_start: self.list_start,
             has_next_free: self.has_next_free,
+            mark: Default::default(),
         }
     }
 }

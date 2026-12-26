@@ -2,7 +2,7 @@
 
 use phera_bytecode::{IterId, Reg, Target};
 use phera_extension_api::NativeError;
-use phera_value::{ArrayKey, Value};
+use phera_value::{ArrayKey, LiveWalk, Value};
 
 use crate::calls::frame::{IteratorState, TraversalMode, Walked};
 use crate::{AccessPath, Vm};
@@ -79,7 +79,10 @@ impl Vm {
             self.warn_not_iterable(&value);
         }
         let walked = match iterable {
-            true => Walked::Reference(subject),
+            true => Walked::Reference {
+                subject,
+                walk: LiveWalk::start(),
+            },
             false => Walked::Nothing,
         };
         self.keep_iterator(iterator, IteratorState::over(walked));
@@ -119,38 +122,63 @@ impl Vm {
                 self.keep_iterator(iterator, state);
                 return Ok(true);
             }
-            Walked::Reference(subject) => subject,
+            Walked::Reference { subject, .. } => subject,
         };
-        let array = match self.read_place(
+        if let Some(entry) = self.next_live_element(&state, subject) {
+            match entry {
+                Some(element_key) => {
+                    self.bind_iteration_reference(element_key, subject, key, value)?
+                }
+                None => {
+                    self.release_iterator_subject(&mut state)?;
+                    self.jump(end)?;
+                }
+            }
+            self.keep_iterator(iterator, state);
+            return Ok(true);
+        }
+        match self.read_place(
             &AccessPath::local(subject),
             crate::access_mode::Missing::Silent,
         )? {
-            Value::Array(array) => Some(array),
             Value::Object(object) => {
                 self.next_object_reference(&mut state, &object, key, value, end)?;
-                self.keep_iterator(iterator, state);
-                return Ok(true);
             }
+            Value::Array(_) => return Err(internal_error!("the array of a foreach is in use")),
             value => {
                 self.warn_not_iterable(&value);
-                None
+                self.release_iterator_subject(&mut state)?;
+                self.jump(end)?;
             }
-        };
-        let entry = array
-            .as_ref()
-            .and_then(|array| array.live_entry(state.next))
-            .map(|(position, element_key, _)| (position, element_key));
-        drop(array);
-        if let Some((position, element_key)) = entry {
-            state.next = position + 1;
-            self.bind_iteration_reference(element_key, subject, key, value)?;
-        } else {
-            state.next = IteratorState::END;
-            self.release_iterator_subject(&mut state)?;
-            self.jump(end)?;
         }
         self.keep_iterator(iterator, state);
         Ok(true)
+    }
+
+    /// The key of the next element of the array that a loop by reference
+    /// walks, `Some(None)` after the last one, `None` when `subject` does not
+    /// refer to an array.
+    fn next_live_element(
+        &mut self,
+        state: &IteratorState,
+        subject: Reg,
+    ) -> Option<Option<ArrayKey>> {
+        let Walked::Reference { walk, .. } = &state.walked else {
+            return None;
+        };
+        let Value::Reference(cell) = self.raw_local(subject) else {
+            return None;
+        };
+        let mut held = cell.try_borrow_mut().ok()?;
+        let Value::Array(array) = &mut *held else {
+            return None;
+        };
+        let next = walk.position_in(std::rc::Rc::make_mut(array));
+        let Some((position, key, _)) = array.live_entry(next) else {
+            return Some(None);
+        };
+        walk.go_to(position + 1);
+        Some(Some(key))
     }
 
     /// Snapshot iteration borrows its owner directly, avoiding a new array owner on every element.
@@ -186,8 +214,7 @@ impl Vm {
 
     /// Write one iteration entry into its destination. A destination inside
     /// the locals prefix is a named variable, so it is assigned exactly as
-    /// `Assign` does: iterators over the old value restart, and a PHP
-    /// reference in the slot is written through.
+    /// `Assign` does: a PHP reference in the slot is written through.
     pub(crate) fn set_iteration_target(
         &mut self,
         register: Reg,
@@ -201,7 +228,6 @@ impl Vm {
             self.set(register, value);
             return Ok(());
         }
-        self.restart_subject_iterators(register, &value);
         self.assign_local(register, value)
     }
 
@@ -472,7 +498,7 @@ impl Vm {
         &mut self,
         state: &mut IteratorState,
     ) -> Result<(), NativeError> {
-        if let Walked::Reference(subject) = state.walked {
+        if let Walked::Reference { subject, .. } = state.walked {
             state.walked = Walked::Nothing;
             self.clear_local(subject)?;
         }

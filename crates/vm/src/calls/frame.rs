@@ -50,9 +50,14 @@ pub(crate) enum Walked {
         /// from `next`.
         bulk_resume: bool,
     },
-    /// By reference: the array or object in the reference that this
-    /// temporary holds, as it is at each round.
-    Reference(Reg),
+    /// By reference: the array or object in the reference that `subject`, a
+    /// temporary, holds, as it is at each round. `walk` has the position,
+    /// which moves when the body moves the elements;
+    /// [`IteratorState::next`] is not used.
+    Reference {
+        subject: Reg,
+        walk: phera_value::LiveWalk,
+    },
     /// An `Iterator`, a generator or an extension's own cursor.
     Traversal {
         cursor: Box<dyn phera_extension_api::traversal::Traversal>,

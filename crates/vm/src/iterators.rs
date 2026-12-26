@@ -86,28 +86,6 @@ impl Iterators {
         }
     }
 
-    /// A whole-subject assignment restarts live iterators sharing that reference cell.
-    pub(crate) fn restart_for(
-        &mut self,
-        subject: &phera_value::Value,
-        slots: crate::calls::registers::Read<'_>,
-    ) {
-        let phera_value::Value::Reference(subject) = subject else {
-            return;
-        };
-        for state in self.slots.iter_mut().flatten() {
-            let Walked::Reference(register) = state.walked else {
-                continue;
-            };
-            if let Some(Some(phera_value::Value::Reference(reference))) =
-                slots.get(register.index()).as_deref()
-                && std::rc::Rc::ptr_eq(subject, reference)
-            {
-                state.next = 0;
-            }
-        }
-    }
-
     /// A compiler-assigned slot replaces any traversal already stored there.
     pub(crate) fn insert(&mut self, index: u16, state: IteratorState) {
         let index = index as usize;
@@ -150,7 +128,7 @@ impl Iterators {
         };
         match slot {
             Some(IteratorState {
-                walked: Walked::Reference(_) | Walked::Traversal { .. } | Walked::Hooks(_),
+                walked: Walked::Reference { .. } | Walked::Traversal { .. } | Walked::Hooks(_),
                 ..
             }) => None,
             _ => {
@@ -222,7 +200,10 @@ impl crate::snapshot::ForkCopy for Iterators {
                         array: array.fork_copy(fork),
                         bulk_resume: *bulk_resume,
                     },
-                    Walked::Reference(register) => Walked::Reference(*register),
+                    Walked::Reference { subject, walk } => Walked::Reference {
+                        subject: *subject,
+                        walk: fork.live_walk(walk),
+                    },
                     Walked::Nothing => Walked::Nothing,
                     Walked::Traversal { .. } | Walked::Hooks(_) => {
                         fork.refuse_state(
@@ -243,23 +224,4 @@ impl crate::snapshot::ForkCopy for Iterators {
             slots,
         }
     }
-}
-
-/// Whether `value` is the array that the reference holds already.
-///
-/// ```php
-/// foreach ($list as &$entry) {
-///     $list = $list;      // replaces nothing: the loop goes on
-/// }
-/// ```
-pub(crate) fn is_held(
-    cell: &std::cell::RefCell<phera_value::Value>,
-    value: &phera_value::Value,
-) -> bool {
-    use phera_value::Value;
-    let Ok(held) = cell.try_borrow() else {
-        return false;
-    };
-    matches!((&*held, &*value.deref()), (Value::Array(held), Value::Array(value))
-        if std::rc::Rc::ptr_eq(held, value))
 }
