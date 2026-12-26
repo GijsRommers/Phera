@@ -146,10 +146,25 @@ pub fn mb_strlen_utf8(bytes: &[u8], text: Option<TextKind>) -> usize {
     }
 }
 
-/// The number of characters in valid UTF-8: the bytes that do not continue
-/// a character.
-fn utf8_characters(utf8: &[u8]) -> usize {
-    utf8.iter().filter(|&&byte| !is_continuation(byte)).count()
+/// Count UTF-8 character starts, including when a block splits a character.
+/// Only continuation bytes have high bits 10. Shifting bit 6 into bit 7
+/// and masking out the other bits keeps each byte independent.
+fn count_starts(block: &[u8; 8]) -> usize {
+    let word = u64::from_ne_bytes(*block);
+    let continuations = word & !(word << 1) & u64::from_ne_bytes([0x80; 8]);
+    8 - continuations.count_ones() as usize
+}
+
+pub(crate) fn utf8_characters(utf8: &[u8]) -> usize {
+    let (blocks, mut tail) = utf8.as_chunks::<8>();
+    let mut count = blocks.iter().map(count_starts).sum::<usize>();
+    if let Some((block, rest)) = tail.split_first_chunk::<4>() {
+        let word = u32::from_ne_bytes(*block);
+        let continuations = word & !(word << 1) & u32::from_ne_bytes([0x80; 4]);
+        count += 4 - continuations.count_ones() as usize;
+        tail = rest;
+    }
+    count + tail.iter().filter(|&&byte| !is_continuation(byte)).count()
 }
 
 /// A string value of `bytes`, which the caller knows to be `text`, so the
@@ -318,9 +333,8 @@ fn slice_utf8(
             let (first, last) = bounds(bytes.len(), start, length);
             Some(&bytes[first..last])
         }
-        Some(TextKind::Utf8) => utf8_substring(bytes, start, length, true),
         Some(TextKind::Binary) => None,
-        None => utf8_substring(bytes, start, length, false),
+        Some(TextKind::Utf8) | None => utf8_substring(bytes, start, length, text.is_some()),
     };
     if let Some(slice) = slice {
         return Cow::Borrowed(slice);
@@ -336,57 +350,87 @@ fn slice_utf8(
     ))
 }
 
-/// Slices valid UTF-8 at character boundaries; `None` when the bytes that
-/// decide the slice are not valid UTF-8, which the decoder then handles.
-/// `known_valid` skips the validation for bytes already known to be valid.
-///
-/// Counting from the start, only the bytes up to the end of the slice
-/// decide it: what comes after cannot move it. So a short slice at the
-/// start of a long text validates and walks only that much. Counting from
-/// the end needs the number of characters, and so the whole text.
+/// Walk from the end for negative offsets. Unknown input still needs
+/// validation up to the last boundary we depend on. Return `None` if
+/// the decoder must apply substitution and character grouping rules.
 fn utf8_substring(
     bytes: &[u8],
     start: i64,
     length: Option<i64>,
     known_valid: bool,
 ) -> Option<&[u8]> {
-    let valid = |checked: &[u8]| known_valid || std::str::from_utf8(checked).is_ok();
-    let (first, last) = if start >= 0 && length.is_none_or(|length| length >= 0) {
-        let first = char_offset(bytes, 0, start as usize);
-        let last = match length {
-            None => bytes.len(),
-            Some(length) => char_offset(bytes, first, length as usize),
-        };
-        if !valid(&bytes[..last]) {
-            return None;
-        }
-        (first, last)
+    let first = if start < 0 {
+        negative_offset(bytes, start).unwrap_or(0)
     } else {
-        if !valid(bytes) {
-            return None;
-        }
-        let (start, end) = bounds(utf8_characters(bytes), start, length);
-        let first = char_offset(bytes, 0, start);
-        (first, char_offset(bytes, first, end - start))
+        char_offset(bytes, 0, start as usize)
     };
+    let last = match length {
+        None => bytes.len(),
+        Some(n) if n < 0 => negative_offset(bytes, n).unwrap_or(0).max(first),
+        Some(n) => char_offset(bytes, first, n as usize),
+    };
+    if !known_valid {
+        let checked = if start < 0 || length.is_some_and(|n| n < 0) {
+            bytes
+        } else {
+            &bytes[..last]
+        };
+        std::str::from_utf8(checked).ok()?;
+    }
     Some(&bytes[first..last])
+}
+
+/// The byte at which a negative character offset starts, if in range.
+pub(crate) fn negative_offset(bytes: &[u8], offset: i64) -> Option<usize> {
+    debug_assert!(offset < 0);
+    let mut wanted = offset.unsigned_abs() as usize;
+    if wanted > bytes.len() {
+        return None;
+    }
+    let mut rest = bytes;
+    while wanted > 8
+        && let Some((head, block)) = rest.split_last_chunk::<8>()
+    {
+        wanted -= count_starts(block);
+        rest = head;
+    }
+    rest.iter()
+        .enumerate()
+        .rev()
+        .filter(|&(_, &byte)| !is_continuation(byte))
+        .nth(wanted - 1)
+        .map(|(index, _)| index)
 }
 
 /// Where the character `count` characters after byte `from` starts, or the
 /// end of the text: the offset of the `count`th byte from `from` on that
 /// does not continue a character (`0b10xxxxxx`). In valid UTF-8 that is a
 /// character boundary; in other bytes the caller's validation fails.
-fn char_offset(bytes: &[u8], from: usize, count: usize) -> usize {
-    let rest = &bytes[from..];
+fn char_offset(bytes: &[u8], from: usize, mut count: usize) -> usize {
+    if count == 0 {
+        return from;
+    }
+    let mut rest = &bytes[from..];
+    if count >= rest.len() {
+        return bytes.len();
+    }
     // ASCII, the usual case, is one byte per character.
-    if rest.get(..count).is_some_and(<[u8]>::is_ascii) {
+    if rest[..count].is_ascii() {
         return from + count;
+    }
+    // A block has at most 8 starts. The tail may begin inside a
+    // character, so keep skipping continuation bytes even at count zero.
+    while count >= 8
+        && let Some((block, tail)) = rest.split_first_chunk::<8>()
+    {
+        count -= count_starts(block);
+        rest = tail;
     }
     rest.iter()
         .enumerate()
         .filter(|&(_, &byte)| !is_continuation(byte))
         .nth(count)
-        .map_or(bytes.len(), |(offset, _)| from + offset)
+        .map_or(bytes.len(), |(offset, _)| bytes.len() - rest.len() + offset)
 }
 
 fn is_continuation(byte: u8) -> bool {
