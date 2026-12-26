@@ -250,11 +250,7 @@ impl Vm {
             let Some(loader) = loader else { continue };
             self.invoke_resolved_callable(loader.callee, [Value::from(name)])
                 .await?;
-            if self
-                .classes
-                .get_lowercase(&name.to_ascii_lowercase())
-                .is_some()
-            {
+            if self.classes.get_unqualified(name.as_bytes()).is_some() {
                 break;
             }
         }

@@ -140,7 +140,7 @@ pub(crate) fn construct_known_property(
         return None;
     };
     let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-    let class = env.class_info(&crate::class::target_class(first).ok()?)?;
+    let class = env.class_info(crate::class::target_name(first)?)?;
     let member = crate::class_members::find(env.properties(class.id)?, name, MemberKind::Property)?;
     let this = this.filter(|this| this.native.try_borrow_mut().is_ok())?;
     crate::bind_names(this, member.property_names.as_ref()?, member.clone()).ok()

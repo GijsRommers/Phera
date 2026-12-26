@@ -341,7 +341,7 @@ impl Machine<'_> {
             Some(Value::Object(object)) => Some(self.classes.for_object(object)?),
             Some(name @ (Value::InternedStr(_) | Value::String(_))) => match name.as_str_bytes()? {
                 b"static" => own_scope(),
-                name => Some(self.classes.get(std::str::from_utf8(name).ok()?)?),
+                name => Some(self.classes.named(name)?.clone()),
             },
             Some(_) => return None,
         };

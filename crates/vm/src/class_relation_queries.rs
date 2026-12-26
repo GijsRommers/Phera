@@ -77,9 +77,7 @@ impl Vm {
         target: &Value,
         allow_string: bool,
     ) -> Option<bool> {
-        // Only a valid UTF-8 target takes this path, for the same reason as
-        // in `exists_answer`.
-        let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
+        let target = target.as_str_bytes()?;
         let class = match first {
             // An object's class is known; PHP never autoloads it.
             Value::Object(object) => self.classes.for_object(object),
@@ -100,26 +98,29 @@ impl Vm {
         };
         // The second argument is only looked up in the table; PHP never
         // autoloads it.
-        Some(relation_holds(&self.classes, query, class, target))
+        relation_holds(&self.classes, query, class.as_deref(), target)
     }
 }
 
 /// Whether `class` is a `target` (`is_a`) or derives from it
 /// (`is_subclass_of`), looking `target` up only in the table, as PHP does.
+/// `None` for a `target` that is not UTF-8, for the same reason as in
+/// `exists_answer`.
 pub(crate) fn relation_holds(
     classes: &crate::classes::ClassTable,
     query: RelationQuery,
-    class: Option<std::rc::Rc<crate::classes::Class>>,
-    target: &str,
-) -> bool {
+    class: Option<&crate::classes::Class>,
+    target: &[u8],
+) -> Option<bool> {
     let Some(class) = class else {
-        return false;
+        return Some(false);
     };
-    if class.name == target {
-        return matches!(query, RelationQuery::IsA);
+    if class.name.as_bytes() == target {
+        return Some(matches!(query, RelationQuery::IsA));
     }
-    classes.get_ref(target).is_some_and(|target| {
+    let target = classes.named_or_absent(target).ok()?;
+    Some(target.is_some_and(|target| {
         class.derives_from_index(target.index)
             && !(matches!(query, RelationQuery::IsSubclassOf) && class.index == target.index)
-    })
+    }))
 }

@@ -421,8 +421,7 @@ fn quiet_no_attributes(
     let accepted = crate::attribute::accepts_empty_filter(arguments)
         || match arguments {
             [Some(name), Some(Value::Int(crate::attribute::INSTANCEOF))] => {
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                env.class_info(name).is_some()
+                env.class_info(name.as_str_bytes()?).is_some()
             }
             _ => false,
         };

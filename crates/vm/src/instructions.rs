@@ -679,8 +679,20 @@ impl Vm {
 
     /// `new $class`.
     fn new_dynamic_object(&mut self, class: Reg) -> Result<(), NativeError> {
-        let name = self.class_target(class)?;
-        self.new_named_object(&name)
+        // An unassigned variable warns in `class_target`.
+        let known = self
+            .read_defined_local(class)
+            .and_then(|class| match &class {
+                Value::Object(object) => self.classes.for_object(object),
+                name => self.classes.named(name.as_str_bytes()?).cloned(),
+            });
+        match known {
+            Some(class) => self.new_linked_object(class),
+            None => {
+                let name = self.class_target(class)?;
+                self.new_named_object(&name)
+            }
+        }
     }
 
     /// Check a pending return value before `finally` runs.

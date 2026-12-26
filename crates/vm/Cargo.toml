@@ -21,6 +21,7 @@ compiled-sequences = ["borrowed-string-calls", "phera-bytecode/compiled-sequence
 phera-source.workspace = true
 chrono.workspace = true
 foldhash.workspace = true
+hashbrown.workspace = true
 phera-value.workspace = true
 phera-extension-api.workspace = true
 tokio = { workspace = true, features = ["io-util"] }

@@ -77,7 +77,8 @@ pub trait MethodEnv {
         class: u32,
         name: &str,
     ) -> Option<Rc<crate::reflection::FunctionInfo>>;
-    fn class_info(&self, name: &str) -> Option<Rc<crate::reflection::ClassInfo>>;
+    /// The loaded class the bytes of a PHP string name, in any case.
+    fn class_info(&self, name: &[u8]) -> Option<Rc<crate::reflection::ClassInfo>>;
     /// [`ReflectionContext::reflect_construct_plain`] of the class with this
     /// number.
     ///

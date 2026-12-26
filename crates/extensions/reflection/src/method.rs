@@ -8,7 +8,7 @@ use phera_extension_api::{
     ParamType, PhpString, Registry, Value, args,
 };
 
-use crate::class::{load_target_class, loaded_target_class, reflect_class, target_class};
+use crate::class::{load_target_class, loaded_target_class, reflect_class};
 use crate::function::{
     ARGS, ARRAY, argument_array, data, direct, forwarded_arguments, make, method, reflected,
 };
@@ -223,7 +223,7 @@ fn construct_known(
     if closure_invoke_target(first, name).is_some() {
         return None;
     }
-    let class = env.class_info(&target_class(first).ok()?)?;
+    let class = env.class_info(crate::class::target_name(first)?)?;
     let function = env.reflected_method(class.id, name)?;
     let this = this?;
     if function.member.is_none() || this.native.try_borrow_mut().is_err() {

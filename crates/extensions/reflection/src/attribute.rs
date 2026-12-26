@@ -335,7 +335,7 @@ fn instantiate_quietly(
     _: &[Option<Value>],
 ) -> Option<Value> {
     let attr = attribute(this).ok()?;
-    let class = env.class_info(&attr.info.name)?;
+    let class = env.class_info(attr.info.name.as_bytes())?;
     if !class.only_stores_arguments {
         return None;
     }

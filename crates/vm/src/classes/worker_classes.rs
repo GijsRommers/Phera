@@ -18,12 +18,12 @@
 //! itself and adds an entry. Entries whose file revision nothing holds any
 //! more are dropped with that revision's function numbers.
 
-use foldhash::HashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use super::Class;
+use super::class_names::{ClassNames, NameHash};
 
 /// A class name looked up while an entry was linked, by its key, and what
 /// it was then: the class's number, or `None` when no class had the name.
@@ -73,9 +73,9 @@ struct Inner {
     next: Vec<u32>,
     /// The key of each entry's lowercased name, by position, to unlink it.
     entry_keys: Vec<u32>,
-    /// Lowercased class names to their process keys, for names a script
-    /// builds at run time (`new $class`, `class_exists($name)`).
-    keys: HashMap<Box<str>, phera_bytecode::NameKey>,
+    /// Class names to their process keys, for names a script builds at run
+    /// time (`new $class`, `class_exists($name)`).
+    keys: ClassNames<phera_bytecode::NameKey>,
 }
 
 /// Positions one request (or boot) took for classes it linked for itself
@@ -206,20 +206,21 @@ impl WorkerClasses {
         self.inner.borrow_mut().chain(lowercase, position);
     }
 
-    /// The process key of a lowercased class name some entry has.
-    pub(crate) fn key_of(&self, lowercase: &str) -> Option<phera_bytecode::NameKey> {
-        self.inner.borrow().keys.get(lowercase).copied()
+    /// The process key of a class name some entry has, in any case.
+    pub(super) fn key_of(&self, hash: NameHash, name: &[u8]) -> Option<phera_bytecode::NameKey> {
+        self.inner.borrow().keys.get(hash, name)
     }
 }
 
 impl Inner {
     /// Puts `position` first among the entries named `lowercase`.
     fn chain(&mut self, lowercase: &str, position: u32) {
-        let key = match self.keys.get(lowercase) {
-            Some(key) => *key,
+        let hash = NameHash::of(lowercase.as_bytes());
+        let key = match self.keys.get(hash, lowercase.as_bytes()) {
+            Some(key) => key,
             None => {
                 let key = phera_bytecode::name_keys::key(lowercase);
-                self.keys.insert(lowercase.into(), key);
+                self.keys.insert(lowercase, key);
                 key
             }
         };
