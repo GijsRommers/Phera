@@ -29,7 +29,9 @@ impl Flush {
 }
 
 pub(crate) struct Encoder {
-    codec: Compress,
+    // Allocate on first compression. A level-zero member written in one
+    // call uses stored blocks directly and needs no codec.
+    codec: Option<Compress>,
     encoding: Encoding,
     checksum: Checksum,
     level: u32,
@@ -46,7 +48,7 @@ impl Encoder {
         dictionary: Option<Vec<u8>>,
     ) -> Self {
         Self {
-            codec: Compress::new(Compression::new(level), false),
+            codec: None,
             encoding,
             checksum: Checksum::new(encoding),
             level,
@@ -74,7 +76,8 @@ impl Encoder {
             return Ok(Vec::new());
         }
         let mut output = Vec::new();
-        if !self.started {
+        let first = !self.started;
+        if first {
             self.encoding.header(
                 &mut output,
                 self.level,
@@ -84,16 +87,25 @@ impl Encoder {
             self.started = true;
         }
         self.checksum.update(input);
-        let finished = if self.level == 0 && self.codec.total_in() == 0 && flush == Flush::Finish {
+        let stored = self.level == 0 && flush == Flush::Finish;
+        let finished = if stored && (first || self.codec.as_ref().is_none_or(|c| c.total_in() == 0))
+        {
             format::stored(&mut output, input, true);
             true
         } else {
-            self.compress(input, &mut output, flush)?
+            // Only a subsequent member needs a clean dictionary. One-shot
+            // calls and final output handlers drop the encoder after Finish.
+            if first && let Some(codec) = &mut self.codec {
+                codec.reset();
+            }
+            let codec = self
+                .codec
+                .get_or_insert_with(|| Compress::new(Compression::new(self.level), false));
+            Self::compress(codec, input, &mut output, flush)?
         };
         if finished {
             let (trailer, length) = self.checksum.trailer();
             output.extend(&trailer[..length]);
-            self.codec.reset();
             self.checksum = Checksum::new(self.encoding);
             self.dictionary = None;
             self.started = false;
@@ -101,7 +113,12 @@ impl Encoder {
         Ok(output)
     }
 
-    fn compress(&mut self, input: &[u8], output: &mut Vec<u8>, flush: Flush) -> Result<bool, ()> {
+    fn compress(
+        codec: &mut Compress,
+        input: &[u8],
+        output: &mut Vec<u8>,
+        flush: Flush,
+    ) -> Result<bool, ()> {
         let flush = match flush {
             Flush::None => FlushCompress::None,
             Flush::Partial => FlushCompress::Partial,
@@ -112,16 +129,17 @@ impl Encoder {
         let mut chunk = [0; 8192];
         let mut offset = 0;
         loop {
-            let before_in = self.codec.total_in();
-            let before_out = self.codec.total_out();
-            let status = self
-                .codec
+            let before_in = codec.total_in();
+            let before_out = codec.total_out();
+            let status = codec
                 .compress(&input[offset..], &mut chunk, flush)
                 .map_err(|_| ())?;
-            let used = (self.codec.total_in() - before_in) as usize;
-            let wrote = (self.codec.total_out() - before_out) as usize;
+            let used = (codec.total_in() - before_in) as usize;
+            let wrote = (codec.total_out() - before_out) as usize;
             offset += used;
-            output.try_reserve(wrote).map_err(|_| ())?;
+            // Leave room for the member trailer (at most eight bytes).
+            let trailer = if status == Status::StreamEnd { 8 } else { 0 };
+            output.try_reserve(wrote + trailer).map_err(|_| ())?;
             output.extend_from_slice(&chunk[..wrote]);
             if status == Status::StreamEnd {
                 return Ok(true);
@@ -135,6 +153,32 @@ impl Encoder {
             }
             if offset == input.len() && wrote < chunk.len() && flush != FlushCompress::Finish {
                 return Ok(false);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_member_starts_with_an_empty_dictionary() {
+        for encoding in [Encoding::Raw, Encoding::Zlib, Encoding::Gzip] {
+            for level in [0, 1, 6, 9] {
+                let fresh = || Encoder::new(encoding, level, 15, None);
+                let mut encoder = fresh();
+                for data in [b"abc".as_slice(), b"", &[42; 9000]] {
+                    let expected = fresh().add(data, Flush::Finish).unwrap();
+                    assert_eq!(encoder.add(data, Flush::Finish).unwrap(), expected);
+                    let mut reference = fresh();
+                    for flush in [Flush::Sync, Flush::Finish] {
+                        assert_eq!(
+                            encoder.add(data, flush).unwrap(),
+                            reference.add(data, flush).unwrap()
+                        );
+                    }
+                }
             }
         }
     }
