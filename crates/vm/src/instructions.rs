@@ -587,7 +587,7 @@ impl Vm {
     }
 
     #[inline]
-    fn ready_named_class_constant(
+    pub(crate) fn ready_named_class_constant(
         &self,
         function: crate::code_table::FunctionIndex,
         class: phera_bytecode::SymbolId,
@@ -596,11 +596,22 @@ impl Vm {
         let linked = self
             .code
             .unit_symbol_class(function, class, &self.classes)?;
+        self.ready_linked_constant(linked, self.code.unit_prop_key(function, name))
+    }
+
+    /// The value of a constant of `linked` that can be read as it is:
+    /// visible, not deprecated, and needing no evaluation.
+    pub(crate) fn ready_linked_constant(
+        &self,
+        linked: &crate::classes::Class,
+        name: phera_bytecode::PropKey,
+    ) -> Option<Value> {
+        // `T::LIMIT` of a trait is an error, whatever its value.
+        if linked.kind == phera_bytecode::ClassKind::Trait {
+            return None;
+        }
         // The flat table, by the name's key: no hashing of the name.
-        let constant = &linked
-            .constant_table()
-            .get(self.code.unit_prop_key(function, name))?
-            .constant;
+        let constant = &linked.constant_table().get(name)?.constant;
         if constant.deprecated.is_some() || !self.can_read_class_constant(constant) {
             return None;
         }
