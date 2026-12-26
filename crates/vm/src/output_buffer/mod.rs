@@ -54,6 +54,7 @@ pub(crate) struct Buffers {
     stack: Vec<Buffer>,
     running: Option<Running>,
     pub(crate) pending: Option<usize>,
+    pub(crate) memory_exceeded: bool,
     lock_broken: bool,
     finalizing: bool,
 }
@@ -101,7 +102,7 @@ impl Buffer {
         }
     }
 
-    fn append(&mut self, bytes: &[u8]) {
+    fn append(&mut self, bytes: &[u8]) -> bool {
         let available = self.capacity.saturating_sub(self.bytes.len());
         if bytes.len() >= available {
             let needed = bytes.len() - available;
@@ -110,27 +111,29 @@ impl Buffer {
                 .saturating_add(aligned_capacity(self.chunk).max(aligned_capacity(needed)));
         }
         if bytes.len() > self.bytes.capacity() - self.bytes.len() {
-            self.append_slow(bytes);
+            self.append_slow(bytes)
         } else {
             self.bytes.extend_from_slice(bytes);
+            true
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn append_slow(&mut self, bytes: &[u8]) {
+    fn append_slow(&mut self, bytes: &[u8]) -> bool {
         let old_cap = self.bytes.capacity();
         let Some(needed) = self.bytes.len().checked_add(bytes.len()) else {
-            return;
+            return false;
         };
         if !phera_value::memory::can_grow(self.owner, old_cap, needed) {
-            return;
+            return false;
         }
         self.bytes.extend_from_slice(bytes);
         let new_cap = self.bytes.capacity();
         if new_cap != old_cap {
             phera_value::memory::record_resize(&mut self.owner, old_cap, new_cap);
         }
+        true
     }
 
     fn status(&self, level: usize) -> Value {
@@ -188,7 +191,9 @@ impl Buffers {
             && !buffer.disabled
         {
             buffer.produced_output = true;
-            buffer.append(bytes);
+            if !buffer.append(bytes) {
+                self.memory_exceeded = true;
+            }
             return true;
         }
         let Some((index, buffer)) = self
@@ -206,7 +211,9 @@ impl Buffers {
         if self.running.is_some() {
             buffer.produced_output = true;
         }
-        buffer.append(bytes);
+        if !buffer.append(bytes) {
+            self.memory_exceeded = true;
+        }
         if buffer.chunk > 0 && buffer.bytes.len() >= buffer.chunk {
             self.pending = Some(index);
         }
@@ -247,6 +254,7 @@ impl crate::snapshot::ForkCopy for Buffers {
                 .collect(),
             running: None,
             pending: None,
+            memory_exceeded: false,
             lock_broken: self.lock_broken,
             finalizing: false,
         }

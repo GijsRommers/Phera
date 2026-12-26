@@ -2,7 +2,7 @@
 //! start at a nonzero key and can contain holes left by unset.
 
 use super::storage::{Entry, OrderedMap};
-use super::{ArrayKey, PhpArray, Storage};
+use super::{ArrayKey, PhpArray, SMALL_ARRAY_BYTES, Storage};
 use crate::Value;
 use std::ops::Range;
 use std::rc::Rc;
@@ -238,8 +238,13 @@ impl PhpArray {
             let _ = crate::memory::try_reserve_tag(usize::MAX);
             return Self::empty_rc();
         };
-        let Ok(active_tag) = crate::memory::try_reserve_tag(est) else {
-            return Self::empty_rc();
+        let active_tag = if est >= SMALL_ARRAY_BYTES {
+            let Some(tag) = crate::memory::try_reserve_tag(est) else {
+                return Self::empty_rc();
+            };
+            tag
+        } else {
+            0
         };
         let mut slots = Vec::new();
         if slots.try_reserve_exact(total).is_err() {
@@ -318,8 +323,13 @@ impl PhpArray {
             let _ = crate::memory::try_reserve_tag(usize::MAX);
             return Self::new();
         };
-        let Ok(active_tag) = crate::memory::try_reserve_tag(est) else {
-            return Self::new();
+        let active_tag = if est >= SMALL_ARRAY_BYTES {
+            let Some(tag) = crate::memory::try_reserve_tag(est) else {
+                return Self::new();
+            };
+            tag
+        } else {
+            0
         };
         let mut entries = Vec::new();
         if entries.try_reserve_exact(total).is_err() {

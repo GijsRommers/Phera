@@ -229,17 +229,17 @@ pub fn charge(bytes: usize) -> u64 {
 }
 
 /// Checks whether the active request can accommodate `bytes` MORE **before**
-/// allocating. On success, reserves `bytes` and returns `Ok(owner_id)` (which
+/// allocating. On success, reserves `bytes` and returns `Some(owner_id)` (which
 /// is `0` when untracked or `bytes == 0`). On failure, marks `exceeded = bytes`
-/// and returns `Err(())` without mutating `used`.
+/// and returns `None` without mutating `used`.
 #[inline]
-pub fn try_reserve(bytes: usize) -> Result<u64, ()> {
+pub fn try_reserve(bytes: usize) -> Option<u64> {
     if bytes == 0 {
-        return Ok(0);
+        return Some(0);
     }
     let mut b = ACTIVE.get();
     if b.id == 0 {
-        return Ok(0);
+        return Some(0);
     }
     let amount = bytes as u64;
     if b.limit != u64::MAX {
@@ -250,12 +250,12 @@ pub fn try_reserve(bytes: usize) -> Result<u64, ()> {
                     b.peak = next;
                 }
                 ACTIVE.set(b);
-                Ok(b.id)
+                Some(b.id)
             }
             _ => {
                 b.exceeded = amount.max(1);
                 ACTIVE.set(b);
-                Err(())
+                None
             }
         }
     } else {
@@ -265,20 +265,20 @@ pub fn try_reserve(bytes: usize) -> Result<u64, ()> {
             b.peak = next;
         }
         ACTIVE.set(b);
-        Ok(b.id)
+        Some(b.id)
     }
 }
 
 /// Like [`try_reserve`], but does not mark `exceeded` on failure so a caller
 /// can fall back to a smaller exact reservation before failing.
 #[inline]
-pub fn try_reserve_soft(bytes: usize) -> Result<u64, ()> {
+pub fn try_reserve_soft(bytes: usize) -> Option<u64> {
     if bytes == 0 {
-        return Ok(0);
+        return Some(0);
     }
     let mut b = ACTIVE.get();
     if b.id == 0 {
-        return Ok(0);
+        return Some(0);
     }
     let amount = bytes as u64;
     if b.limit != u64::MAX {
@@ -289,9 +289,9 @@ pub fn try_reserve_soft(bytes: usize) -> Result<u64, ()> {
                     b.peak = next;
                 }
                 ACTIVE.set(b);
-                Ok(b.id)
+                Some(b.id)
             }
-            _ => Err(()),
+            _ => None,
         }
     } else {
         let next = b.used.saturating_add(amount);
@@ -300,7 +300,7 @@ pub fn try_reserve_soft(bytes: usize) -> Result<u64, ()> {
             b.peak = next;
         }
         ACTIVE.set(b);
-        Ok(b.id)
+        Some(b.id)
     }
 }
 
@@ -484,7 +484,7 @@ pub fn charge_tag(bytes: usize) -> u8 {
 
 /// Pre-flight reserve for a new [`crate::PhpArray`], returning its tag on success.
 #[inline]
-pub fn try_reserve_tag(bytes: usize) -> Result<u8, ()> {
+pub fn try_reserve_tag(bytes: usize) -> Option<u8> {
     try_reserve(bytes).map(id_to_tag)
 }
 
@@ -505,7 +505,7 @@ mod tests {
         {
             let gb = ActiveGuard::enter(b.clone());
             assert_eq!(active_used(), 0);
-            assert!(try_reserve(600).is_err());
+            assert!(try_reserve(600).is_none());
             assert_eq!(exceeded_alloc(), Some(600));
             drop(gb);
         }

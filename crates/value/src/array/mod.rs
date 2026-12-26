@@ -80,6 +80,11 @@ const _: () = assert!(std::mem::size_of::<PhpArray>() == 56);
 
 const NEXT_FREE_BIT: u8 = 1;
 
+/// Arrays smaller than this stay untracked (`owner == 0`) so short-lived
+/// literals and small return arrays pay zero TLS overhead on creation or drop.
+/// Once an array grows to or past this size, its full capacity is tracked.
+pub(super) const SMALL_ARRAY_BYTES: usize = 512;
+
 #[cold]
 #[inline(never)]
 fn grow_list_and_push(values: &mut Vec<Option<Value>>, meta: &mut u8, value: Option<Value>) {
@@ -87,12 +92,14 @@ fn grow_list_and_push(values: &mut Vec<Option<Value>>, meta: &mut u8, value: Opt
     let old_cap = values.capacity();
     let old_bytes = old_cap * std::mem::size_of::<Option<Value>>();
     let needed = (values.len() + 1).saturating_mul(std::mem::size_of::<Option<Value>>());
-    if !crate::memory::can_grow_tag(owner, old_bytes, needed) {
+    if (needed >= SMALL_ARRAY_BYTES || owner != 0)
+        && !crate::memory::can_grow_tag(owner, old_bytes, needed)
+    {
         return;
     }
     values.push(value);
     let new_bytes = values.capacity() * std::mem::size_of::<Option<Value>>();
-    if new_bytes != old_bytes {
+    if new_bytes != old_bytes && (new_bytes >= SMALL_ARRAY_BYTES || owner != 0) {
         crate::memory::record_resize_tag(&mut owner, old_bytes, new_bytes);
         *meta = (*meta & NEXT_FREE_BIT) | (owner << 1);
     }
@@ -149,19 +156,25 @@ impl PhpArray {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn charge_initial(&mut self) {
         let bytes = self.heap_bytes();
-        if bytes != 0 {
-            let owner = crate::memory::charge_tag(bytes);
-            self.meta = (self.meta & NEXT_FREE_BIT) | (owner << 1);
+        if bytes >= SMALL_ARRAY_BYTES {
+            self.charge_initial_slow(bytes);
         }
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn charge_initial_slow(&mut self, bytes: usize) {
+        let owner = crate::memory::charge_tag(bytes);
+        self.meta = (self.meta & NEXT_FREE_BIT) | (owner << 1);
+    }
+
+    #[inline(always)]
     pub(super) fn sync_memory(&mut self, old_bytes: usize) {
         let new_bytes = self.heap_bytes();
-        if new_bytes != old_bytes {
+        if new_bytes != old_bytes && ((self.meta >> 1) != 0 || new_bytes >= SMALL_ARRAY_BYTES) {
             sync_bytes_slow(&mut self.meta, old_bytes, new_bytes);
         }
     }
@@ -198,11 +211,17 @@ impl PhpArray {
         if cap == 0 {
             return Self::new();
         }
+        if cap < SMALL_ARRAY_BYTES / std::mem::size_of::<Option<Value>>() {
+            return Self {
+                storage: Storage::List(Vec::with_capacity(cap)),
+                ..Self::default()
+            };
+        }
         let Some(bytes) = cap.checked_mul(std::mem::size_of::<Option<Value>>()) else {
             let _ = crate::memory::try_reserve_tag(usize::MAX);
             return Self::new();
         };
-        let Ok(mut owner) = crate::memory::try_reserve_tag(bytes) else {
+        let Some(mut owner) = crate::memory::try_reserve_tag(bytes) else {
             return Self::new();
         };
         let mut values = Vec::new();
@@ -223,19 +242,15 @@ impl PhpArray {
 
     /// Reserves entries and lookup space for an associative array.
     pub fn with_map_capacity(capacity: usize) -> Self {
-        if capacity == 0 {
+        if capacity <= storage::SCAN_LIMIT {
             return Self {
-                storage: Storage::Map(storage::OrderedMap::with_capacity(0)),
+                storage: Storage::Map(storage::OrderedMap::with_capacity(capacity)),
                 ..Self::default()
             };
         }
-        let index_est = if capacity > storage::SCAN_LIMIT {
-            capacity
-        } else {
-            0
-        };
+        let index_est = capacity;
         let est = Self::map_bytes(capacity, index_est);
-        let Ok(mut owner) = crate::memory::try_reserve_tag(est) else {
+        let Some(mut owner) = crate::memory::try_reserve_tag(est) else {
             return Self::new();
         };
         let map = storage::OrderedMap::with_capacity(capacity);
@@ -335,7 +350,7 @@ impl PhpArray {
             let bytes = count
                 .checked_mul(std::mem::size_of::<Option<Value>>())
                 .ok_or_else(|| crate::OpError::error("Could not allocate array"))?;
-            let Ok(mut owner) = crate::memory::try_reserve_tag(bytes) else {
+            let Some(mut owner) = crate::memory::try_reserve_tag(bytes) else {
                 return Err(crate::OpError::error("Could not allocate array"));
             };
             let mut slots = Vec::new();
@@ -367,7 +382,7 @@ impl PhpArray {
             let bytes = count
                 .checked_mul(std::mem::size_of::<Option<Value>>())
                 .ok_or_else(|| crate::OpError::error("Could not allocate array"))?;
-            let Ok(mut owner) = crate::memory::try_reserve_tag(bytes) else {
+            let Some(mut owner) = crate::memory::try_reserve_tag(bytes) else {
                 return Err(crate::OpError::error("Could not allocate array"));
             };
             let mut slots = Vec::new();
@@ -394,7 +409,7 @@ impl PhpArray {
             0
         };
         let est = Self::map_bytes(count, index_est);
-        let Ok(mut owner) = crate::memory::try_reserve_tag(est) else {
+        let Some(mut owner) = crate::memory::try_reserve_tag(est) else {
             return Err(crate::OpError::error("Could not allocate array"));
         };
         let mut entries = Vec::new();

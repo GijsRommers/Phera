@@ -156,7 +156,7 @@ impl Bytes {
                 buffer,
             }
         } else {
-            let Ok(owner) = crate::memory::try_reserve(bytes.len()) else {
+            let Some(owner) = crate::memory::try_reserve(bytes.len()) else {
                 return Bytes::EMPTY;
             };
             let mut data = Vec::new();
@@ -189,7 +189,7 @@ impl Bytes {
                 buffer,
             }
         } else {
-            let Ok(owner) = crate::memory::try_reserve(total) else {
+            let Some(owner) = crate::memory::try_reserve(total) else {
                 return Bytes::EMPTY;
             };
             let mut data = Vec::new();
@@ -218,13 +218,13 @@ impl Bytes {
         }
         let target = total.saturating_mul(2);
         let (capacity, owner) = match crate::memory::try_reserve_soft(target) {
-            Ok(owner) => (target, owner),
-            Err(()) => match crate::memory::try_reserve(total) {
-                Ok(owner) => {
+            Some(owner) => (target, owner),
+            None => match crate::memory::try_reserve(total) {
+                Some(owner) => {
                     // Exact size fits even though 2x growth would exceed limit.
                     (total, owner)
                 }
-                Err(()) => return Bytes::EMPTY,
+                None => return Bytes::EMPTY,
             },
         };
         let mut data = Vec::new();
@@ -274,7 +274,7 @@ impl Bytes {
                     // Room to grow, so a `.=` loop does not reallocate on
                     // every step after leaving the inline buffer.
                     let capacity = new.max(2 * INLINE_CAPACITY);
-                    let Ok(owner) = crate::memory::try_reserve(capacity) else {
+                    let Some(owner) = crate::memory::try_reserve(capacity) else {
                         return;
                     };
                     let mut data = Vec::new();
@@ -389,7 +389,7 @@ impl PhpString {
                 buffer,
             }
         } else {
-            let owner = crate::memory::try_reserve(length).ok()?;
+            let owner = crate::memory::try_reserve(length)?;
             let mut data = Vec::new();
             if data.try_reserve_exact(length).is_err() {
                 crate::memory::release_for(owner, length);
@@ -467,7 +467,7 @@ impl PhpString {
                         *len = new as u8;
                     } else {
                         let capacity = new.saturating_mul(2).max(2 * INLINE_CAPACITY);
-                        let Ok(owner) = crate::memory::try_reserve(capacity) else {
+                        let Some(owner) = crate::memory::try_reserve(capacity) else {
                             return false;
                         };
                         let mut vec = Vec::new();
@@ -630,7 +630,7 @@ impl StringBuilder {
         if length <= INLINE_CAPACITY {
             return Some(Self::new());
         }
-        let owner = crate::memory::try_reserve(length).ok()?;
+        let owner = crate::memory::try_reserve(length)?;
         let mut data = Vec::new();
         if data.try_reserve_exact(length).is_err() {
             crate::memory::release_for(owner, length);
