@@ -29,7 +29,7 @@ jobs:
           # Test package/source caches must never be pruned as Cargo artifacts.
           prefix-key: package-build-v1
           workspaces: . -> target/package-build
-      - uses: shivammathur/setup-php@d52fc211a0436f8839a587b3b5b8efddab4744ea # v2
+      - uses: shivammathur/setup-php@03f1790a3e1665de6b6f61cf3d7c08852bad595a # v2
         with:
           php-version: '8.5'
           extensions: phar, iconv, ctype, curl, mbstring, zip, tokenizer, dom, xml, xmlwriter, simplexml
