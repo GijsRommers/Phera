@@ -7,23 +7,19 @@
 //! Nops for later compaction. For example, Move(r1, r0); Return(r1) becomes
 //! Nop; Return(r0) when r0 is a local and r1 a temporary.
 
-use std::{
-    collections::{HashSet, VecDeque},
-    ops::Range,
-};
+use std::{collections::VecDeque, ops::Range};
 
 use phera_bytecode::{CaptureKind, FetchMode, Function, Instruction, PathBase, PathId, Reg, Step};
 
 use crate::passes::{
     integer_operands::dead_after,
     operand_regs,
-    optimize::{block_boundaries, target},
+    optimize::{BlockBoundaries, target},
 };
 
 /// Remove adjacent local snapshots whose temporary has no later reader, and
 /// fold temporary-to-temporary moves immediately before `Return`.
-pub(crate) fn optimize(function: &mut Function) {
-    let boundaries = block_boundaries(function);
+pub(super) fn optimize(function: &mut Function, boundaries: &BlockBoundaries) {
     let locals = function.locals.len();
     let defined = definitely_defined_locals(function);
     let mut path_uses = vec![0u32; function.paths.len()];
@@ -34,9 +30,9 @@ pub(crate) fn optimize(function: &mut Function) {
             *count += 1;
         }
     }
-    drop_unread_results(function, &boundaries, &defined);
+    drop_unread_results(function, boundaries, &defined);
     for index in 1..function.instructions.len() {
-        if boundaries.contains(&index) {
+        if boundaries.contains(index) {
             continue;
         }
         let Instruction::Move { dst, src } = function.instructions[index - 1] else {
@@ -135,7 +131,7 @@ pub(crate) fn optimize(function: &mut Function) {
 /// step has been read, `AssignPath` before that. Only PHP code that runs in
 /// between (`__get`, `offsetGet`) could tell, so with more than one step the
 /// variable must be one that has a value and that no other code can reach.
-fn drop_unread_results(function: &mut Function, boundaries: &HashSet<usize>, defined: &[u64]) {
+fn drop_unread_results(function: &mut Function, boundaries: &BlockBoundaries, defined: &[u64]) {
     let mut aliases = None;
     for index in 1..function.instructions.len() {
         let Instruction::AssignPathFromLocal { path, src, dst } = function.instructions[index - 1]
@@ -145,7 +141,7 @@ fn drop_unread_results(function: &mut Function, boundaries: &HashSet<usize>, def
         // Other temporaries of the statement may be released before it.
         let released = (index..function.instructions.len())
             .take_while(|at| {
-                !boundaries.contains(at)
+                !boundaries.contains(*at)
                     && matches!(function.instructions[*at], Instruction::Clear { .. })
             })
             .find(
@@ -614,8 +610,7 @@ fn definitely_defined_locals(function: &Function) -> Vec<u64> {
 /// with no jump target between, nothing can run in between, and the
 /// operator reads the variables (`Binary t1, $i < $n`). The VM's operator
 /// warns about an unset variable as the copy did, left operand first.
-pub(crate) fn fold_operand_copies(function: &mut Function) {
-    let boundaries = block_boundaries(function);
+pub(super) fn fold_operand_copies(function: &mut Function, boundaries: &BlockBoundaries) {
     let locals = function.locals.len();
     for index in 1..function.instructions.len() {
         let Instruction::Binary { op, dst, lhs, rhs } = function.instructions[index] else {
@@ -624,7 +619,7 @@ pub(crate) fn fold_operand_copies(function: &mut Function) {
         let (mut left, mut right) = (lhs, rhs);
         // At most the two copies of the two operands, nearest first.
         for position in (index.saturating_sub(2)..index).rev() {
-            if boundaries.contains(&(position + 1)) {
+            if boundaries.contains(position + 1) {
                 break;
             }
             let Instruction::Move { dst: copy, src } = function.instructions[position] else {

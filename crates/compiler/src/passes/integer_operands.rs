@@ -10,13 +10,12 @@
 
 use phera_bytecode::{Function, Instruction};
 
-use crate::passes::optimize::block_boundaries;
+use crate::passes::optimize::BlockBoundaries;
 
 /// Replace literal loads used only by the next binary instruction.
-pub(crate) fn fuse_integer_operands(function: &mut Function) {
-    let boundaries = block_boundaries(function);
+pub(super) fn fuse_integer_operands(function: &mut Function, boundaries: &BlockBoundaries) {
     for index in 1..function.instructions.len() {
-        if boundaries.contains(&index) {
+        if boundaries.contains(index) {
             continue;
         }
         let Instruction::LoadInt {
@@ -40,7 +39,7 @@ pub(crate) fn fuse_integer_operands(function: &mut Function) {
         }
         let mut source = lhs;
         if index >= 2
-            && !boundaries.contains(&(index - 1))
+            && !boundaries.contains(index - 1)
             && let Instruction::Move { dst: snapshot, src } = function.instructions[index - 2]
             && snapshot == lhs
             && snapshot == dst
@@ -67,11 +66,10 @@ const DEAD_AFTER_SCAN: usize = 256;
 
 /// Fuse dead-result `IncDecLocal` immediately followed by unconditional `Jump`
 /// (standard `for ($k = 0; $k < $n; $k++)` back-edges) into `IncLocalJump`.
-pub(crate) fn fuse_inc_local_jump(function: &mut Function) {
-    let boundaries = block_boundaries(function);
+pub(super) fn fuse_inc_local_jump(function: &mut Function, boundaries: &BlockBoundaries) {
     let locals = function.locals.len();
     for index in 0..function.instructions.len().saturating_sub(1) {
-        if boundaries.contains(&(index + 1)) {
+        if boundaries.contains(index + 1) {
             continue;
         }
         let Instruction::IncDecLocal { mode, dst, local } = function.instructions[index] else {
@@ -351,10 +349,9 @@ fn dead_after_from(
 }
 
 /// Consume a comparison result immediately instead of storing a temporary bool.
-pub(crate) fn fuse_integer_branches(function: &mut Function) {
-    let boundaries = block_boundaries(function);
+pub(super) fn fuse_integer_branches(function: &mut Function, boundaries: &BlockBoundaries) {
     for index in 1..function.instructions.len() {
-        if boundaries.contains(&index) {
+        if boundaries.contains(index) {
             continue;
         }
         let (condition, target, when) = match function.instructions[index] {
