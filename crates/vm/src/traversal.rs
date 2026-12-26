@@ -45,20 +45,24 @@ impl Traversal for Cursor {
         context: &'a mut dyn Context,
         operation: IteratorStep,
     ) -> StepFuture<'a> {
-        match self {
-            Self::Php(object) => StepFuture::Pending(context.call_protocol_method(
-                object.clone(),
-                match operation {
-                    IteratorStep::Rewind => "rewind",
-                    IteratorStep::Advance => "next",
-                    IteratorStep::Valid => "valid",
-                    IteratorStep::Current => "current",
-                    IteratorStep::Key => "key",
-                },
-                Vec::new(),
-            )),
-            Self::Native(iterator) => step_native_cursor(iterator.as_mut(), context, operation),
-        }
+        let object = match self {
+            Self::Php(object) => object.clone(),
+            Self::Native(iterator) => match iterator.by_method(operation) {
+                Some(object) => object,
+                None => return step_native_cursor(iterator.as_mut(), context, operation),
+            },
+        };
+        StepFuture::Pending(context.call_protocol_method(
+            object,
+            match operation {
+                IteratorStep::Rewind => "rewind",
+                IteratorStep::Advance => "next",
+                IteratorStep::Valid => "valid",
+                IteratorStep::Current => "current",
+                IteratorStep::Key => "key",
+            },
+            Vec::new(),
+        ))
     }
 }
 

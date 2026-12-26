@@ -8,6 +8,7 @@
 
 mod append;
 pub(crate) mod cache;
+mod cursor;
 mod filter;
 mod limit;
 mod methods;

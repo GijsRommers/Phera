@@ -21,7 +21,7 @@ pub(super) struct Limit {
 }
 
 impl Limit {
-    fn beyond(self, position: i64) -> bool {
+    pub(super) fn beyond(self, position: i64) -> bool {
         self.length
             .is_some_and(|length| position.saturating_sub(self.start) >= length)
     }

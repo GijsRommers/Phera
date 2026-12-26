@@ -100,6 +100,12 @@ pub trait NativeIterator {
         Box::pin(async { Ok(()) })
     }
 
+    /// The object whose PHP method of that name does this step, for a cursor
+    /// that only has [`Self::next_entry`] to add to those methods.
+    fn by_method(&mut self, _operation: IteratorStep) -> Option<Rc<Object>> {
+        None
+    }
+
     /// Read a foreach entry synchronously, advancing first after the first successful read.
     /// Returning None leaves the cursor untouched so the VM can run the ordinary steps.
     fn next_entry(&mut self, _with_key: bool) -> Option<(Value, Option<Value>)> {
