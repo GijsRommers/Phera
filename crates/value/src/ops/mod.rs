@@ -30,6 +30,24 @@ pub(crate) fn deref_clone(v: &Value) -> Value {
     }
 }
 
+/// The VM normally passes direct operands. Only the reference path
+/// needs owned values to release cell borrows before conversion.
+#[inline]
+fn with_operands<T>(a: &Value, b: &Value, op: impl FnOnce(&Value, &Value) -> T) -> T {
+    #[cold]
+    fn referenced<T>(a: &Value, b: &Value, op: impl FnOnce(&Value, &Value) -> T) -> T {
+        let a = deref_clone(a);
+        let b = deref_clone(b);
+        op(&a, &b)
+    }
+
+    if a.is_reference() || b.is_reference() {
+        referenced(a, b, op)
+    } else {
+        op(a, b)
+    }
+}
+
 /// `zend_binop_error`: PHP's TypeError for mismatched operand types.
 pub fn binop_type_error(sigil: &str, a: &Value, b: &Value) -> OpError {
     OpError::type_error(format!(
@@ -196,6 +214,90 @@ mod tests {
                 assert!(d.entries.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn concatenating_integers_preserves_signs_and_full_width() {
+        let mut d = NoDiagnostics;
+        for left in [i64::MIN, -1, 0, 9, 10, i64::MAX] {
+            for right in [i64::MIN, -10, 0, 1, i64::MAX] {
+                assert_eq!(
+                    concat(&Value::Int(left), &Value::Int(right), &mut d),
+                    Ok(Value::from(format!("{left}{right}")))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_bitwise_or_keeps_the_longer_string_suffix() {
+        let mut d = NoDiagnostics;
+        for len in [0, 1, 2, 37, 38, 39, 64] {
+            let short = Value::from(vec![0xf0; len]);
+            let long = r(Value::from(vec![0x33; len + 1]));
+            let mut or = vec![0xf3; len];
+            or.push(0x33);
+            for (a, b) in [(&short, &long), (&long, &short)] {
+                assert_eq!(bitwise_and(a, b, &mut d), Ok(Value::from(vec![0x30; len])));
+                assert_eq!(bitwise_xor(a, b, &mut d), Ok(Value::from(vec![0xc3; len])));
+                assert_eq!(bitwise_or(a, b, &mut d), Ok(Value::from(or.as_slice())));
+            }
+            assert_eq!(
+                bitwise_not(&short, &mut d),
+                Ok(Value::from(vec![0x0f; len]))
+            );
+            assert_eq!(
+                bitwise_not(&long, &mut d),
+                Ok(Value::from(vec![0xcc; len + 1]))
+            );
+        }
+    }
+
+    #[test]
+    fn bitwise_interning_depends_on_operand_lengths() {
+        let mut d = NoDiagnostics;
+        let byte = Value::from("a");
+        let pair = Value::from("bc");
+        let empty = Value::from("");
+        assert!(matches!(
+            bitwise_not(&byte, &mut d),
+            Ok(Value::InternedStr(_))
+        ));
+        assert!(matches!(bitwise_not(&empty, &mut d), Ok(Value::String(_))));
+        for op in [bitwise_and, bitwise_or, bitwise_xor] {
+            assert!(matches!(
+                op(&byte, &byte, &mut d),
+                Ok(Value::InternedStr(_))
+            ));
+            assert!(matches!(op(&byte, &pair, &mut d), Ok(Value::String(_))));
+            assert!(matches!(op(&byte, &empty, &mut d), Ok(Value::String(_))));
+        }
+    }
+
+    #[test]
+    fn bitwise_conversion_snapshots_references_before_warnings() {
+        struct ChangeRight(Value);
+        impl Diagnostics for ChangeRight {
+            fn warning(&mut self, _: String) {
+                let Value::Reference(cell) = &self.0 else {
+                    unreachable!()
+                };
+                *cell.borrow_mut() = Value::Int(1);
+            }
+            fn notice(&mut self, _: String) {
+                unreachable!()
+            }
+            fn deprecated(&mut self, _: String) {
+                unreachable!()
+            }
+        }
+
+        let left = Value::from("12x");
+        let right = r(Value::Int(3));
+        let mut d = ChangeRight(right.clone());
+        assert_eq!(shift_left(&left, &right, &mut d), Ok(Value::Int(96)));
+        assert_eq!(*right.deref(), Value::Int(1));
+        assert_eq!(bitwise_or(&left, &right, &mut d), Ok(Value::Int(13)));
     }
 
     #[test]

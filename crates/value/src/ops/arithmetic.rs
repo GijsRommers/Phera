@@ -2,7 +2,7 @@
 
 use crate::convert::NumVal;
 use crate::error::{Diagnostics, ErrorKind, OpError};
-use crate::ops::{deref_clone, signed_mul, to_number2, try_get_long2};
+use crate::ops::{signed_mul, to_number2, try_get_long2, with_operands};
 use crate::value::Value;
 
 /// `zend_operators.c`'s conversion-then-retry: one of the pair converts, so
@@ -203,24 +203,6 @@ fn pow_fast(
             };
             pow_fast(&fa(na), &fa(nb), sigil, diag)
         }
-    }
-}
-
-/// The VM normally passes direct operands. Only the reference path
-/// needs owned values to release cell borrows before conversion.
-#[inline]
-fn with_operands<T>(a: &Value, b: &Value, op: impl FnOnce(&Value, &Value) -> T) -> T {
-    #[cold]
-    fn referenced<T>(a: &Value, b: &Value, op: impl FnOnce(&Value, &Value) -> T) -> T {
-        let a = deref_clone(a);
-        let b = deref_clone(b);
-        op(&a, &b)
-    }
-
-    if a.is_reference() || b.is_reference() {
-        referenced(a, b, op)
-    } else {
-        op(a, b)
     }
 }
 
