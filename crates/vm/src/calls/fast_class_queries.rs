@@ -138,9 +138,8 @@ impl ClassTable {
                     _ => RelationQuery::IsSubclassOf,
                 };
                 // `allow_string` matters only for a class name.
-                let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
-                let class = self.for_object(object);
-                Value::Bool(relation_holds(self, query, class, target))
+                let class = self.borrow_for_object(object);
+                Value::Bool(relation_holds(self, query, class, target.as_str_bytes()?)?)
             }
             _ => return None,
         })
@@ -188,9 +187,9 @@ impl ClassTable {
                     _ => return None,
                 };
                 let class = self.loaded_name(name)?;
-                let target = std::str::from_utf8(target.as_str_bytes()?).ok()?;
+                let target = target.as_str_bytes()?;
                 Some(Value::Bool(
-                    allowed && relation_holds(self, query, Some(class.clone()), target),
+                    allowed && relation_holds(self, query, Some(class), target)?,
                 ))
             }
             (
@@ -200,8 +199,7 @@ impl ClassTable {
                 | ClassFunction::EnumExists,
                 [Some(name)] | [Some(name), Some(Value::Boolean(_))],
             ) => {
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let Some(class) = self.get_ref(name) else {
+                let Some(class) = self.named_or_absent(name.as_str_bytes()?).ok()? else {
                     return matches!(args, [_, Some(Value::Boolean(Flag::False))])
                         .then_some(Value::Bool(false));
                 };
@@ -238,7 +236,7 @@ impl ClassTable {
     }
 
     fn loaded_name(&self, name: &Value) -> Option<&Rc<Class>> {
-        self.get_ref(std::str::from_utf8(name.as_str_bytes()?).ok()?)
+        self.named(name.as_str_bytes()?)
     }
 
     /// Only classes already present in the request. A miss may autoload a

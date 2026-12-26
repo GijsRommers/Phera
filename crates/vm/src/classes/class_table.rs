@@ -4,13 +4,13 @@ use std::{
     cell::Cell,
     num::NonZeroU32,
     rc::{Rc, Weak},
+    str::Utf8Error,
 };
-
-use foldhash::HashMap;
 
 use phera_extension_api::reflection::ReflectorKind;
 use phera_value::{Object, ObjectIds, Value};
 
+use super::class_names::{ClassNames, NameHash, same_name};
 use super::method_table::MethodTable;
 use super::operations::ClassOperations;
 use super::{Class, class::ClassOrigin};
@@ -43,7 +43,8 @@ impl ClassIndex {
 pub(crate) struct ClassDefinitions {
     /// Preserve registration/declaration order for get_declared_classes.
     pub(crate) order: Vec<String>,
-    pub(crate) entries: HashMap<String, Rc<Class>>,
+    /// The number each class name stands for.
+    names: ClassNames<u32>,
     /// Every class, by number.
     numbered: Vec<Rc<Class>>,
     closure: Option<ClassIndex>,
@@ -59,12 +60,8 @@ impl ClassDefinitions {
     /// Numbers the registered classes by name key (see `by_key`). The
     /// worker's built-ins are registered once, and this runs after them.
     pub(crate) fn number_keys(&mut self) {
-        let names: Vec<(&String, u32)> = self
-            .entries
-            .iter()
-            .map(|(name, class)| (name, class.index.0))
-            .collect();
-        let keys = phera_bytecode::name_keys::keys(names.iter().map(|(name, _)| name.as_str()));
+        let names: Vec<(&str, u32)> = self.names.iter().collect();
+        let keys = phera_bytecode::name_keys::keys(names.iter().map(|(name, _)| *name));
         for ((_, number), key) in names.iter().zip(keys.iter()) {
             let slot = key.0 as usize;
             if self.by_key.len() <= slot {
@@ -72,10 +69,9 @@ impl ClassDefinitions {
             }
             self.by_key[slot] = number + 1;
         }
-        for (slot, kind) in self.reflectors.iter_mut().zip(ReflectorKind::ALL) {
-            *slot = self
-                .entries
-                .get(&kind.class_name().to_ascii_lowercase())
+        for (slot, kind) in ReflectorKind::ALL.into_iter().enumerate() {
+            self.reflectors[slot] = self
+                .named(kind.class_name().as_bytes())
                 .filter(|class| {
                     let layout = class.layout.as_ref();
                     let keys = layout.map_or(&[][..], |layout| layout.keys());
@@ -92,14 +88,22 @@ impl ClassDefinitions {
         self.numbered.get(number as usize)
     }
 
+    /// The class `name` stands for, in any case.
+    pub(super) fn named(&self, name: &[u8]) -> Option<&Rc<Class>> {
+        self.find(NameHash::of(name), name)
+    }
+
+    fn find(&self, hash: NameHash, name: &[u8]) -> Option<&Rc<Class>> {
+        self.numbered.get(self.names.get(hash, name)? as usize)
+    }
+
     /// The number the next registered class gets.
     pub(crate) fn next_index(&self) -> ClassIndex {
         ClassIndex(self.numbered.len() as u32)
     }
 
-    /// Register a class made with [`ClassTable::next_index`] under its
-    /// lowercased name.
-    pub(crate) fn insert(&mut self, lowercase_name: String, class: Rc<Class>) {
+    /// Register a class made with [`ClassTable::next_index`] under its name.
+    pub(crate) fn insert(&mut self, name: &str, class: Rc<Class>) {
         self.has_property_views |= class
             .hooks
             .as_ref()
@@ -107,8 +111,8 @@ impl ClassDefinitions {
         if class.origin == ClassOrigin::Closure {
             self.closure = Some(class.index);
         }
-        self.numbered.push(class.clone());
-        self.entries.insert(lowercase_name, class);
+        self.names.insert(name, class.index.0);
+        self.numbered.push(class);
     }
 }
 
@@ -323,23 +327,24 @@ impl ClassTable {
         None
     }
 
-    /// The class a lowercased name means in this request, from a string a
-    /// script built or a declaration names.
-    fn find(&self, lowercase: &str) -> Option<&Rc<Class>> {
+    /// The class a name means in this request, from a string a script built
+    /// or a declaration names.
+    fn find(&self, name: &[u8]) -> Option<&Rc<Class>> {
+        let hash = NameHash::of(name);
         if let Some(found) = self
             .worker
-            .key_of(lowercase)
+            .key_of(hash, name)
             .and_then(|key| self.declared_by_key(key))
         {
             return Some(found);
         }
-        if let Some(found) = self.native.definitions().entries.get(lowercase) {
+        if let Some(found) = self.native.definitions().find(hash, name) {
             return Some(found);
         }
         let (_, _, number) = self
             .aliases
             .iter()
-            .find(|(alias, _, _)| &**alias == lowercase)?;
+            .find(|(alias, _, _)| same_name(alias.as_bytes(), name))?;
         self.by_number(*number)
     }
 
@@ -412,7 +417,7 @@ impl ClassTable {
     }
 
     pub(crate) fn alias(&mut self, name: String, class: Rc<Class>) -> bool {
-        if self.get_lowercase(&name).is_some() {
+        if self.get_unqualified(name.as_bytes()).is_some() {
             return false;
         }
         let alias_index = self.aliases.len() as u32;
@@ -489,16 +494,26 @@ impl ClassTable {
         native.numbered.get(index.0 as usize).cloned()
     }
 
-    pub(crate) fn get_lowercase(&self, name: &str) -> Option<&Rc<Class>> {
+    /// The class with this name, written without a leading `\`, in any case.
+    pub(crate) fn get_unqualified(&self, name: &[u8]) -> Option<&Rc<Class>> {
         let found = self.find(name);
+        // Recording runs while a class is linked, not on a reuse.
+        if self.linking.is_some() {
+            self.record_lookup(name, found);
+        }
+        found
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_lookup(&self, name: &[u8], found: Option<&Rc<Class>>) {
         if let Ok(mut recording) = self.recording.try_borrow_mut()
             && let Some(recorded) = recording.as_mut()
         {
-            // Recording runs while a class is linked, not on a reuse.
-            let key = phera_bytecode::name_keys::key(name);
+            let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+            let key = phera_bytecode::name_keys::key(&name);
             recorded.push((key, found.map(|class| class.index.0)));
         }
-        found
     }
 
     /// Class identifiers ignore case, including names produced by dynamic expressions.
@@ -508,19 +523,21 @@ impl ClassTable {
 
     /// Borrowed lookup matching [`Self::get`], avoiding an `Rc::clone` on fast paths.
     pub(crate) fn get_ref(&self, name: &str) -> Option<&Rc<Class>> {
-        let name = name.strip_prefix('\\').unwrap_or(name);
-        if !name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-            return self.get_lowercase(name);
+        self.named(name.as_bytes())
+    }
+
+    /// The class the bytes of a PHP string name.
+    pub(crate) fn named(&self, name: &[u8]) -> Option<&Rc<Class>> {
+        self.get_unqualified(name.strip_prefix(b"\\").unwrap_or(name))
+    }
+
+    /// [`Self::named`], or `Err` for a name only the general lookup can
+    /// tell: it reads bytes that are not UTF-8 as replacement characters.
+    pub(crate) fn named_or_absent(&self, name: &[u8]) -> Result<Option<&Rc<Class>>, Utf8Error> {
+        match self.named(name) {
+            Some(class) => Ok(Some(class)),
+            None => std::str::from_utf8(name).map(|_| None),
         }
-        let mut buffer = [0; 64];
-        if let Some(bytes) = buffer.get_mut(..name.len()) {
-            bytes.copy_from_slice(name.as_bytes());
-            bytes.make_ascii_lowercase();
-            if let Ok(name) = std::str::from_utf8(bytes) {
-                return self.get_lowercase(name);
-            }
-        }
-        self.get_lowercase(&name.to_ascii_lowercase())
     }
 
     /// A new object of a built-in reflector class, with a value for each of

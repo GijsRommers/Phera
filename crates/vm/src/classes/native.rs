@@ -17,7 +17,7 @@ impl ClassDefinitions {
         table.order.push("stdClass".into());
         let index = table.next_index();
         table.insert(
-            "stdclass".into(),
+            "stdClass",
             Rc::new_cyclic(|identity| Class {
                 index,
                 hooks: None,
@@ -253,7 +253,7 @@ impl ClassDefinitions {
             let layout = super::class::property_layout(&defaults);
             let property_template = super::class::property_template(&defaults, layout.as_ref());
             table.insert(
-                entry.name.to_ascii_lowercase(),
+                entry.name,
                 Rc::new_cyclic(|identity| Class {
                     index,
                     property_access: hooks.as_ref().and_then(|hooks| hooks.property_access),
@@ -320,7 +320,7 @@ impl ClassDefinitions {
     }
 
     fn get(&self, name: &str) -> Option<Rc<Class>> {
-        self.entries.get(&name.to_ascii_lowercase()).cloned()
+        self.named(name.as_bytes()).cloned()
     }
 }
 

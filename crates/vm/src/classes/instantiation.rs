@@ -82,7 +82,7 @@ impl Vm {
     }
 
     /// Mirrors named allocation after lookup; visibility and abstract checks stay shared.
-    fn new_linked_object(&mut self, class: Rc<super::Class>) -> Result<(), NativeError> {
+    pub(crate) fn new_linked_object(&mut self, class: Rc<super::Class>) -> Result<(), NativeError> {
         if class.origin == crate::classes::class::ClassOrigin::Closure {
             return Err(NativeError::error(
                 "Instantiation of class Closure is not allowed",

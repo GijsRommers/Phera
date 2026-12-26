@@ -486,8 +486,8 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         self.reflection?.named_method(class, name).cloned()
     }
 
-    fn class_info(&self, name: &str) -> Option<Rc<phera_extension_api::reflection::ClassInfo>> {
-        self.reflection?.info(self.classes.get_ref(name)?.index)
+    fn class_info(&self, name: &[u8]) -> Option<Rc<phera_extension_api::reflection::ClassInfo>> {
+        self.reflection?.info(self.classes.named(name)?.index)
     }
 
     fn construct_plain(

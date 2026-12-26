@@ -89,15 +89,9 @@ impl Machine<'_> {
             Value::Object(object) => object.class.as_any().downcast_ref::<Class>()?,
             Value::InternedStr(class_name) => match self.context_class_named(class_name) {
                 Some(class) => class,
-                None => {
-                    let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
-                    self.classes.get_ref(class_name)?.as_ref()
-                }
+                None => self.classes.named(class_name.as_bytes())?.as_ref(),
             },
-            Value::String(class_name) => {
-                let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
-                self.classes.get_ref(class_name)?.as_ref()
-            }
+            Value::String(class_name) => self.classes.named(class_name.as_bytes())?.as_ref(),
             _ => return None,
         };
         let prop_key = self.code.unit_prop_key(function, name);
@@ -215,16 +209,10 @@ impl Machine<'_> {
                     });
                 match own {
                     Some(class) => class,
-                    None => {
-                        let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
-                        self.classes.get_ref(class_name)?.as_ref()
-                    }
+                    None => self.classes.named(class_name.as_bytes())?.as_ref(),
                 }
             }
-            Value::String(class_name) => {
-                let class_name = std::str::from_utf8(class_name.as_bytes()).ok()?;
-                self.classes.get_ref(class_name)?.as_ref()
-            }
+            Value::String(class_name) => self.classes.named(class_name.as_bytes())?.as_ref(),
             _ => return None,
         };
         let prop_key = self.code.unit_prop_key(function, name);

@@ -248,7 +248,7 @@ impl Vm {
         for name in self.classes.names() {
             if self
                 .classes
-                .get_lowercase(&name.to_ascii_lowercase())
+                .get_unqualified(name.as_bytes())
                 .is_some_and(|class| match function {
                     ClassFunction::DeclaredInterfaces => class.kind == ClassKind::Interface,
                     ClassFunction::DeclaredTraits => class.kind == ClassKind::Trait,

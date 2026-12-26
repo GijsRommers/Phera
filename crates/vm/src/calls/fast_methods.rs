@@ -2322,24 +2322,14 @@ impl Machine<'_> {
                 Some(class) => class,
                 None => return Step::Slow,
             },
-            [Some(Value::InternedStr(name))] => {
-                let Ok(name) = std::str::from_utf8(name.as_bytes()) else {
-                    return Step::Slow;
-                };
-                match self.classes.get_ref(name) {
-                    Some(class) => class.as_ref(),
-                    None => return Step::Slow,
-                }
-            }
-            [Some(Value::String(name))] => {
-                let Ok(name) = std::str::from_utf8(name.as_bytes()) else {
-                    return Step::Slow;
-                };
-                match self.classes.get_ref(name) {
-                    Some(class) => class.as_ref(),
-                    None => return Step::Slow,
-                }
-            }
+            [Some(Value::InternedStr(name))] => match self.classes.named(name.as_bytes()) {
+                Some(class) => class.as_ref(),
+                None => return Step::Slow,
+            },
+            [Some(Value::String(name))] => match self.classes.named(name.as_bytes()) {
+                Some(class) => class.as_ref(),
+                None => return Step::Slow,
+            },
             _ => return Step::Slow,
         };
         let Some(method) = class_ref.methods.get(method_lower) else {

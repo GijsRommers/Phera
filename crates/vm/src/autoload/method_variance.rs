@@ -182,8 +182,8 @@ impl Vm {
                     .all(|name| self.classes.get(name).is_some())
                 && let Some((unit_first, declaration)) = pending.class.declaration
             {
-                let key = pending.class.name.to_ascii_lowercase();
-                if self.classes.get_lowercase(&key).is_none() {
+                let name = pending.class.name.as_bytes();
+                if self.classes.get_unqualified(name).is_none() {
                     self.link_new_class(&pending.unit, unit_first, declaration)?;
                     work.pop();
                     continue;

@@ -63,7 +63,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 let [Some(target @ Value::Object(object))] = args else {
                     return None;
                 };
-                let info = env.class_info(object.class.name())?;
+                let info = env.class_info(object.class.name().as_bytes())?;
                 let this = this.filter(|this| this.native.try_borrow_mut().is_ok())?;
                 bind_class(this, target, info).ok()
             })]
@@ -84,7 +84,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             let [Some(target)] = args else {
                 return None;
             };
-            let info = env.class_info(&target_class(target).ok()?)?;
+            let info = env.class_info(target_name(target)?)?;
             let object = this?;
             if object.class.name() != "ReflectionClass" {
                 return None;
@@ -443,6 +443,14 @@ pub(crate) async fn load_target_class(
 }
 
 /// Borrow the class name while resolving `new ReflectionEnumUnitCase(Status::class, 'Ready')`.
+/// The bytes of [`target_class`]'s answer.
+pub(crate) fn target_name(value: &Value) -> Option<&[u8]> {
+    match value {
+        Value::Object(object) => Some(object.class.name().as_bytes()),
+        name => name.as_str_bytes(),
+    }
+}
+
 pub(crate) fn target_class(value: &Value) -> Result<Cow<'_, str>, NativeError> {
     match value {
         Value::Object(object) => Ok(Cow::Borrowed(object.class.name())),
@@ -465,7 +473,7 @@ pub(crate) fn quiet_class(
     env: &mut dyn phera_extension_api::MethodEnv,
     name: &str,
 ) -> Option<Value> {
-    let info = env.class_info(name)?;
+    let info = env.class_info(name.as_bytes())?;
     let name = info.name_value.clone();
     crate::quiet_reflector(
         env,

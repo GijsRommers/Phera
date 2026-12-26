@@ -79,16 +79,18 @@ impl Machine<'_> {
                 let Some(Some(rhs)) = operand.as_deref() else {
                     return Step::Slow;
                 };
-                let Some(name) = rhs.as_str_bytes().and_then(|b| std::str::from_utf8(b).ok())
-                else {
+                let Some(name) = rhs.as_str_bytes() else {
                     return Step::Slow;
                 };
                 let answer = match self.registers.slot_at(base + src.index()).as_deref() {
                     Some(Some(Value::Object(obj))) => {
-                        self.classes.borrow_for_object(obj).is_some_and(|class| {
+                        let Ok(target) = self.classes.named_or_absent(name) else {
+                            return Step::Slow;
+                        };
+                        target.is_some_and(|target| {
                             self.classes
-                                .get_ref(name)
-                                .is_some_and(|target| class.derives_from_index(target.index))
+                                .borrow_for_object(obj)
+                                .is_some_and(|class| class.derives_from_index(target.index))
                         })
                     }
                     Some(Some(Value::Reference(_))) | Some(None) | None => return Step::Slow,
