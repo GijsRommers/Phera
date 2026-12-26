@@ -66,27 +66,37 @@ pub(super) fn valid(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeR
 pub(super) fn on_rewind(
     context: &mut dyn Context,
     this: Option<Rc<Object>>,
-    _: Vec<Value>,
+    arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
-    Box::pin(async move {
-        let object = receiver(this.as_ref())?;
-        rewind(context, object).await?;
-        fetch(context, object).await?;
-        Ok(Value::Null)
-    })
+    super::forward_step(
+        context,
+        this,
+        "IteratorIterator->rewind",
+        arguments,
+        async |context, object| {
+            rewind(context, object).await?;
+            fetch(context, object).await?;
+            Ok(Value::Null)
+        },
+    )
 }
 
 pub(super) fn on_next(
     context: &mut dyn Context,
     this: Option<Rc<Object>>,
-    _: Vec<Value>,
+    arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
-    Box::pin(async move {
-        let object = receiver(this.as_ref())?;
-        next(context, object).await?;
-        fetch(context, object).await?;
-        Ok(Value::Null)
-    })
+    super::forward_step(
+        context,
+        this,
+        "IteratorIterator->next",
+        arguments,
+        async |context, object| {
+            next(context, object).await?;
+            fetch(context, object).await?;
+            Ok(Value::Null)
+        },
+    )
 }
 
 pub(super) fn infinite_next(

@@ -19,7 +19,7 @@ pub(crate) use registration::register;
 use std::rc::Rc;
 
 use phera_extension_api::{
-    Context, NativeError, NativeResult, Object, Value,
+    Context, LocalFuture, NativeError, NativeResult, Object, Value,
     traversal::{self, IteratorStep, Traversal},
 };
 
@@ -35,6 +35,25 @@ struct Wrapper {
     cache: Option<cache::Cache>,
     append: Option<append::Append>,
     regex: Option<regex::Regex>,
+}
+
+/// Keep the forwarding method visible while its inner iterator runs. A
+/// callback can capture a trace even when it returns normally. Native
+/// entry advances that cannot call PHP never come through here.
+fn forward_step<'a>(
+    context: &'a mut dyn Context,
+    this: Option<Rc<Object>>,
+    method: &'static str,
+    arguments: Vec<Value>,
+    step: impl AsyncFnOnce(&mut dyn Context, &Rc<Object>) -> NativeResult + 'a,
+) -> LocalFuture<'a, NativeResult> {
+    Box::pin(async move {
+        let object = crate::receiver(this.as_ref())?;
+        context.push_callback_frame(method, this.clone(), arguments);
+        let result = step(context, object).await;
+        context.pop_callback_frame();
+        result
+    })
 }
 
 fn uninitialized() -> NativeError {
