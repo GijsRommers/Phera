@@ -106,10 +106,7 @@ impl Vm {
         {
             return Ok(());
         }
-        if self
-            .next_iterated(iterator, key, destination, end)
-            .await?
-        {
+        if self.next_iterated(iterator, key, destination, end).await? {
             return Ok(());
         }
         let mut state = self

@@ -38,7 +38,7 @@ impl Machine<'_> {
         if !object.class.is_traversable() {
             return Step::Slow;
         }
-        let Some(walk) = IteratorLoop::start(self.code, &object) else {
+        let Some(walk) = IteratorLoop::start((self.code, &*self.classes), &object) else {
             return Step::Slow;
         };
         let loops = self.stack.current_iterators_mut();
@@ -74,7 +74,7 @@ impl Machine<'_> {
         let Walked::Iterator(walk) = &mut state.walked else {
             return Step::Slow;
         };
-        let round = match walk.stage {
+        let mut round = match walk.stage {
             Stage::Body => Round::Call(IteratorMethod::Next),
             Stage::Calls(method) => Round::Call(method),
             Stage::Opens => Round::Open,
@@ -94,6 +94,14 @@ impl Machine<'_> {
                 round
             }
         };
+        // A short method needs no frame: its answer is there at once.
+        while enters
+            && let Round::Call(method) = round
+            && let Some(leaf) = walk.plan.leaf(method)
+            && let Some(answer) = self.leaf_answer(&walk.object, leaf)
+        {
+            round = walk.answer(method, answer, key.is_some());
+        }
         match round {
             Round::Call(method) => {
                 let Some(callee) = walk.plan.function(method).filter(|_| enters) else {
@@ -125,7 +133,7 @@ impl Machine<'_> {
                 }
                 Step::Done(position.ip)
             }
-            Round::Open => match walk.opened(self.code) {
+            Round::Open => match walk.opened((self.code, &*self.classes)) {
                 Some(opened) => {
                     *walk = opened;
                     Step::Done(position.ip - 1)

@@ -205,7 +205,19 @@ impl Machine<'_> {
     /// its callee; [`NamedTarget::Unknown`] anywhere else.
     #[inline(always)]
     fn named_target(&self, position: Position, symbol: SymbolId) -> NamedTarget {
-        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        self.named_target_at(position.frame.function, position.ip, symbol)
+    }
+
+    /// [`Self::named_target`] for the instruction before position `ip` of
+    /// `function`.
+    #[inline(always)]
+    pub(super) fn named_target_at(
+        &self,
+        function: FunctionIndex,
+        ip: usize,
+        symbol: SymbolId,
+    ) -> NamedTarget {
+        let (_, cache, facts) = self.code.function_parts(function);
         let Some(calls) = cache.named_calls() else {
             return NamedTarget::Unknown;
         };
@@ -214,7 +226,7 @@ impl Machine<'_> {
         };
         if link.per_site
             && !cache
-                .site_position(facts, position.ip)
+                .site_position(facts, ip)
                 .is_some_and(|at| calls.is_bound(at))
         {
             return NamedTarget::Unknown;

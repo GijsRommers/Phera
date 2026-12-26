@@ -303,9 +303,6 @@ impl Machine<'_> {
     /// takes `value`, which is no reference. `static` is the class of
     /// `$this`, or a static method's called class.
     fn returns_declared_class(&self, frame: Frame, value: &Value) -> bool {
-        let Some(declared) = self.code.function(frame.function).return_type else {
-            return false;
-        };
         if !value.is_object() {
             let mask = self.code.facts(frame.function).return_mask;
             return mask.is_some_and(|mask| self.accepts_callable(mask, value));
@@ -325,16 +322,30 @@ impl Machine<'_> {
         } else {
             None
         };
+        self.returns_class(frame.function, value, called)
+    }
+
+    /// Whether the type `function` declares takes `value`, an object, with
+    /// `called` for `static`.
+    pub(super) fn returns_class(
+        &self,
+        function: FunctionIndex,
+        value: &Value,
+        called: Option<crate::classes::ClassIndex>,
+    ) -> bool {
+        let Some(declared) = self.code.function(function).return_type else {
+            return false;
+        };
         crate::class_types::fast_class_type_matches_in(
             self.code,
             self.classes,
-            frame.function,
+            function,
             declared,
             value,
             called,
         ) || crate::types::closure_for_callable(
             value,
-            &self.code.unit(frame.function).types[declared.index()],
+            &self.code.unit(function).types[declared.index()],
         )
     }
 

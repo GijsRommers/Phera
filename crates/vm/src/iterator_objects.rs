@@ -22,9 +22,10 @@ use phera_value::{Object, Value, to_bool};
 
 use crate::Vm;
 use crate::calls::frame::{IteratorState, Walked};
-use crate::classes::Class;
+use crate::calls::leaf_methods::LeafMethod;
 use crate::classes::offsets::plain_engine_method;
 use crate::classes::operations::ClassOperations;
+use crate::classes::{Class, ClassTable};
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::traversal::aggregated;
 
@@ -74,13 +75,15 @@ impl IteratorMethod {
 /// the class.
 pub(crate) struct IteratorPlan {
     functions: [Option<FunctionIndex>; IteratorMethod::ALL.len()],
+    /// The same methods where they need no frame.
+    leaves: [Option<LeafMethod>; IteratorMethod::ALL.len()],
     first: IteratorMethod,
 }
 
 impl IteratorPlan {
     /// The plan of `class`; `None` when a native cursor walks its objects,
     /// or when none of its iterator methods is PHP code to enter.
-    fn of(code: &CodeTable, class: &Class) -> Option<Rc<Self>> {
+    fn of(code: &CodeTable, classes: &ClassTable, class: &Class) -> Option<Rc<Self>> {
         if class
             .hooks
             .as_ref()
@@ -102,16 +105,27 @@ impl IteratorPlan {
             }
             plain_engine_method(code, class.methods.get(method.key())?, 0)
         });
-        functions
-            .iter()
-            .any(Option::is_some)
-            .then(|| Rc::new(Self { functions, first }))
+        functions.iter().any(Option::is_some).then(|| {
+            let leaves =
+                functions.map(|function| LeafMethod::resolve(code, classes, function?, class));
+            Rc::new(Self {
+                functions,
+                leaves,
+                first,
+            })
+        })
     }
 
     /// The function of `method`, when the interpreter loop may enter it.
     #[inline(always)]
     pub(crate) fn function(&self, method: IteratorMethod) -> Option<FunctionIndex> {
         self.functions[method as usize]
+    }
+
+    /// The body of `method`, when it needs no frame.
+    #[inline(always)]
+    pub(crate) fn leaf(&self, method: IteratorMethod) -> Option<&LeafMethod> {
+        self.leaves[method as usize].as_ref()
     }
 }
 
@@ -167,11 +181,14 @@ impl IteratorLoop {
     /// A loop over `object` that has called nothing yet. `None` for an
     /// object that is not walked by calling PHP methods, and for one that is
     /// still to be initialized (a lazy object).
-    pub(crate) fn start(code: &CodeTable, object: &Rc<Object>) -> Option<Box<Self>> {
+    pub(crate) fn start(
+        (code, classes): (&CodeTable, &ClassTable),
+        object: &Rc<Object>,
+    ) -> Option<Box<Self>> {
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let plan = class
             .iterator_plan
-            .get_or_init(|| IteratorPlan::of(code, class))
+            .get_or_init(|| IteratorPlan::of(code, classes, class))
             .as_ref()?;
         if object.lazy().is_some() {
             return None;
@@ -187,12 +204,12 @@ impl IteratorLoop {
 
     /// The loop over what `getIterator()` returned, when that is an iterator
     /// with PHP methods itself.
-    pub(crate) fn opened(&self, code: &CodeTable) -> Option<Box<Self>> {
+    pub(crate) fn opened(&self, tables: (&CodeTable, &ClassTable)) -> Option<Box<Self>> {
         let returned = self.value.deref();
         let Value::Object(iterator) = &*returned else {
             return None;
         };
-        Self::start(code, iterator).filter(|walk| walk.plan.first == IteratorMethod::Rewind)
+        Self::start(tables, iterator).filter(|walk| walk.plan.first == IteratorMethod::Rewind)
     }
 
     /// What follows on `method`, which returned `result`.
@@ -330,7 +347,7 @@ impl Vm {
     /// Starts a loop over `object` when its iterator methods are PHP code.
     /// The first `IterNext` calls them.
     pub(crate) fn start_iterated(&mut self, iterator: IterId, object: &Rc<Object>) -> bool {
-        let Some(walk) = IteratorLoop::start(&self.code, object) else {
+        let Some(walk) = IteratorLoop::start((&self.code, &self.classes), object) else {
             return false;
         };
         self.call_stack
