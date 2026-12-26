@@ -27,6 +27,9 @@ impl Encoding {
     /// The encoding `$encoding` names, ignoring case and anything after a
     /// NUL. An unknown name warns and means UTF-8, as an empty one does.
     pub(super) fn resolve(context: &mut dyn NativeEnv, function: &str, name: &[u8]) -> Self {
+        if name.eq_ignore_ascii_case(b"UTF-8") {
+            return Self::Utf8;
+        }
         let end = name
             .iter()
             .position(|&byte| byte == 0)

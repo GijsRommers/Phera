@@ -90,7 +90,11 @@ fn encode(
         SubstituteEntities::Special => "htmlspecialchars",
         SubstituteEntities::All => "htmlentities",
     };
-    let string = args::bytes(arguments, 0);
+    let text = args::value(arguments, 0);
+    let Some(input) = text.str_ref() else {
+        return Ok(Value::from(""));
+    };
+    let string = input.as_bytes();
     let options = Options::from_flags(args::int(arguments, 1).unwrap_or(DEFAULT_FLAGS));
     // An empty string returns before the encoding is looked at, so an
     // unknown one does not warn.
@@ -111,26 +115,12 @@ fn encode(
         full = false;
     }
     let double_encode = args::bool(arguments, 3).unwrap_or(true);
-    if !full && !options.replace_disallowed && matches!(encoding, Encoding::Utf8) {
-        let mut clean = clean_prefix::<true>(string);
-        let rest = &string[clean..];
-        if std::str::from_utf8(rest).is_ok() {
-            // A non-ASCII byte can also have stopped the first scan. Once
-            // validated, it is safe to skip whole blocks of UTF-8 too.
-            if rest
-                .first_chunk::<16>()
-                .is_some_and(|block| !block.is_ascii())
-            {
-                clean += clean_prefix::<false>(rest);
-            }
-            return escape_text(
-                args::value(arguments, 0),
-                string,
-                clean,
-                options,
-                double_encode,
-            );
-        }
+    if !full
+        && !options.replace_disallowed
+        && matches!(encoding, Encoding::Utf8)
+        && input.text().is_utf8()
+    {
+        return escape_text(text, string, options, double_encode);
     }
     let table = full
         .then(|| self::entities::translation(options.document, options.document != Document::Xml1));
@@ -196,34 +186,45 @@ const SPECIAL: [u8; 256] = {
     special
 };
 
-/// Skip whole blocks without special bytes. Before UTF-8 validation, stop
-/// at non-ASCII too so the suffix starts on a character boundary.
-fn clean_prefix<const ASCII_ONLY: bool>(string: &[u8]) -> usize {
-    let (blocks, _) = string.as_chunks::<16>();
+const BLOCK: usize = 16;
+
+/// ASCII punctuation cannot be part of a multibyte UTF-8 character.
+/// Check every lane together so plain blocks can be copied as a run.
+fn clean_prefix(string: &[u8]) -> usize {
+    let (blocks, _) = string.as_chunks::<BLOCK>();
     let clean = blocks.iter().take_while(|block| {
-        block.iter().fold(true, |clean, &byte| {
-            clean
-                & (!ASCII_ONLY | byte.is_ascii())
-                & (byte != b'&')
-                & (byte != b'<')
-                & (byte != b'>')
-                & (byte != b'"')
-                & (byte != b'\'')
+        !block.iter().fold(false, |found, &b| {
+            found | (b == b'&') | (b == b'\'') | (b == b'<') | (b == b'>') | (b == b'"')
         })
     });
-    clean.count() * 16
+    clean.count() * BLOCK
+}
+
+/// Each input byte expands to at most six bytes. Write short strings in
+/// one pass and let PHP keep a short result inline.
+const SHORT_TEXT: usize = 64;
+
+fn escape_short(string: &[u8], clean: usize, options: Options) -> Value {
+    let mut buffer = [0; SHORT_TEXT * 6];
+    buffer[..clean].copy_from_slice(&string[..clean]);
+    let mut used = clean;
+    for &byte in &string[clean..] {
+        let out = &mut buffer[used..];
+        if let Some(entity) = escape(byte, options) {
+            out[..entity.len()].copy_from_slice(entity);
+            used += entity.len();
+        } else {
+            out[0] = byte;
+            used += 1;
+        }
+    }
+    Value::from(&buffer[..used])
 }
 
 /// `htmlspecialchars` of `string`, the bytes of `text`, when it is valid in
 /// its encoding: the text between two special characters is copied whole,
 /// and a text without any is returned as it is.
-fn escape_text(
-    text: &Value,
-    string: &[u8],
-    clean: usize,
-    options: Options,
-    double_encode: bool,
-) -> NativeResult {
+fn escape_text(text: &Value, string: &[u8], options: Options, double_encode: bool) -> NativeResult {
     let mut wanted = 1;
     for (quote, class) in [(b'"', 2), (b'\'', 4)] {
         if options.quotes.includes(quote) {
@@ -232,34 +233,43 @@ fn escape_text(
     }
     let mut result = Vec::new();
     let mut copied = 0;
-    for (at, &byte) in (clean..).zip(&string[clean..]) {
-        if SPECIAL[usize::from(byte)] & wanted == 0 {
-            continue;
+    let mut start = clean_prefix(string);
+    while start < string.len() {
+        let end = (start + BLOCK).min(string.len());
+        for (at, &byte) in (start..).zip(&string[start..end]) {
+            if SPECIAL[usize::from(byte)] & wanted == 0 {
+                continue;
+            }
+            if byte == b'&'
+                && !double_encode
+                && entity_at(&string[at..]).is_some_and(|entity| is_valid_entity(entity, options))
+            {
+                // The rest of the entity has no special character.
+                continue;
+            }
+            if result.capacity() == 0 {
+                if double_encode && string.len() <= SHORT_TEXT {
+                    return Ok(escape_short(string, at, options));
+                }
+                result = buffer(string.len().saturating_add(32))?;
+            }
+            // A growing Vec may have spare capacity past the PHP size limit.
+            let additional = at - copied + 6;
+            if result.len().saturating_add(additional)
+                > result.capacity().min(super::MAX_STRING_BYTES)
+            {
+                let length = with_entity(byte, options.document, |entity| entity.len());
+                super::reserve(&mut result, at - copied + length)?;
+            }
+            if copied != at {
+                result.extend_from_slice(&string[copied..at]);
+            }
+            with_entity(byte, options.document, |entity| {
+                result.extend_from_slice(entity)
+            });
+            copied = at + 1;
         }
-        if byte == b'&'
-            && !double_encode
-            && entity_at(&string[at..]).is_some_and(|entity| is_valid_entity(entity, options))
-        {
-            // The rest of the entity has no special character.
-            continue;
-        }
-        let Some(entity) = escape(byte, options) else {
-            continue;
-        };
-        if result.capacity() == 0 {
-            result = buffer(string.len().saturating_add(32))?;
-        }
-        // A growing Vec may have spare capacity past the PHP size limit.
-        let additional = at - copied + entity.len();
-        if result.len().saturating_add(additional) > result.capacity().min(super::MAX_STRING_BYTES)
-        {
-            super::reserve(&mut result, additional)?;
-        }
-        if copied != at {
-            result.extend_from_slice(&string[copied..at]);
-        }
-        result.extend_from_slice(entity);
-        copied = at + 1;
+        start = end + clean_prefix(&string[end..]);
     }
     if copied == 0 {
         return Ok(text.clone());
@@ -269,20 +279,24 @@ fn escape_text(
     Ok(Value::from(result))
 }
 
-/// The entity a special character becomes, if it is one. HTML 4.01 has no
-/// `&apos;`, so PHP writes the apostrophe as a number there.
 fn escape(byte: u8, options: Options) -> Option<&'static [u8]> {
+    let class = SPECIAL[usize::from(byte)];
+    (class == 1 || (class != 0 && options.quotes.includes(byte)))
+        .then(|| with_entity(byte, options.document, |entity| entity))
+}
+
+/// Keep each fixed-size write visible to the compiler. HTML 4.01 has no
+/// `&apos;`, so PHP writes the apostrophe as a number there.
+#[inline]
+fn with_entity<T>(byte: u8, document: Document, write: impl FnOnce(&'static [u8]) -> T) -> T {
     match byte {
-        b'&' => Some(b"&amp;"),
-        b'<' => Some(b"&lt;"),
-        b'>' => Some(b"&gt;"),
-        b'"' if options.quotes.includes(byte) => Some(b"&quot;"),
-        b'\'' if options.quotes.includes(byte) => Some(if options.document == Document::Html401 {
-            b"&#039;"
-        } else {
-            b"&apos;"
-        }),
-        _ => None,
+        b'&' => write(b"&amp;"),
+        b'<' => write(b"&lt;"),
+        b'>' => write(b"&gt;"),
+        b'"' => write(b"&quot;"),
+        b'\'' if document == Document::Html401 => write(b"&#039;"),
+        b'\'' => write(b"&apos;"),
+        _ => unreachable!("not a special byte"),
     }
 }
 
