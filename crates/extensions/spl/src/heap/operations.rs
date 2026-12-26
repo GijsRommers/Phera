@@ -67,12 +67,12 @@ pub(super) fn insert_direct(object: &Object, args: &[Option<Value>]) -> Option<V
     let reverse = native_order(object)?;
     let entry = match args {
         [Some(value)] if sift::direct_weight(value) => Entry {
-            data: value.clone(),
+            data: value.duplicate(),
             priority: None,
         },
         [Some(data), Some(priority)] if sift::direct_weight(priority) => Entry {
-            data: data.deref().clone(),
-            priority: Some(priority.clone()),
+            data: data.deref().duplicate(),
+            priority: Some(priority.duplicate()),
         },
         _ => return None,
     };

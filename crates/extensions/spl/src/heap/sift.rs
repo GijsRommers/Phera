@@ -84,16 +84,22 @@ impl Change {
         let change = match self {
             Self::Insert(entry) => {
                 let position = heap.items.len();
-                heap.integer_weights += usize::from(matches!(entry.weight(), Value::Int(_)));
-                heap.string_weights += usize::from(entry.weight().as_str_bytes().is_some());
+                match entry.weight() {
+                    Value::Int(_) => {}
+                    Value::String(_) | Value::InternedStr(_) => heap.string_weights += 1,
+                    _ => heap.other_weights += 1,
+                }
                 heap.items.push(entry);
                 (Sift::Up(position), None)
             }
             Self::Remove if heap.items.is_empty() => return Ok((Sift::Complete, None)),
             Self::Remove => {
                 let removed = heap.items.swap_remove(0);
-                heap.integer_weights -= usize::from(matches!(removed.weight(), Value::Int(_)));
-                heap.string_weights -= usize::from(removed.weight().as_str_bytes().is_some());
+                match removed.weight() {
+                    Value::Int(_) => {}
+                    Value::String(_) | Value::InternedStr(_) => heap.string_weights -= 1,
+                    _ => heap.other_weights -= 1,
+                }
                 (Sift::ChooseChild(0), Some(removed))
             }
         };
@@ -196,11 +202,10 @@ pub(super) fn apply_direct(
     change: Change,
     reverse: bool,
 ) -> Option<Option<Entry>> {
-    // Check raw tags so a reference cannot change kind during a later sift.
-    // In particular, never decline a direct call after changing the heap.
-    if heap.integer_weights + heap.string_weights != heap.items.len()
-        || matches!(&change, Change::Insert(entry) if !direct_weight(entry.weight()))
-    {
+    // insert_direct checks the raw tag before copying an argument. Decline
+    // before changing a heap that already contains any other kind of weight.
+    debug_assert!(!matches!(&change, Change::Insert(entry) if !direct_weight(entry.weight())));
+    if heap.other_weights != 0 {
         return None;
     }
     let (sift, removed) = change.begin(heap).ok()?;

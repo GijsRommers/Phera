@@ -87,8 +87,9 @@ enum Status {
 #[derive(Clone, Default)]
 struct Heap {
     items: Vec<Entry>,
-    integer_weights: usize,
+    // Integer weights are implicit. Only other kinds update the counts.
     string_weights: usize,
+    other_weights: usize,
     extract: Extract,
     status: Status,
 }
