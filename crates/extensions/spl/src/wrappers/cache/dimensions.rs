@@ -51,7 +51,7 @@ fn require(object: &Object) -> Result<(), NativeError> {
         "BadMethodCallException",
         format!(
             "{} does not use a full cache (see CachingIterator::__construct)",
-            object.class.name()
+            object.class.display_name()
         ),
     ))
 }

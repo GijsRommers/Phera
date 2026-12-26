@@ -185,6 +185,12 @@ impl Compiler<'_> {
                 }
             };
             diagnostic_line = self.interpolation_line(part);
+            // Each part is read and converted on its own line.
+            let line = match part {
+                ast::StringPart::Literal(..) => line,
+                ast::StringPart::Expression(expression)
+                | ast::StringPart::DollarCurly(expression, _) => self.operand_line(expression),
+            };
             self.emit(
                 Instruction::Binary {
                     destination: dst,

@@ -357,7 +357,10 @@ impl Vm {
             }
             self.diagnostic(
                 "Warning",
-                format!("Undefined property: {}::${name}", object.class.name()),
+                format!(
+                    "Undefined property: {}::${name}",
+                    object.class.display_name()
+                ),
             );
         } else {
             self.diagnostic(

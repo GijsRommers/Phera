@@ -50,7 +50,8 @@ fn nested_code_fits_the_stack_it_is_given() {
                 .stack_size(stack)
                 .spawn(move || {
                     // Whether PHP accepts the code does not matter here.
-                    let _ = phera_compiler::compile_eval_on_stack(source.as_bytes(), "eval", 0);
+                    let _ =
+                        phera_compiler::compile_eval_on_stack(source.as_bytes(), "eval", 0, None);
                 })
                 .unwrap()
                 .join()

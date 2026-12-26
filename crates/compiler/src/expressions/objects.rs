@@ -19,6 +19,19 @@ impl Compiler<'_> {
         self.lines.line(start)
     }
 
+    /// The name in `$a->{$name}()`. PHP refuses a literal that is not a string
+    /// when it compiles, and anything else when it runs.
+    pub(super) fn compile_method_name(
+        &mut self,
+        name: &ast::Expression,
+        line: usize,
+    ) -> Result<Reg, CompileError> {
+        if !matches!(crate::constant(name), None | Some(Constant::Bytes(_))) {
+            return Err(self.error("Method name must be a string", line));
+        }
+        self.compile_expression(name)
+    }
+
     /// Resolve class identifiers at compile time; computed targets remain explicitly unsupported.
     pub(crate) fn compile_object_expression(
         &mut self,
@@ -164,7 +177,7 @@ impl Compiler<'_> {
                         line,
                     ),
                     ast::MemberName::Expression(expression) => {
-                        let method = self.compile_expression(expression)?;
+                        let method = self.compile_method_name(expression, line)?;
                         self.emit(Instruction::DynamicMethodCall { receiver, method }, line)
                     }
                 };
@@ -225,7 +238,7 @@ impl Compiler<'_> {
                         line,
                     )?,
                     ast::MemberName::Expression(expression) => {
-                        self.compile_expression(expression)?
+                        self.compile_method_name(expression, line)?
                     }
                 };
                 self.emit(

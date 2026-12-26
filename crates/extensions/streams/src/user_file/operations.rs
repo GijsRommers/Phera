@@ -53,7 +53,7 @@ impl UserFile {
             Some(value) if strict => {
                 context.warning(format!(
                     "{function}(): {}::stream_eof value must be of type bool, {} given",
-                    self.object.class.name(),
+                    self.object.class.display_name(),
                     crate::resource::given(&value)
                 ));
                 self.eof.set(true);
@@ -123,7 +123,7 @@ impl UserFile {
             if data.len() > requested {
                 context.warning(format!(
                     "{function}(): {}::stream_read - read {} bytes more data than requested ({} read, {requested} max) - excess data will be lost",
-                    self.object.class.name(), data.len() - requested, data.len()
+                    self.object.class.display_name(), data.len() - requested, data.len()
                 ));
             }
             if !self.check_eof(context, function, false).await? {
@@ -215,7 +215,7 @@ impl UserFile {
             if count > slice.len() {
                 context.warning(format!(
                     "{function}(): {}::stream_write wrote {} bytes more data than requested ({count} written, {} max)",
-                    self.object.class.name(), count - slice.len(), slice.len()
+                    self.object.class.display_name(), count - slice.len(), slice.len()
                 ));
             }
             let count = count.min(slice.len());

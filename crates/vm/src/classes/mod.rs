@@ -17,6 +17,7 @@ pub(crate) mod magic_calls;
 pub(crate) mod method_lookup;
 pub(crate) mod method_table;
 mod methods;
+pub(crate) mod methods_in_order;
 mod native;
 pub(crate) mod offsets;
 pub(crate) mod operations;

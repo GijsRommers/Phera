@@ -45,7 +45,7 @@ pub(crate) fn register(registry: &mut Registry) {
 fn reject_clone(original: &Rc<Object>, _: &Object) -> Result<(), NativeError> {
     Err(NativeError::error(format!(
         "Trying to clone an uncloneable object of class {}",
-        original.class.name()
+        original.class.display_name()
     )))
 }
 

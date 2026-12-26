@@ -111,7 +111,7 @@ impl Vm {
         if arguments.len() != expected {
             return Err(NativeError::argument_count_error(format!(
                 "{}::${name}::{}() expects exactly {expected} argument{}, {} given",
-                parent.name,
+                parent.display_name(),
                 operation.name(),
                 if expected == 1 { "" } else { "s" },
                 arguments.len()

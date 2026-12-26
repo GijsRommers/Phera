@@ -285,8 +285,9 @@ fn retarget(
         return None;
     }
     // `$b = !new A;` replaces its operand, which destroys the `A` before the
-    // assignment lets go of what `$b` held.
-    if reads_temporary && !reads_operands_first {
+    // assignment lets go of what `$b` held. So does `$b = new A == 1;`, whose
+    // operand would otherwise stay in its temporary.
+    if reads_temporary && (!reads_operands_first || compares(producer)) {
         return None;
     }
     let retargeted = match producer {
@@ -413,6 +414,27 @@ fn retarget(
         _ => return None,
     };
     Some(retargeted)
+}
+
+/// A comparison can have any value as its operand, also an object with a
+/// destructor; arithmetic has numbers.
+fn compares(producer: Instruction) -> bool {
+    use phera_bytecode::BinaryOp::*;
+    let (Instruction::Binary { op, .. } | Instruction::BinaryInt { op, .. }) = producer else {
+        return false;
+    };
+    matches!(
+        op,
+        Equal
+            | NotEqual
+            | Identical
+            | NotIdentical
+            | Less
+            | LessEqual
+            | Greater
+            | GreaterEqual
+            | Spaceship
+    )
 }
 
 #[cfg(test)]

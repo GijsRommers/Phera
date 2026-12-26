@@ -75,7 +75,7 @@ fn unserialize(
             "Exception",
             format!(
                 "Invalid serialization data for {} object",
-                object.class.name()
+                object.class.display_name()
             ),
         )
     };

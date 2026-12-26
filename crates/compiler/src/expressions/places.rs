@@ -155,6 +155,7 @@ impl Compiler<'_> {
             {
                 return Err(self.error("Cannot use [] for reading", line));
             }
+            let line = self.access_line(expression);
             let result = self.emit_property_reads(place, mode, line)?;
             self.release_call_operands(start, result, line);
             Ok(result)

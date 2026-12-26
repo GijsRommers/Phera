@@ -72,7 +72,7 @@ async fn hash(
     };
     Err(NativeError::type_error(format!(
         "{}::getHash(): Return value must be of type string, {returned} returned",
-        storage.class.name()
+        storage.class.display_name()
     )))
 }
 

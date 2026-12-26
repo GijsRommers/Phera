@@ -146,7 +146,10 @@ impl Vm {
                 .as_ref()
                 .and_then(|magic| magic.invoke.clone())
                 .ok_or_else(|| {
-                    NativeError::error(format!("Object of type {} is not callable", class.name))
+                    NativeError::error(format!(
+                        "Object of type {} is not callable",
+                        class.display_name()
+                    ))
                 })?;
             let scope = self
                 .classes
@@ -337,7 +340,7 @@ impl Vm {
                 "Deprecated",
                 format!(
                     "Callables of the form [\"{}\", \"{name}\"] are deprecated",
-                    class.name
+                    class.display_name()
                 ),
             );
         }

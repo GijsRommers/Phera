@@ -57,6 +57,11 @@ pub trait ClassHandle: Any {
         None
     }
 
+    /// The name in messages: `class@anonymous`, without the file and line
+    /// that make the name of an anonymous class unique.
+    fn display_name(&self) -> &str {
+        class_display_name(self.name())
+    }
     fn as_any(&self) -> &dyn Any;
 
     /// Compact numeric class index in the VM's class table (`u32::MAX` when
@@ -446,6 +451,14 @@ impl Object {
             }
             Some(None) => Err(value),
         }
+    }
+
+    /// Whether declared slot `slot` holds nothing: never initialized, or unset.
+    #[inline]
+    pub fn is_slot_missing(&self, slot: usize) -> bool {
+        self.properties
+            .try_borrow()
+            .is_ok_and(|properties| matches!(properties.slot_entry_fast(slot), Some(None)))
     }
 
     /// Whether overwriting declared slot `slot` would run PHP code, because the

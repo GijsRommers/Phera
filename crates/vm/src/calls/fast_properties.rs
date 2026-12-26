@@ -44,10 +44,10 @@ use crate::unit_caches::{PropSite, SiteRecord};
 /// Maximum path depth walked directly in the loop.
 const MAX_CHAIN_STEPS: usize = 6;
 
-/// Out-of-line non-integer `AssignProp` hit so `duplicate` + `drop(old)` stay
-/// off the integer write fast path.
+/// Out-of-line `AssignProp` hit of anything but a number over a number of the
+/// same kind, so `duplicate` + `drop(old)` stay off the fast path of those.
 #[inline(never)]
-fn assign_prop_non_int<const GUARDED: bool>(
+fn assign_prop_over_other<const GUARDED: bool>(
     object: &Rc<Object>,
     source_val: &Value,
     cached: PropSite,
@@ -130,7 +130,7 @@ pub(super) fn assign_through_site<const GUARDED: bool>(
     };
     match written {
         true => ScalarStep::Complete,
-        false => assign_prop_non_int::<GUARDED>(object, value, site),
+        false => assign_prop_over_other::<GUARDED>(object, value, site),
     }
 }
 
@@ -836,12 +836,109 @@ impl Machine<'_> {
         }
         let operand = self.registers.slot_at(base + src.index());
         let Some(Some(source_val)) = operand.as_deref() else {
-            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+            return self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src));
         };
         if assign_through_site::<GUARDED>(object, source_val, site) != ScalarStep::Fallback {
             return Step::Done(position.ip);
         }
-        self.fill_and_assign_prop::<GUARDED>(position, path, src)
+        self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src))
+    }
+
+    /// `AssignProp` to the object in register `receiver` when the property has
+    /// a class type, or when not all code may write it:
+    ///
+    /// ```php
+    /// private readonly int $id;             // nothing yet
+    /// private LoggerInterface $logger;
+    /// $this->id = $id;                      // the one write it gets
+    /// $this->logger = $logger;              // an object of that class
+    /// ```
+    ///
+    /// The path's site says where the property is and what it takes, as for
+    /// the writes above. The general path has everything else.
+    #[inline(never)]
+    fn assign_prop_at_site<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+        (receiver, src): (usize, Reg),
+    ) -> Step {
+        match self.write_at_site(position, path, (receiver, src)) {
+            Some(old) => {
+                drop(old);
+                Step::Done(position.ip)
+            }
+            None => self.assign_prop_generally::<GUARDED>(position, path, src),
+        }
+    }
+
+    /// Makes the write of [`Self::assign_prop_at_site`] and gives what the
+    /// property held. `None`, with nothing changed, for the general path.
+    #[inline(always)]
+    fn write_at_site(
+        &mut self,
+        position: Position,
+        path: PathId,
+        (receiver, src): (usize, Reg),
+    ) -> Option<Option<Value>> {
+        let function = position.frame.function;
+        let mut site = self.prop_sites_of(function).get(path.index())?.get();
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return None;
+        };
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        if site.class != SiteRecord::address(&object.class)
+            || (site.scope_flags & PropSite::SCOPE_MASK) != self.fast_frame_scope(position.frame)
+        {
+            let scope = self.caller_scope_index(position);
+            site = self.fill_prop_site(function, path, object, scope)?;
+        }
+        if site.scope_flags & PropSite::PROP_DIRECT_ASSIGN == 0 {
+            return None;
+        }
+        let operand = self.registers.slot_at(position.frame.base() + src.index());
+        let source = operand.as_deref()?.as_ref()?;
+        if source.is_reference() {
+            return None;
+        }
+        let table = object
+            .class
+            .as_any()
+            .downcast_ref::<Class>()?
+            .property_table();
+        let slot = usize::from(site.slot);
+        let value = match source {
+            _ if site.scope_flags & PropSite::PROP_UNTYPED != 0
+                || site.type_mask.intersects(crate::types::own_type(source)) =>
+            {
+                duplicate(source)
+            }
+            Value::Int(integer) if site.type_mask.intersects(TypeMask::FLOAT) => {
+                Value::Float(*integer as f64)
+            }
+            Value::Object(value)
+                if site.scope_flags & PropSite::PROP_HAS_CLASS_TYPE != 0
+                    && let Some(class) = value.class.as_any().downcast_ref::<Class>()
+                    && table.allows_object_class(slot, class, self.classes) =>
+            {
+                duplicate(source)
+            }
+            _ => return None,
+        };
+        let fills_missing = site.scope_flags & PropSite::PROP_FILLS_MISSING != 0;
+        // Not plainly writable: readonly, or with a set visibility that the
+        // site found this scope to have.
+        if site.scope_flags & PropSite::PROP_WRITABLE == 0
+            && table.by_slot(slot)?.is_readonly()
+            && (self.class_states.clone_scopes.covers(object) || !object.is_slot_missing(slot))
+        {
+            return None;
+        }
+        object
+            .write_slot_plain_fast(slot, value, fills_missing)
+            .ok()
     }
 
     /// [`Machine::assign_prop_fast`] of an object that the path's site does
@@ -881,7 +978,7 @@ impl Machine<'_> {
                 return Step::Done(position.ip);
             }
         }
-        self.fill_and_assign_prop::<GUARDED>(position, path, src)
+        self.assign_prop_at_site::<GUARDED>(position, path, (receiver, src))
     }
 
     /// The site to write property path `path` of `object` through: `last`
@@ -999,6 +1096,18 @@ impl Machine<'_> {
         src: Reg,
     ) -> Step {
         self.try_fill_prop_site(position, path);
+        self.assign_prop_generally::<GUARDED>(position, path, src)
+    }
+
+    /// `AssignProp` without the path's site.
+    #[cold]
+    #[inline(never)]
+    fn assign_prop_generally<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        path: PathId,
+        src: Reg,
+    ) -> Step {
         match self.assign_property::<GUARDED>(position, path, (src, None)) {
             Step::Slow => self.assign_through_method::<GUARDED>(position, path, (src, None)),
             done => done,

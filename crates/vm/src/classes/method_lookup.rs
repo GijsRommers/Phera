@@ -133,7 +133,7 @@ impl Vm {
             "Deprecated",
             format!(
                 "Calling static trait method {}::{name} is deprecated, it should only be called on a class using the trait",
-                class.name,
+                class.display_name(),
             ),
         );
     }

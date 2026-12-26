@@ -3566,8 +3566,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::JumpIfNull | Op::JumpIfNotNull => {
                     let is_null = match t[op.a as usize] {
+                        tag if tag == op.c => true,
                         TAG_UNINIT => break 'frame_loop,
-                        TAG_NULL => true,
                         TAG_HEAP => match heap.get(v[op.a as usize] as usize) {
                             Some(Some(val)) if !val.is_reference() => {
                                 matches!(val, Value::Null)

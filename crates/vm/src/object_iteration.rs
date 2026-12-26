@@ -88,7 +88,8 @@ impl Vm {
         {
             return Err(NativeError::error(format!(
                 "Cannot acquire reference to readonly property {}::${}",
-                property.declaring, property.name
+                phera_value::class_display_name(&property.declaring),
+                property.name
             )));
         }
         Ok(())

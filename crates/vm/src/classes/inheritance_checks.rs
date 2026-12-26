@@ -1,13 +1,9 @@
 //! Structural method checks run before publishing inherited tables, avoiding partially linked classes.
 
-use std::rc::Rc;
-
-use foldhash::HashMap;
-
 use phera_bytecode::{ClassKind, Visibility};
 use phera_extension_api::NativeError;
 
-use super::{Method, MethodBody};
+use super::Method;
 
 /// Private methods occupy independent scopes; public/protected overrides must preserve contracts.
 pub(crate) fn check_override(
@@ -73,36 +69,17 @@ pub(crate) fn check_abstract(
     kind: ClassKind,
     is_abstract: bool,
     is_final: bool,
-    methods: &HashMap<String, Rc<Method>>,
-    registry: &phera_extension_api::Registry,
+    methods: &super::methods_in_order::Methods,
 ) -> Result<(), NativeError> {
     if matches!(kind, ClassKind::Interface | ClassKind::Trait) {
         return Ok(());
     }
-    let mut missing: Vec<_> = methods
+    let missing: Vec<_> = methods
         .values()
         .filter(|method| {
             method.is_abstract && (!is_abstract || method.visibility == Visibility::Private)
         })
         .collect();
-    missing.sort_by_key(|method| {
-        let name = method.declaring.as_str();
-        let native_order = registry.get_class(name).and_then(|class| {
-            class
-                .methods
-                .iter()
-                .position(|other| other.name == method.name)
-        });
-        let source_order = match &method.body {
-            MethodBody::User(function) => function.index(),
-            _ => usize::MAX,
-        };
-        (
-            name,
-            native_order.unwrap_or(source_order),
-            method.name.as_str(),
-        )
-    });
     if missing.is_empty() {
         return Ok(());
     }

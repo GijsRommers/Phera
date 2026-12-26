@@ -404,7 +404,7 @@ pub fn to_int(v: &Value, diag: &mut dyn Diagnostics) -> Result<i64, OpError> {
             }
             diag.warning(format!(
                 "Object of class {} could not be converted to int",
-                o.class.name()
+                o.class.display_name()
             ));
             Ok(1)
         }
@@ -429,7 +429,7 @@ pub fn to_float(v: &Value, diag: &mut dyn Diagnostics) -> Result<f64, OpError> {
             }
             diag.warning(format!(
                 "Object of class {} could not be converted to float",
-                o.class.name()
+                o.class.display_name()
             ));
             Ok(1.0)
         }
@@ -468,7 +468,7 @@ pub fn to_php_string(v: &Value, diag: &mut dyn Diagnostics) -> Result<PhpString,
                 ErrorKind::Error,
                 format!(
                     "Object of class {} could not be converted to string",
-                    o.class.name()
+                    o.class.display_name()
                 ),
             )),
         },

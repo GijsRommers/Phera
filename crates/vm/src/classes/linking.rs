@@ -240,25 +240,25 @@ impl Vm {
             if parent.kind == ClassKind::Enum {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend enum {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if parent.is_final {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend final class {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if parent.kind == ClassKind::Interface {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend interface {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if parent.kind == ClassKind::Trait {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend trait {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if declaration.is_readonly != parent.is_readonly {
@@ -269,7 +269,7 @@ impl Vm {
                 };
                 return Err(NativeError::error(format!(
                     "{child} class {display} cannot extend {inherited} class {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
         }
@@ -350,10 +350,8 @@ impl Vm {
                 ))));
             }
         }
-        let mut methods = parent
-            .as_ref()
-            .map(|class| class.methods.clone())
-            .unwrap_or_default();
+        let mut methods = super::methods_in_order::Methods::default();
+        let inherited_methods = parent.as_ref().map(|class| &class.methods);
         let mut pending = Vec::new();
         for method in &declaration.methods {
             let method_name = &unit.names[method.name.index()];
@@ -379,8 +377,8 @@ impl Vm {
                         )
                         .is_some()
                     })
-                && methods
-                    .get(&key)
+                && inherited_methods
+                    .and_then(|methods| methods.get(&key))
                     .is_none_or(|method| method.visibility == Visibility::Private)
                 && !interfaces
                     .iter()
@@ -394,7 +392,9 @@ impl Vm {
                     )),
                 ));
             }
-            if let Some(inherited) = methods.get(&key) {
+            if let Some((all, inherited)) =
+                inherited_methods.and_then(|all| Some((all, all.get(&key)?)))
+            {
                 let required = (key == "__construct")
                     .then(|| required_constructor(parent.as_deref()))
                     .flatten();
@@ -407,13 +407,8 @@ impl Vm {
                 } else {
                     inherited
                 };
-                if let Some(miss) = self.check_method_contract(prototype, &linked, unit)?
-                    && let Some(parent) = &parent
-                {
-                    pending.push((
-                        (0, Some(self.method_listing_order(parent, inherited))),
-                        miss,
-                    ));
+                if let Some(miss) = self.check_method_contract(prototype, &linked, unit)? {
+                    pending.push(((0, all.position(inherited)), miss));
                 }
             }
             methods.insert(key, linked);
@@ -421,29 +416,28 @@ impl Vm {
         let mut enum_info = self.install_enum_methods(declaration, &mut methods)?;
         let traits = self.resolve_traits(declaration)?;
         if !traits.is_empty() {
-            let trait_variance =
-                self.compose_trait_methods(declaration, unit, &traits, &mut methods)?;
+            let trait_variance = self.compose_trait_methods(
+                (declaration, unit),
+                &traits,
+                &mut methods,
+                inherited_methods,
+            )?;
             // PHP checks concrete trait imports in the same parent-method order
             // as methods written on the class, then checks the trait requirements.
-            if let Some(parent) = &parent {
-                pending.extend(
-                    trait_variance
-                        .overrides
-                        .into_iter()
-                        .map(|(inherited, miss)| {
-                            (
-                                (0, Some(self.method_listing_order(parent, &inherited))),
-                                miss,
-                            )
-                        }),
-                );
-            }
+            pending.extend(
+                trait_variance
+                    .overrides
+                    .into_iter()
+                    .map(|(position, miss)| ((0, position), miss)),
+            );
             pending.extend(
                 trait_variance
                     .requirements
                     .into_iter()
-                    .map(|miss| ((1, None), miss)),
+                    .map(|miss| ((1, 0), miss)),
             );
+        } else if let Some(inherited) = inherited_methods {
+            methods.inherit(inherited);
         }
         if enum_info.is_some() {
             super::enums::check_magic_methods(name, &methods)?;
@@ -481,7 +475,8 @@ impl Vm {
             }
         }
         for (index, interface) in interfaces.iter().enumerate() {
-            for (method_name, method) in &interface.methods {
+            for (position, method) in interface.methods.values().enumerate() {
+                let method_name = &method.name.to_ascii_lowercase();
                 if let Some(implementation) = methods.get(method_name) {
                     let native = matches!(method.body, MethodBody::Native(entry) if entry.return_type.is_some());
                     if native
@@ -508,19 +503,11 @@ impl Vm {
                         })?;
                     }
                     if let Some(miss) = self.check_method_contract(method, implementation, unit)? {
-                        pending.push((
-                            (
-                                index + 2,
-                                Some(self.method_listing_order(interface, method)),
-                            ),
-                            miss,
-                        ));
+                        pending.push(((index + 2, position), miss));
                     }
                 }
-                methods
-                    .entry(method_name.clone())
-                    .or_insert_with(|| method.clone());
             }
+            methods.inherit(&interface.methods);
         }
         super::inheritance_checks::check_abstract(
             name,
@@ -528,7 +515,6 @@ impl Vm {
             declaration.is_abstract,
             declaration.is_final,
             &methods,
-            &self.registry,
         )?;
         let hooks = super::operations::user_hooks(&methods, parent.as_deref(), operations);
         let mut constants =
@@ -657,7 +643,7 @@ impl Vm {
                 .chain(&class.interfaces)
                 .any(|dependency| self.is_pending_class(dependency.index))
         {
-            pending.sort_by(|(left, _), (right, _)| left.cmp(right));
+            pending.sort_by_key(|(order, _)| *order);
             return Err(crate::autoload::ClassMiss::method_signatures(
                 crate::autoload::PendingClass {
                     class,

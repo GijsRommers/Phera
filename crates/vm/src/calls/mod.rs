@@ -93,6 +93,7 @@ mod path_reads;
 pub(crate) mod pending;
 pub(crate) mod php_windows;
 pub(crate) mod prepared_call;
+mod promoted_constructors;
 pub(crate) mod registers;
 pub(crate) mod returns;
 mod scope;

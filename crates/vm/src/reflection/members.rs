@@ -89,16 +89,12 @@ impl Vm {
     }
 
     pub(super) fn reflection_methods(&self, class: &Class) -> Vec<MemberInfo> {
-        let mut methods: Vec<_> = class
+        class
             .methods
             .values()
             .filter(|method| {
                 method.visibility != Visibility::Private || method.declaring == class.name
             })
-            .collect();
-        methods.sort_by_key(|method| self.method_listing_order(class, method));
-        methods
-            .into_iter()
             .enumerate()
             .map(|(index, method)| MemberInfo {
                 method: u32::try_from(index).ok().map(|index| MethodHandle {

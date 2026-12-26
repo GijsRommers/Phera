@@ -118,7 +118,7 @@ impl<'a> Reader<'a> {
             {
                 return Err(NativeError::throw(
                     "UnexpectedValueException",
-                    format!("{} uses custom serialization", object.class.name()),
+                    format!("{} uses custom serialization", object.class.display_name()),
                 ));
             }
             references.objects.insert(references.count, object.clone());

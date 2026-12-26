@@ -1199,7 +1199,9 @@ impl ValHeap {
         }
         if offset.is_object() {
             let class_id = self.object(offset.handle()).class_id;
-            let name = self.class(class_id).map_or("object", |class| class.name());
+            let name = self
+                .class(class_id)
+                .map_or("object", |class| class.display_name());
             return Err(OpError::type_error(format!(
                 "Cannot access offset of type {name} on array"
             )));

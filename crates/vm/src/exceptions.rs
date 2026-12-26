@@ -151,10 +151,7 @@ impl Vm {
         {
             return Ok(());
         }
-        let actual = match previous {
-            Value::Object(object) => object.class.name().to_owned(),
-            value => value.type_name(),
-        };
+        let actual = previous.type_name();
         Err(NativeError::type_error(format!(
             "{name}(): Argument #{} ($previous) must be of type ?Throwable, {actual} given",
             index + 1
