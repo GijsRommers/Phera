@@ -437,10 +437,11 @@ fn quiet_properties(
         [Some(Value::Int(filter))] => Some(*filter),
         _ => return None,
     };
-    let class = inspect(this, |class: &ReflectedClass| {
-        class.object.is_none().then_some(class.info.id)
-    });
-    let declared = env.properties(class.ok()??)?;
+    let class = crate::quiet_state::<ReflectedClass>(this)?;
+    if class.object.is_some() {
+        return None;
+    }
+    let declared = env.properties(class.info.id)?;
     let mut result = PhpArray::with_capacity(declared.len());
     for member in declared.iter() {
         if filter.is_none_or(|filter| member.modifiers & filter != 0) {
