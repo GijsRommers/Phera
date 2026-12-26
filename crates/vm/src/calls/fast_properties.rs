@@ -86,7 +86,7 @@ impl Machine<'_> {
             CallKind::Method | CallKind::Constructor => {
                 self.code.facts(position.frame.function).class()
             }
-            CallKind::Closure => self.running_scope().map(|scope| scope.index),
+            CallKind::Closure => self.closure_scope(position.frame),
         }
     }
 
@@ -584,7 +584,7 @@ impl Machine<'_> {
             CallKind::Method | CallKind::Constructor => {
                 PropSite::scope_bits(self.code.facts(frame.function).class())
             }
-            CallKind::Closure => PropSite::scope_bits(self.running_scope().map(|s| s.index)),
+            CallKind::Closure => PropSite::scope_bits(self.closure_scope(frame)),
         }
     }
 

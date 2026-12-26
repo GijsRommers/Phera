@@ -131,6 +131,17 @@ fn same_handlers(handlers: &[Handler], a: usize, b: usize) -> bool {
 /// The locals of `function` that can never hold a PHP reference, or `None`
 /// when no local can be proven so.
 pub(crate) fn plain_locals(function: &Function) -> Option<LocalSet> {
+    let first = function.parameters.len();
+    let captures = first..first + usize::from(function.captures);
+    plain_locals_except(function, captures.map(|capture| Reg(capture as u16)))
+}
+
+/// The same, for a caller that knows which captured variables are bound
+/// `by_reference`.
+pub(super) fn plain_locals_except(
+    function: &Function,
+    by_reference: impl IntoIterator<Item = Reg>,
+) -> Option<LocalSet> {
     let locals = function.locals.len();
     if function.dynamic_scope || locals == 0 {
         return None;
@@ -141,9 +152,8 @@ pub(crate) fn plain_locals(function: &Function) -> Option<LocalSet> {
             plain.remove(Reg(index as u16));
         }
     }
-    let first = function.parameters.len();
-    for capture in first..first + usize::from(function.captures) {
-        plain.remove(Reg(capture as u16));
+    for capture in by_reference {
+        plain.remove(capture);
     }
     let by_reference_loops = function
         .instructions
@@ -224,7 +234,7 @@ impl LocalSet {
 }
 
 /// Every position a jump, a handler or a method site's return can enter.
-fn entries(function: &Function) -> HashSet<usize> {
+pub(super) fn entries(function: &Function) -> HashSet<usize> {
     let mut entries: HashSet<usize> = function
         .instructions
         .iter()

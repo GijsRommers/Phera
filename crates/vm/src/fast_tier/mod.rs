@@ -8,6 +8,7 @@
 //! tagless stack-array [`scalar_loop::ScalarLoop`] kernels, and pure-integer
 //! self-recursive functions into raw-`i64` [`int_rec::IntRecFunc`] kernels.
 
+pub(crate) mod dynamic_calls;
 pub(crate) mod exec;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
@@ -17,7 +18,7 @@ pub(crate) mod scalar_loop;
 pub(crate) mod stack;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use phera_bytecode::TypeMask;
 
@@ -207,6 +208,7 @@ pub(crate) enum Op {
     FetchThis,
     CallMethod,
     CallStatic,
+    CallDynamic,
     NewObj0,
     BeginNew,
     SendNew,
@@ -232,11 +234,13 @@ pub(crate) enum LeafBody {
     BinParamImm { kind: u8, lhs: u8, imm: i32 },
 }
 
-/// A static call by name whose arguments the loop can work out in its own
-/// frame: its `InitStaticCall` up to its `Call` are one [`Op::CallStatic`].
+/// A static call by name, or a call of a value (`$next($request)`), whose
+/// arguments the loop can work out in its own frame: its `InitStaticCall` or
+/// `InitDynamicCall` up to its `Call` are one [`Op::CallStatic`] or
+/// [`Op::CallDynamic`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StaticCall {
-    /// The bytecode IP of the `InitStaticCall`.
+    /// The bytecode IP of the instruction that finds the callee.
     pub(crate) init: u32,
     /// The bytecode IP to go on at after the call.
     pub(crate) after: u32,
@@ -276,6 +280,10 @@ pub(crate) struct FastFunction {
     pub(crate) leaf_body: Option<LeafBody>,
     /// Count of runtime type-deopts; after 2 strikes the function is disabled.
     pub(crate) type_deopts: AtomicU8,
+    /// For the body of a closure, the class scope it runs in here: another
+    /// closure of the same body can be bound to another class
+    /// (`oop::adopt_scope`).
+    pub(crate) closure_scope: AtomicU32,
     pub(crate) reg_count: u8,
     pub(crate) local_count: u8,
     pub(crate) typed_params: u64,
@@ -312,6 +320,14 @@ impl FastFunction {
         self.argument_registers
             .get(first..first + count)
             .unwrap_or_default()
+    }
+
+    /// The class scope of a closure with this body.
+    #[inline(always)]
+    pub(crate) fn closure_scope(&self) -> Option<crate::classes::ClassIndex> {
+        let number = self.closure_scope.load(Ordering::Relaxed);
+        let class = crate::classes::ClassIndex::from_number(number);
+        class.is_valid().then_some(class)
     }
 
     /// Whether a call with `count` arguments can run here.

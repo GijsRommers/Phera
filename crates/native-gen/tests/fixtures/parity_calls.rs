@@ -1219,19 +1219,18 @@ pub fn phera_aot_u0_f12<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
 pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     let mut state = resume;
     'dispatch: loop {
-    'b18: {    'b15: {    'b14: {    'b13: {    'b12: {    'b11: {    'b8: {    'b5: {    'b4: {    'b3: {    'b0: {
+    'b17: {    'b14: {    'b12: {    'b11: {    'b10: {    'b8: {    'b5: {    'b4: {    'b3: {    'b0: {
     match state {
         0 => break 'b0,
         3 => break 'b3,
         4 => break 'b4,
         5 => break 'b5,
         8 => break 'b8,
+        10 => break 'b10,
         11 => break 'b11,
         12 => break 'b12,
-        13 => break 'b13,
         14 => break 'b14,
-        15 => break 'b15,
-        18 => break 'b18,
+        17 => break 'b17,
         _ => return CompiledExit::Interpret { ip: state },
     }
     }
@@ -1247,34 +1246,32 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.load_const(6, Reg(5), ConstId(22)) { return exit; }
     if let Err(exit) = ctx.iter_start(7, IterId(6), Reg(5)) { return exit; }
     }
-    match ctx.iter_next(8, IterId(6), Reg(3), Target(15)) {
+    match ctx.iter_next(8, IterId(6), Reg(3), Target(14)) {
         Ok(9) => {}
-        Ok(15) => { break 'b15; }
+        Ok(14) => { break 'b14; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.move_reg(9, Reg(7), Reg(2)) { return exit; }
-    match ctx.init_dynamic_call(10, Reg(7)) {
-        Ok(11) => {}
+    match ctx.init_dynamic_call(9, Reg(2)) {
+        Ok(10) => {}
+        Ok(11) => { break 'b11; }
         Ok(12) => { break 'b12; }
-        Ok(13) => { break 'b13; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_local(11, Reg(3)) { return exit; }
+    if let Err(exit) = ctx.send_local(10, Reg(3)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared(12, Reg(8)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(11, Reg(8)) { return exit; }
     }
-    if let Err(exit) = ctx.clear_set(13, phera_bytecode::RegisterSet { first: Reg(7), others: 1 }) { return exit; }
-    }
+    if ctx.clear_reg(Reg(8)) { return CompiledExit::Destructors { ip: 13 }; }
     if let Some(exit) = ctx.check_yield(8) { return exit; } state = 8; continue 'dispatch;
     }
-    if let Err(exit) = ctx.iter_end(15, IterId(6)) { return exit; }
-    if ctx.clear_reg(Reg(5)) { return CompiledExit::Destructors { ip: 17 }; }
-    return ctx.return_at(17, Some(Reg(1)));
+    if let Err(exit) = ctx.iter_end(14, IterId(6)) { return exit; }
+    if ctx.clear_reg(Reg(5)) { return CompiledExit::Destructors { ip: 16 }; }
+    return ctx.return_at(16, Some(Reg(1)));
     }
-    return ctx.return_at(18, None);
+    return ctx.return_at(17, None);
     }
 }
 

@@ -28,12 +28,58 @@ pub(crate) enum ClosureOrigin {
     Callable,
 }
 
+/// What a call of a closure object runs. Everything else about it is in the
+/// [`ClosureState`]; this is what the call asks for first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClosureEntry {
+    /// A body written in PHP, in a window that keeps the closure object.
+    Closure(FunctionIndex),
+    /// The function of `format(...)`, called as `format()` is.
+    Function(FunctionIndex),
+    /// The method of `$user->name(...)`, with the closure's context.
+    Method(FunctionIndex),
+    /// The built-in function of `trim(...)`.
+    Native(phera_extension_api::NativeId),
+    /// Anything else, such as a method of a built-in class.
+    Other,
+}
+
+impl ClosureEntry {
+    /// What a closure with these three calls. Whoever changes one of them in
+    /// a [`ClosureState`] asks again.
+    pub(crate) fn of(
+        origin: ClosureOrigin,
+        callee: &Callee,
+        context: Option<&MethodContext>,
+    ) -> Self {
+        use crate::calls::callback_binding::ArgumentBinding;
+        use crate::classes::{Invocation, MethodBody};
+        match &callee.target {
+            // A function's closure runs as that function unless it was bound.
+            CallTarget::User(function) if origin == ClosureOrigin::Lexical || context.is_some() => {
+                Self::Closure(*function)
+            }
+            _ if matches!(callee.argument_binding, ArgumentBinding::Internal) => Self::Other,
+            CallTarget::User(function) => Self::Function(*function),
+            CallTarget::Native(id) => Self::Native(*id),
+            CallTarget::Method { method, context } if context.invocation == Invocation::Method => {
+                match method.body {
+                    MethodBody::User(function) => Self::Method(function),
+                    _ => Self::Other,
+                }
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
 const INLINE_CAPTURES: usize = 4;
 
 pub(crate) type ClosureCaptures = SmallVec<[Option<Value>; INLINE_CAPTURES]>;
 
 /// Each object owns its static cells independently of other evaluations of the same expression.
 pub(crate) struct ClosureState {
+    pub(crate) entry: ClosureEntry,
     pub(crate) origin: ClosureOrigin,
     pub(crate) callee: Rc<Callee>,
     pub(crate) captures: ClosureCaptures,
@@ -175,6 +221,7 @@ pub(crate) fn lexical_state(
         count => take_captures(pending, count).ok_or_else(|| internal_error!("capture count"))?,
     };
     Ok(Box::new(ClosureState {
+        entry: ClosureEntry::Closure(index),
         origin: ClosureOrigin::Lexical,
         callee,
         context,
@@ -227,6 +274,7 @@ impl ClosureState {
             Rc::new(RefCell::new(copied))
         });
         Self {
+            entry: self.entry,
             origin: self.origin,
             callee,
             captures: self.captures.clone(),

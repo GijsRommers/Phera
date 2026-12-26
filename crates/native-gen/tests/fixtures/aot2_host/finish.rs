@@ -286,12 +286,12 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
     }
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r2 = rt.constant(28);
+            r1 = rt.constant(28);
             'm8: {
                 'q8: {
-                    if r2.is_object() && !rt.can_call_value(r2) { break 'q8; }
+                    if r1.is_object() && !rt.can_call_value(r1) { break 'q8; }
                     let t12 = {
-                        slow_value(rt, &AOT2_U0_F2, 1, this, r2, &[r0], &[r0])
+                        slow_value(rt, &AOT2_U0_F2, 1, this, r1, &[r0], &[r0])
                     };
                     let t13 = match t12 {
                         Aot2Exit::Return(t13) => t13,
@@ -302,8 +302,8 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                 }
                 // declined
                 r3 = Aot2Val::UNDEF;
-                let mut t9 = [r0, r3, r2];
-                let t10 = bridge(rt, &AOT2_U0_F2, 0, this, 5, 2, &[0, 3, 2], &mut t9, &[r0]);
+                let mut t9 = [r0, r3, r1];
+                let t10 = bridge(rt, &AOT2_U0_F2, 0, this, 5, 2, &[0, 3, 1], &mut t9, &[r0]);
                 r0 = t9[0];
                 r3 = t9[1];
                 let t11 = match t10 {
@@ -339,10 +339,10 @@ static AOT2_U0_F2: Aot2Fn = Aot2Fn {
         Aot2Site::new(5, 0, 0, 0, 0, 1, SlotMask::low(0x9), SlotMask::low(0x8)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0xd), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 28)] },
-        RepSet { boxed: SlotMask::low(0x5), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(1, 28)] },
+        RepSet { boxed: SlotMask::low(0xb), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 28)] },
+        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(2, 28)] },
     ],
-    pending: &[&[PendingCall { init_pc: 2, receiver: PendingValue::Copy(2), args: &[PendingValue::Copy(0)] }], &[]],
+    pending: &[&[PendingCall { init_pc: 2, receiver: PendingValue::Copy(1), args: &[PendingValue::Copy(0)] }], &[]],
     statics: &[],
 };
 

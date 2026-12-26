@@ -680,3 +680,80 @@ fn discarded_local_compounds_skip_result_snapshots_even_with_handlers() {
         }
     }
 }
+
+/// Whether each dynamic call of the function matching `name` reads its
+/// callee from a variable, in order.
+fn callees_in_variables(source: &str, name: impl Fn(&str) -> bool) -> Vec<bool> {
+    let unit = compile(source, "callees.php").expect("valid PHP");
+    let function = unit
+        .functions
+        .iter()
+        .chain([&unit.main])
+        .find(|function| name(&function.name))
+        .expect("the function");
+    function
+        .instructions
+        .iter()
+        .filter_map(|instruction| match instruction {
+            Instruction::InitDynamicCall { callee } => Some(callee.index() < function.locals.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_closure_no_argument_can_change_is_called_from_its_variable() {
+    for (body, expected) in [
+        ("return $f($x);", vec![true]),
+        ("return $f($f(1), $x ? strlen($x) : 2);", vec![true, true]),
+        ("if ($f($x)) { $f = 1; } return $x;", vec![true]),
+        ("while ($f($x)) { $f = $x; }", vec![true]),
+        ("return $f(...);", vec![true]),
+        ("return $f($f = null);", vec![false]),
+        ("return $f($x, $x && ($f = null));", vec![false]),
+        ("return $f(g($f = 1));", vec![false]),
+        ("$r = &$f; return $f($x);", vec![false]),
+        ("global $f; return $f($x);", vec![false]),
+        ("static $f; return $f($x);", vec![false]),
+        ("$n = 'f'; $$n = 1; return $f($x);", vec![false]),
+        ("extract($x); return $f($x);", vec![false]),
+        ("return ($x ?: $f)($x);", vec![false]),
+        ("return $f->p[0]($x);", vec![false]),
+    ] {
+        let source = format!("<?php function f($f, $x) {{ {body} }}");
+        assert_eq!(
+            callees_in_variables(&source, |name| name == "f"),
+            expected,
+            "{body}"
+        );
+    }
+    let by_reference = "<?php function f(&$f) { return $f(1); }";
+    assert_eq!(
+        callees_in_variables(by_reference, |name| name == "f"),
+        [false]
+    );
+    assert_eq!(callees_in_variables("<?php $f(1);", |_| true), [false]);
+}
+
+#[test]
+fn a_captured_closure_is_called_from_its_variable_unless_it_is_a_reference() {
+    for (closure, expected) in [
+        ("function ($r) use ($next) { return $next($r); }", true),
+        (
+            "function ($r) use (&$other, $next) { return $next($r); }",
+            true,
+        ),
+        (
+            "function ($r) use ($other, &$next) { return $next($r); }",
+            false,
+        ),
+        ("fn ($r) => $next($r)", true),
+    ] {
+        let source = format!("<?php function f($next, $other) {{ return {closure}; }}");
+        assert_eq!(
+            callees_in_variables(&source, |name| name.starts_with("{closure:")),
+            [expected],
+            "{closure}"
+        );
+    }
+}
