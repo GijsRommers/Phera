@@ -162,6 +162,9 @@ pub(crate) enum Op {
     Jump,
     JumpIf,
     JumpIfNot,
+    /// Whether register `a` has the tag `c`, which is that of null; and at the
+    /// start of a function, over the code that gives a parameter its default
+    /// value, that of a register without a value.
     JumpIfNull,
     JumpIfNotNull,
     BranchCmp,

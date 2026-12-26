@@ -445,6 +445,14 @@ impl Object {
         }
     }
 
+    /// Whether declared slot `slot` holds nothing: never initialized, or unset.
+    #[inline]
+    pub fn is_slot_missing(&self, slot: usize) -> bool {
+        self.properties
+            .try_borrow()
+            .is_ok_and(|properties| matches!(properties.slot_entry_fast(slot), Some(None)))
+    }
+
     /// Whether overwriting declared slot `slot` would run PHP code, because the
     /// value it holds goes.
     pub fn slot_release_runs_code(&self, slot: usize) -> bool {

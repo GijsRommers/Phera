@@ -268,8 +268,10 @@ fn a_renamed_class_leaves_compiled_code_on() {
     runtime
         .run_file_blocking(fixture("aliases.php"), &[], None)
         .expect("run the script in Phera");
+    // The script calls `of_old_name` 20 times. The interpreter makes the
+    // objects before each call without entering their constructor.
     let entered: u32 = program.statistics().iter().map(|row| row.1).sum();
-    assert!(entered >= 50, "{}", program.report());
+    assert!(entered >= 20, "{}", program.report());
 }
 
 /// `aot2_registers` looks at the names for many more uses.

@@ -525,19 +525,42 @@ pub(crate) struct PromotedField {
 impl PromotedField {
     pub(crate) const PARAM_UNTYPED: u8 = 1 << 0;
     pub(crate) const PROP_UNTYPED: u8 = 1 << 1;
+    /// The parameter and the property are declared with the same class type:
+    /// an object that the property takes is one that the parameter takes.
+    pub(crate) const CLASS_TYPED: u8 = 1 << 2;
 }
 
-/// Plain constructor whose body only assigns 1..=4 parameters directly into
-/// declared non-hook/non-readonly property slots before returning.
+/// The value of a parameter that a call leaves out.
 #[derive(Clone, Copy)]
+pub(crate) enum PromotedDefault {
+    /// The parameter is required.
+    None,
+    Null,
+    Bool(bool),
+    Int(i32),
+    /// A literal of the constructor's file.
+    Literal(phera_bytecode::ConstId),
+}
+
+/// Plain constructor whose body only assigns parameters directly into declared
+/// property slots without hooks before returning.
+#[derive(Clone)]
 pub(crate) struct PromotedCtor {
+    pub(crate) function: crate::code_table::FunctionIndex,
+    pub(crate) required: u8,
     pub(crate) param_count: u8,
-    pub(crate) field_count: u8,
-    /// Non-zero (`1..=4`) when `fields[..field_count]` initializes every
+    /// Non-zero (`1..=4`) when `fields` initializes every
     /// declared slot of an inline layout, allowing direct `Properties::from_inline_slots`
     /// without cloning `class.property_template`.
     pub(crate) covers_inline: u8,
-    pub(crate) fields: [PromotedField; 4],
+    pub(crate) fields: Box<[PromotedField]>,
+    /// One per parameter.
+    pub(crate) defaults: Box<[PromotedDefault]>,
+}
+
+impl PromotedCtor {
+    /// The most parameters it may have.
+    const PARAMETERS: usize = 16;
 }
 
 impl Class {
@@ -548,10 +571,10 @@ impl Class {
         &self,
         code: &crate::code_table::CodeTable,
         classes: &super::ClassTable,
-    ) -> Option<PromotedCtor> {
-        *self
-            .promoted_ctor
+    ) -> Option<&PromotedCtor> {
+        self.promoted_ctor
             .get_or_init(|| detect_promoted_ctor(self, code, classes))
+            .as_ref()
     }
 
     /// What this class's property accesses may involve.
@@ -621,29 +644,26 @@ fn detect_promoted_ctor(
     if facts.shape != crate::code_table::FunctionShape::Plain
         || !facts.takes_values_only()
         || facts.parameters == 0
-        || facts.parameters > 4
-        || facts.required != facts.parameters
+        || usize::from(facts.parameters) > PromotedCtor::PARAMETERS
     {
         return None;
     }
-    let insts = match facts.instructions.as_ref() {
-        [head @ .., I::ReturnNull] if !head.is_empty() && head.len() <= 4 => head,
-        _ => return None,
+    let parameters = usize::from(facts.parameters);
+    let (defaults, stores) = promoted_defaults(&facts.instructions, parameters)?;
+    let (I::ReturnNull, insts) = stores.split_last()? else {
+        return None;
     };
+    let unit = code.unit(function);
     let table = class.property_table();
     if table.has_native_props() || !table.fills_missing_directly() {
         return None;
     }
-    let empty_field = PromotedField {
-        slot: 0,
-        param: 0,
-        flags: 0,
-        param_mask: TypeMask(0),
-        prop_mask: TypeMask(0),
-    };
-    let mut fields = [empty_field; 4];
-    let mut field_count = 0usize;
+    let mut fields = Vec::<PromotedField>::with_capacity(parameters);
     for &inst in insts {
+        // The scratch register of an assignment, which nothing filled.
+        if matches!(inst, I::Clear { reg } if reg.index() >= parameters) {
+            continue;
+        }
         let I::AssignProp {
             src,
             path,
@@ -654,7 +674,7 @@ fn detect_promoted_ctor(
             return None;
         };
         let p = src.index();
-        if p >= facts.parameters as usize {
+        if p >= parameters {
             return None;
         }
         let path_body = body.paths.get(path.index())?;
@@ -663,25 +683,40 @@ fn detect_promoted_ctor(
         };
         let key = code.unit_prop_key(function, *prop_name);
         let packed = table.resolve(key, facts.class())?;
+        // A new object has nothing in a readonly property, so the first
+        // write to it is allowed. A second one is an error there, and
+        // releases the first value in any other property.
         if !packed.visible_to(facts.class(), classes)
-            || !packed.is_plain_writable()
-            || packed.has_class_type()
+            || !packed.is_direct_assignable()
+            || (packed.has_set_visibility() && !packed.set_visible_to(facts.class(), classes))
+            || fields
+                .iter()
+                .any(|field| usize::from(field.slot) == packed.slot())
             || packed.slot() > u16::MAX as usize
         {
             return None;
         }
         let mut flags = 0u8;
+        if packed.has_class_type() {
+            let property = class.defaults.get(packed.slot())?;
+            let declared = body.parameters[p].ty.map(|ty| &unit.types[ty.index()]);
+            if property.declaring != ctor.declaring || property.ty.as_ref() != declared {
+                return None;
+            }
+            flags |= PromotedField::CLASS_TYPED;
+        }
         let param_mask = if !facts.is_typed(p) {
             flags |= PromotedField::PARAM_UNTYPED;
             TypeMask::MIXED
         } else {
-            // Skip class-typed constructor parameters so the general path runs.
             let mask = code
                 .parameter_masks(function)
                 .get(p)
                 .copied()
                 .unwrap_or(TypeMask(0));
-            if mask == TypeMask(0) {
+            // Skip a class-typed parameter whose property is not declared
+            // with that type, so the general path runs.
+            if mask == TypeMask(0) && flags & PromotedField::CLASS_TYPED == 0 {
                 return None;
             }
             mask
@@ -692,17 +727,24 @@ fn detect_promoted_ctor(
         } else {
             packed.type_mask()
         };
-        fields[field_count] = PromotedField {
+        fields.push(PromotedField {
             slot: packed.slot() as u16,
             param: p as u8,
             flags,
             param_mask,
             prop_mask,
-        };
-        field_count += 1;
+        });
+    }
+    if fields.is_empty() {
+        return None;
+    }
+    // The type of a parameter that no property gets is still checked.
+    let stored = |p: usize| fields.iter().any(|field| usize::from(field.param) == p);
+    if (0..parameters).any(|p| facts.is_typed(p) && !stored(p)) {
+        return None;
     }
     let mut covered_mask = 0u8;
-    for field in &fields[..field_count] {
+    for field in &fields {
         if field.slot < 4 {
             covered_mask |= 1u8 << field.slot;
         }
@@ -719,9 +761,40 @@ fn detect_promoted_ctor(
         _ => 0,
     };
     Some(PromotedCtor {
+        function,
+        required: facts.required as u8,
         param_count: facts.parameters as u8,
-        field_count: field_count as u8,
         covers_inline,
-        fields,
+        fields: fields.into_boxed_slice(),
+        defaults,
     })
+}
+
+/// The default values that the start of a constructor gives its `parameters`,
+/// and the instructions after that. `None` when one is not a literal.
+fn promoted_defaults(
+    mut code: &[phera_bytecode::Instruction],
+    parameters: usize,
+) -> Option<(Box<[PromotedDefault]>, &[phera_bytecode::Instruction])> {
+    use phera_bytecode::Instruction as I;
+    let mut defaults = vec![PromotedDefault::None; parameters].into_boxed_slice();
+    while let [I::ReceiveDefault { param, .. }, load, rest @ ..] = code {
+        let (into, value) = match *load {
+            I::LoadNull { dst } => (dst, PromotedDefault::Null),
+            I::LoadBool { dst, value } => (dst, PromotedDefault::Bool(value)),
+            I::LoadInt { dst, value } => (dst, PromotedDefault::Int(value)),
+            I::LoadConst { dst, constant } => (dst, PromotedDefault::Literal(constant)),
+            _ => return None,
+        };
+        if into != *param {
+            return None;
+        }
+        *defaults.get_mut(param.index())? = value;
+        // `float $rate = 1`: the check is the one of an argument.
+        code = match rest {
+            [I::CheckType { local, .. }, rest @ ..] if local == param => rest,
+            _ => rest,
+        };
+    }
+    Some((defaults, code))
 }

@@ -74,7 +74,7 @@ pub(crate) fn construct_plain(
     // Prepare the slots locally. The class template has literal defaults,
     // and the binder leaves references and coercing writes to the VM.
     let mut properties = template.clone();
-    for field in &promoted.fields[..promoted.field_count as usize] {
+    for field in &promoted.fields {
         let value = values[field.param as usize]?;
         if !field.prop_mask.intersects(crate::types::own_type(value)) {
             return None;

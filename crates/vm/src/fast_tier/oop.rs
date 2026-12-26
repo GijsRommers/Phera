@@ -1706,7 +1706,7 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     dst: usize,
     max_fast_frames: usize,
 ) -> NewResult<'a> {
-    let Some(&pending) = fast_stack.scratch.pending_news.last() else {
+    let Some(&(mut pending)) = fast_stack.scratch.pending_news.last() else {
         return NewResult::Bail;
     };
     let (base, cur_local_count) = (caller.base, caller_fast.local_count);
@@ -1715,17 +1715,12 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     }
     let class_idx = pending.class;
     let count = pending.arg_count as usize;
-    let (has_ctor, promoted_opt) = {
-        let class = classes.class(class_idx);
-        let has_ctor = class.constructor.is_some();
-        let promoted = if has_ctor {
-            class.promoted_ctor(code, classes)
-        } else {
-            None
-        };
-        (has_ctor, promoted)
-    };
-    if !has_ctor {
+    let class = classes.class(class_idx);
+    // A pending `new` has room for as many arguments as this checks.
+    let promoted_opt = class
+        .promoted_ctor(code, classes)
+        .filter(|promoted| usize::from(promoted.param_count) <= pending.arg_tags.len());
+    if class.constructor.is_none() {
         if count != 0 {
             return NewResult::Bail;
         }
@@ -1751,12 +1746,27 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     // property slots directly, reusing a recycled same-class shell with zero
     // heap allocation whenever available!
     if let Some(promoted) = promoted_opt
-        && count == promoted.param_count as usize
+        && count >= promoted.required as usize
+        && count <= promoted.param_count as usize
         && fast_stack.frames.len() < max_fast_frames
     {
-        if promoted.covers_inline > 0 {
+        if count < promoted.param_count as usize {
+            pass_defaults(&mut pending, promoted, count);
+        }
+        let values = PromotedValues {
+            heap: &fast_stack.heap,
+            sent: (count, consts),
+            left_out: match count < promoted.param_count as usize {
+                true => &code.cache(promoted.function).constants,
+                false => &[],
+            },
+            classes,
+            class: class_idx,
+        };
+        let covers_inline = promoted.covers_inline;
+        if covers_inline > 0 {
             let mut slots = [const { None }; 4];
-            if populate_promoted_inline(&mut slots, promoted, &pending, &fast_stack.heap, consts) {
+            if populate_promoted_inline(&mut slots, promoted, &pending, values) {
                 fast_stack.scratch.pending_news.pop();
                 for j in 0..count {
                     if pending.arg_tags[j] == TAG_HEAP {
@@ -1764,16 +1774,13 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
                     }
                 }
                 let object = if let Some(recycled) = classes.try_take_recycled(class_idx) {
-                    let ok = recycled.init_recycled_inline(promoted.covers_inline, slots);
+                    let ok = recycled.init_recycled_inline(covers_inline, slots);
                     debug_assert!(ok);
                     recycled
                 } else {
                     let class = Rc::clone(classes.class(class_idx));
-                    let properties = Properties::from_inline_slots(
-                        class.layout.clone(),
-                        promoted.covers_inline,
-                        slots,
-                    );
+                    let properties =
+                        Properties::from_inline_slots(class.layout.clone(), covers_inline, slots);
                     classes.allocate_with_properties(class, properties)
                 };
                 if write_heap_fast(
@@ -1789,14 +1796,8 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
                 }
                 return NewResult::Bail;
             }
-        } else if let Some(mut properties) = classes.class(class_idx).property_template.clone()
-            && populate_promoted_properties(
-                &mut properties,
-                promoted,
-                &pending,
-                &fast_stack.heap,
-                consts,
-            )
+        } else if let Some(mut properties) = class.property_template.clone()
+            && populate_promoted_properties(&mut properties, promoted, &pending, values)
         {
             fast_stack.scratch.pending_news.pop();
             for j in 0..count {
@@ -1901,14 +1902,47 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     }
 }
 
+/// Gives the parameters that `new` left out their default values.
+#[cold]
+#[inline(never)]
+fn pass_defaults(
+    pending: &mut PendingNew,
+    promoted: &crate::classes::class::PromotedCtor,
+    count: usize,
+) {
+    use crate::classes::class::PromotedDefault;
+    for index in count..promoted.param_count as usize {
+        (pending.arg_tags[index], pending.arg_bits[index]) = match promoted.defaults[index] {
+            PromotedDefault::None => (TAG_UNINIT, 0),
+            PromotedDefault::Null => (TAG_NULL, 0),
+            PromotedDefault::Bool(value) => (TAG_BOOL, u64::from(value)),
+            PromotedDefault::Int(value) => (TAG_INT, i64::from(value) as u64),
+            PromotedDefault::Literal(constant) => (TAG_CONST, constant.index() as u64),
+        };
+    }
+}
+
+/// Where the values for a promoted constructor's properties are.
+#[derive(Clone, Copy)]
+struct PromotedValues<'a> {
+    heap: &'a [Option<Value>],
+    /// How many arguments were sent, and the literals of the caller's file,
+    /// which they are of.
+    sent: (usize, &'a [Value]),
+    /// The literals of the constructor's file, for the other parameters.
+    left_out: &'a [Value],
+    classes: &'a ClassTable,
+    class: ClassIndex,
+}
+
 #[inline(always)]
 fn convert_promoted_field(
     field: crate::classes::class::PromotedField,
     pending: &PendingNew,
-    heap: &[Option<Value>],
-    consts: &[Value],
+    values: PromotedValues<'_>,
 ) -> Option<Value> {
     use crate::classes::class::PromotedField;
+    let heap = values.heap;
     let p = field.param as usize;
     let tag = pending.arg_tags[p];
     let bit = pending.arg_bits[p];
@@ -1954,6 +1988,10 @@ fn convert_promoted_field(
             }
         }
         TAG_CONST => {
+            let consts = match p < values.sent.0 {
+                true => values.sent.1,
+                false => values.left_out,
+            };
             let v = consts.get(bit as usize)?;
             if (field.flags & PromotedField::PARAM_UNTYPED) == 0
                 && !field.param_mask.intersects(crate::types::own_type(v))
@@ -1966,6 +2004,15 @@ fn convert_promoted_field(
             let v = heap.get(bit as usize)?.as_ref()?;
             if v.is_reference() {
                 return None;
+            }
+            if (field.flags & PromotedField::CLASS_TYPED) != 0
+                && let Value::Object(object) = v
+            {
+                let class = object.class.as_any().downcast_ref::<Class>()?;
+                let table = values.classes.class(values.class).property_table();
+                return table
+                    .allows_object_class(field.slot as usize, class, values.classes)
+                    .then(|| crate::fast::duplicate(v));
             }
             if (field.flags & PromotedField::PARAM_UNTYPED) == 0
                 && !field.param_mask.intersects(crate::types::own_type(v))
@@ -1994,14 +2041,12 @@ fn convert_promoted_field(
 #[inline(always)]
 fn populate_promoted_inline(
     slots: &mut [Option<Value>; 4],
-    promoted: crate::classes::class::PromotedCtor,
+    promoted: &crate::classes::class::PromotedCtor,
     pending: &PendingNew,
-    heap: &[Option<Value>],
-    consts: &[Value],
+    values: PromotedValues<'_>,
 ) -> bool {
-    for f_idx in 0..promoted.field_count as usize {
-        let field = promoted.fields[f_idx];
-        let Some(val) = convert_promoted_field(field, pending, heap, consts) else {
+    for &field in &promoted.fields {
+        let Some(val) = convert_promoted_field(field, pending, values) else {
             return false;
         };
         slots[field.slot as usize] = Some(val);
@@ -2012,14 +2057,12 @@ fn populate_promoted_inline(
 #[inline(always)]
 fn populate_promoted_properties(
     properties: &mut Properties,
-    promoted: crate::classes::class::PromotedCtor,
+    promoted: &crate::classes::class::PromotedCtor,
     pending: &PendingNew,
-    heap: &[Option<Value>],
-    consts: &[Value],
+    values: PromotedValues<'_>,
 ) -> bool {
-    for f_idx in 0..promoted.field_count as usize {
-        let field = promoted.fields[f_idx];
-        let Some(val) = convert_promoted_field(field, pending, heap, consts) else {
+    for &field in &promoted.fields {
+        let Some(val) = convert_promoted_field(field, pending, values) else {
             return false;
         };
         if properties.set_slot(field.slot as usize, val).is_none() {

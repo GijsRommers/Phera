@@ -19,7 +19,7 @@ use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
     CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, StaticCall, TAG_BOOL, TAG_CONST,
-    TAG_FLOAT, TAG_INT, TAG_NULL,
+    TAG_FLOAT, TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 
 const MAX_FAST_REGS: usize = 255;
@@ -378,6 +378,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::JumpIfNot { .. }
         | I::JumpIfNull { .. }
         | I::JumpIfNotNull { .. }
+        | I::ReceiveDefault { .. }
         | I::AppendLocal { .. }
         | I::Echo { .. }
         | I::AssignProp { .. }
@@ -969,15 +970,33 @@ fn lower_body(
             }
             I::JumpIfNull { value, target } => {
                 let op_pos = ops.len();
-                ops.push(FastOp::new(Op::JumpIfNull, value.0 as u8, 0, 0, 0));
+                ops.push(FastOp::new(Op::JumpIfNull, value.0 as u8, 0, TAG_NULL, 0));
                 bc_ip.push(i as u32);
                 patch_jumps.push((op_pos, target.index(), JumpPatch::Imm));
             }
             I::JumpIfNotNull { value, target } => {
                 let op_pos = ops.len();
-                ops.push(FastOp::new(Op::JumpIfNotNull, value.0 as u8, 0, 0, 0));
+                ops.push(FastOp::new(
+                    Op::JumpIfNotNull,
+                    value.0 as u8,
+                    0,
+                    TAG_NULL,
+                    0,
+                ));
                 bc_ip.push(i as u32);
                 patch_jumps.push((op_pos, target.index(), JumpPatch::Imm));
+            }
+            I::ReceiveDefault { param, passed } => {
+                let op_pos = ops.len();
+                ops.push(FastOp::new(
+                    Op::JumpIfNotNull,
+                    param.0 as u8,
+                    0,
+                    TAG_UNINIT,
+                    0,
+                ));
+                bc_ip.push(i as u32);
+                patch_jumps.push((op_pos, passed.index(), JumpPatch::Imm));
             }
             I::BinaryBranch {
                 op,
