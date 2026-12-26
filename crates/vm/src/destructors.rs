@@ -209,7 +209,7 @@ impl Vm {
                         });
                 self.warn(format!(
                     "Call to {visibility} {}::__destruct() from global scope during shutdown ignored",
-                    class.name
+                    class.display_name()
                 ));
                 self.diagnostic_location = previous;
                 return Ok(());
@@ -241,7 +241,7 @@ impl Vm {
             };
             let from = self.current().and_then(|frame| frame.scope()).map_or_else(
                 || "global scope".to_string(),
-                |scope| format!("scope {}", scope.name),
+                |scope| format!("scope {}", scope.display_name()),
             );
             NativeError::error(format!(
                 "Call to {visibility} {class}::__destruct() from {from}"

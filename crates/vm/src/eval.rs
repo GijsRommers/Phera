@@ -8,6 +8,13 @@ use phera_value::stack;
 
 use crate::Vm;
 
+/// The built-in functions that the evaluated code can call.
+fn native_functions(
+    registry: &phera_extension_api::Registry,
+) -> impl Fn(&str) -> Option<phera_compiler::NativeFunction> + Sync + '_ {
+    |name| crate::native_functions::native_function(registry, name)
+}
+
 impl Vm {
     /// Evaluated units belong to this request and use the same frame protocol as includes.
     pub(crate) async fn eval(&mut self, destination: Reg, source: Reg) -> Result<(), NativeError> {
@@ -37,19 +44,26 @@ impl Vm {
         let anonymous_seed = u64::from(self.code.next_unit_index().0) << 32;
         let debug_source = self.debugger.as_ref().map(|_| source.clone());
         let compiled = if stack::has_room_for(phera_compiler::stack_for(source.len())) {
-            phera_compiler::compile_eval_on_stack(&source, &file, anonymous_seed)
+            let natives = native_functions(&self.registry);
+            let natives = phera_compiler::NativeFunctions {
+                lookup: &natives,
+                fold_string_call: &|_, _| None,
+            };
+            phera_compiler::compile_eval_on_stack(&source, &file, anonymous_seed, Some(&natives))
         } else {
+            let registry = self.registry.clone();
             tokio::task::spawn_blocking(move || {
-                phera_compiler::compile_eval_with_seed(&source, &file, anonymous_seed)
+                let natives = native_functions(&registry);
+                let natives = phera_compiler::NativeFunctions {
+                    lookup: &natives,
+                    fold_string_call: &|_, _| None,
+                };
+                let natives = Some(&natives);
+                phera_compiler::compile_eval_with_seed(&source, &file, anonymous_seed, natives)
             })
             .await
             .map_err(|error| NativeError::error(format!("Eval compiler failed: {error}")))?
         };
-        // The compiler knows the built-in functions of a file only.
-        let compiled = compiled.and_then(|unit| match self.redeclared_builtin(&unit) {
-            Some(error) => Err(error),
-            None => Ok(unit),
-        });
         match compiled {
             Ok(unit) if debug_source.is_some() => {
                 let unit = Arc::new(unit);
@@ -62,28 +76,6 @@ impl Vm {
             Ok(unit) => self.enter_scoped_unit(Arc::new(unit), Some(destination)),
             Err(error) => Err(self.dynamic_compile_failure(error).await),
         }
-    }
-
-    /// The error for a function of the evaluated code that PHP has itself.
-    fn redeclared_builtin(
-        &self,
-        unit: &phera_bytecode::CompiledUnit,
-    ) -> Option<phera_compiler::CompileError> {
-        let function = unit
-            .hoisted
-            .iter()
-            .filter_map(|id| unit.functions.get(id.index()))
-            .find(|function| {
-                let name = function.name.to_ascii_lowercase();
-                crate::function_table::FunctionTable::is_builtin(&self.registry, &name)
-            })?;
-        Some(phera_compiler::CompileError {
-            message: format!("Cannot redeclare function {}()", function.name),
-            file: unit.file.clone(),
-            line: function.definition_line as usize,
-            parse: false,
-            scanner_diagnostics: Vec::new(),
-        })
     }
 
     /// The runtime registers `Phera\SealedImageException`; a VM embedded

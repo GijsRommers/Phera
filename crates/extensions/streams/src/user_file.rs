@@ -86,7 +86,7 @@ pub(crate) fn missing(
 ) {
     context.warning(format!(
         "{function}(): {}::{method} is not implemented!{suffix}",
-        object.class.name()
+        object.class.display_name()
     ));
 }
 

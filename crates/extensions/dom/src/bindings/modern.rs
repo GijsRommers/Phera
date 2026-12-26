@@ -200,7 +200,7 @@ fn mutate(
     if matches!(name, "children" | "classList" | "URL" | "head") {
         return Err(NativeError::error(format!(
             "Cannot modify readonly property {}::${name}",
-            object.class.name()
+            object.class.display_name()
         )));
     }
     (properties::ACCESS.mutate)(context, object, name, update)

@@ -176,7 +176,7 @@ impl Vm {
             .ok_or_else(|| {
                 NativeError::error(format!(
                     "Access to undeclared static property {}::${name}",
-                    class.name
+                    class.display_name()
                 ))
             })?;
         if !self.static_visible(property) {
@@ -197,7 +197,7 @@ impl Vm {
                 "Deprecated",
                 format!(
                     "Accessing static trait property {}::${name} is deprecated, it should only be accessed on a class using the trait",
-                    class.name,
+                    class.display_name(),
                 ),
             );
         }
@@ -302,7 +302,7 @@ impl Vm {
         if missing == Missing::Warn {
             self.warn(format!(
                 "Undefined property: {}::${name}",
-                object.class.name()
+                object.class.display_name()
             ));
         }
         Ok(Value::Null)

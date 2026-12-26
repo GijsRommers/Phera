@@ -6,6 +6,7 @@ use phera_bytecode::{CompiledUnit, Reg};
 use phera_extension_api::{Registry, RequestState};
 use phera_value::{PhpArray, Value};
 
+pub use native_functions::native_function;
 pub use native_tables::NativeTables;
 pub use snapshot::WarmupSink;
 pub use snapshot::{BootOutcome, Snapshot, SnapshotMode};
@@ -168,6 +169,7 @@ mod magic_property_write;
 mod magic_references;
 pub mod native_aot;
 mod native_diagnostics;
+mod native_functions;
 mod native_property_views;
 mod native_tables;
 mod object_comparison;

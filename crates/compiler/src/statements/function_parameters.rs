@@ -5,6 +5,24 @@ use phera_ast as ast;
 use crate::ir::{Constant, Instruction, Place, Target};
 use crate::{CompileError, Compiler};
 
+/// Where the optional parameters begin. A default before a required
+/// parameter is checked and then ignored: `function f($a = 1, $b) {}` cannot
+/// be called without `$a`.
+pub(super) fn optional_from(parameters: &[ast::Parameter]) -> usize {
+    parameters
+        .iter()
+        .rposition(|parameter| parameter.default.is_none() && !parameter.variadic)
+        .map_or(0, |last| last + 1)
+}
+
+/// Whether PHP leaves the declared type as it is for a `null` default.
+fn declares_null(declared: &str) -> bool {
+    declared.starts_with('?')
+        || declared
+            .split('|')
+            .any(|member| matches!(member, "null" | "mixed" | "void" | "never"))
+}
+
 impl Compiler<'_> {
     /// Literal null defaults on ordinary parameters also accept an explicit null argument.
     pub(super) fn parameter_type(&self, parameter: &ast::Parameter) -> Option<String> {
@@ -14,10 +32,7 @@ impl Compiler<'_> {
                 parameter.default.as_ref().map(|default| &default.kind),
                 Some(ast::ExpressionKind::Literal(ast::Literal::Null))
             )
-            || declared.starts_with('?')
-            || declared
-                .split('|')
-                .any(|member| matches!(member, "null" | "mixed" | "void" | "never"))
+            || declares_null(&declared)
         {
             return Some(declared);
         }
@@ -97,15 +112,46 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// `int $a = null` before a required parameter is the old way to write
+    /// `?int $a`, which has a message of its own.
+    fn report_ignored_default(&self, parameter: &ast::Parameter, required: &ast::Parameter) {
+        let is_null = matches!(
+            parameter.default.as_ref().map(|default| &default.kind),
+            Some(ast::ExpressionKind::Literal(ast::Literal::Null))
+        );
+        let is_marked = parameter
+            .ty
+            .as_ref()
+            .is_none_or(|ty| declares_null(&self.declaration_type(ty)));
+        if is_null && !is_marked {
+            return;
+        }
+        self.compile_diagnostics
+            .borrow_mut()
+            .push(phera_source::CompileDiagnostic {
+                kind: phera_source::CompileDiagnosticKind::Deprecated,
+                message: format!(
+                    "{}(): Optional parameter ${} declared before required parameter ${} is implicitly treated as a required parameter",
+                    self.function.name, parameter.name, required.name
+                ),
+                line: self.lines.line(parameter.span.start),
+            });
+    }
+
     /// Defaults run only for omitted arguments and are checked against their declared type.
     pub(crate) fn compile_parameter_defaults(
         &mut self,
         parameters: &[ast::Parameter],
         line: usize,
     ) -> Result<(), CompileError> {
+        let optional_from = optional_from(parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             if let Some(default) = &parameter.default {
                 self.validate_parameter_default(parameter, default, line)?;
+                if index < optional_from {
+                    self.report_ignored_default(parameter, &parameters[optional_from - 1]);
+                    continue;
+                }
                 let received_at = self.lines.line(parameter.declared_at);
                 let param = self.local(&parameter.name)?;
                 let check = self.emit(

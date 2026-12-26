@@ -94,7 +94,7 @@ async fn flush(context: &mut dyn Context, function: &str) -> Result<(), NativeEr
             Some(object) => format!(
                 "Failed to write session data using user defined save handler. \
                  (session.save_path: {path}, handler: {}::{method})",
-                object.class.name()
+                object.class.display_name()
             ),
             None => format!(
                 "Failed to write session data (files). Please verify that the current setting of \

@@ -20,14 +20,14 @@ impl UserFile {
             Some(Value::Resource(_)) => {
                 context.warning(format!(
                     "stream_select(): {}::stream_cast must not return itself",
-                    self.object.class.name()
+                    self.object.class.display_name()
                 ));
                 Ok(None)
             }
             Some(value) if to_bool(&value) => {
                 context.warning(format!(
                     "stream_select(): {}::stream_cast must return a stream resource",
-                    self.object.class.name()
+                    self.object.class.display_name()
                 ));
                 Ok(None)
             }
@@ -77,7 +77,7 @@ impl UserFile {
             Some(value) => {
                 context.warning(format!(
                     "{function}(): {}::stream_truncate value must be of type bool, {} given",
-                    self.object.class.name(),
+                    self.object.class.display_name(),
                     crate::resource::given(&value)
                 ));
                 Ok(false)

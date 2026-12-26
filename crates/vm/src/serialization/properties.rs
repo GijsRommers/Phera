@@ -124,14 +124,14 @@ impl Vm {
         if class.is_readonly {
             return Err(NativeError::error(format!(
                 "Cannot create dynamic property {}::${name}",
-                class.name
+                class.display_name()
             )));
         }
         self.diagnostic(
             "Deprecated",
             format!(
                 "Creation of dynamic property {}::${name} is deprecated",
-                class.name
+                class.display_name()
             ),
         );
         Ok(())

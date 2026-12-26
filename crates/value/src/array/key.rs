@@ -170,7 +170,7 @@ impl ArrayKey {
             )),
             Value::Object(o) => Err(OpError::type_error(format!(
                 "Cannot access offset of type {} on array",
-                o.class.name()
+                o.class.display_name()
             ))),
             Value::Resource(r) => {
                 diag.warning(format!(

@@ -55,19 +55,19 @@ pub(super) fn mutate(
     if matches!(mutation, NativePropertyMutation::Unset) {
         return Err(NativeError::error(format!(
             "Cannot unset {}::${name}",
-            object.class.name(),
+            object.class.display_name(),
         )));
     }
     let NativePropertyMutation::Assign(value) = mutation else {
         return Err(NativeError::error(format!(
             "Cannot indirectly modify property {}::${name}",
-            object.class.name()
+            object.class.display_name()
         )));
     };
     if kind == Kind::Entity && matches!(name, "actualEncoding" | "encoding" | "version") {
         return Err(NativeError::error(format!(
             "Cannot modify readonly property {}::${name}",
-            object.class.name(),
+            object.class.display_name(),
         )));
     }
     let location = location?;
@@ -213,7 +213,7 @@ pub(super) fn mutate(
         _ => {
             return Err(NativeError::error(format!(
                 "Cannot modify readonly property {}::${name}",
-                object.class.name()
+                object.class.display_name()
             )));
         }
     }

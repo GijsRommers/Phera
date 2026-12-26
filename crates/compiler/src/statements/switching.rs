@@ -86,7 +86,7 @@ impl Compiler<'_> {
                         left: value,
                         right: rhs,
                     },
-                    line,
+                    self.operand_line(expression),
                 );
                 let operands = self.temporaries_since(operands);
                 self.release_all_but(&operands, dst, line);

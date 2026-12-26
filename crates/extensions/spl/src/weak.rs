@@ -102,7 +102,7 @@ fn get(_: &mut dyn Context, map: &Object, offset: Value) -> NativeResult {
 fn missing_key(key: &Object) -> NativeError {
     NativeError::error(format!(
         "Object {}#{} not contained in WeakMap",
-        key.class.name(),
+        key.class.display_name(),
         key.id,
     ))
 }
@@ -277,7 +277,7 @@ const NO_DYNAMIC_PROPERTIES: NativePropertyAccess = NativePropertyAccess {
         NativePropertyMutation::Unset => Ok(false),
         _ => Err(NativeError::error(format!(
             "Cannot create dynamic property {}::${name}",
-            object.class.name(),
+            object.class.display_name(),
         ))),
     },
 };

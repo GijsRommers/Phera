@@ -208,9 +208,25 @@ impl Vm {
         let body = self.code.function(function);
         if body.argument_layout == phera_bytecode::ArgumentLayout::Variadic
             && let Some(index) = body.parameters.len().checked_sub(1)
-            && let Some(Some(Value::Array(variadic))) = self.registers.stored_at(slots.base + index)
         {
-            self.call_stack.current_extras_mut().variadic = Some(variadic.clone());
+            let variadic = if result.is_err() && (self.bound_parameter as usize) < index {
+                // Binding stopped before the list was made. The trace still
+                // shows what the call passed: `f(zz: 1)`.
+                Some(Rc::new(self.passed_variadic(
+                    &call,
+                    slots,
+                    index,
+                    &extra_named,
+                )))
+            } else {
+                match self.registers.stored_at(slots.base + index) {
+                    Some(Some(Value::Array(variadic))) => Some(variadic.clone()),
+                    _ => None,
+                }
+            };
+            if variadic.is_some() {
+                self.call_stack.current_extras_mut().variadic = variadic;
+            }
         }
         result
     }

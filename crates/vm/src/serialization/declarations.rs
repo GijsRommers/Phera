@@ -24,7 +24,7 @@ impl Vm {
                     "{} implements the Serializable interface, which is deprecated. Implement \
                  __serialize() and __unserialize() instead (or in addition, if support for old \
                  PHP versions is necessary)",
-                    class.name
+                    class.display_name()
                 ),
             );
             self.diagnostic_location = previous;

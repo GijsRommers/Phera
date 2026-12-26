@@ -57,6 +57,11 @@ pub trait ClassHandle: Any {
         None
     }
 
+    /// The name in messages: `class@anonymous`, without the file and line
+    /// that make the name of an anonymous class unique.
+    fn display_name(&self) -> &str {
+        class_display_name(self.name())
+    }
     fn as_any(&self) -> &dyn Any;
 
     /// Compact numeric class index in the VM's class table (`u32::MAX` when

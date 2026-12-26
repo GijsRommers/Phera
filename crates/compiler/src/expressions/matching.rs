@@ -123,11 +123,19 @@ impl Compiler<'_> {
         if let Some(expression) = default {
             self.compile_arm(dst, expression, line)?;
         } else {
+            // PHP puts the error behind the last comparison. A jump table has
+            // none.
+            let last = match_expression
+                .arms
+                .iter()
+                .rev()
+                .find_map(|arm| arm.conditions.as_ref()?.last())
+                .filter(|_| !has_jump_table(match_expression));
             self.emit(
                 Instruction::MatchError {
                     subject: local.unwrap_or(subject),
                 },
-                line,
+                self.operand_line(last.unwrap_or(&match_expression.subject)),
             );
         }
         for jump in done {

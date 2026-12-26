@@ -205,6 +205,7 @@ impl Vm {
                     )
                 })
                 .unwrap_or_else(|| {
+                    let display = phera_value::class_display_name(display);
                     NativeError::error(format!("Undefined constant {display}::{name}"))
                 })
         })?;

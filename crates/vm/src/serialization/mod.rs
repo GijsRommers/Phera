@@ -140,8 +140,10 @@ impl Vm {
             ))));
         };
         let Some(method) = Self::serialization_method(&class, name).cloned() else {
-            let error =
-                NativeError::error(format!("Call to undefined method {}::{name}()", class.name));
+            let error = NativeError::error(format!(
+                "Call to undefined method {}::{name}()",
+                class.display_name()
+            ));
             return Box::pin(std::future::ready(Err(error)));
         };
         self.invoke_magic_method(method, class, object, arguments)

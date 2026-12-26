@@ -153,6 +153,12 @@ impl Compiler<'_> {
             self.builtin_operand(argument, line)?
         };
         let destination = self.allocate_register()?;
+        // For these PHP calls a function, on the line of its name. The others
+        // are instructions behind their operand.
+        let line = match operator {
+            BuiltinUnary::ObjectId | BuiltinUnary::StrToLower | BuiltinUnary::IsResource => line,
+            _ => self.operand_line(argument),
+        };
         self.emit(
             Instruction::BuiltinUnary {
                 destination,

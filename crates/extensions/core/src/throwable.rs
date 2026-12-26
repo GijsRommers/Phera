@@ -330,7 +330,7 @@ fn read_field(context: &mut dyn Context, this: Option<&Rc<Object>>, name: &str) 
     }
     context.warning(format!(
         "Undefined property: {}::${name}",
-        object.class.name()
+        object.class.display_name()
     ));
     Ok(Value::Null)
 }

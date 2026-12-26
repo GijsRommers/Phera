@@ -115,7 +115,7 @@ async fn iteration_line(
             let Some(text) = result.deref().to_php_string() else {
                 return Err(NativeError::type_error(format!(
                     "{}::getCurrentLine(): Return value must be of type string, {} returned",
-                    object.class.name(),
+                    object.class.display_name(),
                     result.type_name()
                 )));
             };

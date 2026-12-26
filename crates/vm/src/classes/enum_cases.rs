@@ -269,7 +269,7 @@ impl BackingBuilder {
             let second = name_of(&object)?;
             return Err(NativeError::error(format!(
                 "Duplicate value in enum {} for cases {first} and {second}",
-                self.class.name
+                self.class.display_name()
             )));
         }
         self.table.insert(key, object);

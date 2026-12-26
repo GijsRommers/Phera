@@ -80,6 +80,8 @@ fn parse_message(message: &str, source: &str, token: &str, line: usize) -> Strin
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
     {
         format!("identifier {found}")
+    } else if raw.starts_with('$') {
+        format!("variable {found}")
     } else {
         format!("token {found}")
     };

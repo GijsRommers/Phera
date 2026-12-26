@@ -210,7 +210,7 @@ impl Vm {
             if object.class.name() != "Closure" {
                 return Err(NativeError::type_error(format!(
                     "Closure::bind(): Argument #1 ($closure) must be of type Closure, {} given",
-                    object.class.name()
+                    object.class.display_name()
                 )));
             }
             object

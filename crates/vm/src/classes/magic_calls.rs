@@ -64,7 +64,7 @@ impl Vm {
         {
             return Err(NativeError::error(format!(
                 "Call to undefined method {}::{name}()",
-                class.name
+                class.display_name()
             )));
         }
         self.prepare_method_lookup(class, receiver, name, syntax, resolved)

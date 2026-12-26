@@ -67,19 +67,60 @@ impl Compiler<'_> {
             }
             _ => {}
         }
+        self.refuse_temporary(expression)?;
+        self.access_path(expression, access).map(|(place, _)| place)
+    }
+
+    /// `(new A)["k"] = 1` would write to something nobody can read.
+    pub(crate) fn refuse_temporary(
+        &self,
+        expression: &ast::Expression,
+    ) -> Result<(), CompileError> {
         let mut root = expression;
         while let ast::ExpressionKind::Index { target, .. }
         | ast::ExpressionKind::Property { target, .. } = &root.kind
         {
             root = target;
         }
-        if matches!(root.kind, ast::ExpressionKind::ClassConstant { .. }) {
+        let message = match root.kind {
+            ast::ExpressionKind::Variable(_)
+            | ast::ExpressionKind::StaticProperty { .. }
+            | ast::ExpressionKind::Call { .. }
+            | ast::ExpressionKind::MethodCall { .. }
+            | ast::ExpressionKind::StaticCall { .. }
+            | ast::ExpressionKind::Exit(_) => None,
+            ast::ExpressionKind::Clone { .. } => {
+                Some("Cannot use result of built-in function in write context")
+            }
+            _ => Some("Cannot use temporary expression in write context"),
+        };
+        if let Some(message) = message {
+            return Err(self.error(message, self.lines.line(expression.span.start)));
+        }
+        Ok(())
+    }
+
+    /// `return` and `yield` of a function that returns by reference refuse
+    /// a place that has no variable to refer to.
+    pub(crate) fn check_returned_place(
+        &self,
+        expression: &ast::Expression,
+    ) -> Result<(), CompileError> {
+        if super::places::is_variable_or_call(expression)
+            && super::nullsafe::contains_nullsafe(expression)
+        {
             return Err(self.error(
-                "Cannot use temporary expression in write context",
+                "Cannot take reference of a nullsafe chain",
                 self.lines.line(expression.span.start),
             ));
         }
-        self.access_path(expression, access).map(|(place, _)| place)
+        if matches!(
+            expression.kind,
+            ast::ExpressionKind::Index { .. } | ast::ExpressionKind::Property { .. }
+        ) {
+            self.refuse_temporary(expression)?;
+        }
+        Ok(())
     }
 
     /// The place a reference is taken from: `[&$x]`, `$a = &$x`.

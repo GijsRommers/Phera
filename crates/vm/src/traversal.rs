@@ -135,7 +135,7 @@ impl Vm {
                     "Exception",
                     format!(
                         "Objects returned by {}::getIterator() must be traversable or implement interface Iterator",
-                        class.name
+                        class.display_name()
                     ),
                 )
             };

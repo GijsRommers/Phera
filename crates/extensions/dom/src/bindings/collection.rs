@@ -396,7 +396,7 @@ fn mutate(
     if name == "length" {
         return Err(NativeError::error(format!(
             "Cannot modify readonly property {}::$length",
-            object.class.name()
+            object.class.display_name()
         )));
     }
     Ok(false)

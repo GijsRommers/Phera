@@ -43,15 +43,15 @@ impl Initialization {
                 let Value::Object(instance) = &*result.deref() else {
                     return Err(NativeError::type_error(format!(
                         "Lazy proxy factory must return an instance of a class compatible with {}, {} returned",
-                        self.object.class.name(),
+                        self.object.class.display_name(),
                         result.value_name()
                     )));
                 };
                 if !proxy_compatible(&self.object, instance) {
                     return Err(NativeError::type_error(format!(
                         "The real instance class {} is not compatible with the proxy class {}. The proxy must be a instance of the same class as the real instance, or a sub-class with no additional properties, and no overrides of the __destructor or __clone methods.",
-                        instance.class.name(),
-                        self.object.class.name(),
+                        instance.class.display_name(),
+                        self.object.class.display_name(),
                     )));
                 }
                 if Rc::ptr_eq(&self.object, instance) || instance.lazy().is_some() {
@@ -328,7 +328,7 @@ fn check_lazy_class(class: &Class) -> Result<(), NativeError> {
     if class.origin != ClassOrigin::User && class.name != "stdClass" {
         return Err(NativeError::error(format!(
             "Cannot make instance of internal class lazy: {} is internal",
-            class.name
+            class.display_name()
         )));
     }
     let mut ancestor = class.parent.as_deref();
@@ -336,7 +336,8 @@ fn check_lazy_class(class: &Class) -> Result<(), NativeError> {
         if parent.origin != ClassOrigin::User && parent.name != "stdClass" {
             return Err(NativeError::error(format!(
                 "Cannot make instance of internal class lazy: {} inherits internal class {}",
-                class.name, parent.name,
+                class.display_name(),
+                parent.display_name(),
             )));
         }
         ancestor = parent.parent.as_deref();

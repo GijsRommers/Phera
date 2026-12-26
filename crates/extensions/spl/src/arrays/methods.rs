@@ -102,8 +102,8 @@ pub(super) fn storage(
                     "InvalidArgumentException",
                     format!(
                         "Overloaded object of type {} is not compatible with {}",
-                        object.class.name(),
-                        receiver.class.name(),
+                        object.class.display_name(),
+                        receiver.class.display_name(),
                     ),
                 ))
             } else {
@@ -152,7 +152,7 @@ pub(super) fn append(
         if Target::of(object)?.is_properties() {
             return Err(NativeError::error(format!(
                 "Cannot append properties to objects, use {}::offsetSet() instead",
-                object.class.name()
+                object.class.display_name()
             )));
         }
         let value = arg(&arguments, 0);

@@ -87,7 +87,7 @@ impl Encoder {
             let Value::Array(names) = names else {
                 context.warning(format!(
                     "serialize(): {}::__sleep() should return an array only containing the names of instance-variables to serialize",
-                    object.class.name()
+                    object.class.display_name()
                 ));
                 self.output.null();
                 return Ok(None);
@@ -137,7 +137,7 @@ async fn sleep_properties(
         format!(
             "serialize(): {}::__sleep() should return an array only containing \
          the names of instance-variables to serialize",
-            object.class.name()
+            object.class.display_name()
         )
     };
     let mut selected = PhpArray::with_capacity(names.len());

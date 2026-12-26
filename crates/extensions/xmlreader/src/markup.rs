@@ -166,7 +166,7 @@ pub fn expand(context: &mut dyn Context, this: This<'_>, args: &[Value]) -> Nati
             let Some(destination) = SharedNode::from_dom(object) else {
                 context.warning(format!(
                     "XMLReader::expand(): Couldn't fetch {}",
-                    object.class.name()
+                    object.class.display_name()
                 ));
                 return Ok(Value::Bool(false));
             };

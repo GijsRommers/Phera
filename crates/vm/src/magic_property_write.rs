@@ -142,7 +142,7 @@ impl Vm {
                 "Notice",
                 format!(
                     "Indirect modification of overloaded property {}::${name} has no effect",
-                    object.class.name()
+                    object.class.display_name()
                 ),
             );
         }

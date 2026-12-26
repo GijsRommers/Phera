@@ -129,6 +129,32 @@ impl Vm {
         failure.map_or(Ok(()), Err)
     }
 
+    /// The arguments for the variadic parameter `index`, unchecked.
+    #[cold]
+    pub(super) fn passed_variadic(
+        &self,
+        call: &PreparedCall,
+        slots: ArgumentSlots,
+        index: usize,
+        extra_named: &[(usize, PhpString)],
+    ) -> PhpArray {
+        let mut values = PhpArray::new();
+        for offset in index..call.sent as usize {
+            let Some(value) = self.registers.one(slots.slot(offset)).as_slice()[0].clone() else {
+                continue;
+            };
+            match extra_named.iter().find(|(slot, _)| *slot == offset) {
+                Some((_, name)) => {
+                    values.insert(ArrayKey::String(name.clone()), value);
+                }
+                None => {
+                    let _ = values.push(value);
+                }
+            }
+        }
+        values
+    }
+
     /// Relative class types use the callee's lexical scope while strictness comes from the caller.
     pub(super) fn check_window_argument(
         &mut self,

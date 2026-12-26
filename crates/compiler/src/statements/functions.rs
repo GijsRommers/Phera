@@ -129,6 +129,7 @@ impl<'ast> Compiler<'ast> {
             ),
         )?;
         builder.validate_nodiscard(declaration, line)?;
+        let optional_from = super::function_parameters::optional_from(declaration.parameters);
         if declaration.parameters.iter().any(|parameter| {
             parameter.default.is_some()
                 || !parameter.attributes.is_empty()
@@ -137,7 +138,10 @@ impl<'ast> Compiler<'ast> {
             builder.function.metadata.parameters = declaration
                 .parameters
                 .iter()
-                .map(|parameter| builder.reflected_parameter(parameter))
+                .enumerate()
+                .map(|(index, parameter)| {
+                    builder.reflected_parameter(parameter, index >= optional_from)
+                })
                 .collect::<Result<_, _>>()?;
         }
         builder.compile_promoted_properties(declaration.parameters, line)?;
@@ -312,16 +316,18 @@ impl<'ast> Compiler<'ast> {
         builder.function.is_generator = declaration.is_generator;
         builder.imports = self.imports.clone();
         builder.function.strict_types = self.function.strict_types;
-        for parameter in declaration.parameters {
+        let optional_from = super::function_parameters::optional_from(declaration.parameters);
+        for (index, parameter) in declaration.parameters.iter().enumerate() {
             builder.local(&parameter.name)?;
             let declaration_type = builder.parameter_type(parameter);
+            let default = parameter
+                .default
+                .as_ref()
+                .filter(|_| index >= optional_from);
             builder.function.parameters.push(Parameter {
-                default_display: parameter
-                    .default
-                    .as_ref()
-                    .map(crate::helpers::default_display),
+                default_display: default.map(crate::helpers::default_display),
                 name: parameter.name.clone(),
-                has_default: parameter.default.is_some(),
+                has_default: default.is_some(),
                 declaration_type,
                 by_reference: parameter.by_reference,
                 variadic: parameter.variadic,

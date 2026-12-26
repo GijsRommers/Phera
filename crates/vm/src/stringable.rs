@@ -60,7 +60,7 @@ impl Vm {
         }
         Err(NativeError::error(format!(
             "Method {}::__toString() must return a string value",
-            class.name
+            class.display_name()
         )))
     }
 

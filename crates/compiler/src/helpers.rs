@@ -92,14 +92,16 @@ pub(crate) fn writable(expression: &ast::Expression) -> bool {
             _ => break,
         }
     }
-    if property || matches!(node.kind, ast::ExpressionKind::StaticProperty { .. }) {
-        return true;
+    match &node.kind {
+        ast::ExpressionKind::Variable(ast::Variable::Named(name)) => name != "this" || property,
+        ast::ExpressionKind::Variable(ast::Variable::Dynamic(_))
+        | ast::ExpressionKind::StaticProperty { .. } => true,
+        ast::ExpressionKind::Call { .. }
+        | ast::ExpressionKind::MethodCall { .. }
+        | ast::ExpressionKind::StaticCall { .. } => property,
+        // `(new A)->list` is a value that nothing else can see.
+        _ => false,
     }
-    matches!(&node.kind, ast::ExpressionKind::Variable(ast::Variable::Named(name)) if name != "this")
-        || matches!(
-            &node.kind,
-            ast::ExpressionKind::Variable(ast::Variable::Dynamic(_))
-        )
 }
 
 impl crate::Compiler<'_> {

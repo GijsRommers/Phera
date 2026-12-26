@@ -353,7 +353,7 @@ impl Vm {
                 "Notice",
                 format!(
                     "Accessing static property {}::${name} as non static",
-                    class.name
+                    class.display_name()
                 ),
             );
         }

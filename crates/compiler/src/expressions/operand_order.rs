@@ -59,7 +59,7 @@ impl Compiler<'_> {
 
     /// Use the line left by evaluating the operand, including the last
     /// argument of a multiline call.
-    pub(super) fn operand_line(&self, mut expression: &Expression) -> usize {
+    pub(crate) fn operand_line(&self, mut expression: &Expression) -> usize {
         loop {
             expression = match &expression.kind {
                 E::Binary { right, .. } | E::CompoundAssign { value: right, .. } => right,

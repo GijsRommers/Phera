@@ -109,7 +109,7 @@ impl Vm {
         };
         Err(NativeError::value_error(format!(
             "{value} is not a valid backing value for enum {}",
-            class.name
+            class.display_name()
         )))
     }
 }

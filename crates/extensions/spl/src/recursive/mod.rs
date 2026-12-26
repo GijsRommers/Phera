@@ -86,7 +86,7 @@ fn update<T>(object: &Object, f: impl FnOnce(&mut State) -> T) -> Result<T, Nati
 fn initialization_error(object: &Object) -> NativeError {
     NativeError::error(format!(
         "The {} instance wasn't initialized properly",
-        object.class.name()
+        object.class.display_name()
     ))
 }
 
