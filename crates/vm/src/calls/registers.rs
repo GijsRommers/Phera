@@ -637,9 +637,6 @@ impl<'a> Read<'a> {
     ) -> impl DoubleEndedIterator<Item = Operand<'a>> + ExactSizeIterator + 'a {
         self.slots.iter().map(Operand)
     }
-    pub(crate) fn len(&self) -> usize {
-        self.slots.len()
-    }
 }
 pub(crate) const WINDOW: usize = 256;
 pub(crate) type Window<'a> = Tail<'a, true>;

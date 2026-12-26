@@ -9,7 +9,7 @@ use phera_value::Value;
 use crate::Vm;
 use crate::calls::call_state::Callee;
 use crate::classes::{Invocation, MethodContext};
-use crate::closures::{ClosureOrigin, ClosureState};
+use crate::closures::{ClosureEntry, ClosureOrigin, ClosureState};
 use crate::code_table::FunctionIndex;
 
 /// Initializers prepare a target, produce a value, or continue scalar evaluation.
@@ -99,6 +99,7 @@ impl Vm {
                 Rc::new(crate::closures::closure_callee(&self.code, index))
             });
         let state = ClosureState {
+            entry: ClosureEntry::Closure(index),
             origin: ClosureOrigin::Lexical,
             callee,
             context,
