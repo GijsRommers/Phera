@@ -39,6 +39,7 @@ use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex, ClassTable};
 use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
+use crate::magic_properties::PropertyHook;
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// Maximum path depth walked directly in the loop.
@@ -1095,6 +1096,13 @@ impl Machine<'_> {
         path: PathId,
         src: Reg,
     ) -> Step {
+        // A site that holds `__set` for this receiver is not filled again.
+        if self.site_holds_magic(position, path, PropertyHook::Set) {
+            let step = self.assign_through_method::<GUARDED>(position, path, (src, None));
+            if !matches!(step, Step::Slow) {
+                return step;
+            }
+        }
         self.try_fill_prop_site(position, path);
         self.assign_prop_generally::<GUARDED>(position, path, src)
     }

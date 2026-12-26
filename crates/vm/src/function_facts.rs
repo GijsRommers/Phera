@@ -103,8 +103,20 @@ pub(crate) enum FunctionLeaf {
     ReturnThisProp(phera_bytecode::PathId),
     /// `return isset($this->map[$key]);` when the path resolves to a plain slot.
     ReturnIsset(phera_bytecode::PathId),
+    /// `return $this->map[$key];`, or any other path read as it is.
+    ReturnPath(phera_bytecode::PathId),
     /// The non-null arm of a quiet fetch returns its result directly.
     ReturnNonNullPath(phera_bytecode::PathId),
+    /// `return $this->map[$key] ?? null;`
+    ReturnPathOrNull(phera_bytecode::PathId),
+    /// `if (isset($this->map[$key])) { return $this->map[$key]; }`, then
+    /// anything: the path returned. The first instruction has the one tested.
+    ReturnIfIsset(phera_bytecode::PathId),
+    /// `$this->map[$key] = $value;` and no more, of a method with exactly
+    /// those two parameters.
+    AssignPath(phera_bytecode::PathId),
+    /// `unset($this->map[$key]);` and no more.
+    UnsetPath(phera_bytecode::PathId),
     /// A non-object first argument takes the false arm of instanceof and returns unchanged.
     ReturnNonObjectParam,
     /// The sole argument goes to a parent method whose result is returned unchanged.
@@ -372,6 +384,14 @@ impl FunctionFacts {
                     I::Return { src },
                 ] if dst == src => FunctionLeaf::ReturnThisProp(*path),
                 [
+                    I::Fetch {
+                        dst,
+                        path,
+                        mode: FetchMode::Read,
+                    },
+                    I::Return { src },
+                ] if dst == src => FunctionLeaf::ReturnPath(*path),
+                [
                     I::LoadBool {
                         dst: result,
                         value: false,
@@ -411,6 +431,51 @@ impl FunctionFacts {
                 {
                     FunctionLeaf::ReturnNonNullPath(*path)
                 }
+                [
+                    I::Fetch {
+                        dst,
+                        path,
+                        mode: FetchMode::Quiet,
+                    },
+                    I::JumpIfNotNull { value, target },
+                    otherwise @ ..,
+                ] if dst == value
+                    && matches!(body.get(target.index()), Some(I::Return { src }) if src == dst) =>
+                {
+                    match otherwise {
+                        [I::LoadNull { dst: null }, I::Return { .. }]
+                            if null == dst && target.index() == 3 =>
+                        {
+                            FunctionLeaf::ReturnPathOrNull(*path)
+                        }
+                        _ => FunctionLeaf::ReturnNonNullPath(*path),
+                    }
+                }
+                [
+                    I::Fetch {
+                        dst: tested,
+                        mode: FetchMode::Isset,
+                        ..
+                    },
+                    I::JumpIfNull { value, .. },
+                    I::Clear { reg },
+                    I::Fetch {
+                        dst,
+                        path,
+                        mode: FetchMode::Read,
+                    },
+                    I::Return { src },
+                    ..,
+                ] if value == tested && reg == tested && src == dst => {
+                    FunctionLeaf::ReturnIfIsset(*path)
+                }
+                [
+                    I::AssignPath { path, src, .. } | I::AssignPathFromLocal { path, src, .. },
+                    I::Clear { .. } | I::ClearSet { .. },
+                ] if src.index() == 1 && signature.parameters == 2 => {
+                    FunctionLeaf::AssignPath(*path)
+                }
+                [I::UnsetPath { path }] => FunctionLeaf::UnsetPath(*path),
                 [I::InstanceOfBranch { src, target, .. }, ..]
                     if src.index() == 0
                         && signature.parameters == 1

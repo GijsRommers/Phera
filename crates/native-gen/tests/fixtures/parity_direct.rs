@@ -1273,7 +1273,7 @@ fn fast_u0_f17_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 // PHP: Shape::enabled
 pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U0_F18.off() {
-        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(15, &RESTARTS_U0_F18, fast_u0_f18_body::<G>); }
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(13, &RESTARTS_U0_F18, fast_u0_f18_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -1282,19 +1282,19 @@ pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         let value = fast_u0_f18::<G>(ctx, f, this.get(), called, depth, l0.get());
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(15, value); }
+        if let Some(value) = value { return ctx.direct_entered(13, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b15: {    'b14: {    'b11: {    'b7: {    'b5: {    'b4: {    'b2: {    'b0: {
+    'b13: {    'b12: {    'b10: {    'b7: {    'b5: {    'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
         2 => break 'b2,
         4 => break 'b4,
         5 => break 'b5,
         7 => break 'b7,
-        11 => break 'b11,
-        14 => break 'b14,
-        15 => break 'b15,
+        10 => break 'b10,
+        12 => break 'b12,
+        13 => break 'b13,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -1336,24 +1336,22 @@ pub fn phera_aot_u0_f18<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     }
     if let Err(exit) = ctx.cast(7, CastKind::Bool, Reg(3), Reg(3)) { return exit; }
     match ctx.is_truthy(8, Reg(3)) {
-        Ok(false) => { break 'b14; }
+        Ok(false) => { break 'b12; }
         Ok(true) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.move_reg(9, Reg(5), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.fetch_path(10, Reg(6), PathId(0), FetchMode::Empty) { return exit; }
+    if let Err(exit) = ctx.fetch_path(9, Reg(6), PathId(0), FetchMode::Empty) { return exit; }
     }
-    if ctx.clear_reg(Reg(5)) { return CompiledExit::Destructors { ip: 12 }; }
-    match ctx.is_truthy(12, Reg(6)) {
-        Ok(false) => { break 'b14; }
+    match ctx.is_truthy(10, Reg(6)) {
+        Ok(false) => { break 'b12; }
         Ok(true) => {}
         Err(exit) => return exit,
     }
-    if ctx.load_bool(Reg(1), true) { return CompiledExit::Destructors { ip: 14 }; }
+    if ctx.load_bool(Reg(1), true) { return CompiledExit::Destructors { ip: 12 }; }
     }
-    return ctx.return_at(14, Some(Reg(1)));
+    return ctx.return_at(12, Some(Reg(1)));
     }
-    return ctx.return_at(15, None);
+    return ctx.return_at(13, None);
 }
 
 pub(crate) static RESTARTS_U0_F18: Restarts = Restarts::new();
@@ -1376,7 +1374,6 @@ fn fast_u0_f18_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     let mut r1: Option<Value> = None;
     let mut r2: Option<Value> = None;
     let mut r3: Option<Value> = None;
-    let mut r5: Option<Value> = None;
     let mut r6: Option<Value> = None;
     { let value = Value::Bool(false); direct::set(&mut r1, value); }
     'b7: {
@@ -1385,12 +1382,10 @@ fn fast_u0_f18_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     break 'b7;
     }
     { let value = direct::cast(CastKind::Bool, r3.as_ref()?)?; direct::set(&mut r3, value); }
-    'b14: {
-    if !(direct::condition(r3.as_ref()?)?) { break 'b14; }
-    { let value = direct::copy(r0?); direct::set(&mut r5, value); }
-    { let value = ctx.direct_elements(f, PathId(0), this?, &[r5.as_ref()?], true)?; direct::set(&mut r6, value); }
-    direct::clear(&mut r5);
-    if !(direct::condition(r6.as_ref()?)?) { break 'b14; }
+    'b12: {
+    if !(direct::condition(r3.as_ref()?)?) { break 'b12; }
+    { let value = ctx.direct_elements(f, PathId(0), this?, &[r0?], true)?; direct::set(&mut r6, value); }
+    if !(direct::condition(r6.as_ref()?)?) { break 'b12; }
     { let value = Value::Bool(true); direct::set(&mut r1, value); }
     }
     { let mut value = direct::take(&mut r1)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }

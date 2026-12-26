@@ -20,7 +20,7 @@
 use std::rc::Rc;
 
 use phera_bytecode::{FetchMode, Instruction, PathBase, PathId, Reg, Step as PathStep};
-use phera_value::{Object, Value};
+use phera_value::{ArrayKey, Object, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_magic::MagicFrame;
@@ -29,6 +29,16 @@ use crate::classes::Class;
 use crate::classes::offsets::plain_offset_method;
 use crate::classes::operations::NativeDimension;
 use crate::code_table::FunctionIndex;
+
+/// The array key PHP makes of `offset` without a word: `None` for a value it
+/// converts (`null`, a bool, a float) or refuses.
+#[inline(always)]
+fn element_key(offset: &Value) -> Option<ArrayKey> {
+    match offset {
+        Value::Int(index) => Some(ArrayKey::Int(*index)),
+        offset => offset.str_ref().map(|name| name.to_array_key()),
+    }
+}
 
 impl Machine<'_> {
     /// `$base[$index]` in any mode but destructuring.
@@ -93,12 +103,34 @@ impl Machine<'_> {
                 Some(get)
             }
         };
+        let key = element_key(&offset);
         let (callee, kind) = match (isset, get) {
-            (IssetEntry::None, Some(get)) => (get, MagicFrame::Plain),
+            (IssetEntry::None, Some(get)) => {
+                if let Some(value) = key.and_then(|key| self.element_answer(get, &object, &key))
+                    && let Some(step) = self.finish_magic_answer(position, get, destination, value)
+                {
+                    return Some(step);
+                }
+                (get, MagicFrame::Plain)
+            }
             _ => {
                 let exists = self.offset_target(&object, NativeDimension::Exists)?;
                 if !self.takes_engine_argument(exists, 0, &offset) {
                     return None;
+                }
+                let answer =
+                    key.and_then(
+                        |key| match (self.isset_answer(exists, &object, &key)?, get) {
+                            (false, _) => Some(Value::Null),
+                            (true, None) => Some(Value::Bool(true)),
+                            (true, Some(get)) => self.element_answer(get, &object, &key),
+                        },
+                    );
+                if let Some(value) = answer
+                    && let Some(step) =
+                        self.finish_magic_answer(position, exists, destination, value)
+                {
+                    return Some(step);
                 }
                 let then = get.map(|_| offset.clone());
                 (exists, MagicFrame::OffsetExists(isset, then))
@@ -141,6 +173,11 @@ impl Machine<'_> {
         {
             return None;
         }
+        if let Some(key) = element_key(&offset)
+            && self.assign_own_element(callee, &object, &key, &value)
+        {
+            return Some(self.count_answer(position, callee));
+        }
         let arguments = (object, offset, Some(value));
         Some(self.enter_engine_method(position, callee, arguments, MagicFrame::Plain, None))
     }
@@ -154,6 +191,11 @@ impl Machine<'_> {
         let callee = self.offset_target(&object, NativeDimension::Unset)?;
         if !self.may_enter_engine_method() || !self.takes_engine_argument(callee, 0, &offset) {
             return None;
+        }
+        if let Some(key) = element_key(&offset)
+            && self.unset_own_element(callee, &object, &key)
+        {
+            return Some(self.count_answer(position, callee));
         }
         let arguments = (object, offset, None);
         Some(self.enter_engine_method(position, callee, arguments, MagicFrame::Plain, None))

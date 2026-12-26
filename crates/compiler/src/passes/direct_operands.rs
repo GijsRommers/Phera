@@ -190,23 +190,23 @@ pub(super) fn index_path(instruction: Instruction) -> Option<(PathId, Option<Reg
 
 impl PathCopies {
     pub(super) fn analyze(function: &Function) -> Option<Self> {
-        // Callbacks can reach every named local of a dynamic scope. In an
-        // ordinary function they can reach only the locals that escaped.
+        // A dynamic scope may lose any of its locals to `extract()` and the
+        // like. What PHP code that runs between two steps (`offsetGet`, an
+        // error handler) assigns to a variable by reference is no reason for
+        // a copy: PHP reads the variable when it takes the step, too.
         if function.dynamic_scope || function.paths.is_empty() || function.locals.is_empty() {
             return None;
         }
-        let aliases = aliased_locals(function);
         let mut uses = vec![0; function.paths.len()];
         for &instruction in function.instructions.iter() {
             if let Some(path) = operand_regs::path_operand(instruction) {
                 uses[path.index()] += 1;
             }
         }
-        let mut available = definitely_defined_locals(function);
-        for mask in &mut available {
-            *mask &= !aliases;
-        }
-        Some(Self { available, uses })
+        Some(Self {
+            available: definitely_defined_locals(function),
+            uses,
+        })
     }
 
     pub(super) fn fold(&self, function: &mut Function, run: Range<usize>) -> bool {
