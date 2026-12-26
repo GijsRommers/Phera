@@ -1,5 +1,7 @@
 //! `array_filter` and `array_reduce`.
 
+use std::rc::Rc;
+
 use phera_extension_api::value::{cast_to_bool, to_bool};
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray, Registry, Value,
@@ -33,19 +35,38 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
 
 /// The truthy entries of an array whose values say so by themselves:
 /// `None` when one is an object, a reference or NAN, which warns.
-fn filter_plain(array: &PhpArray) -> Option<Value> {
+fn filter_plain(array: &Rc<PhpArray>) -> Option<Value> {
+    if array.is_empty() {
+        return Some(Value::empty_array());
+    }
+
+    // A fresh result starts at its first entry and appends after its
+    // last integer key. Do not inherit a moved pointer or an unset tail.
+    if array.pointer_position() == 0
+        && array.end_position() == array.len()
+        && (array.next_free_index().is_none()
+            || (matches!(array.dense_slots(), Some((0, _)))
+                && array.next_free_index() == Some(array.len() as i64)))
+        && array.values().all(|value| plain_truth(value) == Some(true))
+    {
+        return Some(Value::Array(array.clone()));
+    }
+
     let mut result = array.with_capacity_like(array.len().min(8));
     for (key, value) in array.iter() {
-        match value {
-            Value::Object(_) | Value::Reference(_) => return None,
-            Value::Double(number) if number.get().is_nan() => return None,
-            value if to_bool(value) => {
-                result.insert(key, value.clone());
-            }
-            _ => {}
+        if plain_truth(value)? {
+            result.insert(key, value.clone());
         }
     }
     Some(Value::from(result))
+}
+
+fn plain_truth(value: &Value) -> Option<bool> {
+    match value {
+        Value::Object(_) | Value::Reference(_) => None,
+        Value::Double(number) if number.get().is_nan() => None,
+        _ => Some(to_bool(value)),
+    }
 }
 
 fn array_filter_truthy(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
