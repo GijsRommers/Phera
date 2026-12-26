@@ -237,6 +237,8 @@ pub struct ClassHooks {
     /// Edges in native state. An absent hook leaves the payload opaque.
     pub trace_native: Option<NativeCycleTrace>,
     pub iterator: Option<IteratorFactory>,
+    /// Optional combined next/valid/current/key operation for an adapter.
+    pub iterator_advance: Option<crate::traversal::AdvanceEntry>,
     /// Cursor creation for foreach by reference. Its current values must be reference cells.
     pub iterator_by_reference: Option<IteratorFactory>,
     /// Additional methods a native cursor relies on, beyond the iterator protocol.
@@ -270,6 +272,7 @@ impl ClassHooks {
         virtual_properties: false,
         trace_native: None,
         iterator: None,
+        iterator_advance: None,
         iterator_by_reference: None,
         iterator_fallback_if_overridden: &[],
         dimensions: None,

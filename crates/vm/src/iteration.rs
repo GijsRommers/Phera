@@ -448,7 +448,12 @@ fn native_step(
     else {
         return false;
     };
-    let Some((value, index)) = cursor.next_entry(key.is_some()) else {
+    let entry = if state.next == 0 {
+        cursor.next_entry(key.is_some())
+    } else {
+        cursor.advance_entry(key.is_some(), 0)
+    };
+    let Some((value, index)) = entry else {
         return false;
     };
     state.next = 1;

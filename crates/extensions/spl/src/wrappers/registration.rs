@@ -45,7 +45,10 @@ pub(crate) fn register(registry: &mut Registry) {
     });
     registry.class(ClassEntry {
         interfaces: &["OuterIterator"],
-        hooks: Some(&NOT_CLONEABLE),
+        hooks: Some(&ClassHooks {
+            iterator_advance: Some(super::advance_entry),
+            ..NOT_CLONEABLE
+        }),
         methods: const {
             &[
                 Method::public_async(
@@ -160,6 +163,10 @@ pub(crate) fn register(registry: &mut Registry) {
     });
     registry.class(ClassEntry {
         parent: Some("IteratorIterator"),
+        hooks: Some(&ClassHooks {
+            iterator_advance: Some(super::advance_entry),
+            ..ClassHooks::EMPTY
+        }),
         methods: const {
             &[
                 Method::public_async(
