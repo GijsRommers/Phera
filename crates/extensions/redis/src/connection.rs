@@ -8,11 +8,12 @@ use phera_extension_api::Flag;
 use phera_extension_api::{NativeError, NativeResult, Object, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct Session {
     pub lease: RefCell<Option<Lease>>,
     pub enabled: Cell<bool>,
-    pub endpoint: RefCell<Option<Endpoint>>,
+    pub endpoint: RefCell<Option<Arc<Endpoint>>>,
     pub database: Cell<i64>,
     pub auth: RefCell<Value>,
     pub options: RefCell<Options>,
@@ -286,12 +287,12 @@ pub async fn connect(name: &str, session: &Session, arguments: &[Value]) -> Nati
     } else {
         None
     };
-    let endpoint = Endpoint {
+    let endpoint = Arc::new(Endpoint {
         host,
         port: u16::try_from(port).unwrap_or(6379),
         timeout_micros: (timeout * 1_000_000.0) as u64,
         persistent_id,
-    };
+    });
     session.lease.borrow_mut().take();
     let lease = crate::pool::acquire(endpoint.clone())
         .await

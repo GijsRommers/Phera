@@ -91,7 +91,7 @@ pub fn construct(c: &mut dyn Context, s: &Session, args: &[Value]) -> NativeResu
             }
         }
     }
-    *s.endpoint.borrow_mut() = Some(endpoint);
+    *s.endpoint.borrow_mut() = Some(endpoint.into());
     s.enabled.set(true);
     Ok(Value::Null)
 }

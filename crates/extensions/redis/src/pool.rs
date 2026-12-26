@@ -20,6 +20,7 @@ mod socket;
 pub use socket::{Endpoint, PubSubSocket, Socket};
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use phera_extension_api::{PhpArray, Value};
@@ -36,7 +37,9 @@ use crate::transaction::ReplyMeta;
 
 static RUNTIME: IoRuntime = IoRuntime::new("phera-redis-io");
 
-static POOL: Pool<Endpoint, Socket> = Pool::new(
+// The session, pool key and pending connection share the same immutable
+// host and persistent id, including when a pooled socket satisfies checkout.
+static POOL: Pool<Arc<Endpoint>, Socket> = Pool::new(
     &RUNTIME,
     "PHERA_REDIS",
     Options {
@@ -312,11 +315,14 @@ pub(super) async fn within<T>(
     }
 }
 
-pub async fn acquire(endpoint: Endpoint) -> ClientResult<Lease> {
+pub async fn acquire(endpoint: Arc<Endpoint>) -> ClientResult<Lease> {
     acquire_from(&POOL, endpoint).await
 }
 
-async fn acquire_from(pool: &Pool<Endpoint, Socket>, endpoint: Endpoint) -> ClientResult<Lease> {
+async fn acquire_from(
+    pool: &Pool<Arc<Endpoint>, Socket>,
+    endpoint: Arc<Endpoint>,
+) -> ClientResult<Lease> {
     let connect = Socket::connect(endpoint.clone());
     pool.acquire(endpoint, connect)
         .await
