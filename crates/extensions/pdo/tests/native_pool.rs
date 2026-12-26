@@ -37,6 +37,22 @@ async fn identity(harness: &mut Harness, pdo: &Rc<Object>, driver: &str) -> Valu
 
 #[tokio::test(flavor = "current_thread")]
 async fn pdo_and_statement_lifetimes_and_cancelled_request() {
+    // With both slots occupied, the next checkout must wait for the
+    // background reset instead of racing it by opening a third socket.
+    // Configure the process pool before Rust starts the test runtime.
+    if std::env::var("PHERA_PDO_POOL_SIZE").as_deref() != Ok("2") {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("PHERA_PDO_POOL_SIZE", "2")
+            .args([
+                "--exact",
+                "pdo_and_statement_lifetimes_and_cancelled_request",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     assert!(support::databases_available());
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -65,18 +81,16 @@ async fn pdo_and_statement_lifetimes_and_cancelled_request() {
                     Value::Int(1)
                 );
                 drop(statement);
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                tokio::time::sleep(Duration::from_millis(50)).await;
                 let pdo = harness
                     .connect_options(driver, options(true))
                     .await
                     .unwrap();
                 assert_eq!(identity(&mut harness, &pdo, driver).await, original);
                 drop(pdo);
-                tokio::time::sleep(Duration::from_millis(50)).await;
 
                 // Hold the other connection so reuse remains deterministic.
                 // Cancellation during a transaction must release and reset the lease.
+                let (ready, created) = tokio::sync::oneshot::channel();
                 let request = async {
                     let pdo = harness
                         .connect_options(driver, options(true))
@@ -96,14 +110,18 @@ async fn pdo_and_statement_lifetimes_and_cancelled_request() {
                         )
                         .await
                         .unwrap();
+                    ready.send(()).unwrap();
                     std::future::pending::<()>().await;
                 };
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(100), request)
-                        .await
-                        .is_err()
-                );
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                // Drop the request only once the temporary table exists.
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::select! {
+                        () = request => unreachable!(),
+                        result = created => result.unwrap(),
+                    }
+                })
+                .await
+                .expect("transaction setup");
                 let pdo = harness
                     .connect_options(driver, options(true))
                     .await
