@@ -27,25 +27,17 @@ use crate::code_table::FunctionIndex;
 /// The environment of a quiet handler called from a function of the loop.
 /// A macro, so that the machine's other parts (its registers) stay free.
 macro_rules! quiet_env {
-    ($machine:expr, $caller:expr) => {
+    ($machine:expr, $caller:expr) => {{
+        let reflection = $machine.natives.reflection;
         $crate::calls::fast_native_methods::QuietEnv {
-            native: $crate::calls::lean_natives::LoopEnv::new(
-                $machine.state,
-                $crate::ini::IniView::new(
-                    $machine.registry,
-                    $machine.ini_overrides,
-                    $machine
-                        .echo
-                        .and_then(|echo| echo.output.web_diagnostics_dev()),
-                ),
-                $machine.code.facts($caller).strict_types(),
-                $machine.property_references,
-            ),
+            native: $machine
+                .natives
+                .environment($machine.code.facts($caller).strict_types()),
             code: $machine.code,
             classes: $machine.classes,
-            reflection: $machine.reflection,
+            reflection,
         }
-    };
+    }};
 }
 pub(super) use quiet_env;
 
@@ -323,6 +315,7 @@ impl Vm {
             native: super::lean_natives::LoopEnv::new(
                 &mut self.state,
                 ini,
+                Some(&self.output_writer),
                 self.code.facts(caller).strict_types(),
                 &self.property_references,
             ),
@@ -381,7 +374,8 @@ impl Vm {
         let MethodBody::Native(entry) = method.body else {
             return false;
         };
-        if entry.quiet.is_none() && entry.direct.is_none() {
+        // An attribute's constructor has its own way (`Vm::start_attribute`).
+        if (entry.quiet.is_none() && entry.direct.is_none()) || entry.attribute.is_some() {
             return false;
         }
         let count = call.sent as usize;
@@ -506,8 +500,7 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         if has_destructor(self.classes.by_number(class)?) {
             return None;
         }
-        let state = self.native.request_state();
-        crate::reflection::construct_plain((self.code, self.classes, state), class, arguments)
+        crate::reflection::construct_plain(self.code, self.classes, class, arguments)
     }
 
     fn initializer_literal(

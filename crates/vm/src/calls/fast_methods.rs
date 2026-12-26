@@ -889,6 +889,61 @@ impl Machine<'_> {
         };
         self.registers
             .copy_site_window(caller, first, args, first_mask, masks)
+            || self.copy_checked_arguments(args, caller, first, function)
+    }
+
+    /// Continue a site's window at its first empty slot, for an argument
+    /// whose own type is not in its parameter's mask: an object whose class
+    /// the declared type allows, an integer for a `float`, or a callable
+    /// that is known to be one. `false` for a value only the ordinary sends
+    /// may bind, coerce or refuse. The arguments that were copied stay in
+    /// the window either way.
+    #[inline(never)]
+    fn copy_checked_arguments(
+        &mut self,
+        args: &[phera_bytecode::SiteArgument],
+        caller: usize,
+        first: usize,
+        function: FunctionIndex,
+    ) -> bool {
+        let code = self.code;
+        let masks = code.parameter_masks(function);
+        let parameters = &code.function(function).parameters;
+        for (index, argument) in args.iter().enumerate() {
+            if self.registers.value_at(first + index).is_some() {
+                continue;
+            }
+            let Some(value) = self
+                .registers
+                .value_at(caller + argument.register().index())
+            else {
+                return false;
+            };
+            let Some(parameter) = parameters.get(index) else {
+                return false;
+            };
+            let value = match (parameter.ty, value) {
+                (_, Value::Reference(_)) => return false,
+                (None, value) => crate::fast::duplicate(value),
+                (Some(_), value) if masks[index].intersects(crate::types::own_type(value)) => {
+                    crate::fast::duplicate(value)
+                }
+                (Some(declared), Value::Object(_))
+                    if self.accepts_declared_object(function, declared, value) =>
+                {
+                    crate::fast::duplicate(value)
+                }
+                (Some(_), Value::Int(integer)) if masks[index].intersects(TypeMask::FLOAT) => {
+                    Value::Float(*integer as f64)
+                }
+                (Some(_), value) if self.accepts_callable(masks[index], value) => {
+                    crate::fast::duplicate(value)
+                }
+                _ => return false,
+            };
+            self.registers.put_empty(first + index, value);
+        }
+        true
     }
 
     #[inline(never)]

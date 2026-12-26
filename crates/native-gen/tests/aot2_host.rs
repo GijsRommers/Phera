@@ -44,6 +44,7 @@ code!(arithmetic, "fixtures/aot2_host/arithmetic.rs");
 code!(arms, "fixtures/aot2_host/arms.rs");
 code!(boundary, "fixtures/aot2_host/boundary.rs");
 code!(bridge, "fixtures/aot2_host/bridge.rs");
+code!(callback_loops, "fixtures/aot2_host/callback_loops.rs");
 code!(callbacks, "fixtures/aot2_host/callbacks.rs");
 code!(calls, "fixtures/aot2_host/calls.rs");
 code!(chain, "fixtures/aot2_host/chain.rs");
@@ -72,6 +73,7 @@ code!(statics, "fixtures/aot2_host/statics.rs");
 code!(texts, "fixtures/aot2_host/texts.rs");
 code!(again, "fixtures/aot2_host/again.rs");
 code!(turns, "fixtures/aot2_host/turns.rs");
+code!(unassigned, "fixtures/aot2_host/unassigned.rs");
 code!(world, "fixtures/aot2_host/world.rs");
 
 fn fixture(file: &str) -> PathBuf {
@@ -270,6 +272,12 @@ fn a_renamed_class_leaves_compiled_code_on() {
     assert!(entered >= 50, "{}", program.report());
 }
 
+/// `aot2_registers` looks at the names for many more uses.
+#[test]
+fn a_variable_without_a_value_has_no_register() {
+    check("unassigned", unassigned::TABLES);
+}
+
 #[test]
 fn declarations_the_build_did_not_see_turn_compiled_code_off() {
     check("world", world::TABLES);
@@ -348,6 +356,11 @@ fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
 #[test]
 fn closures_keep_their_captures_and_the_class_around_them() {
     check("closures", closures::TABLES);
+}
+
+#[test]
+fn callbacks_of_built_ins_leave_their_compiled_caller_as_it_was() {
+    check("callback_loops", callback_loops::TABLES);
 }
 
 #[test]

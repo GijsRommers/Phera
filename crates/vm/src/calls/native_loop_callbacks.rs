@@ -83,7 +83,7 @@ pub(super) fn argument_types_fit(
         })
 }
 
-fn argument_type_fits(
+pub(super) fn argument_type_fits(
     code: &CodeTable,
     classes: &ClassTable,
     function: FunctionIndex,
@@ -397,7 +397,7 @@ impl Vm {
         }
         match self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None))? {
             crate::calls::call_execution::CallEntry::Php => {}
-            crate::calls::call_execution::CallEntry::ConvertStrings => {
+            crate::calls::call_execution::CallEntry::PrepareArguments => {
                 if let Some(state) = self.call_stack.native_loops.last_mut() {
                     state.converts_arguments = true;
                 }
@@ -420,7 +420,7 @@ impl Vm {
         &mut self,
         origin: ArgumentOrigin,
     ) -> Result<(), NativeError> {
-        self.coerce_call_strings(origin).await?;
+        self.prepare_call_arguments(origin).await?;
         match self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None))? {
             crate::calls::call_execution::CallEntry::Php => {}
             _ => return Err(internal_error!("converted native loop callback")),

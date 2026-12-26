@@ -44,6 +44,11 @@ impl LoopArguments {
         }
     }
 
+    /// The first `count` of `values`.
+    pub(crate) fn of(values: [Value; 3], count: usize) -> Self {
+        Self { values, count }
+    }
+
     pub(super) fn as_mut_slice(&mut self) -> &mut [Value] {
         &mut self.values[..self.count]
     }
@@ -54,6 +59,8 @@ impl LoopArguments {
 pub(crate) enum LoopTurn {
     /// The callback returned this, and the built-in has not seen it yet.
     Returned(Value),
+    /// The comparison has an answer, but its warning handler runs first.
+    ResumeSort,
     /// The next callback gets these.
     Call(LoopArguments),
     /// The built-in is done, and its state holds the result.
@@ -228,7 +235,12 @@ impl NativeLoop {
                     .sort
                     .as_ref()
                     .is_some_and(|sort| sort.takes_quietly(value)),
-                Kind::Map | Kind::Map2 | Kind::Reduce | Kind::Walk | Kind::Forward => true,
+                Kind::Map
+                | Kind::Map2
+                | Kind::Reduce
+                | Kind::Walk
+                | Kind::Forward
+                | Kind::Construct => true,
             }
     }
 
@@ -351,6 +363,8 @@ impl NativeLoop {
                 self.carry = plain(value);
                 return Ok(None);
             }
+            // What a constructor returns is ignored.
+            Kind::Construct => return Ok(None),
             Kind::Walk => {
                 if let Some(walk) = &mut self.walk {
                     walk.leave_element(state);
@@ -387,7 +401,9 @@ impl NativeLoop {
                     None => Err(internal_error!("native loop sort")),
                 };
             }
-            Kind::Forward => return Err(internal_error!("a call without elements")),
+            Kind::Forward | Kind::Construct => {
+                return Err(internal_error!("a call without elements"));
+            }
             Kind::Map2 => {
                 let second = self
                     .second
@@ -440,7 +456,7 @@ impl NativeLoop {
     /// The value the built-in's call evaluates to, once it is done.
     pub(super) fn into_result(self) -> Value {
         match self.kind {
-            Kind::Reduce | Kind::Forward | Kind::Search(_) => self.carry,
+            Kind::Reduce | Kind::Forward | Kind::Construct | Kind::Search(_) => self.carry,
             Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(self.result)),
             Kind::Stepped | Kind::Walk => Value::Bool(true),
         }
@@ -454,6 +470,12 @@ impl NativeLoop {
         }
         if let Some(walk) = &mut self.walk {
             walk.leave_element(state);
+        }
+        // PHP runs no destructor of an object whose constructor threw.
+        if matches!(self.kind, Kind::Construct)
+            && let Value::Object(object) = &self.carry
+        {
+            object.mark_destructed();
         }
     }
 }

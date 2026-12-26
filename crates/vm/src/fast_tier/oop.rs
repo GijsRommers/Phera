@@ -48,8 +48,9 @@ pub(crate) struct FrameOop<'a> {
 
 impl<'a> FrameOop<'a> {
     #[inline(always)]
-    pub(crate) fn for_function(code: &'a CodeTable, function: FunctionIndex) -> Self {
-        let (body, cache, facts) = code.function_parts(function);
+    pub(crate) fn for_function(code: &'a CodeTable, fast: &FastFunction) -> Self {
+        let (body, cache, facts) = code.function_parts(fast.index);
+        let scope = facts.class().or_else(|| fast.closure_scope());
         Self {
             cache,
             consts: &cache.constants,
@@ -57,8 +58,8 @@ impl<'a> FrameOop<'a> {
             method_sites: &body.method_sites,
             site_args: &body.site_arguments,
             site_records: cache.site_records_slice(facts, body.method_sites.len()),
-            scope_index: facts.class(),
-            scope_bits: PropSite::scope_bits(facts.class()),
+            scope_index: scope,
+            scope_bits: PropSite::scope_bits(scope),
         }
     }
 }
@@ -75,27 +76,27 @@ pub(crate) struct OopTables<'a> {
 }
 
 impl<'a> OopTables<'a> {
-    pub(crate) fn new(code: &'a CodeTable, function: FunctionIndex) -> Self {
+    pub(crate) fn new(code: &'a CodeTable, fast: &FastFunction) -> Self {
         Self {
-            functions: [function; TABLES],
-            tables: [FrameOop::for_function(code, function); TABLES],
+            functions: [fast.index; TABLES],
+            tables: [FrameOop::for_function(code, fast); TABLES],
         }
     }
 
-    /// The tables of the running `function`. `place` is where they are, or
+    /// The tables of the running function `fast`. `place` is where they are, or
     /// [`Self::UNKNOWN`] for the first op that asks since the function runs:
     /// the ones after it need only `place`, and not the number of the function.
     #[inline(always)]
     pub(crate) fn of(
         &mut self,
         code: &'a CodeTable,
-        function: FunctionIndex,
+        fast: &FastFunction,
         place: &mut usize,
     ) -> &FrameOop<'a> {
         if *place == Self::UNKNOWN {
-            *place = function.0 as usize & (TABLES - 1);
-            if self.functions[*place] != function {
-                self.load(code, function);
+            *place = fast.index.0 as usize & (TABLES - 1);
+            if self.functions[*place] != fast.index {
+                self.load(code, fast);
             }
         }
         &self.tables[*place & (TABLES - 1)]
@@ -106,11 +107,24 @@ impl<'a> OopTables<'a> {
 
     #[cold]
     #[inline(never)]
-    fn load(&mut self, code: &'a CodeTable, function: FunctionIndex) {
-        let at = function.0 as usize & (TABLES - 1);
-        self.functions[at] = function;
-        self.tables[at] = FrameOop::for_function(code, function);
+    fn load(&mut self, code: &'a CodeTable, fast: &FastFunction) {
+        let at = fast.index.0 as usize & (TABLES - 1);
+        self.functions[at] = fast.index;
+        self.tables[at] = FrameOop::for_function(code, fast);
     }
+
+    /// Drops the tables of `function`, which is about to run in another class
+    /// scope.
+    pub(crate) fn forget(&mut self, function: FunctionIndex) {
+        for known in &mut self.functions {
+            if *known == function {
+                *known = Self::NOBODY;
+            }
+        }
+    }
+
+    /// No function has this number.
+    const NOBODY: FunctionIndex = FunctionIndex(u32::MAX);
 }
 
 /// The function whose property sites a Tier-2 op uses: the code and
@@ -1250,6 +1264,12 @@ pub(crate) fn resolve_static_call(
     (init_bc_ip, arguments): (usize, u8),
 ) -> Option<(FunctionIndex, StaticEntry)> {
     let (cur_fn_idx, this_slot) = caller;
+    // What the site keeps holds for one class scope. The body of a closure
+    // can run in several, one after the other (`dynamic_calls::adopt_scope`).
+    let in_closure = code.facts(cur_fn_idx).class() != oop.scope_index;
+    if in_closure {
+        return None;
+    }
     let site = code.read_site(cur_fn_idx, init_bc_ip + 1, |site| match site {
         CachedSite::StaticCall(call) => Some(*call),
         _ => None,
@@ -2052,7 +2072,7 @@ pub(crate) fn materialize_pending_news<const DUE: bool>(
                 }
                 if pending.arg_count > 0 {
                     call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                    call.flags.insert(CallFlags::STRING_ARGUMENT);
+                    call.flags.insert(CallFlags::CODE_ARGUMENT);
                 }
                 stack.push_call(call, None);
             }

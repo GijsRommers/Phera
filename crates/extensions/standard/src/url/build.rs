@@ -3,13 +3,13 @@
 use std::{collections::HashSet, rc::Rc};
 
 use phera_extension_api::{
-    ArrayKey, ConstantValue, Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray,
+    ArrayKey, ConstantValue, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray,
     Value, args, value::to_php_string,
 };
 
 use crate::strings::url::{Encoding, encode_into};
 
-pub(super) const ENTRY: FunctionEntry = FunctionEntry::sync(
+pub(super) const ENTRY: FunctionEntry = FunctionEntry::lean(
     "http_build_query",
     &[
         Param::new("data", ParamType::ObjectOrArray),
@@ -55,7 +55,7 @@ impl Frame {
     }
 }
 
-fn build(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn build(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let Some(root) = Frame::new(args::value(arguments, 0), 0) else {
         return Ok(Value::from(""));
     };

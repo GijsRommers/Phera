@@ -1261,10 +1261,12 @@ impl Body<'_> {
     fn unset(&mut self, state: &mut State, path: PathId) -> Option<()> {
         match self.place(state, path)? {
             Place::Elements(base, keys) => {
-                if state[base].rep() != Rep::Boxed {
+                let value = state[base];
+                // A variable known to have no value may have no local to
+                // name. The interpreter warns of it.
+                if value.rep() != Rep::Boxed || value == Slot::UNDEF {
                     return None;
                 }
-                let value = state[base];
                 let call = format!("rt.unset_dims(r{base}, &[{}])", keys.join(", "));
                 self.consume(state, base, value, &call, &[]);
             }

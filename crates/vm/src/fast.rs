@@ -296,7 +296,7 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
         Instruction::LoadBool { dst, value } => store::<GUARDED, _>(slots, dst, Value::Bool(value)),
         Instruction::BuiltinUnary { op, dst, src }
         | Instruction::NamespacedBuiltin { op, dst, src } => {
-            builtin_step::<GUARDED, _>(op, dst, src, &mut slots.lend())
+            builtin_step::<GUARDED, _>(op, dst, src, &mut slots.lent())
         }
         Instruction::Unary {
             op: phera_bytecode::UnaryOp::Negate,
@@ -719,10 +719,10 @@ pub(crate) fn any_index_step<const GUARDED: bool, const FIXED: bool>(
     slots: &mut Tail<'_, FIXED>,
 ) -> ScalarStep {
     match mode.warns() {
-        true => array_index_step::<GUARDED, _>(destination, base, index, slots.lend()),
+        true => array_index_step::<GUARDED, _>(destination, base, index, slots.lent()),
         false => {
             let operands = (destination, base, index);
-            quiet_index_step::<GUARDED, _>(operands, &[], slots.lend(), 0).0
+            quiet_index_step::<GUARDED, _>(operands, &[], slots.lent(), 0).0
         }
     }
 }

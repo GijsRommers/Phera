@@ -17,7 +17,8 @@ impl Vm {
         arguments: CallbackArguments,
     ) -> Result<(), NativeError> {
         let callback = self.read_local(callback);
-        self.autoload_callable(&callback).await?;
+        self.load_user_callable(&callback, arguments.function())
+            .await?;
         self.prepare_user_callback(callback, arguments)
     }
 
@@ -132,7 +133,7 @@ impl Vm {
         let callback = arguments
             .next()
             .ok_or_else(|| internal_error!("callback argument"))?;
-        self.autoload_callable(&callback).await?;
+        self.load_user_callable(&callback, "call_user_func").await?;
         let callee = self.resolve_callable(&callback).map_err(|error| {
             self.invalid_callback("call_user_func", 1, "callback", &callback, error, false)
         })?;

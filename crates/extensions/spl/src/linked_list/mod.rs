@@ -160,6 +160,12 @@ impl crate::native_state::ForkValues for List {
         }
         Ok(())
     }
+
+    fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
+        self.entries
+            .iter()
+            .all(|entry| visit(crate::native_state::Held::Value(&entry.value)))
+    }
 }
 
-pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::fork_as::<List>;
+pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::stored::<List>();

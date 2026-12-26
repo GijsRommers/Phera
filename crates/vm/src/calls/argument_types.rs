@@ -12,8 +12,10 @@ impl Vm {
     /// A deprecation the coercion raises ("Implicit conversion from float
     /// 1.5 to int loses precision") belongs to the callee, as in PHP, where
     /// the parameter's receive raises it: `declared_at` is where the
-    /// function is declared. Only scalars take it over, since converting
-    /// one runs no PHP code whose own diagnostics must keep their lines.
+    /// function is declared. Only scalars take it over, and an array for a
+    /// `callable` ("Callables of the form ... are deprecated"), since
+    /// checking one runs no PHP code whose own diagnostics must keep their
+    /// lines.
     #[inline]
     pub(crate) fn check_argument(
         &mut self,
@@ -25,14 +27,16 @@ impl Vm {
         declared_at: crate::diagnostics::SourceLocation,
     ) -> NativeResult {
         let crate::diagnostics::SourceLocation { file, line } = self.location();
-        let location_suffix = self.argument_origin.location_suffix(&file, line);
+        let origin = self.argument_origin;
         let (parameter, scope) = parameter;
-        let value_is_scalar = !matches!(
-            &*value.deref(),
-            Value::Object(_) | Value::Array(_) | Value::Resource(_)
-        );
-        let caller_location =
-            value_is_scalar.then(|| self.diagnostic_location.replace(declared_at));
+        let runs_no_php = match &*value.deref() {
+            Value::Object(_) | Value::Resource(_) => false,
+            Value::Array(_) => declaration_type
+                .mask
+                .intersects(phera_bytecode::TypeMask::CALLABLE),
+            _ => true,
+        };
+        let caller_location = runs_no_php.then(|| self.diagnostic_location.replace(declared_at));
         let result = types::coerce_in_scope(
             value.deref().clone(),
             declaration_type,
@@ -43,8 +47,10 @@ impl Vm {
         if let Some(caller_location) = caller_location {
             self.diagnostic_location = caller_location;
         }
-        let result = result
-            .map_err(|error| argument_error(error, function, index, parameter, &location_suffix))?;
+        let result = result.map_err(|error| {
+            let suffix = origin.location_suffix(&file, line);
+            argument_error(error, function, index, parameter, &suffix)
+        })?;
         if let Value::Reference(reference) = value {
             *reference
                 .try_borrow_mut()
@@ -55,17 +61,17 @@ impl Vm {
         }
     }
 
-    /// Whether the default of a `string` parameter is an object that
-    /// converts, which runs its `__toString()`.
-    pub(crate) fn default_needs_text(&self, local: Reg, ty: TypeId) -> bool {
+    /// Whether the check of a default runs PHP code: the `__toString()` of an
+    /// object for a `string`, or the autoloader for a callable's class.
+    pub(crate) fn default_needs_code(&self, local: Reg, ty: TypeId) -> bool {
         let value = self.get(local);
-        value.is_object()
-            && self
-                .current()
-                .and_then(|frame| frame.unit().types.get(ty.index()))
-                .is_some_and(|declared| {
-                    self.needs_string_coercion(&value, declared, self.checking_of_defaults())
-                })
+        self.current()
+            .and_then(|frame| frame.unit().types.get(ty.index()))
+            .is_some_and(|declared| {
+                crate::types::check_may_run_code(&value, declared)
+                    && (self.needs_string_coercion(&value, declared, self.checking_of_defaults())
+                        || self.needs_callable_class(&value, declared))
+            })
     }
 
     fn checking_of_defaults(&self) -> types::TypeChecking {

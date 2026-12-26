@@ -1,10 +1,11 @@
 //! Register windows and write-through PHP reference assignment.
 
-use phera_bytecode::Reg;
+use phera_bytecode::{Reg, TypeMask};
 use phera_extension_api::NativeError;
 use phera_value::{ObjectIds, PhpArray, Value};
 
 use crate::Vm;
+use crate::calls::prepared_call::CallKind;
 
 impl Vm {
     /// An undefined CV supplies null. The warning handler can still change
@@ -75,26 +76,6 @@ impl Vm {
             self.warn(format!("Undefined variable ${name}"));
         }
         Value::Null
-    }
-
-    /// Only replacing a whole subject restarts foreach; array copy-on-write keeps its cursor.
-    pub(crate) fn restart_subject_iterators(&mut self, register: Reg, value: &Value) {
-        let Some(frame) = self.current() else {
-            return;
-        };
-        if !frame.frame.has_iterators() {
-            return;
-        }
-        let slots = self.registers.window(frame.base(), frame.count());
-        if let Some(Some(subject)) = slots.get(register.index()).as_deref() {
-            if let Value::Reference(cell) = subject
-                && crate::iterators::is_held(cell, value)
-            {
-                return;
-            }
-            let iterators = self.call_stack.current_iterators_mut();
-            iterators.restart_for(subject, slots);
-        }
     }
 
     /// Assignment updates the shared cell when a local already holds a PHP reference.
@@ -218,6 +199,83 @@ impl Registers {
         } else {
             self.truncate(start);
         }
+    }
+    /// Leaves the window at `base` of a frame of `kind`: moves the value in
+    /// its register `source` (null without one) to `target`, a register of
+    /// the caller, and empties the window. `false`, with nothing changed,
+    /// when `accepts` does not have the whole kind of the value (see
+    /// [`crate::types::whole_kind`]), and when the old value of `target` has
+    /// to be released. `GUARDED` where a value can have a destructor: once
+    /// one is due, [`Registers::release_frame`] goes on.
+    #[inline(always)]
+    pub(super) fn leave_window<const GUARDED: bool>(
+        &mut self,
+        ids: &ObjectIds,
+        (base, kind): (usize, CallKind),
+        source: Option<Reg>,
+        target: usize,
+        accepts: TypeMask,
+    ) -> bool {
+        let count = self.top - base;
+        let Some((callers, window)) = self.slots.split_at_mut_checked(base) else {
+            return false;
+        };
+        let Some(window) = window.get_mut(..count) else {
+            return false;
+        };
+        let Some(target) = callers.get_mut(target) else {
+            return false;
+        };
+        if !crate::fast::holds_plain(target) {
+            return false;
+        }
+        // The result first: no value is then held while the others go. The
+        // old value of `target` owns nothing.
+        match source {
+            Some(source) => {
+                let Some(slot) = window.get_mut(source.index()) else {
+                    return false;
+                };
+                if !accepts.contains(crate::types::whole_kind(slot)) {
+                    return false;
+                }
+                std::mem::swap(slot, target);
+            }
+            None => {
+                if !accepts.intersects(TypeMask::NULL.union(TypeMask::VOID)) {
+                    return false;
+                }
+                crate::fast::write_slot(target, Some(Value::Null));
+            }
+        }
+        if GUARDED && ids.has_doomed() {
+            self.release_frame(ids, base - kind.prefix(), base);
+            return true;
+        }
+        for slot in window {
+            if slot.is_some() {
+                let frees = GUARDED && crate::fast::frees_on_drop(slot);
+                crate::fast::write_slot(slot, None);
+                if frees && ids.has_doomed() {
+                    self.release_frame(ids, base - kind.prefix(), base);
+                    return true;
+                }
+            }
+        }
+        self.top = base;
+        if kind == CallKind::Method {
+            if let Some(Value::Object(this)) = callers.last_mut().and_then(Option::take) {
+                drop(this);
+            }
+            self.top = base - 1;
+        } else if kind != CallKind::Function {
+            if GUARDED {
+                self.release_frame(ids, base - kind.prefix(), base);
+            } else {
+                self.truncate(base - kind.prefix());
+            }
+        }
+        true
     }
     /// Empties a window from `base` for the frame's next call, `GUARDED`
     /// where a value can have a destructor (see
@@ -348,8 +406,8 @@ impl Registers {
     }
 
     /// The caller allocated this entire window at once. Check its bounds
-    /// once too. On a decline the caller truncates the partial copies before
-    /// retrying the original sends, with every source register still intact.
+    /// once too. On a decline every source register is still intact, and the
+    /// first empty slot of the window is where the copying stopped.
     #[inline]
     pub(super) fn copy_site_window(
         &mut self,
@@ -412,26 +470,6 @@ impl Registers {
     #[inline(always)]
     pub(crate) fn take_defined(&mut self, index: usize) -> Option<Value> {
         self.slots.get_mut(index)?.take()
-    }
-    #[inline(always)]
-    pub(crate) fn take_non_ref(&mut self, index: usize) -> Option<Value> {
-        if matches!(self.stored_at(index), Some(Some(Value::Reference(_)))) {
-            return None;
-        }
-        self.take_defined(index)
-    }
-    #[inline(always)]
-    pub(crate) fn take_non_ref_if(
-        &mut self,
-        index: usize,
-        accepts: impl FnOnce(&Value) -> bool,
-    ) -> Option<Value> {
-        let operand = self.slot_at(index)?;
-        let value = operand.as_ref().as_ref()?;
-        if value.is_reference() || !accepts(value) {
-            return None;
-        }
-        self.take_defined(index)
     }
     pub(crate) fn swap_value(&mut self, index: usize, value: &mut Option<Value>) {
         if let Some(slot) = self.slot_mut_at(index) {
@@ -581,11 +619,6 @@ pub(crate) struct Read<'a> {
 }
 impl<'a> Read<'a> {
     #[inline(always)]
-    pub(crate) fn integer(&self, index: usize) -> Option<i64> {
-        storage::integer(self.slots.get(index)?)
-    }
-
-    #[inline(always)]
     pub(crate) fn get(&self, index: usize) -> Option<Operand<'a>> {
         self.slots.get(index).map(Operand)
     }
@@ -593,9 +626,6 @@ impl<'a> Read<'a> {
         &self,
     ) -> impl DoubleEndedIterator<Item = Operand<'a>> + ExactSizeIterator + 'a {
         self.slots.iter().map(Operand)
-    }
-    pub(crate) fn len(&self) -> usize {
-        self.slots.len()
     }
 }
 pub(crate) const WINDOW: usize = 256;
@@ -605,15 +635,12 @@ pub(crate) struct Tail<'a, const FIXED: bool = false> {
     receiver: Option<&'a Slot>,
 }
 impl<const FIXED: bool> Tail<'_, FIXED> {
-    /// The same registers, for a function that is not inlined.
-    ///
-    /// The interpreter's innermost loop keeps the address of its window in a
-    /// processor register and knows its length. Were the loop to hand out a
-    /// reference to its own `Tail`, it would have to keep both in memory, and
-    /// every instruction would load them again and check its registers
-    /// against the length.
+    /// The same window for one call that is not inlined. The loop's own
+    /// `Tail` then stays out of memory that such a call could write, and the
+    /// compiler still knows how long the window is after it: otherwise every
+    /// later register access checks its bounds.
     #[inline(always)]
-    pub(crate) fn lend(&mut self) -> Tail<'_, FIXED> {
+    pub(crate) fn lent(&mut self) -> Tail<'_, FIXED> {
         Tail {
             slots: &mut *self.slots,
             receiver: self.receiver,
@@ -697,6 +724,12 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
     #[inline(always)]
     pub(crate) fn slot_mut(&mut self, register: Reg) -> Option<&mut Option<Value>> {
         self.get_mut(Self::index(register))
+    }
+    /// The `count` registers from `base` on.
+    #[inline(always)]
+    pub(crate) fn arguments(&self, base: Reg, count: usize) -> Option<&[Option<Value>]> {
+        let base = Self::index(base);
+        self.slots.get(base..base + count)
     }
     #[inline(always)]
     pub(crate) fn empty_range(&self, base: usize, count: usize) -> bool {
@@ -882,6 +915,45 @@ mod tests {
         assert_eq!(Rc::strong_count(&array), 2);
         assert_eq!(regs.take(2), Value::Int(9));
         assert_eq!(Rc::strong_count(&reference), 2);
+    }
+
+    #[test]
+    fn a_window_is_left_only_with_a_result_its_caller_can_take() {
+        use crate::calls::prepared_call::CallKind;
+        use crate::types::ANY_KIND;
+        use phera_bytecode::{Reg, TypeMask};
+        use phera_value::PhpArray;
+
+        let ids = ObjectIds::default();
+        let array = Rc::new(PhpArray::from_values([Value::Int(7)], 1));
+        let reference = Rc::new(std::cell::RefCell::new(Value::Int(3)));
+        let mut regs = Registers::new();
+        regs.grow_to(9);
+        regs.put(0, Value::Int(1));
+        regs.put(1, Value::Array(array.clone()));
+        regs.put(3, Value::Array(array.clone()));
+        regs.put(4, Value::Reference(reference));
+        regs.put(5, Value::Bool(false));
+        let window = (3, CallKind::Method);
+        let mut leave = |source: Option<u16>, target, accepts| {
+            regs.leave_window::<false>(&ids, window, source.map(Reg), target, accepts)
+        };
+        // A reference, an empty register, a type that has only one of the
+        // booleans or none of the value, no result for a type that needs
+        // one, and a target whose old value has to be released.
+        assert!(!leave(Some(1), 0, ANY_KIND));
+        assert!(!leave(Some(3), 0, ANY_KIND));
+        assert!(!leave(Some(2), 0, TypeMask::FALSE));
+        assert!(!leave(Some(0), 0, TypeMask::INT));
+        assert!(!leave(None, 0, TypeMask::ARRAY));
+        assert!(!leave(Some(0), 1, ANY_KIND));
+        assert_eq!(Rc::strong_count(&array), 3);
+        assert!(leave(Some(0), 0, TypeMask::ARRAY));
+        assert_eq!(Rc::strong_count(&array), 3);
+        // The receiver's register went with the window.
+        assert_eq!(regs.len(), 2);
+        assert!(regs.slots[2..].iter().all(Option::is_none));
+        assert!(matches!(regs.take(0), Value::Array(_)));
     }
 
     #[test]

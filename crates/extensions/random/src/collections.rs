@@ -30,10 +30,10 @@ pub fn shuffle<T>(engine: &mut Engine, values: &mut [T]) -> Result<(), NativeErr
 }
 
 /// The values of `array` in a shuffled list; the keys are dropped.
-pub fn shuffled_list(engine: &mut Engine, array: &PhpArray) -> NativeResult {
+pub fn shuffled_list(engine: &mut Engine, array: &PhpArray) -> Result<PhpArray, NativeError> {
     let mut values: Vec<Value> = array.values().cloned().collect();
     shuffle(engine, &mut values)?;
-    list(values)
+    Ok(PhpArray::from_values(values, array.len()))
 }
 
 pub fn list(values: impl IntoIterator<Item = Value>) -> NativeResult {
@@ -131,7 +131,9 @@ const SHUFFLE: FunctionEntry = FunctionEntry::lean(
 fn shuffle_function(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let variable = args::reference(arguments, 0).expect("shuffle() takes its array by reference");
     let shuffled = match &*variable.borrow() {
-        Value::Array(array) => shuffled_list(generator(context)?, array)?,
+        Value::Array(array) => {
+            Value::from(array.sorted_into(shuffled_list(generator(context)?, array)?))
+        }
         _ => unreachable!("argument preparation checked for an array inside the reference"),
     };
     *variable.borrow_mut() = shuffled;

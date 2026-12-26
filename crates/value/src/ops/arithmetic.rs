@@ -1,32 +1,9 @@
 //! Arithmetic: `+`, `-`, `*`, `/`, `%`, `**`, unary `-` and `+`.
 
-use crate::array::PhpArray;
 use crate::convert::NumVal;
 use crate::error::{Diagnostics, ErrorKind, OpError};
 use crate::ops::{deref_clone, signed_mul, to_number2, try_get_long2};
 use crate::value::Value;
-
-/// Adds two arrays PHP-style: the left operand wins on key conflicts, new
-/// right-hand keys are appended in order.
-fn array_union(a: &PhpArray, b: &PhpArray) -> Value {
-    // Merge into a pristine left array without growing its packed storage.
-    // Build a fresh array with the right entries, retaining their reference
-    // cells but starting at the first key and recomputing the next key.
-    if a.end_position() == 0
-        && a.next_free_index().is_none()
-        && let Some((0, slots)) = b.list_slots()
-        && !slots.is_empty()
-        && slots.len() == b.len()
-    {
-        return Value::from(PhpArray::from_values(
-            slots.iter().flatten().cloned(),
-            slots.len(),
-        ));
-    }
-    let mut out = a.clone();
-    out.merge_missing(b);
-    Value::from(out)
-}
 
 /// `zend_operators.c`'s conversion-then-retry: one of the pair converts, so
 /// re-run the numeric cases on the converted operands.
@@ -59,7 +36,7 @@ fn add_fast(
         (Value::Int(x), Value::Double(y)) => Ok(Value::Float(*x as f64 + y.get())),
         (Value::Double(x), Value::Int(y)) => Ok(Value::Float(x.get() + *y as f64)),
         (Value::Double(x), Value::Double(y)) => Ok(Value::Float(x.get() + y.get())),
-        (Value::Array(x), Value::Array(y)) => Ok(array_union(x, y)),
+        (Value::Array(x), Value::Array(y)) => Ok(Value::from(x.union(y))),
         _ => match fast(a, b, sigil, diag)? {
             NumVal2::II(x, y) => match x.checked_add(y) {
                 Some(v) => Ok(Value::Int(v)),

@@ -849,7 +849,7 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
             return Err(CompiledExit::Return(source));
         };
         let facts = self.machine.code.facts(callee.function);
-        match self.machine.leave_plain::<G>(callee, source, facts) {
+        match self.machine.leave_plain::<G>(&callee, source, facts) {
             Step::Switched(ip) => {
                 let back = self.machine.switched_position(ip);
                 if self.machine.stack.depth() != self.stack_depth || back.frame.base() != self.base

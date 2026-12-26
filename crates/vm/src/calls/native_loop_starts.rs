@@ -21,27 +21,28 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use phera_bytecode::Reg;
+use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::{NativeError, NativeFn, NativeId, Registry};
-use phera_value::{ArrayKey, PhpArray, Value};
+use phera_value::{ArrayKey, Object, PhpArray, Value};
 
 use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
-use crate::calls::execution_loop::{BatchExit, Machine, Position, Step, YIELD_AFTER_STEPS};
+use crate::calls::execution_loop::{
+    BatchExit, HandedBack, Machine, Position, Step, YIELD_AFTER_STEPS,
+};
 use crate::calls::native_loop_callbacks::{by_value_code, walks_by_reference};
 use crate::calls::native_loop_steps::{LoopTurn, Walk};
 use crate::calls::native_loops::{FilterArguments, Kind, NativeLoop, Search};
 use crate::calls::native_sorts::{NativeSort, UserSort};
 use crate::calls::prepared_call::PreparedCall;
-use crate::calls::sync_native::NativeLink;
 use crate::closures::{ClosureOrigin, ClosureState};
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::error_traces::{NativeCallbackSite, NativeCaller};
 
 /// A built-in over arrays that runs as a native loop.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LoopBuiltin {
+pub(crate) enum LoopBuiltin {
     Map,
     Filter,
     Reduce,
@@ -80,7 +81,7 @@ impl LoopBuiltin {
     }
 
     /// The one with number `id`, if that is one. They are all asynchronous.
-    pub(super) fn at(registry: &Registry, id: NativeId) -> Option<Self> {
+    pub(crate) fn at(registry: &Registry, id: NativeId) -> Option<Self> {
         let entry = registry.function_at(id)?;
         matches!(entry.handler, NativeFn::Async(_))
             .then(|| Self::of(entry.name))
@@ -339,6 +340,104 @@ impl Vm {
         Ok(Some(None))
     }
 
+    /// The result of a call that compiled code makes, `builtin` with the
+    /// arguments in `window`, when its callback is a closure of one scalar
+    /// expression: as [`Machine::start_loop`] answers it, before a call is
+    /// prepared. `None` with nothing changed otherwise.
+    #[inline(never)]
+    pub(crate) fn answer_leaf_loop(
+        &self,
+        builtin: LoopBuiltin,
+        window: &[Option<Value>],
+    ) -> Option<Value> {
+        if self.debugger.is_some()
+            || self.count_instructions
+            || self.object_ids.has_due()
+            || !self.error_handlers.pending.is_empty()
+            || self.call_stack.depth() >= self.frame_limit
+        {
+            return None;
+        }
+        if let Some(result) = leaf_answer(&self.code, builtin, window) {
+            return Some(result);
+        }
+        // `leaf_answer` has tried the others.
+        if builtin != LoopBuiltin::Reduce {
+            return None;
+        }
+        let wanted = LoopCall::of(builtin, window)?;
+        let Value::Object(closure) = &wanted.callback else {
+            return None;
+        };
+        let native = closure.native.try_borrow().ok()?;
+        let closure = native.as_ref()?.downcast_ref::<ClosureState>()?;
+        if closure.origin != ClosureOrigin::Lexical {
+            return None;
+        }
+        let function = closure.callee.user_function()?;
+        leaf_result(&self.code, function, &closure.captures, &wanted)
+    }
+
+    /// The call of `builtin` with the arguments in `window`, if
+    /// [`Self::start_compiled_loop`] can start it: what
+    /// [`Machine::enter_loop`] takes, but for built-ins that write to their
+    /// argument. Changes nothing.
+    pub(crate) fn compiled_loop(
+        &self,
+        builtin: LoopBuiltin,
+        window: &[Option<Value>],
+    ) -> Option<CompiledLoop> {
+        if self.debugger.is_some()
+            || self.count_instructions
+            || self.object_ids.has_due()
+            || self.pending_callbacks
+            || !self.error_handlers.pending.is_empty()
+        {
+            return None;
+        }
+        let wanted = LoopCall::of(builtin, window)?;
+        if wanted.walk.is_some() || wanted.sort.is_some() || wanted.empty_result().is_some() {
+            return None;
+        }
+        let Value::Object(closure) = &wanted.callback else {
+            return None;
+        };
+        let native = closure.native.try_borrow().ok()?;
+        let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
+        if state.origin != ClosureOrigin::Lexical
+            || !by_value_code(&self.code, state.callee.user_function()?)
+        {
+            return None;
+        }
+        let callee = loop_callee(closure, state);
+        drop(native);
+        Some(CompiledLoop {
+            builtin,
+            wanted,
+            callee,
+        })
+    }
+
+    /// Starts `call`, made from the frame on top with the arguments in
+    /// `window`, up to its first callback.
+    pub(crate) fn start_compiled_loop(
+        &mut self,
+        call: CompiledLoop,
+        window: &mut [Option<Value>],
+        destination: Reg,
+    ) -> Result<(), NativeError> {
+        let mut arguments = self.call_stack.native_arguments();
+        arguments.extend(window.iter_mut().filter_map(Option::take));
+        self.push_native_callback(call.builtin.site(arguments));
+        let depth = self.call_stack.depth() + 1;
+        let mut state = call
+            .wanted
+            .into_loop(depth, destination, call.callee, false);
+        let first = state.arguments();
+        self.call_stack.native_loops.push(state);
+        self.take_loop_turn(first.into())
+    }
+
     /// [`leaf_result`] for a resolved callable.
     #[inline(never)]
     fn leaf_result_of(&self, callee: &Callee, call: &LoopCall) -> Option<Value> {
@@ -412,16 +511,43 @@ impl Machine<'_> {
         })
     }
 
-    /// `CallNativeDirect` of the function `link` names, which may be a
-    /// [`LoopBuiltin`], with its arguments in the caller's registers.
+    /// `CallNativeDirect` that no body in place answered
+    /// (`calls::window_natives`). Either one ran and raised something, which
+    /// the VM publishes, or it may name a [`LoopBuiltin`], which finds its
+    /// arguments in the caller's registers.
     #[inline(never)]
     pub(super) fn start_direct_loop(
         &mut self,
-        position: Position,
-        link: NativeLink,
-        (first, count): (usize, usize),
-        destination: Reg,
+        position: &Position,
+        facts: &crate::function_facts::FunctionFacts,
+        instruction: &Instruction,
     ) -> Step {
+        let position = *position;
+        if let Some(raised) = self.natives.raised.take() {
+            self.publish(position.ip);
+            self.stack.handed_back = Some(HandedBack::Lean(raised));
+            return Step::Yield;
+        }
+        let Instruction::CallNativeDirect {
+            function,
+            args,
+            count,
+            dst: destination,
+            ..
+        } = *instruction
+        else {
+            return Step::Slow;
+        };
+        let count = usize::from(count);
+        let Some(link) = self
+            .code
+            .unit_cache(facts)
+            .direct_native(function.index())
+            .filter(|link| link.takes(count))
+        else {
+            return Step::Slow;
+        };
+        let first = position.frame.base() + args.index();
         let builtin = if link.is_array_map() {
             Some(LoopBuiltin::Map)
         } else if self.passes_an_object(first, count) {
@@ -516,12 +642,7 @@ impl Machine<'_> {
         if self.stack.nests_too_deep(self.code) {
             return None;
         }
-        let callee = Callee {
-            argument_binding: ArgumentBinding::Dynamic,
-            name: closure_state.callee.name.clone(),
-            parameters: closure_state.callee.parameters.clone(),
-            target: CallTarget::Closure(closure.clone()),
-        };
+        let callee = loop_callee(closure, closure_state);
         drop(native);
         let mut arguments = self.stack.native_arguments();
         for index in first..first + count {
@@ -616,6 +737,24 @@ impl Machine<'_> {
             .put_fast(caller.base() + destination.index(), result);
         Step::Switched(caller.ip())
     }
+}
+
+/// What a loop calls for a closure.
+fn loop_callee(closure: &Rc<Object>, state: &ClosureState) -> Callee {
+    Callee {
+        argument_binding: ArgumentBinding::Dynamic,
+        name: state.callee.name.clone(),
+        parameters: state.callee.parameters.clone(),
+        target: CallTarget::Closure(closure.clone()),
+    }
+}
+
+/// A call of a built-in that compiled code makes and whose callback is a
+/// closure, before anything of it is on the stack.
+pub(crate) struct CompiledLoop {
+    builtin: LoopBuiltin,
+    wanted: LoopCall,
+    callee: Callee,
 }
 
 /// The arguments the site of a native loop holds.

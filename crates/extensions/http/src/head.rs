@@ -8,6 +8,8 @@ use phera_extension_api::RequestState;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseHead {
     pub status: u16,
+    /// Whether the script decided the status, rather than the default.
+    status_set: bool,
     /// In the order they were set. Names keep the spelling the script used;
     /// they are compared without regard to case.
     pub headers: Vec<(String, Vec<u8>)>,
@@ -18,6 +20,7 @@ impl Default for ResponseHead {
     fn default() -> Self {
         ResponseHead {
             status: 200,
+            status_set: false,
             headers: Vec::new(),
             lines: Vec::new(),
         }
@@ -41,6 +44,16 @@ impl ResponseHead {
         }
     }
 
+    pub(crate) fn set_status(&mut self, status: u16) {
+        self.status = status;
+        self.status_set = true;
+    }
+
+    /// The status, or none when the script has not decided one.
+    pub(crate) fn chosen_status(&self) -> Option<u16> {
+        self.status_set.then_some(self.status)
+    }
+
     /// Applies one `header()` line.
     ///
     /// Two forms are special in PHP. `HTTP/1.1 404 Not Found` sets the status
@@ -48,7 +61,7 @@ impl ResponseHead {
     /// a redirect, unless the script already chose a 3xx status or 201.
     pub(crate) fn apply(&mut self, line: &[u8], replace: bool) {
         if let Some(status) = status_line(line) {
-            self.status = status;
+            self.set_status(status);
             return;
         }
         let Some(colon) = line.iter().position(|&byte| byte == b':') else {
@@ -63,7 +76,7 @@ impl ResponseHead {
 
         let already_redirecting = self.status == 201 || (300..400).contains(&self.status);
         if name.eq_ignore_ascii_case("location") && !already_redirecting {
-            self.status = 302;
+            self.set_status(302);
         }
         if replace {
             self.remove(&name);

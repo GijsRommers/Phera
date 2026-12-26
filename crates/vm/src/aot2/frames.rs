@@ -31,11 +31,10 @@ use super::abi::{
     ShadowFrame, ShadowParams, SlotValue,
 };
 use super::heap::Heap;
-use super::program::FRAMED;
-use super::program::Kind;
+use super::program::{CompiledBody, FRAMED, Kind};
 use crate::Vm;
 use crate::calls::call_view::CallView;
-use crate::calls::execution_loop::BatchExit;
+use crate::calls::execution_loop::{BatchExit, YIELD_AFTER_STEPS};
 use crate::calls::frame::{Frame, IteratorState};
 use crate::calls::frame_extras::FrameExtras;
 use crate::calls::pending::php_window;
@@ -956,31 +955,68 @@ impl Vm {
 
     /// Runs the compiled body of the current frame, which stands at its first
     /// instruction. `None`: the interpreter goes on with the current frame.
+    ///
+    /// The callbacks of a built-in over an array follow each other here:
+    ///
+    /// ```php
+    /// array_map(function ($x) { $y = $x + 1; return $y * 2; }, $numbers);
+    /// ```
     #[inline(never)]
     pub(crate) fn run_aot2(&mut self, stop: usize) -> Option<Leave> {
-        let Some(&frame) = self.call_stack.current() else {
-            return Some(Err(internal_error!("no frame to enter")));
-        };
+        let mut callbacks = 0;
+        loop {
+            let Some(&frame) = self.call_stack.current() else {
+                return Some(Err(internal_error!("no frame to enter")));
+            };
+            let leave = self.enter_body(frame, stop, &mut callbacks);
+            if leave.is_some() || !frame.returns_to_native_loop() || !self.at_callback_start() {
+                return leave;
+            }
+            callbacks += 1;
+            if callbacks >= YIELD_AFTER_STEPS {
+                return Some(Ok(BatchExit::Yield));
+            }
+        }
+    }
+
+    /// Runs the body of `frame`, the current one: once, or for as many
+    /// `callbacks` of a built-in as can follow in the same frame.
+    #[inline]
+    fn enter_body(&mut self, frame: Frame, stop: usize, callbacks: &mut usize) -> Option<Leave> {
         let entry = match self.aot2_world_holds() {
             true => self.enterable(frame),
             false => None,
         };
-        let Some((number, enter, this, count, references)) = entry else {
+        let Some(entry) = entry else {
             self.aot2.skip = true;
             self.code.share_with_fast_tier(frame.function);
             return None;
         };
         // Short calls pay only for their own words. Avoid clearing the
         // maximum-sized argument array at every interpreted entry.
-        let mut short;
-        let mut long;
-        let args = if count <= 3 {
-            short = [Aot2Val::UNDEF; 3];
-            &mut short[..count]
-        } else {
-            long = [Aot2Val::UNDEF; MAX_ARGUMENTS];
-            &mut long[..count]
-        };
+        match entry.count {
+            0..=3 => self.enter_with::<3>(frame, entry, stop, callbacks),
+            _ => self.enter_with::<MAX_ARGUMENTS>(frame, entry, stop, callbacks),
+        }
+    }
+
+    #[inline(always)]
+    fn enter_with<const N: usize>(
+        &mut self,
+        frame: Frame,
+        entry: Enterable,
+        stop: usize,
+        callbacks: &mut usize,
+    ) -> Option<Leave> {
+        let Enterable {
+            number,
+            body,
+            this,
+            count,
+            references,
+        } = entry;
+        let mut args = [Aot2Val::UNDEF; N];
+        let args = &mut args[..count];
         for (index, arg) in args.iter_mut().enumerate() {
             if let Some(value) = self.registers.take_defined(frame.base() + index) {
                 let value = match value {
@@ -994,7 +1030,25 @@ impl Vm {
             }
         }
         self.count_aot2_entry(number);
-        let entry = |vm: &mut Self, handle| enter(vm, handle, args);
+        let repeat = frame
+            .returns_to_native_loop()
+            .then(|| self.callback_repeat(frame, &body, references));
+        let entry = |vm: &mut Self, handle| {
+            let mut exit = (body.enter)(vm, handle, args);
+            if let Some(Some(repeat)) = repeat {
+                while let Aot2Exit::Return(answer) = exit
+                    && *callbacks < YIELD_AFTER_STEPS
+                {
+                    if let Some(answer) = vm.next_callback(&repeat, answer, args) {
+                        return Aot2Exit::Return(answer);
+                    }
+                    *callbacks += 1;
+                    vm.count_aot2_entry(number);
+                    exit = (body.enter)(vm, handle, args);
+                }
+            }
+            exit
+        };
         self.run_body(frame, number, this, entry, stop, false)
     }
 
@@ -1072,6 +1126,9 @@ impl Vm {
 
     /// Does what `Return` does for a frame whose registers are empty.
     fn return_from_aot2(&mut self, frame: Frame, value: Value, stop: usize) -> Option<Leave> {
+        if frame.returns_to_native_loop() {
+            return self.return_to_native_loop(frame, value, stop);
+        }
         let this = if frame.kind().prefix() > 0 {
             self.registers.take_defined(frame.base() - 1)
         } else {
@@ -1100,7 +1157,7 @@ impl Vm {
     /// The body for a frame, what it gets as `this`, and how many arguments,
     /// if the frame is one a body can stand in for.
     #[inline]
-    fn enterable(&mut self, frame: Frame) -> Option<(u32, Entry, Entered, usize, u64)> {
+    fn enterable(&mut self, frame: Frame) -> Option<Enterable> {
         let (number, body) = self.code.aot2()?.entry(frame.function)?;
         let mut count = self.code.facts(frame.function).parameters as usize;
         let mut references = self.code.references(frame.function);
@@ -1116,7 +1173,13 @@ impl Vm {
             return None;
         }
         let this = self.entered_as(frame)?;
-        Some((number, body.enter, this, count, references))
+        Some(Enterable {
+            number,
+            body,
+            this,
+            count,
+            references,
+        })
     }
 
     /// Whether a body can stand in for a frame like this one now.
@@ -1125,7 +1188,6 @@ impl Vm {
         self.aot2.nested < NESTING
             && self.aot2.shadows.len() + SPARE <= SHADOWS
             && !frame.has_extras()
-            && !frame.returns_to_native_loop()
             && !frame.discards_result()
             && self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php
             && self.debugger.is_none()
@@ -1302,7 +1364,15 @@ impl Vm {
 
 pub(super) const MAX_ARGUMENTS: usize = 16;
 
-type Entry = super::program::Aot2Entry<Vm>;
+/// A body that can stand in for a frame.
+struct Enterable {
+    number: u32,
+    body: CompiledBody,
+    this: Entered,
+    /// How many words it is called with, and which are PHP references.
+    count: usize,
+    references: u64,
+}
 
 pub(super) enum Entered {
     Object(Aot2Val),

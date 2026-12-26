@@ -36,6 +36,7 @@ fn sort<'a>(
         let object = receiver(this.as_ref())?;
         if matches!(name, "uasort" | "uksort") {
             let callable = super::dimensions::arg(&args, 0);
+            context.load_callback(&callable).await?;
             context.validate_callback(name, 2, "callback", &callable)?;
         }
         state::check_mutable(object)?;

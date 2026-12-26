@@ -11,7 +11,7 @@ use phera_value::Value;
 
 use super::{
     LinkedConstant,
-    class::{ConstantInitializer, PropertyDefault, literal_initializer},
+    class::{ConstantInitializer, PropertyDefault},
 };
 use crate::Vm;
 
@@ -132,11 +132,7 @@ impl Vm {
     ) -> Result<Option<Value>, NativeError> {
         match &constant.initializer {
             ConstantInitializer::Compiled { function, .. } => {
-                if let Some(value) = literal_initializer(&self.code, function) {
-                    Ok(Some(value))
-                } else {
-                    comparison_default(self.evaluate_initializer(function, class))
-                }
+                comparison_default(self.evaluate_initializer(function, class))
             }
             ConstantInitializer::Value(value) => Ok(Some(value.clone())),
             ConstantInitializer::EnumCase { .. } => Ok(None),

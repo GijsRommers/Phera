@@ -307,3 +307,42 @@ fn inline_leaf_properties_share_until_write_and_aliased_slots_fork_together() {
     };
     assert_eq!(*saved.borrow(), Value::Int(11));
 }
+
+/// A loop by reference that a snapshot was taken in goes on in each fork's
+/// own array, whichever of the two is copied first.
+#[test]
+fn a_loop_by_reference_goes_on_in_the_copy() {
+    let ids = ObjectIds::new();
+    let mut array: Rc<PhpArray> =
+        Rc::new((0..12).map(|n| (ArrayKey::Int(n), Value::Int(n))).collect());
+    let walk = crate::LiveWalk::start();
+    let round = |walk: &crate::LiveWalk, array: &mut Rc<PhpArray>| {
+        let array = Rc::make_mut(array);
+        let from = walk.position_in(array);
+        let position = array.live_from(from)?;
+        walk.go_to(position + 1);
+        Some(array.entry_at(position)?.0)
+    };
+    for _ in 0..8 {
+        round(&walk, &mut array);
+    }
+    for array_first in [true, false] {
+        let mut fork = Fork::new(&ids, &Natives);
+        let (mut copy, copied_walk) = if array_first {
+            let copy = fork.array(&array);
+            (copy, fork.live_walk(&walk))
+        } else {
+            let walk = fork.live_walk(&walk);
+            (fork.array(&array), walk)
+        };
+        fork.finish().unwrap();
+        assert!(!Rc::ptr_eq(&copy, &array));
+        let changed = Rc::make_mut(&mut copy);
+        for key in 0..7 {
+            changed.remove(&ArrayKey::Int(key));
+        }
+        changed.push(Value::Null).unwrap();
+        assert_eq!(round(&copied_walk, &mut copy), Some(ArrayKey::Int(8)));
+    }
+    assert_eq!(round(&walk, &mut array), Some(ArrayKey::Int(8)));
+}

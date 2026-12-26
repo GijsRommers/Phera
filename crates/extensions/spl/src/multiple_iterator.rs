@@ -272,6 +272,7 @@ const INFO: Param = Param::new("info", ParamType::IntOrString)
 
 const HOOKS: ClassHooks = ClassHooks {
     fork: Some(crate::native_state::fork_spl),
+    keep: Some(crate::native_state::keep_spl),
     clone: Some(NativeClone::Copy(clone_iterators)),
     compare: Some(compare),
     properties: Some(view),
@@ -332,4 +333,4 @@ impl crate::native_state::ForkValues for Multiple {
     }
 }
 
-pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::fork_as::<Multiple>;
+pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::stored::<Multiple>();

@@ -115,7 +115,7 @@ pub fn array(
             (key, value.clone())
         })
         .collect();
-    *reference = Value::from(result);
+    *reference = Value::from(array.sorted_into(result));
     Ok(Value::Bool(true))
 }
 

@@ -153,28 +153,44 @@ impl<'a> Scanner<'a> {
                 Some(b'\\') => {
                     let dest = self.build_values.then(|| {
                         let bytes = output.get_or_insert_with(Vec::new);
-                        bytes.extend_from_slice(&self.bytes[start..at]);
+                        if start != at {
+                            bytes.extend_from_slice(&self.bytes[start..at]);
+                        }
                         bytes
                     });
                     self.escape(dest)?;
                     start = self.pos;
                 }
                 None | Some(0..=31) => return Err(Error::Control),
-                Some(32..=127) => {}
+                Some(32..=127) => {
+                    self.pos += crate::string::plain_run::<false, false>(&self.bytes[self.pos..]);
+                }
                 Some(_) => {
-                    self.pos = at;
-                    if let Err(error) = self.utf8() {
+                    let bytes = &self.bytes[at..];
+                    // Stop before syntax that needs its own error or escape handling.
+                    let end = crate::string::plain_run::<false, true>(bytes);
+                    self.pos = at + end;
+                    let mut pos = at;
+                    for chunk in bytes[..end].utf8_chunks() {
+                        pos += chunk.valid().len();
+                        if chunk.invalid().is_empty() {
+                            break;
+                        }
                         if matches!(self.flags.invalid_utf8, InvalidUtf8::Fail) {
-                            return Err(error);
+                            return Err(Error::Utf8);
                         }
                         if self.build_values {
                             let bytes = output.get_or_insert_with(Vec::new);
-                            bytes.extend_from_slice(&self.bytes[start..at]);
+                            bytes.extend_from_slice(&self.bytes[start..pos]);
                             if matches!(self.flags.invalid_utf8, InvalidUtf8::Substitute) {
-                                bytes.extend_from_slice("\u{fffd}".as_bytes());
+                                // PHP substitutes each invalid byte during decoding.
+                                for _ in chunk.invalid() {
+                                    bytes.extend_from_slice("\u{fffd}".as_bytes());
+                                }
                             }
                         }
-                        start = self.pos;
+                        pos += chunk.invalid().len();
+                        start = pos;
                     }
                 }
             }

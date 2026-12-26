@@ -1,6 +1,10 @@
 //! Every evaluated callback uses one resolver before argument binding or native dispatch.
 
-use crate::{Vm, calls::call_state::Callee, classes::Invocation};
+use crate::{
+    Vm,
+    calls::call_state::Callee,
+    classes::{ClassTable, Invocation},
+};
 use phera_extension_api::NativeError;
 use phera_value::{ArrayKey, Value};
 use std::rc::Rc;
@@ -80,7 +84,7 @@ impl Vm {
                     return Ok(callee);
                 }
                 let written = String::from_utf8_lossy(bytes);
-                if let Some((class, method)) = written.split_once("::") {
+                if let Some((class, method)) = written.rsplit_once("::") {
                     self.prepare_callable_class(class, method, usage)?;
                     self.take_resolved_callable()?
                 } else {
@@ -167,30 +171,7 @@ impl Vm {
         &'a self,
         array: &'a phera_value::PhpArray,
     ) -> Option<ArrayMethod<'a>> {
-        if array.len() != 2 {
-            return None;
-        }
-        let target = array.get(&ArrayKey::Int(0))?;
-        let name = std::str::from_utf8(array.get(&ArrayKey::Int(1))?.as_str_bytes()?).ok()?;
-        if name.contains(':') {
-            return None;
-        }
-        let (class, receiver) = match target {
-            Value::Object(object) => (self.classes.borrow_for_object(object)?, Some(object)),
-            other => {
-                let name = std::str::from_utf8(other.as_str_bytes()?).ok()?;
-                if crate::callable_classes::relative_scope(name).is_some() {
-                    return None;
-                }
-                (self.classes.get_ref(name)?.as_ref(), None)
-            }
-        };
-        let method = self.public_user_method(class, name)?;
-        (method.is_static || receiver.is_some()).then_some(ArrayMethod {
-            class,
-            method,
-            receiver,
-        })
+        array_method_in(&self.classes, self.running_scope(), array)
     }
 
     /// The public method written in PHP that `name` means on `class` here.
@@ -199,21 +180,14 @@ impl Vm {
         class: &'a crate::classes::Class,
         name: &str,
     ) -> Option<&'a Rc<crate::classes::Method>> {
-        use crate::classes::method_lookup::instance_method;
-        if class.kind == phera_bytecode::ClassKind::Trait {
-            return None;
-        }
-        let mut buffer = [0; 64];
-        let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
-        let caller = self
-            .current()
+        public_user_method_in(class, self.running_scope(), name)
+    }
+
+    /// The class whose code is running.
+    fn running_scope(&self) -> Option<&crate::classes::Class> {
+        self.current()
             .and_then(|frame| frame.scope())
-            .map(Rc::as_ref);
-        let method = instance_method(class, lower, caller)?;
-        (method.visibility == phera_bytecode::Visibility::Public
-            && !method.is_abstract
-            && matches!(method.body, crate::classes::MethodBody::User(_)))
-        .then_some(method)
+            .map(Rc::as_ref)
     }
 
     /// Whether the callable string `"$class::$method"` names a public static
@@ -405,4 +379,85 @@ impl Vm {
         }
         self.prepare_method(class, receiver, name, Invocation::Method)
     }
+}
+
+/// Whether `value` is `[$object, 'method']` or `['Class', 'method']` for a
+/// public method written in PHP, or `[$closure, '__invoke']`: a `callable`
+/// type takes it, wherever it is declared. Finding that out runs no autoloader and says nothing. `false`
+/// for every other callable, which the general check resolves.
+///
+/// ```php
+/// function listen(callable $listener): void {}
+/// listen([$subscriber, 'onRequest']);   // answered here
+/// listen([$subscriber, 'parent::run']); // deprecated: the general check
+/// ```
+pub(crate) fn is_public_method_pair(classes: &ClassTable, value: &Value) -> bool {
+    // A private method of the scope that asks may hide the public one, and
+    // that scope may call it, so the answer needs no scope.
+    let Value::Array(array) = value else {
+        return false;
+    };
+    array_method_in(classes, None, array).is_some() || is_closure_pair(array)
+}
+
+/// `[$closure, '__invoke']`.
+fn is_closure_pair(array: &phera_value::PhpArray) -> bool {
+    array.len() == 2
+        && matches!(array.get(&ArrayKey::Int(0)),
+            Some(Value::Object(object)) if object.class.name() == "Closure")
+        && array
+            .get(&ArrayKey::Int(1))
+            .and_then(Value::as_str_bytes)
+            .is_some_and(|name| name.eq_ignore_ascii_case(b"__invoke"))
+}
+
+/// The method that the callable array `array` names for code in class `scope`.
+fn array_method_in<'a>(
+    classes: &'a ClassTable,
+    scope: Option<&'a crate::classes::Class>,
+    array: &'a phera_value::PhpArray,
+) -> Option<ArrayMethod<'a>> {
+    if array.len() != 2 {
+        return None;
+    }
+    let target = array.get(&ArrayKey::Int(0))?;
+    let name = std::str::from_utf8(array.get(&ArrayKey::Int(1))?.as_str_bytes()?).ok()?;
+    if name.contains(':') {
+        return None;
+    }
+    let (class, receiver) = match target {
+        Value::Object(object) => (classes.borrow_for_object(object)?, Some(object)),
+        other => {
+            let name = std::str::from_utf8(other.as_str_bytes()?).ok()?;
+            if crate::callable_classes::relative_scope(name).is_some() {
+                return None;
+            }
+            (classes.get_ref(name)?.as_ref(), None)
+        }
+    };
+    let method = public_user_method_in(class, scope, name)?;
+    (method.is_static || receiver.is_some()).then_some(ArrayMethod {
+        class,
+        method,
+        receiver,
+    })
+}
+
+/// The public method written in PHP that `name` means on `class` for code in
+/// class `scope`.
+fn public_user_method_in<'a>(
+    class: &'a crate::classes::Class,
+    scope: Option<&'a crate::classes::Class>,
+    name: &str,
+) -> Option<&'a Rc<crate::classes::Method>> {
+    if class.kind == phera_bytecode::ClassKind::Trait {
+        return None;
+    }
+    let mut buffer = [0; 64];
+    let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+    let method = crate::classes::method_lookup::instance_method(class, lower, scope)?;
+    (method.visibility == phera_bytecode::Visibility::Public
+        && !method.is_abstract
+        && matches!(method.body, crate::classes::MethodBody::User(_)))
+    .then_some(method)
 }

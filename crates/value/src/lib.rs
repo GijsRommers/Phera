@@ -24,7 +24,7 @@ pub mod val8;
 mod value;
 mod weak_object;
 
-pub use array::{ArrayKey, DistinctEntries, KeyRef, MapAddOutcome, PhpArray};
+pub use array::{ArrayKey, DistinctEntries, KeyRef, LiveWalk, MapAddOutcome, PhpArray};
 pub use attachments::Attachment;
 pub use convert::{
     NumVal, NumericParse, cast_to_bool, float_to_int_cast, float_to_key_int, is_numeric,
@@ -39,7 +39,7 @@ pub use error::{
 pub use float_format::{
     float_repr, float_repr_with_precision, float_to_string_precision14, with_float_repr,
 };
-pub use fork::{Fork, NativeFork, PreparedGraph, RecyclePlan, Refusal, SnapshotLayout};
+pub use fork::{Fork, Held, NativeFork, PreparedGraph, RecyclePlan, Refusal, SnapshotLayout};
 pub use integer_text::{integer_digits, integer_string, power_of_two_digits, push_integer};
 pub use intern::{InternedStr, ShortStr, StrRef};
 pub use key_hashes::{Candidates, KeyHashes, key_hash};

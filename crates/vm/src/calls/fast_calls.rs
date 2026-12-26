@@ -11,7 +11,7 @@
 //! [`Step::Slow`] without having changed anything, so that `Vm::execute`
 //! runs the instruction with every PHP rule.
 
-use phera_bytecode::{FunctionId, Instruction, Reg};
+use phera_bytecode::{FunctionId, Instruction, Reg, TypeMask};
 use phera_value::Value;
 
 use crate::calls::call_state::CallTarget;
@@ -184,12 +184,15 @@ impl Machine<'_> {
 
     /// `Return` from a function or method frame that keeps nothing else in
     /// the side table, returns to PHP code, and whose value passes its
-    /// return type's bit test: write the value (for a constructor, the new
-    /// object) into the caller's register and empty the callee's.
-    #[inline(always)]
+    /// return type's bit test: write the value into the caller's register
+    /// and empty the callee's.
+    ///
+    /// One call for the whole return, out of line: inside the interpreter
+    /// loop it had to share the registers of the processor with it.
+    #[inline(never)]
     pub(crate) fn leave_plain<const GUARDED: bool>(
         &mut self,
-        frame: Frame,
+        frame: &Frame,
         source: Option<Reg>,
         facts: &FunctionFacts,
     ) -> Step {
@@ -200,63 +203,56 @@ impl Machine<'_> {
                 .map(|frame| (frame.has_extras(), frame.has_iterators())),
             "the loop's frame lost its side-state marks"
         );
-        // Hot inline path: free of side state, non-constructor PHP return (both
-        // untyped `is_fast_return()` and built-in typed returns).
-        let kind = frame.kind();
-        if frame.returns_plainly() {
-            let destination = frame.result_register();
-            let depth = self.stack.depth();
-            let start = frame.base() - kind.prefix();
-            if depth <= self.stop + 1 || self.stack.has_calls_from(start) {
-                return Step::Slow;
-            }
-            let Some(caller) = self.stack.caller().copied() else {
-                return Step::Slow;
-            };
-            let value = if frame.is_fast_return() {
-                match source {
-                    Some(source) => {
-                        match self.registers.take_non_ref(frame.base() + source.index()) {
-                            Some(value) => value,
-                            None => {
-                                return self.leave_plain_general::<GUARDED>(frame, Some(source));
-                            }
-                        }
-                    }
-                    None => Value::Null,
-                }
-            } else {
-                if facts.local().is_none() {
-                    return Step::Slow;
-                }
-                let accepted = match (source, facts.return_mask) {
-                    (Some(source), mask) => self
-                        .registers
-                        .take_non_ref_if(frame.base() + source.index(), |value| {
-                            mask.is_none_or(|mask| return_fits(mask, value))
-                        }),
-                    (None, mask) => mask
-                        .is_none_or(|mask| return_fits(mask, &Value::Null))
-                        .then_some(Value::Null),
-                };
-                let Some(value) = accepted else {
-                    return self.leave_class_typed::<GUARDED>(frame, caller, source);
-                };
-                value
-            };
-            // The registers go in PHP's order below; an unused result that is
-            // the last handle on its value goes with them, the slower way
-            // out.
-            if GUARDED
-                && frees_on_drop(&value)
-                && self.discards_result(frame, caller, source, destination)
-            {
-                return self.leave_in_order(frame, caller, (source, destination), value);
-            }
-            self.stack.pop_bare();
-            return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
+        if !frame.returns_plainly() {
+            return self.leave_plain_general::<GUARDED>(*frame, source);
         }
-        self.leave_plain_general::<GUARDED>(frame, source)
+        let [below @ .., _, _] = self.stack.frames() else {
+            return Step::Slow;
+        };
+        if below.len() < self.stop || self.stack.prepares_for(frame) || facts.local().is_none() {
+            return Step::Slow;
+        }
+        let accepts = facts.return_mask.unwrap_or(crate::types::ANY_KIND);
+        let returned = self.hand_back::<GUARDED>(frame, source, accepts);
+        match returned {
+            Some(ip) => Step::Switched(ip),
+            None => self.leave_class_typed::<GUARDED>(*frame, source),
+        }
+    }
+
+    /// Leaves `frame`, which [`Frame::returns_plainly`], with its result in
+    /// the caller's register, and answers where the caller goes on. `None`,
+    /// with nothing changed, for a result that `accepts` refuses, a
+    /// reference or undefined variable, a register of the caller whose old
+    /// value has to be released, and an unused result that is the last
+    /// handle on its value, which PHP frees in an order of its own.
+    #[inline(always)]
+    fn hand_back<const GUARDED: bool>(
+        &mut self,
+        frame: &Frame,
+        source: Option<Reg>,
+        accepts: TypeMask,
+    ) -> Option<usize> {
+        let caller = self.stack.caller()?;
+        let ip = caller.ip();
+        let target = caller.base() + frame.result_register().index();
+        if GUARDED
+            && let Some(register) = source
+            && let Some(value) = self.registers.value_at(frame.base() + register.index())
+            && frees_on_drop(value)
+            && self.discards_result(*frame, *caller, source, frame.result_register())
+        {
+            return None;
+        }
+        let window = (frame.base(), frame.kind());
+        if !self
+            .registers
+            .leave_window::<GUARDED>(self.ids, window, source, target, accepts)
+        {
+            return None;
+        }
+        self.stack.pop_bare();
+        Some(ip)
     }
 
     /// Empties the registers of `frame`, which the call stack has let go,
@@ -280,41 +276,40 @@ impl Machine<'_> {
         Step::Switched(caller.ip())
     }
 
-    /// The rest of [`Self::leave_plain`] for a value that fails the bit test
-    /// of its return type, usually because the type names a class: an object
-    /// the type takes is returned as plainly as any other value.
+    /// The rest of [`Self::leave_plain`] for a value that fails its test of
+    /// the return type, usually because the type names a class: an object
+    /// the type takes, or the `false` of `string|false`, is returned as
+    /// plainly as any other value.
     #[inline(never)]
     fn leave_class_typed<const GUARDED: bool>(
         &mut self,
         frame: Frame,
-        caller: Frame,
         source: Option<Reg>,
     ) -> Step {
-        if let Some(destination) = frame.destination()
-            && let Some(register) = source
-            && let Some(Some(value @ Value::Object(_))) =
-                self.registers.stored_at(frame.base() + register.index())
-            && self.returns_declared_class(frame, value)
+        let mask = self.code.facts(frame.function).return_mask;
+        if let Some(register) = source
+            && let Some(value) = self.registers.value_at(frame.base() + register.index())
+            && !value.is_reference()
+            && (mask.is_none_or(|mask| return_fits(mask, value))
+                || self.returns_declared_class(frame, value))
+            && let Some(ip) = self.hand_back::<GUARDED>(&frame, source, crate::types::ANY_KIND)
         {
-            let value = self.registers.take(frame.base() + register.index());
-            if GUARDED
-                && frees_on_drop(&value)
-                && self.discards_result(frame, caller, source, destination)
-            {
-                return self.leave_in_order(frame, caller, (source, destination), value);
-            }
-            self.stack.pop_bare();
-            return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
+            return Step::Switched(ip);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
     }
 
-    /// Whether the class type `frame`'s function declares takes `value`.
-    /// `static` is the class of `$this`, or a static method's called class.
+    /// Whether the class type or `callable` that `frame`'s function declares
+    /// takes `value`, which is no reference. `static` is the class of
+    /// `$this`, or a static method's called class.
     fn returns_declared_class(&self, frame: Frame, value: &Value) -> bool {
         let Some(declared) = self.code.function(frame.function).return_type else {
             return false;
         };
+        if !value.is_object() {
+            let mask = self.code.facts(frame.function).return_mask;
+            return mask.is_some_and(|mask| self.accepts_callable(mask, value));
+        }
         let called = if frame.kind() == CallKind::Method {
             match self.registers.stored_at(frame.base() - 1) {
                 Some(Some(Value::Object(this))) => this
@@ -337,6 +332,9 @@ impl Machine<'_> {
             declared,
             value,
             called,
+        ) || crate::types::closure_for_callable(
+            value,
+            &self.code.unit(frame.function).types[declared.index()],
         )
     }
 
@@ -819,8 +817,8 @@ impl Machine<'_> {
     /// an object passes an absolute class/union/intersection type its class
     /// satisfies, and an integer sent to a `float` parameter becomes that
     /// float (the one conversion PHP makes in strict mode too, so `new Vec($i, 0)`
-    /// for `float $x` stays in the loop). `false`, with `value` untouched, for
-    /// anything else.
+    /// for `float $x` stays in the loop), and `[$object, 'method']` passes a
+    /// `callable`. `false`, with `value` untouched, for anything else.
     #[inline(never)]
     pub(crate) fn accepts_on_second_look(
         &self,
@@ -832,7 +830,7 @@ impl Machine<'_> {
             return self.accepts_object_argument(function, index, value);
         }
         let Value::Int(integer) = *value else {
-            return false;
+            return self.accepts_callable_argument(function, index, value);
         };
         let facts = self.code.facts(function);
         let widens = facts.takes_value(index)
@@ -845,6 +843,37 @@ impl Machine<'_> {
             *value = Value::Float(integer as f64);
         }
         widens
+    }
+
+    /// Whether parameter `index` of `function` is a `callable` that takes
+    /// the array or string `value` without any further resolving.
+    fn accepts_callable_argument(
+        &self,
+        function: FunctionIndex,
+        index: usize,
+        value: &Value,
+    ) -> bool {
+        self.code.facts(function).takes_value(index)
+            && self
+                .code
+                .parameter_masks(function)
+                .get(index)
+                .is_some_and(|mask| self.accepts_callable(*mask, value))
+    }
+
+    /// Whether a type with the built-in types `mask` has `callable` and
+    /// `value` is one that is known to be callable: a public method pair, or
+    /// the name of a function that was resolved before.
+    pub(super) fn accepts_callable(&self, mask: phera_bytecode::TypeMask, value: &Value) -> bool {
+        mask.intersects(phera_bytecode::TypeMask::CALLABLE)
+            && match value {
+                Value::Array(_) => crate::callables::is_public_method_pair(self.classes, value),
+                Value::String(_) | Value::InternedStr(_) => value
+                    .as_str_bytes()
+                    .and_then(|name| self.natives.functions.with_resolved(name, |_| ()))
+                    .is_some(),
+                _ => false,
+            }
     }
 
     /// Whether parameter `index` of `function` takes `value` as it is, by
@@ -892,8 +921,11 @@ impl Machine<'_> {
         declared: phera_bytecode::TypeId,
         value: &Value,
     ) -> bool {
-        crate::types::closure_for_callable(value, &self.code.unit(function).types[declared.index()])
-            || self.class_type_matches(function, declared, value)
+        self.class_type_matches(function, declared, value)
+            || crate::types::closure_for_callable(
+                value,
+                &self.code.unit(function).types[declared.index()],
+            )
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,

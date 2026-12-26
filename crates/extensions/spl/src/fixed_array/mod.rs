@@ -204,6 +204,12 @@ impl crate::native_state::ForkValues for Fixed {
         }
         Ok(())
     }
+
+    fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
+        self.slots
+            .iter()
+            .all(|slot| visit(crate::native_state::Held::Value(slot)))
+    }
 }
 
-pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::fork_as::<Fixed>;
+pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::stored::<Fixed>();

@@ -7,6 +7,7 @@ use phera_value::stack;
 use crate::Vm;
 use crate::calls::call_execution::CallEntry;
 use crate::calls::call_state::Callee;
+use crate::calls::call_view::CallView;
 use crate::calls::callback_binding::ArgumentOrigin;
 use crate::destructors::is_thrown;
 use crate::exceptions::Thrown;
@@ -49,6 +50,13 @@ impl Vm {
         let depth = self.call_stack.call_depth();
         let routed = self.prepare_call(callee).and_then(|()| {
             for (index, value) in arguments.into_iter().enumerate() {
+                let value = if value.is_reference() {
+                    CallView::top(&self.code, &self.call_stack)?
+                        .parameters()
+                        .callback_argument(index, value)
+                } else {
+                    value
+                };
                 self.store_sent_value(index, value)?;
             }
             Ok(())
@@ -97,14 +105,17 @@ impl Vm {
     /// Restore argument strictness before interpreting the PHP body, even when entry fails.
     pub(crate) async fn run_callback_window(&mut self, origin: ArgumentOrigin) -> NativeResult {
         let refused = std::mem::take(&mut self.refuse_next_call);
-        self.warn_callback_references();
+        self.with_argument_origin(origin, |vm| {
+            vm.warn_callback_references();
+            Ok(())
+        })?;
         if !self.error_handlers.pending.is_empty() {
             Box::pin(self.drain_error_handlers()).await?;
         }
         let stop = self.call_stack.depth();
         let mut entered = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None));
-        if matches!(entered, Ok(CallEntry::ConvertStrings)) {
-            self.coerce_call_strings(origin).await?;
+        if matches!(entered, Ok(CallEntry::PrepareArguments)) {
+            self.prepare_call_arguments(origin).await?;
             entered = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None));
         }
         match entered {
@@ -135,7 +146,9 @@ impl Vm {
                 }
                 result
             }
-            Ok(CallEntry::ConvertStrings) => Err(internal_error!("unchecked callback strings")),
+            Ok(CallEntry::PrepareArguments) => {
+                Err(internal_error!("unprepared callback arguments"))
+            }
             Err(error) => {
                 self.handle_exception(error, stop)?;
                 Err(internal_error!("callback error escaped boundary"))

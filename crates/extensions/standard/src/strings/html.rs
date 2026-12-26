@@ -111,13 +111,26 @@ fn encode(
         full = false;
     }
     let double_encode = args::bool(arguments, 3).unwrap_or(true);
-    // Text that is valid UTF-8 has no byte to replace but the special ones.
-    if !full
-        && !options.replace_disallowed
-        && matches!(encoding, Encoding::Utf8)
-        && std::str::from_utf8(string).is_ok()
-    {
-        return escape_text(args::value(arguments, 0), string, options, double_encode);
+    if !full && !options.replace_disallowed && matches!(encoding, Encoding::Utf8) {
+        let mut clean = clean_prefix::<true>(string);
+        let rest = &string[clean..];
+        if std::str::from_utf8(rest).is_ok() {
+            // A non-ASCII byte can also have stopped the first scan. Once
+            // validated, it is safe to skip whole blocks of UTF-8 too.
+            if rest
+                .first_chunk::<16>()
+                .is_some_and(|block| !block.is_ascii())
+            {
+                clean += clean_prefix::<false>(rest);
+            }
+            return escape_text(
+                args::value(arguments, 0),
+                string,
+                clean,
+                options,
+                double_encode,
+            );
+        }
     }
     let table = full
         .then(|| self::entities::translation(options.document, options.document != Document::Xml1));
@@ -183,13 +196,14 @@ const SPECIAL: [u8; 256] = {
     special
 };
 
-/// How many bytes at the start of `string` are surely not in [`SPECIAL`]:
-/// whole blocks, each tested at once.
-fn clean_prefix(string: &[u8]) -> usize {
+/// Skip whole blocks without special bytes. Before UTF-8 validation, stop
+/// at non-ASCII too so the suffix starts on a character boundary.
+fn clean_prefix<const ASCII_ONLY: bool>(string: &[u8]) -> usize {
     let (blocks, _) = string.as_chunks::<16>();
     let clean = blocks.iter().take_while(|block| {
         block.iter().fold(true, |clean, &byte| {
             clean
+                & (!ASCII_ONLY | byte.is_ascii())
                 & (byte != b'&')
                 & (byte != b'<')
                 & (byte != b'>')
@@ -203,7 +217,13 @@ fn clean_prefix(string: &[u8]) -> usize {
 /// `htmlspecialchars` of `string`, the bytes of `text`, when it is valid in
 /// its encoding: the text between two special characters is copied whole,
 /// and a text without any is returned as it is.
-fn escape_text(text: &Value, string: &[u8], options: Options, double_encode: bool) -> NativeResult {
+fn escape_text(
+    text: &Value,
+    string: &[u8],
+    clean: usize,
+    options: Options,
+    double_encode: bool,
+) -> NativeResult {
     let mut wanted = 1;
     for (quote, class) in [(b'"', 2), (b'\'', 4)] {
         if options.quotes.includes(quote) {
@@ -212,7 +232,6 @@ fn escape_text(text: &Value, string: &[u8], options: Options, double_encode: boo
     }
     let mut result = Vec::new();
     let mut copied = 0;
-    let clean = clean_prefix(string);
     for (at, &byte) in (clean..).zip(&string[clean..]) {
         if SPECIAL[usize::from(byte)] & wanted == 0 {
             continue;
@@ -230,8 +249,15 @@ fn escape_text(text: &Value, string: &[u8], options: Options, double_encode: boo
         if result.capacity() == 0 {
             result = buffer(string.len().saturating_add(32))?;
         }
-        super::reserve(&mut result, at - copied + entity.len())?;
-        result.extend_from_slice(&string[copied..at]);
+        // A growing Vec may have spare capacity past the PHP size limit.
+        let additional = at - copied + entity.len();
+        if result.len().saturating_add(additional) > result.capacity().min(super::MAX_STRING_BYTES)
+        {
+            super::reserve(&mut result, additional)?;
+        }
+        if copied != at {
+            result.extend_from_slice(&string[copied..at]);
+        }
         result.extend_from_slice(entity);
         copied = at + 1;
     }

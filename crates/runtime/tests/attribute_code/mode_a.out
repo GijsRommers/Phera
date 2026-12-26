@@ -184,3 +184,402 @@ default file
 defaults:71
 default limit
 10
+lists App\Route 1 arguments
+Array
+(
+    [0] => Array
+        (
+            [0] => GET
+            [1] => POST
+        )
+
+    [more] => Array
+        (
+            [a] => Array
+                (
+                    [b] => Array
+                        (
+                            [0] => -1
+                            [1] => 1.5
+                            [2] => 
+                            [3] => 1
+                            [7] => GET
+                            [8] => x
+                        )
+
+                )
+
+            [3] => Array
+                (
+                )
+
+            [4] => last
+        )
+
+)
+
+lists App\Route 1 instance
+App\Route Object
+(
+    [text] => {"a":{"b":{"0":-1,"1":1.5,"2":null,"3":true,"7":"GET","8":"x"}},"3":[],"4":"last"}
+    [methods] => Array
+        (
+            [0] => GET
+            [1] => POST
+            [2] => added
+        )
+
+    [flags] => 0
+)
+
+flags App\Route 1 arguments
+Array
+(
+    [flags] => 193
+    [methods] => Array
+        (
+            [only] => x
+        )
+
+    [more] => 1
+)
+
+flags App\Route 1 instance
+App\Route Object
+(
+    [text] => 1.0
+    [methods] => Array
+        (
+            [only] => x
+            [0] => added
+        )
+
+    [flags] => 193
+)
+
+varying App\Route 1 arguments
+Array
+(
+    [0] => Array
+        (
+            [0] => first
+            [and] => Array
+                (
+                    [0] => first
+                )
+
+        )
+
+    [more] => c
+)
+
+varying App\Route 1 instance
+App\Route Object
+(
+    [text] => "c"
+    [methods] => Array
+        (
+            [0] => first
+            [and] => Array
+                (
+                    [0] => first
+                )
+
+            [1] => added
+        )
+
+    [flags] => 0
+)
+
+sum App\Route 1 arguments
+Array
+(
+    [0] => Array
+        (
+            [0] => GET
+        )
+
+    [1] => 11
+)
+
+sum App\Route 1 instance
+App\Route Object
+(
+    [text] => null
+    [methods] => Array
+        (
+            [0] => GET
+            [1] => added
+        )
+
+    [flags] => 11
+)
+
+ofTrait App\Route 1 arguments
+  Error: Cannot access trait constant App\Hidden::NAME directly
+ofTrait App\Route 1 instance
+  Error: Cannot access trait constant App\Hidden::NAME directly
+loaded App\Route 1 arguments
+  load App\Later
+Array
+(
+    [0] => Array
+        (
+            [0] => 1
+            [1] => 2
+            [2] => 1
+        )
+
+)
+
+loaded App\Route 1 instance
+App\Route Object
+(
+    [text] => null
+    [methods] => Array
+        (
+            [0] => 1
+            [1] => 2
+            [2] => 1
+            [3] => added
+        )
+
+    [flags] => 0
+)
+
+cases App\Route 1 arguments
+  Error: Undefined constant App\Limits::NOTHING
+cases App\Route 1 instance
+  Error: Undefined constant App\Limits::NOTHING
+wrong App\Flagged 1 arguments
+Array
+(
+)
+
+wrong App\Flagged 1 instance
+  Error: Attribute "App\Flagged" cannot target method (allowed targets: function, property)
+wrong App\Listed 1 arguments
+Array
+(
+)
+
+wrong App\Listed 1 instance
+  Error: Attribute::__construct(): Argument #1 ($flags) must be of type int, array given
+wrong App\Route 1 arguments
+  Error: Cannot add element to the array as the next element is already occupied
+wrong App\Route 1 instance
+  Error: Cannot add element to the array as the next element is already occupied
+default list
+Array
+(
+    [0] => GET
+    [1] => POST
+)
+
+default flags
+5
+default kinds
+Array
+(
+    [0] => first
+)
+
+lists App\Route 2 arguments
+Array
+(
+    [0] => Array
+        (
+            [0] => GET
+            [1] => POST
+        )
+
+    [more] => Array
+        (
+            [a] => Array
+                (
+                    [b] => Array
+                        (
+                            [0] => -1
+                            [1] => 1.5
+                            [2] => 
+                            [3] => 1
+                            [7] => GET
+                            [8] => x
+                        )
+
+                )
+
+            [3] => Array
+                (
+                )
+
+            [4] => last
+        )
+
+)
+
+lists App\Route 2 instance
+App\Route Object
+(
+    [text] => {"a":{"b":{"0":-1,"1":1.5,"2":null,"3":true,"7":"GET","8":"x"}},"3":[],"4":"last"}
+    [methods] => Array
+        (
+            [0] => GET
+            [1] => POST
+            [2] => added
+        )
+
+    [flags] => 0
+)
+
+flags App\Route 2 arguments
+Array
+(
+    [flags] => 193
+    [methods] => Array
+        (
+            [only] => x
+        )
+
+    [more] => 1
+)
+
+flags App\Route 2 instance
+App\Route Object
+(
+    [text] => 1.0
+    [methods] => Array
+        (
+            [only] => x
+            [0] => added
+        )
+
+    [flags] => 193
+)
+
+varying App\Route 2 arguments
+Array
+(
+    [0] => Array
+        (
+            [0] => first
+            [and] => Array
+                (
+                    [0] => first
+                )
+
+        )
+
+    [more] => c
+)
+
+varying App\Route 2 instance
+App\Route Object
+(
+    [text] => "c"
+    [methods] => Array
+        (
+            [0] => first
+            [and] => Array
+                (
+                    [0] => first
+                )
+
+            [1] => added
+        )
+
+    [flags] => 0
+)
+
+sum App\Route 2 arguments
+Array
+(
+    [0] => Array
+        (
+            [0] => GET
+        )
+
+    [1] => 11
+)
+
+sum App\Route 2 instance
+App\Route Object
+(
+    [text] => null
+    [methods] => Array
+        (
+            [0] => GET
+            [1] => added
+        )
+
+    [flags] => 11
+)
+
+ofTrait App\Route 2 arguments
+  Error: Cannot access trait constant App\Hidden::NAME directly
+ofTrait App\Route 2 instance
+  Error: Cannot access trait constant App\Hidden::NAME directly
+loaded App\Route 2 arguments
+Array
+(
+    [0] => Array
+        (
+            [0] => 1
+            [1] => 2
+            [2] => 1
+        )
+
+)
+
+loaded App\Route 2 instance
+App\Route Object
+(
+    [text] => null
+    [methods] => Array
+        (
+            [0] => 1
+            [1] => 2
+            [2] => 1
+            [3] => added
+        )
+
+    [flags] => 0
+)
+
+cases App\Route 2 arguments
+  Error: Undefined constant App\Limits::NOTHING
+cases App\Route 2 instance
+  Error: Undefined constant App\Limits::NOTHING
+wrong App\Flagged 2 arguments
+Array
+(
+)
+
+wrong App\Flagged 2 instance
+  Error: Attribute "App\Flagged" cannot target method (allowed targets: function, property)
+wrong App\Listed 2 arguments
+Array
+(
+)
+
+wrong App\Listed 2 instance
+  Error: Attribute::__construct(): Argument #1 ($flags) must be of type int, array given
+wrong App\Route 2 arguments
+  Error: Cannot add element to the array as the next element is already occupied
+wrong App\Route 2 instance
+  Error: Cannot add element to the array as the next element is already occupied
+default list
+Array
+(
+    [0] => GET
+    [1] => POST
+)
+
+default flags
+5
+default kinds
+Array
+(
+    [0] => first
+)
+

@@ -250,15 +250,17 @@ impl Machine<'_> {
     pub(crate) fn aot_call_native_direct<const G: bool>(
         &mut self,
         position: Position,
-        (function, args, count, dst, _result): (SymbolId, Reg, u16, Reg, CallResult),
+        (function, args, count, dst, result): (SymbolId, Reg, u16, Reg, CallResult),
     ) -> Step {
-        self.call_native_direct::<G>(
-            &position,
-            self.code.facts(position.frame.function),
+        let facts = self.code.facts(position.frame.function);
+        let call = Instruction::CallNativeDirect {
             function,
-            (args, count),
+            args,
+            count,
             dst,
-        )
+            result,
+        };
+        self.call_native_direct::<G>(&position, facts, &call)
     }
 
     #[inline(always)]

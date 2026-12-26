@@ -21,7 +21,8 @@
 //! positions, so removal must not move later values (trailing holes
 //! included; see php-src test gh13178_5). Holes are dropped later, when an
 //! append or pop finds more holes than values, and by shift, which also
-//! numbers the integer keys again and can turn a map back into a list.
+//! numbers the integer keys again and can turn a map back into a list. A
+//! foreach by reference is then moved along (`walks.rs`).
 //! Copy-on-write is `Rc::make_mut` on the `Rc<PhpArray>` inside a `Value`.
 
 mod bulk;
@@ -35,6 +36,7 @@ mod separation;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod walks;
 
 use crate::value::Value;
 pub(crate) use drop::push_owners;
@@ -45,6 +47,8 @@ use std::fmt;
 use std::rc::Rc;
 use storage::Storage;
 pub(crate) use storage::{hash_int_key, hash_str_bytes, hash_string_key, string_index_hash};
+pub use walks::LiveWalk;
+pub(crate) use walks::new_mark;
 
 thread_local! {
     static EMPTY_ARRAY: Rc<PhpArray> = Rc::new(PhpArray::new());
@@ -66,6 +70,9 @@ pub struct PhpArray {
     list_start: i32,
     /// Whether any integer key has been inserted (so `next_free` is set).
     has_next_free: bool,
+    /// Not zero when a `foreach` by reference walks this array, or did; see
+    /// `walks.rs`.
+    mark: walks::Mark,
 }
 
 impl PhpArray {

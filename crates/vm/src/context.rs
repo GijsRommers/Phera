@@ -146,11 +146,6 @@ impl Context for Vm {
         self.out(text.as_bytes());
     }
 
-    fn output_origin(&self) -> Option<(&str, usize)> {
-        let origin = self.output_writer.origin.as_ref()?;
-        Some((&origin.file, origin.line))
-    }
-
     fn register_request_callback(
         &mut self,
         phase: RequestCallback,
@@ -1178,6 +1173,10 @@ impl phera_extension_api::NativeEnv for Vm {
             && self
                 .current()
                 .is_some_and(crate::attribute_diagnostics::discards_result)
+    }
+
+    fn output_origin(&self) -> Option<(&str, usize)> {
+        self.output_writer.committed_at()
     }
 
     fn strict_types(&self) -> bool {

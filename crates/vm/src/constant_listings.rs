@@ -10,7 +10,11 @@ impl Vm {
             .iter()
             .map(|&(name, _)| (name, "Core"));
         let native = self.registry.constant_names().chain(output);
-        let user = self.constants.user_names().map(|name| (name, "user"));
+        // `STDIN` and the like, which no PHP code defined.
+        let user = self.constants.user_names().map(|name| {
+            let defined = self.constants.origin(name).is_some();
+            (name, if defined { "user" } else { "Core" })
+        });
         let constants = native.chain(user).filter_map(|(name, module)| {
             self.constants
                 .get(name)

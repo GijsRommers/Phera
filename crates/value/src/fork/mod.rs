@@ -36,6 +36,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use foldhash::HashMap;
+use smallvec::SmallVec;
 
 use crate::PhpArray;
 use crate::object::{Object, ObjectIds, Resource};
@@ -64,15 +65,28 @@ pub trait NativeFork {
         self.fork_native(object, state, fork).map(Some)
     }
 
-    /// Whether `state` never changes once it is made, so that a request's
-    /// copy of it can serve the next request. Passes every value it holds
-    /// to `visit`, until one is refused.
-    fn trace_immutable(&self, _state: &dyn Any, _visit: &mut dyn FnMut(&Value) -> bool) -> bool {
+    /// Whether a request's copy of `state` can serve the next request when
+    /// `object` is still intact: `state` never changes once it is made, or
+    /// every write to it calls [`Object::note_native_write`]. Passes all it
+    /// holds to `visit`, until something is refused.
+    fn trace_kept(
+        &self,
+        _object: &Object,
+        _state: &dyn Any,
+        _visit: &mut dyn FnMut(Held<'_>) -> bool,
+    ) -> bool {
         false
     }
 
     /// A copy of an open resource (a stream), or why it cannot be copied.
     fn fork_resource(&self, resource: &Resource, fork: &mut Fork<'_>) -> Result<Resource, String>;
+}
+
+/// Something that an object's native state holds.
+pub enum Held<'a> {
+    Value(&'a Value),
+    /// Exactly one [`crate::WeakObject`].
+    Weak(&'a crate::WeakObject),
 }
 
 /// Why a value could not be copied, and which one it was.
@@ -132,6 +146,8 @@ pub struct Fork<'n> {
     references: HashMap<usize, Rc<RefCell<Value>>>,
     resources: HashMap<usize, Rc<Resource>>,
     pub(crate) arrays: HashMap<usize, Rc<crate::PhpArray>>,
+    /// The marks of arrays that loops by reference walk, with their copies'.
+    marks: SmallVec<[(u32, u32); 1]>,
     native_copies: Option<HashMap<(TypeId, usize), NativeCopy>>,
     /// Copies made but not filled yet.
     pub(crate) unfilled_objects: Vec<(Rc<Object>, Rc<Object>)>,
@@ -143,6 +159,8 @@ pub struct Fork<'n> {
     /// transitively free of objects, references, and resources.
     pub(crate) pure_arrays: Option<&'n HashMap<usize, Weak<PhpArray>>>,
     refusal: Option<Refusal>,
+    /// The VM's weak handles by id, from the graph that is used again.
+    registry: Vec<Weak<Object>>,
 }
 
 impl<'n> Fork<'n> {
@@ -169,22 +187,61 @@ impl<'n> Fork<'n> {
         object_hint: usize,
         layout: Option<&'n SnapshotLayout>,
     ) -> Self {
+        let objects = layout.map_or(0, |layout| layout.indexed_objects.len());
+        Self::over(
+            ids.fork(),
+            vec![None; objects],
+            natives,
+            object_hint,
+            layout,
+        )
+    }
+
+    /// Like [`Fork::with_layout`], starting from the graph that an earlier
+    /// request left, if there is one.
+    pub fn reusing(
+        ids: &ObjectIds,
+        natives: &'n dyn NativeFork,
+        object_hint: usize,
+        layout: Option<&'n SnapshotLayout>,
+        prepared: Option<PreparedGraph>,
+    ) -> Self {
+        match (layout, prepared) {
+            (Some(kept), Some(mut prepared)) if prepared.serves(kept) => {
+                let (ids, objects) = prepared.start(ids);
+                let mut fork = Self::over(ids, objects, natives, object_hint, layout);
+                fork.reuse(prepared, kept);
+                fork
+            }
+            _ => Self::with_layout(ids, natives, object_hint, layout),
+        }
+    }
+
+    fn over(
+        ids: Rc<ObjectIds>,
+        object_copies: Vec<Option<Rc<Object>>>,
+        natives: &'n dyn NativeFork,
+        object_hint: usize,
+        layout: Option<&'n SnapshotLayout>,
+    ) -> Self {
         Fork {
-            ids: ids.fork(),
+            ids,
             natives,
             layout,
-            object_copies: vec![None; layout.map_or(0, |layout| layout.indexed_objects.len())],
+            object_copies,
             objects: reserved_map(layout.map_or(object_hint, |layout| layout.other_objects)),
             identities: HashMap::default(),
             references: reserved_map(layout.map_or(object_hint / 4, |layout| layout.references)),
             resources: reserved_map(layout.map_or(0, |layout| layout.resources)),
             arrays: reserved_map(layout.map_or(object_hint / 2, |layout| layout.arrays)),
+            marks: SmallVec::new(),
             native_copies: None,
             unfilled_objects: Vec::with_capacity(object_hint),
             unfilled_references: Vec::new(),
             unfilled_attachments: Vec::new(),
             pure_arrays: layout.map(|layout| &layout.pure_arrays),
             refusal: None,
+            registry: Vec::new(),
         }
     }
 

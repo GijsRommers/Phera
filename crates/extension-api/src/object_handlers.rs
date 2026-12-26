@@ -201,6 +201,12 @@ pub type NativeForkHook = fn(
     &mut phera_value::Fork<'_>,
 ) -> Result<Box<dyn std::any::Any>, String>;
 
+/// Passes every value and weak handle in a native state to the visitor, until
+/// it refuses one. Returns whether the state can serve another request of the
+/// same snapshot, as it is, when nothing wrote to its object.
+pub type NativeKeepHook =
+    fn(&dyn std::any::Any, &mut dyn FnMut(phera_value::Held<'_>) -> bool) -> bool;
+
 /// Enumerates the strong PHP handles physically owned by a native payload.
 /// A payload that cannot be inspected returns false before calling the visitor.
 pub type NativeCycleTrace = fn(&dyn std::any::Any, &mut dyn FnMut(&Value)) -> bool;
@@ -242,6 +248,9 @@ pub struct ClassHooks {
     /// Copies the native state for a fork; `None` means the class keeps no
     /// state a fork could copy, and an object with state refuses.
     pub fork: Option<NativeForkHook>,
+    /// What the state that `fork` copies holds, if every write to it calls
+    /// `Object::note_native_write`.
+    pub keep: Option<NativeKeepHook>,
 }
 
 impl ClassHooks {
@@ -267,6 +276,7 @@ impl ClassHooks {
         count: None,
         forward_method: None,
         fork: None,
+        keep: None,
     };
 }
 

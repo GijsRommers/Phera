@@ -271,6 +271,12 @@ impl OrderedMap {
         Self { entries, index }
     }
 
+    /// Index a distinct prefix with room for the rest of the entries.
+    pub(super) fn from_prefix(entries: Vec<Entry>, capacity: usize) -> Self {
+        let index = Index::build_with_capacity(&entries, capacity);
+        Self { entries, index }
+    }
+
     /// Position of the live entry with this key.
     #[inline]
     pub fn find(&self, key: &ArrayKey) -> Option<usize> {
@@ -635,11 +641,15 @@ fn names(stored: &ArrayKey, key: KeyRef<'_>) -> bool {
 impl Index {
     /// The index for `entries`, or `None` when they are few enough to scan.
     fn build(entries: &[Entry]) -> Option<Box<Self>> {
-        if entries.len() <= SCAN_LIMIT {
+        Self::build_with_capacity(entries, entries.len())
+    }
+
+    fn build_with_capacity(entries: &[Entry], capacity: usize) -> Option<Box<Self>> {
+        if capacity <= SCAN_LIMIT {
             return None;
         }
         let mut index = Self {
-            positions: HashTable::with_capacity(entries.len()),
+            positions: HashTable::with_capacity(capacity),
         };
         for (position, entry) in entries.iter().enumerate() {
             if entry.value.is_some() {
@@ -699,6 +709,7 @@ impl Index {
             .map(|slot| slot.position())
     }
 
+    #[inline(always)]
     fn insert(&mut self, entries: &[Entry], position: usize) {
         let short = hash_array_key(&entries[position].key);
         self.positions

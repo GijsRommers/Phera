@@ -36,10 +36,10 @@ pub use arguments::{
 };
 pub use callback_loop::{CallbackLoop, CallbackLoopFn, LoopStep};
 pub use class::{
-    AsyncMethod, ClassEntry, ClassKind, DirectMethod, MethodEntry, MethodEnv, MethodPreparation,
-    MethodReturn, NativeMethod, NativePropertyAccess, NativePropertyMutation, NativePropertyRead,
-    NativeStringProperty, PrepareMethod, PropertyEntry, PropertyType, QuietMethod, ReadyMethod,
-    SyncMethod, Visibility, WindowMethod,
+    AsyncMethod, AttributeMethod, ClassEntry, ClassKind, DirectMethod, MethodEntry, MethodEnv,
+    MethodPreparation, MethodReturn, NativeMethod, NativePropertyAccess, NativePropertyMutation,
+    NativePropertyRead, NativeStringProperty, PrepareMethod, PropertyEntry, PropertyType,
+    QuietMethod, ReadyMethod, SyncMethod, Visibility, WindowMethod,
 };
 pub use context::{
     ColumnProperty, Context, GeneratorOperation, LocalFuture, NativeEnv, OutputDiagnostics,
@@ -56,8 +56,8 @@ pub use function::{
 pub use object_handlers::{
     ClassHooks, DimensionReferenceMode, DirectDimensions, ElementUpdate, IteratorFactory,
     NativeBinary, NativeClone, NativeCompare, NativeComparison, NativeCount, NativeCycleTrace,
-    NativeDimensions, NativeForkHook, NativeIterator, NativeRelease, PropertyProjection,
-    PropertyPurpose, fork_clone, fork_refused_handle,
+    NativeDimensions, NativeForkHook, NativeIterator, NativeKeepHook, NativeRelease,
+    PropertyProjection, PropertyPurpose, fork_clone, fork_refused_handle,
 };
 pub use property_view_request::{PropertyViewContinuation, PropertyViewRequest};
 pub use ready::finish_now;

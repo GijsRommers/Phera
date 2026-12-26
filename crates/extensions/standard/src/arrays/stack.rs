@@ -126,6 +126,7 @@ const ARRAY_UNSHIFT: FunctionEntry = FunctionEntry::lean(
 
 fn array_unshift(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     change_array_argument(arguments, |array| {
+        array.move_loops_for_unshift(arguments.len() - 1);
         if array
             .splice_list(0..0, values(arguments).cloned())
             .is_some()
@@ -140,7 +141,7 @@ fn array_unshift(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> Native
             append_entry(&mut result, key, value, IntegerKeys::Renumber)?;
         }
         result.reset();
-        *array = result;
+        *array = array.continued_by(result);
         Ok(Value::Int(array.len() as i64))
     })
 }
@@ -173,6 +174,7 @@ fn array_splice(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> N
     change_array_argument(arguments, |array| {
         let offset = args::int(arguments, 1).unwrap_or_default();
         let removed_range = clamped_range(array.len(), offset, args::int(arguments, 2));
+        array.move_loops_for_splice(removed_range.clone(), replacement.len());
         if let Some(removed) =
             array.splice_list(removed_range.clone(), replacement.values().cloned())
         {
@@ -196,7 +198,7 @@ fn array_splice(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> N
             append_entry(target, key, value, IntegerKeys::Renumber)?;
         }
         kept.reset();
-        *array = kept;
+        *array = array.continued_by(kept);
         Ok(Value::from(removed))
     })
 }

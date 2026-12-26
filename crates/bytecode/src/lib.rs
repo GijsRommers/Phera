@@ -54,7 +54,7 @@ pub mod sequences;
 mod unit;
 mod unit_metadata;
 
-pub use compiled_initializers::{CompiledInitializer, CompiledInitializers};
+pub use compiled_initializers::{CompiledInitializer, CompiledInitializers, InitializerValue};
 pub use name_keys::{NameKey, PropKey};
 pub use unit_metadata::{
     DeclarationScope, FunctionShape, FunctionSignature, UnitMetadata, class_keys,

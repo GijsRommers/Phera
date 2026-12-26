@@ -1,13 +1,32 @@
 //! Array callbacks route keys through the same preparation stack as unpacking.
 
 use phera_extension_api::{LocalFuture, NativeError, NativeResult};
-use phera_value::{ArrayKey, PhpArray};
+use phera_value::{ArrayKey, PhpArray, Value};
 
 use crate::Vm;
 use crate::calls::call_state::Callee;
 use crate::calls::call_view::CallView;
 use crate::calls::callback_binding::ArgumentOrigin;
-use crate::calls::prepared_call::CallFlags;
+use crate::calls::prepared_call::{CallFlags, Parameters};
+
+impl Parameters<'_> {
+    /// Native callers can supply a cell (array_walk) or an array of cells
+    /// (call_user_func_array). A by-value parameter must receive its own
+    /// value before type coercion can write through the reference.
+    #[inline]
+    pub(super) fn callback_argument(self, index: usize, value: Value) -> Value {
+        // A magic call collects the original arguments into an array
+        // before binding __call. Preserve those cells for forwarding.
+        if value.is_reference()
+            && matches!(self, Self::Php { .. })
+            && self.receiving(index).is_some_and(|p| !self.by_reference(p))
+        {
+            value.deref().clone()
+        } else {
+            value
+        }
+    }
+}
 
 impl Vm {
     /// Callback arrays can explicitly retain caller reference cells.
@@ -32,6 +51,17 @@ impl Vm {
         let routed = self
             .prepare_call(callee)
             .and_then(|()| self.route_callback_array(array));
+        // PHP reports a list an attribute's constructor cannot take at the
+        // attribute's declaration.
+        let routed = match routed {
+            Err(error) if origin == ArgumentOrigin::Attribute => {
+                self.with_argument_origin(origin, |vm| {
+                    let declared = vm.location();
+                    Err(vm.materialize_error_at(error, declared))
+                })
+            }
+            routed => routed,
+        };
         Box::pin(self.finish_callback(routed, base, depth, origin))
     }
 
@@ -63,7 +93,7 @@ impl Vm {
             let parameters = CallView::on(&self.code, call, &self.call_stack).parameters();
             for value in array.values() {
                 let index = call.sent as usize;
-                let mut value = value.clone();
+                let mut value = parameters.callback_argument(index, value.clone());
                 if let Some(declaration) = parameters
                     .receiving(index)
                     .and_then(|parameter| parameters.ty(parameter))
@@ -73,12 +103,8 @@ impl Vm {
                         Some(float) => value = float,
                         None => {
                             call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                            if declaration
-                                .mask
-                                .intersects(phera_bytecode::TypeMask::STRING)
-                                && value.is_object()
-                            {
-                                call.flags.insert(CallFlags::STRING_ARGUMENT);
+                            if crate::types::check_may_run_code(&value, declaration) {
+                                call.flags.insert(CallFlags::CODE_ARGUMENT);
                             }
                         }
                     }
@@ -184,6 +210,7 @@ impl Vm {
             let mut value = value.clone();
             {
                 let parameters = CallView::on(&self.code, call, &self.call_stack).parameters();
+                value = parameters.callback_argument(index, value);
                 if let Some(declaration) = parameters
                     .receiving(index)
                     .and_then(|parameter| parameters.ty(parameter))
@@ -193,12 +220,8 @@ impl Vm {
                         Some(float) => value = float,
                         None => {
                             call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                            if declaration
-                                .mask
-                                .intersects(phera_bytecode::TypeMask::STRING)
-                                && value.is_object()
-                            {
-                                call.flags.insert(CallFlags::STRING_ARGUMENT);
+                            if crate::types::check_may_run_code(&value, declaration) {
+                                call.flags.insert(CallFlags::CODE_ARGUMENT);
                             }
                         }
                     }

@@ -22,6 +22,9 @@ pub(crate) struct DiagnosticReporter {
     /// The depth of the frame that writes back `$object->name += 1`, whose
     /// read has given the notices about a static property of that name.
     pub(crate) updating_at: Option<usize>,
+    /// The arguments of a call are checked again, and gave their diagnostics
+    /// the first time. No PHP code runs meanwhile.
+    pub(crate) muted: bool,
 }
 
 impl DiagnosticReporter {
@@ -32,6 +35,7 @@ impl DiagnosticReporter {
             diagnostic_capture: None,
             raised: 0,
             updating_at: None,
+            muted: false,
         }
     }
 }

@@ -84,10 +84,15 @@ impl Aot2Code {
     }
 
     /// Forgets the functions from `len` on.
+    ///
+    /// Every function in the other two tables is in the first one too. So
+    /// they are the snapshot's own, still shared with it, when a request
+    /// loaded nothing new, as most do.
     pub(crate) fn truncate(&mut self, len: usize) {
-        if self.ids.len() > len {
-            Rc::make_mut(&mut self.ids).truncate(len);
+        if self.ids.len() <= len {
+            return;
         }
+        Rc::make_mut(&mut self.ids).truncate(len);
         for copy in Rc::make_mut(&mut self.copies) {
             if *copy as usize > len {
                 *copy = 0;
@@ -212,6 +217,7 @@ pub(super) enum Target {
 pub(super) enum Query {
     Class(ClassFunction),
     FunctionExists,
+    ArrayMap,
     /// Asked only of a prepared call.
     Other,
 }
@@ -244,7 +250,7 @@ pub(crate) struct Aot2State {
     pub(super) symbols: Vec<Option<Target>>,
     pub(super) targets: super::targets::Targets,
     /// By frameless number.
-    pub(super) natives: Rc<Vec<super::natives::Frameless>>,
+    pub(super) natives: Arc<[super::natives::Frameless]>,
     /// The other natives called so far.
     pub(super) links: Vec<Option<crate::calls::sync_native::NativeLink>>,
     /// By number of a native: its place in `links` plus one.
@@ -276,6 +282,9 @@ pub(crate) struct Aot2State {
     pub(super) resume: Option<(usize, usize)>,
     /// The next call's last arguments came from an array.
     pub(super) spread: bool,
+    /// The next step of a built-in whose callback just returned, when it has
+    /// taken what that answered ([`super::callbacks`]).
+    pub(super) turn: Option<crate::calls::native_loop_steps::LoopTurn>,
     /// Declarations seen so far: classes, aliases, functions.
     seen: (usize, usize, usize),
     pub(super) rounds: u32,
@@ -407,7 +416,7 @@ impl Vm {
             self.aot2.symbols = vec![None; totals.symbols as usize];
             self.aot2.passed = vec![0; program.sites().div_ceil(64) as usize];
             self.aot2.linked = Rc::new(vec![0; program.tables().classes.len()]);
-            self.aot2.natives = Rc::new(self.link_frameless(program.tables().natives));
+            self.aot2.natives = program.natives(&self.registry, |names| self.link_frameless(names));
             self.link_builtin_classes(&program);
         }
         self.aot2.targets.clear();
@@ -652,7 +661,8 @@ impl Vm {
                 return Some(match intrinsic {
                     Intrinsic::Class(function) => Target::Intrinsic(Query::Class(function)),
                     Intrinsic::FunctionExists => Target::Intrinsic(Query::FunctionExists),
-                    Intrinsic::ArrayMap | Intrinsic::IsCallable => Target::Intrinsic(Query::Other),
+                    Intrinsic::ArrayMap => Target::Intrinsic(Query::ArrayMap),
+                    Intrinsic::IsCallable => Target::Intrinsic(Query::Other),
                     _ => Target::None,
                 });
             }
@@ -677,6 +687,7 @@ fn layout_hash(class: &Class) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::program::{CopyRow, ProgramTables, UnitRow};
     use super::*;
 
     #[test]
@@ -691,10 +702,65 @@ mod tests {
         let mut child = parent.forked();
         assert!(Rc::ptr_eq(&parent.dense, &child.dense));
         assert!(Rc::ptr_eq(&parent.linked, &child.linked));
-        assert!(Rc::ptr_eq(&parent.natives, &child.natives));
+        assert!(Arc::ptr_eq(&parent.natives, &child.natives));
         assert_eq!(child.constants, [0, !Aot2Val::NULL.0]);
         Rc::make_mut(&mut child.linked)[1] = 3;
         assert_eq!(parent.linked[1], 1);
+    }
+
+    #[test]
+    fn a_request_gives_back_only_the_functions_it_loaded() {
+        const fn first(hash: u8, functions: u32) -> UnitRow {
+            UnitRow {
+                hash: [hash; 16],
+                constants: 0,
+                names: 0,
+                symbols: 0,
+                types: 0,
+                functions,
+                sites: 0,
+            }
+        }
+        // Two files of two functions, and a copy of a trait method.
+        let program = Aot2Program::new(ProgramTables {
+            units: const { &[first(1, 0), first(2, 2)] },
+            totals: first(0, 4),
+            sites: 0,
+            classes: &[],
+            copies: &[CopyRow {
+                class: 0,
+                source: 0,
+                function: 4,
+                sites: 0,
+            }],
+            functions: &[],
+            fallbacks: &[],
+            natives: &[],
+            entries: &[],
+            observers: &[],
+            loops: &[],
+            wants: &[],
+            collectors: &[],
+            closures: &[],
+        });
+        let mut snapshot = Aot2Code::new(Arc::new(program));
+        snapshot.bind(&[1; 16], FunctionIndex(0), 2);
+
+        let mut request = snapshot.clone();
+        request.truncate(2);
+        assert!(Rc::ptr_eq(&snapshot.units, &request.units));
+        assert!(Rc::ptr_eq(&snapshot.copies, &request.copies));
+
+        request.bind(&[2; 16], FunctionIndex(2), 2);
+        request.bind_copy(4, FunctionIndex(4));
+        let known = |code: &Aot2Code| [0, 1, 2, 3, 4].map(|number| code.function(number));
+        assert_eq!(
+            known(&request),
+            [0, 1, 2, 3, 4].map(|index| Some(FunctionIndex(index)))
+        );
+        request.truncate(2);
+        assert_eq!(known(&request), known(&snapshot));
+        assert_eq!(known(&snapshot)[2..], [None; 3]);
     }
 
     #[test]

@@ -117,6 +117,14 @@ impl crate::native_state::ForkValues for Storage {
         });
         Ok(())
     }
+
+    fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
+        self.entries.values().all(|entry| {
+            visit(crate::native_state::Held::Value(&Value::Object(
+                entry.object.clone(),
+            ))) && visit(crate::native_state::Held::Value(&entry.info))
+        })
+    }
 }
 
-pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::fork_as::<Storage>;
+pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::stored::<Storage>();

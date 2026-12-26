@@ -341,38 +341,37 @@ impl Vm {
         Ok(())
     }
 
+    /// These callback APIs report a failed class lookup as a TypeError,
+    /// retaining the loader's exception as its previous exception.
+    pub(crate) async fn load_user_callable(
+        &mut self,
+        callable: &Value,
+        function: &str,
+    ) -> Result<(), NativeError> {
+        if let Err(error) = self.autoload_callable(callable).await {
+            if !crate::destructors::is_thrown(&error) {
+                return Err(error);
+            }
+            let Some(name) = class_of_callable(callable) else {
+                return Err(error);
+            };
+            let missing = NativeError::error(format!(r#"Class "{name}" not found"#));
+            let wrapper = if function == "Closure::fromCallable" {
+                self.closure_callable_error(callable, missing)
+            } else {
+                self.invalid_callback(function, 1, "callback", callable, missing, false)
+            };
+            return Err(self.chain_exceptions(error, wrapper));
+        }
+        Ok(())
+    }
+
     /// Named static callbacks can trigger the same class lookup before their method is resolved.
     pub(crate) async fn autoload_callable(&mut self, callable: &Value) -> Result<(), NativeError> {
         if self.autoload.callbacks.is_empty() {
             return Ok(());
         }
-        let name = match &*callable.deref() {
-            Value::InternedStr(_) | Value::String(_) => callable
-                .deref()
-                .str_ref()
-                .expect("checked string")
-                .to_string_lossy()
-                .split_once("::")
-                .map(|(class, _)| class.to_owned()),
-            Value::Array(values) if values.len() == 2 => {
-                match (
-                    values.get(&phera_value::ArrayKey::Int(0)),
-                    values.get(&phera_value::ArrayKey::Int(1)),
-                ) {
-                    (Some(class), Some(method)) if method.deref().is_string() => {
-                        class.deref().str_ref().map(|name| name.to_string_lossy())
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        if let Some(name) = name
-            && !matches!(
-                name.to_ascii_lowercase().as_str(),
-                "self" | "static" | "parent"
-            )
-        {
+        if let Some(name) = class_of_callable(callable) {
             // Boxed: most callables name no class, and the future of every
             // callback call embeds this one.
             Box::pin(self.lookup_class(&name)).await?;
@@ -381,7 +380,40 @@ impl Vm {
     }
 }
 
+/// The class that a callable names as text, as `['Lazy', 'go']` and
+/// `'Lazy::go'` do. The relative names mean a class that runs already.
+fn class_of_callable(callable: &Value) -> Option<String> {
+    let name = match &*callable.deref() {
+        text @ (Value::InternedStr(_) | Value::String(_)) => {
+            let bytes = text.as_str_bytes()?;
+            let end = bytes.windows(2).rposition(|pair| pair == b"::")?;
+            String::from_utf8_lossy(&bytes[..end]).into_owned()
+        }
+        Value::Array(values) if values.len() == 2 => {
+            let method = values.get(&phera_value::ArrayKey::Int(1))?;
+            if !method.deref().is_string() {
+                return None;
+            }
+            let class = values.get(&phera_value::ArrayKey::Int(0))?;
+            class.deref().str_ref()?.to_string_lossy()
+        }
+        _ => return None,
+    };
+    crate::callable_classes::relative_scope(&name)
+        .is_none()
+        .then_some(name)
+}
+
 impl Vm {
+    /// Whether checking `value` against the declared type `ty` loads a class
+    /// first: `callable` takes `['Lazy', 'go']` once `Lazy` is there.
+    pub(crate) fn needs_callable_class(&self, value: &Value, ty: &phera_bytecode::Type) -> bool {
+        ty.mask.intersects(phera_bytecode::TypeMask::CALLABLE)
+            && !self.autoload.callbacks.is_empty()
+            && !crate::types::accepts_as_is(&value.deref(), ty)
+            && class_of_callable(value).is_some_and(|name| self.classes.get_ref(&name).is_none())
+    }
+
     /// Native callback parameters use the loader before validating the method.
     pub(crate) async fn autoload_native_parameters(
         &mut self,

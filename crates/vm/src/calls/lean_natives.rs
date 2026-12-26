@@ -40,6 +40,7 @@ pub(crate) struct LoopEnv<'a> {
     state: &'a mut RequestState,
     property_references: &'a std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
     ini: IniView<'a>,
+    output: Option<&'a crate::output::Output>,
     strict_types: bool,
     pending: Option<Box<PendingDiagnostics>>,
 }
@@ -54,9 +55,10 @@ struct PendingDiagnostics {
 }
 
 impl<'a> LoopEnv<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         state: &'a mut RequestState,
         ini: IniView<'a>,
+        output: Option<&'a crate::output::Output>,
         strict_types: bool,
         property_references: &'a std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
     ) -> Self {
@@ -64,6 +66,7 @@ impl<'a> LoopEnv<'a> {
             state,
             property_references,
             ini,
+            output,
             strict_types,
             pending: None,
         }
@@ -71,6 +74,18 @@ impl<'a> LoopEnv<'a> {
 
     pub(super) fn request_state(&self) -> &RequestState {
         self.state
+    }
+
+    /// The function's answer, or what it raised or its error.
+    #[inline]
+    pub(crate) fn finish(self, result: NativeResult) -> Result<Value, Box<Raised>> {
+        match (result, self.pending) {
+            (Ok(value), None) => Ok(value),
+            (result, pending) => Err(Box::new(Raised {
+                result,
+                pending: pending.map(|pending| *pending).unwrap_or_default(),
+            })),
+        }
     }
 
     #[cold]
@@ -123,6 +138,10 @@ impl NativeEnv for LoopEnv<'_> {
 
     fn serialization_precision(&self) -> i32 {
         self.ini.serialization_precision()
+    }
+
+    fn output_origin(&self) -> Option<(&str, usize)> {
+        self.output?.committed_at()
     }
 
     fn strict_types(&self) -> bool {
@@ -193,17 +212,7 @@ fn take_arguments(
 macro_rules! loop_env {
     ($machine:expr, $position:expr) => {{
         let strict_types = $machine.code.facts($position.frame.function).strict_types();
-        // `runs_lean` holds only where the loop writes output (`echo`).
-        let web_dev = $machine
-            .echo
-            .and_then(|echo| echo.output.web_diagnostics_dev());
-        let ini = IniView::new($machine.registry, $machine.ini_overrides, web_dev);
-        LoopEnv::new(
-            $machine.state,
-            ini,
-            strict_types,
-            $machine.property_references,
-        )
+        $machine.natives.environment(strict_types)
     }};
 }
 
@@ -240,16 +249,17 @@ impl Machine<'_> {
             if values.len() != count {
                 return None;
             }
-            let body = match select(values, self.state)? {
+            let body = match select(values, self.natives.state)? {
                 Selected::Body(body) => body,
                 Selected::Quiet(handler) => {
                     // A quiet selector can decline. Keep the prepared call
                     // intact until it has actually supplied a result.
+                    let reflection = self.natives.reflection;
                     let mut env = super::fast_native_methods::QuietEnv {
                         native: loop_env!(self, position),
                         code: self.code,
                         classes: self.classes,
-                        reflection: self.reflection,
+                        reflection,
                     };
                     return handler(&mut env, values).map(Invocation::Answer);
                 }
@@ -392,7 +402,7 @@ impl Machine<'_> {
     /// lean calls.
     #[inline(always)]
     pub(super) fn runs_lean(&self) -> bool {
-        self.lean
+        self.natives.lean
     }
 }
 
@@ -410,14 +420,26 @@ impl Raised {
         values: &[Option<Value>],
         destination: Reg,
     ) -> LeanReplay {
+        let values = values.iter().map(|value| value.clone().unwrap_or_default());
+        self.replay_owned(name, values, destination)
+    }
+
+    /// [`Raised::replay`] with the arguments themselves.
+    pub(crate) fn replay_owned(
+        self,
+        name: &'static str,
+        values: impl ExactSizeIterator<Item = Value>,
+        destination: Reg,
+    ) -> LeanReplay {
+        let count = values.len();
         let mut arguments = [const { Value::Null }; LEAN_ARGUMENTS];
         for (argument, value) in arguments.iter_mut().zip(values) {
-            *argument = value.clone().unwrap_or_default();
+            *argument = value;
         }
         LeanReplay {
             name,
             arguments,
-            count: values.len(),
+            count,
             result: self.result,
             raised: self.pending.raised,
             failed: self.pending.failed,
@@ -441,6 +463,7 @@ impl Vm {
         let mut env = LoopEnv::new(
             &mut self.state,
             ini,
+            Some(&self.output_writer),
             strict_types,
             &self.property_references,
         );
@@ -456,13 +479,7 @@ impl Vm {
                 body(&mut env, &arguments[..values.len()])
             }
         };
-        match (result, env.pending) {
-            (Ok(value), None) => Ok(value),
-            (result, pending) => Err(Box::new(Raised {
-                result,
-                pending: pending.map(|pending| *pending).unwrap_or_default(),
-            })),
-        }
+        env.finish(result)
     }
 
     /// The batch loop's step after a lean call that raised something:

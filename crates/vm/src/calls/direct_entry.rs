@@ -27,7 +27,7 @@
 //! ([`Machine::fill_window`]): the record is read once and written once,
 //! however many arguments are left.
 
-use phera_bytecode::{Instruction, Reg, TypeMask};
+use phera_bytecode::{CallbackArguments, Instruction, Reg, TypeMask};
 use phera_value::{Object, Value};
 use std::rc::Rc;
 
@@ -38,6 +38,28 @@ use crate::classes::ClassIndex;
 use crate::code_table::{FunctionIndex, FunctionShape};
 use crate::fast::{ScalarStep, duplicate, store, store_integer};
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
+
+/// How far the sends of a call went.
+pub(super) struct Sent {
+    /// The first instruction that did not run.
+    pub(super) ip: usize,
+    /// How many arguments have their register.
+    pub(super) count: usize,
+    /// Where the result goes, when that instruction is a `Call` that can be
+    /// made as it is.
+    pub(super) destination: Option<Reg>,
+}
+
+impl Sent {
+    /// Nothing ran, and the loop goes on at `ip`.
+    pub(super) fn none(ip: usize) -> Self {
+        Self {
+            ip,
+            count: 0,
+            destination: None,
+        }
+    }
+}
 
 impl Machine<'_> {
     /// Call the PHP function `function`, found by the instruction before
@@ -112,30 +134,99 @@ impl Machine<'_> {
         mut call: PreparedCall,
         recorded: bool,
     ) -> Step {
+        let facts = self.code.facts(function);
+        if facts.shape != FunctionShape::Plain || !self.no_destructor_waits::<GUARDED>() {
+            return self.stop_filling::<GUARDED>(position, call, recorded);
+        }
+        let base = call.base();
+        let Sent {
+            ip,
+            count: sent,
+            destination,
+        } = self.run_sends::<GUARDED>(position, function, facts, (base, call.sent as usize));
+        let Some(destination) = destination else {
+            if sent > 0 {
+                call.mark_sent(sent - 1, true);
+            }
+            return self.stop_filling::<GUARDED>(Position { ip, ..position }, call, recorded);
+        };
+        if recorded {
+            // Before a leaf's result is sent on: that send is the outer
+            // call's.
+            let _ = self.stack.pop_plain();
+        }
+        let kind = call.kind;
+        // A closure without a frame has its own way (`calls::closure_calls`),
+        // and a parameter by reference may hold an argument that was sent
+        // before this loop began.
+        if matches!(kind, CallKind::Function | CallKind::Method)
+            && facts.takes_values_only()
+            && self.may_skip_frame::<GUARDED>()
+            && !(GUARDED && self.registers.frees_any(call.start(), base + sent))
+            && let Some(value) = self.entered_leaf(function, facts, (call.start(), base, sent))
+        {
+            if GUARDED {
+                self.registers.release_frame(self.ids, call.start(), base);
+            } else {
+                self.registers.release_prepared(call.start(), base + sent);
+            }
+            let after = Position {
+                ip: ip + 1,
+                ..position
+            };
+            return self.finish_leaf::<GUARDED>(after, destination, value, function);
+        }
+        self.publish(ip + 1);
+        let mut frame = Frame::of_kind(function, kind, base, Some(destination))
+            .with_fast_return(kind != CallKind::Constructor && facts.is_fast_return());
+        if sent < usize::from(facts.parameters) {
+            frame = frame.with_passed(sent);
+        }
+        self.stack.push(frame);
+        if let Some(called) = call.called {
+            self.stack.set_called(called);
+        }
+        if self.spend_work() {
+            return Step::Yield;
+        }
+        Step::Switched(0)
+    }
+
+    /// The sends of a call of `function` from `position` on, and the loads
+    /// between them, up to its `Call`: the arguments go to the registers from
+    /// `base` up, of which `sent` have theirs. The function takes its
+    /// arguments one by one ([`FunctionShape::Plain`]).
+    #[inline(always)]
+    pub(super) fn run_sends<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        function: FunctionIndex,
+        facts: &FunctionFacts,
+        (base, mut sent): (usize, usize),
+    ) -> Sent {
         use Instruction as I;
         let table = self.code;
         let caller = position.frame.function;
         let caller_base = position.frame.base();
         let code = table.instructions(caller);
-        let facts = table.facts(function);
-        if facts.shape != FunctionShape::Plain || !self.no_destructor_waits::<GUARDED>() {
-            return self.stop_filling::<GUARDED>(position, call, recorded);
-        }
         // Empty, and the cold record not read, when no parameter has a type.
         let masks: &[TypeMask] = if facts.typed_parameters() == 0 {
             &[]
         } else {
             table.parameter_masks(function)
         };
-        let base = call.base();
-        let mut sent = call.sent as usize;
         let mut ip = position.ip;
         let destination = loop {
             let Some(instruction) = code.get(ip) else {
                 break None;
             };
             let mut value = match *instruction {
-                I::SendLocal { local: src } | I::SendValue { src, .. } => {
+                I::SendLocal { local: src }
+                | I::SendValue { src, .. }
+                | I::SendUserCallback {
+                    src,
+                    arguments: CallbackArguments::Positional,
+                } => {
                     if !facts.takes_value(sent) {
                         break None;
                     }
@@ -264,51 +355,11 @@ impl Machine<'_> {
             sent += 1;
             ip += 1;
         };
-        let Some(destination) = destination else {
-            if sent > 0 {
-                call.mark_sent(sent - 1, true);
-            }
-            return self.stop_filling::<GUARDED>(Position { ip, ..position }, call, recorded);
-        };
-        if recorded {
-            // Before a leaf's result is sent on: that send is the outer
-            // call's.
-            let _ = self.stack.pop_plain();
+        Sent {
+            ip,
+            count: sent,
+            destination,
         }
-        let kind = call.kind;
-        // A closure keeps its captures after the parameters, and a parameter
-        // by reference may hold one that was sent before this loop began.
-        if matches!(kind, CallKind::Function | CallKind::Method)
-            && facts.takes_values_only()
-            && self.may_skip_frame::<GUARDED>()
-            && !(GUARDED && self.registers.frees_any(call.start(), base + sent))
-            && let Some(value) = self.entered_leaf(function, facts, (call.start(), base, sent))
-        {
-            if GUARDED {
-                self.registers.release_frame(self.ids, call.start(), base);
-            } else {
-                self.registers.release_prepared(call.start(), base + sent);
-            }
-            let after = Position {
-                ip: ip + 1,
-                ..position
-            };
-            return self.finish_leaf::<GUARDED>(after, destination, value, function);
-        }
-        self.publish(ip + 1);
-        let mut frame = Frame::of_kind(function, kind, base, Some(destination))
-            .with_fast_return(kind != CallKind::Constructor && facts.is_fast_return());
-        if sent < usize::from(facts.parameters) {
-            frame = frame.with_passed(sent);
-        }
-        self.stack.push(frame);
-        if let Some(called) = call.called {
-            self.stack.set_called(called);
-        }
-        if self.spend_work() {
-            return Step::Yield;
-        }
-        Step::Switched(0)
     }
 
     /// The register and value of a load that feeds a later send, when the
@@ -359,7 +410,7 @@ impl Machine<'_> {
     /// too (`calls::fast_wide_calls`). The loop then comes
     /// back for what follows it.
     #[inline(never)]
-    fn stop_filling<const GUARDED: bool>(
+    pub(super) fn stop_filling<const GUARDED: bool>(
         &mut self,
         position: Position,
         call: PreparedCall,

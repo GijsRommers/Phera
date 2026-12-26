@@ -94,6 +94,7 @@ impl ForkCopy for ClosureState {
             Rc::new(RefCell::new(copies))
         });
         ClosureState {
+            entry: self.entry,
             origin: self.origin,
             callee: if self.origin == ClosureOrigin::Lexical {
                 Rc::clone(&self.callee)

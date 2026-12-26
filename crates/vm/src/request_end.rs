@@ -101,11 +101,17 @@ impl Vm {
             let Some(frame) = self.call_stack.pop() else {
                 break;
             };
-            self.call_stack.abandon_calls_from(frame.start());
+            // As when an exception leaves the function: an object under
+            // construction gets no destructor.
+            self.abandon_calls_unconstructed(frame.start());
+            self.mark_failed_constructor(&frame);
             self.closure_captures
                 .retain(|capture| capture.base < frame.base());
             self.registers
                 .release_frame(&self.object_ids, frame.start(), frame.base());
+            if frame.returns_to_native_loop() {
+                self.abandon_native_loop();
+            }
         }
         self.call_stack.forget_looped();
     }

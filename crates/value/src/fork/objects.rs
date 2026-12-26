@@ -201,17 +201,24 @@ impl Fork<'_> {
     /// Build the VM's weak registry indexed by id, so tracking a new
     /// object never replaces a live object at an unrelated slot.
     pub(super) fn into_weak_copies(self, tracked_slots: usize) -> Vec<Weak<Object>> {
-        // A dense copy's place is its id, so the first pass has nothing to
-        // look up and finds no place taken.
-        let mut weak = Vec::with_capacity(tracked_slots.max(self.object_copies.len()));
-        weak.extend(self.object_copies.into_iter().map(|copy| match copy {
-            Some(copy) => track(&copy).unwrap_or_default(),
-            None => Weak::new(),
-        }));
-        weak.resize_with(tracked_slots.max(weak.len()), Weak::new);
+        // A dense copy's place is its id, and one from an earlier request has
+        // its handle there.
+        let mut weak = self.registry;
+        weak.resize_with(tracked_slots.max(self.object_copies.len()), Weak::new);
+        for (slot, copy) in weak.iter_mut().zip(self.object_copies) {
+            let Some(copy) = copy else { continue };
+            if !is_owned(&copy) {
+                *slot = Weak::new();
+            } else if slot.as_ptr() != Rc::as_ptr(&copy) {
+                *slot = Rc::downgrade(&copy);
+            }
+        }
         let mut overflow = Vec::new();
         for copy in self.objects.into_values() {
-            let Some(handle) = track(&copy) else { continue };
+            if !is_owned(&copy) {
+                continue;
+            }
+            let handle = Rc::downgrade(&copy);
             let index = copy.id.saturating_sub(1) as usize;
             if let Some(slot) = weak.get_mut(index)
                 && slot.strong_count() == 0
@@ -226,13 +233,15 @@ impl Fork<'_> {
     }
 }
 
-/// The VM's handle on a finished copy, unless only a weak handle reached it.
+/// Whether a finished copy has another owner than the copier. One that only
+/// a weak handle reached goes away without its destructor.
 #[inline]
-fn track(copy: &Rc<Object>) -> Option<Weak<Object>> {
-    if Rc::strong_count(copy) == 1 {
+fn is_owned(copy: &Rc<Object>) -> bool {
+    let owned = Rc::strong_count(copy) > 1;
+    if owned {
+        copy.intact.set(true);
+    } else {
         copy.mark_destructed();
-        return None;
     }
-    copy.intact.set(true);
-    Some(Rc::downgrade(copy))
+    owned
 }

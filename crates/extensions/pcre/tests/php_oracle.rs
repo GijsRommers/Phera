@@ -24,6 +24,10 @@ fn matching_matrix() {
             if pattern.contains("(*UTF)") && std::str::from_utf8(&subject).is_err() {
                 continue;
             }
+            matrix.case(
+                "preg_match",
+                vec![Value::from(pattern), Value::from(subject.clone())],
+            );
             for flags in [0, 256, 512, 768] {
                 matrix.case(
                     "preg_match",

@@ -1,7 +1,7 @@
 //! Return instructions preserve PHP aliases and stop at native callback boundaries.
 
 use phera_bytecode::Reg;
-use phera_extension_api::NativeError;
+use phera_extension_api::{NativeError, NativeResult};
 use phera_value::Value;
 
 use crate::calls::frame_extras::IssetEntry;
@@ -40,7 +40,9 @@ impl Vm {
         self.finish_return_value(value, stop)
     }
 
-    pub(crate) fn return_string_coercion_needed(&self, value: &Value) -> bool {
+    /// Whether the check of a result has to run PHP code first: the
+    /// `__toString()` of an object, or the autoloader for a callable's class.
+    pub(crate) fn return_needs_code(&self, value: &Value) -> bool {
         self.current().is_some_and(|frame| {
             let function = frame.function();
             function
@@ -48,8 +50,30 @@ impl Vm {
                 .and_then(|ty| frame.unit().types.get(ty.index()))
                 .is_some_and(|ty| {
                     self.needs_string_coercion(value, ty, function.strict_types.into())
+                        || self.needs_callable_class(value, ty)
                 })
         })
+    }
+
+    /// Runs that code. An exception it throws becomes the previous one of the
+    /// error for the value, which PHP refuses as it is.
+    pub(crate) async fn prepare_return(&mut self, value: Value) -> NativeResult {
+        if !self.return_needs_code(&value) {
+            return Ok(value);
+        }
+        let result = if value.is_object() {
+            self.coerce_stringable(value.clone()).await
+        } else {
+            let loaded = Box::pin(self.autoload_callable(&value)).await;
+            loaded.map(|()| value.clone())
+        };
+        match result {
+            Err(thrown) if is_thrown(&thrown) => Err(match self.refused_return(&value) {
+                Some(refused) => self.chain_exceptions(thrown, refused),
+                None => thrown,
+            }),
+            result => result,
+        }
     }
 
     pub(crate) fn missing_return(&self) -> NativeError {
@@ -145,22 +169,7 @@ impl Vm {
             self,
             scope.as_ref(),
         )
-        .map_err(|error| match error {
-            NativeError::Throw { class, message, .. } => {
-                let message = message
-                    .strip_suffix(" given")
-                    .map(|message| format!("{message} returned"))
-                    .unwrap_or(message);
-                NativeError::throw(
-                    class,
-                    format!(
-                        "{}(): Return value {message}",
-                        self.return_function_name(function)
-                    ),
-                )
-            }
-            other => other,
-        })?;
+        .map_err(|error| self.return_error(function, error))?;
         if let Some(reference) = reference {
             *reference
                 .try_borrow_mut()
@@ -169,6 +178,39 @@ impl Vm {
         } else {
             Ok(checked)
         }
+    }
+
+    fn return_error(
+        &self,
+        function: crate::code_table::FunctionIndex,
+        error: NativeError,
+    ) -> NativeError {
+        let NativeError::Throw { class, message, .. } = error else {
+            return error;
+        };
+        let message = message
+            .strip_suffix(" given")
+            .map(|message| format!("{message} returned"))
+            .unwrap_or(message);
+        NativeError::throw(
+            class,
+            format!(
+                "{}(): Return value {message}",
+                self.return_function_name(function)
+            ),
+        )
+    }
+
+    /// The error for a result whose check ran code that threw.
+    fn refused_return(&self, value: &Value) -> Option<NativeError> {
+        let frame = self.current()?;
+        let ty = frame
+            .unit()
+            .types
+            .get(frame.function().return_type?.index())?;
+        let scoped = self.scoped_return_type(ty);
+        let error = crate::types::type_mismatch(&value.deref(), scoped.as_ref().unwrap_or(ty));
+        Some(self.return_error(frame.frame.function, error))
     }
 
     /// PHP names the declaring class for self, its parent for parent,
@@ -439,22 +481,7 @@ impl Vm {
                 self.finish_return_value(value, stop)
                     .map(DispatchResult::from_return)
             } else {
-                let value = if self.return_string_coercion_needed(&value) {
-                    match self.coerce_stringable(value.clone()).await {
-                        Ok(text) => text,
-                        Err(end) if !is_thrown(&end) => return Err(end),
-                        // The value is still an object, which PHP refuses as
-                        // it does after a handler threw.
-                        Err(thrown) => {
-                            return match self.check_return_value(value) {
-                                Ok(_) => Err(thrown),
-                                Err(refused) => Err(self.chain_exceptions(thrown, refused)),
-                            };
-                        }
-                    }
-                } else {
-                    value
-                };
+                let value = self.prepare_return(value).await?;
                 self.return_value(value, stop)
                     .map(DispatchResult::from_return)
             }

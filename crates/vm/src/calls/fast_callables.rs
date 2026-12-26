@@ -14,8 +14,8 @@
 //! Only what every caller may call, in the same way, is answered: public
 //! methods, no `parent::` names, no abstract, magic or missing ones. The VM
 //! resolves the rest, with PHP's errors and its autoloading
-//! (`crate::callables`). A closure written in PHP has its own, shorter way
-//! ([`Machine::prepare_closure`]).
+//! (`crate::callables`). A closure has its own, shorter way
+//! (`calls::closure_calls`).
 
 use std::rc::Rc;
 
@@ -27,7 +27,6 @@ use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::pending::prepare_general;
-use crate::calls::php_windows::push_closure_call;
 use crate::calls::prepared_call::{CallKind, PreparedCall, PreparedCallee};
 use crate::classes::class::ClassOrigin;
 use crate::classes::method_lookup::instance_method;
@@ -51,19 +50,6 @@ pub(super) enum Found {
 }
 
 impl Machine<'_> {
-    /// `InitDynamicCall`: a closure or an invokable object, most often, else
-    /// any other callable value.
-    pub(super) fn init_dynamic_call<const GUARDED: bool>(
-        &mut self,
-        position: Position,
-        callee: Reg,
-    ) -> Step {
-        match self.prepare_closure::<GUARDED>(position, callee) {
-            Step::Slow => self.prepare_callable::<GUARDED>(position, callee),
-            step => step,
-        }
-    }
-
     /// `InitDynamicCall` and `InitUserCallback` of a value that is not a
     /// closure written in PHP: prepares its call and runs the sends after
     /// it. [`Step::Slow`], with nothing changed, for the VM.
@@ -102,45 +88,43 @@ impl Machine<'_> {
                 None => return Step::Slow,
             }
         };
-        let parts = (&mut *self.stack, &mut *self.registers);
         match found {
             Found::Function(function) => {
-                return self.enter_with_sends::<GUARDED>(
-                    position,
-                    function,
-                    CallKind::Function,
-                    None,
-                    None,
-                );
+                self.enter_with_sends::<GUARDED>(position, function, CallKind::Function, None, None)
             }
             Found::Method {
                 function,
                 this,
                 called,
-            } => return self.prepare_php_method::<GUARDED>(position, function, this, called),
-            Found::Closure(object) => {
-                if !push_closure_call(self.code, parts, &object) {
-                    return Step::Slow;
-                }
-            }
-            Found::Native(id) => {
-                let slots = self
-                    .registry
-                    .function_at(id)
-                    .map_or(1, |entry| entry.params.len().max(1));
-                let (stack, registers) = parts;
-                let base = registers.len();
-                registers.grow_to(base + slots);
-                stack.push_call(PreparedCall::new(PreparedCallee::Native(id), base), None);
-                return self.continue_call::<GUARDED>(position, self.runs_lean());
-            }
+            } => self.prepare_php_method::<GUARDED>(position, function, this, called),
+            Found::Closure(object) => self.call_object::<GUARDED>(position, callable, object),
+            Found::Native(id) => self.prepare_native::<GUARDED>(position, id),
             Found::General(callee) => {
-                let (stack, registers) = parts;
-                prepare_general(stack, registers, callee);
-                return self.continue_call::<GUARDED>(position, self.runs_lean());
+                prepare_general(self.stack, self.registers, callee);
+                self.continue_call::<GUARDED>(position, self.runs_lean())
             }
         }
-        self.continue_call::<GUARDED>(position, true)
+    }
+
+    /// Prepares a call of the built-in function `id` and runs the sends after
+    /// it. [`Step::Slow`], with nothing changed, for one that runs PHP code.
+    pub(super) fn prepare_native<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        id: NativeId,
+    ) -> Step {
+        let Some(entry) = self.registry.function_at(id) else {
+            return Step::Slow;
+        };
+        if !matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_)) {
+            return Step::Slow;
+        }
+        let slots = entry.params.len().max(1);
+        let base = self.registers.len();
+        self.registers.grow_to(base + slots);
+        let call = PreparedCall::new(PreparedCallee::Native(id), base);
+        self.stack.push_call(call, None);
+        self.continue_call::<GUARDED>(position, self.runs_lean())
     }
 
     /// `SendUserCallback`: the arguments of `call_user_func`, one by one, or
@@ -173,6 +157,7 @@ impl Machine<'_> {
             Value::String(_) | Value::InternedStr(_) => {
                 let name = value.as_str_bytes()?;
                 if let Some(found) = self
+                    .natives
                     .functions
                     .with_resolved(name, |callee| self.found_callee(callee))
                 {

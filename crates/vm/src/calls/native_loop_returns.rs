@@ -20,6 +20,7 @@
 use phera_bytecode::Reg;
 use phera_value::Value;
 
+use crate::Vm;
 use crate::calls::execution_loop::{HandedBack, Machine, Step};
 use crate::calls::fast_calls::return_fits;
 use crate::calls::frame::Frame;
@@ -100,7 +101,7 @@ impl Machine<'_> {
         let Some(state) = self.stack.native_loops.last_mut() else {
             return Step::Slow;
         };
-        let turn = match state.advance(value, self.state) {
+        let turn = match state.advance(value, self.natives.state) {
             Ok(Some(mut arguments)) => {
                 // The step may have dropped the last handle on an object.
                 let settled = !GUARDED || !self.ids.has_doomed();
@@ -183,7 +184,7 @@ impl Machine<'_> {
         } = state.repeat?;
         let registers = &mut *self.registers;
         registers.grow_to(base + window + surplus);
-        let step = state.advance_into(value, self.state, |index, argument| {
+        let step = state.advance_into(value, self.natives.state, |index, argument| {
             let slot = match index < parameters {
                 true => base + index,
                 false => base + window + index - parameters,
@@ -321,5 +322,121 @@ impl Machine<'_> {
         let frame = enter_loop_target(&mut env, arguments.as_mut_slice())?;
         self.remember_repeat(frame, arguments.as_mut_slice().len());
         Some(frame)
+    }
+}
+
+/// What a built-in does with what a compiled callback returned.
+pub(crate) enum CompiledStep {
+    /// It calls back with this many arguments.
+    Next(usize),
+    /// It has not looked at the value, for which it needs the whole VM.
+    Unasked(Value),
+    /// It goes on another way.
+    Turn(LoopTurn),
+}
+
+impl Vm {
+    /// The built-in's next step after a compiled body returned `value` from
+    /// the callback in `frame`, the current one, whose registers it emptied.
+    /// `None` when the frame now holds the arguments of the next callback;
+    /// otherwise it is gone.
+    pub(crate) fn next_compiled_callback(
+        &mut self,
+        frame: Frame,
+        value: Value,
+    ) -> Option<LoopTurn> {
+        let depth = self.call_stack.depth();
+        let settled = !self.object_ids.has_due()
+            && !self.destructors_due()
+            && !self.pending_callbacks
+            && !self.generator_releases_pending();
+        let turn = match self.call_stack.native_loops.last_mut() {
+            Some(state) if settled && state.steps_quietly(depth, &value) => {
+                match state.advance(value, &mut self.state) {
+                    Ok(Some(mut arguments)) => {
+                        if self.fill_callback_frame(frame, &mut arguments) {
+                            return None;
+                        }
+                        LoopTurn::Call(arguments)
+                    }
+                    Ok(None) => LoopTurn::Finished,
+                    Err(error) => LoopTurn::Failed(error),
+                }
+            }
+            _ => LoopTurn::Returned(value),
+        };
+        self.drop_compiled_callback(frame);
+        Some(turn)
+    }
+
+    /// Takes the callback in `frame`, the current one, whose registers are
+    /// empty, off the stack.
+    pub(crate) fn drop_compiled_callback(&mut self, frame: Frame) {
+        self.call_stack.pop_for_return();
+        self.registers.truncate(frame.start());
+    }
+
+    /// Gives `value`, which the callback in `frame` returned, to the
+    /// built-in, and writes what it calls back with next to `arguments`.
+    #[inline]
+    pub(crate) fn step_compiled_loop(
+        &mut self,
+        frame: Frame,
+        value: Value,
+        arguments: &mut [Value; 3],
+    ) -> CompiledStep {
+        let depth = self.call_stack.depth();
+        let state = match self.call_stack.native_loops.last_mut() {
+            Some(state) if state.steps_quietly(depth, &value) => state,
+            _ => return CompiledStep::Unasked(value),
+        };
+        let mut sent = 0;
+        let step = state.advance_into(value, &mut self.state, |index, argument| {
+            arguments[index] = argument;
+            sent = index + 1;
+        });
+        match step {
+            Ok(true) => {}
+            Ok(false) => return CompiledStep::Turn(LoopTurn::Finished),
+            Err(error) => return CompiledStep::Turn(LoopTurn::Failed(error)),
+        }
+        let function = frame.function;
+        if argument_types_fit(&self.code, &self.classes, function, &arguments[..sent]) {
+            return CompiledStep::Next(sent);
+        }
+        let arguments = std::mem::take(arguments);
+        CompiledStep::Turn(LoopTurn::Call(LoopArguments::of(arguments, sent)))
+    }
+
+    /// [`Machine::run_frame_again`] for a frame without surplus arguments.
+    fn fill_callback_frame(&mut self, frame: Frame, arguments: &mut LoopArguments) -> bool {
+        let function = frame.function;
+        let arguments = arguments.as_mut_slice();
+        let parameters = usize::from(self.code.facts(function).parameters);
+        if arguments.len() > parameters
+            || !argument_types_fit(&self.code, &self.classes, function, arguments)
+        {
+            return false;
+        }
+        let window = super::pending::php_window(&self.code, function);
+        let base = frame.base();
+        place_arguments(&mut self.registers, parameters, (base, window), arguments);
+        if frame.kind() == CallKind::Closure
+            && let Some(Value::Object(closure)) = self.registers.value_at(frame.start())
+        {
+            let closure = closure.clone();
+            let native = closure.native.borrow();
+            if let Some(state) = native
+                .as_ref()
+                .and_then(|state| state.downcast_ref::<ClosureState>())
+            {
+                put_captures(&mut self.registers, base + parameters, state);
+            }
+        }
+        // The body noted where it made calls of its own.
+        if let Some(frame) = self.call_stack.current_mut() {
+            frame.set_ip(0);
+        }
+        true
     }
 }

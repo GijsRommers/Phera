@@ -216,4 +216,13 @@ impl crate::native_state::ForkValues for Entries {
         self.cursors = 0;
         Ok(())
     }
+
+    fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
+        self.cursors == 0
+            && self
+                .keys
+                .iter()
+                .flatten()
+                .all(|key| visit(crate::native_state::Held::Weak(key)))
+    }
 }

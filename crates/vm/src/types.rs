@@ -38,6 +38,26 @@ pub(crate) fn own_type(value: &Value) -> TypeMask {
     }
 }
 
+/// The type of every value of the kind in `slot`: [`own_type`] without a
+/// look at the value itself, so `bool` for both booleans. An empty slot, a
+/// resource and a reference have more than any type, [`ANY_KIND`] included.
+#[inline(always)]
+pub(crate) fn whole_kind(slot: &Option<Value>) -> TypeMask {
+    match slot {
+        Some(Value::Null) => TypeMask::NULL,
+        Some(Value::Boolean(_)) => TypeMask::BOOL,
+        Some(Value::Int(_)) => TypeMask::INT,
+        Some(Value::Double(_)) => TypeMask::FLOAT,
+        Some(Value::InternedStr(_) | Value::String(_)) => TypeMask::STRING,
+        Some(Value::Array(_)) => TypeMask::ARRAY,
+        Some(Value::Object(_)) => TypeMask::OBJECT,
+        None | Some(Value::Resource(_) | Value::Reference(_)) => TypeMask(u16::MAX),
+    }
+}
+
+/// What a value without a declared type may be, for [`whole_kind`].
+pub(crate) const ANY_KIND: TypeMask = TypeMask::MIXED;
+
 /// Property diagnostics distinguish both boolean literals and hide anonymous class identities.
 pub(crate) fn property_value_type(value: &Value) -> String {
     match &*value.deref() {
@@ -57,6 +77,19 @@ pub(crate) fn property_value_type(value: &Value) -> String {
 #[inline]
 pub(crate) fn accepts_as_is(value: &Value, declaration: &Type) -> bool {
     !matches!(value, Value::Reference(_)) && declaration.mask.intersects(own_type(value))
+}
+
+/// Whether PHP code may run before `value` can be checked against
+/// `declaration`: `__toString()`, or the autoloader for a callable's class.
+/// Whether it has to is decided when the call starts.
+pub(crate) fn check_may_run_code(value: &Value, declaration: &Type) -> bool {
+    match &*value.deref() {
+        Value::Object(_) => declaration.mask.intersects(TypeMask::STRING),
+        Value::Array(_) | Value::String(_) | Value::InternedStr(_) => {
+            declaration.mask.intersects(TypeMask::CALLABLE)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `value` is a closure where `callable` is declared: always
@@ -129,9 +162,10 @@ pub(crate) fn coerce_in_scope(
         return Ok(value);
     }
     if mask.intersects(TypeMask::CALLABLE)
-        && vm
-            .resolve_callable_for(&value, crate::callables::CallableUse::Type(scope))
-            .is_ok()
+        && (crate::callables::is_public_method_pair(&vm.classes, &value)
+            || vm
+                .resolve_callable_for(&value, crate::callables::CallableUse::Type(scope))
+                .is_ok())
     {
         return Ok(value);
     }
@@ -148,18 +182,23 @@ pub(crate) fn coerce_in_scope(
     {
         return Ok(converted);
     }
-    let display = php_type_display(declaration_type);
+    Err(type_mismatch(&value, declaration_type))
+}
+
+/// The error for a value that a declared type refuses.
+pub(crate) fn type_mismatch(value: &Value, declaration: &Type) -> NativeError {
+    let display = php_type_display(declaration);
     let declared = diagnostic_type(&display);
-    Err(NativeError::type_error(format!(
+    NativeError::type_error(format!(
         "must be of type {}, {} given",
         declared,
-        match &value {
+        match value {
             Value::Boolean(b) => b.get().to_string(),
             Value::Object(object) =>
                 phera_value::class_display_name(object.class.name()).to_owned(),
             _ => value.type_name(),
         }
-    )))
+    ))
 }
 
 /// A closure reports its bound scope before its original source name.

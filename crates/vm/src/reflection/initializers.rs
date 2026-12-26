@@ -2,17 +2,22 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use phera_bytecode::{CompiledInitializer, CompiledUnit, reflection::Initializer as SourceValue};
+use foldhash::fast::FixedState;
+use phera_bytecode::{
+    ClassKind, CompiledInitializer, CompiledUnit, InitializerValue, Visibility,
+    reflection::Initializer as SourceValue,
+};
 use phera_extension_api::{
     NativeError,
     reflection::{AttributeValue, Initializer},
 };
-use phera_value::Value;
+use phera_value::{PhpArray, Value};
 
 use crate::{Vm, code_table::FunctionIndex};
 
 #[derive(Default)]
-pub(crate) struct InitializerCode(HashMap<(u32, usize), LoadedInitializer>);
+pub(crate) struct InitializerCode(HashMap<(u32, usize), LoadedInitializer, FixedState>);
+phera_extension_api::state_slot!(InitializerCode);
 
 #[derive(Clone)]
 pub(super) enum LoadedInitializer {
@@ -49,7 +54,7 @@ pub(crate) fn cached_literal<'a>(
     initializer: &Initializer,
 ) -> Option<&'a Value> {
     let compiled = state
-        .get::<InitializerCode>()?
+        .slot::<InitializerCode>()?
         .0
         .get(&(initializer.unit, initializer.index))?;
     match compiled {
@@ -59,8 +64,46 @@ pub(crate) fn cached_literal<'a>(
 }
 
 impl Vm {
-    pub(super) fn cached_reflection_literal(&self, initializer: &Initializer) -> Option<&Value> {
-        cached_literal(&self.state, initializer)
+    /// The value of `initializer` when that needs neither the compiler nor
+    /// any PHP code, kept for the request as evaluating it would.
+    pub(crate) fn ready_reflection_literal(&mut self, initializer: &Initializer) -> Option<Value> {
+        let key = (initializer.unit, initializer.index);
+        let loaded = self.state.slot_or_default::<InitializerCode>().0.get(&key);
+        if let Some(loaded) = loaded {
+            return match loaded {
+                LoadedInitializer::Literal(value) => Some(value.clone()),
+                LoadedInitializer::Function(_) => None,
+            };
+        }
+        let (_, _, kept) = self.initializer_source(initializer)?;
+        let value = self.literal_value(kept?.value.as_ref()?)?;
+        self.state
+            .slot_or_default::<InitializerCode>()
+            .0
+            .insert(key, LoadedInitializer::Literal(value.clone()));
+        Some(value)
+    }
+
+    /// The file that has `initializer`, whether that is in a trait, and its
+    /// code when an earlier request compiled it.
+    fn initializer_source(
+        &self,
+        initializer: &Initializer,
+    ) -> Option<(Arc<CompiledUnit>, bool, Option<Arc<CompiledInitializer>>)> {
+        let unit = self.code.known_unit(FunctionIndex(initializer.unit))?;
+        let index = initializer.index;
+        let in_trait = unit
+            .reflection_initializers
+            .get(index)
+            .and_then(|source| source.scope.as_deref())
+            .and_then(|scope| self.classes.get_ref(scope))
+            .is_some_and(|class| class.kind == ClassKind::Trait);
+        let kept = unit
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.initializers.get(index, in_trait))
+            .cloned();
+        Some((unit.clone(), in_trait, kept))
     }
 
     pub(super) async fn reflection_initializer_code(
@@ -68,61 +111,78 @@ impl Vm {
         initializer: &Initializer,
     ) -> Result<LoadedInitializer, NativeError> {
         let key = (initializer.unit, initializer.index);
-        if let Some(compiled) = self.state.get_or_default::<InitializerCode>().0.get(&key) {
+        if let Some(compiled) = self.state.slot_or_default::<InitializerCode>().0.get(&key) {
             return Ok(compiled.clone());
         }
-        let unit = self
-            .code
-            .known_unit(FunctionIndex(initializer.unit))
-            .cloned()
+        let (unit, in_trait, kept) = self
+            .initializer_source(initializer)
             .ok_or_else(|| NativeError::error("Reflection initializer's file was not loaded"))?;
-        let index = initializer.index;
-        let in_trait = unit
-            .reflection_initializers
-            .get(index)
-            .and_then(|source| source.scope.as_deref())
-            .and_then(|scope| self.classes.get(scope))
-            .is_some_and(|class| class.kind == phera_bytecode::ClassKind::Trait);
-        let kept = unit
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.initializers.get(index, in_trait))
-            .cloned();
         let compiled = match kept {
             Some(compiled) => compiled,
-            None => compile_and_keep(unit, index, in_trait).await?,
+            None => compile_and_keep(unit, initializer.index, in_trait).await?,
         };
-        let literal = compiled.class_constant.as_ref().and_then(|(class, name)| {
-            let class = self.classes.get(class)?;
-            let constant = class.constants.get(name)?;
-            if constant.deprecated.is_none()
-                && constant.visibility == phera_bytecode::Visibility::Public
-                && let crate::classes::class::ConstantInitializer::Value(value) =
-                    &constant.initializer
-                && matches!(
-                    value,
-                    Value::Null
-                        | Value::Boolean(_)
-                        | Value::Int(_)
-                        | Value::Double(_)
-                        | Value::InternedStr(_)
-                        | Value::String(_)
-                )
-            {
-                Some(value.clone())
-            } else {
-                None
-            }
-        });
+        let literal = compiled
+            .value
+            .as_ref()
+            .and_then(|value| self.literal_value(value));
         let compiled = match literal {
             Some(value) => LoadedInitializer::Literal(value),
             None => LoadedInitializer::Function(self.code.load(&compiled.unit)),
         };
         self.state
-            .get_or_default::<InitializerCode>()
+            .slot_or_default::<InitializerCode>()
             .0
             .insert(key, compiled.clone());
         Ok(compiled)
+    }
+
+    /// The value of an expression whose class constants are all known, public
+    /// and not deprecated. Its code would load or evaluate a class, warn or
+    /// throw in every other case, so that code has to run then.
+    fn literal_value(&self, source: &InitializerValue) -> Option<Value> {
+        match source {
+            InitializerValue::Literal(constant) => Some(crate::unit_caches::value(constant)),
+            InitializerValue::ClassConstant { class, name } => {
+                self.literal_class_constant(class, name)
+            }
+            InitializerValue::BitwiseOr(sides) => {
+                let [left, right] = &**sides;
+                match (self.literal_value(left)?, self.literal_value(right)?) {
+                    (Value::Int(left), Value::Int(right)) => Some(Value::Int(left | right)),
+                    _ => None,
+                }
+            }
+            InitializerValue::Array(entries) => {
+                let mut array = PhpArray::with_capacity(entries.len());
+                for (key, value) in entries {
+                    crate::unit_caches::insert_literal(&mut array, key, self.literal_value(value)?);
+                }
+                Some(array.into())
+            }
+        }
+    }
+
+    fn literal_class_constant(&self, class: &str, name: &str) -> Option<Value> {
+        let class = self.classes.get_ref(class)?;
+        let constant = class.constants.get(name)?;
+        // The first read of an enum's constant checks its cases.
+        if !matches!(class.kind, ClassKind::Class | ClassKind::Interface)
+            || constant.deprecated.is_some()
+            || constant.visibility != Visibility::Public
+        {
+            return None;
+        }
+        let value = self.ready_constant_value(&constant.initializer)?;
+        matches!(
+            value,
+            Value::Null
+                | Value::Boolean(_)
+                | Value::Int(_)
+                | Value::Double(_)
+                | Value::InternedStr(_)
+                | Value::String(_)
+        )
+        .then_some(value)
     }
 }
 

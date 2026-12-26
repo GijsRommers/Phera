@@ -41,8 +41,10 @@ impl Encoding {
         } else {
             name
         };
+        if name.is_empty() || name.eq_ignore_ascii_case(b"UTF-8") {
+            return Self::Utf8;
+        }
         match name.to_ascii_lowercase().as_slice() {
-            b"" | b"utf-8" => Self::Utf8,
             b"iso-8859-1" | b"iso8859-1" => Self::Latin1,
             b"iso-8859-15" | b"iso8859-15" => Self::SingleByte(Legacy::Latin9),
             b"cp1252" | b"windows-1252" | b"1252" => Self::SingleByte(Legacy::Windows1252),

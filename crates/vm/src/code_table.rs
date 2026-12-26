@@ -1648,6 +1648,12 @@ thread_local! {
         const { std::cell::RefCell::new(LoadTemplates { slots: Vec::new(), live: 0, sweep_at: 64 }) };
 }
 
+/// Whether a call of `body` gives what its `return` says, and not a generator
+/// or a reference.
+fn returns_value(body: &phera_bytecode::Function) -> bool {
+    !body.is_generator && !body.returns_reference
+}
+
 impl LoadParts {
     fn make(
         unit: &Arc<CompiledUnit>,
@@ -1665,7 +1671,11 @@ impl LoadParts {
                     let mut entry = FunctionFacts::bind(
                         (index, first, local),
                         signature,
-                        (body.instructions.clone(), body.strict_types),
+                        (
+                            body.instructions.clone(),
+                            body.strict_types,
+                            returns_value(body),
+                        ),
                     );
                     if has_fast {
                         entry.0.fast_candidate = fast_candidates.get(offset);
@@ -1686,7 +1696,11 @@ impl LoadParts {
                 let mut entry = FunctionFacts::bind(
                     (index, first, local),
                     FunctionSignature::new(body, &unit.types),
-                    (body.instructions.clone(), body.strict_types),
+                    (
+                        body.instructions.clone(),
+                        body.strict_types,
+                        returns_value(body),
+                    ),
                 );
                 entry.0.fast_candidate =
                     crate::fast_tier::lower::classify_fast_candidate(body, local);

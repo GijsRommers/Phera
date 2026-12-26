@@ -78,6 +78,10 @@ impl ConstantValue {
     }
 }
 
+pub(crate) fn bytecode_constant(constant: &ir::Constant) -> Constant {
+    ConstantValue::from_ir(constant).to_bytecode()
+}
+
 impl Tables<'_> {
     pub(crate) fn literal_array(&mut self, values: Vec<Constant>) -> ConstId {
         let index = ConstId(self.unit.constants.len() as u32);
@@ -334,6 +338,7 @@ impl Tables<'_> {
             // Removes the moves that became `Nop`.
             crate::passes::optimize::optimize(&mut function);
         }
+        crate::passes::callee_operands::rewrite(&mut function, &source.reference_captures);
         crate::passes::clear_flow::elide(
             &mut function,
             &self.unit.constants,

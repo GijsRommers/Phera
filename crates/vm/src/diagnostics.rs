@@ -35,6 +35,19 @@ impl Vm {
             })
     }
 
+    /// Makes the exception of an error that PHP reports at `location`.
+    #[cold]
+    pub(crate) fn materialize_error_at(
+        &mut self,
+        error: NativeError,
+        location: SourceLocation,
+    ) -> NativeError {
+        let previous = self.diagnostic_location.replace(location);
+        let error = self.materialize_error(error);
+        self.diagnostic_location = previous;
+        error
+    }
+
     /// Flush borrowed operator diagnostics through the same owner as conversions.
     pub(crate) fn flush_operator_diagnostics(&mut self) {
         drop(OperatorDiagnostics::new(self));
@@ -65,6 +78,9 @@ impl Vm {
     }
 
     pub(crate) fn publish_diagnostic(&mut self, kind: &str, message: PhpString) {
+        if self.diagnostic_reporter.muted {
+            return;
+        }
         self.diagnostic_reporter.raised += 1;
         if self.queue_diagnostic(kind, &message) {
             return;

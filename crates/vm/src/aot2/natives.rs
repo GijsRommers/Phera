@@ -17,6 +17,7 @@ use phera_extension_api::{FunctionEntry, NativeFn, NativeId, Registry, StringWin
 use phera_value::{PhpArray, ShortStr, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::abi::{Aot2Exit, Aot2Res, Aot2Val};
 use super::frames::call_at;
@@ -26,6 +27,7 @@ use super::world::Query;
 use crate::Vm;
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::fast_natives::eval_borrowed;
+use crate::calls::native_loop_starts::LoopBuiltin;
 use crate::calls::native_signature::{exact_types, native_type};
 use crate::calls::sync_native::{NativeLink, PureNative};
 use crate::typed_references::dissolve_property;
@@ -378,7 +380,7 @@ pub(super) enum Frameless {
 }
 
 impl Vm {
-    pub(super) fn link_frameless(&self, names: &[&str]) -> Vec<Frameless> {
+    pub(super) fn link_frameless(&self, names: &[&str]) -> Arc<[Frameless]> {
         names
             .iter()
             .map(|name| {
@@ -577,7 +579,8 @@ impl Vm {
                 let name = name.strip_prefix('\\').unwrap_or(name);
                 Some(Value::Bool(self.exists(name)))
             }
-            Query::Other => None,
+            // Its callback has to run, or be looked at, first.
+            Query::ArrayMap | Query::Other => None,
         }
     }
 
@@ -674,10 +677,51 @@ impl Vm {
                 }
             }
         }
+        if let Some(builtin) = LoopBuiltin::at(&self.registry, id)
+            && let Some(exit) = self.answer_loop(builtin, args, take)
+        {
+            return exit;
+        }
         self.call_prepared(args, take, move |vm| {
             let callee = vm.code.native_callee(entry);
             vm.prepare_call(callee)
         })
+    }
+
+    /// A built-in over an array whose callback is a closure, from the words
+    /// of its arguments: its answer when the callback needs no frame
+    /// ([`Vm::answer_leaf_loop`]), otherwise the callbacks run without a
+    /// prepared call of the built-in. `None`, with nothing changed, for
+    /// other callbacks.
+    pub(super) fn answer_loop(
+        &mut self,
+        builtin: LoopBuiltin,
+        args: &[Aot2Val],
+        take: u32,
+    ) -> Option<Aot2Exit> {
+        let mut window = [const { None }; 3];
+        if args.len() > window.len() || !args.iter().any(|arg| arg.is_object()) {
+            return None;
+        }
+        for (slot, &arg) in window.iter_mut().zip(args) {
+            *slot = Some(self.request_heap().export(arg));
+        }
+        let window = &mut window[..args.len()];
+        if let Some(result) = self.answer_leaf_loop(builtin, window) {
+            window.fill(None);
+            self.release_taken(args, take);
+            return Some(Aot2Exit::Return(self.request_heap_mut().import(result)));
+        }
+        let call = self.compiled_loop(builtin, window)?;
+        let destination = self.result_register()?;
+        self.flush_shadows();
+        if self.call_stack.nests_too_deep(&self.code) {
+            return None;
+        }
+        self.release_taken(args, take);
+        let place = (self.call_stack.depth(), self.registers.len());
+        let started = self.start_compiled_loop(call, window, destination);
+        Some(self.after_native(place, started.map(|()| None), destination))
     }
 
     /// What a variable of the waiting body holds.

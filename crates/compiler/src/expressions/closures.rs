@@ -39,6 +39,14 @@ impl Compiler<'_> {
             body: FunctionBody::Statements(&closure.body),
         };
         let function = self.closure_body(&declaration, line, &captures)?;
+        let first = closure.parameters.len();
+        self.functions[function].reference_captures = closure
+            .uses
+            .iter()
+            .enumerate()
+            .filter(|(_, capture)| capture.by_reference)
+            .map(|(index, _)| Reg((first + index) as u16))
+            .collect();
         for capture in &closure.uses {
             let source = self.local(&capture.name)?;
             let kind = if capture.by_reference {

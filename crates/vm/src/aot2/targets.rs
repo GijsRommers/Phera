@@ -98,7 +98,8 @@ struct Place {
 /// first, so that two calls of one loop do not push each other out.
 const PLACES: usize = 1024;
 
-/// The lookups of one request.
+/// The lookups of one request. A table has no places until something is put
+/// into it: a request declares many classes, each of which clears them all.
 #[derive(Clone, Default)]
 pub(super) struct Targets {
     /// `$object->name()`, by class, name and scope.
@@ -122,11 +123,8 @@ impl Targets {
     /// Forgets everything: a class with a known number may be another one.
     pub(super) fn clear(&mut self) {
         self.methods.clear();
-        self.methods.resize(PLACES, Place::default());
         self.statics.clear();
-        self.statics.resize(PLACES, Place::default());
         self.props.clear();
-        self.props.resize(PLACES, Place::default());
         self.natives.clear();
     }
 
@@ -153,7 +151,10 @@ impl Targets {
         is(second).then_some(second.found)
     }
 
-    fn put(table: &mut [Place], (class, name, scope): (u32, u32, u32), found: Found) {
+    fn put(table: &mut Vec<Place>, (class, name, scope): (u32, u32, u32), found: Found) {
+        if table.is_empty() {
+            table.resize(PLACES, Place::default());
+        }
         let at = Self::at(class, name, scope);
         if let Some([first, second]) = table.get_mut(at..at + 2) {
             *second = std::mem::replace(

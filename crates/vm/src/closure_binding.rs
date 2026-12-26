@@ -9,7 +9,7 @@ use phera_value::{Object, Value};
 use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::classes::{Class, ClassTable, Invocation, MethodContext};
-use crate::closures::{ClosureOrigin, ClosureState};
+use crate::closures::{ClosureEntry, ClosureOrigin, ClosureState};
 use crate::code_table::CodeTable;
 
 /// Null selects global scope; an unknown class name cancels binding after its warning.
@@ -117,6 +117,7 @@ pub(crate) fn bound_state(
             },
         });
     }
+    state.entry = ClosureEntry::of(state.origin, &state.callee, state.context.as_ref());
     Ok(state)
 }
 

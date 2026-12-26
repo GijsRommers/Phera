@@ -63,6 +63,7 @@ impl PhpArray {
     /// `renumber` as a list. The entries move: an array with one owner is
     /// sorted without touching the reference count of any element.
     pub fn reorder(&mut self, positions: impl ExactSizeIterator<Item = usize>, renumber: bool) {
+        let mark = self.mark_in_place();
         let start = self.list_start;
         let mut old = std::mem::take(&mut self.storage);
         let count = positions.len();
@@ -81,6 +82,7 @@ impl PhpArray {
             let mut slots = Vec::with_capacity(count);
             slots.extend(positions.map(|position| take(position).1));
             *self = Self::from_list_slots(slots);
+            self.mark = mark;
             return;
         }
         let mut entries = Vec::with_capacity(count);
@@ -92,6 +94,7 @@ impl PhpArray {
             storage: Storage::Map(OrderedMap::new(entries)),
             next_free: self.next_free,
             has_next_free: self.has_next_free,
+            mark,
             ..Self::default()
         };
     }
@@ -117,6 +120,87 @@ impl PhpArray {
         })
     }
 
+    /// Array `+`. The left keys win. Both operands copy elements as on
+    /// separation: a live alias stays shared, a lone reference becomes a value.
+    /// A loop by reference over the left one goes on in the sum, as in a copy.
+    pub(crate) fn union(&self, right: &Self) -> Self {
+        // Zend duplicates an empty array without a table. Its first
+        // insertion starts a packed table for keys below HT_MIN_SIZE,
+        // resetting even the append index left by unset or array_pop.
+        const HT_MIN_SIZE: i64 = 8;
+        if self.has_next_free
+            && self.is_empty()
+            && matches!(right.first(), Some((ArrayKey::Int(0..HT_MIN_SIZE), _)))
+        {
+            let mut result = Self::new();
+            result.merge_missing(right);
+            return self.continued_by(result);
+        }
+        match (self.dense_slots(), &right.storage) {
+            (Some((start, left)), Storage::List(other))
+                if right.dead == 0 && self.list_start == right.list_start =>
+            {
+                // Only the suffix beyond the left keys can contribute.
+                if other.len() <= left.len() {
+                    return self.clone();
+                }
+                let mut slots = Vec::with_capacity(other.len());
+                slots.extend(left.iter().map(|slot| self.copy_slot(slot)));
+                slots.extend(other[left.len()..].iter().map(|slot| right.copy_slot(slot)));
+                let mut result = Self::from_list_slots(slots);
+                result.list_start = self.list_start;
+                result.next_free += start;
+                result.preserve_append_index(self);
+                result.pos = self.copied_pointer();
+                self.continued_by(result)
+            }
+            (Some((start, left)), Storage::Map(map))
+                if map
+                    .entries
+                    .iter()
+                    .any(|e| e.value.is_some() && e.has_string_key()) =>
+            {
+                // A string key requires a map. Copy the packed slots into
+                // their final entries instead of allocating a temporary list.
+                let mut result = Self {
+                    storage: Storage::default(),
+                    next_free: self.next_free,
+                    has_next_free: self.has_next_free,
+                    pos: self.copied_pointer(),
+                    ..Self::default()
+                };
+                let keys = start..start + left.len() as i64;
+                let mut entries = Vec::with_capacity(left.len() + right.len());
+                entries.extend(left.iter().enumerate().map(|(i, slot)| Entry {
+                    key: ArrayKey::Int(start + i as i64),
+                    value: self.copy_slot(slot),
+                }));
+                // Right keys are distinct. A range check rules out all
+                // collisions with the left, so index the result only once.
+                for entry in &map.entries {
+                    let Some(value) = &entry.value else { continue };
+                    if let ArrayKey::Int(key) = entry.key {
+                        if keys.contains(&key) {
+                            continue;
+                        }
+                        result.note_int_key(key);
+                    }
+                    entries.push(Entry {
+                        key: entry.key.clone(),
+                        value: Some(right.copy_element(value)),
+                    });
+                }
+                result.storage = Storage::Map(OrderedMap::new(entries));
+                self.continued_by(result)
+            }
+            _ => {
+                let mut result = self.clone();
+                result.merge_missing(right);
+                result
+            }
+        }
+    }
+
     /// `array_merge()`: the entries of all arrays in order, integer keys
     /// renumbered from 0 and a string key's later value in its first place.
     /// A sole-owner reference cell becomes its value in the copy. As in PHP,
@@ -130,10 +214,20 @@ impl PhpArray {
         if let Some(only) = Self::merged_with_empty(arrays.clone()) {
             return only;
         }
+        let mut keyed = arrays
+            .clone()
+            .enumerate()
+            .filter_map(|(i, array)| match &array.storage {
+                Storage::Map(map) if map.entries.iter().any(Entry::has_string_key) => Some(i),
+                _ => None,
+            });
+        if keyed.next().is_some() {
+            // No key can repeat before the second input with string keys.
+            let distinct = keyed.next().unwrap_or(usize::MAX);
+            return Rc::new(Self::merged_map(arrays, total, distinct));
+        }
         let mut slots = Vec::with_capacity(total);
-        let mut arrays = arrays;
-        // Without a string key so far, the result is a list.
-        while let Some(array) = arrays.next() {
+        for array in arrays {
             match &array.storage {
                 Storage::List(values) if array.dead == 0 => {
                     slots.extend(values.iter().map(|slot| array.copy_slot(slot)));
@@ -146,7 +240,7 @@ impl PhpArray {
                             .map(|slot| array.copy_slot(slot)),
                     );
                 }
-                Storage::Map(map) if !map.entries.iter().any(Entry::has_string_key) => {
+                Storage::Map(map) => {
                     slots.extend(
                         map.entries
                             .iter()
@@ -154,7 +248,6 @@ impl PhpArray {
                             .map(|entry| array.copy_slot(&entry.value)),
                     );
                 }
-                Storage::Map(_) => return Rc::new(Self::merged_map(slots, total, array, arrays)),
             }
         }
         Rc::new(Self::from_list_slots(slots))
@@ -193,54 +286,67 @@ impl PhpArray {
         }
     }
 
-    /// The rest of [`PhpArray::merged`] from `first`, the first array with
-    /// a string key, on; `slots` holds what came before it. Room for all
-    /// entries is made once.
+    /// All integer keys are renumbered and the first input with string
+    /// keys has no duplicates of its own. Copy that entire prefix directly
+    /// into the final entries before building the index for later inputs.
     fn merged_map<'a>(
-        slots: Vec<Option<Value>>,
+        mut arrays: impl Iterator<Item = &'a Rc<Self>>,
         total: usize,
-        first: &'a Rc<Self>,
-        rest: impl Iterator<Item = &'a Rc<Self>>,
+        distinct: usize,
     ) -> Self {
-        let mut result = OrderedMap::with_capacity(total);
+        let mut entries = Vec::with_capacity(total);
         let mut next = 0;
-        for value in slots.into_iter().flatten() {
-            result.append(ArrayKey::Int(next), value);
-            next += 1;
+        for array in arrays.by_ref().take(distinct) {
+            array.merge_entries(&mut next, |key, value| {
+                entries.push(Entry {
+                    key,
+                    value: Some(value),
+                });
+            });
         }
-        // The keys of one array differ, so the first array with string keys
-        // is appended without looking for them.
-        let mut appending = true;
-        for array in std::iter::once(first).chain(rest) {
-            match &array.storage {
-                Storage::List(values) => {
-                    for value in values.iter().flatten() {
-                        result.append(ArrayKey::Int(next), array.copy_element(value));
-                        next += 1;
-                    }
+        let mut result = OrderedMap::from_prefix(entries, total);
+        for array in arrays {
+            array.merge_entries(&mut next, |key, value| {
+                if matches!(key, ArrayKey::Int(_)) {
+                    result.append(key, value);
+                } else {
+                    result.insert(key, value);
                 }
-                Storage::Map(map) => {
-                    for entry in &map.entries {
-                        let Some(value) = &entry.value else { continue };
-                        let value = array.copy_element(value);
-                        if !entry.has_string_key() {
-                            result.append(ArrayKey::Int(next), value);
-                            next += 1;
-                        } else if appending {
-                            result.append(entry.key.clone(), value);
-                        } else {
-                            result.insert(entry.key.clone(), value);
-                        }
-                    }
-                }
-            }
-            appending = false;
+            });
         }
         Self {
             storage: Storage::Map(result),
             next_free: next,
             has_next_free: next > 0,
             ..Self::default()
+        }
+    }
+
+    /// Copy the live entries in order, renumbering only integer keys.
+    #[inline]
+    fn merge_entries(&self, next: &mut i64, mut write: impl FnMut(ArrayKey, Value)) {
+        let mut number = || {
+            let key = ArrayKey::Int(*next);
+            *next += 1;
+            key
+        };
+        match &self.storage {
+            Storage::List(slots) => {
+                for value in slots.iter().flatten() {
+                    write(number(), self.copy_element(value));
+                }
+            }
+            Storage::Map(map) => {
+                for entry in &map.entries {
+                    let Some(value) = &entry.value else { continue };
+                    let key = if entry.has_string_key() {
+                        entry.key.clone()
+                    } else {
+                        number()
+                    };
+                    write(key, self.copy_element(value));
+                }
+            }
         }
     }
 
