@@ -45,7 +45,9 @@ async fn attributes_are_constructed_as_in_php() {
                 for (number, (got, want)) in output.lines().zip(EXPECTED.lines()).enumerate() {
                     assert_eq!(got, want, "round {round}, line {}", number + 1);
                 }
-                assert_eq!(output.lines().count(), EXPECTED.lines().count());
+                let (got, want) = (output.lines().count(), EXPECTED.lines().count());
+                let rest = output.lines().skip(want.saturating_sub(5));
+                assert_eq!(got, want, "round {round}, {:?}", rest.collect::<Vec<_>>());
             }
         })
         .await;
