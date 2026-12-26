@@ -126,6 +126,11 @@ pub fn exception(message: impl Into<String>, error: Option<&DbError>, code: i64)
         information.insert(phera_extension_api::ArrayKey::Int(1), Value::Int(0));
         return thrown.with_property("errorInfo", Value::from(information));
     }
+    // Of a statement that never ran.
+    if error.state.is_empty() && error.code.is_none() {
+        let information = PhpArray::from_values([Value::from("")], 1);
+        return thrown.with_property("errorInfo", Value::from(information));
+    }
     match ErrorState::Failed(error.clone()).info() {
         Ok(information) => thrown.with_property("errorInfo", information),
         Err(_) => thrown,
