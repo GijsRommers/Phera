@@ -94,13 +94,9 @@ impl PhpArray {
         if let ArrayKey::Int(index) = key {
             return self.insert_int_if_absent(*index, value);
         }
-        let list_start = self.list_start;
         match &mut self.storage {
             Storage::List(_) => {
-                self.list_start = 0;
-                self.storage
-                    .as_map(list_start)
-                    .append(key.clone(), value.clone());
+                self.promote_and_append(key.clone(), value.clone());
                 self.after_insert();
                 true
             }
@@ -129,10 +125,7 @@ impl PhpArray {
                         return true;
                     }
                     self.note_int_key(index);
-                    self.list_start = 0;
-                    self.storage
-                        .as_map(list_start)
-                        .append(ArrayKey::Int(index), value.clone());
+                    self.promote_and_append(ArrayKey::Int(index), value.clone());
                     return true;
                 }
                 if let Some(position) = list_index(list_start, index) {
@@ -148,10 +141,7 @@ impl PhpArray {
                     }
                 }
                 self.note_int_key(index);
-                self.list_start = 0;
-                self.storage
-                    .as_map(list_start)
-                    .append(ArrayKey::Int(index), value.clone());
+                self.promote_and_append(ArrayKey::Int(index), value.clone());
                 self.after_insert();
                 true
             }
@@ -337,11 +327,9 @@ impl PhpArray {
         if let ArrayKey::Int(index) = key {
             return self.insert_int(index, value);
         }
-        let list_start = self.list_start;
         match &mut self.storage {
             Storage::List(_) => {
-                self.list_start = 0;
-                self.storage.as_map(list_start).append(key, value);
+                self.promote_and_append(key, value);
                 self.after_insert();
                 None
             }
@@ -389,8 +377,7 @@ impl PhpArray {
                     self.list_start = base;
                     values.push(Some(value));
                 } else {
-                    let start = std::mem::take(&mut self.list_start);
-                    self.storage.as_map(start).append(ArrayKey::Int(key), value);
+                    self.promote_and_append(ArrayKey::Int(key), value);
                 }
                 self.set_next_free(key.saturating_add(1));
             }
@@ -433,10 +420,7 @@ impl PhpArray {
                         return None;
                     }
                 }
-                self.list_start = 0;
-                self.storage
-                    .as_map(list_start)
-                    .append(ArrayKey::Int(index), value);
+                self.promote_and_append(ArrayKey::Int(index), value);
                 self.after_insert();
                 None
             }
@@ -469,10 +453,7 @@ impl PhpArray {
                         return Ok(None);
                     }
                     self.note_int_key(index);
-                    self.list_start = 0;
-                    self.storage
-                        .as_map(list_start)
-                        .append(ArrayKey::Int(index), value);
+                    self.promote_and_append(ArrayKey::Int(index), value);
                     return Ok(None);
                 }
                 if let Some(position) = list_index(list_start, index) {
@@ -491,10 +472,7 @@ impl PhpArray {
                     }
                 }
                 self.note_int_key(index);
-                self.list_start = 0;
-                self.storage
-                    .as_map(list_start)
-                    .append(ArrayKey::Int(index), value);
+                self.promote_and_append(ArrayKey::Int(index), value);
                 self.after_insert();
                 Ok(None)
             }
@@ -521,11 +499,9 @@ impl PhpArray {
         if let ArrayKey::Int(index) = key {
             return self.insert_int_if_not_ref(index, value);
         }
-        let list_start = self.list_start;
         match &mut self.storage {
             Storage::List(_) => {
-                self.list_start = 0;
-                self.storage.as_map(list_start).append(key, value);
+                self.promote_and_append(key, value);
                 self.after_insert();
                 Ok(None)
             }

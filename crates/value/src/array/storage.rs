@@ -201,29 +201,6 @@ impl Storage {
         }
     }
 
-    /// The storage as a map, converting a list first. Holes stay holes, so
-    /// every position is unchanged.
-    pub fn as_map(&mut self, list_start: i32) -> &mut OrderedMap {
-        if let Self::List(values) = self {
-            // from_entries can reuse a map allocation for smaller list slots.
-            // Carrying that capacity back as an Entry count doubles the buffer
-            // on each round trip. Size for existing slots and the pending key.
-            let capacity = (values.len() + 1).next_power_of_two().max(SCAN_LIMIT);
-            let mut entries = Vec::with_capacity(capacity);
-            entries.extend(std::mem::take(values).into_iter().enumerate().map(
-                |(position, value)| Entry {
-                    key: ArrayKey::Int(list_key(list_start, position)),
-                    value,
-                },
-            ));
-            *self = Self::Map(OrderedMap::new(entries));
-        }
-        match self {
-            Self::Map(map) => map,
-            Self::List(_) => unreachable!("a list was converted to a map above"),
-        }
-    }
-
     /// Storage for entries that have no holes: a list when their keys are
     /// consecutive integers starting from an `i32` offset, else a map.
     /// Compaction and shift use this to turn a map back into a list.
@@ -245,6 +222,37 @@ impl Storage {
         } else {
             (0, Self::Map(OrderedMap::new(entries)))
         }
+    }
+}
+
+impl super::PhpArray {
+    /// Convert a list and append a missing key before building the index.
+    /// Keep holes in place so existing iteration positions stay valid.
+    pub(super) fn promote_and_append(&mut self, key: ArrayKey, value: Value) {
+        let Storage::List(values) = &mut self.storage else {
+            unreachable!("only lists need promotion");
+        };
+        let start = std::mem::take(&mut self.list_start);
+        let mut entries = if values.is_empty() {
+            Vec::with_capacity(SCAN_LIMIT)
+        } else {
+            // from_entries can reuse a map allocation for smaller list slots.
+            // Size by length so repeated round trips don't double the capacity.
+            let capacity = (values.len() + 1).next_power_of_two().max(SCAN_LIMIT);
+            let mut entries = Vec::with_capacity(capacity);
+            entries.extend(std::mem::take(values).into_iter().enumerate().map(
+                |(position, value)| Entry {
+                    key: ArrayKey::Int(list_key(start, position)),
+                    value,
+                },
+            ));
+            entries
+        };
+        entries.push(Entry {
+            key,
+            value: Some(value),
+        });
+        self.storage = Storage::Map(OrderedMap::new(entries));
     }
 }
 

@@ -181,3 +181,22 @@ fn offset_lists_stay_packed_without_hashing() {
     assert_eq!(neg.get_int(1), Some(&vi(4)));
     assert_eq!(neg.next_free_index(), Some(2));
 }
+
+#[test]
+fn promoting_an_offset_list_indexes_the_new_key_and_skips_holes() {
+    for len in [SCAN_LIMIT, SCAN_LIMIT + 1, 2 * SCAN_LIMIT] {
+        let mut array = PhpArray::from_indexed_values(-2, (0..len).map(|i| vi(i as i64))).unwrap();
+        assert_eq!(array.remove(&k(-1)), Some(vi(1)));
+
+        array.insert(ks("name"), vi(99));
+        assert_eq!(array.get(&ks("name")), Some(&vi(99)));
+        assert_eq!(array.get_int(-2), Some(&vi(0)));
+        assert_eq!(array.get_int(-1), None);
+        assert!(array.entry_at(1).is_none());
+        assert_eq!(array.entry_at(len), Some((ks("name"), &vi(99))));
+
+        assert_eq!(array.insert_int(-1, vi(42)), None);
+        assert_eq!(array.entry_at(len + 1), Some((k(-1), &vi(42))));
+        assert_eq!(array.push(vi(100)).unwrap(), k(len as i64 - 2));
+    }
+}
