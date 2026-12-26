@@ -30,6 +30,14 @@ pub fn concat(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, Op
         let (digits, at) = integer_digits(*number);
         return Ok(Value::String(PhpString::concat(&digits[at..], right)));
     }
+    if let (Value::Int(left), Value::Int(right)) = (a, b) {
+        let (left, start) = integer_digits(*left);
+        let (right, offset) = integer_digits(*right);
+        return Ok(Value::String(PhpString::concat(
+            &left[start..],
+            &right[offset..],
+        )));
+    }
     let a_val = crate::convert::to_string_value(a, d)?;
     let b_val = crate::convert::to_string_value(b, d)?;
     let sa = a_val.as_str_bytes().expect("string value");
