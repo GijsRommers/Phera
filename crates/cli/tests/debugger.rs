@@ -132,6 +132,29 @@ fn uncaught_exception_stops_before_the_request_reports_it() {
 }
 
 #[test]
+fn built_ins_are_called_again_from_the_same_place() {
+    if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {
+        return;
+    }
+    let script = Path::new(FIXTURES).join("native-calls.php");
+    let expected = "32253 033xx9\n\
+        323\n\
+        19251 193xx9\n\
+        323\n\
+        19252 293xx9\n\
+        323\n\
+        5false\n\
+        ValueError1\n\
+        ValueError1\n";
+    let (_, output) = Peer::launch(|port| phera(port, &script))
+        .expect("Phera peer")
+        .collect(&commands(&script, "run\nstop\n"))
+        .expect("Phera session");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert!(output.status.success(), "{:?}", output.status);
+}
+
+#[test]
 fn built_ins_go_on_after_their_callbacks() {
     if std::env::var_os("PHERA_RECORD_DEBUG_ORACLE").is_some() {
         return;

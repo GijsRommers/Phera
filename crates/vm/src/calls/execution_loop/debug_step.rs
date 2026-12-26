@@ -53,10 +53,16 @@ impl Vm {
                     Ok(Some(BatchExit::Yield))
                 }
             },
-            Progress::Slow if self.generator_releases.is_some() => {
-                self.execute::<true>(instruction, stop, work)
+            Progress::Slow => {
+                // The VM's handlers need the description of a lean native
+                // record, as after the batch loop (`calls::native_calls`).
+                self.describe_native_call(&instruction);
+                if self.generator_releases.is_some() {
+                    self.execute::<true>(instruction, stop, work)
+                } else {
+                    self.execute::<false>(instruction, stop, work)
+                }
             }
-            Progress::Slow => self.execute::<false>(instruction, stop, work),
         }
     }
 
