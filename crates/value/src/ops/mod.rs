@@ -22,8 +22,7 @@ use crate::convert::{NumVal, parse_numeric};
 use crate::error::{Diagnostics, OpError};
 use crate::value::Value;
 
-/// Operators work on owned copies: cloning a `Value` is cheap (all
-/// aggregate payloads are `Rc`). References are resolved here once.
+/// Take an owned copy, resolving a PHP reference once.
 pub(crate) fn deref_clone(v: &Value) -> Value {
     match v {
         Value::Reference(r) => r.borrow().clone(),
@@ -179,6 +178,24 @@ mod tests {
         assert_eq!(increment(&a, &mut d), Ok(Value::Int(3)));
         assert_eq!(compare(&a, &b, &mut d), Ok(-1));
         assert_eq!(d.entries.len(), 0);
+    }
+
+    #[test]
+    fn arithmetic_accepts_direct_and_referenced_numeric_strings() {
+        for a in [Value::from("12"), r(Value::from("12"))] {
+            for b in [Value::from("3"), r(Value::from("3"))] {
+                let mut d = CollectDiagnostics::default();
+                assert_eq!(add(&a, &b, &mut d), Ok(Value::Int(15)));
+                assert_eq!(sub(&a, &b, &mut d), Ok(Value::Int(9)));
+                assert_eq!(mul(&a, &b, &mut d), Ok(Value::Int(36)));
+                assert_eq!(div(&a, &b, &mut d), Ok(Value::Int(4)));
+                assert_eq!(modulo(&a, &b, &mut d), Ok(Value::Int(0)));
+                assert_eq!(pow(&a, &b, &mut d), Ok(Value::Int(1728)));
+                assert_eq!(negate(&a, &mut d), Ok(Value::Int(-12)));
+                assert_eq!(unary_plus(&a, &mut d), Ok(Value::Int(12)));
+                assert!(d.entries.is_empty());
+            }
+        }
     }
 
     #[test]
