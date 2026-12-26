@@ -12,7 +12,7 @@
 
 use super::key::numeric_string_key;
 use super::lookup::list_position;
-use super::storage::{Entry, Storage, list_index, list_key};
+use super::storage::{Entry, SCAN_LIMIT, Storage, list_index, list_key};
 use super::{ArrayKey, KeyRef, PhpArray, push_list_tracked};
 use crate::error::OpError;
 use crate::intern::InternedStr;
@@ -28,10 +28,7 @@ fn map_insert_tracked<R>(
     op: impl FnOnce(&mut super::storage::OrderedMap) -> R,
 ) -> R {
     let old_ec = map.entries.capacity();
-    if map.entries.len() < old_ec
-        && map.entries.len() < super::storage::SCAN_LIMIT
-        && map.index.is_none()
-    {
+    if map.entries.len() < old_ec && map.entries.len() < SCAN_LIMIT && map.index.is_none() {
         return op(map);
     }
     let address = map.entries.as_ptr() as usize;
@@ -105,6 +102,37 @@ impl PhpArray {
                 }
             }
             Storage::Map(map) => {
+                // Source keys are distinct. If the result still fits in a
+                // linear scan, only the original destination can conflict.
+                // With no holes or moved cursor no append needs after_insert.
+                if self.dead == 0
+                    && self.pos == 0
+                    && let Storage::Map(dst) = &mut self.storage
+                    && dst.index.is_none()
+                    && dst.entries.len() + source.len() <= SCAN_LIMIT
+                {
+                    let original = dst.entries.len();
+                    let mut largest = None;
+                    for entry in &map.entries {
+                        let Some(value) = &entry.value else { continue };
+                        if dst.entries[..original].iter().any(|e| e.key == entry.key) {
+                            continue;
+                        }
+                        if let ArrayKey::Int(key) = entry.key {
+                            largest = largest.max(Some(key));
+                        }
+                        map_insert_tracked(&mut self.meta, dst, |dst| {
+                            dst.entries.push(Entry {
+                                key: entry.key.clone(),
+                                value: Some(source.copy_element(value)),
+                            });
+                        });
+                    }
+                    if let Some(key) = largest {
+                        self.note_int_key(key);
+                    }
+                    return;
+                }
                 for entry in &map.entries {
                     if let Some(value) = &entry.value {
                         let value = match value {

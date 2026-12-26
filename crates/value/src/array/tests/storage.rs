@@ -200,3 +200,66 @@ fn promoting_an_offset_list_indexes_the_new_key_and_skips_holes() {
         assert_eq!(array.push(vi(100)).unwrap(), k(len as i64 - 2));
     }
 }
+
+#[test]
+fn small_map_union_keeps_left_values_and_appends_in_source_order() {
+    let mut left = PhpArray::new();
+    left.insert(ks("name"), vi(1));
+    let mut right = PhpArray::new();
+    right.insert(ks("name"), vi(2));
+    right.insert(k(-3), vi(3));
+    right.insert(ks("removed"), vi(4));
+    right.insert(k(-8), vi(5));
+    right.remove(&ks("removed"));
+    right.insert(ks("last"), vi(6));
+
+    left.merge_missing(&right);
+    assert_eq!(lookup_name(&left), "scan");
+    assert_eq!(left.get(&ks("name")), Some(&vi(1)));
+    assert_eq!(
+        left.keys().collect::<Vec<_>>(),
+        [ks("name"), k(-3), k(-8), ks("last")]
+    );
+    assert_eq!(left.push(vi(7)), Ok(k(-2)));
+
+    let mut reserved = PhpArray::with_map_capacity(SCAN_LIMIT + 1);
+    reserved.merge_missing(&right);
+    assert_eq!(reserved.get(&ks("last")), Some(&vi(6)));
+    assert_eq!(reserved.push(vi(7)), Ok(k(-2)));
+}
+
+#[test]
+fn small_map_union_charges_growth_and_releases_it_on_drop() {
+    use crate::memory::{ActiveGuard, BudgetSnapshot, active_used};
+    use std::{cell::Cell, rc::Rc};
+
+    let mut right = PhpArray::new();
+    right.insert(ks("y"), vi(2));
+    let _guard = ActiveGuard::enter(Rc::new(Cell::new(BudgetSnapshot::new(65536))));
+    let mut left = PhpArray::with_map_capacity(1);
+    left.insert(ks("x"), vi(1));
+    let before = active_used();
+    left.merge_missing(&right);
+    assert!(active_used() > before);
+    assert_eq!(active_used(), left.heap_bytes() as u64);
+    drop(left);
+    assert_eq!(active_used(), 0);
+}
+
+#[test]
+fn small_map_union_retains_aliases_and_unwraps_lone_references() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let shared = Rc::new(RefCell::new(vi(2)));
+    let mut left = PhpArray::new();
+    left.insert(ks("keep"), vi(1));
+    let mut right = PhpArray::new();
+    right.insert(ks("keep"), Value::Reference(shared.clone()));
+    right.insert(ks("alias"), Value::Reference(shared.clone()));
+    right.insert(ks("lone"), Value::Reference(Rc::new(RefCell::new(vi(3)))));
+
+    left.merge_missing(&right);
+    assert!(matches!(left.get(&ks("keep")), Some(Value::Int(1))));
+    assert!(matches!(left.get(&ks("alias")), Some(Value::Reference(r)) if Rc::ptr_eq(r, &shared)));
+    assert!(matches!(left.get(&ks("lone")), Some(Value::Int(3))));
+}
