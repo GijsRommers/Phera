@@ -127,6 +127,10 @@ impl Vm {
                     (dst, Value::from(name))
                 }
                 Instruction::FetchNamedClassConstant { dst, class, name } => {
+                    if let Some(value) = self.ready_named_class_constant(*reference, class, name) {
+                        slots.put(dst.index(), value);
+                        continue;
+                    }
                     let lookup = crate::initializer_tasks::ConstantLookup {
                         class: unit.symbols[class.index()].written.clone(),
                         name: unit.names[name.index()].clone(),
@@ -136,11 +140,15 @@ impl Vm {
                     return Ok(InitializerStep::Read(lookup, dst));
                 }
                 Instruction::FetchClassConstant { dst, class, name } => {
+                    let key = self.code.unit_prop_key(*reference, name);
                     let name = &unit.names[name.index()];
                     if name.eq_ignore_ascii_case("class")
                         && let Value::Object(object) = slot(slots, class)
                     {
                         (dst, Value::from(object.class.name()))
+                    } else if let Some(value) = self.ready_constant_of(&slot(slots, class), key) {
+                        relative_names.remove(&class);
+                        (dst, value)
                     } else {
                         let lookup = make_lookup(
                             &unit,
@@ -273,6 +281,13 @@ impl Vm {
             slots.put(destination.index(), value);
         }
         Err(internal_error!("initializer return"))
+    }
+
+    /// `self::LIMIT` in a constant expression, with the class already a
+    /// value, when the constant needs no evaluation.
+    fn ready_constant_of(&self, class: &Value, name: phera_bytecode::PropKey) -> Option<Value> {
+        let class = std::str::from_utf8(class.as_str_bytes()?).ok()?;
+        self.ready_linked_constant(self.classes.get_ref(class)?, name)
     }
 
     fn initializer_path(

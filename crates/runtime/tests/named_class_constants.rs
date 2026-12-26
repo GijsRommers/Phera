@@ -26,19 +26,29 @@ foreach (['Missing::X' => fn () => Missing::X, 'Base::NOPE' => fn () => Base::NO
 unlink($file);
 "#;
 
+/// Constants whose value is written out (`const LIMIT = 10;`), and constant
+/// expressions that read them.
+const LITERALS: &str = include_str!("named_class_constants/literals.php");
+
 #[test]
 fn named_class_constants_behave_as_in_php() {
-    let Some(expected) =
-        phera_extension_api::testing::oracle::run_php("named-class-constants", SCRIPT)
-    else {
+    compare("named-class-constants", SCRIPT);
+}
+
+#[test]
+fn literal_class_constants_behave_as_in_php() {
+    compare("literal-class-constants", LITERALS);
+}
+
+fn compare(name: &str, source: &str) {
+    let Some(expected) = phera_extension_api::testing::oracle::run_php(name, source) else {
         eprintln!("SKIP: PHP 8.5 is not available");
         return;
     };
-    let dir =
-        std::env::temp_dir().join(format!("phera-named-constants-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("phera-{name}-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("test directory");
     let script = dir.join("index.php");
-    std::fs::write(&script, SCRIPT).expect("script");
+    std::fs::write(&script, source).expect("script");
     let result = Runtime::new()
         .run_file_blocking(&script, &[], None)
         .expect("run");

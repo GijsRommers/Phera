@@ -8,8 +8,8 @@
 //! - the class the source names is found by its symbol's name key;
 //! - the constant is public and not deprecated;
 //! - the class is not an enum;
-//! - its value is a native constant's value, or a PHP constant this
-//!   request has already evaluated.
+//! - its value is known: a native constant's, a literal's
+//!   (`const LIMIT = 10;`), or one this request has already evaluated.
 //!
 //! Then the value is read through borrows and stored. Every other case
 //! (the first read, which evaluates the initializer; a protected or private

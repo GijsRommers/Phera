@@ -13,11 +13,7 @@ use phera_extension_api::{
 };
 use phera_value::{PhpArray, Value};
 
-use crate::{
-    Vm,
-    classes::class::{ConstantInitializer, literal_initializer},
-    code_table::FunctionIndex,
-};
+use crate::{Vm, code_table::FunctionIndex};
 
 #[derive(Default)]
 pub(crate) struct InitializerCode(HashMap<(u32, usize), LoadedInitializer, FixedState>);
@@ -176,19 +172,7 @@ impl Vm {
         {
             return None;
         }
-        let value = match (
-            self.ready_constant_value(&constant.initializer),
-            &constant.initializer,
-        ) {
-            (Some(value), _) => value,
-            (None, ConstantInitializer::Compiled { function, .. }) => {
-                literal_initializer(&self.code, function).filter(|value| {
-                    let declared = constant.ty.as_ref();
-                    declared.is_none_or(|ty| crate::types::accepts_as_is(value, ty))
-                })?
-            }
-            (None, _) => return None,
-        };
+        let value = self.ready_constant_value(&constant.initializer)?;
         matches!(
             value,
             Value::Null

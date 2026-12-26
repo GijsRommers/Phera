@@ -94,6 +94,23 @@ impl Vm {
             } else {
                 None
             };
+            let function = self.code.declared(unit_first, constant.initializer.index());
+            let ty = constant.ty.map(|index| unit.types[index.index()].clone());
+            // `const LIMIT = 10;` has its value now, for every request that
+            // shares the class. A literal its type does not accept as it is
+            // (`const float RATE = 1;`) is converted or refused when read.
+            let literal =
+                super::class::literal_initializer(&self.code, &function).filter(|value| {
+                    ty.as_ref()
+                        .is_none_or(|ty| crate::types::accepts_as_is(value, ty))
+                });
+            let initializer = match literal {
+                Some(value) => super::class::ConstantInitializer::Value(value),
+                None => super::class::ConstantInitializer::Compiled {
+                    function,
+                    slot: self.class_states.new_constant(),
+                },
+            };
             constants.insert(
                 constant_name,
                 Rc::new(LinkedConstant {
@@ -101,11 +118,8 @@ impl Vm {
                     declaring: name.clone(),
                     visibility: constant.visibility,
                     is_final: constant.is_final,
-                    initializer: super::class::ConstantInitializer::Compiled {
-                        function: self.code.declared(unit_first, constant.initializer.index()),
-                        slot: self.class_states.new_constant(),
-                    },
-                    ty: constant.ty.map(|index| unit.types[index.index()].clone()),
+                    initializer,
+                    ty,
                 }),
             );
         }
