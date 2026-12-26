@@ -75,7 +75,13 @@ pub struct NativeFunctions<'a> {
     /// `in_array($id, $ids, strict: true)`: all up to a variadic one.
     pub parameters: &'a (dyn Fn(&str) -> Vec<NativeParameter> + Sync),
     pub fold_string_call: &'a StringCallEvaluator<'a>,
+    /// The value of a constant of a built-in class, for `PDO::FETCH_ASSOC`.
+    /// `None` when reading it can do more than give a value (it is
+    /// deprecated, it is an enum case) or when there is none.
+    pub class_constant: &'a ClassConstantLookup<'a>,
 }
+
+type ClassConstantLookup<'a> = dyn Fn(&str, &str) -> Option<phera_bytecode::Constant> + Sync + 'a;
 
 type StringCallEvaluator<'a> = dyn Fn(&str, &[u8]) -> Option<phera_bytecode::Constant> + Sync + 'a;
 

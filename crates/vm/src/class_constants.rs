@@ -2,7 +2,10 @@
 
 use crate::{
     Vm,
-    classes::{ConstantState, LinkedConstant, class::ConstantInitializer},
+    classes::{
+        ConstantState, LinkedConstant,
+        class::{ClassOrigin, ConstantInitializer},
+    },
     initializer_tasks::{CaseLookup, ConstantLookup, Continuation, InitializerTask, Progress},
 };
 use phera_bytecode::{ClassKind, Reg, Visibility};
@@ -241,7 +244,11 @@ impl Vm {
         if access == ConstantAccess::Read
             && let Some(message) = &constant.deprecated
         {
-            self.attribute_deprecated(message.clone());
+            let own = self
+                .classes
+                .get_ref(&constant.declaring)
+                .is_none_or(|class| matches!(class.origin, ClassOrigin::User));
+            self.deprecation(if own { 16384 } else { 8192 }, message.clone());
         }
         Ok(())
     }

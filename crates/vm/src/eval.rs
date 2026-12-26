@@ -49,6 +49,9 @@ impl Vm {
                 lookup: &natives,
                 parameters: &|name| crate::native_parameters(&self.registry, name),
                 fold_string_call: &|_, _| None,
+                class_constant: &|class, name| {
+                    crate::native_class_constant(&self.registry, class, name)
+                },
             };
             phera_compiler::compile_eval_on_stack(&source, &file, anonymous_seed, Some(&natives))
         } else {
@@ -59,6 +62,9 @@ impl Vm {
                     lookup: &natives,
                     parameters: &|name| crate::native_parameters(&registry, name),
                     fold_string_call: &|_, _| None,
+                    class_constant: &|class, name| {
+                        crate::native_class_constant(&registry, class, name)
+                    },
                 };
                 let natives = Some(&natives);
                 phera_compiler::compile_eval_with_seed(&source, &file, anonymous_seed, natives)

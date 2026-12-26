@@ -72,6 +72,15 @@ impl Compiler<'_> {
                 name: ast::MemberName::Identifier(name),
             } if is_named_class(class) => {
                 let class = self.object_class_name(class, line)?;
+                // No program can declare a built-in class again, so PHP
+                // puts the value of its constant into the code as well.
+                if let Some(value) = self
+                    .native_functions
+                    .and_then(|native| (native.class_constant)(&class, &name.name))
+                    .and_then(super::builtin_literals::folded_scalar)
+                {
+                    return self.literal(value, line);
+                }
                 let destination = self.allocate_register()?;
                 self.emit(
                     Instruction::NamedClassConstant {

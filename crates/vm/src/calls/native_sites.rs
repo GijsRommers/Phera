@@ -18,14 +18,21 @@
 //! and finds everything as it was: an argument to convert, a variable that
 //! is a reference or undefined, a lazy object, a debugger.
 //!
+//! A method that can wait may have a ready handler, which finishes the calls
+//! that do not (`$statement->fetch()` of a row that is there). One that it
+//! declines is prepared then, with the arguments it already has, so it is
+//! not tried again.
+//!
 //! [`site_outcome`]: super::native_signature::site_outcome
 
 use std::rc::Rc;
 
-use phera_bytecode::{Function, MethodSite, Reg};
+use phera_bytecode::{Function, MethodSite, NameKey, Reg};
 use phera_extension_api::{NativeError, NativeMethod, QuietMethod};
 use phera_value::{Object, Value};
 
+use super::call_state::{CallTarget, Callee};
+use super::callback_binding::ArgumentBinding;
 use super::execution_loop::{BatchExit, HandedBack, Machine, Position, Step};
 use super::fast_native_methods::quiet_env;
 use super::native_frames::NativeFrame;
@@ -33,12 +40,14 @@ use super::native_signature::{
     DIRECT_SITE_ARGUMENTS, SYNC_SITE_ARGUMENTS, exact_types, native_type,
 };
 use crate::Vm;
-use crate::classes::{Class, Method, MethodBody};
+use crate::classes::{Class, Invocation, Method, MethodBody, MethodContext};
 
 /// A native method's call, from the loop to the VM. The arguments are
 /// copies: the caller's registers keep theirs.
 pub(crate) struct SiteCall {
     method: Rc<Method>,
+    /// The method's name, to find it again.
+    key: NameKey,
     receiver: Rc<Object>,
     arguments: [Value; SYNC_SITE_ARGUMENTS],
     count: usize,
@@ -137,7 +146,7 @@ impl Machine<'_> {
         let MethodBody::Native(entry) = &method.body else {
             return None;
         };
-        if entry.ready.is_some() || !matches!(entry.handler, NativeMethod::Sync(_)) {
+        if entry.ready.is_none() && !matches!(entry.handler, NativeMethod::Sync(_)) {
             return None;
         }
         let sent = body.site_arguments.get(site.argument_range())?;
@@ -160,6 +169,7 @@ impl Machine<'_> {
             .inspect(|&register| drop(self.registers.take_defined(register)));
         Some(SiteCall {
             method,
+            key,
             receiver,
             arguments,
             count: sent.len(),
@@ -189,18 +199,23 @@ impl Vm {
     /// The method runs with the caller at the written-out `Call`, as its
     /// line in warnings and traces.
     fn run_site_call(&mut self, call: SiteCall) -> Result<Option<BatchExit>, NativeError> {
-        let MethodBody::Native(phera_extension_api::MethodEntry {
-            handler: NativeMethod::Sync(handler),
-            ..
-        }) = call.method.body
-        else {
+        let MethodBody::Native(entry) = call.method.body else {
             return Err(internal_error!("native method site"));
         };
         let arguments = &call.arguments[..call.count];
         let previous = self.native_called_class.take();
         let pending = self.error_handlers.pending.len();
-        let result = handler(self, Some(&call.receiver), arguments);
+        let result = match (entry.ready, entry.handler) {
+            (Some(ready), _) => ready(self, &call.receiver, arguments),
+            (None, NativeMethod::Sync(handler)) => {
+                Some(handler(self, Some(&call.receiver), arguments))
+            }
+            _ => None,
+        };
         self.native_called_class = previous;
+        let Some(result) = result else {
+            return self.prepare_site_call(call).map(Some);
+        };
         if pending != self.error_handlers.pending.len() {
             let name = format!("{}->{}", call.method.declaring, call.method.name);
             self.attach_native_diagnostics(pending, &name, arguments);
@@ -230,6 +245,56 @@ impl Vm {
                 Err(error)
             }
         }
+    }
+
+    /// The call that a ready handler declined, as the written-out
+    /// instructions up to its `Call` prepare it. The ordinary handler runs
+    /// it.
+    #[inline(never)]
+    fn prepare_site_call(&mut self, call: SiteCall) -> Result<BatchExit, NativeError> {
+        let SiteCall {
+            method,
+            key,
+            receiver,
+            arguments,
+            count,
+            destination,
+            ..
+        } = call;
+        let class = receiver.class.as_any().downcast_ref::<Class>();
+        let called = class.and_then(|class| class.identity.upgrade());
+        let scope = class.and_then(|class| {
+            let table = self.classes.method_table(class);
+            let extra = table.extra(table.get(key)?)?;
+            extra.scope.upgrade()
+        });
+        let (Some(called), Some(scope)) = (called, scope) else {
+            return Err(internal_error!("native method site"));
+        };
+        let signature = method.signature(&self.code);
+        let callee = Callee {
+            name: signature.name.clone(),
+            parameters: signature.parameters.clone(),
+            argument_binding: ArgumentBinding::Caller,
+            target: CallTarget::Method {
+                method,
+                context: MethodContext {
+                    receiver: Some(receiver),
+                    scope,
+                    called,
+                    invocation: Invocation::Method,
+                },
+            },
+        };
+        super::pending::prepare_general(&mut self.call_stack, &mut self.registers, callee);
+        let base = self.call_stack.top_call()?.base();
+        for (index, argument) in arguments.into_iter().take(count).enumerate() {
+            self.registers.put(base + index, argument);
+        }
+        if let Some(prepared) = self.call_stack.last_call_mut() {
+            (0..count).for_each(|index| prepared.mark_sent(index, true));
+        }
+        Ok(BatchExit::NativeCall(destination))
     }
 
     /// Puts the caller back after its `CallMethod`, as if the site had not

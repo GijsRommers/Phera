@@ -429,6 +429,7 @@ fn compile_unit_on_stack(
         lookup: &|name| phera_vm::native_function(registry, name),
         parameters: &|name| phera_vm::native_parameters(registry, name),
         fold_string_call: &|name, argument| crate::constant_calls::fold(registry, name, argument),
+        class_constant: &|class, name| phera_vm::native_class_constant(registry, class, name),
     };
     match (mode, stack) {
         (FileMode::Web, CompileStack::PreloadWorker) => {

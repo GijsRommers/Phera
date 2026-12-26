@@ -22,6 +22,7 @@ fn function(source: &str) -> phera_bytecode::Function {
         lookup: &lookup,
         parameters: &|_| Vec::new(),
         fold_string_call: &fold,
+        class_constant: &|_, _| None,
     };
     let unit = phera_compiler::compile_bytes_with_natives(source.as_bytes(), "test.php", &natives)
         .expect("valid PHP");
@@ -245,6 +246,7 @@ fn namespaced_direct_native_calls_are_guarded() {
         lookup: &lookup,
         parameters: &|_| Vec::new(),
         fold_string_call: &fold,
+        class_constant: &|_, _| None,
     };
 
     let unit = phera_compiler::compile_bytes_with_natives(

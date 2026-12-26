@@ -83,6 +83,59 @@ pub fn native_parameters(
         .collect()
 }
 
+/// The value of the constant `name` of a built-in class, when reading it
+/// does nothing else: `None` for a deprecated one and for an enum's case.
+pub fn native_class_constant(
+    registry: &phera_extension_api::Registry,
+    class: &str,
+    name: &str,
+) -> Option<phera_bytecode::Constant> {
+    use phera_bytecode::Constant;
+    use phera_extension_api::ConstantValue;
+    let (declaring, value) = declared_constant(registry, registry.get_class(class)?, name)?;
+    if declaring
+        .deprecated_constants
+        .iter()
+        .any(|(deprecated, _)| *deprecated == name)
+    {
+        return None;
+    }
+    Some(match value {
+        ConstantValue::Null => Constant::Null,
+        ConstantValue::Bool(value) => Constant::Bool(value),
+        ConstantValue::Int(value) => Constant::Int(value),
+        ConstantValue::Float(value) => Constant::Float(value),
+        ConstantValue::String(value) => Constant::String(value.as_bytes().to_vec()),
+        ConstantValue::EmptyArray => return None,
+    })
+}
+
+/// The constant `name` of `class`, with the class that declares it: its own, one of
+/// its interfaces (`DateTime::ATOM`) or one of its parent, as they are linked.
+fn declared_constant<'a>(
+    registry: &'a phera_extension_api::Registry,
+    class: &'a phera_extension_api::ClassEntry,
+    name: &str,
+) -> Option<(
+    &'a phera_extension_api::ClassEntry,
+    phera_extension_api::ConstantValue,
+)> {
+    if let phera_extension_api::ClassKind::UnitEnum(cases) = class.kind
+        && cases.contains(&name)
+    {
+        return None;
+    }
+    if let Some((_, value)) = class.constants.iter().find(|(own, _)| *own == name) {
+        return Some((class, *value));
+    }
+    class
+        .interfaces
+        .iter()
+        .rev()
+        .chain(&class.parent)
+        .find_map(|inherited| declared_constant(registry, registry.get_class(inherited)?, name))
+}
+
 fn literal_constant(
     default: phera_extension_api::native_parameters::StubDefault,
 ) -> Option<phera_bytecode::Constant> {

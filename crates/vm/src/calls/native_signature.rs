@@ -84,9 +84,9 @@ pub(crate) fn direct_site(
 /// How a method site that passes `arguments` arguments calls the public
 /// native method `entry` without preparing a call, or `None` when the
 /// general sequence has to: a parameter by reference or variadic, too many
-/// or too few arguments, a method that waits, a static one, or one of
-/// `Exception` and `Error`, whose texts the VM makes itself
-/// ([`Vm::throwable_method_result`]).
+/// or too few arguments, a method that waits (unless a ready handler can
+/// finish it), a static one, or one of `Exception` and `Error`, whose texts
+/// the VM makes itself ([`Vm::throwable_method_result`]).
 ///
 /// [`Vm::throwable_method_result`]: crate::Vm::throwable_method_result
 pub(crate) fn site_outcome(
@@ -104,25 +104,42 @@ pub(crate) fn site_outcome(
     if let Some((handler, masks)) = direct_site(entry, arguments) {
         return Some(SiteOutcome::Direct(handler, masks));
     }
-    if !takes_positional(entry, arguments)
-        || arguments > SYNC_SITE_ARGUMENTS
+    if arguments > SYNC_SITE_ARGUMENTS
         || method.is_static
         || matches!(method.declaring.as_str(), "Exception" | "Error")
     {
         return None;
     }
-    match entry.quiet {
-        Some(quiet) if arguments <= DIRECT_SITE_ARGUMENTS => Some(SiteOutcome::Quiet(quiet)),
-        // A ready handler declines the calls it cannot finish, and those
-        // would be prepared after all.
-        _ if entry.ready.is_none()
-            && matches!(entry.handler, phera_extension_api::NativeMethod::Sync(_)) =>
-        {
-            Some(SiteOutcome::Sync)
-        }
-        _ => None,
+    let positional = takes_positional(entry, arguments);
+    if let Some(quiet) = entry.quiet
+        && positional
+        && arguments <= DIRECT_SITE_ARGUMENTS
+    {
+        return Some(SiteOutcome::Quiet(quiet));
     }
+    let runs = match entry.ready {
+        Some(_) => takes_ready(entry, arguments),
+        None => positional && matches!(entry.handler, phera_extension_api::NativeMethod::Sync(_)),
+    };
+    runs.then_some(SiteOutcome::Sync)
 }
+
+/// Whether a ready handler can take this number of arguments: what the call
+/// passes, each by value to a parameter of its own. A parameter that it
+/// leaves out may be of any kind (`$statement->fetchAll()`). Like the
+/// prepared call, which tries the handler with at most three arguments.
+fn takes_ready(entry: MethodEntry, arguments: usize) -> bool {
+    entry.preparation.is_none()
+        && arguments <= READY_ARGUMENTS
+        && arguments <= entry.params.len()
+        && !entry.params[..arguments]
+            .iter()
+            .any(|param| param.by_ref || param.variadic)
+        && entry.params[arguments..].iter().all(|param| param.optional)
+}
+
+/// The most arguments that a ready handler is tried with.
+pub(crate) const READY_ARGUMENTS: usize = 3;
 
 /// The most arguments a method site passes to a synchronous method.
 pub(crate) const SYNC_SITE_ARGUMENTS: usize = 4;

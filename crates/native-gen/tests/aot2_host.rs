@@ -189,6 +189,9 @@ fn check(name: &str, tables: ProgramTables) {
     let path = fixture(&format!("{name}.rs"));
     if std::env::var_os("PHERA_BLESS").is_some() {
         std::fs::write(&path, &source).expect("write fixture");
+        // This program still has the code of before, which can do anything
+        // with other bytecode. The next build runs the new one.
+        return;
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(

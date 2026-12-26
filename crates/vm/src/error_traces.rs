@@ -227,6 +227,18 @@ impl Vm {
         }
     }
 
+    /// [`Vm::attach_native_trace`] for a body that may have run PHP or other
+    /// native calls: a diagnostic that has the frame of one of those keeps it.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn attach_missing_native_trace(&mut self, start: usize, trace: NativeTrace) {
+        if let Some(events) = self.error_handlers.pending.get_mut(start..) {
+            for event in events.iter_mut().filter(|event| event.native.is_none()) {
+                event.native = Some(trace.clone());
+            }
+        }
+    }
+
     /// Binding failures point at the declaration and keep the caller as trace frame zero.
     pub(crate) fn error_trace(
         &mut self,
