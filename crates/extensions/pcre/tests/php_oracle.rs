@@ -349,3 +349,49 @@ fn binary_scoped_and_callback_edges() {
     support::edge_cases(&mut matrix);
     matrix.compare("binary scoped callback edges");
 }
+
+#[test]
+fn literal_replacements_over_byte_runs() {
+    let mut matrix = Matrix::new();
+    let bytes = Value::from((0..=255u8).collect::<Vec<_>>());
+    for pattern in [
+        r"/\d+/",
+        r"/\D+/",
+        r"/\w+/",
+        r"/\W+/",
+        r"/\s+/",
+        r"/\S+/",
+        "/[0-9A-Za-z_]+/",
+        "/[^a-f0-9]+/",
+        "/[a-cX-Z]+/",
+        "/[+-9]+/",
+        // These require the ordinary matcher.
+        "/[a-z]+/U",
+        "/[a-z]+/A",
+        "/[a-z]+/i",
+        "/[a-z]+/u",
+        "/[a-z]+?/",
+        "/[[:space:]]+/",
+        "/[a-z]+[A-Z]+/",
+        r"/[\x1f-\x80]+/",
+        "/[^]]+/",
+    ] {
+        for replacement in ["", "x", "a\0b", "($0)", r"\$0"] {
+            for limit in [-1, 0, 1, 2] {
+                for function in ["preg_replace", "preg_filter"] {
+                    matrix.case(
+                        function,
+                        vec![
+                            Value::from(pattern),
+                            Value::from(replacement),
+                            bytes.clone(),
+                            Value::Int(limit),
+                            reference(),
+                        ],
+                    );
+                }
+            }
+        }
+    }
+    matrix.compare("literal replacements over byte runs");
+}

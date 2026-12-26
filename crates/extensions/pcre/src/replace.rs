@@ -316,6 +316,55 @@ impl Operation {
     }
 }
 
+/// Keep no-match calls free of output storage and template scanning.
+/// Once a match is known, classify the template only once per subject.
+#[derive(Default)]
+struct Output {
+    buffer: Option<(StringBuilder, bool)>,
+    copied_to: usize,
+}
+
+impl Output {
+    // Let each scanner supply captures directly, without a dynamic call
+    // or a branch on the type of scan for each replacement.
+    #[inline(always)]
+    fn append(
+        &mut self,
+        subject: &[u8],
+        template: &[u8],
+        (start, end): (usize, usize),
+        capture: impl Fn(usize) -> Option<(usize, usize)>,
+    ) {
+        let (output, literal) = self.buffer.get_or_insert_with(|| {
+            let literal = !template.iter().any(|byte| matches!(byte, b'\\' | b'$'));
+            (StringBuilder::new(), literal)
+        });
+        if self.copied_to != start {
+            output.push(&subject[self.copied_to..start]);
+        }
+        if *literal {
+            if !template.is_empty() {
+                output.push(template);
+            }
+        } else {
+            replacement::expand(output, template, |group| {
+                capture(group).map(|(from, to)| &subject[from..to])
+            });
+        }
+        self.copied_to = end;
+    }
+
+    #[inline]
+    fn finish(self, subject: &[u8]) -> Option<StringBuilder> {
+        self.buffer.map(|(mut output, _)| {
+            if self.copied_to != subject.len() {
+                output.push(&subject[self.copied_to..]);
+            }
+            output
+        })
+    }
+}
+
 /// Replaces up to `limit` matches, counting each in `count` as it goes, so
 /// that the count includes the matches before a failing one.
 pub(crate) fn substitute(
@@ -328,37 +377,24 @@ pub(crate) fn substitute(
     if limit == 0 {
         return Ok(None);
     }
-    let mut scanner = Scanner::new(compiled, subject, 0);
-    // Keep no-match calls free of output storage and template scanning.
-    // Once a match is known, classify the template only once per subject.
-    let mut output = None;
-    let mut copied_to = 0;
-    for _ in 0..limit {
-        let found = scanner.next_with(|locations, _, _, (start, end)| {
-            let (output, literal) = output.get_or_insert_with(|| {
-                let literal = !template.iter().any(|byte| matches!(byte, b'\\' | b'$'));
-                (StringBuilder::new(), literal)
+    let mut output = Output::default();
+    if let Some(runs) = &compiled.runs {
+        for span in runs.spans(subject).take(limit) {
+            output.append(subject, template, span, |group| {
+                (group == 0).then_some(span)
             });
-            if copied_to != start {
-                output.push(&subject[copied_to..start]);
-            }
-            if *literal {
-                if !template.is_empty() {
-                    output.push(template);
-                }
-            } else {
-                replacement::expand(output, template, subject, locations);
-            }
-            copied_to = end;
-        });
-        let Some(found) = found else { break };
-        found?;
-        *count += 1;
-    }
-    Ok(output.map(|(mut output, _)| {
-        if copied_to != subject.len() {
-            output.push(&subject[copied_to..]);
+            *count += 1;
         }
-        output
-    }))
+    } else {
+        let mut scanner = Scanner::new(compiled, subject, 0);
+        for _ in 0..limit {
+            let found = scanner.next_with(|locations, _, _, span| {
+                output.append(subject, template, span, |group| locations.get(group));
+            });
+            let Some(found) = found else { break };
+            found?;
+            *count += 1;
+        }
+    }
+    Ok(output.finish(subject))
 }

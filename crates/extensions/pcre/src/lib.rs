@@ -28,6 +28,7 @@ mod pattern;
 mod quote;
 mod replace;
 mod replacement;
+mod runs;
 mod scan;
 mod settings;
 mod signatures;
