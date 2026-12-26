@@ -76,6 +76,11 @@ impl Writer {
     }
 
     pub fn array(&mut self, count: usize) {
+        // A pair of short integers takes about 16 bytes including tags.
+        // Bound the estimate for large arrays and let longer strings grow it.
+        if self.0.is_empty() {
+            self.0.reserve(8 + 16 * count.min(4096));
+        }
         self.0.extend_from_slice(b"a:");
         self.open(count);
     }

@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::numbers::{decimal, digits_end, float_end, signed, signed_end, unsigned};
+use super::numbers::{decimal, float_end, magnitude, signed, signed_end};
 use super::{Diagnostic, ObjectFormat, ParseError, Token};
 
 #[derive(Clone)]
@@ -80,12 +80,21 @@ impl<'a> Reader<'a> {
 
     fn integer(&mut self) -> Result<Token<'a>, ParseError> {
         let start = self.offset + 2;
-        let (end, digits) = signed_end(self.input, start);
-        if !digits || self.input.get(end) != Some(&b';') {
+        let sign = self.input.get(start);
+        let digits = start + usize::from(matches!(sign, Some(b'+' | b'-')));
+        let (end, value) = magnitude(self.input, digits);
+        if end == digits || self.input.get(end) != Some(&b';') {
             return Err(ParseError);
         }
         self.offset = end + 1;
-        Ok(Token::Int(self.signed(start, end)))
+        let number = if end - digits > 18 {
+            self.signed(start, end)
+        } else if sign == Some(&b'-') {
+            -(value as i64)
+        } else {
+            value as i64
+        };
+        Ok(Token::Int(number))
     }
 
     fn signed(&mut self, start: usize, end: usize) -> i64 {
@@ -123,17 +132,14 @@ impl<'a> Reader<'a> {
         Ok(Token::Float(value))
     }
 
-    fn length(&self, delimiters: &[u8]) -> Result<(usize, usize), ParseError> {
-        let start = self.offset + 2;
-        let end = digits_end(self.input, start);
-        if end == start || !self.input[end..].starts_with(delimiters) {
+    fn quoted_start(&mut self, allow_empty: bool) -> Result<(usize, usize), ParseError> {
+        let digits = self.offset + 2;
+        let (end, length) = magnitude(self.input, digits);
+        if end == digits || !self.input[end..].starts_with(b":\"") {
             return Err(ParseError);
         }
-        Ok((end + delimiters.len(), unsigned(&self.input[start..end])))
-    }
-
-    fn quoted_start(&mut self, allow_empty: bool) -> Result<(usize, usize), ParseError> {
-        let (start, length) = self.length(b":\"")?;
+        let start = end + 2;
+        let length = length as usize;
         if length > self.input.len() - start || (!allow_empty && length == 0) {
             self.offset += 2;
             return Err(ParseError);
@@ -157,33 +163,38 @@ impl<'a> Reader<'a> {
     fn string(&mut self, escaped: bool) -> Result<Token<'a>, ParseError> {
         let (start, length) = self.quoted_start(true)?;
         if escaped {
-            let mut data = Vec::new();
-            let mut cursor = start;
-            for _ in 0..length {
-                let byte = *self.input.get(cursor).ok_or(ParseError)?;
-                cursor += 1;
-                if byte == b'\\' {
-                    let hex = self.input.get(cursor..cursor + 2).ok_or(ParseError)?;
-                    let high = (hex[0] as char).to_digit(16).ok_or(ParseError)?;
-                    let low = (hex[1] as char).to_digit(16).ok_or(ParseError)?;
-                    data.push((high * 16 + low) as u8);
-                    cursor += 2;
-                } else {
-                    data.push(byte);
-                }
-            }
-            self.quoted_end(cursor, b';')?;
-            self.diagnostic = Some(Diagnostic::EscapedString);
-            return Ok(Token::String(Cow::Owned(data)));
+            return self.escaped_string(start, length);
         }
         let end = start + length;
         self.quoted_end(end, b';')?;
         Ok(Token::String(Cow::Borrowed(&self.input[start..end])))
     }
 
+    #[cold]
+    fn escaped_string(&mut self, start: usize, length: usize) -> Result<Token<'a>, ParseError> {
+        let mut data = Vec::new();
+        let mut cursor = start;
+        for _ in 0..length {
+            let byte = *self.input.get(cursor).ok_or(ParseError)?;
+            cursor += 1;
+            if byte == b'\\' {
+                let hex = self.input.get(cursor..cursor + 2).ok_or(ParseError)?;
+                let high = (hex[0] as char).to_digit(16).ok_or(ParseError)?;
+                let low = (hex[1] as char).to_digit(16).ok_or(ParseError)?;
+                data.push((high * 16 + low) as u8);
+                cursor += 2;
+            } else {
+                data.push(byte);
+            }
+        }
+        self.quoted_end(cursor, b';')?;
+        self.diagnostic = Some(Diagnostic::EscapedString);
+        Ok(Token::String(Cow::Owned(data)))
+    }
+
     fn array(&mut self, key: bool) -> Result<Token<'a>, ParseError> {
         let start = self.offset + 2;
-        let end = digits_end(self.input, start);
+        let (end, count) = magnitude(self.input, start);
         if end == start || !self.input[end..].starts_with(b":{") {
             return Err(ParseError);
         }
@@ -191,7 +202,11 @@ impl<'a> Reader<'a> {
         if key {
             return Err(ParseError);
         }
-        let count = self.signed(start, end);
+        let count = if end - start > 18 {
+            self.signed(start, end)
+        } else {
+            count as i64
+        };
         Ok(Token::Array(self.checked_count(count, self.offset)?))
     }
 
@@ -289,12 +304,12 @@ impl<'a> Reader<'a> {
 
     fn reference(&mut self, kind: u8) -> Result<Token<'a>, ParseError> {
         let start = self.offset + 2;
-        let end = digits_end(self.input, start);
+        let (end, slot) = magnitude(self.input, start);
         if end == start || self.input.get(end) != Some(&b';') {
             return Err(ParseError);
         }
         self.offset = end + 1;
-        let slot = unsigned(&self.input[start..end]);
+        let slot = slot as usize;
         if kind == b'R' {
             Ok(Token::Reference(slot))
         } else {

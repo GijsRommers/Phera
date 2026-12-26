@@ -22,7 +22,7 @@ enum Identity {
 
 struct Frame {
     entries: Rc<PhpArray>,
-    position: Option<usize>,
+    position: usize,
     kind: Contents,
 }
 
@@ -257,10 +257,8 @@ impl Encoder {
 
     fn next_value(&mut self, context: &mut dyn NativeEnv) -> Option<Value> {
         while let Some(frame) = self.frames.last_mut() {
-            if let Some(position) = frame.position
-                && let Some((key, value)) = frame.entries.entry_at(position)
-            {
-                frame.position = frame.entries.next_position(position);
+            if let Some((position, key, value)) = frame.entries.live_entry(frame.position) {
+                frame.position = position + 1;
                 match key {
                     ArrayKey::Int(key) => self.output.integer(key),
                     ArrayKey::Interned(key) => self.output.string(key.as_bytes()),
@@ -292,7 +290,7 @@ impl Encoder {
 
     fn entries(&mut self, entries: Rc<PhpArray>, kind: Contents) {
         self.frames.push(Frame {
-            position: entries.first_position(),
+            position: 0,
             entries,
             kind,
         });
