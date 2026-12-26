@@ -47,6 +47,56 @@ pub fn native_function(
     })
 }
 
+/// The parameters of a native function that an argument can be named after,
+/// with the default values that PHP documents for them.
+pub fn native_parameters(
+    registry: &phera_extension_api::Registry,
+    name: &str,
+) -> Vec<phera_compiler::NativeParameter> {
+    let name = phera_extension_api::folded_name(name);
+    let Some(signature) = phera_extension_api::native_parameters::signature(&name) else {
+        return Vec::new();
+    };
+    // The function's own record decides about a named argument at run time.
+    // One that calls a parameter something else is left to it.
+    let declared = registry
+        .get_called_function(&name)
+        .map(|entry| entry.params);
+    signature
+        .parameters()
+        .enumerate()
+        .take_while(|(index, parameter)| {
+            !parameter.variadic
+                && declared.is_none_or(|declared| {
+                    declared
+                        .get(*index)
+                        .is_some_and(|declared| declared.name == parameter.name)
+                })
+        })
+        .map(|(_, parameter)| phera_compiler::NativeParameter {
+            name: parameter.name,
+            default: match parameter.by_ref {
+                true => None,
+                false => parameter.default().and_then(literal_constant),
+            },
+        })
+        .collect()
+}
+
+fn literal_constant(
+    default: phera_extension_api::native_parameters::StubDefault,
+) -> Option<phera_bytecode::Constant> {
+    use phera_bytecode::Constant;
+    Some(match default.literal()? {
+        phera_value::Value::Null => Constant::Null,
+        phera_value::Value::Boolean(value) => Constant::Bool(value.get()),
+        phera_value::Value::Int(value) => Constant::Int(value),
+        phera_value::Value::Double(value) => Constant::Float(value.get()),
+        phera_value::Value::Array(array) if array.is_empty() => Constant::Array(Vec::new()),
+        text => Constant::String(text.as_str_bytes()?.to_vec()),
+    })
+}
+
 /// How a native function's leading parameters can be passed by position:
 /// by value, and (within the four a direct call checks) by reference when
 /// the parameter takes a variable of any type as it is, as `$matches` of

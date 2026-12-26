@@ -96,10 +96,7 @@ impl Compiler<'_> {
         let Arguments::List(args) = arguments else {
             return Ok(None);
         };
-        if self.guarded_call_depth >= MAX_GUARD_DEPTH
-            || args
-                .iter()
-                .any(|argument| argument.spread || argument.name.is_some())
+        if self.guarded_call_depth >= MAX_GUARD_DEPTH || args.iter().any(|argument| argument.spread)
         {
             return Ok(None);
         }

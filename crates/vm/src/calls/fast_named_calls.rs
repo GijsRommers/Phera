@@ -39,8 +39,9 @@ enum NamedCall {
     /// its arguments take.
     Native(NativeId, usize),
     General(Callee),
-    /// A class query whose arguments are all there: the position of its
-    /// `Call`, where its result goes, and that result.
+    /// A class query whose arguments are all there, or a question about the
+    /// arguments of the running function: the position of its `Call`, where
+    /// its result goes, and that result.
     Answered(usize, Reg, Value),
 }
 
@@ -59,6 +60,14 @@ impl Machine<'_> {
             // The full record: a general callee, or what this site bound.
             NamedTarget::Other | NamedTarget::Diverged => {
                 let decide = |linked: &LinkedFunction| {
+                    if let LinkedFunction::Other(Callee {
+                        target: CallTarget::Intrinsic(intrinsic),
+                        ..
+                    }) = linked
+                        && let Some(answered) = self.arguments_at_site(position, *intrinsic)
+                    {
+                        return Some(answered);
+                    }
                     if let LinkedFunction::Other(Callee {
                         target: CallTarget::Intrinsic(Intrinsic::Class(function)),
                         ..
@@ -101,6 +110,26 @@ impl Machine<'_> {
             }
         }
         self.continue_call::<GUARDED>(position, self.runs_lean())
+    }
+
+    /// `func_get_args()` and `func_num_args()`: the frame that runs has the
+    /// answer, and no call is prepared.
+    #[inline]
+    fn arguments_at_site(&self, position: Position, intrinsic: Intrinsic) -> Option<NamedCall> {
+        if !matches!(intrinsic, Intrinsic::FuncGetArgs | Intrinsic::FuncNumArgs) {
+            return None;
+        }
+        let code = self.code.instructions(position.frame.function);
+        let Some(&Instruction::Call { dst, .. }) = code.get(position.ip) else {
+            return None;
+        };
+        let frame = self.frame_view(position.frame);
+        frame.function_id()?;
+        let answer = match intrinsic {
+            Intrinsic::FuncNumArgs => Value::Int(frame.argument_count() as i64),
+            _ => frame.arguments_from(0),
+        };
+        Some(NamedCall::Answered(position.ip, dst, answer))
     }
 
     /// `method_exists($object, 'name')` and the other class queries, read

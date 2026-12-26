@@ -20,6 +20,7 @@ fn function(source: &str) -> phera_bytecode::Function {
     let fold = |_: &str, _: &[u8]| None;
     let natives = NativeFunctions {
         lookup: &lookup,
+        parameters: &|_| Vec::new(),
         fold_string_call: &fold,
     };
     let unit = phera_compiler::compile_bytes_with_natives(source.as_bytes(), "test.php", &natives)
@@ -242,6 +243,7 @@ fn namespaced_direct_native_calls_are_guarded() {
     let fold = |_: &str, _: &[u8]| None;
     let natives = NativeFunctions {
         lookup: &lookup,
+        parameters: &|_| Vec::new(),
         fold_string_call: &fold,
     };
 

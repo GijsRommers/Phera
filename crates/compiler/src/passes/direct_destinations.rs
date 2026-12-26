@@ -456,6 +456,7 @@ mod tests {
                     }),
                     _ => None,
                 },
+                parameters: &|_| Vec::new(),
                 fold_string_call: &|_, _| None,
             },
         )

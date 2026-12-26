@@ -327,9 +327,13 @@ impl Tables<'_> {
                 });
         let areas = crate::passes::direct_calls::rewrite(
             &mut function,
-            &self.unit.symbols,
-            &self.callees,
-            self.native_functions,
+            &crate::passes::direct_calls::Names {
+                symbols: &self.unit.symbols,
+                names: &self.unit.names,
+                callees: &self.callees,
+                native_functions: self.native_functions,
+            },
+            &mut self.unit.constants,
         );
         crate::passes::optimize::optimize(&mut function);
         if let Some(areas) = areas
@@ -425,7 +429,11 @@ fn direct_callees(source: &ir::CompiledUnit) -> crate::passes::direct_calls::Dir
             let function = source.functions.get(index)?;
             let callee = crate::passes::direct_calls::DirectCallee {
                 function: FunctionId(index as u32),
-                parameters: function.parameters.len(),
+                parameters: function
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.name.clone())
+                    .collect(),
                 needs_general_call: function
                     .parameters
                     .iter()

@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{ConstId, Path, PathBase, PathId, Reg, Target, TypeId};
+use phera_extension_api::FunctionEntry;
 use phera_value::{ArrayKey, Value};
 
 use crate::calls::call_state::CallTarget;
@@ -58,28 +59,27 @@ impl Machine<'_> {
         }
         let first = call.sent as usize;
         let base = call.base() + first;
-        if base + count > self.registers.len()
+        // `max(...$numbers)`: a built-in function's window starts with room
+        // for its declared parameters, and a variadic one takes any number.
+        let native = match call.callee {
+            PreparedCallee::Native(id) => self.registry.function_at(id),
+            PreparedCallee::Constructed => return Step::Slow,
+            _ => None,
+        };
+        let room = self.registers.len().saturating_sub(base);
+        if (native.is_none() && room < count)
             || self
                 .registers
-                .window(base, count)
+                .window(base, count.min(room))
                 .iter()
                 .any(|x| x.is_some())
         {
             return Step::Slow;
         }
-        let native_params = match call.callee {
-            PreparedCallee::Native(id) => {
-                let Some(params) = self
-                    .registry
-                    .function_at(id)
-                    .and_then(|entry| entry.params.get(first..first + count))
-                else {
-                    return Step::Slow;
-                };
-                Some(params)
-            }
-            PreparedCallee::Constructed => return Step::Slow,
-            _ => None,
+        let takes = |entry: &FunctionEntry, index: usize| {
+            let last = entry.params.last().filter(|last| last.variadic);
+            let parameter = entry.params.get(index).or(last);
+            parameter.is_some_and(|parameter| !parameter.by_ref)
         };
         let accepts = |(offset, value): (usize, &Value)| {
             !value.is_reference()
@@ -87,8 +87,9 @@ impl Machine<'_> {
                     PreparedCallee::Php(function) => {
                         self.accepts_argument(function, first + offset, value)
                     }
-                    PreparedCallee::Native(_) => native_params
-                        .is_some_and(|params| !params[offset].by_ref && !params[offset].variadic),
+                    PreparedCallee::Native(_) => {
+                        native.is_some_and(|entry| takes(entry, first + offset))
+                    }
                     other => self.other_accepts(other, first + offset, value),
                 }
         };
@@ -103,6 +104,7 @@ impl Machine<'_> {
         }
         let array = array.clone();
         drop(borrowed);
+        self.registers.grow_to(base + count);
         let mut write = |(offset, value)| {
             self.registers
                 .put_empty(base + offset, crate::fast::duplicate(value));

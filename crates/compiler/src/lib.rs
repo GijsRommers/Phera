@@ -71,10 +71,21 @@ pub fn compile_bytes_with_natives_on_stack(
 /// `strlen($text)` and `extension_loaded('Core')`.
 pub struct NativeFunctions<'a> {
     pub lookup: &'a (dyn Fn(&str) -> Option<NativeFunction> + Sync),
+    /// The parameters of a function that arguments can be named after, for
+    /// `in_array($id, $ids, strict: true)`: all up to a variadic one.
+    pub parameters: &'a (dyn Fn(&str) -> Vec<NativeParameter> + Sync),
     pub fold_string_call: &'a StringCallEvaluator<'a>,
 }
 
 type StringCallEvaluator<'a> = dyn Fn(&str, &[u8]) -> Option<phera_bytecode::Constant> + Sync + 'a;
+
+/// A parameter of a built-in function.
+pub struct NativeParameter {
+    pub name: &'static str,
+    /// What the function gets when a named argument skips the parameter.
+    /// `None` when PHP requires an argument.
+    pub default: Option<phera_bytecode::Constant>,
+}
 
 /// Which call shape can bypass argument routing for an enabled function.
 #[derive(Clone, Copy)]

@@ -427,6 +427,7 @@ fn compile_unit_on_stack(
 ) -> Result<CompiledUnit, CompileError> {
     let natives = phera_compiler::NativeFunctions {
         lookup: &|name| phera_vm::native_function(registry, name),
+        parameters: &|name| phera_vm::native_parameters(registry, name),
         fold_string_call: &|name, argument| crate::constant_calls::fold(registry, name, argument),
     };
     match (mode, stack) {
