@@ -156,6 +156,22 @@ pub(super) fn parse_in_zone(
     timezone: Result<Option<ZoneKind>, NativeError>,
     format: Option<&[u8]>,
 ) -> Result<Result<Instant, FirstError>, NativeError> {
+    // A whole Unix timestamp already identifies the instant. PHP uses a
+    // fixed zero offset even when the caller supplied a named zone. Leave
+    // fractions, relative terms and inputs longer than a signed i64
+    // (including padding beyond 20 bytes) to the grammar.
+    if format.is_none()
+        && let Some(seconds) = input.strip_prefix(b"@")
+        && seconds.len() <= 20
+        && !seconds.starts_with(b"+")
+        && let Ok(text) = std::str::from_utf8(seconds)
+        && let Ok(timestamp) = text.parse::<i64>()
+    {
+        context.state().slot_or_default::<LastErrors>().0 = None;
+        drop(timezone?); // Still reject an uninitialized DateTimeZone.
+        return Ok(Ok(Instant::new(timestamp, 0, ZoneKind::Fixed(0))));
+    }
+
     // These complete inputs need neither relative-date state nor defaults
     // from today's local calendar. A successful parse still clears diagnostics.
     let now = format.is_none() && matches!(input, b"" | b"now");
@@ -163,12 +179,13 @@ pub(super) fn parse_in_zone(
     if now || complete.is_some() {
         context.state().slot_or_default::<LastErrors>().0 = None;
         let zone = timezone?.unwrap_or_else(|| ZoneKind::Identifier(zone::current(context)));
-        let (timestamp, micros) = if let Some((civil, micros)) = complete {
-            (zone.resolve(civil, None), micros)
+        let instant = if let Some((civil, micros)) = complete {
+            Instant::from_complete(civil, micros, zone)
         } else {
-            clock()
+            let (timestamp, micros) = clock();
+            Instant::new(timestamp, micros, zone)
         };
-        return Ok(Ok(Instant::new(timestamp, micros, zone)));
+        return Ok(Ok(instant));
     }
     let parsed = if let Some(format) = format {
         let parsed = parse_format::parse(format, input);

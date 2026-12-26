@@ -1,12 +1,15 @@
 //! At an overlap, `$date->modify('+1 day')` can retain the original side of the transition.
 
 use super::transition_list;
-use crate::{calendar::Civil, normalize, zone::Zone};
+use crate::zone::Zone;
 
-pub fn resolve(zone: &Zone, civil: Civil, daylight: Option<bool>) -> i64 {
-    let wall = normalize::timestamp(civil);
+pub fn resolve(zone: &Zone, wall: i64, daylight: Option<bool>) -> i64 {
     let current = zone.offset(wall);
     let current_offset = i64::from(current.seconds);
+    if current_offset == 0 && daylight.is_none() {
+        // The first guess is the instant we just looked up.
+        return wall;
+    }
     let guess = wall.wrapping_sub(current_offset);
     let mut actual_offset = i64::from(zone.offset(guess).seconds);
     let mut transition = None;
