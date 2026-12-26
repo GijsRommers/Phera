@@ -142,8 +142,8 @@ impl FrameFlags {
     /// its result goes to that built-in's next step (`calls::native_loops`).
     const NATIVE_LOOP: u16 = 1 << 5;
     /// Immutable callee fact proven on frame entry: non-top-level, untyped
-    /// return, and not a constructor — `leave_plain` can skip loading
-    /// `FunctionFacts` entirely when `!has_extras()`.
+    /// return, and not a constructor. A leaf whose result the caller returns
+    /// at once needs no other look at the caller (`calls::fast_leaf`).
     const FAST_RETURN: u16 = 1 << 6;
     /// The frame's called class is not the class that declares its method
     /// (`static::` after `Child::create()`): the call stack keeps it beside
@@ -313,8 +313,14 @@ impl Frame {
     /// it, and it is no constructor, whose result is its `$this`.
     #[inline(always)]
     pub(crate) fn returns_plainly(&self) -> bool {
+        const FUNCTION: u16 = 0;
+        const METHOD: u16 = (CallKind::Method as u16) << FrameFlags::KIND_SHIFT;
+        const CLOSURE: u16 = (CallKind::Closure as u16) << FrameFlags::KIND_SHIFT;
         let beside = FrameFlags::CALLBACK | FrameFlags::EXTRAS | FrameFlags::ITERATORS;
-        self.flags.0 & beside == 0 && self.kind() != CallKind::Constructor
+        matches!(
+            self.flags.0 & (beside | FrameFlags::KIND_MASK),
+            FUNCTION | METHOD | CLOSURE
+        )
     }
 
     /// Where the result of a frame that [`Self::returns_plainly`] goes.
