@@ -21,6 +21,15 @@ foreach (['UTC', 'Europe/Brussels', 'America/New_York', '+05:30'] as $name) {
         }
     }
 }
+// A half-hour gap, a skipped day, and an overlap whose later offset is zero.
+foreach ([
+    'Australia/Lord_Howe' => '2024-10-06 02:15:00.000007',
+    'Pacific/Apia' => '2011-12-30 12:34:56.789123',
+    'Europe/London' => '2024-10-27 01:30:00.123456',
+] as $name => $input) {
+    $date = DateTime::createFromFormat('Y-m-d H:i:s.u', $input, new DateTimeZone($name));
+    echo $date->format('Y-m-d H:i:s.u P T U'), "\n";
+}
 DateTime::createFromFormat('Y-m-d H:i:s', 'bad');
 new DateTime('now');
 var_dump(DateTime::getLastErrors());

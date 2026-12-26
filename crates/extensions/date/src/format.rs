@@ -138,18 +138,11 @@ impl<'a> DateFormat<'a> {
     }
 
     pub fn render(&self, format: &[u8]) -> Value {
-        // A single two-digit field fits directly in the PHP string.
-        let pair = match format {
-            b"m" => Some(self.civil.month),
-            b"d" => Some(self.civil.day),
-            b"H" => Some(self.civil.hour),
-            b"i" => Some(self.civil.minute),
-            b"s" => Some(self.civil.second),
-            _ => None,
-        };
-        if let Some(number) = pair {
-            return Value::from_bytes(&digit_pair(number as u8));
-        }
+        render_field(format, self.civil, self.microsecond)
+            .unwrap_or_else(|| self.render_pattern(format))
+    }
+
+    pub(crate) fn render_pattern(&self, format: &[u8]) -> Value {
         const CAPACITY: usize = 64;
         if format.len() <= CAPACITY
             && let Some(bytes) = self.render_bounded(format, &mut [0; CAPACITY])
@@ -164,15 +157,24 @@ impl<'a> DateFormat<'a> {
     pub(crate) fn render_into(&self, format: &[u8], output: &mut impl FormatOutput) {
         let mut bytes = format.iter();
         while let Some(&byte) = bytes.next() {
-            if byte == b'\\' {
+            // Separators and control bytes cannot be format directives.
+            if byte < b'A' {
+                output.push(byte);
+            } else if byte == b'\\' {
                 output.push(bytes.next().copied().unwrap_or(0));
             } else {
-                self.write_letter(output, byte);
+                self.write_letter(output, byte, &mut bytes);
             }
         }
     }
 
-    fn write_letter(&self, output: &mut impl FormatOutput, letter: u8) {
+    #[inline]
+    fn write_letter(
+        &self,
+        output: &mut impl FormatOutput,
+        letter: u8,
+        bytes: &mut std::slice::Iter<'_, u8>,
+    ) {
         let c = self.civil;
         let month = || MONTHS[(c.month - 1) as usize].as_bytes();
         let twelve_hour = || (c.hour + 11) % 12 + 1;
@@ -196,22 +198,32 @@ impl<'a> DateFormat<'a> {
             // timelib explicitly narrows the year to a C int for this letter.
             b'L' => output.push(b'0' + u8::from(leap(i64::from(c.year as i32)))),
             b'y' => signed(output, c.year % 100, 2),
-            b'Y' | b'X' | b'x' => write_year(output, c.year, letter),
+            b'Y' | b'X' | b'x' => {
+                write_year(output, c.year, letter);
+                // Fold contiguous, unescaped directives into a single write.
+                if let Some(tail) = bytes.as_slice().strip_prefix(b"-m-d") {
+                    write_month_day(output, c);
+                    *bytes = tail.iter();
+                }
+            }
             b'a' => output.extend_from_slice(if c.hour >= 12 { b"pm" } else { b"am" }),
             b'A' => output.extend_from_slice(if c.hour >= 12 { b"PM" } else { b"AM" }),
             b'B' => unsigned(output, self.beats() as u64, 3),
             b'g' => unsigned(output, twelve_hour() as u64, 0),
             b'h' => two_digits(output, twelve_hour() as u8),
             b'G' => unsigned(output, c.hour as u64, 0),
-            b'H' => two_digits(output, c.hour as u8),
+            b'H' => {
+                if let Some(tail) = bytes.as_slice().strip_prefix(b":i:s") {
+                    write_clock(output, c);
+                    *bytes = tail.iter();
+                } else {
+                    two_digits(output, c.hour as u8);
+                }
+            }
             b'i' => two_digits(output, c.minute as u8),
             b's' => two_digits(output, c.second as u8),
             b'u' if self.microsecond < 1_000_000 => {
-                let fraction = self.microsecond;
-                let [a, b] = digit_pair((fraction / 10_000) as u8);
-                let [c, d] = digit_pair((fraction / 100 % 100) as u8);
-                let [e, f] = digit_pair((fraction % 100) as u8);
-                output.extend_from_slice(&[a, b, c, d, e, f]);
+                output.extend_from_slice(&microseconds(self.microsecond));
             }
             b'u' => unsigned(output, u64::from(self.microsecond), 6),
             b'v' if self.microsecond < 1_000_000 => {
@@ -248,10 +260,7 @@ impl<'a> DateFormat<'a> {
             b'Z' => signed(output, i64::from(self.offset.seconds), 0),
             b'c' => {
                 write_composite_year(output, c.year);
-                output.push(b'-');
-                two_digits(output, c.month as u8);
-                output.push(b'-');
-                two_digits(output, c.day as u8);
+                write_month_day(output, c);
                 output.push(b'T');
                 write_clock(output, c);
                 write_offset(output, self.offset.seconds, true);
@@ -303,7 +312,7 @@ fn write_year(output: &mut impl FormatOutput, year: i64, letter: u8) {
     }
     let year = year.unsigned_abs();
     if year < 10_000 {
-        four_digits(output, year as u16);
+        output.extend_from_slice(&four_digits(year as u16));
     } else {
         unsigned(output, year, 0);
     }
@@ -312,10 +321,16 @@ fn write_year(output: &mut impl FormatOutput, year: i64, letter: u8) {
 fn write_composite_year(output: &mut impl FormatOutput, year: i64) {
     // c and r count the sign toward the four-character field width.
     if (0..10_000).contains(&year) {
-        four_digits(output, year as u16);
+        output.extend_from_slice(&four_digits(year as u16));
     } else {
         signed(output, year, 4);
     }
+}
+
+fn write_month_day(output: &mut impl FormatOutput, civil: Civil) {
+    let [m1, m2] = digit_pair(civil.month as u8);
+    let [d1, d2] = digit_pair(civil.day as u8);
+    output.extend_from_slice(&[b'-', m1, m2, b'-', d1, d2]);
 }
 
 fn write_clock(output: &mut impl FormatOutput, civil: Civil) {
@@ -356,18 +371,55 @@ pub(crate) fn write_fixed_zone(output: &mut impl FormatOutput, offset: i32) {
     }
 }
 
+/// A single numeric field needs neither a zone label nor a scratch buffer.
+/// Inline so object calls can load just the requested part of the civil time.
+#[inline]
+pub(crate) fn render_field(format: &[u8], civil: Civil, micros: u32) -> Option<Value> {
+    let pair = match format {
+        b"m" => civil.month,
+        b"d" => civil.day,
+        b"H" => civil.hour,
+        b"i" => civil.minute,
+        b"s" => civil.second,
+        b"Y" if (0..10_000).contains(&civil.year) => {
+            return Some(Value::from_bytes(&four_digits(civil.year as u16)));
+        }
+        b"u" if micros < 1_000_000 => return Some(Value::from_bytes(&microseconds(micros))),
+        _ => return None,
+    };
+    Some(Value::from_bytes(&digit_pair(pair as u8)))
+}
+
+fn microseconds(fraction: u32) -> [u8; 6] {
+    let [a, b] = digit_pair((fraction / 10_000) as u8);
+    let [c, d] = digit_pair((fraction / 100 % 100) as u8);
+    let [e, f] = digit_pair((fraction % 100) as u8);
+    [a, b, c, d, e, f]
+}
+
 fn two_digits(output: &mut impl FormatOutput, number: u8) {
     output.extend_from_slice(&digit_pair(number));
 }
 
-fn four_digits(output: &mut impl FormatOutput, number: u16) {
+fn four_digits(number: u16) -> [u8; 4] {
     let [a, b] = digit_pair((number / 100) as u8);
     let [c, d] = digit_pair((number % 100) as u8);
-    output.extend_from_slice(&[a, b, c, d]);
+    [a, b, c, d]
 }
 
 fn digit_pair(number: u8) -> [u8; 2] {
-    [b'0' + number / 10, b'0' + number % 10]
+    // Cover the entire byte domain so each pair takes a single indexed
+    // load. The calendar fields and fractional pairs are all below 100.
+    const PAIRS: [[u8; 2]; 256] = {
+        let mut pairs = [[0; 2]; 256];
+        let mut i = 0;
+        while i < pairs.len() {
+            pairs[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
+            i += 1;
+        }
+        pairs
+    };
+    PAIRS[usize::from(number)]
 }
 
 fn signed(output: &mut impl FormatOutput, number: i64, mut width: usize) {

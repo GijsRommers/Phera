@@ -5,7 +5,7 @@ use crate::{
     ZoneKind,
     calendar::{Civil, month_days},
     classes::Instant,
-    format::DateFormat,
+    format::{DateFormat, render_field},
     parse, resolve,
     zone::Zone,
 };
@@ -73,7 +73,9 @@ pub fn gmdate(format: &[u8], timestamp: i64) -> Value {
 }
 
 pub fn datetime_format(object: &Object, format: &[u8]) -> NativeResult {
-    Ok(Instant::borrow(object)?.format().render(format))
+    let date = Instant::borrow(object)?;
+    Ok(render_field(format, date.civil(), date.micros as u32)
+        .unwrap_or_else(|| date.format().render_pattern(format)))
 }
 
 pub fn timestamp(object: &Object) -> Result<i64, NativeError> {

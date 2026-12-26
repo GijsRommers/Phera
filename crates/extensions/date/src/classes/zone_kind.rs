@@ -98,11 +98,15 @@ impl ZoneKind {
     }
 
     pub fn resolve(&self, civil: Civil, daylight: Option<bool>) -> i64 {
+        self.resolve_wall(crate::normalize::timestamp(civil), daylight)
+    }
+
+    pub(super) fn resolve_wall(&self, wall: i64, daylight: Option<bool>) -> i64 {
         let seconds = match self {
-            Self::Identifier(zone) => return super::wall_time::resolve(zone, civil, daylight),
+            Self::Identifier(zone) => return super::wall_time::resolve(zone, wall, daylight),
             Self::Fixed(seconds) => *seconds,
             Self::Abbreviation(offset) => offset.seconds,
         };
-        crate::normalize::timestamp(civil).wrapping_sub(i64::from(seconds))
+        wall.wrapping_sub(i64::from(seconds))
     }
 }

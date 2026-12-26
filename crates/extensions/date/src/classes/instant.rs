@@ -49,11 +49,37 @@ impl From<Civil> for CivilFields {
 impl Instant {
     pub fn new(timestamp: i64, micros: i64, zone: ZoneKind) -> Self {
         let offset = zone.local_offset(timestamp);
+        let civil = local_civil(timestamp, offset.seconds);
+        Self::with_fields(timestamp, micros, zone, offset, civil)
+    }
+
+    /// The parser already validated every field and the four-digit year
+    /// keeps the wall timestamp well within i64. Only a gap can move it.
+    pub(super) fn from_complete(civil: Civil, micros: i64, zone: ZoneKind) -> Self {
+        let wall = civil.timestamp() as i64;
+        let timestamp = zone.resolve_wall(wall, None);
+        let offset = zone.local_offset(timestamp);
+        let local = timestamp.wrapping_add(i64::from(offset.seconds));
+        let civil = if local == wall {
+            civil
+        } else {
+            Civil::from_timestamp(local)
+        };
+        Self::with_fields(timestamp, micros, zone, offset, civil)
+    }
+
+    fn with_fields(
+        timestamp: i64,
+        micros: i64,
+        zone: ZoneKind,
+        offset: Offset,
+        civil: Civil,
+    ) -> Self {
         Self {
             timestamp,
             micros,
             zone,
-            civil: local_civil(timestamp, offset.seconds).into(),
+            civil: civil.into(),
             offset,
             immutable: false,
             wall_override: false,
