@@ -1119,7 +1119,9 @@ fn write_response<'a>(
             );
             if omit_body || body_bytes.is_empty() {
                 PreparedWrite::Single(stream, out)
-            } else if out.len() + body_bytes.len() <= 64 * 1024 {
+            } else if out.len() + body_bytes.len() <= SCRATCH_CAP {
+                // Keep one write for replies that fit the normal scratch buffer.
+                // Larger replies can use the owned body directly via writev.
                 out.extend_from_slice(&body_bytes);
                 PreparedWrite::Single(stream, out)
             } else {
