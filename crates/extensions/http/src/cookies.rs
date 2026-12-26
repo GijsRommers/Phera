@@ -263,8 +263,8 @@ async fn write_cookie(
         }
     }
     options.append_to(&mut line);
-    let line = line.trim_ascii_end();
-    if !valid_header_line(context, line) {
+    line.truncate(line.trim_ascii_end().len());
+    if !valid_header_line(context, &line) {
         return Ok(Value::Bool(false));
     }
     context
