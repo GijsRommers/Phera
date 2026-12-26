@@ -4,6 +4,8 @@
 //! foreach ($aggregate as $key => $value) { /* getIterator() first */ }
 //! ```
 
+mod declared;
+
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -58,20 +60,28 @@ impl Traversal for Cursor {
         operation: IteratorStep,
     ) -> StepFuture<'a> {
         match self {
-            Self::Php(object, _) => StepFuture::Pending(context.call_protocol_method(
-                object.clone(),
-                match operation {
-                    IteratorStep::Rewind => "rewind",
-                    IteratorStep::Advance => "next",
-                    IteratorStep::Valid => "valid",
-                    IteratorStep::Current => "current",
-                    IteratorStep::Key => "key",
-                },
-                Vec::new(),
-            )),
+            Self::Php(object, _) => php_step(context, object, operation),
             Self::Native(iterator) => step_native_cursor(iterator.as_mut(), context, operation),
         }
     }
+}
+
+fn php_step<'a>(
+    context: &'a mut dyn Context,
+    object: &Rc<Object>,
+    operation: IteratorStep,
+) -> StepFuture<'a> {
+    StepFuture::Pending(context.call_protocol_method(
+        object.clone(),
+        match operation {
+            IteratorStep::Rewind => "rewind",
+            IteratorStep::Advance => "next",
+            IteratorStep::Valid => "valid",
+            IteratorStep::Current => "current",
+            IteratorStep::Key => "key",
+        },
+        Vec::new(),
+    ))
 }
 
 pub(crate) fn step_native_cursor<'a>(
@@ -139,6 +149,9 @@ impl Vm {
             if class.operations.has(ClassOperations::ITERATOR) {
                 if by_reference {
                     return Err(reference_error());
+                }
+                if let Some(cursor) = declared::Declared::link(self, &class, &object) {
+                    return Ok(Box::new(cursor));
                 }
                 let advance = class
                     .hooks
