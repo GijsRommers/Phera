@@ -198,8 +198,10 @@ impl Vm {
         Ok((left, self.warn_missing_operand(rhs).await?))
     }
 
-    /// The error of an operator whose warning's handler threw first. PHP does
-    /// not name unsupported operands while an exception is on its way.
+    /// The error of an instruction whose warning's handler threw first. PHP
+    /// does not name unsupported operands, nor a value that a property's type
+    /// refuses, while an exception is on its way: `$o->count = $undefined`
+    /// only throws what the handler threw.
     #[cold]
     pub(crate) fn chain_after_handler(
         &mut self,
@@ -208,7 +210,9 @@ impl Vm {
     ) -> NativeError {
         match &error {
             NativeError::Throw { message, .. }
-                if message.starts_with("Unsupported operand types") =>
+                if message.starts_with("Unsupported operand types")
+                    || (message.starts_with("Cannot assign ")
+                        && message.contains(" to property ")) =>
             {
                 thrown
             }
