@@ -42,6 +42,7 @@ const TABLE_HAS_MAGIC_SET: u16 = 1 << 5;
 const TABLE_ALLOWS_DYNAMIC_WRITE: u16 = 1 << 6;
 const TABLE_ALLOWS_DYNAMIC_READ: u16 = 1 << 7;
 const TABLE_PLAIN: u16 = 1 << 8;
+const TABLE_HAS_HIDDEN: u16 = 1 << 9;
 
 const SHADOW_BIT: u16 = 1 << 15;
 const UNMAPPED_SLOT: u16 = u16::MAX;
@@ -246,6 +247,13 @@ impl PropertyTable {
         }
         if !class.static_properties.is_empty() {
             table_flags |= TABLE_HAS_STATICS;
+        }
+        if class
+            .defaults
+            .iter()
+            .any(|property| property.visibility != Visibility::Public)
+        {
+            table_flags |= TABLE_HAS_HIDDEN;
         }
         if class.kind != ClassKind::Trait
             && table_flags & (TABLE_HAS_NATIVE_PROPS | TABLE_HAS_STATICS) == 0
@@ -543,6 +551,14 @@ impl PropertyTable {
             slot: Some(property.slot).filter(|slot| *slot != PropSite::UNDECLARED)?,
             type_mask: property.type_mask,
         })
+    }
+
+    /// Whether a property is protected or private. Objects store those under
+    /// another key than their name (`"\0*\0name"`), so a name that an object
+    /// has no slot for can still be declared.
+    #[inline(always)]
+    pub(crate) fn has_hidden(&self) -> bool {
+        self.table_flags & TABLE_HAS_HIDDEN != 0
     }
 
     /// O(1) lookup of a declared property's [`PackedProp`] by its declaration

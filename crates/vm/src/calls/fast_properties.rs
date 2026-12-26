@@ -1110,11 +1110,14 @@ impl Machine<'_> {
         {
             site.scope_flags |= PropSite::PROP_DIRECT_ASSIGN;
         }
-        // `$this->name` in a method that several classes inherit.
+        // `$this->name` in a method that several classes inherit. Only in a
+        // method is `$this` sure to be an object of the scope's class: a
+        // closure can be bound to one of any class, for any scope.
         if matches!(path_body.base, PathBase::This { .. })
             && site.scope_flags & (PropSite::PROP_READABLE | PropSite::PROP_WRITABLE) != 0
             && table.is_plain()
             && let Some(scope) = scope
+            && facts.class() == Some(scope)
         {
             let declared = self.classes.class(scope).property_table();
             let key = self.code.unit_prop_key(function, *name);

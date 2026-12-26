@@ -101,7 +101,12 @@ impl Running<'_> {
             Some(layout) => Some(layout.slot(&key)),
             None => class.defaults.is_empty().then_some(None),
         })??;
-        let Some(slot) = declared else {
+        let hidden = || {
+            table
+                .has_hidden()
+                .then(|| hidden_slot(class, key.as_str_bytes()?))?
+        };
+        let Some(slot) = declared.or_else(hidden) else {
             return Some((
                 object,
                 Named::Undeclared {
@@ -267,4 +272,14 @@ impl Machine<'_> {
             None => self.value_step::<GUARDED>(instruction, position),
         }
     }
+}
+
+/// The slot of the protected or private property `name` of `class`. Of two
+/// with that name, the first one: the caller checks which one its scope means.
+#[inline(never)]
+fn hidden_slot(class: &Class, name: &[u8]) -> Option<usize> {
+    class
+        .defaults
+        .iter()
+        .position(|property| property.name.as_bytes() == name)
 }
