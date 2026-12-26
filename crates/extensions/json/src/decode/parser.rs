@@ -17,26 +17,10 @@ use std::borrow::Cow;
 /// Turns the members of a JSON object into a PHP object. The parser does
 /// not know how objects are made: the caller passes this in.
 pub(super) type ObjectFactory<'a> = &'a mut dyn FnMut(PhpArray) -> Value;
-/// What an open container expects next.
-enum State {
-    /// The first entry, or the closing bracket of an empty container.
-    First,
-    /// An array entry, after a comma.
-    Value,
-    /// An object key, after a comma.
-    Key,
-    /// The colon after a key.
-    Colon,
-    /// The value after a colon.
-    Member,
-    /// A comma, or the closing bracket.
-    Comma,
-}
 
 /// An open container.
 struct Frame {
     container: Container,
-    state: State,
     values: Option<Members>,
 }
 
@@ -56,81 +40,71 @@ pub(super) fn parse(
 ) -> Result<Value, Error> {
     let mut scanner = Scanner::new(bytes, flags, factory.is_some());
     let mut frames: Vec<Frame> = Vec::new();
-    let mut root = None;
+    // Only a nested value needs a continuation. Read each key and its
+    // colon together, then finish as many containers as the value closes.
     loop {
-        let token = scanner.next()?;
-        if frames.is_empty() && root.is_some() {
-            return if matches!(token, Token::End) {
-                root.ok_or(Error::Syntax)
-            } else {
-                Err(Error::Syntax)
-            };
-        }
-        let token = if let Some(frame) = frames.last_mut() {
-            let Some(token) = frame.advance(token, flags)? else {
-                continue;
-            };
-            token
-        } else {
-            token
-        };
-
-        match token {
+        let mut value = match scanner.next()? {
             Token::Open(container) => {
                 if frames.len().saturating_add(1) >= depth {
                     return Err(Error::Depth);
                 }
-                frames.push(Frame {
+                let mut frame = Frame {
                     container,
-                    state: State::First,
                     values: factory.is_some().then(Members::default),
-                });
-            }
-            Token::Close(container) => {
-                let frame = frames.pop().ok_or(Error::Syntax)?;
-                if container != frame.container {
-                    return Err(Error::State);
-                }
-                let value = match (frame.values, &mut factory) {
-                    (Some(members), Some(factory))
-                        if container == Container::Object && !flags.associative =>
-                    {
-                        factory(members.entries)
-                    }
-                    (Some(members), _) => Value::from(members.entries),
-                    (None, _) => Value::Null,
                 };
-                accept(&mut frames, &mut root, value, flags)?;
+                if scanner.closed(container)? {
+                    frame.finish(&mut factory, flags)
+                } else {
+                    frame.begin_entry(&mut scanner, flags)?;
+                    frames.push(frame);
+                    continue;
+                }
             }
-            Token::String(string) => {
-                accept(
-                    &mut frames,
-                    &mut root,
-                    match string {
-                        Some(Cow::Borrowed(bytes)) => Value::from(bytes),
-                        Some(Cow::Owned(bytes)) => Value::from(bytes),
-                        None => Value::Null,
-                    },
-                    flags,
-                )?;
+            Token::Value(value) => value,
+        };
+        loop {
+            let Some(frame) = frames.last_mut() else {
+                scanner.end()?;
+                return Ok(value);
+            };
+            frame.accept(value, flags)?;
+            if scanner.consume(b',') {
+                frame.begin_entry(&mut scanner, flags)?;
+                break;
             }
-            Token::Value(value) => accept(&mut frames, &mut root, value, flags)?,
-            _ => return Err(Error::Syntax),
+            if !scanner.closed(frame.container)? {
+                return Err(scanner.unexpected());
+            }
+            value = frames
+                .pop()
+                .ok_or(Error::Syntax)?
+                .finish(&mut factory, flags);
         }
     }
 }
 
-/// Adds a finished value to the open container, or makes it the document.
-fn accept(
-    frames: &mut [Frame],
-    root: &mut Option<Value>,
-    value: Value,
-    flags: DecodeFlags,
-) -> Result<(), Error> {
-    if let Some(frame) = frames.last_mut() {
-        if let Some(members) = &mut frame.values {
-            if frame.container == Container::Object {
-                let key = members.key.take().ok_or(Error::Syntax)?;
+impl Frame {
+    fn begin_entry(&mut self, scanner: &mut Scanner<'_>, flags: DecodeFlags) -> Result<(), Error> {
+        if self.container == Container::Object
+            && let (Some(members), Some(name)) = (&mut self.values, scanner.member_name()?)
+        {
+            let name = match name {
+                Cow::Borrowed(bytes) => bytes.into(),
+                Cow::Owned(bytes) => bytes.into(),
+            };
+            members.key = Some(if flags.associative {
+                ArrayKey::from_string(name)
+            } else {
+                ArrayKey::String(name)
+            });
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self, value: Value, flags: DecodeFlags) -> Result<(), Error> {
+        if let Some(members) = &mut self.values {
+            if let Some(key) = members.key.take() {
+                // Check after the value so its errors take precedence.
                 if !flags.associative
                     && key
                         .as_str_bytes()
@@ -143,68 +117,18 @@ fn accept(
                 members.entries.push(value).map_err(|_| Error::Syntax)?;
             }
         }
-        frame.state = State::Comma;
-    } else {
-        *root = Some(value);
+        Ok(())
     }
-    Ok(())
-}
 
-impl Frame {
-    /// Takes the token if it is a comma, colon or key, which only move the
-    /// state on; returns it if it is for the parser (a value, an opening or
-    /// a closing bracket); fails if it does not belong here.
-    fn advance<'a>(
-        &mut self,
-        token: Token<'a>,
-        flags: DecodeFlags,
-    ) -> Result<Option<Token<'a>>, Error> {
-        match self.state {
-            State::First if matches!(token, Token::Close(_)) => {}
-            State::Comma => match token {
-                Token::Comma => {
-                    self.state = if self.container == Container::Object {
-                        State::Key
-                    } else {
-                        State::Value
-                    };
-                    return Ok(None);
-                }
-                Token::Close(_) => {}
-                _ => return Err(Error::Syntax),
-            },
-            State::Colon => {
-                if !matches!(token, Token::Colon) {
-                    return Err(Error::Syntax);
-                }
-                self.state = State::Member;
-                return Ok(None);
+    fn finish(self, factory: &mut Option<ObjectFactory<'_>>, flags: DecodeFlags) -> Value {
+        match (self.values, factory) {
+            (Some(members), Some(factory))
+                if self.container == Container::Object && !flags.associative =>
+            {
+                factory(members.entries)
             }
-            State::Key | State::First if self.container == Container::Object => {
-                let Token::String(name) = token else {
-                    return Err(Error::Syntax);
-                };
-                if let (Some(members), Some(name)) = (&mut self.values, name) {
-                    let name = match name {
-                        Cow::Borrowed(bytes) => bytes.into(),
-                        Cow::Owned(bytes) => bytes.into(),
-                    };
-                    members.key = Some(if flags.associative {
-                        ArrayKey::from_string(name)
-                    } else {
-                        ArrayKey::String(name)
-                    });
-                }
-                self.state = State::Colon;
-                return Ok(None);
-            }
-            State::Value | State::Member | State::First => {
-                if matches!(token, Token::Close(_)) {
-                    return Err(Error::Syntax);
-                }
-            }
-            State::Key => return Err(Error::Syntax),
+            (Some(members), _) => Value::from(members.entries),
+            (None, _) => Value::Null,
         }
-        Ok(Some(token))
     }
 }

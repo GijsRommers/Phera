@@ -108,6 +108,27 @@ pub fn extra_cases(matrix: &mut Matrix) {
             matrix.case("json_validate", vec![Value::from(input), Value::Int(depth)]);
         }
     }
+    // A closer can end an empty or complete container, never a trailing
+    // comma. Lexical errors still win where a separator was expected.
+    for document in [
+        &b"[ 1 , 2 , {} , [ ] ]"[..],
+        br#"{"a":[{},[]],"b":42,"a":2}"#,
+        b"[1}",
+        br#"{"x":1]"#,
+        b"[1,}",
+        br#"{"x":1,]"#,
+        b"{\"a\"\x01}",
+        b"{\"a\"\xff}",
+        b"[1\xff]",
+        br#"[1"\ud800"]"#,
+        br#"[{}] "\udc00""#,
+    ] {
+        matrix.case(
+            "json_decode",
+            vec![Value::from(document), Value::Bool(true)],
+        );
+        matrix.case("json_validate", vec![Value::from(document)]);
+    }
     for flags in [-1, 1, 2, 3, 1048576, 2097152, 4194304] {
         matrix.case(
             "json_validate",
