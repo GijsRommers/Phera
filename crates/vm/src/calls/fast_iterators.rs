@@ -8,7 +8,7 @@
 //! ```
 //!
 //! `IterNext` pushes the frame of one method at a time. The frame returns to
-//! that `IterNext`, which finds the result in the loop's spare register and
+//! that `IterNext`, which finds the result in the loop's temporary and
 //! goes on with the next method (see [`crate::iterator_objects`]). An
 //! exception, a backtrace and a suspended fiber find an ordinary call.
 
@@ -19,7 +19,7 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::{Frame, IteratorState, Walked};
 use crate::calls::prepared_call::CallKind;
 use crate::code_table::FunctionIndex;
-use crate::iterator_objects::{IteratorLoop, IteratorMethod, Round, Stage, result_register};
+use crate::iterator_objects::{IteratorLoop, IteratorMethod, Round, Stage};
 
 impl Machine<'_> {
     /// `IterStart` of an object whose iterator methods are PHP code. It
@@ -89,8 +89,7 @@ impl Machine<'_> {
             Stage::Opens => Round::Open,
             Stage::Ready => Round::Element,
             Stage::Awaits(method) => {
-                let result = result_register(self.code.facts(position.frame.function).registers);
-                let answer = self.registers.take(base + result.index());
+                let answer = self.registers.take(base + Reg(iterator.0).index());
                 let round = walk.answer(method, answer, key.is_some());
                 if GUARDED && self.ids.has_doomed() {
                     // The destructor of a result that nothing else held runs
@@ -126,9 +125,20 @@ impl Machine<'_> {
                     walk.stage = Stage::Calls(method);
                     return Step::Slow;
                 };
+                // IterInit allocates a temporary for the iterator ID. The
+                // compiler can trim it from the window, since array loops
+                // never store a value there. Only borrow an empty temporary.
+                let result = Reg(iterator.0);
+                let caller = self.code.function(position.frame.function);
+                if result.0 >= caller.registers
+                    || result.index() < caller.locals.len()
+                    || !matches!(self.registers.stored_at(base + result.index()), Some(None))
+                {
+                    walk.stage = Stage::Calls(method);
+                    return Step::Slow;
+                }
                 walk.stage = Stage::Awaits(method);
                 let object = walk.object.clone();
-                let result = result_register(self.code.facts(position.frame.function).registers);
                 self.enter_iterator_method(position, callee, object, result)
             }
             Round::Element => {

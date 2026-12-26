@@ -9,8 +9,8 @@
 //! The instructions of such a loop do one step at a time, and this module
 //! says which step comes next. A step is a method whose result the loop
 //! waits for. The interpreter loop calls it as it calls any other method
-//! (`calls::fast_iterators`): the frame's result goes to the loop's spare
-//! register, and its return runs the same `IterNext` again, which goes on
+//! (`calls::fast_iterators`): the frame's result goes to the loop's
+//! temporary, and its return runs the same `IterNext` again, which goes on
 //! from the [`Stage`] it left. So nothing waits on the Rust stack while a
 //! method runs, and any step can also be the VM's ([`Vm::next_iterated`]).
 
@@ -136,8 +136,8 @@ pub(crate) enum Stage {
     Body,
     /// This method is to be called.
     Calls(IteratorMethod),
-    /// This method runs, or has returned: its result is in the loop's spare
-    /// register.
+    /// This method runs, or has returned: its result is in the loop's
+    /// temporary.
     Awaits(IteratorMethod),
     /// `getIterator()` has returned: [`IteratorLoop::value`] is to be opened.
     Opens,
@@ -277,14 +277,6 @@ pub(crate) fn is_aggregate(object: &Object) -> bool {
         .is_some_and(|class| class.operations.has(ClassOperations::AGGREGATE))
 }
 
-/// The register in which a frame of `function` gets the results of iterator
-/// methods: the last one, which the compiler leaves unused between two
-/// instructions of a function with a `foreach` by value.
-#[inline(always)]
-pub(crate) fn result_register(registers: u16) -> Reg {
-    Reg(registers - 1)
-}
-
 impl Vm {
     /// `IterNext` of a loop over an object with PHP iterator methods, from
     /// wherever the interpreter loop left it. `false` for any other loop.
@@ -295,49 +287,42 @@ impl Vm {
         destination: Reg,
         end: Target,
     ) -> Result<bool, NativeError> {
+        let stage = match self.iterator_loop(iterator) {
+            Some(walk) => walk.stage,
+            None => return Ok(false),
+        };
+        let mut round = match stage {
+            Stage::Body => Round::Call(IteratorMethod::Next),
+            Stage::Calls(method) => Round::Call(method),
+            Stage::Opens => Round::Open,
+            Stage::Ready => Round::Element,
+            Stage::Awaits(method) => {
+                let answer = self.take_local(Reg(iterator.0));
+                self.required_loop(iterator)?
+                    .answer(method, answer, key.is_some())
+            }
+        };
         loop {
-            let Some(result) = self
-                .current()
-                .map(|frame| result_register(frame.function().registers))
-            else {
-                return Err(internal_error!("foreach without a frame"));
-            };
-            let stage = match self.iterator_loop(iterator) {
-                Some(walk) => walk.stage,
-                None => return Ok(false),
-            };
-            let round = match stage {
-                Stage::Body => Round::Call(IteratorMethod::Next),
-                Stage::Calls(method) => Round::Call(method),
-                Stage::Opens => Round::Open,
-                Stage::Ready => Round::Element,
-                Stage::Awaits(method) => {
-                    let answer = self.take_local(result);
-                    let walk = self.required_loop(iterator)?;
-                    let round = walk.answer(method, answer, key.is_some());
-                    walk.stage = round.pending();
-                    if self.destructors_due() {
-                        // A result that nothing else held. Its destructor
-                        // runs now, then this instruction again.
-                        if round == Round::End {
-                            self.jump(end)?;
-                        } else {
-                            self.repeat_instruction();
-                        }
-                        return Ok(true);
-                    }
-                    round
+            if self.destructors_due() {
+                // A result that nothing else held. Its destructor runs now,
+                // then this instruction continues with the next operation.
+                self.required_loop(iterator)?.stage = round.pending();
+                if round == Round::End {
+                    self.jump(end)?;
+                } else {
+                    self.repeat_instruction();
                 }
-            };
+                return Ok(true);
+            }
             match round {
                 Round::Call(method) => {
-                    let walk = self.required_loop(iterator)?;
-                    walk.stage = Stage::Awaits(method);
-                    let object = walk.object.clone();
+                    let object = self.required_loop(iterator)?.object.clone();
                     let answer = self
                         .call_protocol_method(object, method.name(), Vec::new())
                         .await?;
-                    self.set(result, answer);
+                    round = self
+                        .required_loop(iterator)?
+                        .answer(method, answer, key.is_some());
                 }
                 Round::Open => {
                     // `getIterator()` answers what a native cursor walks, or

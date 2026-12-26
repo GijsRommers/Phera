@@ -386,16 +386,6 @@ impl Tables<'_> {
                     needed = needed.max(reg.index() + 1);
                 }
             }
-            // The methods of an `Iterator` return to the `foreach` that calls
-            // them, into the last register, which no other instruction may
-            // use then (`phera_vm::iterator_objects`).
-            if function
-                .instructions
-                .iter()
-                .any(|op| matches!(op, Instruction::IterStart { .. }))
-            {
-                needed += 1;
-            }
             if let Ok(needed) = u16::try_from(needed)
                 && needed < function.registers
             {
