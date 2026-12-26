@@ -141,6 +141,36 @@ fn clear(object: &Object) -> Result<(), NativeError> {
     })
 }
 
+/// The first row came through rewind and fetch. Keep all wrapper caches
+/// in sync even for a value-only loop, since the body may inspect them.
+fn advance_entry(object: &Object, depth: u8) -> Option<(Value, Value)> {
+    update(object, |state| {
+        let position = state.position.saturating_add(1);
+        // next() still advances the inner iterator when reaching the
+        // limit. Decline before moving anything so that it does this once.
+        if state.limit.is_some_and(|limit| limit.beyond(position)) {
+            return None;
+        }
+        // Clearing the cached row may release a destructor before next().
+        let releases = |value: &Value| {
+            matches!(
+                value,
+                Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_)
+            )
+        };
+        if releases(state.value.as_ref()?) || releases(&state.key) {
+            return None;
+        }
+        let (value, key) = state.cursor.as_mut()?.advance_entry(true, depth)?;
+        let key = key.unwrap_or(Value::Null);
+        state.position = position;
+        state.value = Some(value.clone());
+        state.key = key.clone();
+        Some((value, key))
+    })
+    .ok()?
+}
+
 async fn fetch(context: &mut dyn Context, object: &Object) -> Result<bool, NativeError> {
     clear(object)?;
     if !phera_extension_api::value::to_bool(&step(context, object, IteratorStep::Valid).await?) {

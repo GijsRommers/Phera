@@ -8,14 +8,14 @@ use std::rc::Rc;
 
 use phera_extension_api::{
     Context, NativeError, NativeIterator, NativeResult,
-    traversal::{IteratorStep, StepFuture, Traversal, TraversalResult},
+    traversal::{AdvanceEntry, IteratorStep, StepFuture, Traversal, TraversalResult},
 };
 use phera_value::{Object, Value};
 
 use crate::{Vm, classes::operations::ClassOperations};
 
 enum Cursor {
-    Php(Rc<Object>),
+    Php(Rc<Object>, Option<AdvanceEntry>),
     Native(Box<dyn NativeIterator>),
 }
 
@@ -23,7 +23,19 @@ impl Traversal for Cursor {
     fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
         match self {
             Self::Native(iterator) => iterator.next_entry(with_key),
-            Self::Php(_) => None,
+            Self::Php(..) => None,
+        }
+    }
+
+    fn advance_entry(&mut self, with_key: bool, depth: u8) -> Option<(Value, Option<Value>)> {
+        match self {
+            Self::Native(iterator) => iterator.next_entry(with_key),
+            // Leave deeply nested stacks to the ordinary VM call path.
+            Self::Php(object, Some(advance)) if depth < 8 => {
+                let (value, key) = advance(object, depth + 1)?;
+                Some((value, with_key.then_some(key)))
+            }
+            Self::Php(..) => None,
         }
     }
 
@@ -46,7 +58,7 @@ impl Traversal for Cursor {
         operation: IteratorStep,
     ) -> StepFuture<'a> {
         match self {
-            Self::Php(object) => StepFuture::Pending(context.call_protocol_method(
+            Self::Php(object, _) => StepFuture::Pending(context.call_protocol_method(
                 object.clone(),
                 match operation {
                     IteratorStep::Rewind => "rewind",
@@ -128,7 +140,11 @@ impl Vm {
                 if by_reference {
                     return Err(reference_error());
                 }
-                return Ok(Box::new(Cursor::Php(object)));
+                let advance = class
+                    .hooks
+                    .as_ref()
+                    .and_then(|hooks| hooks.iterator_advance);
+                return Ok(Box::new(Cursor::Php(object, advance)));
             }
             let invalid = || {
                 NativeError::throw(
