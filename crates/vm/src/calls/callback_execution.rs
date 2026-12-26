@@ -7,6 +7,7 @@ use phera_value::stack;
 use crate::Vm;
 use crate::calls::call_execution::CallEntry;
 use crate::calls::call_state::Callee;
+use crate::calls::call_view::CallView;
 use crate::calls::callback_binding::ArgumentOrigin;
 use crate::destructors::is_thrown;
 use crate::exceptions::Thrown;
@@ -49,6 +50,13 @@ impl Vm {
         let depth = self.call_stack.call_depth();
         let routed = self.prepare_call(callee).and_then(|()| {
             for (index, value) in arguments.into_iter().enumerate() {
+                let value = if value.is_reference() {
+                    CallView::top(&self.code, &self.call_stack)?
+                        .parameters()
+                        .callback_argument(index, value)
+                } else {
+                    value
+                };
                 self.store_sent_value(index, value)?;
             }
             Ok(())

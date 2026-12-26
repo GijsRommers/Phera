@@ -59,6 +59,8 @@ impl LoopArguments {
 pub(crate) enum LoopTurn {
     /// The callback returned this, and the built-in has not seen it yet.
     Returned(Value),
+    /// The comparison has an answer, but its warning handler runs first.
+    ResumeSort,
     /// The next callback gets these.
     Call(LoopArguments),
     /// The built-in is done, and its state holds the result.

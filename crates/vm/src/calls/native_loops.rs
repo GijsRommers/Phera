@@ -587,6 +587,15 @@ impl Vm {
     pub(super) fn take_loop_turn(&mut self, turn: LoopTurn) -> Result<(), NativeError> {
         match turn {
             LoopTurn::Returned(value) => self.resume_native_loop(value),
+            LoopTurn::ResumeSort => {
+                let state = self
+                    .call_stack
+                    .native_loops
+                    .last_mut()
+                    .ok_or_else(|| internal_error!("native loop sort"))?;
+                let turn = state.arguments();
+                self.take_loop_turn(turn.into())
+            }
             LoopTurn::Call(arguments) => self.enter_loop_callback(arguments),
             LoopTurn::Finished => self.finish_native_loop(),
             LoopTurn::Failed(error) => Err(self.fail_native_loop(error)),
@@ -611,11 +620,20 @@ impl Vm {
         // sort needs the whole VM.
         let turn = if let Some(mut sort) = state.sort.take() {
             let again = sort.answered(&value.deref().clone(), self);
-            let turn = next_comparison(&mut sort, again);
-            if let Some(state) = self.call_stack.native_loops.last_mut() {
-                state.sort = Some(sort);
+            let state = self
+                .call_stack
+                .native_loops
+                .last_mut()
+                .ok_or_else(|| internal_error!("native loop sort"))?;
+            let sort = state.sort.insert(sort);
+            // Polling can finish the sort and replace the caller's array.
+            // A warning handler must see the original, and if it throws,
+            // abandon() must still have a pending comparison to finish.
+            if again.is_none() && self.error_handlers.pending.len() > queued {
+                self.delay_native_loop(LoopTurn::ResumeSort);
+                return Ok(());
             }
-            turn
+            next_comparison(sort, again)
         } else {
             let nan = matches!(state.kind, Kind::Filter(_) | Kind::Search(_)) && is_nan(&value);
             let turn = state.advance(value, &mut self.state);
