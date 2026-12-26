@@ -2,7 +2,7 @@
 
 use phera_bytecode::{Reg, TypeMask};
 use phera_extension_api::NativeError;
-use phera_value::{ObjectIds, PhpArray, Value};
+use phera_value::{ObjectIds, Value};
 
 use crate::Vm;
 use crate::calls::prepared_call::CallKind;
@@ -352,13 +352,32 @@ impl Registers {
     /// Puts argument lists at the end of the window that is about to be
     /// released: PHP lets go of those after the function's variables and
     /// before `$this` ([`super::frame_extras::FrameExtras::take_outliving`]).
+    /// The window starts at `start`.
     #[inline]
-    pub(crate) fn keep_past_locals(&mut self, lists: [Option<std::rc::Rc<PhpArray>>; 2]) {
-        for collected in lists.into_iter().flatten() {
-            let end = self.top;
-            self.grow_to(end + 1);
-            self.put_empty(end, Value::Array(collected));
+    pub(crate) fn keep_past_locals(&mut self, start: usize, kept: super::frame_extras::Outliving) {
+        if let Some(collected) = kept.variadic {
+            self.append(Value::Array(collected));
         }
+        let Some(invoked) = kept.invoked else {
+            return;
+        };
+        if invoked.bound {
+            // The copy of the closure and its `$this` are of its own frame.
+            for own in [start + 1, start] {
+                if let Some(value) = self.take_defined(own) {
+                    self.append(value);
+                }
+            }
+        }
+        self.append(Value::Array(invoked.arguments));
+        if let Some(closure) = invoked.closure {
+            self.append(Value::Object(closure));
+        }
+    }
+    fn append(&mut self, value: Value) {
+        let end = self.top;
+        self.grow_to(end + 1);
+        self.put_empty(end, value);
     }
     /// Takes the values of a frame out, the first one to release last.
     pub(crate) fn take_frame(&mut self, start: usize, base: usize) -> Vec<Value> {

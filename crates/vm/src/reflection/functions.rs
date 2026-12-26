@@ -12,7 +12,7 @@ use std::rc::Rc;
 use crate::Vm;
 use crate::calls::call_state::CallTarget;
 use crate::classes::{Method, MethodBody};
-use crate::closures::{ClosureOrigin, ClosureState};
+use crate::closures::{ClosureEntry, ClosureOrigin, ClosureState};
 use crate::code_table::FunctionIndex;
 
 use super::{exception, flags, source_info, visibility_bits};
@@ -61,10 +61,11 @@ impl Vm {
                     .as_ref()
                     .and_then(|state| state.downcast_ref::<ClosureState>())
                     .ok_or_else(|| exception("Closure is uninitialized"))?;
-                reflected.name = closure.callee.name.to_string();
+                let callee = closure.describe(&self.code)?;
+                reflected.name = callee.name.to_string();
                 self.reflect_callee(
                     &mut reflected,
-                    &closure.callee.target,
+                    &callee.target,
                     closure
                         .context
                         .as_ref()
@@ -255,11 +256,12 @@ impl crate::code_table::CodeTable {
     ) -> Option<Rc<FunctionInfo>> {
         let storage = object.native.try_borrow().ok()?;
         let closure = storage.as_ref()?.downcast_ref::<ClosureState>()?;
-        let CallTarget::User(function) = closure.callee.target else {
+        let (ClosureEntry::Closure(function) | ClosureEntry::Function(function)) = closure.entry
+        else {
             return None;
         };
         let mut info = empty_info(&FunctionTarget::Closure(Rc::downgrade(object)));
-        info.name = closure.callee.name.to_string();
+        info.name = self.function(function).name.clone();
         let scope = closure.context.as_ref().map(|c| c.scope.name.as_str());
         self.reflect_user_signature(&mut info, function, scope, AttributeTarget::Function);
         bind_closure(&mut info, closure);

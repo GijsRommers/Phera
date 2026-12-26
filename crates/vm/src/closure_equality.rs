@@ -3,6 +3,8 @@
 
 use std::rc::Rc;
 
+use crate::closures::ClosureState;
+
 /// PHP compares fake closure metadata without comparing captures or mutable static variables.
 pub(crate) fn same_callable(left: &phera_value::Object, right: &phera_value::Object) -> bool {
     let left = left.native.borrow();
@@ -18,8 +20,7 @@ pub(crate) fn same_callable(left: &phera_value::Object, right: &phera_value::Obj
     };
     if left.origin != crate::closures::ClosureOrigin::Callable
         || right.origin != crate::closures::ClosureOrigin::Callable
-        || !left.callee.name.eq_ignore_ascii_case(&right.callee.name)
-        || implementation(&left.callee.target) != implementation(&right.callee.target)
+        || !same_function(left, right)
     {
         return false;
     }
@@ -36,6 +37,18 @@ pub(crate) fn same_callable(left: &phera_value::Object, right: &phera_value::Obj
                 && Rc::ptr_eq(&left.called, &right.called)
         }
         _ => false,
+    }
+}
+
+/// Whether two closures are of one function: by its name, as PHP compares
+/// them.
+fn same_function(left: &ClosureState, right: &ClosureState) -> bool {
+    match (&left.described, &right.described) {
+        (Some(left), Some(right)) => {
+            left.name.eq_ignore_ascii_case(&right.name)
+                && implementation(&left.target) == implementation(&right.target)
+        }
+        _ => left.user_function().is_some() && left.user_function() == right.user_function(),
     }
 }
 

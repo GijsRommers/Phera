@@ -83,7 +83,7 @@ pub(crate) fn push_closure_call(
     else {
         return false;
     };
-    let Some(function) = state.callee.user_function() else {
+    let Some(function) = state.user_function() else {
         return false;
     };
     let this = state

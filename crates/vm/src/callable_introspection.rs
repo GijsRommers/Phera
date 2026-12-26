@@ -4,6 +4,7 @@ use phera_extension_api::NativeResult;
 use phera_value::{ArrayKey, Value};
 
 use crate::Vm;
+use crate::code_table::CodeTable;
 
 impl Vm {
     /// The output name is written even when resolution fails, as PHP's third argument requires.
@@ -25,7 +26,7 @@ impl Vm {
         })?;
         let value = arguments.first().cloned().unwrap_or_default();
         let syntax_only = arguments.get(1).is_some_and(phera_value::to_bool);
-        let shape = callable_shape(&value);
+        let shape = callable_shape(&self.code, &value);
         let valid = if syntax_only && !value.is_object() {
             shape.is_some()
         } else {
@@ -60,7 +61,7 @@ impl Vm {
 }
 
 /// Callable names describe objects by class rather than running conversion hooks.
-fn callable_shape(value: &Value) -> Option<String> {
+fn callable_shape(code: &CodeTable, value: &Value) -> Option<String> {
     match &*value.deref() {
         Value::InternedStr(name) => Some(name.to_string_lossy()),
         Value::String(name) => Some(name.to_string_lossy()),
@@ -69,7 +70,7 @@ fn callable_shape(value: &Value) -> Option<String> {
             native
                 .as_ref()
                 .and_then(|state| state.downcast_ref::<crate::closures::ClosureState>())
-                .map(|state| state.callee.name.to_string())
+                .and_then(|state| state.shown_name(code).ok())
         }
         Value::Object(object) => Some(format!("{}::__invoke", object.class.name())),
         Value::Array(array) if array.len() == 2 => {

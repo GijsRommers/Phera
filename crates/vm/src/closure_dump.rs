@@ -41,7 +41,8 @@ impl Vm {
         };
         let info = self.reflection_function(&FunctionTarget::Closure(Rc::downgrade(object)))?;
         let mut shown = PhpArray::new();
-        let function = crate::reflection::callables::function_of(&closure.callee.target);
+        let function = closure.user_function();
+        let target = closure.describe(&self.code)?.target;
         if closure.origin == ClosureOrigin::Lexical {
             shown.insert(ArrayKey::str("name"), Value::from(info.name.as_str()));
             if let Some(source) = &info.source {
@@ -50,14 +51,14 @@ impl Vm {
                 shown.insert(ArrayKey::str("line"), Value::Int(line));
             }
         } else {
-            let name = match &closure.callee.target {
+            let name = match &target {
                 CallTarget::Method { method, .. } => {
                     format!("{}::{}", method.declaring, method.name)
                 }
                 CallTarget::Magic(magic) => {
                     format!("{}::{}", magic.method.declaring, magic.written)
                 }
-                _ => info.name.clone(),
+                _ => closure.shown_name(&self.code)?,
             };
             shown.insert(ArrayKey::str("function"), Value::from(name));
         }
@@ -67,7 +68,7 @@ impl Vm {
                 shown.insert(ArrayKey::str("static"), Value::from(kept));
             }
         }
-        let receiver = match (&closure.context, &closure.callee.target) {
+        let receiver = match (&closure.context, &target) {
             (_, CallTarget::Method { method, .. }) if method.is_static => None,
             (Some(context), _) | (None, CallTarget::Method { context, .. }) => {
                 context.receiver.clone()
@@ -78,7 +79,7 @@ impl Vm {
         if let Some(receiver) = receiver {
             shown.insert(ArrayKey::str("this"), Value::Object(receiver));
         }
-        if matches!(closure.callee.target, CallTarget::Magic(_)) {
+        if matches!(target, CallTarget::Magic(_)) {
             let mut arguments = PhpArray::new();
             arguments.insert(ArrayKey::str("$arguments"), Value::from("<optional>"));
             shown.insert(ArrayKey::str("parameter"), Value::from(arguments));

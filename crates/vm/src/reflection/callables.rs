@@ -193,7 +193,7 @@ impl Vm {
                     .as_ref()
                     .and_then(|state| state.downcast_ref::<ClosureState>())
                     .ok_or_else(|| exception("Closure is uninitialized"))?;
-                if let Some(function) = function_of(&closure.callee.target)
+                if let Some(function) = closure.user_function()
                     && closure.origin == ClosureOrigin::Lexical
                 {
                     let unit = self.code.unit(function);
@@ -212,7 +212,7 @@ impl Vm {
                     }
                     return Ok(Value::from(values));
                 }
-                function_of(&closure.callee.target)
+                closure.user_function()
             }
         };
         if let Some(function) = function {
@@ -252,9 +252,11 @@ impl crate::code_table::CodeTable {
             .and_then(|state| state.downcast_ref::<ClosureState>())
             .ok_or_else(|| exception("Closure is uninitialized"))?;
         Ok(Value::from(
-            function_of(&closure.callee.target).map_or_else(PhpArray::new, |function| {
-                self.reflection_captures(function, closure)
-            }),
+            closure
+                .user_function()
+                .map_or_else(PhpArray::new, |function| {
+                    self.reflection_captures(function, closure)
+                }),
         ))
     }
 

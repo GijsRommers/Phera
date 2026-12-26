@@ -11,6 +11,7 @@ use super::{
 };
 use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee};
+use crate::calls::prepared_call::{CallFlags, CallKind};
 
 impl Vm {
     /// Receiver errors precede argument evaluation, matching ordinary PHP calls.
@@ -66,11 +67,18 @@ impl Vm {
                 }
                 _ => crate::callables::CallableUse::Callback,
             };
-            let callee = self.resolve_callable_for(&Value::Object(receiver), usage)?;
+            let callee = self.resolve_callable_for(&Value::Object(receiver.clone()), usage)?;
             let mut callee = callee;
             callee.name = "Closure::__invoke".into();
             callee.argument_binding = crate::calls::callback_binding::ArgumentBinding::Internal;
-            return self.prepare_call(callee);
+            self.prepare_call(callee)?;
+            if let Some(call) = self.call_stack.last_call()
+                && call.flags.contains(CallFlags::TRACED_INVOKE)
+                && call.kind != CallKind::Closure
+            {
+                self.call_stack.top_named_mut()?.invoked = Some(receiver);
+            }
+            return Ok(());
         }
         let resolved = self.find_method(&class, name, invocation);
         if invocation == Invocation::Method {

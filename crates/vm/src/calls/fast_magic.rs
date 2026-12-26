@@ -50,6 +50,7 @@ use crate::classes::class::ClassOrigin;
 use crate::classes::offsets::plain_engine_method;
 use crate::classes::property_facts::PropertyFacts;
 use crate::classes::{Class, ClassTable, Method, MethodBody};
+use crate::closures::ClosureState;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::magic_properties::{PropertyGuard, PropertyHook};
 use crate::unit_caches::{PropSite, SiteRecord};
@@ -167,13 +168,18 @@ pub(crate) fn copy_plain(
     let class = classes.for_object(original)?;
     if class.kind != ClassKind::Class
         || class.is_throwable
-        || class.origin == ClassOrigin::Closure
         || class
             .magic
             .as_ref()
             .is_some_and(|magic| magic.destruct.is_some())
     {
         return None;
+    }
+    if class.origin == ClassOrigin::Closure {
+        let native = original.native.try_borrow().ok()?;
+        let state = native.as_ref()?.downcast_ref::<ClosureState>()?.duplicate();
+        let cloned = crate::closures::allocate(classes, class, Box::new(state));
+        return Some((cloned, None));
     }
     // The native state: copied by a plain function, or none to copy
     // (`stdClass`); the VM refuses a native object that holds state its

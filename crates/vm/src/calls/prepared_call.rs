@@ -222,6 +222,9 @@ pub(crate) struct NamedArguments {
     pub(crate) next: Option<PhpString>,
     /// Named arguments that the variadic parameter collects, by position.
     pub(crate) extra: Vec<(usize, PhpString)>,
+    /// The closure of a function or method whose `__invoke` this calls, for
+    /// traces. The call's window has no place for it.
+    pub(crate) invoked: Option<std::rc::Rc<phera_value::Object>>,
 }
 
 impl NamedArguments {

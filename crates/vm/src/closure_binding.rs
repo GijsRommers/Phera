@@ -105,19 +105,29 @@ pub(crate) fn bound_state(
         receiver,
         invocation: Invocation::Method,
     });
-    if let CallTarget::Method { method, context } = &state.callee.target {
-        let context = state.context.as_ref().unwrap_or(context).clone();
-        state.callee = Rc::new(Callee {
-            argument_binding: state.callee.argument_binding,
-            name: state.callee.name.clone(),
-            parameters: state.callee.parameters.clone(),
-            target: CallTarget::Method {
-                method: method.clone(),
-                context,
-            },
-        });
+    if let Some(callee) = &mut state.described {
+        if let CallTarget::Method { method, context } = &callee.target {
+            let context = state.context.as_ref().unwrap_or(context).clone();
+            *callee = Rc::new(Callee {
+                argument_binding: callee.argument_binding,
+                name: callee.name.clone(),
+                parameters: callee.parameters.clone(),
+                target: CallTarget::Method {
+                    method: method.clone(),
+                    context,
+                },
+            });
+        }
+        state.entry = ClosureEntry::of(state.origin, callee, state.context.as_ref());
+    } else if state.origin == ClosureOrigin::Callable
+        && let ClosureEntry::Function(function) | ClosureEntry::Closure(function) = state.entry
+    {
+        // A function's closure runs as that function unless it is bound.
+        state.entry = match state.context {
+            Some(_) => ClosureEntry::Closure(function),
+            None => ClosureEntry::Function(function),
+        };
     }
-    state.entry = ClosureEntry::of(state.origin, &state.callee, state.context.as_ref());
     Ok(state)
 }
 
@@ -177,7 +187,7 @@ fn receiver_binding_error(
         {
             return Some(format!(
                 "Cannot bind method {}() to object of class {}",
-                state.callee.name,
+                state.shown_name(code).unwrap_or_default(),
                 receiver.class.display_name()
             ));
         }
@@ -200,7 +210,7 @@ fn receiver_binding_error(
 
 /// The compiled receiver operations also cover `$this` used through property paths.
 fn closure_uses_this(code: &CodeTable, state: &ClosureState) -> bool {
-    let CallTarget::User(function) = state.callee.target else {
+    let Some(function) = state.user_function() else {
         return false;
     };
     let function = code.function(function);

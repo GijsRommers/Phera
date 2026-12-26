@@ -374,7 +374,7 @@ impl Vm {
         if closure.origin != ClosureOrigin::Lexical {
             return None;
         }
-        let function = closure.callee.user_function()?;
+        let function = closure.user_function()?;
         leaf_result(&self.code, function, &closure.captures, &wanted)
     }
 
@@ -405,11 +405,11 @@ impl Vm {
         let native = closure.native.try_borrow().ok()?;
         let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
         if state.origin != ClosureOrigin::Lexical
-            || !by_value_code(&self.code, state.callee.user_function()?)
+            || !by_value_code(&self.code, state.user_function()?)
         {
             return None;
         }
-        let callee = loop_callee(closure, state);
+        let callee = loop_callee(&self.code, closure, state)?;
         drop(native);
         Some(CompiledLoop {
             builtin,
@@ -462,7 +462,7 @@ impl Vm {
                 if closure.origin != ClosureOrigin::Lexical {
                     return None;
                 }
-                let function = closure.callee.user_function()?;
+                let function = closure.user_function()?;
                 leaf_result(&self.code, function, &closure.captures, call)
             }
             _ => None,
@@ -616,7 +616,7 @@ impl Machine<'_> {
         if closure_state.origin != ClosureOrigin::Lexical {
             return None;
         }
-        let function = closure_state.callee.user_function()?;
+        let function = closure_state.user_function()?;
         let by_reference = wanted.walk.is_some() && walks_by_reference(self.code, function);
         if !by_reference && !by_value_code(self.code, function) {
             return None;
@@ -642,7 +642,7 @@ impl Machine<'_> {
         if self.stack.nests_too_deep(self.code) {
             return None;
         }
-        let callee = loop_callee(closure, closure_state);
+        let callee = loop_callee(self.code, closure, closure_state)?;
         drop(native);
         let mut arguments = self.stack.native_arguments();
         for index in first..first + count {
@@ -740,13 +740,13 @@ impl Machine<'_> {
 }
 
 /// What a loop calls for a closure.
-fn loop_callee(closure: &Rc<Object>, state: &ClosureState) -> Callee {
-    Callee {
+fn loop_callee(code: &CodeTable, closure: &Rc<Object>, state: &ClosureState) -> Option<Callee> {
+    let described = state.describe(code).ok()?;
+    Some(Callee {
         argument_binding: ArgumentBinding::Dynamic,
-        name: state.callee.name.clone(),
-        parameters: state.callee.parameters.clone(),
         target: CallTarget::Closure(closure.clone()),
-    }
+        ..described
+    })
 }
 
 /// A call of a built-in that compiled code makes and whose callback is a
@@ -785,7 +785,7 @@ fn leaf_answer(code: &CodeTable, builtin: LoopBuiltin, window: &[Option<Value>])
     if closure.origin != ClosureOrigin::Lexical {
         return None;
     }
-    let function = closure.callee.user_function()?;
+    let function = closure.user_function()?;
     match builtin {
         LoopBuiltin::Map => map_binary_values(code, function, &closure.captures, input),
         _ => literal_values(code, function, input, false),

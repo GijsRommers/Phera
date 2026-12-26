@@ -34,14 +34,14 @@ pub(crate) fn trace(payload: &dyn Any, visit: &mut dyn FnMut(&Value)) -> bool {
     {
         receiver(object);
     }
-    match &state.callee.target {
-        CallTarget::Method { context, .. } => {
+    match state.target() {
+        Some(CallTarget::Method { context, .. }) => {
             if let Some(object) = &context.receiver {
                 receiver(object);
             }
         }
-        CallTarget::Closure(object) => receiver(object),
-        CallTarget::Magic(call) if Rc::strong_count(call) == 1 => {
+        Some(CallTarget::Closure(object)) => receiver(object),
+        Some(CallTarget::Magic(call)) if Rc::strong_count(call) == 1 => {
             if let Some(object) = &call.context.receiver {
                 receiver(object);
             }

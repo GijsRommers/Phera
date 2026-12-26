@@ -119,21 +119,18 @@ impl Vm {
                 .as_ref()
                 .and_then(|state| state.downcast_ref::<crate::closures::ClosureState>())
                 .ok_or_else(|| internal_error!("closure callable"))?;
-            let bound_function = state.context.is_some()
-                && matches!(
-                    state.callee.target,
-                    crate::calls::call_state::CallTarget::User { .. }
-                );
+            let bound_function = matches!(state.entry, crate::closures::ClosureEntry::Closure(_));
+            let callee = state.describe(&self.code)?;
             if state.origin == crate::closures::ClosureOrigin::Callable
                 && !matches!(usage, CallableUse::FirstClass)
                 && !bound_function
             {
-                return Ok((*state.callee).clone());
+                return Ok(callee);
             }
             Ok(Callee {
                 argument_binding: crate::calls::callback_binding::ArgumentBinding::Caller,
-                name: state.callee.name.clone(),
-                parameters: state.callee.parameters.clone(),
+                name: callee.name,
+                parameters: callee.parameters,
                 target: crate::calls::call_state::CallTarget::Closure(object.clone()),
             })
         } else {

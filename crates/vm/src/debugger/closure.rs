@@ -3,7 +3,6 @@
 use phera_value::{ArrayKey, Object, PhpArray, Value};
 
 use crate::Vm;
-use crate::calls::call_state::CallTarget;
 use crate::closures::ClosureState;
 
 use super::properties::Property;
@@ -18,17 +17,12 @@ pub(super) fn children(vm: &Vm, object: &Object, full: &str) -> Vec<Property> {
     else {
         return Vec::new();
     };
-    let mut name = closure.callee.name.to_string();
-    let mut properties = Vec::new();
-    let php = match &closure.callee.target {
-        CallTarget::User(function) => Some(*function),
-        CallTarget::Method { method, .. } => match method.body {
-            crate::classes::MethodBody::User(function) => Some(function),
-            _ => None,
-        },
-        _ => None,
+    let Ok(callee) = closure.describe(&vm.code) else {
+        return Vec::new();
     };
-    if let Some(index) = php {
+    let mut name = callee.name.to_string();
+    let mut properties = Vec::new();
+    if let Some(index) = closure.user_function() {
         let function = vm.code.function(index);
         let file = vm.code.unit(index).file.as_str();
         let line = function.definition_line;
@@ -39,9 +33,9 @@ pub(super) fn children(vm: &Vm, object: &Object, full: &str) -> Vec<Property> {
         properties.push(Property::member(full, "line", Value::Int(i64::from(line))));
     }
     properties.insert(0, Property::member(full, "name", Value::from(name)));
-    if !closure.callee.parameters.is_empty() {
+    if !callee.parameters.is_empty() {
         let mut params = PhpArray::new();
-        for param in closure.callee.parameters.iter() {
+        for param in callee.parameters.iter() {
             let name = format!("${}", param.name);
             params.insert(ArrayKey::str(name), Value::from("<required>"));
         }

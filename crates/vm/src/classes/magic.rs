@@ -46,6 +46,11 @@ pub(crate) fn missing_method_site(
     key: phera_bytecode::NameKey,
 ) -> crate::unit_caches::SiteOutcome {
     use crate::unit_caches::SiteOutcome;
+    if class.origin == super::class::ClassOrigin::Closure
+        && key == phera_bytecode::name_keys::key("__invoke")
+    {
+        return SiteOutcome::Closure(crate::calls::closure_sites::ClosureSite::Invoke);
+    }
     let forwards = class
         .hooks
         .as_ref()

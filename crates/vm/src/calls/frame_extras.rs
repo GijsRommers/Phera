@@ -30,10 +30,9 @@ pub(crate) struct FrameExtras {
     pub(crate) arguments: ArgumentFacts,
     /// PHP keeps the original list when the variadic local is changed or unset.
     pub(crate) variadic: Option<std::rc::Rc<phera_value::PhpArray>>,
-    /// What `$closure->__invoke(...)` was called with, in the closure's frame.
-    /// That method is a built-in one: its own frame, between the closure and
-    /// the caller, is only in traces, and shows the arguments as they came.
-    pub(crate) invoked: Option<std::rc::Rc<phera_value::PhpArray>>,
+    /// The call of `$closure->__invoke(...)` or `$closure->call(...)` that
+    /// entered the closure's frame.
+    pub(crate) invoked: Option<Box<Invoked>>,
     /// A property operation resumes only when this hook returns normally.
     pub(crate) property_hook: Option<Box<crate::property_hook_continuation::HookContinuation>>,
     /// How many `PropertyGuard`s this frame's entry pushed, to pop when it
@@ -58,6 +57,40 @@ pub(crate) struct FrameExtras {
     pub(crate) refused_at: Option<u32>,
     /// A `__toString` entered for `$text . $object` (`crate::settled`).
     pub(crate) joined: Option<Joined>,
+}
+
+/// What a closure was called with through a method of its own. Few frames have
+/// this, so it is in a box: what every frame hands over stays two words. That method is
+/// a built-in one: its frame, between the closure and the caller, is only in
+/// traces, and shows the arguments as they came.
+#[derive(Clone)]
+pub(crate) struct Invoked {
+    pub(crate) arguments: std::rc::Rc<phera_value::PhpArray>,
+    /// Whether it is `$closure->call($this, ...)`. Its frame runs a copy of
+    /// the closure that is bound to the object, and lets go of that object
+    /// before the arguments.
+    pub(crate) bound: bool,
+    /// The closure, if it is not the one that the frame's window keeps.
+    pub(crate) closure: Option<std::rc::Rc<phera_value::Object>>,
+}
+
+impl Invoked {
+    /// The method, as a trace names it.
+    pub(crate) fn method(&self) -> &'static str {
+        match self.bound {
+            true => "Closure->call",
+            false => "Closure->__invoke",
+        }
+    }
+}
+
+/// What a frame holds that PHP releases only after the function's variables:
+/// the arguments a variadic parameter collected, and those of a call of the
+/// closure's own method, whose frame ends last.
+#[derive(Default)]
+pub(crate) struct Outliving {
+    pub(crate) variadic: Option<std::rc::Rc<phera_value::PhpArray>>,
+    pub(crate) invoked: Option<Box<Invoked>>,
 }
 
 /// The other operand of a `.`, a register of the calling frame.
@@ -110,11 +143,12 @@ impl FrameExtras {
         usize::from(std::mem::take(&mut self.magic_guards))
     }
 
-    /// Takes the arguments that PHP releases only after the function's
-    /// variables: those a variadic parameter collected, and those of
-    /// `$closure->__invoke(...)`, whose own frame ends last.
-    pub(crate) fn take_outliving(&mut self) -> [Option<std::rc::Rc<phera_value::PhpArray>>; 2] {
-        [self.variadic.take(), self.invoked.take()]
+    /// Takes what PHP releases only after the function's variables.
+    pub(crate) fn take_outliving(&mut self) -> Outliving {
+        Outliving {
+            variadic: self.variadic.take(),
+            invoked: self.invoked.take(),
+        }
     }
 
     /// An entry that holds nothing.
@@ -244,7 +278,13 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             iterators: self.iterators.fork_copy(fork),
             arguments: self.arguments,
             variadic: self.variadic.fork_copy(fork),
-            invoked: self.invoked.fork_copy(fork),
+            invoked: self.invoked.as_ref().map(|invoked| {
+                Box::new(Invoked {
+                    arguments: invoked.arguments.fork_copy(fork),
+                    bound: invoked.bound,
+                    closure: invoked.closure.as_ref().map(|closure| fork.object(closure)),
+                })
+            }),
             property_hook: None,
             magic_guards: 0,
             returns_this: false,

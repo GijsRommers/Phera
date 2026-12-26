@@ -92,18 +92,12 @@ impl Vm {
             receiver: None,
             invocation: Invocation::Method,
         });
-        let callee = self
-            .code
-            .cache(index)
-            .closure_signature(function.index(), || {
-                Rc::new(crate::closures::closure_callee(&self.code, index))
-            });
         let state = ClosureState {
             entry: ClosureEntry::Closure(index),
             origin: ClosureOrigin::Lexical,
-            callee,
-            context,
             binding,
+            described: None,
+            context,
             captures: Default::default(),
             statics: (!self.code.function(index).statics.is_empty())
                 .then(|| Rc::new(std::cell::RefCell::new(Default::default()))),

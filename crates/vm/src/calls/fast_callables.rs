@@ -25,13 +25,14 @@ use phera_value::{Object, PhpArray, Value};
 
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
+use crate::calls::closure_calls::method_context;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::pending::prepare_general;
 use crate::calls::prepared_call::{CallKind, PreparedCall, PreparedCallee};
 use crate::classes::class::ClassOrigin;
 use crate::classes::method_lookup::instance_method;
 use crate::classes::{Class, ClassIndex, Invocation, Method, MethodBody};
-use crate::closures::{ClosureOrigin, ClosureState};
+use crate::closures::{ClosureEntry, ClosureState};
 use crate::code_table::FunctionIndex;
 
 /// What a callable value calls.
@@ -175,11 +176,20 @@ impl Machine<'_> {
         if class.origin == ClassOrigin::Closure {
             let native = object.native.try_borrow().ok()?;
             let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
-            // A function's closure runs as that function unless it was bound.
-            return match (&state.callee.target, &state.context) {
-                (CallTarget::User(_), Some(_)) => Some(Found::Closure(object.clone())),
-                _ if state.origin == ClosureOrigin::Lexical => Some(Found::Closure(object.clone())),
-                _ => self.found_callee(&state.callee),
+            return match state.entry {
+                ClosureEntry::Closure(_) => Some(Found::Closure(object.clone())),
+                ClosureEntry::Function(function) => Some(Found::Function(function)),
+                ClosureEntry::Method(function) => {
+                    let (this, called) = method_context(state)?;
+                    Some(Found::Method {
+                        function,
+                        this,
+                        called,
+                    })
+                }
+                ClosureEntry::Native(_) | ClosureEntry::Other => {
+                    self.found_callee(state.described.as_ref()?)
+                }
             };
         }
         if class.origin != ClassOrigin::User

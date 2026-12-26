@@ -143,7 +143,15 @@ impl Vm {
                 .ok_or_else(|| internal_error!("closure call state"))?;
             original.statics.clone()
         };
-        let bound = self.allocate_closure(state)?;
+        let generator = state
+            .user_function()
+            .is_some_and(|function| self.code.function(function).is_generator);
+        // A generator keeps its closure.
+        let bound = match generator {
+            true => self.allocate_closure(state)?,
+            false => crate::closures::unnumbered(&self.classes, state)
+                .ok_or_else(|| internal_error!("Closure class"))?,
+        };
         let callee = self.resolve_callable(&Value::Object(bound))?;
         let site = crate::error_traces::NativeCaller::Method {
             name: "Closure->call",
@@ -253,27 +261,28 @@ impl Vm {
         ) {
             callee.argument_binding = crate::calls::callback_binding::ArgumentBinding::Dynamic;
         }
-        self.allocate_closure(callable_state(Rc::new(callee)))
+        self.allocate_closure(callable_state(callee))
     }
 }
 
 /// The state of a closure made of a function or method.
-pub(crate) fn callable_state(callee: Rc<crate::calls::call_state::Callee>) -> ClosureState {
+pub(crate) fn callable_state(callee: crate::calls::call_state::Callee) -> ClosureState {
     use crate::calls::call_state::CallTarget;
     let (context, is_static) = match &callee.target {
         CallTarget::Method { context, method } => (Some(context.clone()), method.is_static),
         CallTarget::Magic(magic) => (Some(magic.context.clone()), magic.method.is_static),
         _ => (None, false),
     };
+    let entry = ClosureEntry::of(ClosureOrigin::Callable, &callee, context.as_ref());
     ClosureState {
-        entry: ClosureEntry::of(ClosureOrigin::Callable, &callee, context.as_ref()),
-        callee,
-        context,
+        entry,
+        origin: ClosureOrigin::Callable,
         binding: match is_static {
             true => phera_bytecode::ClosureBinding::Static,
             false => phera_bytecode::ClosureBinding::Bound,
         },
-        origin: ClosureOrigin::Callable,
+        described: entry.is_described().then(|| Rc::new(callee)),
+        context,
         captures: Default::default(),
         statics: None,
     }

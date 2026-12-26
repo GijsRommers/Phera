@@ -212,7 +212,7 @@ pub(super) fn enter_closure_callback_direct(
     if state.origin != crate::closures::ClosureOrigin::Lexical {
         return None;
     }
-    let function = state.callee.user_function()?;
+    let function = state.user_function()?;
     if !callback_arguments_fit_direct(env, function, arguments) {
         return None;
     }

@@ -1109,11 +1109,6 @@ impl Vm {
         self.settle_objects();
         let body = self.code.function(function);
         let statics = (!body.statics.is_empty()).then(Default::default);
-        let first = self.code.facts(function).unit_first;
-        let local = function.index() - self.code.declared(first, 0).index();
-        let callee = self.code.cache(first).closure_signature(local, || {
-            Rc::new(crate::closures::closure_callee(&self.code, function))
-        });
         let heap = self.request_heap();
         let captures = captures
             .iter()
@@ -1126,10 +1121,10 @@ impl Vm {
         self.allocate_closure(ClosureState {
             entry: crate::closures::ClosureEntry::Closure(function),
             origin: crate::closures::ClosureOrigin::Lexical,
-            callee,
+            binding,
+            described: None,
             captures,
             context,
-            binding,
             statics,
         })
         .ok()

@@ -16,7 +16,7 @@ use std::rc::Rc;
 use phera_bytecode::Reg;
 use phera_value::{Object, Value};
 
-use crate::calls::call_state::{CallTarget, Callee};
+use crate::calls::call_state::CallTarget;
 use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_callables::Found;
@@ -77,60 +77,74 @@ impl Machine<'_> {
     /// The closure PHP makes of a callable, as `Vm::closure_from_callee`
     /// does.
     pub(super) fn closure_of(&mut self, found: Found) -> Option<Rc<Object>> {
-        let callee = match found {
+        let state = match found {
             Found::Closure(object) => return Some(object),
             Found::General(_) => return None,
             Found::Native(id) => {
                 let entry = *self.registry.function_at(id)?;
                 let mut callee = self.code.native_callee(entry);
                 callee.argument_binding = ArgumentBinding::Dynamic;
-                Rc::new(callee)
+                callable_state(callee)
             }
-            Found::Function(function) => {
-                let local = self.code.local(function)?;
-                self.code.cache(function).closure_signature(local, || {
-                    Rc::new(crate::closures::closure_callee(self.code, function))
-                })
-            }
+            Found::Function(function) => ClosureState::of_function(function),
             Found::Method {
                 function,
                 this,
                 called,
-            } => Rc::new(self.method_callee(function, this, called)?),
+            } => ClosureState::of_method(function, self.method_context(function, this, called)?),
         };
         let class = self.classes.closure_class()?;
-        let state = Box::new(callable_state(callee));
-        Some(crate::closures::allocate(self.classes, class, state))
+        Some(crate::closures::allocate(
+            self.classes,
+            class,
+            Box::new(state),
+        ))
     }
 
-    fn method_callee(
+    /// The class and `$this` of the closure of method `function`.
+    fn method_context(
         &self,
         function: FunctionIndex,
         this: Option<Rc<Object>>,
         called: Option<ClassIndex>,
-    ) -> Option<Callee> {
+    ) -> Option<MethodContext> {
         let scope = self.classes.class(self.code.facts(function).class()?);
-        let method = scope.method_running(self.code, function)?;
         let called = match (&this, called) {
             (Some(this), _) => self.classes.for_object(this)?,
             (None, Some(called)) => self.classes.class(called).clone(),
             (None, None) => scope.clone(),
         };
-        let signature = method.signature(self.code);
-        Some(Callee {
-            argument_binding: ArgumentBinding::Dynamic,
-            name: signature.name.clone(),
-            parameters: signature.parameters.clone(),
-            target: CallTarget::Method {
-                method: method.clone(),
-                context: MethodContext {
-                    receiver: this,
-                    scope: scope.clone(),
-                    called,
-                    invocation: Invocation::Method,
-                },
-            },
+        Some(MethodContext {
+            receiver: this,
+            scope: scope.clone(),
+            called,
+            invocation: Invocation::Method,
         })
+    }
+
+    /// `InitMethodCall` and `MakeCallable`: `$user->name(...)`, whose method
+    /// was found. No call has to be prepared for it.
+    #[inline(never)]
+    pub(super) fn make_method_callable(
+        &mut self,
+        position: Position,
+        destination: Reg,
+        function: FunctionIndex,
+        this: Rc<Object>,
+    ) -> Step {
+        let closure = self.closure_of(Found::Method {
+            function,
+            this: Some(this),
+            called: None,
+        });
+        let Some(closure) = closure else {
+            return Step::Slow;
+        };
+        self.registers.put(
+            position.frame.base() + destination.index(),
+            Value::Object(closure),
+        );
+        Step::Done(position.ip + 1)
     }
 
     /// `Call` of `Closure::bind()`, `$closure->bindTo()` or
@@ -189,29 +203,10 @@ impl Machine<'_> {
             [this, Some(scope)] => (this, Some(scope)),
             _ => return None,
         };
-        let this = match this.as_ref()? {
-            Value::Null => None,
-            Value::Object(object) => Some(object),
-            _ => return None,
-        };
         let class = closure.class.as_any().downcast_ref::<Class>()?;
         if class.origin != ClassOrigin::Closure {
             return None;
         }
-        let native = closure.native.try_borrow().ok()?;
-        let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
-        let own_scope = || state.context.as_ref().map(|context| context.scope.clone());
-        let scope = match scope {
-            None => own_scope(),
-            Some(Value::Null) => None,
-            Some(Value::Object(object)) => Some(self.classes.for_object(object)?),
-            Some(name @ (Value::InternedStr(_) | Value::String(_))) => match name.as_str_bytes()? {
-                b"static" => own_scope(),
-                name => Some(self.classes.get(std::str::from_utf8(name).ok()?)?),
-            },
-            Some(_) => return None,
-        };
-        crate::closure_binding::bound_state(self.code, self.classes, state, (this.cloned(), scope))
-            .ok()
+        self.bound_state_of(closure, this.as_ref()?, scope)
     }
 }

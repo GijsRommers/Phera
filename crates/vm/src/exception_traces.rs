@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
 
+use crate::calls::prepared_call::CallKind;
 use crate::{Vm, calls::frame::FrameView};
 
 mod arguments;
@@ -233,9 +234,12 @@ impl Vm {
             let include_parent =
                 depth > 1 && caller.is_some_and(|caller| caller.function_id().is_none());
             let mut entry = Fields::default();
+            // `Closure->call()` calls the closure as any built-in does, but
+            // `__invoke` is the closure to PHP, called from the same place.
+            let called = invoked.as_ref().is_some_and(|it| it.bound);
             if let Some((file, line)) = callback.and_then(|site| site.native.child_location()) {
                 add_source_location(&mut entry, file, line);
-            } else if let Some(caller) = caller.filter(|_| !internal) {
+            } else if let Some(caller) = caller.filter(|_| !internal && !called) {
                 add_location(&mut entry, caller);
             }
             if function {
@@ -308,8 +312,9 @@ impl Vm {
                 && let Some(callee) = self.frame_at(depth)
             {
                 let sent = || {
-                    let mut sent = PhpArray::with_capacity(invoked.len());
-                    for (key, value) in invoked.iter() {
+                    let given = &invoked.arguments;
+                    let mut sent = PhpArray::with_capacity(given.len());
+                    for (key, value) in given.iter() {
                         sent.insert(key, value.deref().clone());
                     }
                     sent
@@ -320,10 +325,14 @@ impl Vm {
                     .map(|frame| (frame.unit().file.as_str(), frame.line()));
                 append_native(
                     &mut trace,
-                    "Closure->__invoke",
+                    invoked.method(),
                     location,
                     arguments.then(|| Value::from(sent())),
-                    callee.closure().filter(|_| objects),
+                    invoked
+                        .closure
+                        .as_ref()
+                        .or_else(|| callee.closure())
+                        .filter(|_| objects),
                 );
             } else if warning
                 && let Some(site) = self.error_handlers.warning_site.as_ref()
@@ -480,7 +489,8 @@ fn add_location(entry: &mut impl FrameFields, caller: FrameView<'_>) {
 
 fn add_function(entry: &mut impl FrameFields, callee: FrameView<'_>, objects: bool) {
     let function = callee.code.function_name(callee.frame.function);
-    let scope = if function.starts_with("{closure:") {
+    // `format(...)` that was bound runs in the scope it was bound in.
+    let scope = if callee.frame.kind() == CallKind::Closure {
         callee.scope().map(|scope| scope.name.as_str())
     } else {
         None
@@ -511,7 +521,7 @@ pub(crate) fn add_trace_function(
         )
     } else {
         let (class, name) = split_method(function);
-        (name, class)
+        (name, class.or(scope))
     };
     entry.put(Field::Function, name_value(name));
     if let Some(class) = class {

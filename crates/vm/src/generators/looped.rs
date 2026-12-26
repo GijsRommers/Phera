@@ -35,7 +35,7 @@ use crate::calls::call_stack::CallStack;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::{IteratorState, TraversalMode, Walked};
 use crate::calls::prepared_call::CallKind;
-use crate::classes::{Class, method_table::MethodExtra};
+use crate::classes::method_table::MethodExtra;
 use crate::unit_caches::SiteOutcome;
 
 /// A generator whose frame the interpreter loop put on the stack.
@@ -85,15 +85,10 @@ pub(crate) enum MethodCall {
 type Element = (Value, Option<Value>);
 
 impl MethodCall {
-    /// How a site calls `method`, a native method of `Closure` or
-    /// `Generator`. The VM prepares the ones that this does not take.
-    pub(crate) fn site_outcome(
-        class: &Class,
-        method: Option<&MethodExtra>,
-        site: &MethodSite,
-    ) -> SiteOutcome {
+    /// How a site calls `method`, a native method of `Generator`. The VM
+    /// prepares the ones that this does not take.
+    pub(crate) fn site_outcome(method: Option<&MethodExtra>, site: &MethodSite) -> SiteOutcome {
         method
-            .filter(|_| class.name == "Generator")
             .and_then(|extra| Self::named(&extra.method.name))
             .filter(|call| call.arguments() == site.arguments as usize)
             .map_or(SiteOutcome::Vm, SiteOutcome::Generator)
