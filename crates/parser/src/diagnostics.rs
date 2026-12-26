@@ -131,3 +131,25 @@ fn parse_line(message: &str, source: &str, original: usize) -> usize {
     }
     original
 }
+
+/// The text of a token as PHP's parse errors show it: its first line without
+/// a quote at either end, `<<<"TEXT` for `<<<"TEXT"`, and no more than the
+/// first 30 bytes of a long one.
+pub fn error_text(bytes: &[u8]) -> String {
+    let content = bytes.split(|&byte| byte == b'\n').next().unwrap_or(bytes);
+    let content = content
+        .strip_prefix(b"\"")
+        .or_else(|| content.strip_prefix(b"'"))
+        .unwrap_or(content);
+    let content = content
+        .strip_suffix(b"\"")
+        .or_else(|| content.strip_suffix(b"'"))
+        .unwrap_or(content);
+    let (content, suffix) = if content.len() > 33 {
+        (&content[..30], "...")
+    } else {
+        (content, "")
+    };
+    let printable = content.split(|&byte| byte == 0).next().unwrap_or(content);
+    format!("{}{suffix}", String::from_utf8_lossy(printable))
+}

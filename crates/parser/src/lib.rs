@@ -17,6 +17,7 @@ mod parser;
 mod statement;
 mod strings;
 
+pub use diagnostics::error_text;
 pub use error::ParseError;
 
 /// The stack the parser runs on. Only the part that is actually used gets
