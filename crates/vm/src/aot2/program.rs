@@ -8,9 +8,12 @@
 
 use foldhash::{HashMap, HashMapExt};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use phera_extension_api::Registry;
 
 use super::abi::{Aot2Exit, Aot2Runtime, Aot2Val};
+use super::natives::Frameless;
 use crate::Vm;
 
 /// A compiled function: `$this` (or a called class) and the arguments.
@@ -235,6 +238,9 @@ pub struct Aot2Program {
     leaves: OnceLock<Mutex<Leaves>>,
     /// The declaration that turned everything off, noted with them.
     stopped: OnceLock<String>,
+    /// [`ProgramTables::natives`] as linked for the first request, and the
+    /// built-in functions that was done with.
+    natives: OnceLock<(Arc<Registry>, Arc<[Frameless]>)>,
 }
 
 /// Which of the numberings a number belongs to.
@@ -320,7 +326,25 @@ impl Aot2Program {
             loops: AtomicU32::new(0),
             leaves: OnceLock::new(),
             stopped: OnceLock::new(),
+            natives: OnceLock::new(),
             tables,
+        }
+    }
+
+    /// The frameless natives of the program, linked with `link`. Requests of
+    /// one server have the same built-in functions, so only the first one
+    /// looks them up.
+    pub(super) fn natives(
+        &self,
+        registry: &Arc<Registry>,
+        link: impl Fn(&[&str]) -> Arc<[Frameless]>,
+    ) -> Arc<[Frameless]> {
+        let names = self.tables.natives;
+        let (known, natives) = self.natives.get_or_init(|| (registry.clone(), link(names)));
+        if Arc::ptr_eq(known, registry) {
+            natives.clone()
+        } else {
+            link(names)
         }
     }
 

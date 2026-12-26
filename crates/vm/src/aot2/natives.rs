@@ -17,6 +17,7 @@ use phera_extension_api::{FunctionEntry, NativeFn, NativeId, Registry, StringWin
 use phera_value::{PhpArray, ShortStr, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::abi::{Aot2Exit, Aot2Res, Aot2Val};
 use super::frames::call_at;
@@ -379,7 +380,7 @@ pub(super) enum Frameless {
 }
 
 impl Vm {
-    pub(super) fn link_frameless(&self, names: &[&str]) -> Vec<Frameless> {
+    pub(super) fn link_frameless(&self, names: &[&str]) -> Arc<[Frameless]> {
         names
             .iter()
             .map(|name| {
