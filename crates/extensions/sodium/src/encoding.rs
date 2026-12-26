@@ -33,6 +33,12 @@ pub const FUNCTIONS: &[(FunctionEntry, &str)] = &[
     ),
 ];
 
+// A supplied ignore list is a C string. Even an empty list matches
+// its terminating NUL, so keep those inputs on the filtering path.
+fn unfiltered(input: &[u8], ignore: Option<&[u8]>) -> bool {
+    ignore.is_none() || (ignore == Some(&[]) && !input.contains(&0))
+}
+
 fn ignored(ignore: Option<&[u8]>, byte: u8) -> bool {
     ignore.is_some_and(|bytes| {
         byte == 0
@@ -53,6 +59,12 @@ fn bin2hex(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 fn hex2bin(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
     let ignore = args::string(arguments, 1).map(|s| s.as_bytes());
+    let rejected = || argument(HEX2BIN, 1, "string", "must be a valid hexadecimal string");
+    if unfiltered(input, ignore) {
+        return base16ct::mixed::decode_vec(input)
+            .map(Value::from)
+            .map_err(|_| rejected());
+    }
     let mut digits = Vec::with_capacity(input.len());
     for &byte in input {
         if byte.is_ascii_hexdigit() || digits.len() % 2 != 0 || !ignored(ignore, byte) {
@@ -61,7 +73,7 @@ fn hex2bin(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     }
     base16ct::mixed::decode_vec(digits)
         .map(Value::from)
-        .map_err(|_| argument(HEX2BIN, 1, "string", "must be a valid hexadecimal string"))
+        .map_err(|_| rejected())
 }
 
 fn variant(
@@ -95,6 +107,9 @@ fn base642bin(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let padded = matches!(variant_id, 1 | 5);
     let input = args::bytes(arguments, 0);
     let rejected = || argument(BASE642BIN, 1, "string", "must be a valid base64 string");
+    if unfiltered(input, ignore) {
+        return codec.decode(input).map(Value::from).map_err(|_| rejected());
+    }
     let mut body = Vec::with_capacity(input.len());
     let mut tail = input;
     while let Some((&byte, rest)) = tail.split_first() {

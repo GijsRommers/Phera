@@ -109,18 +109,26 @@ pub(crate) fn encode<'a>(bytes: &[u8], binary: bool, out: &'a mut Buffer) -> &'a
 }
 
 pub(crate) fn hex_into(bytes: &[u8], text: &mut [u8]) {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for (pair, byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
-        *pair = [
-            DIGITS[usize::from(byte >> 4)],
-            DIGITS[usize::from(byte & 0x0f)],
-        ];
+    // Arithmetic on the two nibbles lets LLVM encode several bytes at once.
+    for (pair, &byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+        let digit = |n: u8| b'0' + n + u8::from(n > 9) * (b'a' - b'0' - 10);
+        *pair = [digit(byte >> 4), digit(byte & 15)];
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lowercase_hex_for_every_byte() {
+        let input: Vec<_> = (0u8..=255).collect();
+        let mut output = [0; 512];
+        hex_into(&input, &mut output);
+        for (&byte, pair) in input.iter().zip(output.chunks_exact(2)) {
+            assert_eq!(pair, format!("{byte:02x}").as_bytes());
+        }
+    }
+
     #[test]
     fn long_key_binary_data_and_fallback() {
         let mut out = [0; 128];

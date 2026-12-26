@@ -220,20 +220,23 @@ fn sign_bytes(
         },
         Private::P256(key) => {
             let signer = p256::ecdsa::SigningKey::from_slice(&key.to_bytes()).ok()?;
-            let signature: p256::ecdsa::DerSignature =
-                signer.sign_prehash(&algorithm.digest().hash(data)).ok()?;
+            let signature: p256::ecdsa::DerSignature = signer
+                .sign_prehash(algorithm.digest().hash(data, &mut [0; 64]))
+                .ok()?;
             Some(signature.as_bytes().to_vec())
         }
         Private::P384(key) => {
             let signer = p384::ecdsa::SigningKey::from_slice(&key.to_bytes()).ok()?;
-            let signature: p384::ecdsa::DerSignature =
-                signer.sign_prehash(&algorithm.digest().hash(data)).ok()?;
+            let signature: p384::ecdsa::DerSignature = signer
+                .sign_prehash(algorithm.digest().hash(data, &mut [0; 64]))
+                .ok()?;
             Some(signature.as_bytes().to_vec())
         }
         Private::P521(key) => {
             let signer = p521::ecdsa::SigningKey::from_slice(&key.to_bytes()).ok()?;
-            let signature: p521::ecdsa::DerSignature =
-                signer.sign_prehash(&algorithm.digest().hash(data)).ok()?;
+            let signature: p521::ecdsa::DerSignature = signer
+                .sign_prehash(algorithm.digest().hash(data, &mut [0; 64]))
+                .ok()?;
             Some(signature.as_bytes().to_vec())
         }
         Private::Ed25519(key) => Some(key.try_sign(data).ok()?.to_bytes().to_vec()),
@@ -260,7 +263,7 @@ fn verify_bytes(
             let signature = p256::ecdsa::Signature::from_der(signature).ok()?;
             Some(
                 signer
-                    .verify_prehash(&algorithm.digest().hash(data), &signature)
+                    .verify_prehash(algorithm.digest().hash(data, &mut [0; 64]), &signature)
                     .is_ok(),
             )
         }
@@ -269,7 +272,7 @@ fn verify_bytes(
             let signature = p384::ecdsa::Signature::from_der(signature).ok()?;
             Some(
                 signer
-                    .verify_prehash(&algorithm.digest().hash(data), &signature)
+                    .verify_prehash(algorithm.digest().hash(data, &mut [0; 64]), &signature)
                     .is_ok(),
             )
         }
@@ -278,7 +281,7 @@ fn verify_bytes(
             let signature = p521::ecdsa::Signature::from_der(signature).ok()?;
             Some(
                 signer
-                    .verify_prehash(&algorithm.digest().hash(data), &signature)
+                    .verify_prehash(algorithm.digest().hash(data, &mut [0; 64]), &signature)
                     .is_ok(),
             )
         }

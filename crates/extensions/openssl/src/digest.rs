@@ -165,41 +165,74 @@ impl Algorithm {
     }
 
     pub(crate) fn lookup(bytes: &[u8]) -> Option<Self> {
-        let name = c_name(bytes)?;
-        let name = match name.as_str() {
-            "sha-1" => "sha1",
-            "sha-224" => "sha224",
-            "sha-256" => "sha256",
-            "sha-384" => "sha384",
-            "sha-512" => "sha512",
-            "sha-512/224" | "sha512/224" => "sha512-224",
-            "sha-512/256" | "sha512/256" => "sha512-256",
-            _ => &name,
-        };
-        ALGORITHMS
+        // Match OpenSSL's C-string prefix without allocating a lowercase name.
+        // Alternate spellings are accepted but not listed by openssl_get_md_methods().
+        let name = bytes.split(|byte| *byte == 0).next()?;
+        let matches = |s: &str| name.eq_ignore_ascii_case(s.as_bytes());
+        if let Some((_, algorithm, _)) = ALGORITHMS.iter().find(|(key, _, _)| matches(key)) {
+            return Some(*algorithm);
+        }
+        const SPELLINGS: &[(&str, Algorithm)] = &[
+            ("sha-1", Algorithm::Sha1),
+            ("sha-224", Algorithm::Sha224),
+            ("sha-256", Algorithm::Sha256),
+            ("sha-384", Algorithm::Sha384),
+            ("sha-512", Algorithm::Sha512),
+            ("sha-512/224", Algorithm::Sha512224),
+            ("sha-512/256", Algorithm::Sha512256),
+        ];
+        SPELLINGS
             .iter()
-            .find_map(|(canonical, algorithm, aliases)| {
-                (name == *canonical || aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
-                    .then_some(*algorithm)
+            .find_map(|(key, algorithm)| matches(key).then_some(*algorithm))
+            .or_else(|| {
+                ALGORITHMS.iter().find_map(|(_, algorithm, aliases)| {
+                    aliases
+                        .iter()
+                        .any(|alias| matches(alias))
+                        .then_some(*algorithm)
+                })
             })
     }
 
-    pub(crate) fn hash(self, data: &[u8]) -> Vec<u8> {
-        match self {
-            Self::Md5 => md5::Md5::digest(data).to_vec(),
-            Self::Ripemd160 => ripemd::Ripemd160::digest(data).to_vec(),
-            Self::Sha1 => sha1::Sha1::digest(data).to_vec(),
-            Self::Sha224 => sha2::Sha224::digest(data).to_vec(),
-            Self::Sha256 => sha2::Sha256::digest(data).to_vec(),
-            Self::Sha384 => sha2::Sha384::digest(data).to_vec(),
-            Self::Sha512 => sha2::Sha512::digest(data).to_vec(),
-            Self::Sha512224 => sha2::Sha512_224::digest(data).to_vec(),
-            Self::Sha512256 => sha2::Sha512_256::digest(data).to_vec(),
-            Self::Sha3_224 => sha3::Sha3_224::digest(data).to_vec(),
-            Self::Sha3_256 => sha3::Sha3_256::digest(data).to_vec(),
-            Self::Sha3_384 => sha3::Sha3_384::digest(data).to_vec(),
-            Self::Sha3_512 => sha3::Sha3_512::digest(data).to_vec(),
+    // The longest supported digest is 512 bits. Callers need the bytes
+    // only until they have signed, verified or encoded the result.
+    pub(crate) fn hash<'a>(self, data: &[u8], out: &'a mut [u8; 64]) -> &'a [u8] {
+        fn finish<'a, D: Digest>(data: &[u8], out: &'a mut [u8; 64]) -> &'a [u8] {
+            let hash = D::digest(data);
+            let bytes = &mut out[..hash.len()];
+            bytes.copy_from_slice(&hash);
+            bytes
         }
+        match self {
+            Self::Md5 => finish::<md5::Md5>(data, out),
+            Self::Ripemd160 => finish::<ripemd::Ripemd160>(data, out),
+            Self::Sha1 => finish::<sha1::Sha1>(data, out),
+            Self::Sha224 => finish::<sha2::Sha224>(data, out),
+            Self::Sha256 => finish::<sha2::Sha256>(data, out),
+            Self::Sha384 => finish::<sha2::Sha384>(data, out),
+            Self::Sha512 => finish::<sha2::Sha512>(data, out),
+            Self::Sha512224 => finish::<sha2::Sha512_224>(data, out),
+            Self::Sha512256 => finish::<sha2::Sha512_256>(data, out),
+            Self::Sha3_224 => finish::<sha3::Sha3_224>(data, out),
+            Self::Sha3_256 => finish::<sha3::Sha3_256>(data, out),
+            Self::Sha3_384 => finish::<sha3::Sha3_384>(data, out),
+            Self::Sha3_512 => finish::<sha3::Sha3_512>(data, out),
+        }
+    }
+
+    pub(crate) fn hash_value(self, data: &[u8], binary: bool) -> Value {
+        let mut buffer = [0; 64];
+        let digest = self.hash(data, &mut buffer);
+        if binary {
+            return Value::from_bytes(digest);
+        }
+        let mut hex = [0; 128];
+        let text = &mut hex[..digest.len() * 2];
+        for (pair, &byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+            let digit = |n: u8| b'0' + n + u8::from(n > 9) * (b'a' - b'0' - 10);
+            *pair = [digit(byte >> 4), digit(byte & 15)];
+        }
+        Value::from_bytes(text)
     }
 
     fn derive(self, password: &[u8], salt: &[u8], rounds: u32, output: &mut [u8]) {
@@ -227,13 +260,10 @@ fn digest(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let Some(algorithm) = Algorithm::resolve(context, "openssl_digest", method) else {
         return Ok(Value::Bool(false));
     };
-    let digest = algorithm.hash(args::bytes(arguments, 0));
-    if args::bool(arguments, 2).unwrap_or_default() {
-        Ok(Value::from(digest))
-    } else {
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        Ok(Value::from(hex))
-    }
+    Ok(algorithm.hash_value(
+        args::bytes(arguments, 0),
+        args::bool(arguments, 2).unwrap_or_default(),
+    ))
 }
 
 fn lengths(arguments: &[Value]) -> Result<(usize, i32), NativeError> {
