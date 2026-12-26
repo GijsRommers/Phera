@@ -16,7 +16,8 @@ foreach ([PDO::FETCH_DEFAULT, PDO::FETCH_ASSOC, PDO::FETCH_NUM, PDO::FETCH_BOTH,
 }
 show($p->query($all, PDO::FETCH_COLUMN, 1));
 t(fn () => show($p->query($all, PDO::FETCH_COLUMN, 9)));
-t(fn () => show($p->query('SELECT id, a FROM t', PDO::FETCH_KEY_PAIR)));
+// Not PDO::FETCH_KEY_PAIR: PHP's own loop has no case for it (`do_fetch` in pdo_stmt.c),
+// so what happens is up to the C compiler: PHP 8.5 for Linux crashes.
 foreach ($p->query("$all WHERE id < 4", PDO::FETCH_CLASS, Row::class, ['made']) as $row) echo $row->id, $row->tag, "\n";
 unset($row);
 
