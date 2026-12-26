@@ -129,6 +129,19 @@ impl CallStack {
             .is_some_and(|call| call.start() >= base)
     }
 
+    /// Whether the running frame, `frame`, is preparing a call. The window
+    /// of such a call begins past the frame's registers, that of one an
+    /// outer frame prepares ends before them.
+    #[inline(always)]
+    pub(crate) fn prepares_for(&self, frame: &Frame) -> bool {
+        let prepares = self
+            .preparing
+            .last()
+            .is_some_and(|call| call.base() > frame.base());
+        debug_assert_eq!(prepares, self.has_calls_from(frame.start()));
+        prepares
+    }
+
     /// The frame at `depth` (0 is the script's top-level code).
     pub(crate) fn at(&self, depth: usize) -> Option<&Frame> {
         self.frames.get(depth)

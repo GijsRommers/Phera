@@ -5,21 +5,17 @@
 //! // $m['MARK'] === 'x'
 //! ```
 
+use crate::compile::Matcher;
 use crate::mark_pattern::Probe;
-use pcre2::bytes::{CaptureLocations, Regex, RegexBuilder};
-use std::cell::{OnceCell, RefCell};
-
-struct MarkRegex {
-    regex: Regex,
-    locations: RefCell<CaptureLocations>,
-}
+use pcre2::bytes::RegexBuilder;
+use std::cell::OnceCell;
 
 pub(crate) struct Marks {
     builder: RegexBuilder,
     source: String,
     retry_source: String,
-    normal: OnceCell<Option<MarkRegex>>,
-    retry: OnceCell<Option<MarkRegex>>,
+    normal: OnceCell<Option<Matcher>>,
+    retry: OnceCell<Option<Matcher>>,
     probes: Vec<(usize, Vec<u8>)>,
     groups: usize,
 }
@@ -70,11 +66,10 @@ impl Marks {
                 if regex.captures_len() != self.groups + 1 {
                     return None;
                 }
-                let locations = RefCell::new(regex.capture_locations());
-                Some(MarkRegex { regex, locations })
+                Some(Matcher::new(regex))
             })
             .as_ref()?;
-        let mut captures = compiled.locations.borrow_mut();
+        let mut captures = compiled.locations();
         let whole = compiled
             .regex
             .captures_read_at(&mut captures, subject, position)

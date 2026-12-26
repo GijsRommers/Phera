@@ -464,7 +464,7 @@ impl Replacement {
         };
         errors::set(context, Error::None);
         self.scan = Some(Scan {
-            cursor: Cursor::new(&compiled, 0),
+            cursor: Cursor::new(0),
             compiled,
             left: self.limit,
             output: None,
@@ -482,8 +482,13 @@ impl Replacement {
             None
         } else {
             let compiled = &scan.compiled;
-            scan.cursor
-                .next_with(compiled, subject, |locations, position, retry, span| {
+            // The match array owns its values before PHP can reenter this pattern.
+            let mut scratch = compiled.matcher.locations();
+            scan.cursor.next_with(
+                compiled,
+                subject,
+                &mut scratch,
+                |locations, position, retry, span| {
                     scan.span = span;
                     if self.abandoned {
                         return Value::Null;
@@ -493,7 +498,8 @@ impl Replacement {
                         .as_deref()
                         .and_then(|marks| marks.find(subject, position, retry, span));
                     matches::row_from_locations(text, locations, compiled, self.flags, mark)
-                })
+                },
+            )
         };
         let row = match found {
             None => {
@@ -568,12 +574,11 @@ impl Replacement {
     /// The current pattern has no more matches: the next one runs on what
     /// it made of the subject.
     fn finish_pattern(&mut self) {
-        if let Some(mut scan) = self.scan.take() {
-            scan.cursor.release(&scan.compiled);
-            if let Some(mut output) = scan.output {
-                output.extend_from_slice(&text_bytes(&self.text)[scan.copied_to..]);
-                self.text = Value::from(output);
-            }
+        if let Some(scan) = self.scan.take()
+            && let Some(mut output) = scan.output
+        {
+            output.extend_from_slice(&text_bytes(&self.text)[scan.copied_to..]);
+            self.text = Value::from(output);
         }
         self.pattern += 1;
         self.phase = Phase::Pattern;
@@ -582,9 +587,7 @@ impl Replacement {
     /// The current subject becomes `result`: its replaced text, or null
     /// when a pattern did not compile or a match failed.
     fn finish_subject(&mut self, result: Value) {
-        if let Some(mut scan) = self.scan.take() {
-            scan.cursor.release(&scan.compiled);
-        }
+        self.scan = None;
         match &mut self.subjects {
             Subjects::One(_) => self.text = result,
             Subjects::Many {

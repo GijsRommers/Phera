@@ -38,6 +38,14 @@ pub type SyncMethod = fn(&mut dyn Context, Option<&Rc<Object>>, &[Value]) -> Nat
 /// handler. Only accept shapes for which the method's preparation is unnecessary.
 pub type ReadyMethod = fn(&mut dyn Context, &Rc<Object>, &[Value]) -> Option<NativeResult>;
 
+/// Which attribute a call without arguments makes an instance of, and the
+/// number of its class: `$attribute->newInstance()`. The VM binds the
+/// attribute's arguments and enters its constructor from its own loop.
+/// Return `None`, with nothing changed, to use the ordinary handler: for a
+/// class the autoloader has yet to load, or an attribute PHP refuses.
+pub type AttributeMethod =
+    fn(&mut dyn Context, &Rc<Object>) -> Option<(u32, Rc<crate::reflection::AttributeInfo>)>;
+
 /// An optional no-context handler for a public method with plain positional arguments.
 /// A declined call leaves state untouched and is handled by the usual method.
 pub type DirectMethod = fn(&Object, &[Option<Value>]) -> Option<Value>;
@@ -163,6 +171,8 @@ pub struct MethodEntry {
     /// Optional argument handling before the ordinary native signature check.
     pub preparation: Option<PrepareMethod>,
     pub ready: Option<ReadyMethod>,
+    /// The method constructs an attribute.
+    pub attribute: Option<AttributeMethod>,
     pub direct: Option<DirectMethod>,
     pub quiet: Option<QuietMethod>,
     /// The direct handler only reads (its receiver and arguments), so code
@@ -199,6 +209,7 @@ impl MethodEntry {
             handler: NativeMethod::Sync(handler),
             preparation: None,
             ready: None,
+            attribute: None,
             direct: None,
             quiet: None,
             direct_reads_only: false,
@@ -224,6 +235,7 @@ impl MethodEntry {
             handler: NativeMethod::Async(handler),
             preparation: None,
             ready: None,
+            attribute: None,
             direct: None,
             quiet: None,
             direct_reads_only: false,
@@ -246,6 +258,7 @@ impl MethodEntry {
             handler: NativeMethod::AsyncNamed(handler),
             preparation: None,
             ready: None,
+            attribute: None,
             direct: None,
             quiet: None,
             direct_reads_only: false,
@@ -265,6 +278,7 @@ impl MethodEntry {
             handler: NativeMethod::Abstract,
             preparation: None,
             ready: None,
+            attribute: None,
             direct: None,
             quiet: None,
             direct_reads_only: false,
@@ -306,6 +320,11 @@ impl MethodEntry {
 
     pub const fn with_ready(mut self, handler: ReadyMethod) -> Self {
         self.ready = Some(handler);
+        self
+    }
+
+    pub const fn with_attribute(mut self, handler: AttributeMethod) -> Self {
+        self.attribute = Some(handler);
         self
     }
 

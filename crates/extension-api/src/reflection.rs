@@ -48,6 +48,9 @@ pub struct ClassInfo {
     pub iterable: bool,
     pub anonymous: bool,
     pub constructor: Option<String>,
+    /// The constructor only stores its arguments, or there is none, so
+    /// that the engine may make an object without calling it.
+    pub only_stores_arguments: bool,
     pub attributes: Vec<Rc<AttributeInfo>>,
 }
 
@@ -62,7 +65,7 @@ pub struct Initializer {
 #[derive(Clone, Debug)]
 pub struct AttributeInfo {
     pub validation_error: Option<String>,
-    pub site: Option<AttributeSite>,
+    pub site: Option<Rc<AttributeSite>>,
     pub name: String,
     /// The name as the value of a reflector's property.
     pub name_value: Value,
@@ -173,7 +176,8 @@ impl ReflectorKind {
 /// Constructor arguments that are already available without evaluating PHP.
 pub enum ConstructionArguments<'a> {
     Array(&'a PhpArray),
-    Attribute(&'a [(Option<String>, AttributeValue)]),
+    /// An attribute's, with what each of them evaluates to.
+    Attribute(&'a AttributeInfo, &'a [Value]),
 }
 
 /// An instance slot in the reflector's layout and the types a write may
@@ -327,8 +331,9 @@ pub trait ReflectionContext {
         None
     }
 
-    /// An initializer already proven to be a literal by the engine.
-    fn reflect_initializer_literal(&self, _: &Initializer) -> Option<&Value> {
+    /// The value of an initializer whose code is compiled, when it can be
+    /// known without running that code.
+    fn reflect_initializer_literal(&mut self, _: &Initializer) -> Option<Value> {
         None
     }
 
@@ -457,7 +462,7 @@ pub trait ReflectionContext {
         &mut self,
         class: &ClassInfo,
         args: PhpArray,
-        site: Option<AttributeSite>,
+        site: Option<Rc<AttributeSite>>,
     ) -> LocalFuture<'_, NativeResult>;
 
     /// Evaluates one compiled declaration expression in its lexical scope.

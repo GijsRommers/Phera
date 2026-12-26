@@ -338,6 +338,7 @@ impl Tables<'_> {
             // Removes the moves that became `Nop`.
             crate::passes::optimize::optimize(&mut function);
         }
+        crate::passes::callee_operands::rewrite(&mut function, &source.reference_captures);
         crate::passes::clear_flow::elide(
             &mut function,
             &self.unit.constants,

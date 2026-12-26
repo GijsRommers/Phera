@@ -75,33 +75,54 @@ impl Machine<'_> {
         facts: &FunctionFacts,
         arguments: super::registers::Read<'_>,
     ) -> Option<Value> {
-        let body = self.code.function(function);
-        if arguments.len() != usize::from(facts.parameters)
-            || body.returns_reference
-            || body.is_generator
-        {
+        if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF == 0 {
+            return None;
+        }
+        let arguments = arguments.values();
+        self.leaf_value(
+            function,
+            facts,
+            arguments.len(),
+            |index| arguments.get(index)?.as_ref(),
+            &[],
+        )
+    }
+
+    /// [`Self::direct_leaf_value`] with the `count` arguments wherever they
+    /// are, and the values that a closure captured. The function has
+    /// [`FunctionFacts::CALL_DIRECT_LEAF`].
+    #[inline(always)]
+    pub(super) fn leaf_value<'v>(
+        &self,
+        function: FunctionIndex,
+        facts: &FunctionFacts,
+        count: usize,
+        argument: impl Fn(usize) -> Option<&'v Value>,
+        captures: &'v [Option<Value>],
+    ) -> Option<Value> {
+        debug_assert!(facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0);
+        if count != usize::from(facts.parameters) {
             return None;
         }
         let value = match facts.leaf {
-            FunctionLeaf::ReturnParam(index) => arguments.get(usize::from(index))?.into_owned()?,
+            FunctionLeaf::ReturnParam(index) => argument(usize::from(index))?.clone(),
             FunctionLeaf::ReturnNonObjectParam => {
-                let value = arguments.get(0)?.into_owned()?;
+                let value = argument(0)?;
                 if matches!(value, Value::Object(_) | Value::Reference(_)) {
                     return None;
                 }
-                value
+                value.clone()
             }
             FunctionLeaf::ReturnBinaryInt(op, literal) => {
                 return evaluate_binary(
                     op,
                     facts.return_mask,
-                    arguments.get(0)?.as_ref().as_ref()?,
+                    argument(0)?,
                     &Value::Int(i64::from(literal)),
                 );
             }
             FunctionLeaf::ReturnBinary(..) => {
-                let args = arguments.values();
-                return BinaryLeaf::of(facts)?.evaluate(|index| args.get(index)?.as_ref(), &[]);
+                return BinaryLeaf::of(facts)?.evaluate(argument, captures);
             }
             FunctionLeaf::ReturnInt(value) => Value::Int(i64::from(value)),
             FunctionLeaf::ReturnExplicitNull => Value::Null,

@@ -101,13 +101,13 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(key.clone(), value.clone());
-                self.maybe_compact();
+                self.after_insert();
                 true
             }
             Storage::Map(map) => {
                 let inserted = map.insert_if_absent(key, value);
                 if inserted {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 inserted
             }
@@ -143,7 +143,7 @@ impl PhpArray {
                     } else if position == values.len() {
                         values.push(Some(value.clone()));
                         self.note_int_key(index);
-                        self.maybe_compact();
+                        self.after_insert();
                         return true;
                     }
                 }
@@ -152,14 +152,14 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(ArrayKey::Int(index), value.clone());
-                self.maybe_compact();
+                self.after_insert();
                 true
             }
             Storage::Map(map) => {
                 let inserted = map.insert_if_absent(&ArrayKey::Int(index), value);
                 if inserted {
                     self.note_int_key(index);
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 inserted
             }
@@ -342,13 +342,13 @@ impl PhpArray {
             Storage::List(_) => {
                 self.list_start = 0;
                 self.storage.as_map(list_start).append(key, value);
-                self.maybe_compact();
+                self.after_insert();
                 None
             }
             Storage::Map(map) => {
                 let replaced = map.insert(key, value);
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 replaced
             }
@@ -370,51 +370,42 @@ impl PhpArray {
         self.set_next_free(self.len() as i64);
     }
 
-    /// Appends an entry whose key is not in the array. A list stays a list
-    /// only when the key is the next position: a key that fills a hole or
-    /// skips ahead goes at the end in PHP, so the list becomes a map.
+    /// `$a[] = $value` uses the remembered next key, even after unset.
     #[inline]
-    fn push_entry(&mut self, key: ArrayKey, value: Value) {
-        let list_start = self.list_start;
+    pub fn push(&mut self, value: Value) -> Result<ArrayKey, OpError> {
+        let key = self.next_free_index().unwrap_or(0);
         match &mut self.storage {
-            Storage::List(values) if values.is_empty() => {
-                if let ArrayKey::Int(index) = key
-                    && let Ok(base) = i32::try_from(index)
+            Storage::List(values) if key == list_key(self.list_start, values.len()) => {
+                // An i32 base plus a Vec of Value slots cannot reach PHP_INT_MAX.
+                values.push(Some(value));
+                self.set_next_free(key + 1);
+            }
+            Storage::List(values) => {
+                // A pop can leave an empty list with a nonzero next key.
+                // Otherwise a gap or a reused hole must go at the end in a map.
+                if values.is_empty()
+                    && let Ok(base) = i32::try_from(key)
                 {
                     self.list_start = base;
                     values.push(Some(value));
                 } else {
-                    self.list_start = 0;
-                    self.storage.as_map(list_start).append(key, value);
+                    let start = std::mem::take(&mut self.list_start);
+                    self.storage.as_map(start).append(ArrayKey::Int(key), value);
                 }
+                self.set_next_free(key.saturating_add(1));
             }
-            Storage::List(values) if matches!(key, ArrayKey::Int(index) if index == list_key(list_start, values.len())) =>
-            {
-                values.push(Some(value));
-            }
-            storage => {
-                self.list_start = 0;
-                storage.as_map(list_start).append(key, value);
+            Storage::Map(map) => {
+                // Only a map can already hold PHP_INT_MAX, where the key saturates.
+                if key == i64::MAX && map.find_int(key).is_some() {
+                    return Err(OpError::error(
+                        "Cannot add element to the array as the next element is already occupied",
+                    ));
+                }
+                map.append(ArrayKey::Int(key), value);
+                self.set_next_free(key.saturating_add(1));
             }
         }
-        if self.dead != 0 {
-            self.maybe_compact();
-        }
-    }
-
-    /// `$a[] = $value`: appends at the next free integer key. That key
-    /// stops at `PHP_INT_MAX`, which can be used once: `$a[]` fails only
-    /// when the entry `PHP_INT_MAX` exists.
-    #[inline]
-    pub fn push(&mut self, value: Value) -> Result<ArrayKey, OpError> {
-        let key = self.next_free_index().unwrap_or(0);
-        if key == i64::MAX && self.contains_key(&ArrayKey::Int(key)) {
-            return Err(OpError::error(
-                "Cannot add element to the array as the next element is already occupied",
-            ));
-        }
-        self.set_next_free(key.saturating_add(1));
-        self.push_entry(ArrayKey::Int(key), value);
+        self.after_insert();
         Ok(ArrayKey::Int(key))
     }
 
@@ -438,7 +429,7 @@ impl PhpArray {
                         }
                     } else if position == values.len() {
                         values.push(Some(value));
-                        self.maybe_compact();
+                        self.after_insert();
                         return None;
                     }
                 }
@@ -446,13 +437,13 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(ArrayKey::Int(index), value);
-                self.maybe_compact();
+                self.after_insert();
                 None
             }
             Storage::Map(map) => {
                 let replaced = map.insert(ArrayKey::Int(index), value);
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 replaced
             }
@@ -495,7 +486,7 @@ impl PhpArray {
                     } else if position == values.len() {
                         values.push(Some(value));
                         self.note_int_key(index);
-                        self.maybe_compact();
+                        self.after_insert();
                         return Ok(None);
                     }
                 }
@@ -504,14 +495,14 @@ impl PhpArray {
                 self.storage
                     .as_map(list_start)
                     .append(ArrayKey::Int(index), value);
-                self.maybe_compact();
+                self.after_insert();
                 Ok(None)
             }
             Storage::Map(map) => {
                 let replaced = map.insert_if_not_ref(ArrayKey::Int(index), value)?;
                 self.note_int_key(index);
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 Ok(replaced)
             }
@@ -535,13 +526,13 @@ impl PhpArray {
             Storage::List(_) => {
                 self.list_start = 0;
                 self.storage.as_map(list_start).append(key, value);
-                self.maybe_compact();
+                self.after_insert();
                 Ok(None)
             }
             Storage::Map(map) => {
                 let replaced = map.insert_if_not_ref(key, value)?;
                 if replaced.is_none() {
-                    self.maybe_compact();
+                    self.after_insert();
                 }
                 Ok(replaced)
             }
@@ -600,6 +591,15 @@ impl PhpArray {
         Some(value)
     }
 
+    /// The common append has neither a moved pointer nor holes.
+    #[inline(always)]
+    fn after_insert(&mut self) {
+        if self.pos != 0 && self.pos as usize + 1 == self.storage.len() {
+            self.adjust_past_end_pointer();
+        }
+        self.maybe_compact();
+    }
+
     /// Drops the holes once they outnumber the live entries. Runs after an
     /// append or a pop, never after a plain unset (see [`PhpArray::remove`]).
     /// An array without holes, nearly every one, decides that inline.
@@ -616,6 +616,7 @@ impl PhpArray {
         if self.dead as usize <= self.len() {
             return;
         }
+        self.move_loops_past_holes();
         let pointer = self.pointer_after_compaction();
         let list_start = self.list_start;
         let entries: Vec<Entry> = match std::mem::take(&mut self.storage) {
@@ -681,10 +682,25 @@ impl PhpArray {
         value
     }
 
+    /// Whether [`PhpArray::shift`] changes a remaining integer key. A list
+    /// counts as changed, as in PHP.
+    fn shift_renumbers(&self) -> bool {
+        let Storage::Map(map) = &self.storage else {
+            return true;
+        };
+        let live = map.entries.iter().filter(|entry| entry.value.is_some());
+        let integers = live.skip(1).filter_map(|entry| match entry.key {
+            ArrayKey::Int(key) => Some(key),
+            _ => None,
+        });
+        (0..).zip(integers).any(|(number, key)| key != number)
+    }
+
     /// `array_shift`: removes the first entry, drops every hole and numbers
     /// the integer keys again from 0. String keys keep their place.
     pub fn shift(&mut self) -> Option<Value> {
         let first = self.first_position()?;
+        self.move_loops_for_shift(|| self.shift_renumbers());
         let value = self.storage.slot_mut(first)?.take();
         let mut next = 0;
         let (new_start, new_storage) = match std::mem::take(&mut self.storage) {

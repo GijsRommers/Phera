@@ -7,7 +7,7 @@
 //!   `ArrAddFromArr`, `CallSelf1`, `CallSelf2`, `CallNoop`, producer+`Assign`)
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU8, AtomicU32};
 
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function, IncDec,
@@ -48,7 +48,6 @@ pub(crate) fn classify_fast_candidate(
         || !function.handlers.is_empty()
         || function.is_generator
         || function.returns_reference
-        || function.observes_arguments
     {
         return FastCandidate::None;
     }
@@ -221,14 +220,15 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
     None
 }
 
-/// The end of the static call that starts at `start`, if its arguments can be
-/// worked out more than once: the interpreter starts at the `InitStaticCall`
-/// again when Tier 2 cannot finish the call.
+/// The end of the static call, or the call of a value, that starts at `start`,
+/// if its arguments can be worked out more than once: the interpreter starts
+/// at the `InitStaticCall` again when Tier 2 cannot finish the call.
 ///
 /// ```php
 /// $sum += Point::scale($x * 2, $y);  // yes
 /// $sum += Point::scale($i++);        // no: adds one again
 /// $sum += Point::scale(f($x));       // no: calls `f` again
+/// $sum += $scale($x * 2, $y);        // yes
 /// ```
 fn match_static_call(
     function: &Function,
@@ -240,6 +240,12 @@ fn match_static_call(
     for (k, &inst) in insts.iter().enumerate().take(limit).skip(start + 1) {
         match inst {
             I::Call { .. } => {
+                // The callee is read at the call.
+                if let I::InitDynamicCall { callee } = insts[start]
+                    && written(insts, start + 1..k, callee)
+                {
+                    return None;
+                }
                 // Room for the arguments that are put above the frame.
                 let fits = function.registers as usize + sent <= MAX_FAST_REGS;
                 return (sent <= MAX_ARGUMENTS && fits).then_some(k + 1);
@@ -253,6 +259,37 @@ fn match_static_call(
         }
     }
     None
+}
+
+/// The end of the call of a variable that is copied first, if the call can
+/// read the variable itself: `Move`, `InitDynamicCall`, the arguments, `Call`
+/// and the release of the copy.
+fn match_copied_callee(
+    function: &Function,
+    insts: &[I],
+    start: usize,
+    limit: usize,
+) -> Option<usize> {
+    let (I::Move { dst, src }, Some(&I::InitDynamicCall { callee })) =
+        (insts[start], insts.get(start + 1))
+    else {
+        return None;
+    };
+    let locals = function.locals.len();
+    if callee != dst || dst.index() < locals || src.index() >= locals {
+        return None;
+    }
+    // The arguments write no local variable.
+    let end = match_static_call(function, insts, start + 1, limit)?;
+    let released = match *insts.get(end)? {
+        I::Clear { reg } => reg == dst,
+        I::ClearSet { registers } => registers.iter().any(|reg| reg == dst),
+        _ => false,
+    };
+    let used = insts[start + 2..end]
+        .iter()
+        .any(|&inst| inst_reads_reg(function, inst, dst) || inst_overwrites_reg(inst, dst));
+    (released && !used).then_some(end)
 }
 
 /// Whether one of the instructions in `range` writes `reg`.
@@ -300,7 +337,9 @@ fn supported_span(function: &Function, insts: &[I], i: usize, limit: usize) -> O
                 None
             }
         }
-        I::InitStaticCall { .. } => match_static_call(function, insts, i, limit),
+        I::InitStaticCall { .. } | I::InitDynamicCall { .. } => {
+            match_static_call(function, insts, i, limit)
+        }
         I::New { .. } => match_new_span(function, insts, i, limit),
         _ => is_supported_in_loop(function, inst).then_some(i + 1),
     }
@@ -408,7 +447,6 @@ pub(crate) fn lower_function(
         || !function.handlers.is_empty()
         || function.is_generator
         || function.returns_reference
-        || function.observes_arguments
     {
         return None;
     }
@@ -756,6 +794,24 @@ fn lower_body(
                     i32::from(capacity),
                 ));
                 bc_ip.push(i as u32);
+            }
+            // `$scale($x)` where a call can change `$scale`, such as a variable
+            // of a script outside its functions: the call reads it in place.
+            I::Move { dst, src }
+                if let Some(end) = match_copied_callee(function, instructions, i, len)
+                    && !is_target[i + 1..end].iter().any(|&t| t) =>
+            {
+                open_static = Some(OpenStaticCall {
+                    callee: Some(src.0 as u8),
+                    copy: dst.0 as u8,
+                    init: i,
+                    call: end - 1,
+                    first_op: ops.len(),
+                    registers: SmallVec::new(),
+                    taken: 0,
+                });
+                i += 2;
+                continue;
             }
             I::Move { dst, src } => {
                 ops.push(FastOp::new(Op::Move, dst.0 as u8, src.0 as u8, 0, 0));
@@ -1206,12 +1262,18 @@ fn lower_body(
                 ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
                 bc_ip.push(i as u32);
             }
-            I::InitStaticCall { .. } => {
+            I::InitStaticCall { .. } | I::InitDynamicCall { .. } => {
                 if let Some(end) = match_static_call(function, instructions, i, len)
                     && !is_target[i + 1..end].iter().any(|&t| t)
                 {
-                    has_oop_calls |= end == i + 2;
+                    let callee = match inst {
+                        I::InitDynamicCall { callee } => Some(callee.0 as u8),
+                        _ => None,
+                    };
+                    has_oop_calls |= callee.is_none() && end == i + 2;
                     open_static = Some(OpenStaticCall {
+                        callee,
+                        copy: 0,
                         init: i,
                         call: end - 1,
                         first_op: ops.len(),
@@ -1255,16 +1317,27 @@ fn lower_body(
                 let first_argument = argument_registers.len() as u32;
                 argument_registers.extend_from_slice(&open.registers);
                 ops.push(FastOp::new(
-                    Op::CallStatic,
+                    match open.callee {
+                        Some(_) => Op::CallDynamic,
+                        None => Op::CallStatic,
+                    },
                     assigned.unwrap_or(dst).0 as u8,
-                    0,
-                    0,
+                    open.callee.unwrap_or(0),
+                    open.copy,
                     static_calls.len() as i32,
                 ));
                 i += 1 + usize::from(assigned.is_some());
+                let after = i as u32;
+                // There is no copy to release, except in the interpreter.
+                if open.copy != 0
+                    && !is_target[i]
+                    && matches!(instructions[i], I::Clear { reg } if reg.0 as u8 == open.copy)
+                {
+                    i += 1;
+                }
                 static_calls.push(StaticCall {
                     init: open.init as u32,
-                    after: i as u32,
+                    after,
                     first_argument,
                     arguments: open.registers.len() as u8,
                     taken: open.taken,
@@ -1469,7 +1542,6 @@ fn lower_body(
                 && func.handlers.is_empty()
                 && !func.is_generator
                 && !func.returns_reference
-                && !func.observes_arguments
                 && !direct_callees.contains(&callee_idx)
             {
                 direct_callees.push(callee_idx);
@@ -1554,10 +1626,11 @@ fn lower_body(
 
     let leaf_body = detect_leaf_body(
         &ops,
-        facts.parameters as u8,
-        facts.required as u8,
-        facts.shape == FunctionShape::Plain,
-        facts.takes_values_only(),
+        // What a closure captured follows its arguments.
+        facts.parameters.saturating_add(function.captures).min(255) as u8,
+        facts.required == facts.parameters
+            && facts.shape == FunctionShape::Plain
+            && facts.takes_values_only(),
     );
 
     let enterable = facts.shape == FunctionShape::Plain
@@ -1575,6 +1648,7 @@ fn lower_body(
             int_rec,
             leaf_body,
             type_deopts: AtomicU8::new(0),
+            closure_scope: AtomicU32::new(u32::MAX),
             reg_count: function.registers as u8,
             local_count,
             typed_params: facts.typed_parameters(),
@@ -1610,8 +1684,14 @@ fn lower_body(
     ))
 }
 
-/// The static call whose instructions are being lowered.
+/// The static call, or the call of a value, whose instructions are being
+/// lowered.
 struct OpenStaticCall {
+    /// The register with the value that is called.
+    callee: Option<u8>,
+    /// The register that the interpreter copies that value to first, for as
+    /// long as the call runs, or 0.
+    copy: u8,
     /// The bytecode IPs of its `InitStaticCall` and of its `Call`.
     init: usize,
     call: usize,
@@ -1652,15 +1732,14 @@ fn accepted_tags(facts: &crate::function_facts::FunctionFacts, masks: &[TypeMask
 
 /// Detect pure straight-line scalar leaf functions (`return $x;`, `return 42;`,
 /// `return $a + $b;`, `return $x + 1;`) that a call evaluates without a frame.
+/// The call puts a value in each of the first `param_count` registers.
 fn detect_leaf_body(
     ops: &[FastOp],
     param_count: u8,
-    required_count: u8,
-    is_plain: bool,
-    takes_values_only: bool,
+    takes_all: bool,
 ) -> Option<crate::fast_tier::LeafBody> {
     use crate::fast_tier::LeafBody;
-    if !is_plain || !takes_values_only || required_count != param_count {
+    if !takes_all {
         return None;
     }
     // Strip the trailing unreachable `Op::ReturnNull` appended to PHP functions.
@@ -2273,7 +2352,10 @@ fn fast_temp_dead_after(ops: &[FastOp], is_target: &[bool], after: usize, reg: u
             return true;
         }
         // Their arguments are not in the op itself.
-        if matches!(op.op, Op::CallMethod | Op::CallStatic | Op::CallFast) {
+        if matches!(
+            op.op,
+            Op::CallMethod | Op::CallStatic | Op::CallDynamic | Op::CallFast
+        ) {
             return false;
         }
         if matches!(

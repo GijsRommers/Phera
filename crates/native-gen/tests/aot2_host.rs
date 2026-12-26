@@ -73,6 +73,7 @@ code!(statics, "fixtures/aot2_host/statics.rs");
 code!(texts, "fixtures/aot2_host/texts.rs");
 code!(again, "fixtures/aot2_host/again.rs");
 code!(turns, "fixtures/aot2_host/turns.rs");
+code!(unassigned, "fixtures/aot2_host/unassigned.rs");
 code!(world, "fixtures/aot2_host/world.rs");
 
 fn fixture(file: &str) -> PathBuf {
@@ -269,6 +270,12 @@ fn a_renamed_class_leaves_compiled_code_on() {
         .expect("run the script in Phera");
     let entered: u32 = program.statistics().iter().map(|row| row.1).sum();
     assert!(entered >= 50, "{}", program.report());
+}
+
+/// `aot2_registers` looks at the names for many more uses.
+#[test]
+fn a_variable_without_a_value_has_no_register() {
+    check("unassigned", unassigned::TABLES);
 }
 
 #[test]

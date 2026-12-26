@@ -33,6 +33,9 @@
 //! ([`Vm::abandon_native_loop`]); the built-in's frame in a trace comes from
 //! the callback site pushed while it runs, as before.
 //!
+//! `$attribute->newInstance()` is a loop of one step, the attribute's
+//! constructor (`calls::native_attributes`).
+//!
 //! An extension's built-in takes the same road when it comes as a
 //! `CallbackLoop` (`preg_replace_callback`, see
 //! `calls::native_extension_loops`): the state is the extension's, and the
@@ -162,6 +165,9 @@ pub(super) enum Kind {
     /// `call_user_func` and `call_user_func_array`: one callback, whose
     /// value is the result.
     Forward,
+    /// `$attribute->newInstance()`: one call of a constructor, whose object
+    /// (`carry`) is the result (`calls::native_attributes`).
+    Construct,
 }
 
 /// `array_filter`'s mode: the value, the key (`ARRAY_FILTER_USE_KEY`) or
@@ -581,6 +587,15 @@ impl Vm {
     pub(super) fn take_loop_turn(&mut self, turn: LoopTurn) -> Result<(), NativeError> {
         match turn {
             LoopTurn::Returned(value) => self.resume_native_loop(value),
+            LoopTurn::ResumeSort => {
+                let state = self
+                    .call_stack
+                    .native_loops
+                    .last_mut()
+                    .ok_or_else(|| internal_error!("native loop sort"))?;
+                let turn = state.arguments();
+                self.take_loop_turn(turn.into())
+            }
             LoopTurn::Call(arguments) => self.enter_loop_callback(arguments),
             LoopTurn::Finished => self.finish_native_loop(),
             LoopTurn::Failed(error) => Err(self.fail_native_loop(error)),
@@ -605,11 +620,20 @@ impl Vm {
         // sort needs the whole VM.
         let turn = if let Some(mut sort) = state.sort.take() {
             let again = sort.answered(&value.deref().clone(), self);
-            let turn = next_comparison(&mut sort, again);
-            if let Some(state) = self.call_stack.native_loops.last_mut() {
-                state.sort = Some(sort);
+            let state = self
+                .call_stack
+                .native_loops
+                .last_mut()
+                .ok_or_else(|| internal_error!("native loop sort"))?;
+            let sort = state.sort.insert(sort);
+            // Polling can finish the sort and replace the caller's array.
+            // A warning handler must see the original, and if it throws,
+            // abandon() must still have a pending comparison to finish.
+            if again.is_none() && self.error_handlers.pending.len() > queued {
+                self.delay_native_loop(LoopTurn::ResumeSort);
+                return Ok(());
             }
-            turn
+            next_comparison(sort, again)
         } else {
             let nan = matches!(state.kind, Kind::Filter(_) | Kind::Search(_)) && is_nan(&value);
             let turn = state.advance(value, &mut self.state);

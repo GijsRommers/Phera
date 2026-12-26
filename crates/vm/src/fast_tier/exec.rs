@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use phera_bytecode::{Reg, SymbolId, TypeMask};
-use phera_value::{PhpArray, PhpString, Value};
+use phera_value::{Object, PhpArray, PhpString, Value};
 
 use crate::calls::call_stack::CallStack;
 use crate::calls::execution_loop::{Position, YIELD_AFTER_STEPS};
@@ -20,6 +20,7 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
+use crate::fast_tier::dynamic_calls;
 use crate::fast_tier::int_rec::run_int_rec_entry;
 use crate::fast_tier::oop::{self, NewResult, StaticEntry};
 use crate::fast_tier::scalar_loop::{ScalarExit, try_run_scalar_loop};
@@ -28,8 +29,8 @@ use crate::fast_tier::stack::{
 };
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
-    CMP_NOT_IDENT, FastEntry, FastExit, FastFunction, LeafBody, MAX_ARGUMENTS, Op, TAG_BOOL,
-    TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+    CMP_NOT_IDENT, FastEntry, FastExit, FastFunction, FastOp, LeafBody, MAX_ARGUMENTS, Op,
+    TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord, StaticSlot};
 
@@ -1533,11 +1534,19 @@ struct Call<'a> {
     /// One bit per argument that leaves its register.
     taken: u16,
     /// The register to empty when the callee owns its `$this`.
-    receiver: u8,
+    receiver: u16,
     this_slot: u32,
     entered: Entered,
     dst: u8,
+    /// How many registers above the arguments are filled already, and
+    /// whether one of them is not a plain scalar.
+    filled: u8,
+    has_heap: bool,
 }
+
+/// The [`Call::receiver`] of a call whose `$this` is in no register: one that
+/// no frame reaches.
+const NO_RECEIVER: u16 = WINDOW as u16 - 1;
 
 /// Every register, in order: the arguments of a call that has them side by
 /// side are a part of it.
@@ -1853,7 +1862,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
     let mut cur_ops = &cur_fn.ops[..];
     // Everything else about the running function is read from `cur_fn` where
     // an op needs it, so that a call and a return change nothing but these.
-    let mut oop_tables = oop::OopTables::new(code, cur_fn.index);
+    let mut oop_tables = oop::OopTables::new(code, cur_fn);
     let mut cur_tables = oop::OopTables::UNKNOWN;
     let mut cur_entered = Entered::FUNCTION;
     let mut cur_this_slot: u32 = if entry_frame.kind() == CallKind::Method {
@@ -1883,7 +1892,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
     // The OOP tables of the running function.
     macro_rules! cur_oop {
         () => {
-            oop_tables.of(code, cur_fn.index, &mut cur_tables)
+            oop_tables.of(code, cur_fn, &mut cur_tables)
         };
     }
 
@@ -3959,6 +3968,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         this_slot: u32::MAX,
                         entered: Entered::FUNCTION,
                         dst: op.a,
+                        filled: 0,
+                        has_heap: false,
                     };
                 }
                 Op::CallSelf2 => {
@@ -3994,6 +4005,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         this_slot: u32::MAX,
                         entered: Entered::FUNCTION,
                         dst: op.a,
+                        filled: 0,
+                        has_heap: false,
                     };
                 }
                 Op::CallFast => {
@@ -4008,6 +4021,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         this_slot: u32::MAX,
                         entered: Entered::FUNCTION,
                         dst: op.a,
+                        filled: 0,
+                        has_heap: false,
                     };
                 }
                 Op::RetIntImm | Op::ReturnReg | Op::ReturnNull => {
@@ -4064,7 +4079,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
 
                     if let Some(caller) = fast_stack.frames.pop() {
                         let (mut result_t, mut result_b) = (ret_t, ret_b);
-                        if cur_has_heap || cur_entered.owns_this() {
+                        if cur_has_heap || cur_entered.owns_any() {
                             if cur_entered.is_constructor() {
                                 (result_t, result_b) = (TAG_HEAP, u64::from(cur_this_slot));
                             } else {
@@ -4081,6 +4096,9 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                     cur_fn.reg_count as usize,
                                     classes,
                                 );
+                            }
+                            if cur_entered.keeps_closure() {
+                                fast_stack.closures.pop();
                             }
                         }
                         debug_assert!(
@@ -4933,10 +4951,12 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                 arguments: cur_fn
                                     .arguments(site.first_argument, site.arguments as usize),
                                 taken: 0,
-                                receiver: op.b,
+                                receiver: u16::from(op.b),
                                 this_slot: recv_heap_idx,
                                 entered,
                                 dst: op.a,
+                                filled: 0,
+                                has_heap: false,
                             };
                         }
                         _ => break 'frame_loop,
@@ -5009,6 +5029,40 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         this_slot,
                         entered: Entered::METHOD,
                         dst: op.a,
+                        filled: 0,
+                        has_heap: false,
+                    };
+                }
+                Op::CallDynamic => {
+                    let Some(call) = cur_fn.static_calls.get(op.imm as usize) else {
+                        break 'frame_loop;
+                    };
+                    let callers = dynamic_calls::Callers {
+                        running: cur_fn.index,
+                        waiting: &fast_stack.frames,
+                        closures: &mut fast_stack.closures,
+                    };
+                    let first = cur_fn.reg_count as usize;
+                    let Some(found) = dynamic_calls::resolve(
+                        (code, classes),
+                        fast_table,
+                        &mut oop_tables,
+                        callers,
+                        window!(),
+                        (op.b, call.arguments as usize, first),
+                    ) else {
+                        break 'frame_loop;
+                    };
+                    break 'ops Call {
+                        callee: callee!(found.function),
+                        arguments: cur_fn.arguments(call.first_argument, call.arguments as usize),
+                        taken: call.taken,
+                        receiver: NO_RECEIVER,
+                        this_slot: found.this_slot,
+                        entered: found.entered,
+                        dst: op.a,
+                        filled: found.filled,
+                        has_heap: found.has_heap,
                     };
                 }
                 Op::NewObj0 => {
@@ -5269,7 +5323,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
             v[to] = v[from];
             index += 1;
         }
-        let mut has_heap = false;
+        let mut has_heap = call.has_heap;
         if !scalars {
             let params = oop::Params {
                 code,
@@ -5283,13 +5337,13 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
             else {
                 break 'frame_loop;
             };
-            has_heap = passed;
+            has_heap |= passed;
         }
 
         // A body that only answers a scalar needs no frame.
         if let Some(leaf) = call.callee.leaf_body
             && !has_heap
-            && !call.entered.owns_this()
+            && !call.entered.owns_any()
             && t[dst] != TAG_HEAP
             && let Some((tag, bit)) = leaf_value(leaf, t, v, first)
             && call.callee.returns >> (tag & 7) & 1 != 0
@@ -5323,11 +5377,12 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
             }
         }
         if call.entered.owns_this() {
-            t[call.receiver as usize] = TAG_UNINIT;
+            t[call.receiver as usize & (WINDOW - 1)] = TAG_UNINIT;
         }
         // Few callees need more empty registers than one fixed store
         // covers: no frame uses the tags above them yet.
-        let (from, clean) = (first + count, first + call.callee.clean as usize);
+        let from = first + count + call.filled as usize;
+        let clean = first + call.callee.clean as usize;
         t[from..from + CLEARED].fill(TAG_UNINIT);
         if clean > from + CLEARED {
             t[from + CLEARED..clean].fill(TAG_UNINIT);
@@ -5388,12 +5443,54 @@ fn resume_at(code: &CodeTable, function: FunctionIndex, fast: &FastFunction, at:
             let site = &code.function(function).method_sites[op.imm as usize];
             site.after.index() + usize::from(op.c & 2 != 0)
         }
-        Op::CallStatic => fast.static_calls[op.imm as usize].after as usize,
+        Op::CallStatic | Op::CallDynamic => fast.static_calls[op.imm as usize].after as usize,
         Op::CallFast => start + 1 + usize::from(op.c & CALL_ASSIGNS != 0),
         Op::NewObj0 => start + 2 + usize::from(op.c != 0),
         Op::FinishNew => start + 1 + usize::from(op.c != 0),
         _ => start + 1,
     }
+}
+
+/// The object that each frame above the first was called through, if it was a
+/// call of a value: of the `waiting` frames, from the outermost on, and of the
+/// `running` one.
+fn callees_of<const DUE: bool>(
+    fast_stack: &mut FastStack<DUE>,
+    table: &[FastEntry],
+    waiting: &[FastFrame],
+    running: Running,
+) -> Vec<Option<Rc<Object>>> {
+    let mut kept = std::mem::take(&mut fast_stack.closures).into_iter();
+    let entered = waiting.iter().skip(1).map(|frame| frame.entered);
+    let mut callees = Vec::with_capacity(waiting.len());
+    for (caller, entered) in waiting.iter().zip(entered.chain([running.entered])) {
+        let call = call_of(table, caller);
+        callees.push(if call.op != Op::CallDynamic {
+            None
+        } else if entered.keeps_closure() {
+            kept.next()
+        } else {
+            // The variable that the caller called it through still holds it.
+            let at = caller.base as usize + call.b as usize;
+            dynamic_calls::closure_in(&fast_stack.heap, fast_stack.tags[at], fast_stack.bits[at])
+        });
+    }
+    callees
+}
+
+/// The op that `caller` waits for.
+fn call_of(table: &[FastEntry], caller: &FastFrame) -> FastOp {
+    compiled(table, caller.function).ops[caller.return_fast_ip as usize - 1]
+}
+
+/// The start of the interpreter's window of a closure: `[ closure, $this |`.
+fn put_closure(registers: &mut Registers, start: usize, closure: Option<Rc<Object>>) {
+    debug_assert!(closure.is_some(), "the caller of a closure still has it");
+    let Some(closure) = closure else { return };
+    if let Some(this) = dynamic_calls::closure_this(&closure) {
+        registers.put_empty(start + 1, this);
+    }
+    registers.put_empty(start, Value::Object(closure));
 }
 
 #[cold]
@@ -5433,6 +5530,17 @@ fn materialize_deopt<const DUE: bool>(
         .unwrap_or(cur_fn.bc_to_fast.len());
 
     let saved: Vec<FastFrame> = std::mem::take(&mut fast_stack.frames);
+    let mut callees = callees_of(fast_stack, fast_table, &saved, running).into_iter();
+    // The copy that the interpreter's frame at `base` has of what it called.
+    let put_copy = |registers: &mut Registers,
+                    caller: &FastFrame,
+                    base: usize,
+                    callee: &Option<Rc<Object>>| {
+        let call = call_of(fast_table, caller);
+        if let (Op::CallDynamic, 1.., Some(callee)) = (call.op, call.c, callee) {
+            registers.put_fast(base + call.c as usize, Value::Object(Rc::clone(callee)));
+        }
+    };
 
     // Pre-extract `$this` for every nested frame BEFORE `store_frame_to_vm`
     // consumes any caller registers: Pass 1 clones borrowed `$this` while its
@@ -5491,16 +5599,22 @@ fn materialize_deopt<const DUE: bool>(
         if let Some(current) = stack.current_mut() {
             current.set_ip(resume_ip(&saved[0]));
         }
+        let mut caller_base = entry_frame.base();
         for k in 1..saved.len() {
             let f = saved[k];
             let prev = saved[k - 1];
+            let callee = callees.next().flatten();
+            put_copy(registers, &prev, caller_base, &callee);
             let kind = f.entered.kind();
             let registers_of = compiled(fast_table, f.function).reg_count as usize;
             let prefix = kind.prefix();
             let start = registers.len();
             let vm_base = start + prefix;
+            caller_base = vm_base;
             registers.grow_to(vm_base + registers_of);
-            if let Some(this_val) = saved_this[k].take() {
+            if kind == CallKind::Closure {
+                put_closure(registers, start, callee);
+            } else if let Some(this_val) = saved_this[k].take() {
                 registers.put_empty(start, this_val);
             }
             let consts = &code.cache(f.function).constants;
@@ -5518,11 +5632,15 @@ fn materialize_deopt<const DUE: bool>(
             stack.push(vm_frame);
         }
         let last = saved.last().expect("non-empty saved frames");
+        let callee = callees.next().flatten();
+        put_copy(registers, last, caller_base, &callee);
         let prefix = cur_kind.prefix();
         let start = registers.len();
         let inner_vm_base = start + prefix;
         registers.grow_to(inner_vm_base + cur_fn.reg_count as usize);
-        if let Some(this_val) = cur_this_val.take() {
+        if cur_kind == CallKind::Closure {
+            put_closure(registers, start, callee);
+        } else if let Some(this_val) = cur_this_val.take() {
             registers.put_empty(start, this_val);
         }
         let cur_consts = &code.cache(cur_fn_idx).constants;

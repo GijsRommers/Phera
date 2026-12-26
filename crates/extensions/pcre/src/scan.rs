@@ -13,12 +13,15 @@
 use crate::compile::Compiled;
 use crate::errors::Error;
 use pcre2::bytes::CaptureLocations;
+use std::cell::RefMut;
 
 /// The matches of `compiled` in `subject` from `position` on, as an
 /// iterator. An error ends it.
 pub(crate) struct Scanner<'a> {
     compiled: &'a Compiled,
     subject: &'a [u8],
+    // Scanners never call PHP between matches. Borrow once for the scan.
+    locations: RefMut<'a, CaptureLocations>,
     cursor: Cursor,
 }
 
@@ -30,17 +33,6 @@ pub(crate) struct Cursor {
     after_empty: bool,
     finished: bool,
     validated: bool,
-    /// Borrowed from the pattern for the scan and given back by
-    /// [`Cursor::release`]; `None` only once given back.
-    locations: Option<CaptureLocations>,
-    /// Match data for the retry pattern, made on the first retry.
-    retry_locations: Option<CaptureLocations>,
-}
-
-impl Drop for Scanner<'_> {
-    fn drop(&mut self) {
-        self.cursor.release(self.compiled);
-    }
 }
 
 impl<'a> Scanner<'a> {
@@ -50,7 +42,8 @@ impl<'a> Scanner<'a> {
         Self {
             compiled,
             subject,
-            cursor: Cursor::new(compiled, position),
+            locations: compiled.matcher.locations(),
+            cursor: Cursor::new(position),
         }
     }
 
@@ -75,45 +68,38 @@ impl<'a> Scanner<'a> {
         })
     }
 
+    #[inline]
     pub(crate) fn next_with<T>(
         &mut self,
         matched: impl FnOnce(&CaptureLocations, usize, bool, (usize, usize)) -> T,
     ) -> Option<Result<T, Error>> {
-        self.cursor.next_with(self.compiled, self.subject, matched)
+        self.cursor
+            .next_with(self.compiled, self.subject, &mut self.locations, matched)
     }
 }
 
 impl Cursor {
-    /// A scan of `compiled` from `position` on.
-    pub(crate) fn new(compiled: &Compiled, position: usize) -> Self {
+    pub(crate) fn new(position: usize) -> Self {
         Self {
             position,
             after_empty: false,
             finished: false,
             validated: false,
-            locations: Some(compiled.take_locations()),
-            retry_locations: None,
-        }
-    }
-
-    /// Gives the match data back to `compiled`, the pattern this cursor
-    /// scans, for its next scan.
-    pub(crate) fn release(&mut self, compiled: &Compiled) {
-        if let Some(locations) = self.locations.take() {
-            compiled.put_back_locations(locations);
         }
     }
 
     /// The next match of `compiled` in `subject`, both the same on every
     /// call, given to `matched` with the position the search started from,
     /// whether it was the retry after an empty match, and its span.
+    #[inline]
     pub(crate) fn next_with<T>(
         &mut self,
         compiled: &Compiled,
         subject: &[u8],
+        normal: &mut CaptureLocations,
         matched: impl FnOnce(&CaptureLocations, usize, bool, (usize, usize)) -> T,
     ) -> Option<Result<T, Error>> {
-        let found = self.find(compiled, subject, matched);
+        let found = self.find(compiled, subject, normal, matched);
         if found.is_err() {
             self.finished = true;
         }
@@ -143,10 +129,12 @@ impl Cursor {
         Ok(())
     }
 
+    #[inline]
     fn find<T>(
         &mut self,
         compiled: &Compiled,
         subject: &[u8],
+        normal: &mut CaptureLocations,
         matched: impl FnOnce(&CaptureLocations, usize, bool, (usize, usize)) -> T,
     ) -> Result<Option<T>, Error> {
         if self.finished {
@@ -157,17 +145,13 @@ impl Cursor {
             self.validated = true;
         }
         loop {
+            let mut retry_locations;
             let (regex, locations) = if self.after_empty {
                 let retry = compiled.retry()?;
-                let locations = self
-                    .retry_locations
-                    .get_or_insert_with(|| retry.capture_locations());
-                (retry, locations)
+                retry_locations = retry.locations();
+                (&retry.regex, &mut *retry_locations)
             } else {
-                let locations = self
-                    .locations
-                    .get_or_insert_with(|| compiled.take_locations());
-                (&compiled.regex, locations)
+                (&compiled.matcher.regex, &mut *normal)
             };
             if let Some(found) = regex.captures_read_at(locations, subject, self.position)? {
                 // \K in a lookahead can end a match before its start; PHP

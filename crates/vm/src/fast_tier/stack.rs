@@ -1,7 +1,9 @@
 //! Zero-drop `Copy` raw `(tags: Vec<u8>, bits: Vec<u64>)` register stack +
 //! out-of-line heap side table + reusable raw-`i64` recursion buffers.
 
-use phera_value::Value;
+use std::rc::Rc;
+
+use phera_value::{Object, Value};
 
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
@@ -34,11 +36,32 @@ impl Entered {
     const KIND: u8 = 3;
     const OWNS_THIS: u8 = 1 << 2;
     const HAS_HEAP: u8 = 1 << 3;
+    const KEEPS_CLOSURE: u8 = 1 << 4;
+    /// A closure without `$this`, or whose body does not ask for it.
+    pub(crate) const CLOSURE: Self = Self(CallKind::Closure as u8);
 
     /// A frame of `kind` that has the only use of the slot of its `$this`.
     #[inline(always)]
     pub(crate) const fn owning_this(kind: CallKind) -> Self {
         Self(kind as u8 | Self::OWNS_THIS)
+    }
+
+    /// The frame of a closure that is in [`FastStack::closures`]: the
+    /// variable it was called through can get another value while it runs.
+    #[inline(always)]
+    pub(crate) const fn keeping_closure(self) -> Self {
+        Self(self.0 | Self::KEEPS_CLOSURE)
+    }
+
+    #[inline(always)]
+    pub(crate) fn keeps_closure(self) -> bool {
+        self.0 & Self::KEEPS_CLOSURE != 0
+    }
+
+    /// Whether a return has more to release than the registers.
+    #[inline(always)]
+    pub(crate) fn owns_any(self) -> bool {
+        self.0 & (Self::OWNS_THIS | Self::KEEPS_CLOSURE) != 0
     }
 
     #[inline(always)]
@@ -198,6 +221,8 @@ pub(crate) struct FastStack<const DUE: bool = false> {
     pub(crate) heap: Vec<Option<Value>>,
     pub(crate) free_heap: FreeSlots<DUE>,
     pub(crate) frames: Vec<FastFrame>,
+    /// The closures of the frames that keep theirs, the innermost last.
+    pub(crate) closures: Vec<Rc<Object>>,
     /// Reusable flat raw-`i64` register stack for `int_rec::run_int_rec`.
     pub(crate) rec_regs: Vec<i64>,
     /// Reusable compact 8-byte call frames for `int_rec::run_int_rec`.
@@ -214,6 +239,7 @@ impl<const DUE: bool> FastStack<DUE> {
             heap: Vec::new(),
             free_heap: FreeSlots::default(),
             frames: Vec::new(),
+            closures: Vec::new(),
             rec_regs: Vec::new(),
             rec_frames: Vec::new(),
             scratch: FastScratch {
@@ -291,6 +317,7 @@ impl<const DUE: bool> FastStack<DUE> {
                 slots: self.free_heap.slots,
             },
             frames: self.frames,
+            closures: self.closures,
             rec_regs: self.rec_regs,
             rec_frames: self.rec_frames,
             scratch: self.scratch,
@@ -316,6 +343,9 @@ impl<const DUE: bool> FastStack<DUE> {
     #[inline]
     pub(crate) fn reset(&mut self) {
         self.frames.clear();
+        if !self.closures.is_empty() {
+            self.closures.clear();
+        }
         if !self.scratch.pending_news.is_empty() {
             self.scratch.pending_news.clear();
         }

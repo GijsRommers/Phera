@@ -190,7 +190,8 @@ impl FunctionFacts {
     pub(crate) const CALL_UNTYPED: u8 = 1 << 1;
     pub(crate) const CALL_FAST_RETURN: u8 = 1 << 2;
 
-    /// A direct call can return a value without entering its frame.
+    /// A direct call can return a value without entering its frame: the body
+    /// is a [`FunctionLeaf`], and it is no generator and returns no reference.
     pub(crate) const CALL_DIRECT_LEAF: u8 = 1 << 3;
 
     /// The function's file declares `strict_types=1`: what a native function
@@ -282,16 +283,20 @@ impl FunctionFacts {
                 return_mask: None,
                 shape: phera_bytecode::FunctionShape::Plain,
             },
-            (Default::default(), false),
+            (Default::default(), false, false),
         )
     }
 
     pub(crate) fn bind(
         (unit, unit_first, local): (UnitIndex, FunctionIndex, Option<u32>),
         signature: FunctionSignature,
-        (instructions, strict_types): (Code, bool),
+        (instructions, strict_types, returns_value): (Code, bool, bool),
     ) -> (Self, ColdFacts) {
         let (facts, cold) = Self::bind_code((unit, unit_first, local), signature, instructions);
+        if !returns_value {
+            let flags = facts.call_flags.get();
+            facts.call_flags.set(flags & !Self::CALL_DIRECT_LEAF);
+        }
         (facts.with_strict_types(strict_types), cold)
     }
 

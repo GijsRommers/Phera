@@ -1124,6 +1124,7 @@ impl Vm {
             _ => phera_bytecode::ClosureBinding::Static,
         };
         self.allocate_closure(ClosureState {
+            entry: crate::closures::ClosureEntry::Closure(function),
             origin: crate::closures::ClosureOrigin::Lexical,
             callee,
             captures,

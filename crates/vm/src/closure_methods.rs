@@ -6,7 +6,7 @@ use phera_extension_api::{NativeError, NativeResult, Param, ParamType};
 use phera_value::{Object, Value};
 
 use crate::Vm;
-use crate::closures::{ClosureOrigin, ClosureState};
+use crate::closures::{ClosureEntry, ClosureOrigin, ClosureState};
 
 /// VM-owned methods need access to lexical scope and the heap interpreter.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +261,7 @@ pub(crate) fn callable_state(callee: Rc<crate::calls::call_state::Callee>) -> Cl
         _ => (None, false),
     };
     ClosureState {
+        entry: ClosureEntry::of(ClosureOrigin::Callable, &callee, context.as_ref()),
         callee,
         context,
         binding: match is_static {

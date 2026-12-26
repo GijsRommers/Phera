@@ -1384,7 +1384,7 @@ impl<'a> Machine<'a> {
             };
             match exit {
                 CompiledExit::Return(src) => {
-                    match self.leave_plain::<GUARDED>(top, src, self.code.facts(top.function)) {
+                    match self.leave_plain::<GUARDED>(&top, src, self.code.facts(top.function)) {
                         Step::Switched(next_ip) => {
                             if GUARDED && self.ids.has_doomed() {
                                 return Err(destructors_due());
@@ -1902,7 +1902,7 @@ impl<'a> Machine<'a> {
                     Instruction::Return { src } => Some(src),
                     _ => None,
                 };
-                self.leave_plain::<GUARDED>(position.frame, source, facts)
+                self.leave_plain::<GUARDED>(&position.frame, source, facts)
             }
             Instruction::MakeReference { dst, path } => {
                 self.make_local_reference(position, dst, path, !GUARDED)
@@ -2000,7 +2000,7 @@ impl<'a> Machine<'a> {
             if state.walks_generator() {
                 return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
             }
-            if matches!(state.walked, Walked::Reference(_)) {
+            if matches!(state.walked, Walked::Reference { .. }) {
                 return self.next_reference(position, iterator, (None, value), end);
             }
         }

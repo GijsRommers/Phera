@@ -128,6 +128,8 @@ pub struct Function {
     pub registers: usize,
     pub parameters: Vec<Parameter>,
     pub captures: usize,
+    /// The locals `use (&$name)` binds: the other captures are plain values.
+    pub reference_captures: Vec<Reg>,
     pub locals: Vec<String>,
     pub lines: Vec<usize>,
     pub dynamic_scope: bool,

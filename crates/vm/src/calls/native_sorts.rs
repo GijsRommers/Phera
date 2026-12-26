@@ -234,7 +234,11 @@ impl NativeSort {
     /// stored. The error itself is the caller's to pass on.
     pub(super) fn abandon(mut self) {
         self.failed = true;
-        self.answer(self.pair, Ordering::Equal);
+        // A throwing warning handler leaves the converted result in place.
+        // Only a callback that never answered needs a tie for this pair.
+        if self.comparisons.answer.get().is_none() {
+            self.answer(self.pair, Ordering::Equal);
+        }
         // After a failure every comparison is answered at once, so this
         // finishes without a callback.
         let _ = self.next_step();
@@ -270,6 +274,9 @@ impl NativeSort {
         let Ok(mut variable) = self.variable.try_borrow_mut() else {
             return Err(internal_error!("user sort variable"));
         };
+        if let Value::Array(array) = &*variable {
+            sorted = array.sorted_into(sorted);
+        }
         *variable = Value::from(sorted);
         drop(variable);
         match self.failure.take() {

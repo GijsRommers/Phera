@@ -264,7 +264,8 @@ pub(crate) struct LinkedConstant {
     pub(crate) ty: Option<phera_bytecode::Type>,
 }
 
-/// Native values such as `PDO::FETCH_ASSOC` never need a compiled initializer or evaluation state.
+/// Native values such as `PDO::FETCH_ASSOC` and literals such as `const LIMIT = 10;` are values
+/// from the start: they need neither a compiled initializer nor evaluation state.
 pub(crate) enum ConstantInitializer {
     Compiled {
         function: crate::code_table::FunctionIndex,
@@ -321,9 +322,13 @@ pub(crate) fn literal_initializer(
         },
         Instruction::LoadConst { dst, constant } => LiteralLoad {
             destination: dst,
-            value: crate::unit_caches::value(
-                code.unit(*reference).constants.get(constant.index())?,
-            ),
+            // The file's own value, shared: a long constant array is not
+            // built a second time.
+            value: code
+                .cache(*reference)
+                .constants
+                .get(constant.index())?
+                .clone(),
         },
         _ => return None,
     };

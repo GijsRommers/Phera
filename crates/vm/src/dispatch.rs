@@ -203,7 +203,6 @@ impl Vm {
             Instruction::Move { dst, .. } => self.read_offsets_of_undefined(dst).await?,
             Instruction::Assign { local, src } => {
                 let value = self.coerce_stringable(self.get(src)).await?;
-                self.restart_subject_iterators(local, &value);
                 self.assign_local(local, value.clone())?;
                 self.set_cast_assignment_result(src, value);
             }

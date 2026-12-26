@@ -100,7 +100,7 @@ impl Column {
         }
         sorted.set_next_append_index_to_len();
         sorted.reset();
-        *target = Value::from(sorted);
+        *target = Value::from(self.original.sorted_into(sorted));
         Ok(())
     }
 }
