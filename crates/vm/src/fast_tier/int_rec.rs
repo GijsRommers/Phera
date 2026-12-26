@@ -1637,7 +1637,7 @@ fn materialize_int_rec(
             ip: cur_bc_ip,
         },
         yield_now,
-        disable_fn: None,
+        left_again: None,
         compile_callee: None,
     }
 }

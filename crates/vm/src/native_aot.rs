@@ -27,7 +27,7 @@ use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step, YIELD_AFTER_STEPS as VM_YIELD_STEPS};
 use crate::calls::frame::Frame;
-use crate::function_facts::{FastCandidate, FunctionFacts};
+use crate::function_facts::{FastCandidate, FastState, FunctionFacts};
 
 pub mod direct;
 mod values;
@@ -884,10 +884,10 @@ impl<'a, 'b, const G: bool> NativeAotCtx<'a, 'b, G> {
 }
 
 /// Whether `facts`' function is one Tier 2 (`FastVm`) runs: it has a loop
-/// (or recursion) Tier 2 compiles, and Tier 2 has not given up on it. Outside
+/// (or recursion) Tier 2 compiles, and it does not rest from Tier 2. Outside
 /// the guarded loop such a function runs as the interpreter runs it, with
 /// Tier 2 entered where the interpreter enters it, not as compiled code.
 #[inline(always)]
 pub(crate) fn prefers_fast_tier(facts: &FunctionFacts) -> bool {
-    facts.fast_candidate != FastCandidate::None && !facts.fast_disabled.get()
+    facts.fast_candidate != FastCandidate::None && facts.fast_state.get() == FastState::Active
 }

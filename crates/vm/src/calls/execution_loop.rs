@@ -35,6 +35,7 @@ use crate::fast::scalar_step_with_reads;
 use crate::fast::{
     ScalarStep, any_index_step, array_index_step, assign_literal, quiet_index_step, scalar_step,
 };
+use crate::function_facts::FastState;
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// How many loop rounds or calls a script may run before it lets other tasks
@@ -55,6 +56,9 @@ pub(crate) const YIELD_AFTER_STEPS: usize = 65_536;
 /// [`TIER_TWO_AT_MOST`].
 const TIER_TWO_AFTER_STEPS: usize = 64;
 const TIER_TWO_AT_MOST: usize = 4096;
+/// Going into Tier 2 and out again costs about what this many rounds or calls
+/// in it save.
+const WORTH_ENTERING: usize = 64;
 
 /// Why the async shell got control back.
 pub(crate) enum BatchExit {
@@ -681,7 +685,7 @@ impl<'a> Machine<'a> {
         let mut facts = self.code.facts(frame.function);
         if !hot
             && facts.fast_candidate != crate::function_facts::FastCandidate::None
-            && !facts.fast_disabled.get()
+            && facts.fast_state.get() == FastState::Active
         {
             let position = Position { frame, ip };
             let after = match guarded {
@@ -787,7 +791,7 @@ impl<'a> Machine<'a> {
                             }
                         }
                         facts = self.code.facts(frame.function);
-                        if !hot && !facts.fast_disabled.get() {
+                        if !hot && facts.fast_state.get() == FastState::Active {
                             let fc = facts.fast_candidate;
                             if fc >= crate::function_facts::FastCandidate::EntryLoop
                                 && (fc == crate::function_facts::FastCandidate::All || ip == 0)
@@ -863,7 +867,7 @@ impl<'a> Machine<'a> {
             }
             let mut facts = self.code.facts(position.frame.function);
             if facts.fast_candidate != crate::function_facts::FastCandidate::None
-                && !facts.fast_disabled.get()
+                && facts.fast_state.get() == FastState::Active
             {
                 match self.try_run_fast_chain::<GUARDED>(
                     Position { ip, ..position },
@@ -1118,7 +1122,7 @@ impl<'a> Machine<'a> {
                                 }
                             }
                             facts = self.code.facts(position.frame.function);
-                            if !facts.fast_disabled.get() {
+                            if facts.fast_state.get() == FastState::Active {
                                 let fc = facts.fast_candidate;
                                 if fc >= crate::function_facts::FastCandidate::EntryLoop
                                     && (fc == crate::function_facts::FastCandidate::All || ip == 0)
@@ -1601,13 +1605,24 @@ impl<'a> Machine<'a> {
         }
         let work = self.work;
         let facts = self.code.facts(position.frame.function);
+        let function = position.frame.function;
+        let state = facts.fast_state.get();
+        let depth = self.stack.depth();
         let next = if facts.fast_candidate == crate::function_facts::FastCandidate::None
-            || facts.fast_disabled.get()
+            || state == FastState::Disabled
+            || (state == FastState::Resting && self.code.still_rests(function, self.tier_two_after))
         {
             position
         } else {
             self.try_run_fast_chain::<GUARDED>(position, compiled, false)?
         };
+        // It ran long enough, or to the end of the function: the values that
+        // Tier 2 does not take may be gone.
+        if state == FastState::Resting
+            && (self.work.saturating_sub(work) >= WORTH_ENTERING || self.stack.depth() < depth)
+        {
+            self.code.facts(function).fast_state.set(FastState::Active);
+        }
         self.tier_two_after = if self.work == work {
             (self.tier_two_after * 2).min(TIER_TWO_AT_MOST)
         } else {
@@ -1630,6 +1645,7 @@ impl<'a> Machine<'a> {
     ) -> Result<Position, LoopExit> {
         let start = position;
         loop {
+            let (entered, work) = (position.frame.function, self.work);
             let Some(exit) = self.try_run_fast(position) else {
                 return self.after_fast_chain::<GUARDED>(position, start, compiled, count);
             };
@@ -1638,7 +1654,7 @@ impl<'a> Machine<'a> {
                     position = next;
                     let next_facts = self.code.facts(next.frame.function);
                     if next_facts.fast_candidate == crate::function_facts::FastCandidate::All
-                        && !next_facts.fast_disabled.get()
+                        && next_facts.fast_state.get() == FastState::Active
                     {
                         continue;
                     }
@@ -1647,7 +1663,7 @@ impl<'a> Machine<'a> {
                 crate::fast_tier::FastExit::Deopt {
                     position: next,
                     yield_now,
-                    disable_fn,
+                    left_again,
                     compile_callee,
                 } => {
                     position = next;
@@ -1655,8 +1671,10 @@ impl<'a> Machine<'a> {
                         self.code.compile_fast_callee(callee_idx);
                         continue;
                     }
-                    if let Some(fn_idx) = disable_fn {
-                        self.code.mark_fast_ineligible(fn_idx);
+                    if let Some(left) = left_again
+                        && self.work.saturating_sub(work) < WORTH_ENTERING
+                    {
+                        self.code.rest_from_fast(left, entered);
                     }
                     if yield_now {
                         return Err(LoopExit::Yield);

@@ -22,6 +22,7 @@ use phera_bytecode::{CompiledUnit, Function, FunctionSignature, Instruction};
 
 pub(crate) use crate::function_facts::{ColdFacts, FunctionFacts, FunctionShape};
 
+use crate::function_facts::FastState;
 use crate::unit_caches::{CachedSite, Sites, UnitCache};
 
 /// A function's position in the request's code table.
@@ -126,6 +127,8 @@ pub(crate) struct CodeTable {
     /// looked at yet, `1` nothing, `2` `strlen`, `3 + n` the pure built-in
     /// `n`.
     native_answers: std::cell::RefCell<Vec<u8>>,
+    /// By function, its rests from Tier 2 (see [`Self::rest_from_fast`]).
+    fast_rests: std::cell::RefCell<Vec<Rest>>,
     /// Optional process-shared native AOT registry keyed by unit source hash.
     native_registry: Option<Arc<crate::native_aot::NativeAotRegistry>>,
     /// Flat table of AOT-compiled native Rust bodies indexed by `FunctionIndex`.
@@ -182,6 +185,7 @@ impl CodeTable {
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
             native_answers: std::cell::RefCell::new(Vec::new()),
+            fast_rests: std::cell::RefCell::new(Vec::new()),
             native_registry: None,
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
@@ -483,12 +487,12 @@ impl CodeTable {
     }
 
     /// Takes back that the function's compiled body kept Tier 2 away. What
-    /// Tier 2 itself gave up has `fast_disabled` set as well.
+    /// Tier 2 itself cannot run is [`FastState::Disabled`] as well.
     #[cold]
     fn allow_fast_tier(&mut self, index: usize) {
         use crate::fast_tier::FastEntry;
         let facts = self.functions.get(index);
-        let gave_up = facts.is_some_and(|facts| facts.fast_disabled.get());
+        let gave_up = facts.is_some_and(|facts| facts.fast_state.get() == FastState::Disabled);
         if let Some(entry) = self.fast_tier.get_mut().get_mut(index)
             && matches!(entry, FastEntry::Ineligible)
             && !gave_up
@@ -866,6 +870,7 @@ impl CodeTable {
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
             native_answers: std::cell::RefCell::new(Vec::new()),
+            fast_rests: std::cell::RefCell::new(Vec::new()),
             native_registry: None,
             compiled_bodies: Vec::new(),
             has_compiled_bodies: false,
@@ -1512,7 +1517,7 @@ impl CodeTable {
                 None => {
                     table[idx] = FastEntry::Ineligible;
                     if let Some(facts) = self.functions.get(idx) {
-                        facts.fast_disabled.set(true);
+                        facts.fast_state.set(FastState::Disabled);
                     }
                 }
             }
@@ -1543,22 +1548,53 @@ impl CodeTable {
         }
     }
 
-    /// Permanently disable Tier-2 entry for a function that repeatedly hits
-    /// runtime type deopts (e.g. `SplFixedArray` or string-keyed maps).
+    /// Tier 2 left `function` soon after it took over `entry`, which is the
+    /// same one or a caller, and not for the first time. Both rest: `entry`
+    /// too, as its loop would otherwise come straight back. Each rest is twice
+    /// as long as the one before, so a loop that leaves every round soon pays
+    /// for going in and out once in some thousands of rounds.
     #[cold]
     #[inline(never)]
-    pub(crate) fn mark_fast_ineligible(&self, function: FunctionIndex) {
-        use crate::fast_tier::FastEntry;
-        let idx = function.index();
-        let mut table = self.fast_tier.borrow_mut();
-        if table.len() <= idx {
-            table.resize(idx + 1, FastEntry::Unchecked);
+    pub(crate) fn rest_from_fast(&self, function: FunctionIndex, entry: FunctionIndex) {
+        let mut rests = self.fast_rests.borrow_mut();
+        let length = (Rest::of(&mut rests, function).length * 2).clamp(64, 4096);
+        for resting in [function, entry] {
+            *Rest::of(&mut rests, resting) = Rest {
+                length,
+                left: length,
+            };
+            self.facts(resting).fast_state.set(FastState::Resting);
         }
-        table[idx] = FastEntry::Ineligible;
-        self.has_fast_tier.set(true);
-        if let Some(facts) = self.functions.get(idx) {
-            facts.fast_disabled.set(true);
+    }
+
+    /// Whether `function` still rests from Tier 2 after `rounds` more rounds
+    /// of a loop in the interpreter.
+    #[cold]
+    pub(crate) fn still_rests(&self, function: FunctionIndex, rounds: usize) -> bool {
+        let mut rests = self.fast_rests.borrow_mut();
+        let left = &mut Rest::of(&mut rests, function).left;
+        *left = left.saturating_sub(u16::try_from(rounds).unwrap_or(u16::MAX));
+        *left > 0
+    }
+}
+
+/// How long a function that Tier 2 kept leaving stays with the interpreter, in
+/// rounds of its loops.
+#[derive(Clone, Copy, Default)]
+struct Rest {
+    /// Its last rest, 0 when it had none.
+    length: u16,
+    /// What is left of it.
+    left: u16,
+}
+
+impl Rest {
+    fn of(rests: &mut Vec<Self>, function: FunctionIndex) -> &mut Self {
+        let index = function.index();
+        if rests.len() <= index {
+            rests.resize(index + 1, Self::default());
         }
+        &mut rests[index]
     }
 }
 
@@ -1853,6 +1889,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
             }),
             has_fast_tier: std::cell::Cell::new(self.has_fast_tier.get()),
             native_answers: std::cell::RefCell::new(Vec::new()),
+            fast_rests: std::cell::RefCell::new(Vec::new()),
             native_registry: self.native_registry.clone(),
             compiled_bodies: if self.has_compiled_bodies {
                 self.compiled_bodies.clone()

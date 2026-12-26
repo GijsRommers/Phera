@@ -51,6 +51,21 @@ pub(crate) enum FastCandidate {
     All = 3,
 }
 
+/// Where Tier 2 may take over a function that [`FastCandidate`] lets it run.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FastState {
+    /// At its start, after a call, and from inside a loop.
+    Active,
+    /// Only from inside a loop, and not before that has run for a while:
+    /// Tier 2 left the function soon after coming in, for a value of a type
+    /// it does not take, and may well have to every time
+    /// (see `CodeTable::rest_from_fast`).
+    Resting,
+    /// Nowhere: Tier 2 cannot run it.
+    Disabled,
+}
+
 impl FastCandidate {
     #[inline(always)]
     pub(crate) const fn from_bits(bits: u8) -> Self {
@@ -137,10 +152,8 @@ pub(crate) struct FunctionFacts {
     /// Tier-2 eligibility computed once at unit load time so non-candidate
     /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
     pub(crate) fast_candidate: FastCandidate,
-    /// Set once Tier 2 permanently disables this function after repeated
-    /// runtime type deopts (e.g. `Generator::send`, `SplFixedArray`), so
-    /// `Machine::run` never re-enters `try_run_fast_chain`.
-    pub(crate) fast_disabled: std::cell::Cell<bool>,
+    /// Where Tier 2 may take this function over.
+    pub(crate) fast_state: std::cell::Cell<FastState>,
     /// Leaf-body shape computed once at unit load time.
     pub(crate) leaf: FunctionLeaf,
     /// The class that declares this function as a method (a method frame's
@@ -458,7 +471,7 @@ impl FunctionFacts {
             call_flags: std::cell::Cell::new(call_flags),
             bound_groups: std::cell::Cell::new(0),
             fast_candidate: FastCandidate::None,
-            fast_disabled: std::cell::Cell::new(false),
+            fast_state: std::cell::Cell::new(FastState::Active),
             leaf,
             class: ClassIndex::INVALID,
         };

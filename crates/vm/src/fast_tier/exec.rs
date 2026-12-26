@@ -5413,14 +5413,11 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         enter_frame!(call.callee, has_heap, call.this_slot, call.entered);
     }
 
-    // Track runtime type-deopts (ignore yields and the entry frame's
-    // structural `Op::Deopt`). After 2 deopts of the same function, disable
-    // Tier 2 for it so `SplFixedArray` / string-keyed-map / native-method
-    // scripts never thrash. A callee counts too: its caller's loop would
-    // otherwise enter Tier 2, leave it inside the callee and come back on
-    // every round. Once the callee is disabled, the call to it deopts in the
-    // caller, which the same rule then disables.
-    let disable_fn =
+    // Yields and what Tier 2 is known not to run (`Op::Deopt` in the entry
+    // frame) do not count. A callee does: its caller's loop would otherwise
+    // come back here on every round. What follows is for the caller of this
+    // function to decide, as each line here costs the loop above registers.
+    let left_again =
         if !yield_now && (!structural_deopt || callee_unsupported) && compile_callee.is_none() {
             let prev = cur_fn.type_deopts.fetch_add(1, Ordering::Relaxed);
             (prev >= 1).then_some(cur_fn.index)
@@ -5441,7 +5438,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         cur_fn,
         ip,
         yield_now,
-        disable_fn,
+        left_again,
         compile_callee,
         work_io,
         executed_io,
@@ -5529,7 +5526,7 @@ fn materialize_deopt<const DUE: bool>(
     cur_fn: &FastFunction,
     cur_fast_ip: usize,
     yield_now: bool,
-    disable_fn: Option<FunctionIndex>,
+    left_again: Option<FunctionIndex>,
     compile_callee: Option<FunctionIndex>,
     work_io: &mut usize,
     executed_io: &mut u64,
@@ -5699,7 +5696,7 @@ fn materialize_deopt<const DUE: bool>(
             ip: cur_bc_ip,
         },
         yield_now,
-        disable_fn,
+        left_again,
         compile_callee,
     }
 }
