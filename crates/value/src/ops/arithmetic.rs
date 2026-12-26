@@ -206,12 +206,27 @@ fn pow_fast(
     }
 }
 
+/// The VM normally passes direct operands. Only the reference path
+/// needs owned values to release cell borrows before conversion.
+#[inline]
+fn with_operands<T>(a: &Value, b: &Value, op: impl FnOnce(&Value, &Value) -> T) -> T {
+    #[cold]
+    fn referenced<T>(a: &Value, b: &Value, op: impl FnOnce(&Value, &Value) -> T) -> T {
+        let a = deref_clone(a);
+        let b = deref_clone(b);
+        op(&a, &b)
+    }
+
+    if a.is_reference() || b.is_reference() {
+        referenced(a, b, op)
+    } else {
+        op(a, b)
+    }
+}
+
 /// `%`: both operands go through `zendi_try_get_long`.
 pub fn modulo(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    let sigil = "%";
-    let a = deref_clone(a);
-    let b = deref_clone(b);
-    let (x, y) = try_get_long2(&a, &b, sigil, d)?;
+    let (x, y) = with_operands(a, b, |a, b| try_get_long2(a, b, "%", d))?;
     if y == 0 {
         return Err(OpError::new(
             ErrorKind::DivisionByZeroError,
@@ -225,36 +240,37 @@ pub fn modulo(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, Op
 }
 
 pub fn add(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    add_fast(&a.deref(), &b.deref(), "+", d)
+    // Keep the existing guarded reads for addition, including array union.
+    #[cold]
+    fn referenced(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
+        add_fast(&a.deref(), &b.deref(), "+", d)
+    }
+
+    if a.is_reference() || b.is_reference() {
+        referenced(a, b, d)
+    } else {
+        add_fast(a, b, "+", d)
+    }
 }
 
 pub fn sub(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    let a = deref_clone(a);
-    let b = deref_clone(b);
-    sub_fast(&a, &b, "-", d)
+    with_operands(a, b, |a, b| sub_fast(a, b, "-", d))
 }
 
 pub fn mul(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    let a = deref_clone(a);
-    let b = deref_clone(b);
-    mul_fast(&a, &b, "*", d)
+    with_operands(a, b, |a, b| mul_fast(a, b, "*", d))
 }
 
 pub fn div(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    let a = deref_clone(a);
-    let b = deref_clone(b);
-    div_fast(&a, &b, "/", d)
+    with_operands(a, b, |a, b| div_fast(a, b, "/", d))
 }
 
 pub fn pow(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    let a = deref_clone(a);
-    let b = deref_clone(b);
-    pow_fast(&a, &b, "**", d)
+    with_operands(a, b, |a, b| pow_fast(a, b, "**", d))
 }
 
 fn unop(v: &Value, factor: i64, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
-    let one = Value::Int(factor);
-    mul_fast(&deref_clone(v), &one, "*", d)
+    mul(v, &Value::Int(factor), d)
 }
 
 /// Unary minus. PHP 8.5 lowers it to a multiply, and its TypeError says so.
