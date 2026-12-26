@@ -2066,6 +2066,9 @@ impl<'a> Machine<'a> {
             if state.walks_generator() {
                 return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
             }
+            if matches!(state.walked, Walked::Iterator(_)) {
+                return self.next_iterated::<GUARDED>(position, iterator, (None, value), end);
+            }
             if matches!(state.walked, Walked::Reference { .. }) {
                 return self.next_reference(position, iterator, (None, value), end);
             }
@@ -2151,6 +2154,9 @@ impl<'a> Machine<'a> {
         };
         if state.walks_generator() {
             return self.next_generated::<GUARDED>(position, iter, (Some(key), value), end);
+        }
+        if matches!(state.walked, Walked::Iterator(_)) {
+            return self.next_iterated::<GUARDED>(position, iter, (Some(key), value), end);
         }
         let slots = &mut self.registers.tail_mut(position.frame.base());
         match crate::iteration::keyed_native_step((key, value), state, slots) {

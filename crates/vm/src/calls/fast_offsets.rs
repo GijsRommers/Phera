@@ -201,7 +201,7 @@ impl Machine<'_> {
     }
 
     /// The object in `register`, seen through a reference.
-    fn object_in(&self, position: Position, register: Reg) -> Option<Rc<Object>> {
+    pub(super) fn object_in(&self, position: Position, register: Reg) -> Option<Rc<Object>> {
         match self.engine_argument(position, register)? {
             Value::Object(object) => Some(object),
             _ => None,

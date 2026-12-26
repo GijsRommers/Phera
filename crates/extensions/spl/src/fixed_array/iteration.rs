@@ -14,7 +14,11 @@ pub(super) fn cursor(
     _: &mut dyn Context,
     object: Rc<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
-    Ok(Box::new(Cursor { object, index: 0 }))
+    Ok(Box::new(Cursor {
+        object,
+        index: 0,
+        started: false,
+    }))
 }
 
 pub(super) fn get_iterator(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
@@ -25,11 +29,14 @@ pub(super) fn get_iterator(context: &mut dyn Context, this: This<'_>, _: &[Value
 struct Cursor {
     object: Rc<Object>,
     index: usize,
+    /// Whether the loop has had the element at `index`.
+    started: bool,
 }
 
 impl NativeIterator for Cursor {
     fn rewind(&mut self, _: &mut dyn Context) -> Result<(), NativeError> {
         self.index = 0;
+        self.started = false;
         Ok(())
     }
 
@@ -43,6 +50,7 @@ impl NativeIterator for Cursor {
     }
 
     fn current(&mut self, _: &mut dyn Context) -> NativeResult {
+        self.started = true;
         read(&self.object, |fixed| {
             fixed.slots.get(self.index).cloned().unwrap_or(Value::Null)
         })
@@ -50,5 +58,13 @@ impl NativeIterator for Cursor {
 
     fn key(&mut self, _: &mut dyn Context) -> NativeResult {
         Ok(Value::Int(self.index as i64))
+    }
+
+    fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
+        let index = self.index + usize::from(self.started);
+        let value = read(&self.object, |fixed| fixed.slots.get(index).cloned()).ok()??;
+        self.index = index;
+        self.started = true;
+        Some((value, with_key.then_some(Value::Int(index as i64))))
     }
 }

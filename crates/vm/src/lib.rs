@@ -153,6 +153,7 @@ pub fn instruction_count_requested() -> bool {
 pub mod hot_profile;
 mod iteration;
 mod iterator_instructions;
+mod iterator_objects;
 mod iterators;
 mod last_error;
 mod lazy_continuation;

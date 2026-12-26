@@ -205,7 +205,7 @@ impl crate::snapshot::ForkCopy for Iterators {
                         walk: fork.live_walk(walk),
                     },
                     Walked::Nothing => Walked::Nothing,
-                    Walked::Traversal { .. } | Walked::Hooks(_) => {
+                    Walked::Traversal { .. } | Walked::Iterator(_) | Walked::Hooks(_) => {
                         fork.refuse_state(
                             "foreach",
                             "Phera\\snapshot() was called inside a foreach over an object",

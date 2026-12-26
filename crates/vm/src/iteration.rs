@@ -113,7 +113,7 @@ impl Vm {
             .remove(&iterator.0)
             .ok_or_else(|| internal_error!("missing iterator"))?;
         let subject = match state.walked {
-            Walked::Traversal { .. } | Walked::Hooks(_) => {
+            Walked::Traversal { .. } | Walked::Iterator(_) | Walked::Hooks(_) => {
                 self.keep_iterator(iterator, state);
                 return Ok(false);
             }
@@ -484,7 +484,8 @@ fn element_value(element: &Value) -> Value {
     }
 }
 
-fn owned_value(value: Value) -> Value {
+#[inline(always)]
+pub(crate) fn owned_value(value: Value) -> Value {
     if value.is_reference() {
         value.deref().clone()
     } else {

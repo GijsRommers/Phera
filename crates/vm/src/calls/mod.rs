@@ -43,6 +43,7 @@ mod fast_compound_assignments;
 mod fast_dimensions;
 pub(crate) mod fast_element_writes;
 mod fast_foreach;
+mod fast_iterators;
 mod fast_instance_of;
 mod fast_leaf;
 mod fast_local_elements;
