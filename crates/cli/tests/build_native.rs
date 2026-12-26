@@ -301,3 +301,301 @@ echo total([['kind' => 'a', 'n' => 2]]), getter((object) ['x' => 1]), fib(5);
     let hot = hot.to_str().expect("a path in UTF-8");
     assert_eq!(bodies(&["--hot", hot]), ["total", "getter"]);
 }
+
+/// A project, and stand-ins for the tools of a native build that write down
+/// how they were called. The "linked" application is this phera, which leaves
+/// a raw profile when it is asked for one.
+#[cfg(unix)]
+struct TrainedProject {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl TrainedProject {
+    fn new(index: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::Builder::new().prefix("with space ").tempdir();
+        let dir = dir.expect("tempdir");
+        let root = dir.path();
+        for name in ["app/public", "bin", "rust/bin", "rust/lib"] {
+            fs::create_dir_all(root.join(name)).expect("directory");
+        }
+        fs::write(root.join("app/public/index.php"), index).expect("index");
+        fs::copy(phera_bin(), root.join("bin/phera")).expect("copy phera");
+        let tools = [
+            (
+                "rust/rustc",
+                "[ \"$1\" = -vV ] && echo 'rustc 1.0.0' || echo \"$ROOT/rust/lib\"",
+            ),
+            (
+                "rust/bin/llvm-profdata",
+                r#"[ "$1" = show ] && { echo 'Total count: 10'; exit; }
+echo "profdata $*" >> "$ROOT/log"
+while [ "$1" != -o ]; do shift; done
+echo merged > "$2""#,
+            ),
+            (
+                "rust/linked",
+                r#"[ -z "${LLVM_PROFILE_FILE:-}" ] || echo raw > "${LLVM_PROFILE_FILE%-%p-*}-$$.profraw"
+exec "$ROOT/bin/phera" "$@""#,
+            ),
+            (
+                "rust/cargo",
+                r#"echo "cargo $*" >> "$ROOT/log"
+printf '%s\n' "$CARGO_ENCODED_RUSTFLAGS" | tr '\037' '\n' | sed -n 's/^-Cprofile/flag profile/p' >> "$ROOT/log"
+mkdir -p "$6/release"
+cp "$ROOT/rust/linked" "$6/release/phera-app""#,
+            ),
+        ];
+        for (name, body) in tools {
+            let path = root.join(name);
+            fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("tool");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+        }
+        Self { dir }
+    }
+
+    /// Whether the build succeeded, its messages, and the calls of the tools.
+    fn build(&self, arguments: &[&str]) -> (bool, String, String) {
+        let root = self.dir.path();
+        let _ = fs::remove_file(root.join("log"));
+        let output = Command::new(root.join("bin/phera"))
+            .current_dir(root.join("app"))
+            .env("ROOT", root)
+            .env("CARGO", root.join("rust/cargo"))
+            .env("RUSTC", root.join("rust/rustc"))
+            .env(
+                "PHERA_WORKSPACE_ROOT",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+            )
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("LLVM_PROFILE_FILE")
+            .args(["build", "--target", "web"])
+            .args(arguments)
+            .output()
+            .expect("run phera build");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            fs::read_to_string(root.join("log")).unwrap_or_default(),
+        )
+    }
+}
+
+#[cfg(unix)]
+const TRAINED_APP: &str = r#"<?php
+function warm(string $name): string { return strrev($name); }
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+http_response_code(match ($path) { '/missing' => 404, '/broken' => 500, default => 200 });
+file_put_contents(__DIR__ . '/../requests', $path . "\n", FILE_APPEND);
+echo warm($path);
+"#;
+
+#[cfg(unix)]
+#[test]
+fn training_builds_twice_and_uses_the_recorded_profile() {
+    let project = TrainedProject::new(TRAINED_APP);
+    let script = project.dir.path().join("app/warm.php");
+    fs::write(
+        &script,
+        "<?php if (file_get_contents(getenv('PHERA_TRAIN_URL') . '/from-script') !== 'tpircs-morf/') exit(3);",
+    )
+    .expect("script");
+    let (built, messages, log) = project.build(&[
+        "--train",
+        "/ok",
+        "--train",
+        "404:/missing",
+        "--train-script",
+        "warm.php",
+    ]);
+    assert!(built, "{messages}");
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), 5, "{log}");
+    assert!(lines[0].starts_with("cargo rustc --release"), "{log}");
+    assert!(lines[0].ends_with("-- -Clto=thin"), "{log}");
+    assert_eq!(lines[1], "flag profile-generate");
+    assert!(lines[2].starts_with("profdata merge -sparse"), "{log}");
+    assert_eq!(lines[2].matches("--weighted-input=1,").count(), 2, "{log}");
+    for process in ["/server-", "/script-"] {
+        assert_eq!(lines[2].matches(process).count(), 1, "{log}");
+    }
+    // With a profile, thin LTO loses little and needs half the memory.
+    assert!(lines[3].starts_with("cargo rustc --release"), "{log}");
+    assert!(lines[3].ends_with("-- -Clto=thin"), "{log}");
+    assert!(lines[4].starts_with("flag profile-use="), "{log}");
+    let profile = std::path::Path::new(&lines[4]["flag profile-use=".len()..]);
+    assert_eq!(fs::read_to_string(profile).expect("profile"), "merged\n");
+
+    let requests = fs::read_to_string(project.dir.path().join("app/requests")).expect("requests");
+    let count = |path: &str| requests.lines().filter(|line| *line == path).count();
+    assert_eq!(
+        (count("/ok"), count("/missing"), count("/from-script")),
+        (100, 100, 2)
+    );
+    // The function that ran was chosen for a body.
+    let generated = project
+        .dir
+        .path()
+        .join("app/var/phera/native/src/generated");
+    let bodies: String = fs::read_dir(generated)
+        .expect("generated")
+        .map(|file| fs::read_to_string(file.expect("entry").path()).expect("source"))
+        .collect();
+    assert!(
+        bodies.contains("fn phera_aot_") || bodies.contains("warm"),
+        "{messages}"
+    );
+
+    // Both files repeat the build, without a request.
+    let source = |name: &str| {
+        let file = project.dir.path().join("app/var/phera/native").join(name);
+        fs::read_to_string(file).expect("generated source")
+    };
+    let sources = || ["src/generated/aot2.rs", "src/generated/mod.rs"].map(source);
+    let trained = sources();
+    let (built, messages, log) = project.build(&[
+        "--hot",
+        "var/phera/native/profile/hot.json",
+        "--pgo-use",
+        &lines[4]["flag profile-use=".len()..],
+    ]);
+    assert!(built, "{messages}");
+    assert_eq!(log.lines().collect::<Vec<_>>(), lines[3..], "{log}");
+    assert!(sources() == trained, "other functions were compiled");
+    let again = fs::read_to_string(project.dir.path().join("app/requests")).expect("requests");
+    assert_eq!(again, requests);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_training_stops_the_build() {
+    let project = TrainedProject::new(TRAINED_APP);
+    let script = project.dir.path().join("app/fails.php");
+    fs::write(&script, "<?php exit(3);").expect("script");
+    for (arguments, expected) in [
+        (
+            ["--train", "/broken"],
+            "training route `/broken` answered 500",
+        ),
+        (
+            ["--train", "/missing"],
+            "training route `/missing` answered 404",
+        ),
+        (["--train", "404:/ok"], "`/ok` answered 200 instead of 404"),
+        (
+            ["--train-script", "fails.php"],
+            "fails.php` ended with exit status: 3",
+        ),
+    ] {
+        let (built, messages, log) = project.build(&arguments);
+        assert!(
+            !built && messages.contains(expected),
+            "{arguments:?}: {messages}"
+        );
+        assert_eq!(log, "", "{arguments:?} reached the compiler");
+        assert!(!project.dir.path().join("app/var/phera/app").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn training_without_its_tool_stops_before_the_routes_run() {
+    let project = TrainedProject::new(TRAINED_APP);
+    let root = project.dir.path();
+    fs::remove_file(root.join("rust/bin/llvm-profdata")).expect("remove the tool");
+    let (built, messages, log) = project.build(&["--train", "/ok"]);
+    assert!(!built, "{messages}");
+    assert!(messages.contains("`rustup component add llvm-tools`"));
+    assert_eq!(log, "", "reached the compiler");
+    assert!(!root.join("app/requests").exists(), "a route ran");
+}
+
+/// The stand-in for Cargo above accepts any crate. This asks the real one.
+#[cfg(unix)]
+#[test]
+fn cargo_reads_the_generated_crate_with_its_linked_sources() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("app.php"), "<?php echo 1;").expect("script");
+    let sources = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let built = Command::new(phera_bin())
+        .current_dir(dir.path())
+        .env("PHERA_WORKSPACE_ROOT", sources)
+        .args(["build", "--emit-rust-only", "--native-out", "crate"])
+        .args(["--target", "cli", "app.php"])
+        .output()
+        .expect("run phera build");
+    assert!(built.status.success(), "{built:?}");
+    let generated = dir.path().join("crate");
+    assert!(generated.join("phera").is_symlink());
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let read = Command::new(cargo)
+        .current_dir(&generated)
+        .args(["metadata", "--format-version", "1", "--offline"])
+        .args(["--filter-platform", host_target()])
+        .output()
+        .expect("run cargo metadata");
+    let messages = String::from_utf8_lossy(&read.stderr);
+    assert!(read.status.success(), "{messages}");
+}
+
+#[cfg(unix)]
+fn host_target() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", _) => "x86_64-apple-darwin",
+        (_, "aarch64") => "aarch64-unknown-linux-gnu",
+        _ => "x86_64-unknown-linux-gnu",
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_uses_the_runtime_profile_of_its_version() {
+    let project = TrainedProject::new(TRAINED_APP);
+    let bin = project.dir.path().join("bin");
+    let notes = |messages: &str| {
+        let notes = messages.lines().filter(|line| line.starts_with("note:"));
+        notes.map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    fs::write(bin.join("phera-runtime-0123456789abcdef.profdata"), "").expect("old profile");
+    let (built, messages, log) = project.build(&[]);
+    assert!(built && !log.contains("flag"), "{messages}{log}");
+    let found = notes(&messages);
+    assert_eq!(found.len(), 1, "{messages}");
+    assert!(found[0].contains("another version of Rust or of the Phera sources"));
+
+    let (built, messages, log) = project.build(&[
+        "--train",
+        "/ok",
+        "--write-runtime-profile",
+        bin.to_str().expect("path"),
+    ]);
+    assert!(built, "{messages}");
+    assert_eq!(log.matches("cargo ").count(), 1, "{log}");
+    assert!(log.contains("--no-function=phera_app"), "{log}");
+
+    let (built, messages, log) = project.build(&[]);
+    assert!(built && notes(&messages).is_empty(), "{messages}");
+    assert!(log.contains("flag profile-use="), "{log}");
+    assert!(log.contains("/bin/phera-runtime-"), "{log}");
+
+    assert!(log.contains("-- -Clto=thin"), "{log}");
+
+    let (built, messages, log) = project.build(&["--native-lto", "fat"]);
+    assert!(
+        built && log.contains("flag profile-use="),
+        "{messages}{log}"
+    );
+    assert!(!log.contains("-Clto"), "{log}");
+
+    for arguments in [["--no-profile", "--verify"], ["--native-lto", "off"]] {
+        let (built, messages, log) = project.build(&arguments);
+        assert!(built && !log.contains("flag"), "{messages}{log}");
+        assert!(!log.contains("-Clto"), "{log}");
+        assert!(notes(&messages).is_empty(), "{messages}");
+    }
+}

@@ -1,5 +1,7 @@
 //! Closed-world discovery, whole-program audit, and native or bytecode AOT builds.
 
+pub(crate) mod profile;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,9 +21,12 @@ use phera_bytecode::facts::{BuildMode, DynamicKind, SoundMask};
 use phera_native_gen::aot2::Native;
 use phera_native_gen::aot2::emit::{Build, emit};
 use phera_native_gen::{
-    CrateEmitConfig, HotFilter, NativeBodies, NativeLto, emit_crate, hot_entries,
+    CrateEmitConfig, HotEntry, HotFilter, NativeBodies, NativeLto, SOURCES_LINK, emit_crate,
+    hot_document, hot_entries,
 };
 use phera_vm::aot2::{Kernel, kernel_functions};
+
+use profile::{Compiler, Process, Recording, Training};
 
 pub(crate) const HELP: &str = "\
 Usage:
@@ -36,8 +41,9 @@ Options:
   --emit-rust-only                        emit the Rust crate without linking an executable
                                           (use --native-out to set the crate directory)
   --hot FILE                              JSON filter limiting native compilation to listed (source_hash, ordinal) functions
-  --native-lto thin|fat|off               release LTO mode for the generated binary (default: fat;
-                                          also accepted as --lto)
+  --native-lto thin|fat|off               release LTO mode for the generated binary (also accepted
+                                          as --lto; default: thin with a compiler profile, which
+                                          needs about 3 GB of memory instead of 6, else fat)
   --emit-guarded                          also compile each function for the guarded loop (live
                                           objects with destructors); by default that loop interprets
   --native-bodies auto|all|callers|direct which functions get native code (default: auto): every
@@ -50,6 +56,21 @@ Options:
                                           262144 with --hot; 0 compiles none)
   --aot2-all                              also compile the functions whose whole-program bodies are
                                           expected to be slower than what they replace
+  --train ROUTE                           build for how the application runs: request this route of
+                                          the project, record which functions are hot, build an
+                                          instrumented executable, request it again and build with
+                                          that profile (repeatable; `404:/missing` for a route that
+                                          must answer 404). THE ROUTES REALLY RUN, 100 times each,
+                                          with your environment: use a test database, and no route
+                                          that sends mail or charges money. An unexpected status
+                                          stops the build. Takes about twice as long
+  --train-script FILE                     the same for a PHP script, which runs once for each of the
+                                          two profiles (repeatable); with --train the server is at
+                                          the address in PHERA_TRAIN_URL, for requests that need a
+                                          login or a body
+  --no-profile                            do not use the runtime profile that ships with Phera
+  --write-runtime-profile DIR             only train, and write what the training says about the
+                                          runtime as the runtime profile of this Phera version
   --pgo-generate DIR                      instrument the native executable for LLVM PGO; running it
                                           writes .profraw files into DIR
   --pgo-use FILE                          compile the native executable with LLVM PGO profile data
@@ -111,6 +132,9 @@ pub(crate) struct BuildOptions {
     pub hot_filter: Option<PathBuf>,
     pub native_lto: Option<NativeLto>,
     pub pgo: Option<Pgo>,
+    pub train: Vec<Training>,
+    pub no_profile: bool,
+    pub write_runtime_profile: Option<PathBuf>,
 }
 
 /// LLVM profile-guided optimization of the generated crate's build.
@@ -123,9 +147,9 @@ pub(crate) enum Pgo {
 }
 
 impl Pgo {
-    /// The rustc flag for the generated crate's build, with an absolute
+    /// The rustc flags for the generated crate's build, with an absolute
     /// path (cargo runs rustc from each package's directory).
-    fn rustc_flag(&self) -> Result<String, String> {
+    fn rustc_flags(&self) -> Result<String, String> {
         let absolute = |path: &Path| -> Result<PathBuf, String> {
             if path.is_absolute() {
                 Ok(path.to_path_buf())
@@ -157,10 +181,14 @@ impl Pgo {
         let path = path
             .to_str()
             .ok_or_else(|| format!("PGO path `{}` is not valid UTF-8", path.display()))?;
-        if path.contains(char::is_whitespace) {
-            return Err(format!("PGO path `{path}` must not contain whitespace"));
+        // Cargo takes the flags as one text, with this between them.
+        if path.contains('\x1f') {
+            return Err(format!("PGO path `{path}` contains a control character"));
         }
-        Ok(format!("{flag}{path}"))
+        Ok(match self {
+            Self::Generate(_) => format!("{flag}{path}"),
+            Self::Use(_) => format!("{flag}{path}\x1f{QUIET_PROFILE}"),
+        })
     }
 }
 
@@ -190,6 +218,9 @@ impl BuildOptions {
             hot_filter: None,
             native_lto: None,
             pgo: None,
+            train: Vec::new(),
+            no_profile: false,
+            write_runtime_profile: None,
         };
         let mut path_given = false;
         while let Some(arg) = arguments.next() {
@@ -244,6 +275,23 @@ impl BuildOptions {
                     } else {
                         Pgo::Generate(PathBuf::from(value))
                     });
+                }
+                "--train" => {
+                    let value = arguments.next().ok_or("--train needs a route.")?;
+                    options.train.push(Training::route(&value)?);
+                }
+                "--train-script" => {
+                    let value = arguments
+                        .next()
+                        .ok_or("--train-script needs a PHP file path.")?;
+                    options.train.push(Training::Script(PathBuf::from(value)));
+                }
+                "--no-profile" => options.no_profile = true,
+                "--write-runtime-profile" => {
+                    let value = arguments
+                        .next()
+                        .ok_or("--write-runtime-profile needs a directory path.")?;
+                    options.write_runtime_profile = Some(PathBuf::from(value));
                 }
                 "--native-lto" | "--lto" => {
                     let value = arguments
@@ -349,11 +397,27 @@ impl BuildOptions {
                 (options.hot_filter.is_some(), "--hot"),
                 (options.native_lto.is_some(), "--lto/--native-lto"),
                 (options.pgo.is_some(), "--pgo-generate/--pgo-use"),
+                (!options.train.is_empty(), "--train/--train-script"),
+                (options.no_profile, "--no-profile"),
+                (
+                    options.write_runtime_profile.is_some(),
+                    "--write-runtime-profile",
+                ),
             ] {
                 if given {
                     return Err(format!("{option} cannot be used with --bytecode."));
                 }
             }
+        }
+        if !options.train.is_empty() {
+            if options.pgo.is_some() {
+                return Err("--train cannot be used with --pgo-generate or --pgo-use.".into());
+            }
+            if options.emit_rust_only {
+                return Err("--train cannot be used with --emit-rust-only.".into());
+            }
+        } else if options.write_runtime_profile.is_some() {
+            return Err("--write-runtime-profile needs --train or --train-script.".into());
         }
         if options.emit_rust_only && options.output.is_some() {
             return Err("--output cannot be used with --emit-rust-only. Use --native-out to set the generated crate directory.".into());
@@ -584,12 +648,34 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 .join(dir),
             None => project_root.join("var/phera/native"),
         };
+        // A script is named from where the build was started.
+        let training: Vec<_> = options
+            .train
+            .iter()
+            .map(|item| match item {
+                Training::Script(path) => fs::canonicalize(path)
+                    .map(Training::Script)
+                    .map_err(|error| format!("cannot read `{}`: {error}", path.display())),
+                route => Ok(route.clone()),
+            })
+            .collect::<Result<_, _>>()?;
         let hot = match &options.hot_filter {
             Some(path) => Some(
                 fs::read_to_string(path)
                     .map_err(|error| format!("cannot read `{}`: {error}", path.display()))
                     .and_then(|text| hot_entries(&text))?,
             ),
+            None if !options.train.is_empty() => {
+                // Said before the routes run, not minutes later.
+                if !Compiler::find().is_some_and(|compiler| compiler.can_train()) {
+                    return Err(NO_TRAINING_TOOL.into());
+                }
+                eprintln!("Training 1/2: recording the hot functions");
+                fs::create_dir_all(&native_out).map_err(|error| {
+                    format!("cannot create `{}`: {error}", native_out.display())
+                })?;
+                Some(record_hot(&training, &project_root, &native_out)?)
+            }
             None => None,
         };
         let mut hot_filter = match &hot {
@@ -597,7 +683,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
             None => HotFilter::All,
         };
         let workspace_root = find_phera_workspace_root()?;
-        let mut emit_cfg = CrateEmitConfig::new(workspace_root);
+        let mut emit_cfg = CrateEmitConfig::new(workspace_root.clone());
         emit_cfg.lto = options.native_lto.unwrap_or_default();
         emit_cfg.embedded_target = Some(primary_target);
         emit_cfg.emit_guarded = options.emit_guarded;
@@ -700,12 +786,35 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         );
 
         if !options.emit_rust_only {
-            let pgo = options.pgo.as_ref().map(Pgo::rustc_flag).transpose()?;
+            let native = NativeCrate {
+                directory: &native_out,
+                package: &emit_cfg.package_name,
+                sources: &workspace_root,
+                lto: emit_cfg.lto,
+            };
+            if let Some(directory) = &options.write_runtime_profile {
+                native.write_runtime_profile(&training, &project_root, directory)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            let pgo = match &options.pgo {
+                Some(pgo) => Some(pgo.rustc_flags()?),
+                None => native
+                    .profile(options.no_profile, &training, &project_root)?
+                    .map(|file| Pgo::Use(file).rustc_flags())
+                    .transpose()?,
+            };
             build_native_crate(
                 &native_out,
                 &emit_cfg.package_name,
                 &output_path,
                 pgo.as_deref(),
+                // With a profile, thin LTO comes within a few percent of fat
+                // LTO, for less than half the memory and time. The crate keeps
+                // its settings, which Cargo hashes into the function names.
+                options.native_lto.is_none()
+                    && pgo
+                        .as_deref()
+                        .is_some_and(|flag| flag.starts_with("-Cprofile-use=")),
             )?;
             if options.audit.is_none() {
                 println!("{}", output_path.display());
@@ -1160,11 +1269,175 @@ fn lock_build_directory(dir: &Path, name: &str) -> Result<std::fs::File, String>
     lock.map_err(|error| format!("cannot lock `{}`: {error}", lock_path.display()))
 }
 
+/// A profile has nothing for changed functions, which is no news to a user.
+const QUIET_PROFILE: &str = "-Cllvm-args=-no-pgo-warn-mismatch";
+
+const NO_TRAINING_TOOL: &str = "--train needs llvm-profdata for the Rust version in use: run `rustup component add llvm-tools` in this directory";
+
+const INSTRUMENT: &str = "-Cprofile-generate";
+
+/// The generated crate, for the choice of its compiler profile.
+struct NativeCrate<'a> {
+    directory: &'a Path,
+    package: &'a str,
+    sources: &'a Path,
+    lto: NativeLto,
+}
+
+impl NativeCrate<'_> {
+    /// The profile to compile with: one trained on the application when asked
+    /// for, else the stock profile. Without either, says so in one line.
+    fn profile(
+        &self,
+        no_profile: bool,
+        training: &[Training],
+        project_root: &Path,
+    ) -> Result<Option<PathBuf>, String> {
+        let trains = !training.is_empty();
+        // Cargo names functions after the profile settings of the crate too:
+        // the stock profile is for the default ones.
+        let stock_fits = !no_profile && self.lto == NativeLto::Fat;
+        if !stock_fits && !trains {
+            return Ok(None);
+        }
+        let Some(compiler) = Compiler::find() else {
+            eprintln!("note: building without a compiler profile: cannot run rustc");
+            return Ok(None);
+        };
+        let stock = if !stock_fits {
+            None
+        } else if !self.is_linked() {
+            eprintln!(
+                "note: building without the runtime profile: `{}` is not a link to the Phera sources",
+                self.directory.join(SOURCES_LINK).display()
+            );
+            None
+        } else {
+            let directories = profile::stock_directories(self.sources);
+            match profile::find_stock(&compiler, self.sources, &directories) {
+                Ok(file) => Some(file),
+                Err(reason) => {
+                    eprintln!("note: building without the runtime profile: {reason}");
+                    None
+                }
+            }
+        };
+        if !trains {
+            return Ok(stock);
+        }
+        self.train(training, project_root)?
+            .finish(&compiler, stock.as_deref(), self.directory)
+            .map(Some)
+    }
+
+    /// Builds an instrumented executable and records the training with it.
+    fn train(&self, training: &[Training], project_root: &Path) -> Result<Recording, String> {
+        eprintln!("Training 2/2: building the instrumented executable");
+        let recording = Recording::new(self.directory)?;
+        let instrumented = recording.path("app");
+        build_native_crate(
+            self.directory,
+            self.package,
+            &instrumented,
+            Some(INSTRUMENT),
+            // Fat LTO of instrumented code takes long and tells nothing more.
+            // The settings in the crate must stay: Cargo hashes them into the
+            // names of the functions.
+            self.lto == NativeLto::Fat,
+        )?;
+        eprintln!("Training 2/2: running it");
+        profile::run(training, project_root, &|process| {
+            let mut command = Command::new(&instrumented);
+            command.env("LLVM_PROFILE_FILE", recording.pattern(process));
+            command
+        })?;
+        Ok(recording)
+    }
+
+    fn write_runtime_profile(
+        &self,
+        training: &[Training],
+        project_root: &Path,
+        directory: &Path,
+    ) -> Result<(), String> {
+        let compiler = Compiler::find()
+            .filter(Compiler::can_train)
+            .ok_or(NO_TRAINING_TOOL)?;
+        if self.lto != NativeLto::Fat || !self.is_linked() {
+            return Err("a runtime profile needs fat LTO and linked sources".into());
+        }
+        let file = self.train(training, project_root)?.write_stock(
+            &compiler,
+            self.sources,
+            self.package,
+            directory,
+        )?;
+        eprintln!("Wrote the runtime profile {}", file.display());
+        Ok(())
+    }
+
+    fn is_linked(&self) -> bool {
+        let link = self.directory.join(SOURCES_LINK);
+        link.is_symlink()
+            && link
+                .canonicalize()
+                .is_ok_and(|path| self.sources.canonicalize().is_ok_and(|own| own == path))
+    }
+}
+
+/// Runs the training in this executable, which records what it calls. Keeps
+/// the list next to the trained profile: together they repeat the build.
+fn record_hot(
+    training: &[Training],
+    project_root: &Path,
+    native_out: &Path,
+) -> Result<Vec<HotEntry>, String> {
+    let recording = Recording::new(native_out)?;
+    let phera = std::env::current_exe()
+        .map_err(|error| format!("cannot find the running executable: {error}"))?;
+    let processes = std::cell::Cell::new(0);
+    let file = |process: usize| recording.path(&format!("{process}.json"));
+    profile::run(training, project_root, &|_: Process| {
+        let mut command = Command::new(&phera);
+        command.arg("--record-hot").arg(file(processes.get()));
+        processes.set(processes.get() + 1);
+        command
+    })?;
+    let mut merged: BTreeMap<([u8; 16], u32), HotEntry> = BTreeMap::new();
+    for path in (0..processes.get()).map(file) {
+        let text = fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+        for entry in hot_entries(&text)? {
+            let Some(known) = merged.get_mut(&entry.at) else {
+                merged.insert(entry.at, entry);
+                continue;
+            };
+            known.calls += entry.calls;
+            known.steps += entry.steps;
+            for (class, calls) in entry.classes {
+                match known.classes.iter_mut().find(|(name, _)| *name == class) {
+                    Some((_, all)) => *all += calls,
+                    None => known.classes.push((class, calls)),
+                }
+            }
+        }
+    }
+    let text = hot_document(&merged.into_values().collect::<Vec<_>>());
+    let keep = || -> std::io::Result<()> {
+        let directory = native_out.join(profile::DIRECTORY);
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("hot.json"), &text)
+    };
+    keep().map_err(|error| format!("cannot keep the hot functions: {error}"))?;
+    hot_entries(&text)
+}
+
 fn build_native_crate(
     crate_dir: &Path,
     package_name: &str,
     output: &Path,
     pgo: Option<&str>,
+    thin_link: bool,
 ) -> Result<(), String> {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -1176,12 +1449,23 @@ fn build_native_crate(
     let manifest_path = crate_dir.join("Cargo.toml");
     let mut command = Command::new(&cargo);
     command
-        .arg("build")
+        .arg(if thin_link { "rustc" } else { "build" })
         .arg("--release")
         .arg("--manifest-path")
         .arg(&manifest_path)
         .arg("--target-dir")
         .arg(&target_dir);
+    if thin_link {
+        command.args(["--", "-Clto=thin"]);
+    }
+    if pgo == Some(INSTRUMENT) {
+        // Build scripts and macros are instrumented too. Their profiles would
+        // end up in the source directories.
+        command.env(
+            "LLVM_PROFILE_FILE",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    }
     // On Linux x86_64 (ELF), every native build gets the Leap 4 code-layout
     // flags on top of the caller's own rustflags, plus any PGO profile flag.
     // An env `CARGO_ENCODED_RUSTFLAGS` overrides `.cargo/config.toml`, so the
@@ -1297,6 +1581,28 @@ mod tests {
         assert!(opts.emit_guarded);
         assert_eq!(opts.path, PathBuf::from("benchmarks/bench-objects.php"));
         assert_eq!(opts.pgo, None);
+        assert_eq!(opts.train, []);
+    }
+
+    #[test]
+    fn parses_training_flags() {
+        let parse = |args: &[&str]| BuildOptions::parse(args.iter().map(|arg| (*arg).to_owned()));
+        let opts = parse(&["--train", "/a", "--train-script", "warm.php", "app"]).expect("train");
+        let route = Training::route("/a").expect("route");
+        assert_eq!(opts.train, [route, Training::Script("warm.php".into())]);
+        for conflict in [
+            &["--bytecode"][..],
+            &["--emit-rust-only"],
+            &["--pgo-use", "a"],
+            &["--pgo-generate", "a"],
+        ] {
+            let args = [&["--train", "/a"], conflict].concat();
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+        assert!(parse(&["--train"]).is_err());
+        assert!(parse(&["--train", "a"]).is_err());
+        assert!(parse(&["--write-runtime-profile", "a"]).is_err());
+        assert!(parse(&["--bytecode", "--no-profile"]).is_err());
     }
 
     #[test]
@@ -1328,17 +1634,17 @@ mod tests {
         assert!(parse(&["--pgo-use"]).is_err());
         assert!(parse(&["--bytecode", "--pgo-use", "a"]).is_err());
         let missing = Pgo::Use(PathBuf::from("/nonexistent/phera.profdata"));
-        assert!(missing.rustc_flag().is_err());
+        assert!(missing.rustc_flags().is_err());
         let dir = tempfile::tempdir().expect("temp dir");
         let profile = dir.path().join("app.profdata");
         std::fs::write(&profile, b"").expect("write profile");
         assert_eq!(
-            Pgo::Use(profile.clone()).rustc_flag().expect("flag"),
-            format!("-Cprofile-use={}", profile.display())
+            Pgo::Use(profile.clone()).rustc_flags().expect("flag"),
+            format!("-Cprofile-use={}\x1f{QUIET_PROFILE}", profile.display())
         );
         let generate = dir.path().join("raw");
         assert_eq!(
-            Pgo::Generate(generate.clone()).rustc_flag().expect("flag"),
+            Pgo::Generate(generate.clone()).rustc_flags().expect("flag"),
             format!("-Cprofile-generate={}", generate.display())
         );
         assert!(generate.is_dir());

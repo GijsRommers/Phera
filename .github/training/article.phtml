@@ -1,0 +1,10 @@
+<!doctype html>
+<title><?= $this->escape($title) ?></title>
+<h1><?= $this->escape($article->title) ?></h1>
+<p>By <?= $this->escape($article->author->name) ?> on <?= $article->created_at->format('j F Y') ?>, <?= number_format($article->score, 2) ?></p>
+<?php foreach ($paragraphs as $index => $text): ?>
+<p class="<?= $index % 2 === 0 ? 'even' : 'odd' ?>"><?= nl2br($this->escape(preg_replace('/\*(\w+)\*/', '_$1_', $text))) ?></p>
+<?php endforeach ?>
+<?php if ($article->author->options['theme'] === 'dark'): ?>
+<p><?= implode(', ', array_map(strtoupper(...), $article->author->options['tags'])) ?></p>
+<?php endif ?>
