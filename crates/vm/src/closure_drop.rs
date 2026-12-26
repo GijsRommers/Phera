@@ -5,7 +5,7 @@ use std::rc::Rc;
 use phera_value::{Object, Value};
 
 use crate::calls::call_state::CallTarget;
-use crate::closures::{ClosureOrigin, ClosureState};
+use crate::closures::ClosureState;
 
 impl Drop for ClosureState {
     /// Native payloads are opaque to the value crate's iterative array/object drop.
@@ -27,11 +27,13 @@ impl ClosureState {
         // Each of them may be the same value: `function () use ($a, $b)`
         // where `$a` and `$b` are one object.
         let handles = self.captures.len() + usize::from(receiver.is_some());
-        self.origin == ClosureOrigin::Lexical
-            && self
-                .statics
-                .as_ref()
-                .is_none_or(|statics| Rc::strong_count(statics) > 1)
+        !matches!(
+            self.target(),
+            Some(CallTarget::Method { .. } | CallTarget::Magic(_) | CallTarget::Closure(_))
+        ) && self
+            .statics
+            .as_ref()
+            .is_none_or(|statics| Rc::strong_count(statics) > 1)
             && receiver.is_none_or(|receiver| Rc::strong_count(receiver) > handles)
             && self.captures.iter().flatten().all(|value| match value {
                 Value::Reference(shared) => Rc::strong_count(shared) > handles,
@@ -117,7 +119,8 @@ fn drain_state(state: &mut ClosureState, pending: &mut Vec<Value>) {
                 .as_ref()
                 .is_some_and(|statics| Rc::strong_count(statics) == 1)
     };
-    if let Some(callee) = Rc::get_mut(&mut state.callee)
+    if let Some(callee) = &mut state.described
+        && let Some(callee) = Rc::get_mut(callee)
         && let CallTarget::Method { context, .. } = &mut callee.target
         && let Some(receiver) = context.receiver.take()
         && waits(&receiver)

@@ -25,6 +25,7 @@ pub(crate) mod callback_binding;
 pub(crate) mod callback_execution;
 pub(crate) mod callback_references;
 pub(crate) mod closure_calls;
+pub(crate) mod closure_sites;
 mod direct_entry;
 mod discarded_results;
 pub(crate) mod execution_loop;

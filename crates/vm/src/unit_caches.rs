@@ -574,6 +574,9 @@ pub(crate) enum SiteOutcome {
         function: crate::code_table::FunctionIndex,
         literal: LeafLiteral,
     },
+    /// `__invoke`, `bindTo` or `call` of a closure
+    /// (`crate::calls::closure_sites`).
+    Closure(crate::calls::closure_sites::ClosureSite),
 }
 
 /// The literal a [`SiteOutcome::LeafLiteral`] method returns: `null`,

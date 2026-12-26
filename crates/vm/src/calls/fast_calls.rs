@@ -658,7 +658,7 @@ impl Machine<'_> {
     pub(super) fn keep_collected(&mut self, frame: Frame) {
         if frame.has_extras() {
             let collected = self.stack.current_extras_mut().take_outliving();
-            self.registers.keep_past_locals(collected);
+            self.registers.keep_past_locals(frame.start(), collected);
         }
     }
 

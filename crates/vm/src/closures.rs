@@ -12,6 +12,7 @@ use phera_value::{Object, Value};
 
 use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee, ParameterSpec};
+use crate::calls::callback_binding::ArgumentBinding;
 use crate::classes::MethodContext;
 use crate::code_table::FunctionIndex;
 
@@ -52,7 +53,6 @@ impl ClosureEntry {
         callee: &Callee,
         context: Option<&MethodContext>,
     ) -> Self {
-        use crate::calls::callback_binding::ArgumentBinding;
         use crate::classes::{Invocation, MethodBody};
         match &callee.target {
             // A function's closure runs as that function unless it was bound.
@@ -71,6 +71,11 @@ impl ClosureEntry {
             _ => Self::Other,
         }
     }
+
+    /// Whether a closure keeps a description of what it runs.
+    pub(crate) fn is_described(self) -> bool {
+        matches!(self, Self::Native(_) | Self::Other)
+    }
 }
 
 const INLINE_CAPTURES: usize = 4;
@@ -81,10 +86,13 @@ pub(crate) type ClosureCaptures = SmallVec<[Option<Value>; INLINE_CAPTURES]>;
 pub(crate) struct ClosureState {
     pub(crate) entry: ClosureEntry,
     pub(crate) origin: ClosureOrigin,
-    pub(crate) callee: Rc<Callee>,
+    pub(crate) binding: ClosureBinding,
+    /// What a closure runs that has no function written in PHP, or one that
+    /// is called in a way of its own. For the others `entry` has the number
+    /// of the function, which says the rest ([`Self::describe`]).
+    pub(crate) described: Option<Rc<Callee>>,
     pub(crate) captures: ClosureCaptures,
     pub(crate) context: Option<MethodContext>,
-    pub(crate) binding: ClosureBinding,
     pub(crate) statics: Option<Rc<RefCell<HashMap<u16, Value>>>>,
 }
 
@@ -92,7 +100,105 @@ pub(crate) struct ClosureState {
 pub(crate) fn closure_function(object: &Rc<Object>) -> Option<crate::code_table::FunctionIndex> {
     let native = object.native.borrow();
     let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
-    state.callee.user_function()
+    state.user_function()
+}
+
+impl ClosureState {
+    /// The closure of `format(...)`, a function written in PHP.
+    pub(crate) fn of_function(function: FunctionIndex) -> Self {
+        Self {
+            entry: ClosureEntry::Function(function),
+            origin: ClosureOrigin::Callable,
+            binding: ClosureBinding::Bound,
+            described: None,
+            context: None,
+            captures: ClosureCaptures::new(),
+            statics: None,
+        }
+    }
+
+    /// The closure of `$user->name(...)`, a method written in PHP.
+    pub(crate) fn of_method(function: FunctionIndex, context: MethodContext) -> Self {
+        Self {
+            entry: ClosureEntry::Method(function),
+            origin: ClosureOrigin::Callable,
+            binding: match context.receiver {
+                Some(_) => ClosureBinding::Bound,
+                None => ClosureBinding::Static,
+            },
+            described: None,
+            context: Some(context),
+            captures: ClosureCaptures::new(),
+            statics: None,
+        }
+    }
+
+    /// The function written in PHP that this closure runs.
+    pub(crate) fn user_function(&self) -> Option<FunctionIndex> {
+        match self.entry {
+            ClosureEntry::Closure(function)
+            | ClosureEntry::Function(function)
+            | ClosureEntry::Method(function) => Some(function),
+            ClosureEntry::Native(_) => None,
+            ClosureEntry::Other => self.described.as_ref()?.user_function(),
+        }
+    }
+
+    /// The name in messages and dumps. A function's closure that was bound is
+    /// in the scope it was bound in: `Closure::format`.
+    pub(crate) fn shown_name(
+        &self,
+        code: &crate::code_table::CodeTable,
+    ) -> Result<String, NativeError> {
+        let name = self.describe(code)?.name;
+        Ok(match (self.entry, &self.context) {
+            (ClosureEntry::Closure(_), Some(context)) if self.origin == ClosureOrigin::Callable => {
+                format!("{}::{name}", context.scope.name)
+            }
+            _ => name.to_string(),
+        })
+    }
+
+    /// The target of a closure that keeps its description.
+    pub(crate) fn target(&self) -> Option<&CallTarget> {
+        Some(&self.described.as_ref()?.target)
+    }
+
+    /// Everything about what this closure runs, for the general path.
+    pub(crate) fn describe(
+        &self,
+        code: &crate::code_table::CodeTable,
+    ) -> Result<Callee, NativeError> {
+        if let Some(callee) = &self.described {
+            return Ok((**callee).clone());
+        }
+        let function = self
+            .user_function()
+            .ok_or_else(|| internal_error!("the function of a closure"))?;
+        if !matches!(self.entry, ClosureEntry::Method(_)) {
+            let mut callee = (*function_callee(code, function)).clone();
+            if self.origin == ClosureOrigin::Callable {
+                callee.argument_binding = ArgumentBinding::Dynamic;
+            }
+            return Ok(callee);
+        }
+        let context = self
+            .context
+            .clone()
+            .ok_or_else(|| internal_error!("the class of a method closure"))?;
+        let method = context
+            .scope
+            .method_running(code, function)
+            .cloned()
+            .ok_or_else(|| internal_error!("the method of a closure"))?;
+        let signature = method.signature(code);
+        Ok(Callee {
+            argument_binding: ArgumentBinding::Dynamic,
+            name: signature.name.clone(),
+            parameters: signature.parameters.clone(),
+            target: CallTarget::Method { method, context },
+        })
+    }
 }
 
 impl Vm {
@@ -174,21 +280,27 @@ pub(crate) fn allocate(
     classes.allocate_with_native(class, state)
 }
 
+/// The closure that a frame of `$closure->call($user)` runs, which no PHP
+/// code sees: an object without an id, as PHP takes none for it either.
+pub(crate) fn unnumbered(
+    classes: &crate::classes::ClassTable,
+    state: ClosureState,
+) -> Option<Rc<Object>> {
+    let mut closure = Object::new(0, classes.closure_class()?);
+    *closure.native.get_mut() = Some(Box::new(state));
+    Some(Rc::new(closure))
+}
+
 /// Takes the last `count` captures, which are the new closure's.
 fn take_captures(pending: &mut Vec<PendingCapture>, count: usize) -> Option<ClosureCaptures> {
     let first = pending.len().checked_sub(count)?;
-    let mut inline = [const { None }; INLINE_CAPTURES];
-    let Some(slots) = inline.get_mut(..count) else {
-        return Some(
-            pending
-                .drain(first..)
-                .map(|capture| capture.value)
-                .collect(),
-        );
-    };
-    for slot in slots.iter_mut().rev() {
-        *slot = pending.pop()?.value;
+    if count > INLINE_CAPTURES {
+        let captures = pending.drain(first..).map(|capture| capture.value);
+        return Some(captures.collect());
     }
+    let mut last = pending[first..].iter_mut();
+    let inline = std::array::from_fn(|_| last.next().and_then(|capture| capture.value.take()));
+    pending.truncate(first);
     Some(ClosureCaptures::from_buf_and_len(inline, count))
 }
 
@@ -206,15 +318,15 @@ pub(crate) fn lexical_state(
     let body = frame.code.function(index);
     let capture_count = body.captures as usize;
     let statics = (!body.statics.is_empty()).then(|| Rc::new(RefCell::new(HashMap::new())));
-    let context = frame.method().map(|mut context| {
-        context.invocation = crate::classes::Invocation::Method;
-        if binding == ClosureBinding::Static {
-            context.receiver = None;
-        }
-        context
-    });
-    let callee = frame.cache().closure_signature(function.index(), || {
-        Rc::new(closure_callee(frame.code, index))
+    let context = frame.context();
+    let context = context.scope().map(|scope| MethodContext {
+        receiver: match binding {
+            ClosureBinding::Static => None,
+            _ => context.this().cloned(),
+        },
+        called: context.called().unwrap_or_else(|| scope.clone()),
+        scope: scope.clone(),
+        invocation: crate::classes::Invocation::Method,
     });
     let captures = match capture_count {
         0 => ClosureCaptures::new(),
@@ -223,9 +335,9 @@ pub(crate) fn lexical_state(
     Ok(Box::new(ClosureState {
         entry: ClosureEntry::Closure(index),
         origin: ClosureOrigin::Lexical,
-        callee,
-        context,
         binding,
+        described: None,
+        context,
         captures,
         statics,
     }))
@@ -247,16 +359,22 @@ pub(crate) fn captured_values(object: &phera_value::Object) -> Vec<Value> {
 impl ClosureState {
     /// PHP clone and bind copy the current static values into independent reference cells.
     pub(crate) fn duplicate(&self) -> Self {
-        let callee = if self.origin == ClosureOrigin::Lexical {
-            Rc::clone(&self.callee)
-        } else {
-            let mut callee = (*self.callee).clone();
-            if let CallTarget::Magic(target) = &mut callee.target {
-                // Each closure owns its magic receiver for cycle collection.
-                *target = Rc::new((**target).clone());
+        let described = self.described.as_ref().map(|shared| {
+            let mut callee = Rc::clone(shared);
+            match &callee.target {
+                CallTarget::Magic(target) => {
+                    // Each closure owns its magic receiver for cycle
+                    // collection.
+                    let target = CallTarget::Magic(Rc::new((**target).clone()));
+                    Rc::make_mut(&mut callee).target = target;
+                }
+                CallTarget::Method { .. } => {
+                    Rc::make_mut(&mut callee);
+                }
+                _ => {}
             }
-            Rc::new(callee)
-        };
+            callee
+        });
         let statics = self.statics.as_ref().map(|statics| {
             let copied = statics
                 .borrow()
@@ -276,10 +394,10 @@ impl ClosureState {
         Self {
             entry: self.entry,
             origin: self.origin,
-            callee,
+            binding: self.binding,
+            described,
             captures: self.captures.clone(),
             context: self.context.clone(),
-            binding: self.binding,
             statics,
         }
     }
@@ -296,6 +414,18 @@ impl Vm {
             .and_then(|state| state.downcast_ref::<ClosureState>())
             .is_some_and(|state| state.origin == ClosureOrigin::Lexical);
         lexical.then(|| object.clone())
+    }
+}
+
+/// The description of a function written in PHP, which all its closures share.
+pub(crate) fn function_callee(
+    code: &crate::code_table::CodeTable,
+    function: FunctionIndex,
+) -> Rc<Callee> {
+    let build = || Rc::new(closure_callee(code, function));
+    match code.local(function) {
+        Some(local) => code.cache(function).closure_signature(local, build),
+        None => build(),
     }
 }
 

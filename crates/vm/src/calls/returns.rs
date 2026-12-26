@@ -331,7 +331,7 @@ impl Vm {
         let collected = if frame.has_extras() {
             self.call_stack.current_extras_mut().take_outliving()
         } else {
-            [None, None]
+            Default::default()
         };
         self.call_stack.pop_for_return();
         self.call_stack.abandon_calls_from(frame.start());
@@ -339,7 +339,7 @@ impl Vm {
             // A return out of `foreach` lets go of what it iterates over first.
             self.release_temporaries(&frame);
         }
-        self.registers.keep_past_locals(collected);
+        self.registers.keep_past_locals(frame.start(), collected);
         self.registers
             .release_frame(&self.object_ids, frame.start(), frame.base());
         // The loop gives such an entry a register; should one return any

@@ -169,6 +169,7 @@ impl Vm {
         )
         .slots();
         let extra_named = details.named.extra;
+        let closure = details.named.invoked;
         let internal = call.flags.contains(CallFlags::INVOKE);
         let origin = match internal {
             true => ArgumentOrigin::Callback,
@@ -198,7 +199,13 @@ impl Vm {
             self.call_stack.current_extras_mut().arguments = arguments;
         }
         if invoked.is_some() {
-            self.call_stack.current_extras_mut().invoked = invoked;
+            self.call_stack.current_extras_mut().invoked = invoked.map(|arguments| {
+                Box::new(super::frame_extras::Invoked {
+                    arguments,
+                    bound: false,
+                    closure,
+                })
+            });
         }
         if result.is_err() {
             let parameters = &self.code.function(function).parameters;

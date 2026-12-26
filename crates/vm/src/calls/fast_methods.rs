@@ -23,6 +23,7 @@ use phera_bytecode::{
 };
 use phera_value::{Object, SlotRead, Value};
 
+use crate::calls::closure_sites::ClosureSite;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_property_elements::FastKey;
 use crate::calls::frame::Frame;
@@ -171,13 +172,24 @@ impl Machine<'_> {
                 {
                     return Step::Slow;
                 }
-                let receiver = Some(object.clone());
-                self.prepare_php_method::<GUARDED>(position, function, receiver, None)
+                let object = object.clone();
+                if let Some(&Instruction::MakeCallable { dst }) = self
+                    .code
+                    .instructions(position.frame.function)
+                    .get(position.ip)
+                {
+                    return self.make_method_callable(position, dst, function, object);
+                }
+                self.prepare_php_method::<GUARDED>(position, function, Some(object), None)
             }
-            // `Closure::__invoke` and the methods of a generator have their
-            // own preparation in the VM.
+            // The methods of a generator have their own preparation in the VM.
             MethodKind::Native => self.prepare_method_native(position, slot, packed, key),
-            _ => Step::Slow,
+            MethodKind::Closure => {
+                let object = object.clone();
+                let extra = table.extra(packed).cloned();
+                self.prepare_closure_method(position, object, extra.as_ref())
+            }
+            MethodKind::Enum => Step::Slow,
         }
     }
 
@@ -900,7 +912,7 @@ impl Machine<'_> {
     /// may bind, coerce or refuse. The arguments that were copied stay in
     /// the window either way.
     #[inline(never)]
-    fn copy_checked_arguments(
+    pub(super) fn copy_checked_arguments(
         &mut self,
         args: &[phera_bytecode::SiteArgument],
         caller: usize,
@@ -1094,6 +1106,9 @@ impl Machine<'_> {
                     destination,
                 )
                 .unwrap_or(Step::Slow)
+            }
+            SiteOutcome::Closure(method) => {
+                self.call_closure_site(position, (body, site), (receiver, method), destination)
             }
             SiteOutcome::Native if !site.receiver_taken => {
                 let object = object.clone();
@@ -1312,10 +1327,10 @@ impl Machine<'_> {
                     SiteOutcome::Vm
                 }
             }
-            // `Closure::__invoke` and the methods of a generator have their
-            // own preparation in the VM.
-            MethodKind::Native if class.name == "Closure" || class.name == "Generator" => {
-                crate::generators::MethodCall::site_outcome(class, table.extra(packed), site)
+            // The methods of a generator have their own preparation in the
+            // VM.
+            MethodKind::Native if class.name == "Generator" => {
+                crate::generators::MethodCall::site_outcome(table.extra(packed), site)
             }
             MethodKind::Native => {
                 let Some(extra) = table.extra(packed) else {
@@ -1334,7 +1349,8 @@ impl Machine<'_> {
                 }
                 SiteOutcome::Native
             }
-            _ => SiteOutcome::Vm,
+            MethodKind::Closure => ClosureSite::outcome(table.extra(packed)),
+            MethodKind::Enum => SiteOutcome::Vm,
         }
     }
 
@@ -2074,7 +2090,7 @@ impl Machine<'_> {
                 Value::from(written.as_str()),
             );
         };
-        if packed.kind() == MethodKind::Native
+        if matches!(packed.kind(), MethodKind::Native | MethodKind::Closure)
             && packed.is_static()
             && let Some(extra) = table.extra(packed)
         {
@@ -2209,13 +2225,15 @@ impl Machine<'_> {
         (packed, extra): (PackedMethod, &MethodExtra),
         binding: ClassBinding,
     ) -> Option<crate::classes::MethodContext> {
-        let MethodBody::Native(entry) = extra.method.body else {
-            return None;
+        let uses_receiver = match extra.method.body {
+            MethodBody::Native(entry) => entry.uses_instance_receiver,
+            MethodBody::Closure(_) => false,
+            _ => return None,
         };
         if !packed.is_static()
             || packed.is_abstract()
             || packed.visibility() != Visibility::Public
-            || entry.uses_instance_receiver
+            || uses_receiver
         {
             return None;
         }

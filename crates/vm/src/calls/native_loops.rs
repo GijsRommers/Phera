@@ -360,13 +360,15 @@ impl Vm {
         let Some(state) = state else {
             return Ok(None);
         };
-        if state.callee.user_function().is_some_and(|function| {
+        if state.user_function().is_some_and(|function| {
             self.code.function(function).is_generator
                 || !self.code.facts(function).takes_values_only()
         }) {
             return Ok(None);
         }
-        let bound = Value::Object(self.allocate_closure(state)?);
+        let bound = crate::closures::unnumbered(&self.classes, state)
+            .map(Value::Object)
+            .ok_or_else(|| internal_error!("Closure class"))?;
         let callee = self.resolve_callable(&bound)?;
         if !self.callback_runs_on_the_frame_stack(&callee) {
             return Ok(None);

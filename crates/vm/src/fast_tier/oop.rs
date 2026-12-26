@@ -864,8 +864,8 @@ pub(crate) fn resolve_method_site_fast(
                 }
                 _ => SiteOutcome::Vm,
             },
-            MethodKind::Native if class.name == "Closure" || class.name == "Generator" => {
-                crate::generators::MethodCall::site_outcome(class, table.extra(packed), site)
+            MethodKind::Native if class.name == "Generator" => {
+                crate::generators::MethodCall::site_outcome(table.extra(packed), site)
             }
             MethodKind::Native => match table.extra(packed) {
                 Some(extra) => match extra.method.body {
@@ -884,7 +884,10 @@ pub(crate) fn resolve_method_site_fast(
                 },
                 None => SiteOutcome::Vm,
             },
-            _ => SiteOutcome::Vm,
+            MethodKind::Closure => {
+                crate::calls::closure_sites::ClosureSite::outcome(table.extra(packed))
+            }
+            MethodKind::Enum => SiteOutcome::Vm,
         },
     };
     record_cell.set(SiteRecord {

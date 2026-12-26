@@ -205,14 +205,13 @@ impl Vm {
     fn discard_exception_frame(&mut self) -> Result<(), NativeError> {
         self.finish_include_scope()?;
         self.abandon_native_view();
-        if self
-            .call_stack
-            .current()
-            .is_some_and(|frame| frame.has_extras())
+        if let Some(frame) = self.call_stack.current().copied()
+            && frame.has_extras()
         {
             let extras = self.call_stack.current_extras_mut();
             let guards = extras.take_magic_guards();
-            self.registers.keep_past_locals(extras.take_outliving());
+            self.registers
+                .keep_past_locals(frame.start(), extras.take_outliving());
             self.pop_property_guards(guards);
         }
         if let Some(frame) = self.call_stack.pop() {

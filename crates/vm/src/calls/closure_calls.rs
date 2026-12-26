@@ -311,8 +311,10 @@ pub(crate) fn invoke_method(classes: &ClassTable, object: &Object) -> Option<Fun
 /// How the closure of a method calls that method.
 #[inline]
 pub(crate) fn method_context(state: &ClosureState) -> Option<MethodCall> {
-    let CallTarget::Method { context, .. } = &state.callee.target else {
-        return None;
+    let context = match state.target() {
+        None => state.context.as_ref()?,
+        Some(CallTarget::Method { context, .. }) => context,
+        Some(_) => return None,
     };
     let this = context.receiver.clone();
     let called = this.is_none().then_some(context.called.index);
