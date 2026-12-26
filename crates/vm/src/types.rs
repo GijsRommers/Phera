@@ -38,6 +38,26 @@ pub(crate) fn own_type(value: &Value) -> TypeMask {
     }
 }
 
+/// The type of every value of the kind in `slot`: [`own_type`] without a
+/// look at the value itself, so `bool` for both booleans. An empty slot, a
+/// resource and a reference have more than any type, [`ANY_KIND`] included.
+#[inline(always)]
+pub(crate) fn whole_kind(slot: &Option<Value>) -> TypeMask {
+    match slot {
+        Some(Value::Null) => TypeMask::NULL,
+        Some(Value::Boolean(_)) => TypeMask::BOOL,
+        Some(Value::Int(_)) => TypeMask::INT,
+        Some(Value::Double(_)) => TypeMask::FLOAT,
+        Some(Value::InternedStr(_) | Value::String(_)) => TypeMask::STRING,
+        Some(Value::Array(_)) => TypeMask::ARRAY,
+        Some(Value::Object(_)) => TypeMask::OBJECT,
+        None | Some(Value::Resource(_) | Value::Reference(_)) => TypeMask(u16::MAX),
+    }
+}
+
+/// What a value without a declared type may be, for [`whole_kind`].
+pub(crate) const ANY_KIND: TypeMask = TypeMask::MIXED;
+
 /// Property diagnostics distinguish both boolean literals and hide anonymous class identities.
 pub(crate) fn property_value_type(value: &Value) -> String {
     match &*value.deref() {
