@@ -93,7 +93,8 @@ fn from_array(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> Na
         .ok_or_else(|| NativeError::error("Missing SplFixedArray source array"))?;
     let preserve = args::bool(arguments, 1).unwrap_or(true);
     let mut fixed = Fixed::default();
-    if preserve {
+    // The keys of a list are the indices already.
+    if preserve && !array.is_list() {
         let mut length = 0;
         for key in array.keys() {
             let ArrayKey::Int(key) = key else {
@@ -117,9 +118,13 @@ fn from_array(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> Na
             }
         }
     } else {
-        fixed
-            .slots
-            .extend(array.values().map(|value| value.deref().clone()));
+        fixed.slots.reserve_exact(array.len());
+        for value in array.values() {
+            fixed.slots.push(match value {
+                Value::Reference(_) => value.deref().clone(),
+                value => value.clone(),
+            });
+        }
     }
     crate::make(context, CLASS, fixed).map(Value::Object)
 }
