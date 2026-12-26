@@ -53,7 +53,13 @@ impl Compiler<'_> {
             self.emit(Instruction::Reference { destination, place }, line);
             return Ok(destination);
         }
-        self.compile_expression(expression)
+        // Yield snapshots the value itself. Keep a separate read when an
+        // undefined variable would report a different source line.
+        if self.lines.line(expression.span.start) == line {
+            self.compiled_operand(expression)
+        } else {
+            self.compile_expression(expression)
+        }
     }
 
     pub(super) fn compile_yield_from(
