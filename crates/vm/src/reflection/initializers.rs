@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use foldhash::fast::FixedState;
 use phera_bytecode::{
     ClassKind, CompiledInitializer, CompiledUnit, InitializerValue, Visibility,
     reflection::Initializer as SourceValue,
@@ -19,7 +20,8 @@ use crate::{
 };
 
 #[derive(Default)]
-pub(crate) struct InitializerCode(HashMap<(u32, usize), LoadedInitializer>);
+pub(crate) struct InitializerCode(HashMap<(u32, usize), LoadedInitializer, FixedState>);
+phera_extension_api::state_slot!(InitializerCode);
 
 #[derive(Clone)]
 pub(super) enum LoadedInitializer {
@@ -56,7 +58,7 @@ pub(crate) fn cached_literal<'a>(
     initializer: &Initializer,
 ) -> Option<&'a Value> {
     let compiled = state
-        .get::<InitializerCode>()?
+        .slot::<InitializerCode>()?
         .0
         .get(&(initializer.unit, initializer.index))?;
     match compiled {
@@ -66,8 +68,46 @@ pub(crate) fn cached_literal<'a>(
 }
 
 impl Vm {
-    pub(super) fn cached_reflection_literal(&self, initializer: &Initializer) -> Option<&Value> {
-        cached_literal(&self.state, initializer)
+    /// The value of `initializer` when that needs neither the compiler nor
+    /// any PHP code, kept for the request as evaluating it would.
+    pub(crate) fn ready_reflection_literal(&mut self, initializer: &Initializer) -> Option<Value> {
+        let key = (initializer.unit, initializer.index);
+        let loaded = self.state.slot_or_default::<InitializerCode>().0.get(&key);
+        if let Some(loaded) = loaded {
+            return match loaded {
+                LoadedInitializer::Literal(value) => Some(value.clone()),
+                LoadedInitializer::Function(_) => None,
+            };
+        }
+        let (_, _, kept) = self.initializer_source(initializer)?;
+        let value = self.literal_value(kept?.value.as_ref()?)?;
+        self.state
+            .slot_or_default::<InitializerCode>()
+            .0
+            .insert(key, LoadedInitializer::Literal(value.clone()));
+        Some(value)
+    }
+
+    /// The file that has `initializer`, whether that is in a trait, and its
+    /// code when an earlier request compiled it.
+    fn initializer_source(
+        &self,
+        initializer: &Initializer,
+    ) -> Option<(Arc<CompiledUnit>, bool, Option<Arc<CompiledInitializer>>)> {
+        let unit = self.code.known_unit(FunctionIndex(initializer.unit))?;
+        let index = initializer.index;
+        let in_trait = unit
+            .reflection_initializers
+            .get(index)
+            .and_then(|source| source.scope.as_deref())
+            .and_then(|scope| self.classes.get_ref(scope))
+            .is_some_and(|class| class.kind == ClassKind::Trait);
+        let kept = unit
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.initializers.get(index, in_trait))
+            .cloned();
+        Some((unit.clone(), in_trait, kept))
     }
 
     pub(super) async fn reflection_initializer_code(
@@ -75,29 +115,15 @@ impl Vm {
         initializer: &Initializer,
     ) -> Result<LoadedInitializer, NativeError> {
         let key = (initializer.unit, initializer.index);
-        if let Some(compiled) = self.state.get_or_default::<InitializerCode>().0.get(&key) {
+        if let Some(compiled) = self.state.slot_or_default::<InitializerCode>().0.get(&key) {
             return Ok(compiled.clone());
         }
-        let unit = self
-            .code
-            .known_unit(FunctionIndex(initializer.unit))
-            .cloned()
+        let (unit, in_trait, kept) = self
+            .initializer_source(initializer)
             .ok_or_else(|| NativeError::error("Reflection initializer's file was not loaded"))?;
-        let index = initializer.index;
-        let in_trait = unit
-            .reflection_initializers
-            .get(index)
-            .and_then(|source| source.scope.as_deref())
-            .and_then(|scope| self.classes.get(scope))
-            .is_some_and(|class| class.kind == ClassKind::Trait);
-        let kept = unit
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.initializers.get(index, in_trait))
-            .cloned();
         let compiled = match kept {
             Some(compiled) => compiled,
-            None => compile_and_keep(unit, index, in_trait).await?,
+            None => compile_and_keep(unit, initializer.index, in_trait).await?,
         };
         let literal = compiled
             .value
@@ -108,7 +134,7 @@ impl Vm {
             None => LoadedInitializer::Function(self.code.load(&compiled.unit)),
         };
         self.state
-            .get_or_default::<InitializerCode>()
+            .slot_or_default::<InitializerCode>()
             .0
             .insert(key, compiled.clone());
         Ok(compiled)

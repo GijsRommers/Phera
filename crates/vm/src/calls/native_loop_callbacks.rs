@@ -83,7 +83,7 @@ pub(super) fn argument_types_fit(
         })
 }
 
-fn argument_type_fits(
+pub(super) fn argument_type_fits(
     code: &CodeTable,
     classes: &ClassTable,
     function: FunctionIndex,

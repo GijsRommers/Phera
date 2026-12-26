@@ -138,6 +138,7 @@ fn sample_class_info(
         iterable: false,
         anonymous: false,
         constructor: Some(name.to_owned()),
+        only_stores_arguments: false,
         attributes: Vec::new(),
     })
 }
@@ -721,7 +722,7 @@ impl ReflectionContext for RecordingContext {
         &mut self,
         _: &ClassInfo,
         _: PhpArray,
-        _: Option<AttributeSite>,
+        _: Option<Rc<AttributeSite>>,
     ) -> LocalFuture<'_, NativeResult> {
         unreachable!()
     }

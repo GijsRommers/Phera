@@ -36,7 +36,7 @@ pub(crate) use initializers::cached_literal;
 
 enum Construction {
     Reflection,
-    Attribute(Option<AttributeSite>),
+    Attribute(Option<Rc<AttributeSite>>),
 }
 
 #[derive(Default)]
@@ -71,8 +71,8 @@ impl ReflectionContext for Vm {
         self.construct_plain_reflected(class.id, arguments)
     }
 
-    fn reflect_initializer_literal(&self, initializer: &Initializer) -> Option<&Value> {
-        self.cached_reflection_literal(initializer)
+    fn reflect_initializer_literal(&mut self, initializer: &Initializer) -> Option<Value> {
+        self.ready_reflection_literal(initializer)
     }
 
     fn reflect_generator_function(&self, object: &Object) -> Result<FunctionTarget, NativeError> {
@@ -353,7 +353,7 @@ impl ReflectionContext for Vm {
         &mut self,
         class: &ClassInfo,
         args: PhpArray,
-        site: Option<AttributeSite>,
+        site: Option<Rc<AttributeSite>>,
     ) -> LocalFuture<'_, NativeResult> {
         let class = self.classes.numbered(class.id);
         Box::pin(async move {
@@ -531,6 +531,8 @@ impl Vm {
                 .constructor
                 .as_ref()
                 .map(|method| method.declaring.clone()),
+            only_stores_arguments: class.constructor.is_none()
+                || class.promoted_ctor(&self.code, &self.classes).is_some(),
             attributes,
         }
     }
@@ -577,15 +579,23 @@ impl Vm {
         let constructor = class.constructor.clone();
         match &constructor {
             Some(method) if method.visibility != Visibility::Public => {
-                if matches!(construction, Construction::Attribute(_)) {
+                if let Construction::Attribute(site) = construction {
                     let visibility = match method.visibility {
                         Visibility::Private => "private",
                         _ => "protected",
                     };
-                    return Err(NativeError::error(format!(
+                    let error = NativeError::error(format!(
                         "Call to {visibility} {}::__construct() from global scope",
                         method.declaring
-                    )));
+                    ));
+                    return Err(match site {
+                        Some(site) => {
+                            let (file, line) = (site.file.clone(), site.line);
+                            let declared = crate::diagnostics::SourceLocation { file, line };
+                            self.materialize_error_at(error, declared)
+                        }
+                        None => error,
+                    });
                 }
                 if method.declaring == class.name || method.visibility == Visibility::Protected {
                     return Err(exception(format!(
@@ -618,7 +628,6 @@ impl Vm {
                 .ok_or_else(|| exception("Constructor scope does not exist"))?;
             let callee = self.reflection_callee(class, scope, method, Some(object.clone()));
             if let Construction::Attribute(Some(site)) = construction {
-                let site = Rc::new(site);
                 if let Some(callback) = self.native_callback_sites.last_mut()
                     && callback.boundary == self.call_stack.depth()
                     && let crate::error_traces::NativeCaller::Method {
@@ -723,11 +732,11 @@ impl crate::code_table::CodeTable {
             .map(|attribute| {
                 Rc::new(AttributeInfo {
                     validation_error: attribute.validation_error.clone(),
-                    site: Some(AttributeSite {
+                    site: Some(Rc::new(AttributeSite {
                         file: file.clone(),
                         line: attribute.line,
                         strict_types: attribute.strict_types,
-                    }),
+                    })),
                     name: attribute.name.clone(),
                     name_value: Value::from(attribute.name.as_str()),
                     arguments: attribute
