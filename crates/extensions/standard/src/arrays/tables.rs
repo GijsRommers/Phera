@@ -247,21 +247,54 @@ fn array_chunk(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeRe
             "array_chunk(): Argument #2 ($length) must be greater than 0",
         ));
     }
-    let preserve_keys = args::bool(arguments, 2).unwrap_or(false);
-    let mut chunks = PhpArray::new();
-    let mut chunk = PhpArray::new();
-    for (key, value) in required_array(arguments, 0).iter() {
-        if preserve_keys {
+    let array = required_array(arguments, 0);
+    if array.is_empty() {
+        return Ok(Value::empty_array());
+    }
+    let preserve = args::bool(arguments, 2).unwrap_or(false);
+    let width = usize::try_from(length)
+        .unwrap_or(usize::MAX)
+        .min(array.len());
+    let count = array.len().div_ceil(width);
+
+    // Every chunk owns its slots. Keep reference cells intact even when
+    // the source array is their only owner.
+    if let Some((first, slots)) = array.dense_slots() {
+        let mut chunks = PhpArray::with_capacity(count);
+        for (index, part) in slots.chunks(width).enumerate() {
+            let chunk = if preserve {
+                let start = first + (index * width) as i64;
+                let values = part
+                    .iter()
+                    .map(|slot| slot.as_ref().expect("dense array").duplicate());
+                PhpArray::from_indexed_values(start, values)?
+            } else {
+                PhpArray::from_list_slots(part.to_vec())
+            };
+            chunks.push(Value::from(chunk))?;
+        }
+        return Ok(Value::from(chunks));
+    }
+    if !preserve {
+        let mut values = array.values().cloned();
+        let chunks = (0..array.len()).step_by(width).map(|start| {
+            let size = width.min(array.len() - start);
+            Value::from(PhpArray::from_values(values.by_ref().take(size), size))
+        });
+        return Ok(Value::from(PhpArray::from_values(chunks, count)));
+    }
+
+    let mut entries = array.iter().peekable();
+    let chunks = (0..array.len()).step_by(width).map(|start| {
+        let size = width.min(array.len() - start);
+        let mut chunk = match entries.peek() {
+            Some((ArrayKey::Int(_), _)) => PhpArray::with_capacity(size),
+            _ => PhpArray::with_map_capacity(size),
+        };
+        for (key, value) in entries.by_ref().take(size) {
             chunk.insert(key, value.clone());
-        } else {
-            chunk.push(value.clone())?;
         }
-        if chunk.len() as i64 == length {
-            chunks.push(Value::from(std::mem::take(&mut chunk)))?;
-        }
-    }
-    if !chunk.is_empty() {
-        chunks.push(Value::from(chunk))?;
-    }
-    Ok(Value::from(chunks))
+        Value::from(chunk)
+    });
+    Ok(Value::from(PhpArray::from_values(chunks, count)))
 }
