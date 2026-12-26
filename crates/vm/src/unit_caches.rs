@@ -11,6 +11,7 @@ use phera_bytecode::{CompiledUnit, Constant};
 use phera_value::{PhpArray, Value};
 
 use crate::calls::call_state::Callee;
+use crate::calls::sync_native::NativeLink;
 use crate::classes::{ClassIndex, ClassTable};
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
 
@@ -54,7 +55,7 @@ pub(crate) struct UnitCache {
     pub(crate) symbols: RefCell<Vec<Option<crate::calls::pending::LinkedFunction>>>,
     /// How many function symbols the file has.
     symbol_count: usize,
-    direct_natives: OnceCell<Box<[Cell<Option<crate::calls::sync_native::NativeLink>>]>>,
+    direct_natives: OnceCell<Box<[OnceCell<NativeLink>]>>,
     /// What each constant symbol of the file (`FetchConstant`) last read,
     /// when that was a plain scalar: one cell per symbol, made at the
     /// file's first constant read in a request. Never copied from the
@@ -1625,9 +1626,7 @@ impl UnitCache {
             .map(|linked| linked.as_ref().and_then(|linked| linked.shared()))
             .collect();
         if let Some(cells) = self.direct_natives.get() {
-            let _ = frozen
-                .direct_natives
-                .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
+            let _ = frozen.direct_natives.set(cells.clone());
         }
         if let Some(signatures) = self.closure_signatures.get() {
             let _ = frozen.closure_signatures.set(signatures.clone());
@@ -1668,10 +1667,7 @@ impl UnitCache {
     /// Read immutable native links in place until the first new binding
     /// makes a request-local copy.
     #[inline(always)]
-    pub(crate) fn direct_native(
-        &self,
-        symbol: usize,
-    ) -> Option<crate::calls::sync_native::NativeLink> {
+    pub(crate) fn direct_native(&self, symbol: usize) -> Option<&NativeLink> {
         self.direct_natives
             .get()
             .or_else(|| self.base.as_ref()?.direct_natives.get())?
@@ -1679,21 +1675,32 @@ impl UnitCache {
             .get()
     }
 
-    /// The direct links of this file's native calls, made at the first one,
-    /// with the snapshot's.
-    pub(crate) fn direct_native_cells(
+    /// Links native call symbol `symbol` of this file, unless it is, and
+    /// gives its link. The file's own table is made at the first one, with
+    /// the snapshot's links.
+    pub(crate) fn link_native(
         &self,
-    ) -> &[Cell<Option<crate::calls::sync_native::NativeLink>>] {
-        self.direct_natives.get_or_init(|| {
+        symbol: usize,
+        link: impl FnOnce() -> Option<NativeLink>,
+    ) -> Option<&NativeLink> {
+        let cells = self.direct_natives.get_or_init(|| {
             let known = self
                 .base
                 .as_ref()
                 .and_then(|base| base.direct_natives.get());
-            match known {
-                Some(cells) => cells.iter().map(|cell| Cell::new(cell.get())).collect(),
-                None => (0..self.symbol_count).map(|_| Cell::new(None)).collect(),
-            }
-        })
+            known.cloned().unwrap_or_else(|| {
+                std::iter::repeat_with(OnceCell::new)
+                    .take(self.symbol_count)
+                    .collect()
+            })
+        });
+        let cell = cells.get(symbol)?;
+        if cell.get().is_none()
+            && let Some(link) = link()
+        {
+            let _ = cell.set(link);
+        }
+        cell.get()
     }
 
     /// Lexical signatures contain code and argument metadata, with no request values.

@@ -15,9 +15,10 @@
 //! A name not linked yet, or a callee that is a method or closure, answers
 //! [`Step::Slow`] without having changed anything.
 
-use phera_bytecode::SymbolId;
+use phera_bytecode::{Instruction, Reg, SymbolId};
 
 use phera_extension_api::{NativeFn, NativeId, Registry};
+use phera_value::Value;
 
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
@@ -26,6 +27,8 @@ use crate::calls::pending::{LinkedFunction, prepare_general};
 use crate::calls::prepared_call::CallKind;
 use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
 use crate::code_table::FunctionIndex;
+use crate::fast::{duplicate, store};
+use crate::intrinsics::Intrinsic;
 use crate::unit_caches::{CachedSite, NamedTarget};
 
 /// What the loop does for an `InitCall`, decided while the file's record
@@ -36,6 +39,9 @@ enum NamedCall {
     /// its arguments take.
     Native(NativeId, usize),
     General(Callee),
+    /// A class query whose arguments are all there: the position of its
+    /// `Call`, where its result goes, and that result.
+    Answered(usize, Reg, Value),
 }
 
 impl Machine<'_> {
@@ -52,10 +58,19 @@ impl Machine<'_> {
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
             // The full record: a general callee, or what this site bound.
             NamedTarget::Other | NamedTarget::Diverged => {
-                match self
-                    .linked(position, symbol, |linked| named_call(linked, self.registry))
-                    .flatten()
-                {
+                let decide = |linked: &LinkedFunction| {
+                    if let LinkedFunction::Other(Callee {
+                        target: CallTarget::Intrinsic(Intrinsic::Class(function)),
+                        ..
+                    }) = linked
+                        && let Some(answered) =
+                            self.class_query_at_site::<GUARDED>(position, *function)
+                    {
+                        return Some(answered);
+                    }
+                    named_call(linked, self.registry)
+                };
+                match self.linked(position, symbol, decide).flatten() {
                     Some(call) => call,
                     None => return Step::Slow,
                 }
@@ -81,8 +96,78 @@ impl Machine<'_> {
                 stack.push_call(PreparedCall::new(PreparedCallee::Native(id), base), None);
             }
             NamedCall::General(callee) => prepare_general(self.stack, self.registers, callee),
+            NamedCall::Answered(call, destination, answer) => {
+                return self.finish_class_query(position, (call, destination), answer);
+            }
         }
         self.continue_call::<GUARDED>(position, self.runs_lean())
+    }
+
+    /// `method_exists($object, 'name')` and the other class queries, read
+    /// from the operands of the sends between the `InitCall` and its `Call`:
+    /// the answer needs the class table alone, so no call is prepared.
+    /// `None`, with nothing changed, when an argument needs code of its own
+    /// or the class table cannot tell (`ClassTable::plain_class_answer`).
+    #[inline(never)]
+    fn class_query_at_site<const GUARDED: bool>(
+        &self,
+        position: Position,
+        function: crate::class_intrinsics::ClassFunction,
+    ) -> Option<NamedCall> {
+        let code = self.code.instructions(position.frame.function);
+        let base = position.frame.base();
+        let mut arguments = [const { None }; 3];
+        for (sent, ip) in (position.ip..).enumerate() {
+            let value = match *code.get(ip)? {
+                Instruction::Call { dst, .. } => {
+                    let answer = self
+                        .classes
+                        .plain_class_answer(function, &arguments[..sent])?;
+                    return Some(NamedCall::Answered(ip, dst, answer));
+                }
+                Instruction::SendConst { constant } => {
+                    let constants = &self.code.cache(position.frame.function).constants;
+                    constants.get(constant.index())?.clone()
+                }
+                // A temporary that may be the last handle on an object with
+                // a destructor is released by the call itself.
+                Instruction::SendTake { .. } if GUARDED => return None,
+                Instruction::SendLocal { local: src }
+                | Instruction::SendValue { src, .. }
+                | Instruction::SendTake { src, .. } => {
+                    let operand = self.registers.slot_at(base + src.index());
+                    let value = operand.as_deref()?.as_ref()?.try_deref().ok()?;
+                    duplicate(&value)
+                }
+                _ => return None,
+            };
+            *arguments.get_mut(sent)? = Some(value);
+        }
+        None
+    }
+
+    /// Stores what [`Self::class_query_at_site`] answered and goes on after
+    /// the `Call`. The temporaries sent are used up, as by their sends.
+    fn finish_class_query(
+        &mut self,
+        position: Position,
+        (call, destination): (usize, Reg),
+        answer: Value,
+    ) -> Step {
+        let base = position.frame.base();
+        let code = self.code.instructions(position.frame.function);
+        for instruction in &code[position.ip..call] {
+            if let Instruction::SendTake { src, .. } = instruction {
+                drop(self.registers.take_defined(base + src.index()));
+            }
+        }
+        let slots = &mut self.registers.tail_mut(base);
+        let _ = store::<true, _>(slots, destination, answer);
+        if self.spend_work() {
+            self.publish(call + 1);
+            return Step::Yield;
+        }
+        Step::Done(call + 1)
     }
 
     /// What the file's cell for `symbol` says this site calls: no `RefCell`

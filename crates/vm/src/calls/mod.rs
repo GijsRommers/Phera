@@ -100,5 +100,6 @@ mod sync_native_method;
 mod tests;
 mod user_callback;
 pub(crate) mod window_context;
+mod window_natives;
 
 mod string_arguments;

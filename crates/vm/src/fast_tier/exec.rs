@@ -369,6 +369,33 @@ fn num_binary_slow(kind: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<(u8, u6
     Some((TAG_FLOAT, res.to_bits()))
 }
 
+/// `$last = $line;` when both hold a value in the heap: heap slot `to` gets
+/// a copy of what slot `from` holds, and stays the register's. False for a
+/// reference, whose value the interpreter reads or writes, and when giving
+/// up the old value would run PHP code.
+#[inline(always)]
+fn copy_over<const DUE: bool>(
+    heap: &mut [Option<Value>],
+    free_heap: &FreeSlots<DUE>,
+    (from, to): (u64, u64),
+    is_variable: bool,
+) -> bool {
+    let Some(Some(source)) = heap.get(from as usize) else {
+        return false;
+    };
+    let old = heap.get(to as usize);
+    if source.is_reference()
+        || old.is_none_or(|old| {
+            is_variable && matches!(old, Some(Value::Reference(_))) || free_heap.keeps(old)
+        })
+    {
+        return false;
+    }
+    let value = crate::fast::duplicate(source);
+    crate::fast::write_slot(&mut heap[to as usize], Some(value));
+    true
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn move_heap_slow<const DUE: bool>(
@@ -381,6 +408,10 @@ fn move_heap_slow<const DUE: bool>(
     heap: &mut Vec<Option<Value>>,
     free_heap: &mut FreeSlots<DUE>,
 ) -> bool {
+    if t[dst] == TAG_HEAP {
+        let is_variable = dst < local_count as usize;
+        return copy_over(heap, free_heap, (src_idx, v[dst]), is_variable);
+    }
     let Some(Some(value)) = heap.get(src_idx as usize) else {
         return false;
     };
@@ -388,18 +419,6 @@ fn move_heap_slow<const DUE: bool>(
         return false;
     }
     let value = value.clone();
-    // A register that holds a value keeps its slot: only the owner changes.
-    if t[dst] == TAG_HEAP && !free_heap.keeps_slot(heap, v[dst]) {
-        let Some(Some(old)) = heap.get_mut(v[dst] as usize) else {
-            return write_heap(t, v, dst, value, local_count, has_heap, heap, free_heap);
-        };
-        if dst < local_count as usize && old.is_reference() {
-            return false;
-        }
-        *old = value;
-        *has_heap = true;
-        return true;
-    }
     write_heap(t, v, dst, value, local_count, has_heap, heap, free_heap)
 }
 

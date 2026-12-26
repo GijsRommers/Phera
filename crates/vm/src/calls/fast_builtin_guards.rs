@@ -16,7 +16,7 @@ impl Machine<'_> {
     pub(super) fn builtin_guard(&self, position: Position) -> Step {
         self.code
             .guard_target(
-                self.functions,
+                self.natives.functions,
                 self.registry,
                 position.frame.function,
                 position.ip,

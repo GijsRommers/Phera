@@ -160,6 +160,12 @@ enum Destination {
 }
 
 impl Output {
+    /// Where the first write that committed the response headers was.
+    pub(crate) fn committed_at(&self) -> Option<(&str, usize)> {
+        let origin = self.origin.as_ref()?;
+        Some((&origin.file, origin.line))
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             destination: Destination::Capture,

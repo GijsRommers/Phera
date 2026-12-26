@@ -15,7 +15,7 @@
 
 use phera_value::Flag;
 
-use phera_bytecode::{ConstId, Reg, SymbolId};
+use phera_bytecode::{ConstId, Instruction, Reg, SymbolId};
 use phera_value::{NoDiagnostics, PhpArray, Value, power_of_two_digits};
 
 use phera_extension_api::NativeFn;
@@ -24,7 +24,7 @@ use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::lean_natives::{LEAN_ARGUMENTS, Selected};
 use crate::calls::prepared_call::{CallFlags, PreparedCall};
-use crate::calls::sync_native::{LeanBody, NativeLink, PureNative, accepts_lean_window};
+use crate::calls::sync_native::{LeanBody, PureNative, accepts_lean_window};
 use crate::fast::{ScalarStep, store};
 
 const DEFAULT_TRIM_BYTES: &[u8] = b" \n\r\t\x0b\0";
@@ -149,7 +149,10 @@ impl Machine<'_> {
         if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
             return None;
         }
-        let id = self.functions.resolved_native(callback.as_str_bytes()?)?;
+        let id = self
+            .natives
+            .functions
+            .resolved_native(callback.as_str_bytes()?)?;
         map_native_scalars(self.registry.function_at(id)?, input)
     }
 
@@ -211,8 +214,9 @@ impl Machine<'_> {
             let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
             (!name.contains(':')).then(|| name.strip_prefix('\\').unwrap_or(name))
         }
-        let named_function =
-            |name: &Value| global_name(name).map(|name| self.functions.exists(self.registry, name));
+        let named_function = |name: &Value| {
+            global_name(name).map(|name| self.natives.functions.exists(self.registry, name))
+        };
         match (intrinsic, window) {
             (Intrinsic::Defined, [Some(name)]) => {
                 let name = global_name(name)?;
@@ -254,112 +258,28 @@ impl Machine<'_> {
         }
     }
 
-    /// `CallNativeDirect` of a pure built-in already linked in the unit cache.
+    /// `CallNativeDirect` outside the loop's register window: of a function
+    /// with more registers than the window has, or from compiled code.
     #[inline(never)]
     pub(super) fn call_native_direct<const GUARDED: bool>(
         &mut self,
         position: &Position,
         facts: &crate::function_facts::FunctionFacts,
-        symbol: SymbolId,
-        (args, count): (Reg, u16),
-        destination: Reg,
+        instruction: &Instruction,
     ) -> Step {
         let position = *position;
-        let cache = self.code.unit_cache(facts);
-        let Some(link) = cache.direct_native(symbol.index()) else {
-            return Step::Slow;
-        };
-        let count = usize::from(count);
-        if !link.takes(count) {
-            return Step::Slow;
-        }
-        let base = position.frame.base();
-        let arg_base = base + args.index();
-        let answer = link
-            .pure
-            .and_then(|pure| self.eval_registers(pure, arg_base, count));
-        let Some(result) = answer else {
-            // What a pure built-in declines, such as `str_replace()` with
-            // arrays, may still have a body of its own.
-            if link.pure.is_none() || link.selects() {
-                let window = (arg_base, count);
-                return match self.lean_direct(position, link, window, destination) {
-                    Step::Slow => self.start_direct_loop(position, link, window, destination),
-                    step => step,
-                };
-            }
-            return Step::Slow;
-        };
-        if base + destination.index() >= self.registers.len() {
-            return Step::Slow;
-        }
-        // `CallNativeDirect` owns and clears its dedicated argument temporaries.
-        self.registers.clear_arguments(arg_base, count);
-        let slots = &mut self.registers.tail_mut(base);
-        match store::<GUARDED, _>(slots, destination, result) {
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        let step = super::window_natives::call_in_window::<GUARDED, _>(
+            &mut self.natives,
+            self.code,
+            self.classes,
+            facts,
+            instruction,
+            slots,
+        );
+        match step {
+            ScalarStep::Fallback => self.start_direct_loop(&position, facts, instruction),
             ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
-            ScalarStep::Fallback => Step::Slow,
-        }
-    }
-
-    /// `CallNativeDirect` of a lean native function (see
-    /// `calls::lean_natives`) on arguments its parameters take as they are.
-    /// Part of [`Self::call_native_direct`], the one step out of the loop
-    /// for both kinds of linked native.
-    #[inline(always)]
-    fn lean_direct(
-        &mut self,
-        position: Position,
-        link: NativeLink,
-        (arg_base, count): (usize, usize),
-        destination: Reg,
-    ) -> Step {
-        if (link.lean.is_none() && !link.selects()) || !self.runs_lean() {
-            return Step::Slow;
-        }
-        let registry = self.registry;
-        // Exact string calls can borrow the string and integer operands
-        // directly, without constructing the generic native argument slice.
-        if link.accepts_string_window(count)
-            && let Some(value) = self.exact_string_call(link, arg_base, count)
-        {
-            let dst = position.frame.base() + destination.index();
-            if dst >= self.registers.len() {
-                return Step::Slow;
-            }
-            self.registers.clear_arguments(arg_base, count);
-            self.registers.put_fast(dst, value);
-            return Step::Done(position.ip);
-        }
-        self.run_lean(
-            position,
-            link.id,
-            (arg_base, count),
-            None,
-            destination,
-            |values, _state| {
-                if !link.accepts(values) {
-                    return None;
-                }
-                match link.lean {
-                    Some(body) => Some(Selected::Body(body)),
-                    None => select_lean(registry, link.id, values),
-                }
-            },
-        )
-        .unwrap_or(Step::Slow)
-    }
-
-    #[inline(never)]
-    fn exact_string_call(&self, link: NativeLink, base: usize, count: usize) -> Option<Value> {
-        let body = self.registry.string_window_body(link.id)?;
-        let args = self.registers.window(base, count);
-        let text = self.registers.string_at(base)?;
-        match count {
-            1 => body(self.state, text, &[]),
-            2 => body(self.state, text, &[args.integer(1)?]),
-            3 => body(self.state, text, &[args.integer(1)?, args.integer(2)?]),
-            _ => None,
         }
     }
 
@@ -567,7 +487,7 @@ impl Machine<'_> {
 }
 
 #[inline(always)]
-fn as_int(value: &Value) -> Option<i64> {
+pub(super) fn as_int(value: &Value) -> Option<i64> {
     match value {
         Value::Int(n) => Some(*n),
         _ => None,

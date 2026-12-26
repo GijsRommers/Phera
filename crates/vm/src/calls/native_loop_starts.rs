@@ -21,20 +21,21 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use phera_bytecode::Reg;
+use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::{NativeError, NativeFn, NativeId, Registry};
 use phera_value::{ArrayKey, Object, PhpArray, Value};
 
 use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentBinding;
-use crate::calls::execution_loop::{BatchExit, Machine, Position, Step, YIELD_AFTER_STEPS};
+use crate::calls::execution_loop::{
+    BatchExit, HandedBack, Machine, Position, Step, YIELD_AFTER_STEPS,
+};
 use crate::calls::native_loop_callbacks::{by_value_code, walks_by_reference};
 use crate::calls::native_loop_steps::{LoopTurn, Walk};
 use crate::calls::native_loops::{FilterArguments, Kind, NativeLoop, Search};
 use crate::calls::native_sorts::{NativeSort, UserSort};
 use crate::calls::prepared_call::PreparedCall;
-use crate::calls::sync_native::NativeLink;
 use crate::closures::{ClosureOrigin, ClosureState};
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::error_traces::{NativeCallbackSite, NativeCaller};
@@ -510,16 +511,43 @@ impl Machine<'_> {
         })
     }
 
-    /// `CallNativeDirect` of the function `link` names, which may be a
-    /// [`LoopBuiltin`], with its arguments in the caller's registers.
+    /// `CallNativeDirect` that no body in place answered
+    /// (`calls::window_natives`). Either one ran and raised something, which
+    /// the VM publishes, or it may name a [`LoopBuiltin`], which finds its
+    /// arguments in the caller's registers.
     #[inline(never)]
     pub(super) fn start_direct_loop(
         &mut self,
-        position: Position,
-        link: NativeLink,
-        (first, count): (usize, usize),
-        destination: Reg,
+        position: &Position,
+        facts: &crate::function_facts::FunctionFacts,
+        instruction: &Instruction,
     ) -> Step {
+        let position = *position;
+        if let Some(raised) = self.natives.raised.take() {
+            self.publish(position.ip);
+            self.stack.handed_back = Some(HandedBack::Lean(raised));
+            return Step::Yield;
+        }
+        let Instruction::CallNativeDirect {
+            function,
+            args,
+            count,
+            dst: destination,
+            ..
+        } = *instruction
+        else {
+            return Step::Slow;
+        };
+        let count = usize::from(count);
+        let Some(link) = self
+            .code
+            .unit_cache(facts)
+            .direct_native(function.index())
+            .filter(|link| link.takes(count))
+        else {
+            return Step::Slow;
+        };
+        let first = position.frame.base() + args.index();
         let builtin = if link.is_array_map() {
             Some(LoopBuiltin::Map)
         } else if self.passes_an_object(first, count) {

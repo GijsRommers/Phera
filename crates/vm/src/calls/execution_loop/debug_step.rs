@@ -10,6 +10,7 @@ use crate::Vm;
 use crate::fast::{ScalarStep, array_index_step, clear_set, scalar_step};
 
 use super::{BatchExit, HandedBack, Machine, Position, Step, YIELD_AFTER_STEPS};
+use crate::calls::window_natives::Natives;
 
 enum Progress {
     Advanced,
@@ -76,7 +77,6 @@ impl Vm {
             frame_limit: self.frame_limit,
             ids: &self.object_ids,
             registry: &self.registry,
-            functions: &self.function_table,
             class_states: &self.class_states,
             enum_cases: &self.enum_cases,
             globals: &self.globals,
@@ -92,10 +92,17 @@ impl Vm {
             method_sites: None,
             pending_error: None,
             generator_releases: None,
-            reflection: self.reflection_cache.as_deref(),
-            state: &mut self.state,
-            ini_overrides: &self.ini_overrides,
-            lean,
+            natives: Natives {
+                registry: &self.registry,
+                functions: &self.function_table,
+                state: &mut self.state,
+                ini_overrides: &self.ini_overrides,
+                output: Some(&self.output_writer),
+                property_references: &self.property_references,
+                lean,
+                reflection: self.reflection_cache.as_deref(),
+                raised: None,
+            },
             count_instructions: self.count_instructions,
         }
     }

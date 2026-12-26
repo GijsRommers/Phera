@@ -624,11 +624,6 @@ pub(crate) struct Read<'a> {
 }
 impl<'a> Read<'a> {
     #[inline(always)]
-    pub(crate) fn integer(&self, index: usize) -> Option<i64> {
-        storage::integer(self.slots.get(index)?)
-    }
-
-    #[inline(always)]
     pub(crate) fn get(&self, index: usize) -> Option<Operand<'a>> {
         self.slots.get(index).map(Operand)
     }
@@ -645,6 +640,17 @@ pub(crate) struct Tail<'a, const FIXED: bool = false> {
     receiver: Option<&'a Slot>,
 }
 impl<const FIXED: bool> Tail<'_, FIXED> {
+    /// The same window for one call that is not inlined. The loop's own
+    /// `Tail` then stays out of memory that such a call could write, and the
+    /// compiler still knows how long the window is after it: otherwise every
+    /// later register access checks its bounds.
+    #[inline(always)]
+    pub(crate) fn lent(&mut self) -> Tail<'_, FIXED> {
+        Tail {
+            slots: &mut *self.slots,
+            receiver: self.receiver,
+        }
+    }
     #[inline(always)]
     pub(crate) fn get(&self, index: usize) -> Option<Operand<'_>> {
         self.slots.get(index).map(Operand)
@@ -710,6 +716,12 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
     #[inline(always)]
     pub(crate) fn slot_mut(&mut self, register: Reg) -> Option<&mut Option<Value>> {
         self.get_mut(Self::index(register))
+    }
+    /// The `count` registers from `base` on.
+    #[inline(always)]
+    pub(crate) fn arguments(&self, base: Reg, count: usize) -> Option<&[Option<Value>]> {
+        let base = Self::index(base);
+        self.slots.get(base..base + count)
     }
     #[inline(always)]
     pub(crate) fn empty_range(&self, base: usize, count: usize) -> bool {

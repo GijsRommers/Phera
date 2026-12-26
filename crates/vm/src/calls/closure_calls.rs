@@ -23,7 +23,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{Instruction, Reg, Visibility};
+use phera_bytecode::{CallbackArguments, Instruction, Reg, Visibility};
 use phera_value::{Object, Value};
 
 use crate::calls::call_state::CallTarget;
@@ -39,8 +39,9 @@ use crate::code_table::{FunctionIndex, FunctionShape};
 use crate::function_facts::FunctionFacts;
 
 impl Machine<'_> {
-    /// `InitDynamicCall`: a closure or an invokable object, most often, else
-    /// any other callable value.
+    /// `InitDynamicCall`, and `InitUserCallback` of `call_user_func()`: a
+    /// closure or an invokable object, most often, else any other callable
+    /// value.
     #[inline(always)]
     pub(super) fn init_dynamic_call<const GUARDED: bool>(
         &mut self,
@@ -221,7 +222,12 @@ impl Machine<'_> {
         let mut count = 0;
         let destination = loop {
             let slot = match *code.next()? {
-                I::SendLocal { local: src } | I::SendValue { src, .. } => base + src.index(),
+                I::SendLocal { local: src }
+                | I::SendValue { src, .. }
+                | I::SendUserCallback {
+                    src,
+                    arguments: CallbackArguments::Positional,
+                } => base + src.index(),
                 I::SendTake { src, .. } => {
                     taken |= 1 << count;
                     base + src.index()

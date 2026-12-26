@@ -2,7 +2,7 @@
 //! `pathinfo('a/b.txt')` separates the suffix.
 
 use phera_extension_api::{
-    ArrayKey, ConstantValue, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType,
+    ArrayKey, ConstantValue, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
     PhpArray, PhpString, Registry, Value, args,
 };
 
@@ -21,9 +21,9 @@ pub fn register(registry: &mut Registry) {
         PATH,
         Param::new("suffix", ParamType::String).with_default(ConstantValue::String("")),
     ];
-    registry.function(FunctionEntry::sync("dirname", DIR_PARAMS, dirname));
-    registry.function(FunctionEntry::sync("basename", BASE_PARAMS, base_name));
-    registry.function(FunctionEntry::sync("pathinfo", INFO_PARAMS, pathinfo));
+    registry.function(FunctionEntry::lean("dirname", DIR_PARAMS, dirname));
+    registry.function(FunctionEntry::lean("basename", BASE_PARAMS, base_name));
+    registry.function(FunctionEntry::lean("pathinfo", INFO_PARAMS, pathinfo));
     for (name, value) in [
         ("PATHINFO_DIRNAME", DIRNAME),
         ("PATHINFO_BASENAME", BASENAME),
@@ -35,7 +35,7 @@ pub fn register(registry: &mut Registry) {
     }
 }
 
-fn dirname(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn dirname(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let levels = args::int(arguments, 1).unwrap_or(1);
     if levels < 1 {
         return Err(NativeError::value_error(
@@ -54,7 +54,7 @@ fn dirname(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 /// The suffix is removed only when something is left of the name.
-fn base_name(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
+fn base_name(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let name = basename(args::bytes(arguments, 0));
     let suffix = args::bytes(arguments, 1);
     let name = if suffix.len() < name.len() {
@@ -98,7 +98,7 @@ pub fn basename(path: &[u8]) -> &[u8] {
     &path[start..=end]
 }
 
-fn pathinfo(_: &mut dyn Context, args: &[Value]) -> NativeResult {
+fn pathinfo(_: &mut dyn NativeEnv, args: &[Value]) -> NativeResult {
     let path = args::bytes(args, 0);
     let flags = args::int(args, 1).unwrap_or(ALL);
     let directory = parent(path)

@@ -7,7 +7,8 @@
 
 use phera_bytecode::{Instruction, Reg, SymbolId, TypeMask};
 use phera_extension_api::{
-    FunctionEntry, NativeError, NativeFn, NativeId, Param, ParamType, PropertyViewRequest, SyncBody,
+    FunctionEntry, NativeError, NativeFn, NativeId, Param, ParamType, PropertyViewRequest,
+    Selector, SyncBody,
 };
 use phera_value::Value;
 
@@ -177,8 +178,11 @@ pub(crate) struct NativeLink {
     /// The function's number in the registry.
     pub(crate) id: NativeId,
     masks: [TypeMask; 4],
-    min: u8,
-    max: u8,
+    /// Bit `n` for a call with `n` arguments, at most four.
+    counts: u8,
+    /// Whether the interpreter loops can run the function without the VM,
+    /// at least for some arguments: any other call goes to the VM untried.
+    in_place: bool,
     /// The low four bits mark parameters passed by reference. Higher bits
     /// describe dispatch so the link including its handler fits in 32 bytes.
     flags: u8,
@@ -230,15 +234,19 @@ impl NativeLink {
             return None;
         }
         let min = u8::try_from(entry.min_args()).ok()?;
-        Some(Self::looping(entry.id, min, entry.params.len() as u8))
+        Some(Self::looping(
+            entry.id,
+            min,
+            entry.params.len().min(4) as u8,
+        ))
     }
 
     const fn looping(id: NativeId, min: u8, max: u8) -> Self {
         Self {
             id,
             masks: [TypeMask(0); 4],
-            min,
-            max,
+            counts: (2 << max) - (1 << min),
+            in_place: false,
             flags: 0,
             lean: None,
             pure: None,
@@ -275,12 +283,18 @@ impl NativeLink {
         registry: &phera_extension_api::Registry,
     ) -> Option<Self> {
         let mut flags = 0;
+        let pure = PureNative::for_name(entry.name);
+        let mut in_place = pure.is_some();
         let lean = match entry.handler {
             NativeFn::Sync(_) => None,
-            NativeFn::Lean(body) => Some(LeanBody::of(registry, entry.id, body)),
+            NativeFn::Lean(body) => {
+                in_place = true;
+                Some(LeanBody::of(registry, entry.id, body))
+            }
             NativeFn::DeprecatedSync(_) | NativeFn::DeprecatedAsync(_) => return None,
             NativeFn::Async(_) => {
-                registry.sync_selector(entry.name)?;
+                let selector = registry.sync_selector(entry.name)?;
+                in_place |= !matches!(selector, Selector::Full(_));
                 flags |= Self::SELECT;
                 None
             }
@@ -319,26 +333,33 @@ impl NativeLink {
                 .count();
             flags |= (arity as u8) << Self::STRING_ARITY_SHIFT;
         }
-        let max = if variadic.is_some() {
+        let most = if variadic.is_some() {
             masks.len()
         } else {
             entry.params.len().min(masks.len())
         };
+        let counts = (entry.min_args()..=most).fold(0, |counts, count| counts | 1 << count);
         Some(Self {
             id: entry.id,
             masks,
-            min: u8::try_from(entry.min_args()).ok()?,
-            max: max as u8,
+            counts,
+            in_place,
             flags,
             lean,
-            pure: PureNative::for_name(entry.name),
+            pure,
         })
+    }
+
+    /// Whether the interpreter loops may try a call with `count` arguments.
+    #[inline(always)]
+    pub(crate) fn runs_in_place(&self, count: usize) -> bool {
+        self.in_place && self.takes(count)
     }
 
     /// Whether `count` arguments are in the range this link takes.
     #[inline(always)]
     pub(crate) fn takes(&self, count: usize) -> bool {
-        count >= usize::from(self.min) && count <= usize::from(self.max)
+        count <= self.masks.len() && self.counts >> count & 1 != 0
     }
 
     #[inline(always)]
@@ -507,12 +528,7 @@ impl Vm {
             && let Some(frame) = self.call_stack.current()
         {
             let cache = self.code.cache(frame.function);
-            let links = cache.direct_native_cells();
-            if let Some(slot) = links.get(symbol.index())
-                && slot.get().is_none()
-            {
-                slot.set(link);
-            }
+            cache.link_native(symbol.index(), || link);
         }
         self.prepare_call(callee)?;
         for offset in 0..count {

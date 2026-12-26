@@ -2,6 +2,7 @@
 
 use crate::code_table::FunctionIndex;
 use std::{
+    borrow::Cow,
     cell::OnceCell,
     rc::Rc,
     sync::{
@@ -14,6 +15,20 @@ use foldhash::{HashMap, HashMapExt};
 use phera_bytecode::{CompiledUnit, SymbolId};
 use phera_extension_api::{NativeError, Registry};
 use phera_value::Value;
+
+/// The name a constant is stored under. PHP folds the case of its namespace,
+/// not of the constant itself: `App\LIMIT` is `APP\LIMIT` but not
+/// `App\Limit`.
+#[inline]
+fn stored_name(name: &str) -> Cow<'_, str> {
+    match name.rfind('\\') {
+        Some(end) if name[..end].bytes().any(|byte| byte.is_ascii_uppercase()) => {
+            let (namespace, constant) = name.split_at(end);
+            Cow::Owned(namespace.to_ascii_lowercase() + constant)
+        }
+        _ => Cow::Borrowed(name),
+    }
+}
 
 /// A bytecode constant reference belongs to a particular immutable unit.
 #[derive(Hash, PartialEq, Eq)]
@@ -86,7 +101,7 @@ fn native_constants(registry: &Registry) -> HashMap<String, GlobalConstant> {
         .constant_entries()
         .map(|(name, value, deprecated)| {
             (
-                name.to_owned(),
+                stored_name(name).into_owned(),
                 GlobalConstant {
                     value: value.to_value(),
                     deprecated: deprecated.map(Rc::from),
@@ -138,6 +153,7 @@ impl ConstantTable {
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&GlobalConstant> {
+        let name = &*stored_name(name);
         self.values.get(name).or_else(|| self.native.get(name))
     }
 
@@ -159,12 +175,13 @@ impl ConstantTable {
     ) {
         self.resolved.clear();
         self.epoch = next_epoch();
-        Rc::make_mut(&mut self.user_order).push(name.clone());
+        let stored = stored_name(&name).into_owned();
+        Rc::make_mut(&mut self.user_order).push(name);
         if let Some(origin) = origin {
-            Rc::make_mut(&mut self.origins).insert(name.clone(), origin);
+            Rc::make_mut(&mut self.origins).insert(stored.clone(), origin);
         }
         Rc::make_mut(&mut self.values).insert(
-            name,
+            stored,
             GlobalConstant {
                 value,
                 deprecated: deprecated.map(Rc::from),
@@ -173,7 +190,7 @@ impl ConstantTable {
     }
 
     pub(crate) fn origin(&self, name: &str) -> Option<ConstantOrigin> {
-        self.origins.get(name).copied()
+        self.origins.get(&*stored_name(name)).copied()
     }
 
     /// Failed fetches are never cached: a later define must remain observable.
