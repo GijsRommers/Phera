@@ -130,8 +130,13 @@ pub(crate) const SYNC_SITE_ARGUMENTS: usize = 4;
 /// Whether `entry` takes this number of arguments, each of them by value
 /// and checked by its parameter alone.
 fn takes_positional(entry: MethodEntry, arguments: usize) -> bool {
-    entry.preparation.is_none()
-        && arguments <= entry.params.len()
+    entry.preparation.is_none() && fits_positional(entry, arguments)
+}
+
+/// [`takes_positional`] for a handler that declines the calls that its
+/// method's preparation is for.
+pub(crate) fn fits_positional(entry: MethodEntry, arguments: usize) -> bool {
+    arguments <= entry.params.len()
         && !entry
             .params
             .iter()

@@ -2,14 +2,21 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use phera_bytecode::{CompiledInitializer, CompiledUnit, reflection::Initializer as SourceValue};
+use phera_bytecode::{
+    ClassKind, CompiledInitializer, CompiledUnit, InitializerValue, Visibility,
+    reflection::Initializer as SourceValue,
+};
 use phera_extension_api::{
     NativeError,
     reflection::{AttributeValue, Initializer},
 };
-use phera_value::Value;
+use phera_value::{PhpArray, Value};
 
-use crate::{Vm, code_table::FunctionIndex};
+use crate::{
+    Vm,
+    classes::class::{ConstantInitializer, literal_initializer},
+    code_table::FunctionIndex,
+};
 
 #[derive(Default)]
 pub(crate) struct InitializerCode(HashMap<(u32, usize), LoadedInitializer>);
@@ -43,17 +50,24 @@ pub(super) fn reflected_value(
     AttributeValue::Literal(value)
 }
 
+/// The value of an initializer that was compiled before, to a literal.
+pub(crate) fn cached_literal<'a>(
+    state: &'a phera_extension_api::RequestState,
+    initializer: &Initializer,
+) -> Option<&'a Value> {
+    let compiled = state
+        .get::<InitializerCode>()?
+        .0
+        .get(&(initializer.unit, initializer.index))?;
+    match compiled {
+        LoadedInitializer::Literal(value) => Some(value),
+        LoadedInitializer::Function(_) => None,
+    }
+}
+
 impl Vm {
     pub(super) fn cached_reflection_literal(&self, initializer: &Initializer) -> Option<&Value> {
-        let compiled = self
-            .state
-            .get::<InitializerCode>()?
-            .0
-            .get(&(initializer.unit, initializer.index))?;
-        match compiled {
-            LoadedInitializer::Literal(value) => Some(value),
-            LoadedInitializer::Function(_) => None,
-        }
+        cached_literal(&self.state, initializer)
     }
 
     pub(super) async fn reflection_initializer_code(
@@ -75,7 +89,7 @@ impl Vm {
             .get(index)
             .and_then(|source| source.scope.as_deref())
             .and_then(|scope| self.classes.get(scope))
-            .is_some_and(|class| class.kind == phera_bytecode::ClassKind::Trait);
+            .is_some_and(|class| class.kind == ClassKind::Trait);
         let kept = unit
             .metadata
             .as_ref()
@@ -85,28 +99,10 @@ impl Vm {
             Some(compiled) => compiled,
             None => compile_and_keep(unit, index, in_trait).await?,
         };
-        let literal = compiled.class_constant.as_ref().and_then(|(class, name)| {
-            let class = self.classes.get(class)?;
-            let constant = class.constants.get(name)?;
-            if constant.deprecated.is_none()
-                && constant.visibility == phera_bytecode::Visibility::Public
-                && let crate::classes::class::ConstantInitializer::Value(value) =
-                    &constant.initializer
-                && matches!(
-                    value,
-                    Value::Null
-                        | Value::Boolean(_)
-                        | Value::Int(_)
-                        | Value::Double(_)
-                        | Value::InternedStr(_)
-                        | Value::String(_)
-                )
-            {
-                Some(value.clone())
-            } else {
-                None
-            }
-        });
+        let literal = compiled
+            .value
+            .as_ref()
+            .and_then(|value| self.literal_value(value));
         let compiled = match literal {
             Some(value) => LoadedInitializer::Literal(value),
             None => LoadedInitializer::Function(self.code.load(&compiled.unit)),
@@ -116,6 +112,67 @@ impl Vm {
             .0
             .insert(key, compiled.clone());
         Ok(compiled)
+    }
+
+    /// The value of an expression whose class constants are all known, public
+    /// and not deprecated. Its code would load or evaluate a class, warn or
+    /// throw in every other case, so that code has to run then.
+    fn literal_value(&self, source: &InitializerValue) -> Option<Value> {
+        match source {
+            InitializerValue::Literal(constant) => Some(crate::unit_caches::value(constant)),
+            InitializerValue::ClassConstant { class, name } => {
+                self.literal_class_constant(class, name)
+            }
+            InitializerValue::BitwiseOr(sides) => {
+                let [left, right] = &**sides;
+                match (self.literal_value(left)?, self.literal_value(right)?) {
+                    (Value::Int(left), Value::Int(right)) => Some(Value::Int(left | right)),
+                    _ => None,
+                }
+            }
+            InitializerValue::Array(entries) => {
+                let mut array = PhpArray::with_capacity(entries.len());
+                for (key, value) in entries {
+                    crate::unit_caches::insert_literal(&mut array, key, self.literal_value(value)?);
+                }
+                Some(array.into())
+            }
+        }
+    }
+
+    fn literal_class_constant(&self, class: &str, name: &str) -> Option<Value> {
+        let class = self.classes.get_ref(class)?;
+        let constant = class.constants.get(name)?;
+        // The first read of an enum's constant checks its cases.
+        if !matches!(class.kind, ClassKind::Class | ClassKind::Interface)
+            || constant.deprecated.is_some()
+            || constant.visibility != Visibility::Public
+        {
+            return None;
+        }
+        let value = match (
+            self.ready_constant_value(&constant.initializer),
+            &constant.initializer,
+        ) {
+            (Some(value), _) => value,
+            (None, ConstantInitializer::Compiled { function, .. }) => {
+                literal_initializer(&self.code, function).filter(|value| {
+                    let declared = constant.ty.as_ref();
+                    declared.is_none_or(|ty| crate::types::accepts_as_is(value, ty))
+                })?
+            }
+            (None, _) => return None,
+        };
+        matches!(
+            value,
+            Value::Null
+                | Value::Boolean(_)
+                | Value::Int(_)
+                | Value::Double(_)
+                | Value::InternedStr(_)
+                | Value::String(_)
+        )
+        .then_some(value)
     }
 }
 

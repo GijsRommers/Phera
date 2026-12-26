@@ -208,7 +208,7 @@ impl Vm {
                 self.set_cast_assignment_result(src, value);
             }
             Instruction::CheckReturn { source } => {
-                let value = self.coerce_stringable(self.raw_local(source)).await?;
+                let value = self.prepare_return(self.raw_local(source)).await?;
                 let value = self.check_return_value(value)?;
                 self.set(source, value);
             }
@@ -335,9 +335,15 @@ impl Vm {
             }
             match instruction {
                 // `function f(string $name = new Name)` with `__toString()`.
-                Instruction::CheckType { local, .. } => {
-                    let text = self.coerce_stringable(self.get(local)).await?;
-                    self.assign_local(local, text)?;
+                Instruction::CheckType { local, ty } => {
+                    let value = self.get(local);
+                    if value.is_object() {
+                        let text = self.coerce_stringable(value).await?;
+                        self.assign_local(local, text)?;
+                    } else {
+                        self.autoload_callable(&value).await?;
+                        self.check_local_type(local, ty)?;
+                    }
                 }
                 Instruction::ArraySpread { array, src } => {
                     self.spread_traversable(

@@ -189,12 +189,13 @@ impl Machine<'_> {
         evaluate_binary(*op, facts.return_mask, &operand(*lhs)?, &operand(*rhs)?)
     }
 
-    /// Finish an unguarded leaf call. A consuming send takes the owned result
+    /// Finish a leaf call. A consuming send takes the owned result
     /// directly. A branch can discard its condition if its taken edge clears
     /// the temporary. In both cases an occupied destination keeps the ordinary
-    /// store and its release order.
+    /// store and its release order. A destructor that the release of the
+    /// receiver or an argument made due runs first, before what follows.
     #[inline(never)]
-    pub(super) fn finish_leaf(
+    pub(super) fn finish_leaf<const GUARDED: bool>(
         &mut self,
         position: Position,
         destination: Reg,
@@ -204,6 +205,10 @@ impl Machine<'_> {
         use phera_bytecode::Instruction as I;
         let slot = position.frame.base() + destination.index();
         self.code.record_hot_if_enabled(function);
+        if !self.no_destructor_waits::<GUARDED>() {
+            self.registers.put_fast(slot, value);
+            return Step::Done(position.ip);
+        }
         if self.spend_work() {
             self.registers.put_fast(slot, value);
             self.publish(position.ip);
@@ -243,7 +248,10 @@ impl Machine<'_> {
                     self.registers.put_fast(slot, value);
                     return Step::Done(next);
                 }
-                Some(I::Return { src }) if *src == destination => {
+                Some(I::Return { src })
+                    if *src == destination
+                        && !(GUARDED && super::discarded_results::frees_on_drop(&value)) =>
+                {
                     let frame = position.frame;
                     let start = frame.base() - frame.kind().prefix();
                     if !frame.has_side_state()
@@ -254,6 +262,7 @@ impl Machine<'_> {
                         && let Some(dst) = frame.destination()
                         && let Some(caller) = self.stack.caller().copied()
                     {
+                        self.stack.pop_bare();
                         return if self.ids.has_due() {
                             self.finish_plain_return::<true>(frame, caller, dst, value)
                         } else {
@@ -273,7 +282,7 @@ impl Machine<'_> {
     /// Resolve only the executed arm. The initialization expression and object
     /// arm can call arbitrary PHP, and always run with their ordinary frame.
     #[inline(never)]
-    pub(super) fn call_static_leaf(
+    pub(super) fn call_static_leaf<const GUARDED: bool>(
         &mut self,
         position: Position,
         function: FunctionIndex,
@@ -357,7 +366,7 @@ impl Machine<'_> {
         if let Some(slot) = take {
             drop(self.registers.take_defined(slot));
         }
-        Some(self.finish_leaf(
+        Some(self.finish_leaf::<GUARDED>(
             Position {
                 ip: after,
                 ..position

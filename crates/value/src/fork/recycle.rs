@@ -31,7 +31,7 @@ use std::rc::{Rc, Weak};
 
 use foldhash::{HashMap, HashMapExt};
 
-use super::{Fork, NativeFork};
+use super::{Fork, Held, NativeFork, SnapshotLayout};
 use crate::properties::Number;
 use crate::{Destruction, Object, ObjectIds, PhpArray, Value};
 
@@ -46,6 +46,10 @@ const NATIVE: u8 = 4;
 const ATTACHED: u8 = 8;
 /// The slot is an object of the snapshot.
 const PRESENT: u8 = 16;
+
+/// A registry that one large request made longer than this, and than four
+/// times what the snapshot needs, gives the rest back.
+const SPARE_HANDLES: usize = 1024;
 
 /// Nested arrays deeper than this are copied for each request.
 const MAX_DEPTH: usize = 64;
@@ -97,6 +101,18 @@ pub struct RecyclePlan {
     attached: Box<[(u32, u32)]>,
     /// The maps' objects of `attached`, once each.
     maps: Box<[u32]>,
+    /// The kept native states with weak handles, by their object, and the
+    /// objects those handles are on.
+    watchers: Box<[Watcher]>,
+    watched: Box<[u32]>,
+    /// How many weak handles each object has between two requests: those of
+    /// `watched` and the registry's.
+    observers: Box<[u32]>,
+}
+
+struct Watcher {
+    holder: u32,
+    targets: Span,
 }
 
 /// Detached from the VM it was made for, and complete again once
@@ -111,6 +127,11 @@ pub struct PreparedGraph {
     emptied: Vec<u32>,
     /// The edges left to each node.
     owners: Vec<u32>,
+    /// The weak handles left on each object, and on `ids` in all.
+    observers: Vec<u32>,
+    id_observers: usize,
+    /// The VM's weak handles by id, for the next VM.
+    registry: Vec<Weak<Object>>,
     /// Parked while the old maps are dropped, which detach their values.
     /// Keep each list in its existing allocation.
     #[allow(clippy::vec_box)]
@@ -278,11 +299,17 @@ impl RecyclePlan {
             let native = source.native.try_borrow().ok()?;
             if let Some(state) = native.as_deref() {
                 keeps = keeps
-                    && natives.trace_immutable(state, &mut |value| {
-                        if let Value::Array(array) = value {
-                            native_arrays.insert(Rc::as_ptr(array) as usize);
+                    && natives.trace_kept(source, state, &mut |held| match held {
+                        Held::Value(value) => {
+                            if let Value::Array(array) = value {
+                                native_arrays.insert(Rc::as_ptr(array) as usize);
+                            }
+                            arrays.value_keeps(value, slots, 0)
                         }
-                        arrays.value_keeps(value, slots, 0)
+                        Held::Weak(handle) => match handle.upgrade() {
+                            Some(object) => slots.contains_key(&object.address()),
+                            None => handle.is_empty(),
+                        },
                     });
                 flags[index] |= NATIVE;
             }
@@ -363,6 +390,8 @@ impl RecyclePlan {
             inner: Vec::new(),
         };
         let mut spans = Vec::with_capacity(objects + noded.len());
+        let mut watchers = Vec::new();
+        let mut watched: Vec<u32> = Vec::new();
         for (index, source) in sources.iter().enumerate() {
             let start = list.edges.len() as u32;
             if let Some(source) = source
@@ -378,10 +407,23 @@ impl RecyclePlan {
                 }
                 if let Some(state) = source.native.try_borrow().ok()?.as_deref() {
                     // Its arrays have nodes, so the position is not used.
-                    natives.trace_immutable(state, &mut |value| {
-                        list.value(value, holder, 0);
+                    let from = watched.len() as u32;
+                    natives.trace_kept(source, state, &mut |held| {
+                        match held {
+                            Held::Value(value) => list.value(value, holder, 0),
+                            Held::Weak(handle) => watched.extend(
+                                handle
+                                    .upgrade()
+                                    .map(|object| slots[&object.address()] as u32),
+                            ),
+                        }
                         true
                     });
+                    let end = watched.len() as u32;
+                    if from != end {
+                        let targets = Span { start: from, end };
+                        watchers.push(Watcher { holder, targets });
+                    }
                 }
                 source.with_attachments(|attached| {
                     for entry in attached {
@@ -406,6 +448,10 @@ impl RecyclePlan {
         for &edge in &list.edges {
             owners[edge as usize] += 1;
         }
+        let mut observers = vec![1u32; objects].into_boxed_slice();
+        for &target in &watched {
+            observers[target as usize] += 1;
+        }
         let mut maps: Vec<u32> = attached.iter().map(|&(_, map)| map).collect();
         maps.sort_unstable();
         maps.dedup();
@@ -422,51 +468,76 @@ impl RecyclePlan {
             identities: identities.into(),
             attached: attached.into(),
             maps: maps.into(),
+            watchers: watchers.into(),
+            watched: watched.into(),
+            observers,
         }))
     }
 
     /// Takes the graph out of a request that is over, before anything of
-    /// the VM is dropped. The registry forgets what is taken, so that the
+    /// the VM is dropped. What is taken goes from the registry, so that the
     /// VM's end does not empty it.
     pub fn collect(
         self: &Rc<Self>,
-        registry: &mut [Weak<Object>],
+        registry: &mut Vec<Weak<Object>>,
         ids: Rc<ObjectIds>,
         arrays: Vec<Weak<PhpArray>>,
     ) -> Option<PreparedGraph> {
-        let registry = registry.get_mut(..self.flags.len())?;
-        if arrays.len() != self.arrays.len() {
+        if registry.len() < self.flags.len() || arrays.len() != self.arrays.len() {
             return None;
         }
+        // The next VM gets the registry with its allocation, and this one
+        // only the handles on objects that the request made.
+        let own = registry.split_off(self.flags.len());
+        let mut kept = std::mem::replace(registry, own);
+        if kept.capacity() > 4 * (kept.len() + SPARE_HANDLES) {
+            kept.shrink_to_fit();
+        }
+        let own = registry;
+        let mut is_whole = true;
         let mut emptied = Vec::new();
         let mut owners = self.owners.to_vec();
-        let mut attachments = Vec::with_capacity(self.attached.len());
         // One pass, since most objects need nothing but this look at them.
-        let slots = registry.iter_mut().zip(&self.flags).enumerate();
-        let objects = slots
+        let slots = kept.iter_mut().zip(&self.flags).enumerate();
+        let objects: Vec<_> = slots
             .map(|(index, (slot, &flags))| {
-                let object = if flags & PRESENT != 0 {
-                    slot.upgrade().filter(|object| object.is_copy_in(&ids))
-                } else {
-                    None
-                };
-                let Some(object) = object else {
+                let object = slot.upgrade();
+                let Some(object) = object.filter(|object| object.is_copy_in(&ids)) else {
                     self.forget_edges(index, &mut owners);
+                    is_whole &= flags & PRESENT == 0;
+                    let other = std::mem::take(slot);
+                    if other.strong_count() != 0 {
+                        own.push(other);
+                    }
                     return None;
                 };
-                *slot = Weak::new();
                 object.destruction.set(Destruction::Never);
                 if !self.is_unchanged(&object, index, flags) {
                     self.forget_edges(index, &mut owners);
                     emptied.push(index as u32);
-                } else if flags & ATTACHED != 0
-                    && let Some(list) = object.attachments.take()
-                {
-                    attachments.push((index as u32, list));
                 }
                 Some(object)
             })
             .collect();
+        let mut observers = self.observers.to_vec();
+        let mut id_observers = self.watched.len();
+        for Watcher { holder, targets } in &self.watchers {
+            let targets = &self.watched[targets.start as usize..targets.end as usize];
+            if objects[*holder as usize].is_some()
+                && let Err(place) = emptied.binary_search(holder)
+            {
+                // A handle on an object that is made anew must be, too.
+                if is_whole || targets.iter().all(|&at| objects[at as usize].is_some()) {
+                    continue;
+                }
+                self.forget_edges(*holder as usize, &mut owners);
+                emptied.insert(place, *holder);
+            }
+            id_observers -= targets.len();
+            for &target in targets {
+                observers[target as usize] -= 1;
+            }
+        }
         let arrays: Vec<_> = arrays.iter().map(Weak::upgrade).collect();
         for (index, array) in arrays.iter().enumerate() {
             if array.is_none() {
@@ -481,7 +552,10 @@ impl RecyclePlan {
             arrays,
             emptied,
             owners,
-            attachments,
+            observers,
+            id_observers,
+            registry: kept,
+            attachments: Vec::new(),
         };
         graph.empty_changed()?;
         Some(graph)
@@ -540,6 +614,20 @@ impl PreparedGraph {
         {
             return None;
         }
+        // The state of a map takes its values from their keys when it goes.
+        // Those of a key that stays are parked meanwhile.
+        let is_emptied = |object: u32| self.emptied.binary_search(&object).is_ok();
+        if self.plan.maps.iter().any(|&map| is_emptied(map)) {
+            for &(key, map) in &self.plan.attached {
+                if let Some(object) = &self.objects[key as usize]
+                    && is_emptied(map)
+                    && !is_emptied(key)
+                    && let Some(list) = object.attachments.take()
+                {
+                    self.attachments.push((key, list));
+                }
+            }
+        }
         for &index in &self.emptied {
             let object = self.objects[index as usize].as_ref()?;
             let properties = object.properties.try_borrow_mut().ok()?.take_all();
@@ -549,6 +637,21 @@ impl PreparedGraph {
             object.intact.set(true);
         }
         Some(())
+    }
+
+    /// Whether this can be the start of a fork of that snapshot.
+    pub(super) fn serves(&self, layout: &SnapshotLayout) -> bool {
+        self.exclusive
+            && layout
+                .recycle
+                .as_ref()
+                .is_some_and(|plan| Rc::ptr_eq(&self.plan, plan))
+    }
+
+    /// The ids, which start again where the snapshot's are, and the objects.
+    pub(super) fn start(&mut self, ids: &ObjectIds) -> (Rc<ObjectIds>, Vec<Option<Rc<Object>>>) {
+        self.ids.restart(ids);
+        (self.ids.clone(), std::mem::take(&mut self.objects))
     }
 
     /// Check once, after dropping request roots and extension state. An
@@ -562,14 +665,16 @@ impl PreparedGraph {
         let live = self.objects.iter().flatten().count();
         let (objects, arrays) = self.owners.split_at(self.objects.len());
         Rc::strong_count(&self.ids) == live + 1
-            && Rc::weak_count(&self.ids) == 0
-            && self.objects.iter().zip(objects).all(|(slot, &owners)| {
-                slot.as_ref().is_none_or(|object| {
-                    Rc::strong_count(object) == owners as usize + 1
-                        && Rc::weak_count(object) == 0
-                        && object.intact.get()
-                })
-            })
+            && Rc::weak_count(&self.ids) == self.id_observers
+            && self.objects.iter().zip(objects).zip(&self.observers).all(
+                |((slot, &owners), &observers)| {
+                    slot.as_ref().is_none_or(|object| {
+                        Rc::strong_count(object) == owners as usize + 1
+                            && Rc::weak_count(object) == observers as usize
+                            && object.intact.get()
+                    })
+                },
+            )
             && self.arrays.iter().zip(arrays).all(|(slot, &owners)| {
                 slot.as_ref().is_none_or(|array| {
                     Rc::strong_count(array) == owners as usize + 1 && Rc::weak_count(array) == 0
@@ -663,17 +768,11 @@ impl Fork<'_> {
             .collect()
     }
 
-    /// Starts from a graph that an earlier request left, instead of from
-    /// nothing. Must come before anything is copied.
-    pub fn reuse(&mut self, mut prepared: PreparedGraph) {
-        let Some(layout) = self.layout else { return };
-        let Some(plan) = &layout.recycle else { return };
-        if !prepared.exclusive || !Rc::ptr_eq(&prepared.plan, plan) {
-            return;
-        }
-        prepared.ids.restart(&self.ids);
-        self.ids = prepared.ids.clone();
-        self.object_copies = std::mem::take(&mut prepared.objects);
+    /// Goes on from a graph that an earlier request left, whose objects this
+    /// copier has already.
+    pub(super) fn reuse(&mut self, mut prepared: PreparedGraph, layout: &SnapshotLayout) {
+        let plan = &prepared.plan;
+        self.registry = std::mem::take(&mut prepared.registry);
         for (source, array) in plan.arrays.iter().zip(prepared.arrays.drain(..)) {
             if let Some(array) = array {
                 self.arrays.insert(source.as_ptr() as usize, array);

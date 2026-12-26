@@ -44,6 +44,7 @@ code!(arithmetic, "fixtures/aot2_host/arithmetic.rs");
 code!(arms, "fixtures/aot2_host/arms.rs");
 code!(boundary, "fixtures/aot2_host/boundary.rs");
 code!(bridge, "fixtures/aot2_host/bridge.rs");
+code!(callback_loops, "fixtures/aot2_host/callback_loops.rs");
 code!(callbacks, "fixtures/aot2_host/callbacks.rs");
 code!(calls, "fixtures/aot2_host/calls.rs");
 code!(chain, "fixtures/aot2_host/chain.rs");
@@ -348,6 +349,11 @@ fn calls_with_few_targets_still_find_the_methods_of_unseen_classes() {
 #[test]
 fn closures_keep_their_captures_and_the_class_around_them() {
     check("closures", closures::TABLES);
+}
+
+#[test]
+fn callbacks_of_built_ins_leave_their_compiled_caller_as_it_was() {
+    check("callback_loops", callback_loops::TABLES);
 }
 
 #[test]

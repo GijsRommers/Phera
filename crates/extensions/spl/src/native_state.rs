@@ -9,6 +9,7 @@
 use std::{any::Any, cell::RefCell};
 
 use phera_extension_api::value::Fork;
+pub(crate) use phera_extension_api::value::Held;
 use phera_extension_api::{NativeError, Object, Value};
 
 use crate::busy;
@@ -55,6 +56,7 @@ impl<T: 'static> Drop for Stored<T> {
 }
 
 pub(crate) fn store<T: 'static>(object: &Object, value: T) -> Result<(), NativeError> {
+    object.note_native_write();
     *object.native.try_borrow_mut().map_err(|_| busy())? = Some(Box::new(Stored(Some(value))));
     Ok(())
 }
@@ -80,6 +82,7 @@ pub(crate) fn update_state<T: Default + 'static, R>(
     object: &Object,
     change: impl FnOnce(&mut T) -> R,
 ) -> Result<R, NativeError> {
+    object.note_native_write();
     let mut data = object.native.try_borrow_mut().map_err(|_| busy())?;
     let state = data
         .get_or_insert_with(|| Box::new(Stored(Some(T::default()))))
@@ -93,6 +96,7 @@ pub(crate) fn update_present_state<T: 'static, R>(
     object: &Object,
     change: impl FnOnce(&mut T) -> R,
 ) -> Result<Option<R>, NativeError> {
+    object.note_native_write();
     let mut data = object.native.try_borrow_mut().map_err(|_| busy())?;
     let Some(stored) = data.as_deref_mut() else {
         return Ok(None);
@@ -116,15 +120,44 @@ pub(crate) trait ForkValues: Clone + 'static {
     /// Replaces the values of this clone by the fork's; an error says why
     /// the state cannot be copied (an iteration in progress).
     fn fork_values(&mut self, fork: &mut Fork<'_>) -> Result<(), String>;
+
+    /// Passes all it holds to `visit`, for a fork that a request left
+    /// unchanged; `false` when something is refused, or by a state that is
+    /// always copied.
+    fn trace_kept(&self, _visit: Visit<'_>) -> bool {
+        false
+    }
 }
 
-/// The fork of a state of type `T`, if `state` is one.
-pub(crate) type StoredFork = fn(&dyn Any, &mut Fork<'_>) -> Option<Result<Box<dyn Any>, String>>;
+pub(crate) type Visit<'a> = &'a mut dyn FnMut(Held<'_>) -> bool;
 
-pub(crate) fn fork_as<T: ForkValues>(
-    state: &dyn Any,
-    fork: &mut Fork<'_>,
-) -> Option<Result<Box<dyn Any>, String>> {
+type Forked = Result<Box<dyn Any>, String>;
+
+/// What a snapshot does with one kind of state; each answers `None` for a
+/// state of another kind.
+pub(crate) struct StoredFork {
+    fork: fn(&dyn Any, &mut Fork<'_>) -> Option<Forked>,
+    keep: fn(&dyn Any, Visit<'_>) -> Option<bool>,
+}
+
+pub(crate) const fn stored<T: ForkValues>() -> StoredFork {
+    StoredFork {
+        fork: fork_as::<T>,
+        keep: keep_as::<T>,
+    }
+}
+
+fn keep_as<T: ForkValues>(state: &dyn Any, visit: Visit<'_>) -> Option<bool> {
+    let stored = state.downcast_ref::<Stored<T>>()?;
+    Some(
+        stored
+            .0
+            .as_ref()
+            .is_some_and(|state| state.trace_kept(visit)),
+    )
+}
+
+fn fork_as<T: ForkValues>(state: &dyn Any, fork: &mut Fork<'_>) -> Option<Forked> {
     let stored = state.downcast_ref::<Stored<T>>()?;
     let mut copy = stored.0.clone();
     if let Some(copy) = &mut copy
@@ -155,8 +188,17 @@ pub(crate) fn fork_spl(
 ) -> Result<Box<dyn Any>, String> {
     FORKS
         .iter()
-        .find_map(|fork_state| fork_state(state, fork))
+        .find_map(|kind| (kind.fork)(state, fork))
         .unwrap_or_else(|| Err("it is iterating, or its state cannot be copied".into()))
+}
+
+/// The keep hook of every SPL class with native state: all writes go through
+/// the functions above.
+pub(crate) fn keep_spl(state: &dyn Any, visit: Visit<'_>) -> bool {
+    FORKS
+        .iter()
+        .find_map(|kind| (kind.keep)(state, visit))
+        .unwrap_or(false)
 }
 
 /// Maps a value in place.

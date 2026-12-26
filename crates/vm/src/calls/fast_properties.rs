@@ -929,7 +929,7 @@ impl Machine<'_> {
             (PathBase::NamedStaticProperty { .. }, _) if mode != FetchMode::Destructure => {
                 return self.fetch_static_path::<GUARDED>(position, destination, path_body, mode);
             }
-            (PathBase::This { .. }, []) if !GUARDED && mode == FetchMode::Read => {
+            (PathBase::This { .. }, []) if mode == FetchMode::Read => {
                 return self.fetch_this(&position, destination);
             }
             (
@@ -953,8 +953,7 @@ impl Machine<'_> {
             {
                 // A quiet local followed by a null test and a clear only
                 // needs the discriminant. Do not retain the local for that test.
-                if !GUARDED
-                    && !function.dynamic_scope
+                if !function.dynamic_scope
                     && mode != FetchMode::Empty
                     && let Some(next) = self.test_local_null(position, register, destination)
                 {
@@ -1739,7 +1738,7 @@ fn write_dynamic_key(object: &Object, key: ArrayKey, value: &mut Option<Value>) 
 impl Machine<'_> {
     /// A quiet read is often followed by the null branch for isset or ??.
     /// The compiler can clear the index temporary between them. Only move a
-    /// clear of a scalar, and only across an unguarded, forward null test.
+    /// clear of a scalar, and only across a forward null test.
     pub(super) fn store_path_read<const GUARDED: bool>(
         &mut self,
         position: Position,
@@ -1747,15 +1746,20 @@ impl Machine<'_> {
         mode: FetchMode,
         value: Value,
     ) -> Step {
-        if !GUARDED && matches!(mode, FetchMode::Quiet | FetchMode::Isset) {
-            self.store_and_test_null(position, dst, value)
+        if matches!(mode, FetchMode::Quiet | FetchMode::Isset) {
+            self.store_and_test_null::<GUARDED>(position, dst, value)
         } else {
             self.store_quiet::<GUARDED>(position, dst, value)
         }
     }
 
     #[inline(never)]
-    fn store_and_test_null(&mut self, position: Position, dst: Reg, value: Value) -> Step {
+    fn store_and_test_null<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        dst: Reg,
+        value: Value,
+    ) -> Step {
         use phera_bytecode::Instruction as I;
         let code = self.code.instructions(position.frame.function);
         let mut branch = position.ip;
@@ -1790,7 +1794,7 @@ impl Machine<'_> {
             self.registers.put_fast(base + dst.index(), value);
             return Step::Done(next);
         }
-        self.store_quiet::<false>(position, dst, value)
+        self.store_quiet::<GUARDED>(position, dst, value)
     }
 }
 

@@ -3,15 +3,25 @@
 
 use std::sync::{Arc, OnceLock};
 
-use crate::CompiledUnit;
+use crate::{CompiledUnit, Constant, ConstantKey};
 
 /// The code of one deferred declaration expression.
 #[derive(Debug)]
 pub struct CompiledInitializer {
     pub unit: Arc<CompiledUnit>,
-    /// The class and name of an expression that only reads a class constant:
-    /// a request that has the class can take the constant's value.
-    pub class_constant: Option<(String, String)>,
+    /// The same expression, if a request can have its value without running
+    /// that code.
+    pub value: Option<InitializerValue>,
+}
+
+/// An expression of literals and class constants, such as
+/// `['GET', Method::POST]` or `Attribute::TARGET_CLASS | Attribute::IS_REPEATABLE`.
+#[derive(Debug)]
+pub enum InitializerValue {
+    Literal(Constant),
+    ClassConstant { class: String, name: String },
+    BitwiseOr(Box<[InitializerValue; 2]>),
+    Array(Vec<(ConstantKey, InitializerValue)>),
 }
 
 /// The code of a file's [`reflection_initializers`], each made on its first

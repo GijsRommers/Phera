@@ -438,8 +438,8 @@ impl Vm {
             self.prepare_declared_hook(function, receiver, argument)?;
             let origin = ArgumentOrigin::Php;
             let mut entry = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None))?;
-            if matches!(entry, CallEntry::ConvertStrings) {
-                self.coerce_call_strings(origin).await?;
+            if matches!(entry, CallEntry::PrepareArguments) {
+                self.prepare_call_arguments(origin).await?;
                 entry = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None))?;
             }
             if !matches!(entry, CallEntry::Php) {

@@ -3,7 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 
-use crate::ir::Instruction;
+use crate::ir::{Constant, Instruction};
 use crate::policies::{DeclarationTiming, NameKind};
 use crate::{CompileError, Compiler};
 
@@ -32,9 +32,26 @@ impl Compiler<'_> {
             } if name.name.eq_ignore_ascii_case("class")
                 && matches!(class.kind, ast::ExpressionKind::Name(_)) =>
             {
-                let class = self.object_class_name(class, line)?;
+                let name = self.object_class_name(class, line)?;
+                // `Post::class` is the name as written, resolved with the
+                // `use` clauses, and `self::class` the class's own: PHP
+                // knows both when it compiles, and loads nothing.
+                let known = match name.as_str() {
+                    "self" => self.relative_class_name(class),
+                    "parent" | "static" => None,
+                    _ => Some(name.clone()),
+                };
+                if let Some(known) = known {
+                    return self.literal(Constant::Bytes(known.into_bytes()), line);
+                }
                 let destination = self.allocate_register()?;
-                self.emit(Instruction::ClassName { destination, class }, line);
+                self.emit(
+                    Instruction::ClassName {
+                        destination,
+                        class: name,
+                    },
+                    line,
+                );
                 Ok(destination)
             }
             ast::ExpressionKind::ClassConstant {

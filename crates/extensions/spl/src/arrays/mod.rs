@@ -44,4 +44,4 @@ pub(crate) fn push(
 }
 
 pub(crate) const FORK: crate::native_state::StoredFork =
-    crate::native_state::fork_as::<state::State>;
+    crate::native_state::stored::<state::State>();

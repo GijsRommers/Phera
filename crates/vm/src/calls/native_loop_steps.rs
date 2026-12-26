@@ -44,6 +44,11 @@ impl LoopArguments {
         }
     }
 
+    /// The first `count` of `values`.
+    pub(crate) fn of(values: [Value; 3], count: usize) -> Self {
+        Self { values, count }
+    }
+
     pub(super) fn as_mut_slice(&mut self) -> &mut [Value] {
         &mut self.values[..self.count]
     }

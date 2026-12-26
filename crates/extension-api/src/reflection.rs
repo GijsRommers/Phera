@@ -64,6 +64,8 @@ pub struct AttributeInfo {
     pub validation_error: Option<String>,
     pub site: Option<AttributeSite>,
     pub name: String,
+    /// The name as the value of a reflector's property.
+    pub name_value: Value,
     pub arguments: Vec<(Option<String>, AttributeValue)>,
     pub target: AttributeTarget,
 }

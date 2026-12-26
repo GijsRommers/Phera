@@ -182,7 +182,7 @@ impl Object {
 
     /// Install the properties, slots and all, before publishing the object.
     /// They must have been made for `class` ([`Properties::for_class`]).
-    #[inline]
+    #[inline(always)]
     pub fn allocate_with(
         ids: &Rc<ObjectIds>,
         class: Rc<dyn ClassHandle>,
@@ -274,6 +274,14 @@ impl Object {
         self.intact.set(false);
         let mut properties = self.properties.try_borrow_mut().ok()?;
         Some(change(&mut properties))
+    }
+
+    /// Must be called for every write to native state whose class says what
+    /// it holds (`ClassHooks::keep`): a request's copy of an object that was
+    /// not written to serves the next request as it is.
+    #[inline]
+    pub fn note_native_write(&self) {
+        self.intact.set(false);
     }
 
     /// Ultra-tight single-variant integer read of declared slot `slot`.

@@ -3,11 +3,13 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use phera_ast::{ExpressionKind, MemberName, StatementKind};
-use phera_bytecode::{CompiledInitializer, UnitMetadata, reflection::InitializerSource};
+use phera_ast::{BinaryOperator, Expression, ExpressionKind, MemberName, StatementKind};
+use phera_bytecode::{
+    CompiledInitializer, InitializerValue, UnitMetadata, reflection::InitializerSource,
+};
 use phera_source::LineTable;
 
-use crate::{CompileError, Compiler, ir::Instruction};
+use crate::{CompileError, Compiler, expressions::arrays::literal_keys, ir::Instruction};
 
 /// Compile a fragment using the file and imports from its PHP declaration.
 pub fn compile_reflection_initializer(
@@ -70,17 +72,7 @@ fn compile_on_stack(
     }
     compiler.imports.clone_from(&initializer.imports);
     compiler.function.strict_types = initializer.strict_types;
-    let class_constant = match &expression.kind {
-        ExpressionKind::ClassConstant {
-            class,
-            name: MemberName::Identifier(name),
-        } if !name.name.eq_ignore_ascii_case("class") => compiler
-            .object_class_name(class, initializer.first_line)
-            .ok()
-            .filter(|name| !matches!(name.as_str(), "self" | "parent" | "static"))
-            .map(|class| (class, name.name.clone())),
-        _ => None,
-    };
+    let value = value_without_code(&compiler, expression, 0);
     let result = compiler.compile_expression(expression)?;
     compiler.function.name = "{reflection initializer}".into();
     compiler.emit(Instruction::Return(result), initializer.first_line);
@@ -90,6 +82,50 @@ fn compile_on_stack(
     unit.metadata = Some(Arc::new(UnitMetadata::new(&unit)));
     Ok(CompiledInitializer {
         unit: Arc::new(unit),
-        class_constant,
+        value,
+    })
+}
+
+/// How deep the arrays and operators of an [`InitializerValue`] may nest: a
+/// request reads it with a recursive function.
+const DEEPEST_VALUE: usize = 64;
+
+/// The expression as a value to look up, unless PHP code could notice that
+/// its code did not run. Whether the class constants allow it is known only
+/// in a request.
+fn value_without_code(
+    compiler: &Compiler<'_>,
+    expression: &Expression,
+    depth: usize,
+) -> Option<InitializerValue> {
+    if depth == DEEPEST_VALUE {
+        return None;
+    }
+    let part = |part: &Expression| value_without_code(compiler, part, depth + 1);
+    Some(match &expression.kind {
+        ExpressionKind::ClassConstant {
+            class,
+            name: MemberName::Identifier(name),
+        } if !name.name.eq_ignore_ascii_case("class") => {
+            let class = compiler.object_class_name(class, 0).ok()?;
+            if matches!(class.as_str(), "self" | "parent" | "static") {
+                return None;
+            }
+            InitializerValue::ClassConstant {
+                class,
+                name: name.name.clone(),
+            }
+        }
+        ExpressionKind::Binary {
+            operator: BinaryOperator::BitwiseOr,
+            left,
+            right,
+        } => InitializerValue::BitwiseOr(Box::new([part(left)?, part(right)?])),
+        ExpressionKind::Array(items) if !items.is_empty() => {
+            InitializerValue::Array(literal_keys(items, part)?)
+        }
+        _ => InitializerValue::Literal(crate::passes::lower::bytecode_constant(&crate::constant(
+            expression,
+        )?)),
     })
 }

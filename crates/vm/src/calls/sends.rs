@@ -175,13 +175,7 @@ impl Vm {
         {
             match crate::types::widen_int_to_float(&value, declaration.mask) {
                 Some(float) => value = float,
-                None => {
-                    let string_argument = declaration
-                        .mask
-                        .intersects(phera_bytecode::TypeMask::STRING)
-                        && value.is_object();
-                    deferred = Some(string_argument);
-                }
+                None => deferred = Some(crate::types::check_may_run_code(&value, declaration)),
             }
         }
         let was_named = named.is_some();
@@ -199,10 +193,10 @@ impl Vm {
             // does not count.
             call.counted = counted + 1;
         }
-        if let Some(string_argument) = deferred {
+        if let Some(may_run_code) = deferred {
             call.flags.insert(CallFlags::DEFERRED_CHECKS);
-            if string_argument {
-                call.flags.insert(CallFlags::STRING_ARGUMENT);
+            if may_run_code {
+                call.flags.insert(CallFlags::CODE_ARGUMENT);
             }
         }
         if was_named {

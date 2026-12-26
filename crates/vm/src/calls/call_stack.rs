@@ -122,7 +122,7 @@ impl CallStack {
     }
 
     /// Whether a call is being prepared with its window at or above `base`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn has_calls_from(&self, base: usize) -> bool {
         self.preparing
             .last()
@@ -153,6 +153,13 @@ impl CallStack {
         let frame = self.current().copied()?;
         self.pop_for_return();
         Some(frame)
+    }
+
+    /// The same for a frame that has nothing in the side table.
+    #[inline(always)]
+    pub(crate) fn pop_bare(&mut self) {
+        let frame = self.frames.pop();
+        debug_assert!(frame.is_some_and(|frame| !frame.has_side_state()));
     }
 
     /// A PHP return already has its frame. Release the current activation

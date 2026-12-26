@@ -73,12 +73,8 @@ impl Vm {
                         Some(float) => value = float,
                         None => {
                             call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                            if declaration
-                                .mask
-                                .intersects(phera_bytecode::TypeMask::STRING)
-                                && value.is_object()
-                            {
-                                call.flags.insert(CallFlags::STRING_ARGUMENT);
+                            if crate::types::check_may_run_code(&value, declaration) {
+                                call.flags.insert(CallFlags::CODE_ARGUMENT);
                             }
                         }
                     }
@@ -193,12 +189,8 @@ impl Vm {
                         Some(float) => value = float,
                         None => {
                             call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                            if declaration
-                                .mask
-                                .intersects(phera_bytecode::TypeMask::STRING)
-                                && value.is_object()
-                            {
-                                call.flags.insert(CallFlags::STRING_ARGUMENT);
+                            if crate::types::check_may_run_code(&value, declaration) {
+                                call.flags.insert(CallFlags::CODE_ARGUMENT);
                             }
                         }
                     }

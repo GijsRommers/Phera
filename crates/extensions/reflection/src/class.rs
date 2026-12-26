@@ -58,7 +58,15 @@ pub(crate) fn register(registry: &mut Registry) {
                 const { &[Param::new("object", ParamType::Object)] },
                 construct,
             )
-            .with_ready(construct_loaded)]
+            .with_ready(construct_loaded)
+            .with_quiet(|env, this, _, args| {
+                let [Some(target @ Value::Object(object))] = args else {
+                    return None;
+                };
+                let info = env.class_info(object.class.name())?;
+                let this = this.filter(|this| this.native.try_borrow_mut().is_ok())?;
+                bind_class(this, target, info).ok()
+            })]
         },
         ..ClassEntry::class("ReflectionObject")
     });
@@ -78,10 +86,15 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             };
             let info = env.class_info(&target_class(target).ok()?)?;
             let object = this?;
-            if object.class.name() != "ReflectionClass" || object.native.try_borrow_mut().is_err() {
+            if object.class.name() != "ReflectionClass" {
                 return None;
             }
-            bind_class(object, target, info).ok()
+            *object.native.try_borrow_mut().ok()? = Some(Box::new(ReflectedClass {
+                info: info.clone(),
+                object: None,
+            }));
+            object.update(|properties| properties.set_slot(0, info.name_value.clone()));
+            Some(Value::Null)
         }),
         MethodEntry::public("getName", &[], |_, o, _| {
             data(o, |r| crate::frameless::class_name(r).clone())
@@ -279,7 +292,20 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 )
             },
         )
-        .with_ready(new_instance_args_ready),
+        .with_ready(new_instance_args_ready)
+        .with_quiet(|env, this, _, args| {
+            let empty;
+            let arguments = match args {
+                [] => {
+                    empty = PhpArray::new();
+                    &empty
+                }
+                [Some(Value::Array(arguments))] => arguments,
+                _ => return None,
+            };
+            let class = inspect(this, |class: &ReflectedClass| class.info.id).ok()?;
+            env.construct_plain(class, ConstructionArguments::Array(arguments))
+        }),
         MethodEntry::public("newInstanceWithoutConstructor", &[], |c, o, _| {
             let class = reflected_class(o)?;
             engine(c)?.reflect_new_instance_without_constructor(&class.info)
@@ -290,8 +316,14 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 crate::attribute::class_attributes(c, &target.info, &a).await
             })
         })
-        .with_direct(direct_no_attributes)
-        .with_ready(attributes_ready),
+        .with_ready(attributes_ready)
+        .with_quiet(|env, this, _, args| {
+            let info = inspect(this, |class: &ReflectedClass| class.info.clone()).ok()?;
+            if crate::attribute::class_marker(&info).is_some() {
+                return None;
+            }
+            crate::attribute::quiet_list(env, &info.attributes, args)
+        }),
         MethodEntry::public("__toString", &[], |_, o, _| {
             data(o, |r| {
                 Value::from(format!(
@@ -414,8 +446,11 @@ pub(crate) async fn load_target_class(
 pub(crate) fn target_class(value: &Value) -> Result<Cow<'_, str>, NativeError> {
     match value {
         Value::Object(object) => Ok(Cow::Borrowed(object.class.name())),
-        Value::InternedStr(name) => Ok(String::from_utf8_lossy(name.as_bytes())),
-        Value::String(name) => Ok(String::from_utf8_lossy(name.as_bytes())),
+        Value::InternedStr(_) | Value::String(_) => {
+            let name = value.as_str_bytes().unwrap_or_default();
+            Ok(std::str::from_utf8(name)
+                .map_or_else(|_| String::from_utf8_lossy(name), Cow::Borrowed))
+        }
         _ => Err(exception("Expected a class name or object")),
     }
 }
@@ -464,17 +499,6 @@ pub(crate) fn split(name: &str) -> (&str, &str) {
     class_name.rfind('\\').map_or(("", name), |separator| {
         (&name[..separator], &name[separator + 1..])
     })
-}
-
-#[inline(never)]
-fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
-    if !crate::attribute::accepts_empty_filter(arguments) {
-        return None;
-    }
-    let native = object.native.try_borrow().ok()?;
-    let reflection = native.as_ref()?.downcast_ref::<ReflectedClass>()?;
-    crate::attribute::class_has_no_attributes(&reflection.info)
-        .then(|| Value::from(PhpArray::new()))
 }
 
 #[inline(never)]

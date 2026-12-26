@@ -4,12 +4,12 @@ use std::rc::Rc;
 
 use phera_extension_api::reflection::{MemberInfo, MemberKind};
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeResult, Object,
-    Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
+    ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeResult, Object, Param,
+    ParamType, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
 };
 
 use crate::class::{NAME_PROPERTY, load_target_class, loaded_target_class, reflect_class};
-use crate::{UNCLONEABLE, bind, engine, exception, inspect, load, receiver};
+use crate::{UNCLONEABLE, engine, exception, inspect, load, receiver};
 
 pub(crate) const CLASS_PROPERTY: PropertyEntry =
     PropertyEntry::typed("class", PropertyType::String, Visibility::Public);
@@ -75,7 +75,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public_async("getAttributes", crate::attribute::FILTER, |c, o, a| {
                     attributes(c, o, a, "ReflectionClassConstant")
                 })
-                .with_direct(direct_no_attributes),
+                .with_quiet(quiet_attributes),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     data(o, |m| {
                         Value::from(format!("Constant [ {}::{} ]\n", m.class, m.name))
@@ -90,18 +90,15 @@ pub(crate) fn register(registry: &mut Registry) {
     crate::property::register(registry);
 }
 
-/// `getAttributes()` of a property or class constant with no attributes.
-#[inline(never)]
-pub(crate) fn direct_no_attributes(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
-    if !crate::attribute::accepts_empty_filter(arguments) {
-        return None;
-    }
-    let native = object.native.try_borrow().ok()?;
-    let member = native.as_ref()?.downcast_ref::<Rc<MemberInfo>>()?;
-    member
-        .attributes
-        .is_empty()
-        .then(|| Value::from(PhpArray::new()))
+/// `getAttributes()` without a filter that needs a class.
+pub(crate) fn quiet_attributes(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let reflected: Rc<MemberInfo> = load(this).ok()?;
+    crate::attribute::quiet_list(env, &reflected.attributes, arguments)
 }
 
 pub(crate) fn construct(
@@ -129,6 +126,24 @@ pub(crate) fn construct_loaded(
 ) -> Option<NativeResult> {
     let info = loaded_target_class(context, args.first()?)?;
     Some(bind_member(context, this, args, kind, info))
+}
+
+/// `new ReflectionProperty($post, 'title')` of a declared property of a
+/// class whose properties were reflected before.
+pub(crate) fn construct_known_property(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(first), Some(name)] = args else {
+        return None;
+    };
+    let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+    let class = env.class_info(&crate::class::target_class(first).ok()?)?;
+    let member = crate::class_members::find(env.properties(class.id)?, name, MemberKind::Property)?;
+    let this = this.filter(|this| this.native.try_borrow_mut().is_ok())?;
+    crate::bind_names(this, member.property_names.as_ref()?, member.clone()).ok()
 }
 
 fn bind_member(
@@ -159,8 +174,11 @@ fn bind_member(
         };
         exception(format!("{name} does not exist"))
     })?;
-    this.set(ArrayKey::str("class"), Value::from(member.class.as_str()));
-    bind(this, Some(&member.name), member.clone())
+    if let Some(names) = &member.property_names {
+        return crate::bind_names(this, names, member.clone());
+    }
+    let names = [member.name.as_str(), &member.class].map(Value::from);
+    crate::bind_names(this, &names, member)
 }
 
 pub(crate) fn reflected(

@@ -1835,72 +1835,67 @@ pub fn aot2_u0_f31_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r0 = rt.new_array(5);
-            let t14 = rt.this_value(this);
-            r1 = own(rt, t14);
-            'm15: {
-                'q15: {
-                    let t19 = rt.class_of(r1);
-                    if t19 == NO_CLASS {
-                        break 'q15;
+            let t13 = rt.this_value(this);
+            r1 = own(rt, t13);
+            'm14: {
+                'q14: {
+                    let t18 = rt.class_of(r1);
+                    if t18 == NO_CLASS {
+                        break 'q14;
                     }
-                    r2 = rt.class_name(DENSE_CLASS | t19);
-                    break 'm15;
+                    r2 = rt.class_name(DENSE_CLASS | t18);
+                    break 'm14;
                 }
                 // declined
                 r2 = Aot2Val::UNDEF;
-                let mut t16 = [r2, r1];
-                let t17 = bridge(rt, &AOT2_U0_F31, 0, this, 3, 1, &[2, 1], &mut t16, &[]);
-                r2 = t16[0];
-                let t18 = match t17 {
-                    Aot2Exit::Return(t18) => t18,
+                let mut t15 = [r2, r1];
+                let t16 = bridge(rt, &AOT2_U0_F31, 0, this, 3, 1, &[2, 1], &mut t15, &[]);
+                r2 = t15[0];
+                let t17 = match t16 {
+                    Aot2Exit::Return(t17) => t17,
                     exit => break 'x (0, exit)
                 };
             }
-            let t20 = rt.array_push(r0, r2);
-            if t20.declined() {
+            let t19 = rt.array_push(r0, r2);
+            if t19.declined() {
                 break 'd 1;
             }
-            r0 = t20.val();
+            r0 = t19.val();
             if !release(rt, r1) {
                 break 'd 2;
             }
             drop_ref(rt, r2);
-            let t21 = rt.this_value(this);
-            let t21 = rt.class_of(t21);
-            if t21 == NO_CLASS {
+            let t20 = rt.this_value(this);
+            let t20 = rt.class_of(t20);
+            if t20 == NO_CLASS {
                 break 'd 3;
             }
-            r1 = rt.class_name(DENSE_CLASS | t21);
-            let t22 = rt.array_push(r0, r1);
-            if t22.declined() {
+            r1 = rt.class_name(DENSE_CLASS | t20);
+            let t21 = rt.array_push(r0, r1);
+            if t21.declined() {
                 break 'd 4;
             }
-            r0 = t22.val();
+            r0 = t21.val();
             drop_ref(rt, r1);
-            r1 = rt.class_name(DENSE_CLASS | 0);
-            let t23 = rt.array_push(r0, r1);
-            if t23.declined() {
+            r1 = Aot2Val(0xfffb840065736142);
+            let t22 = rt.array_push(r0, r1);
+            if t22.declined() {
                 break 'd 5;
             }
-            r0 = t23.val();
-            drop_ref(rt, r1);
-            r1 = rt.symbol_name(15);
-            let t24 = rt.array_push(r0, r1);
-            if t24.declined() {
+            r0 = t22.val();
+            r1 = rt.constant(32);
+            let t23 = rt.array_push(r0, r1);
+            if t23.declined() {
                 break 'd 6;
             }
-            r0 = t24.val();
-            drop_ref(rt, r1);
-            r1 = rt.symbol_name(16);
-            let t25 = rt.array_push(r0, r1);
-            if t25.declined() {
+            r0 = t23.val();
+            r1 = rt.constant(33);
+            let t24 = rt.array_push(r0, r1);
+            if t24.declined() {
                 break 'd 7;
             }
-            r0 = t25.val();
-            let t26 = Aot2Exit::Return(r0);
-            if !release(rt, r1) { break 'x (8, t26); }
-            r1 = Aot2Val::UNDEF;
-            return t26;
+            r0 = t24.val();
+            return Aot2Exit::Return(r0);
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -1921,10 +1916,9 @@ static AOT2_U0_F31: Aot2Fn = Aot2Fn {
         Aot2Site::new(4, 0, 0, 0, 0, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
         Aot2Site::new(5, 0, 0, 0, 1, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
         Aot2Site::new(6, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
-        Aot2Site::new(9, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
-        Aot2Site::new(12, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
-        Aot2Site::new(15, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
-        Aot2Site::new(16, 0, 0, 0, 2, 0, SlotMask::low(0x3), SlotMask::low(0x1)),
+        Aot2Site::new(9, 0, 0, 0, 2, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(11, 0, 0, 0, 2, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(13, 0, 0, 0, 2, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
     ],
     reps: &[
         RepSet { boxed: SlotMask::low(0x7), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
@@ -2089,7 +2083,7 @@ pub fn aot2_u0_f35_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
             r1 = Aot2Val(0xfffb800000000000);
-            r2 = rt.constant(32);
+            r2 = rt.constant(35);
             let t8 = rt.append(r1, r2);
             if t8.declined() {
                 break 'd 0;
@@ -2421,7 +2415,7 @@ pub fn aot2_u0_f41_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 }
                 if !release(rt, r4) { break 'd 6; }
                 r3 = rt.take_exception();
-                r6 = Aot2Val::raw_bool(rt.catch_matches(r3, 17));
+                r6 = Aot2Val::raw_bool(rt.catch_matches(r3, 15));
                 if r6.to_raw_bool() {
                     r2 = r3;
                     let t24 = rt.builtin_unary(5, r2);
@@ -2551,7 +2545,7 @@ pub fn aot2_u0_f42_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(38);
+            r3 = rt.constant(41);
             r1 = Aot2Val(0xfffb830000646461);
             if r0.is_undef() {
                 break 'd 0;
@@ -2611,7 +2605,7 @@ pub fn aot2_u0_f43_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(34);
+            r3 = rt.constant(37);
             r1 = Aot2Val(0xfffb830000646461);
             if r0.is_undef() {
                 break 'd 0;
@@ -2671,7 +2665,7 @@ pub fn aot2_u0_f44_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(39);
+            r3 = rt.constant(42);
             r1 = Aot2Val(0xfffb830000646461);
             if r0.is_undef() {
                 break 'd 0;
@@ -2788,7 +2782,7 @@ pub fn aot2_u0_f46_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(40);
+            r3 = rt.constant(43);
             r1 = Aot2Val(0xfffb830000646461);
             if r0.is_undef() {
                 break 'd 0;
@@ -2848,7 +2842,7 @@ pub fn aot2_u0_f47_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(42);
+            r3 = rt.constant(45);
             r1 = Aot2Val(0xfffb8300006f7774);
             if r0.is_undef() {
                 break 'd 0;
@@ -2908,7 +2902,7 @@ pub fn aot2_u0_f48_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(44);
+            r3 = rt.constant(47);
             r1 = Aot2Val(0xfffb8300004f5754);
             if r0.is_undef() {
                 break 'd 0;
@@ -2968,7 +2962,7 @@ pub fn aot2_u0_f49_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(45);
+            r3 = rt.constant(48);
             r1 = Aot2Val(0xfffb8400746f7270);
             if r0.is_undef() {
                 break 'd 0;
@@ -3085,7 +3079,7 @@ pub fn aot2_u0_f51_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(47);
+            r3 = rt.constant(50);
             r1 = Aot2Val(0xfffb830000666572);
             if r0.is_undef() {
                 break 'd 0;
@@ -3145,7 +3139,7 @@ pub fn aot2_u0_f52_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(49);
+            r3 = rt.constant(52);
             r1 = Aot2Val(0xfffb840074617473);
             if r0.is_undef() {
                 break 'd 0;
@@ -3262,7 +3256,7 @@ pub fn aot2_u0_f54_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(51);
+            r3 = rt.constant(54);
             r1 = Aot2Val(0xfffb84006d6f6f62);
             if r0.is_undef() {
                 break 'd 0;
@@ -3322,7 +3316,7 @@ pub fn aot2_u0_f55_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(52);
+            r3 = rt.constant(55);
             r1 = Aot2Val(0xfffb840073677261);
             if r0.is_undef() {
                 break 'd 0;
@@ -3382,7 +3376,7 @@ pub fn aot2_u0_f56_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(54);
+            r3 = rt.constant(57);
             r1 = Aot2Val(0xfffb856563617274);
             if r0.is_undef() {
                 break 'd 0;
@@ -3442,8 +3436,8 @@ pub fn aot2_u0_f57_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(38);
-            r1 = rt.constant(55);
+            r3 = rt.constant(41);
+            r1 = rt.constant(58);
             if r0.is_undef() {
                 break 'd 0;
             }
@@ -3502,7 +3496,7 @@ pub fn aot2_u0_f58_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r3 = rt.constant(56);
+            r3 = rt.constant(59);
             r1 = Aot2Val(0xfffb8300006f7774);
             if r0.is_undef() {
                 break 'd 0;
@@ -4623,7 +4617,7 @@ pub fn aot2_u0_f71_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     let mut r4 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r4 = rt.constant(34);
+            r4 = rt.constant(37);
             r2 = Aot2Val(0xfffb8400746f7270);
             if r1.is_undef() {
                 break 'd 0;
@@ -4692,7 +4686,7 @@ pub fn aot2_u0_f72_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: Ao
     let mut r4 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r4 = rt.constant(38);
+            r4 = rt.constant(41);
             r2 = Aot2Val(0xfffb8300006f7774);
             if r1.is_undef() {
                 break 'd 0;
@@ -6920,7 +6914,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     units: &[
         UnitRow { hash: [57, 229, 83, 27, 208, 163, 54, 232, 155, 157, 65, 165, 104, 151, 205, 25], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
     ],
-    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 65, names: 63, symbols: 19, types: 26, functions: 82, sites: 0 },
+    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 68, names: 63, symbols: 17, types: 26, functions: 82, sites: 0 },
     sites: 0,
     classes: &[
         ClassRow { name: "base", unit: 0, class: 0, layout: 2695731264455679771 },

@@ -232,4 +232,17 @@ impl crate::native_state::ForkValues for State {
         };
         Ok(())
     }
+
+    fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
+        !self.sorting
+            && match &self.storage {
+                Storage::Array(array) => visit(crate::native_state::Held::Value(&Value::Array(
+                    array.clone(),
+                ))),
+                Storage::Properties(object) | Storage::Alias(object) => visit(
+                    crate::native_state::Held::Value(&Value::Object(object.clone())),
+                ),
+                Storage::OwnProperties => true,
+            }
+    }
 }

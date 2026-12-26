@@ -33,20 +33,15 @@ impl Vm {
         }
         // Named arguments may leave a required parameter open below the last
         // one passed. PHP reports that gap before it checks any type.
-        let passed = (call.counted as usize).min(function.parameters.len());
-        for (index, parameter) in function.parameters[..passed].iter().enumerate() {
-            if !parameter.has_default
-                && !parameter.variadic
-                && self.registers.one(slots.slot(index)).as_slice()[0].is_none()
-            {
-                self.bound_parameter = index as u32;
-                return Err(NativeError::argument_count_error(format!(
-                    "{}(): Argument #{} (${}) not passed",
-                    self.code.function_name(entry),
-                    index + 1,
-                    self.code.unit(entry).names[parameter.name.index()]
-                )));
-            }
+        if let Some(index) = self.parameter_left_open(entry, call, slots) {
+            let name = function.parameters[index].name;
+            self.bound_parameter = index as u32;
+            return Err(NativeError::argument_count_error(format!(
+                "{}(): Argument #{} (${}) not passed",
+                self.code.function_name(entry),
+                index + 1,
+                self.code.unit(entry).names[name.index()]
+            )));
         }
         for index in 0..function.parameters.len() {
             self.bound_parameter = index as u32;
@@ -69,6 +64,25 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// The first required parameter without an argument below the last one passed.
+    pub(super) fn parameter_left_open(
+        &self,
+        entry: FunctionIndex,
+        call: &PreparedCall,
+        slots: ArgumentSlots,
+    ) -> Option<usize> {
+        let parameters = &self.code.function(entry).parameters;
+        let passed = (call.counted as usize).min(parameters.len());
+        parameters[..passed]
+            .iter()
+            .enumerate()
+            .position(|(index, parameter)| {
+                !parameter.has_default
+                    && !parameter.variadic
+                    && self.registers.one(slots.slot(index)).as_slice()[0].is_none()
+            })
     }
 
     /// Variadics consume the parameter slot and surplus region into one PHP array.
@@ -131,7 +145,11 @@ impl Vm {
         let cache = self.code.cache(entry);
         let scope = cache.type_scopes[declaration.index()];
         let declared = &unit.types[declaration.index()];
-        if types::accepts_as_is(&value, declared) || types::closure_for_callable(&value, declared) {
+        if types::accepts_as_is(&value, declared)
+            || types::closure_for_callable(&value, declared)
+            || (declared.mask.intersects(phera_bytecode::TypeMask::CALLABLE)
+                && crate::callables::is_public_method_pair(&self.classes, &value))
+        {
             return Ok(value);
         }
         if scope == types::DeclarationScope::Absolute

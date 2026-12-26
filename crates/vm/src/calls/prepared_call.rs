@@ -106,8 +106,12 @@ impl CallFlags {
     pub(crate) const DETAILS: Self = Self(1 << 2);
     /// The call has an entry on the named-arguments stack.
     pub(crate) const NAMED_ENTRY: Self = Self(1 << 3);
-    /// A deferred PHP argument can need an interpreter call to __toString.
-    pub(crate) const STRING_ARGUMENT: Self = Self(1 << 4);
+    /// Checking a deferred PHP argument can need PHP code: the `__toString()`
+    /// of an object, or the autoloader for the class of a callable.
+    pub(crate) const CODE_ARGUMENT: Self = Self(1 << 4);
+    /// The arguments were checked once already, up to the first that does not
+    /// pass, and have given their diagnostics.
+    pub(crate) const CHECKED_ONCE: Self = Self(1 << 11);
     /// The general callee is a trampoline for __call or __callStatic.
     pub(crate) const MAGIC: Self = Self(1 << 5);
     /// A native window accepts one positional mixed argument by value.

@@ -208,7 +208,7 @@ impl Vm {
                     }
                 }
                 BatchExit::BindCall(destination) => {
-                    self.coerce_call_strings(self.argument_origin).await?;
+                    self.prepare_call_arguments(self.argument_origin).await?;
                     if !matches!(
                         self.enter_prepared_call(Some(destination))?,
                         crate::calls::call_execution::CallEntry::Php

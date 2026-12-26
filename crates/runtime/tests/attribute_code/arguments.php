@@ -129,3 +129,76 @@ show('default of the trait', fn() => (new \ReflectionParameter([Labelled::class,
 foreach ((new \ReflectionMethod(Subject::class, 'defaults'))->getParameters() as $parameter) {
     show('default ' . $parameter->getName(), fn() => $parameter->getDefaultValue());
 }
+
+// Arguments made of literals and class constants need no code of their own,
+// except where PHP code sees that they are evaluated.
+interface Method { const GET = 'GET'; const POST = 'POST'; const float RATIO = 1; }
+trait Hidden { const NAME = 'hidden'; }
+#[Attribute(Attribute::TARGET_METHOD | Attribute::TARGET_CLASS)]
+class Route
+{
+    public string $text = '';
+    public function __construct(public array $methods = [], public int $flags = 0, mixed $more = null)
+    {
+        $this->methods[] = 'added';
+        $this->text = json_encode($more, JSON_PRESERVE_ZERO_FRACTION);
+    }
+}
+#[Attribute(Attribute::TARGET_PROPERTY | Limits::MAX)]
+class Flagged {}
+#[Attribute([1, 2])]
+class Listed {}
+
+class Values
+{
+    #[Route(['GET', Method::POST], more: ['a' => ['b' => [-1, 1.5, null, true, '7' => Method::GET, 'x']], 3 => [], 'last'])]
+    public function lists() {}
+
+    #[Route(flags: Attribute::TARGET_CLASS | 64 | Attribute::IS_REPEATABLE, methods: ['only' => 'x'], more: Method::RATIO)]
+    public function flags() {}
+
+    #[Route([Limits::KIND, 'and' => [Limits::KIND]], more: 'a' | 'b')]
+    public function varying() {}
+
+    #[Route([Method::GET], 1 | Limits::MAX)]
+    public function sum() {}
+
+    #[Route([Hidden::NAME])]
+    public function ofTrait() {}
+
+    #[Route([Later::ONE, Later::TWO, Later::ONE])]
+    public function loaded() {}
+
+    #[Route([Level::Low, Level::Top, Limits::NOTHING])]
+    public function cases() {}
+
+    #[Flagged]
+    #[Listed]
+    #[Route([9223372036854775807 => 'x', 'y'])]
+    public function wrong() {}
+
+    public function defaults($list = ['GET', Method::POST], $flags = Attribute::TARGET_CLASS | 4, $kinds = [Limits::KIND]) {}
+}
+spl_autoload_register(function ($class) {
+    echo "  load $class\n";
+    if ($class === 'App\Later') {
+        eval('namespace App; class Later { const ONE = 1; const TWO = self::ONE + 1; }');
+    }
+});
+
+foreach ([1, 2] as $round) {
+    foreach (['lists', 'flags', 'varying', 'sum', 'ofTrait', 'loaded', 'cases', 'wrong'] as $name) {
+        foreach ((new \ReflectionMethod(Values::class, $name))->getAttributes() as $attribute) {
+            $title = "$name {$attribute->getName()} $round";
+            show("$title arguments", function () use ($attribute) {
+                $arguments = $attribute->getArguments();
+                $arguments[0][] = 'changed';
+                return $attribute->getArguments();
+            });
+            show("$title instance", fn() => $attribute->newInstance());
+        }
+    }
+    foreach ((new \ReflectionMethod(Values::class, 'defaults'))->getParameters() as $parameter) {
+        show('default ' . $parameter->getName(), fn() => $parameter->getDefaultValue());
+    }
+}

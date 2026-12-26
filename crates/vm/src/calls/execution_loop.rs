@@ -1363,6 +1363,10 @@ impl<'a> Machine<'a> {
                 return Ok(position);
             };
             if body.hosted && !GUARDED && position.ip == 0 {
+                if body.defers_to_fast_tier && position.frame.has_extras() {
+                    // No body stands in for such a frame (`Vm::stands_in`).
+                    return Ok(position);
+                }
                 if std::mem::take(&mut self.skip_aot2) {
                     return Ok(position);
                 }

@@ -35,7 +35,7 @@ use phera_value::{ArrayKey, Diagnostics, PhpArray, Value};
 
 /// Which of the three, as the general `usort` names them.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum UserSort {
+pub(crate) enum UserSort {
     /// `usort`: values, numbered from 0 afterwards.
     Values,
     /// `uasort`: values, each keeping its key.

@@ -69,6 +69,10 @@ impl<'a> LoopEnv<'a> {
         }
     }
 
+    pub(super) fn request_state(&self) -> &RequestState {
+        self.state
+    }
+
     #[cold]
     fn pending(&mut self) -> &mut PendingDiagnostics {
         self.pending.get_or_insert_with(Default::default)

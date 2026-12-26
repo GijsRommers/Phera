@@ -65,6 +65,9 @@ impl Vm {
     }
 
     pub(crate) fn publish_diagnostic(&mut self, kind: &str, message: PhpString) {
+        if self.diagnostic_reporter.muted {
+            return;
+        }
         self.diagnostic_reporter.raised += 1;
         if self.queue_diagnostic(kind, &message) {
             return;

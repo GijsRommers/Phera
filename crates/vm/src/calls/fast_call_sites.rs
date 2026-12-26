@@ -37,7 +37,7 @@ impl Machine<'_> {
         work: &mut usize,
     ) -> Step {
         let position = *position;
-        if !GUARDED
+        if self.no_destructor_waits::<GUARDED>()
             && self.runs_lean()
             && let Some((function, call)) = self.plain_php_call()
         {
@@ -46,7 +46,7 @@ impl Machine<'_> {
                 ..position
             };
             self.work = *work;
-            let step = self.fill_window(first, function, call, true);
+            let step = self.fill_window::<GUARDED>(first, function, call, true);
             *work = self.work;
             return match step {
                 Step::Done(ip) if ip == first.ip => Step::Slow,
@@ -110,11 +110,8 @@ impl Machine<'_> {
         if GUARDED && self.ids.has_doomed() {
             return Step::Done(position.ip);
         }
-        if !GUARDED
-            && enter
-            && let Some((function, call)) = self.plain_php_call()
-        {
-            return self.fill_window(position, function, call, true);
+        if enter && let Some((function, call)) = self.plain_php_call() {
+            return self.fill_window::<GUARDED>(position, function, call, true);
         }
         let table = self.code;
         let code = table.instructions(position.frame.function);
@@ -164,14 +161,13 @@ impl Machine<'_> {
                     };
                 }
                 // A load that feeds a later send.
-                _ if !GUARDED => match self.operand(at, &instruction) {
+                _ => match self.operand(at, &instruction) {
                     Some((dst, value)) => {
                         let slots = &mut self.registers.tail_mut(position.frame.base());
                         scalar(store::<GUARDED, _>(slots, dst, value), at)
                     }
                     None => return Step::Done(ip),
                 },
-                _ => return Step::Done(ip),
             };
             match step {
                 // A release in the guarded loop may have made a destructor

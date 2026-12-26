@@ -60,7 +60,27 @@ pub trait MethodEnv {
         &self,
         target: &crate::reflection::FunctionTarget,
     ) -> Option<Rc<crate::reflection::FunctionInfo>>;
+    /// A method reflected before in this request, of the class with this
+    /// number (see [`ClassInfo::id`]).
+    ///
+    /// [`ClassInfo::id`]: crate::reflection::ClassInfo::id
+    fn reflected_method(
+        &self,
+        class: u32,
+        name: &str,
+    ) -> Option<Rc<crate::reflection::FunctionInfo>>;
     fn class_info(&self, name: &str) -> Option<Rc<crate::reflection::ClassInfo>>;
+    /// [`ReflectionContext::reflect_construct_plain`] of the class with this
+    /// number.
+    ///
+    /// [`ReflectionContext::reflect_construct_plain`]: crate::reflection::ReflectionContext::reflect_construct_plain
+    fn construct_plain(
+        &mut self,
+        class: u32,
+        arguments: crate::reflection::ConstructionArguments<'_>,
+    ) -> Option<Value>;
+    /// The value of an initializer that was compiled to a literal before.
+    fn initializer_literal(&self, initializer: &crate::reflection::Initializer) -> Option<&Value>;
     fn properties(&self, class: u32) -> Option<crate::reflection::Members>;
     fn function_info(&self, value: &Value) -> Option<Rc<crate::reflection::FunctionInfo>>;
     fn plain_fields(

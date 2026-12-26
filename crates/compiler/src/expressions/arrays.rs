@@ -8,12 +8,25 @@ use phera_value::ArrayKey;
 use crate::ir::{Binary, Constant, Instruction};
 use crate::{CompileError, Compiler};
 
-/// Keep potentially diagnostic keys and appends on the ordinary runtime path.
 fn constant_array(items: &[ast::ArrayItem], depth: usize) -> Option<Constant> {
     // The AOT decoder accepts constants at depths up to 256, including leaves.
     if depth == 256 {
         return None;
     }
+    literal_keys(items, |value| match &value.kind {
+        ast::ExpressionKind::Array(items) if !items.is_empty() => constant_array(items, depth + 1),
+        _ => crate::constant(value),
+    })
+    .map(Constant::Array)
+}
+
+/// The entries of an array with literal keys, if `value` accepts every
+/// element. Keep potentially diagnostic keys and appends on the ordinary
+/// runtime path.
+pub(crate) fn literal_keys<T>(
+    items: &[ast::ArrayItem],
+    mut value: impl FnMut(&ast::Expression) -> Option<T>,
+) -> Option<Vec<(ConstantKey, T)>> {
     let mut entries = Vec::with_capacity(items.len());
     let mut next = None;
     let mut max_occupied = false;
@@ -43,15 +56,9 @@ fn constant_array(items: &[ast::ArrayItem], depth: usize) -> Option<Constant> {
                 next = Some(index.saturating_add(1));
             }
         }
-        let value = match &item.value.kind {
-            ast::ExpressionKind::Array(items) if !items.is_empty() => {
-                constant_array(items, depth + 1)?
-            }
-            _ => crate::constant(&item.value)?,
-        };
-        entries.push((key, value));
+        entries.push((key, value(&item.value)?));
     }
-    Some(Constant::Array(entries))
+    Some(entries)
 }
 
 impl Compiler<'_> {

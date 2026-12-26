@@ -145,7 +145,8 @@ impl Machine<'_> {
                 typed >>= 1;
             }
         }
-        if !GUARDED
+        if !(GUARDED && !by_copy && self.registers.frees_any(from, from + count))
+            && self.may_skip_frame::<GUARDED>()
             && let Some(value) = if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF != 0 {
                 self.direct_leaf_value(function, facts, arguments)
             } else if count < usize::from(facts.parameters) {
@@ -158,7 +159,7 @@ impl Machine<'_> {
                 self.registers.clear_arguments(from, count);
             }
             self.work = *work;
-            let step = self.finish_leaf(caller, destination, value, function);
+            let step = self.finish_leaf::<GUARDED>(caller, destination, value, function);
             *work = self.work;
             return step;
         }
@@ -202,10 +203,8 @@ impl Machine<'_> {
         // Hot inline path: free of side state, non-constructor PHP return (both
         // untyped `is_fast_return()` and built-in typed returns).
         let kind = frame.kind();
-        if let Some(destination) = frame.destination()
-            && !frame.has_side_state()
-            && kind != CallKind::Constructor
-        {
+        if frame.returns_plainly() {
+            let destination = frame.result_register();
             let depth = self.stack.depth();
             let start = frame.base() - kind.prefix();
             if depth <= self.stop + 1 || self.stack.has_calls_from(start) {
@@ -254,11 +253,14 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
+            self.stack.pop_bare();
             return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
     }
 
+    /// Empties the registers of `frame`, which the call stack has let go,
+    /// and gives the caller its result.
     #[inline(always)]
     pub(super) fn finish_plain_return<const GUARDED: bool>(
         &mut self,
@@ -268,7 +270,6 @@ impl Machine<'_> {
         value: Value,
     ) -> Step {
         let start = frame.base() - frame.kind().prefix();
-        self.stack.pop_for_return();
         if GUARDED {
             self.registers.release_frame(self.ids, start, frame.base());
         } else {
@@ -291,8 +292,7 @@ impl Machine<'_> {
     ) -> Step {
         if let Some(destination) = frame.destination()
             && let Some(register) = source
-            && let Some(Some(value @ Value::Object(_))) =
-                self.registers.stored_at(frame.base() + register.index())
+            && let Some(Some(value)) = self.registers.stored_at(frame.base() + register.index())
             && self.returns_declared_class(frame, value)
         {
             let value = self.registers.take(frame.base() + register.index());
@@ -302,17 +302,23 @@ impl Machine<'_> {
             {
                 return self.leave_in_order(frame, caller, (source, destination), value);
             }
+            self.stack.pop_bare();
             return self.finish_plain_return::<GUARDED>(frame, caller, destination, value);
         }
         self.leave_plain_general::<GUARDED>(frame, source)
     }
 
-    /// Whether the class type `frame`'s function declares takes `value`.
-    /// `static` is the class of `$this`, or a static method's called class.
+    /// Whether the class type or `callable` that `frame`'s function declares
+    /// takes `value`, which is no reference. `static` is the class of
+    /// `$this`, or a static method's called class.
     fn returns_declared_class(&self, frame: Frame, value: &Value) -> bool {
         let Some(declared) = self.code.function(frame.function).return_type else {
             return false;
         };
+        if !value.is_object() {
+            let mask = self.code.facts(frame.function).return_mask;
+            return mask.is_some_and(|mask| self.accepts_callable(mask, value));
+        }
         let called = if frame.kind() == CallKind::Method {
             match self.registers.stored_at(frame.base() - 1) {
                 Some(Some(Value::Object(this))) => this
@@ -335,6 +341,9 @@ impl Machine<'_> {
             declared,
             value,
             called,
+        ) || crate::types::closure_for_callable(
+            value,
+            &self.code.unit(frame.function).types[declared.index()],
         )
     }
 
@@ -390,6 +399,7 @@ impl Machine<'_> {
                     {
                         return Step::Slow;
                     }
+                    self.stack.pop_for_return();
                     return self.finish_plain_return::<GUARDED>(frame, caller, destination, result);
                 }
                 [Some(value)] if !value.is_reference() => value,
@@ -816,8 +826,8 @@ impl Machine<'_> {
     /// an object passes an absolute class/union/intersection type its class
     /// satisfies, and an integer sent to a `float` parameter becomes that
     /// float (the one conversion PHP makes in strict mode too, so `new Vec($i, 0)`
-    /// for `float $x` stays in the loop). `false`, with `value` untouched, for
-    /// anything else.
+    /// for `float $x` stays in the loop), and `[$object, 'method']` passes a
+    /// `callable`. `false`, with `value` untouched, for anything else.
     #[inline(never)]
     pub(crate) fn accepts_on_second_look(
         &self,
@@ -829,7 +839,7 @@ impl Machine<'_> {
             return self.accepts_object_argument(function, index, value);
         }
         let Value::Int(integer) = *value else {
-            return false;
+            return self.accepts_callable_argument(function, index, value);
         };
         let facts = self.code.facts(function);
         let widens = facts.takes_value(index)
@@ -842,6 +852,37 @@ impl Machine<'_> {
             *value = Value::Float(integer as f64);
         }
         widens
+    }
+
+    /// Whether parameter `index` of `function` is a `callable` that takes
+    /// the array or string `value` without any further resolving.
+    fn accepts_callable_argument(
+        &self,
+        function: FunctionIndex,
+        index: usize,
+        value: &Value,
+    ) -> bool {
+        self.code.facts(function).takes_value(index)
+            && self
+                .code
+                .parameter_masks(function)
+                .get(index)
+                .is_some_and(|mask| self.accepts_callable(*mask, value))
+    }
+
+    /// Whether a type with the built-in types `mask` has `callable` and
+    /// `value` is one that is known to be callable: a public method pair, or
+    /// the name of a function that was resolved before.
+    pub(super) fn accepts_callable(&self, mask: phera_bytecode::TypeMask, value: &Value) -> bool {
+        mask.intersects(phera_bytecode::TypeMask::CALLABLE)
+            && match value {
+                Value::Array(_) => crate::callables::is_public_method_pair(self.classes, value),
+                Value::String(_) | Value::InternedStr(_) => value
+                    .as_str_bytes()
+                    .and_then(|name| self.functions.with_resolved(name, |_| ()))
+                    .is_some(),
+                _ => false,
+            }
     }
 
     /// Whether parameter `index` of `function` takes `value` as it is, by
@@ -889,8 +930,11 @@ impl Machine<'_> {
         declared: phera_bytecode::TypeId,
         value: &Value,
     ) -> bool {
-        crate::types::closure_for_callable(value, &self.code.unit(function).types[declared.index()])
-            || self.class_type_matches(function, declared, value)
+        self.class_type_matches(function, declared, value)
+            || crate::types::closure_for_callable(
+                value,
+                &self.code.unit(function).types[declared.index()],
+            )
     }
 
     /// Whether `value` is an object of a class that the absolute class, union,
@@ -1060,7 +1104,7 @@ impl Machine<'_> {
                     return Step::Slow;
                 }
                 self.registers.truncate(call.start());
-                return self.finish_leaf(position, destination, value, function);
+                return self.finish_leaf::<GUARDED>(position, destination, value, function);
             }
         }
         let Some(call) = self.stack.pop_plain() else {
