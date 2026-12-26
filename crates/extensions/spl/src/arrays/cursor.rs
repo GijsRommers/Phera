@@ -249,18 +249,25 @@ impl Cursor {
         position: Position,
         with_key: bool,
     ) -> Option<(usize, (Value, Option<Value>))> {
-        let slot = if self.started {
-            array.next_position(index(array, position, false)?)?
-        } else {
-            index(array, position, false)?
+        let start = match position {
+            Position::Initial => 0,
+            Position::Slot(slot) => slot,
         };
-        let (value, key) = if with_key {
-            let (key, value) = array.entry_at(slot)?;
-            (value, Some(key.into()))
+        // If the current slot was removed, advance from the next live
+        // element, just as advance() does. Read that successor in one pass.
+        let start = if self.started {
+            array.live_from(start)? + 1
         } else {
-            (array.value_at(slot)?, None)
+            start
         };
-        Some((slot, (value.deref().clone(), key)))
+        let (slot, value, key) = if with_key {
+            let (slot, key, value) = array.live_entry(start)?;
+            (slot, value, Some(key.into()))
+        } else {
+            let (slot, value) = array.live_value(start)?;
+            (slot, value, None)
+        };
+        Some((slot, (value.deref().duplicate(), key)))
     }
 }
 

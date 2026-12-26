@@ -33,12 +33,17 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
 };
 
 fn direct_get(object: &Object, offset: &Value) -> Option<Value> {
-    let key = direct_key(offset)?;
     state::read(object, |state| {
         let state::Storage::Array(array) = &state.storage else {
             return None;
         };
-        array.get(&key).map(|value| value.deref().clone())
+        let value = match offset {
+            Value::Int(index) => array.get_int(*index),
+            Value::InternedStr(name) => array.get_interned(name),
+            Value::String(name) => array.get_str(name),
+            _ => None,
+        }?;
+        Some(value.deref().duplicate())
     })
     .ok()?
 }
@@ -60,8 +65,8 @@ fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
         let state::Storage::Array(array) = &mut state.storage else {
             return Ok(false);
         };
-        let array = Rc::make_mut(array);
-        let value = value.deref().clone();
+        let array = array.separate();
+        let value = value.deref().duplicate();
         if let Some(key) = key {
             array.insert(key, value);
         } else {
