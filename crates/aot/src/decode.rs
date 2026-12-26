@@ -897,6 +897,7 @@ fn decode_unit(raw: &[u8], pool: &StringPool) -> Result<CompiledUnit, ImageError
         let kind = match cur.u8()? {
             0 => CompileDiagnosticKind::Warning,
             1 => CompileDiagnosticKind::Deprecated,
+            2 => CompileDiagnosticKind::HandledWarning,
             other => {
                 return Err(ImageError::Corrupt(format!(
                     "invalid CompileDiagnosticKind {other}"

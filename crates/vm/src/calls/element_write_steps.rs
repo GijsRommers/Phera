@@ -500,7 +500,17 @@ fn assign<const GUARDED: bool, const FIXED: bool>(
     if result.is_some_and(|result| slots.slot(result).is_none()) {
         return ScalarStep::Fallback;
     }
-    let Some(value) = copy_of(slots, source) else {
+    let value = match slots.stored(source) {
+        // The array can be the one that is written to, `$b = &$a` before
+        // `$a[] = $b`: `Machine::assign_element` finds out.
+        Some(Value::Reference(cell)) => cell
+            .try_borrow()
+            .ok()
+            .filter(|value| !value.is_array())
+            .map(|value| duplicate(&value)),
+        value => value.map(duplicate),
+    };
+    let Some(value) = value else {
         return ScalarStep::Fallback;
     };
     let result = result.map(|register| (register, duplicate(&value)));

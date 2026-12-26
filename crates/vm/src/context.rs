@@ -551,7 +551,7 @@ impl Context for Vm {
         };
         let level = diagnostic.kind.error_level();
         let calls_handler =
-            diagnostic.kind == CompileDiagnosticKind::Deprecated && self.handles_diagnostic(level);
+            diagnostic.kind != CompileDiagnosticKind::Warning && self.handles_diagnostic(level);
         let native = self.queued_native_site();
         let event = crate::error_handlers::DiagnosticEvent {
             level,

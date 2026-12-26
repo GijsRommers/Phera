@@ -62,6 +62,10 @@ pub(crate) struct PathRead {
     resolved: Option<Box<InlineStack<PathKey>>>,
     /// The write that follows the read of `$value->count += 1`.
     write: Option<PropertyWrite>,
+    /// The operand of that write, when it is a variable without a value.
+    missing_operand: Option<Reg>,
+    /// Whether that variable was reported, and reads as null from then on.
+    pub(crate) operand_reported: bool,
     target: Option<UpdateTarget>,
 }
 
@@ -79,9 +83,22 @@ impl Vm {
         place: AccessPath,
         mode: FetchMode,
         write: Option<PropertyWrite>,
+        operand: Option<Reg>,
     ) -> Result<PathRead, NativeError> {
         let missing = fetch_missing(mode);
         let register = self.base_register(&place, Creation::Existing, missing)?;
+        let mut operand_reported = false;
+        let mut missing_operand = operand.filter(|operand| self.is_missing_operand(*operand));
+        // `$a->b += $c` reads `$c` before it finds out that `$a` is nothing.
+        if let Some(register) = register
+            && self.is_missing_operand(register)
+            && place.steps()?.count() == 1
+            && place.has_properties()?
+            && let Some(operand) = missing_operand.take()
+        {
+            self.read_local(operand);
+            operand_reported = true;
+        }
         let value = register.map_or(Value::Null, |register| self.read_root(register, missing));
         Ok(PathRead {
             place,
@@ -93,6 +110,8 @@ impl Vm {
             indirect: None,
             resolved: write.map(|_| Box::new(InlineStack::new())),
             write,
+            missing_operand,
+            operand_reported,
             target: None,
         })
     }
@@ -161,6 +180,14 @@ impl Vm {
             } else {
                 self.magic_path_key(step).await?
             };
+            // `$a->b->c += $d` reads `$d` after `$a->b` and before `c`.
+            if steps.peek().is_none()
+                && matches!(key, PathKey::Property(_))
+                && let Some(operand) = path.missing_operand.take()
+            {
+                self.read_local(operand);
+                path.operand_reported = true;
+            }
             // PHP finds this out before it reads the property or calculates.
             if let (Some(write), PathKey::Property(name)) = (path.write, &key)
                 && !value.is_object()

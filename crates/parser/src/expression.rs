@@ -976,10 +976,22 @@ impl Parser<'_> {
                 self.bump()?;
                 if self.at(TokenKind::LeftBrace) {
                     self.bump()?;
-                    let inner = self.parse_expr(0)?;
+                    let mut inner = self.parse_expr(0)?;
                     self.expect(TokenKind::RightBrace, "'}'")?;
+                    let name = match &mut inner.kind {
+                        ExpressionKind::Literal(Literal::String(name)) => {
+                            String::from_utf8(std::mem::take(name))
+                                .map_err(|error| *name = error.into_bytes())
+                                .ok()
+                        }
+                        _ => None,
+                    };
                     Ok(Expression {
-                        kind: ExpressionKind::Variable(Variable::Dynamic(Box::new(inner))),
+                        kind: ExpressionKind::Variable(match name {
+                            // `${'name'}` is `$name`.
+                            Some(name) => Variable::Named(name),
+                            None => Variable::Dynamic(Box::new(inner)),
+                        }),
                         span: self.span_since(start),
                     })
                 } else {

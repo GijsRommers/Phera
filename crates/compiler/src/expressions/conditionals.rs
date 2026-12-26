@@ -23,6 +23,7 @@ impl Compiler<'_> {
             ast::CastKind::Object => Unary::Object,
             _ => return Err(self.error("Cast not supported yet", line)),
         };
+        let mark = self.temporaries_start();
         let start = self.position();
         let src = self.compile_expression(operand)?;
         if operator == Unary::Int
@@ -37,9 +38,10 @@ impl Compiler<'_> {
             && let Constant::Bool(boolean) = value
         {
             *value = Constant::Int(i64::from(*boolean));
+            let _ = self.temporaries_since(mark);
             return Ok(src);
         }
-        let dst = self.allocate_register()?;
+        let dst = self.operator_destination(mark, src)?;
         self.emit(
             Instruction::Unary {
                 destination: dst,
@@ -59,60 +61,86 @@ impl Compiler<'_> {
         otherwise: &ast::Expression,
         line: usize,
     ) -> Result<Reg, CompileError> {
-        let dst = self.allocate_register()?;
         if let Some(then_expression) = then {
+            let dst = self.allocate_register()?;
             // Both branches write `dst`, so the condition branches directly.
+            let mark = self.temporaries_start();
             let jumps = self.compile_condition(condition, false, line)?;
-            let src = self.compile_expression(then_expression)?;
-            self.emit(
-                Instruction::Move {
-                    destination: dst,
-                    source: src,
-                },
-                line,
-            );
+            let decided = self.temporaries_since(mark);
+            let frees = super::conditions::makes_a_value(condition);
+            if frees {
+                self.release_condition(&decided, line);
+            }
+            self.compile_arm(dst, then_expression, line)?;
             let end = self.emit(Instruction::Jump(Target(0)), line);
             for jump in &jumps {
                 self.patch(*jump, self.position());
             }
-            let src = self.compile_expression(otherwise)?;
-            self.emit(
-                Instruction::Move {
-                    destination: dst,
-                    source: src,
-                },
-                line,
-            );
+            if frees {
+                self.release_condition(&decided, line);
+            }
+            self.compile_arm(dst, otherwise, line)?;
             self.patch(end, self.position());
             return Ok(dst);
         }
-        // `$condition ?: $otherwise` keeps the condition's own value.
-        let condition = self.compile_expression(condition)?;
-        self.emit(
-            Instruction::Move {
-                destination: dst,
-                source: condition,
-            },
-            line,
-        );
+        // `$condition ?: $otherwise` keeps the condition's own value, in the
+        // register that got it: a second copy would keep an object alive.
+        let dst = self.compile_expression(condition)?;
         let jump = self.emit(
             Instruction::Branch {
-                value: condition,
+                value: dst,
                 target: Target(0),
                 when: true,
             },
             line,
         );
-        let src = self.compile_expression(otherwise)?;
+        self.compile_arm(dst, otherwise, line)?;
+        self.patch(jump, self.position());
+        Ok(dst)
+    }
+
+    /// One arm of `?:` or `??`: its value goes to `dst`, and nothing keeps
+    /// another copy of an object that the arm made.
+    pub(super) fn compile_arm(
+        &mut self,
+        dst: Reg,
+        arm: &ast::Expression,
+        line: usize,
+    ) -> Result<(), CompileError> {
+        let mark = self.temporaries_start();
+        let (source, line) = if let Some(local) = self.compiled_variable(arm)? {
+            // Read the variable straight into `dst`, on its own line.
+            (local, self.lines.line(arm.span.start))
+        } else {
+            (self.compile_expression(arm)?, line)
+        };
         self.emit(
             Instruction::Move {
                 destination: dst,
-                source: src,
+                source,
             },
             line,
         );
-        self.patch(jump, self.position());
-        Ok(dst)
+        if super::conditions::makes_a_value(arm) {
+            self.release_call_operands(mark, dst, line);
+        } else {
+            let _ = self.temporaries_since(mark);
+        }
+        Ok(())
+    }
+
+    /// Where an operator that replaces its operand puts its result. When the
+    /// operand may be the last copy of an object it goes to the same register,
+    /// so that `$b = !new A;` destroys the `A` before it assigns `$b`.
+    pub(crate) fn operator_destination(
+        &mut self,
+        start: super::operand_release::TemporariesStart,
+        operand: Reg,
+    ) -> Result<Reg, CompileError> {
+        if self.result_may_own(start, operand) {
+            return Ok(operand);
+        }
+        self.allocate_register()
     }
 
     /// An evaluated string can observe and modify any caller variable.

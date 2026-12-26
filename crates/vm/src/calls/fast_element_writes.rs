@@ -17,6 +17,7 @@
 //! lent. The guarded loop (some object has a destructor due) looks for a
 //! destructor that became due after each of these steps.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{Path, PathBase, PathId, Reg, Step as PathStep};
@@ -24,10 +25,36 @@ use phera_value::{KeyRef, PhpArray, Value};
 
 use crate::calls::element_write_steps::in_local;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::element_writes::Keys;
+use crate::element_writes::{Keys, NO_KEYS};
 use crate::fast::{duplicate, store};
 
 impl Machine<'_> {
+    /// Whether an array that a write through `path` changes is the one in the
+    /// reference `cell`: `$a['k'] = $b` with `$b = &$a` puts the array in
+    /// itself, which is for the VM.
+    #[cold]
+    fn changes_array_of(&self, position: Position, path: &Path, cell: &Rc<RefCell<Value>>) -> bool {
+        let PathBase::Register(root) = path.base else {
+            return false;
+        };
+        let Some(Some(root)) = self
+            .registers
+            .stored_at(position.frame.base() + root.index())
+        else {
+            return false;
+        };
+        let mut room = NO_KEYS;
+        // A key that is a reference, too: the VM can write any element.
+        let Some(keys) = self.write_keys(position, &path.steps, &mut room) else {
+            return true;
+        };
+        let levels = match keys.split_last() {
+            Some((_, levels)) => Some(levels),
+            None => keys.before_append(),
+        };
+        levels.is_some_and(|levels| leads_through(root, levels, cell))
+    }
+
     /// `AssignPath`, or with `result` `AssignPathFromLocal`, of an array
     /// element.
     #[inline(never)]
@@ -43,10 +70,16 @@ impl Machine<'_> {
         if result.is_some_and(|result| self.registers.stored_at(base + result.index()).is_none()) {
             return Step::Slow;
         }
-        let Some(value) = self.registers.value_at(base + source.index()) else {
-            return Step::Slow;
+        let value = match self.registers.stored_at(base + source.index()) {
+            Some(Some(Value::Reference(cell))) => match &*cell.borrow() {
+                Value::Array(_) if self.changes_array_of(position, body, cell) => {
+                    return Step::Slow;
+                }
+                value => duplicate(value),
+            },
+            Some(Some(value)) => duplicate(value),
+            _ => return Step::Slow,
         };
-        let value = duplicate(&value.deref());
         let result = result.map(|register| (register, duplicate(&value)));
         let mut value = Some(value);
         let write = |root: &mut Value, keys: &Keys<'_>| keys.write(root, &mut value);
@@ -96,6 +129,24 @@ impl Machine<'_> {
             return None;
         }
         self.write_native_property_element(position, body, value.take()?)
+    }
+}
+
+/// Whether `value`, or an array found in it at the first of `levels`, at the
+/// second in that one and so on, is held by the reference `cell`.
+fn leads_through(value: &Value, levels: &[KeyRef<'_>], cell: &Rc<RefCell<Value>>) -> bool {
+    match value {
+        Value::Reference(held) => {
+            Rc::ptr_eq(held, cell)
+                || held
+                    .try_borrow()
+                    .is_ok_and(|value| leads_through(&value, levels, cell))
+        }
+        Value::Array(array) => levels.split_first().is_some_and(|(key, levels)| {
+            key.get(array)
+                .is_some_and(|value| leads_through(value, levels, cell))
+        }),
+        _ => false,
     }
 }
 

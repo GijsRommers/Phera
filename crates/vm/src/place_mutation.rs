@@ -60,7 +60,7 @@ impl Vm {
             .steps()?
             .all(|step| matches!(step, Step::Index(_) | Step::Append))
         {
-            self.write_keys_of(place, register)?
+            self.write_keys_of(place, register, None)?
         } else {
             let root_value = self.read_root(register, Missing::Silent);
             let keys = self.property_keys(place, root_value.clone())?;
@@ -174,7 +174,7 @@ impl Vm {
             .steps()?
             .all(|step| matches!(step, Step::Index(_) | Step::Append))
         {
-            self.write_keys_of(place, register)?
+            self.write_keys_of(place, register, None)?
         } else {
             self.property_keys(place, self.raw_local(register).deref().clone())?
         };

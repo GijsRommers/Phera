@@ -40,10 +40,31 @@ pub(crate) enum LoopCleanup {
         owned: crate::expressions::operand_release::Temporaries,
         subject: Option<Reg>,
     },
-    Switch(Reg),
+    /// The subject, unless it is a variable.
+    Switch(Option<Reg>),
 }
 
 impl Compiler<'_> {
+    /// What a `return` ends itself. PHP ends every loop and `switch` before it
+    /// frees the variables; the end of the frame does that for a `foreach`:
+    ///
+    /// ```php
+    /// $lock = new Lock;
+    /// switch (new Subject) { default: return 1; }    // the subject goes first
+    /// ```
+    pub(super) fn return_exits(&self) -> ExitDepth {
+        let ends_first =
+            |scope: &crate::Loop| matches!(scope.cleanup, Some(LoopCleanup::Switch(Some(_))));
+        let loops = match self.finalies.is_empty() {
+            true => self.loops.iter().position(ends_first),
+            false => Some(0),
+        };
+        ExitDepth {
+            loops: loops.unwrap_or(self.loops.len()),
+            finally_blocks: 0,
+        }
+    }
+
     /// Emit shared cleanup and optionally record sites whose destination is still unknown.
     pub(super) fn emit_control_exits(
         &mut self,
@@ -88,8 +109,10 @@ impl Compiler<'_> {
                 self.emit(Instruction::IterEnd(iterator), line);
                 self.clear_foreach_temporaries(&owned, subject, line);
             }
-            LoopCleanup::Switch(register) => {
-                self.emit(Instruction::Clear { register }, line);
+            LoopCleanup::Switch(subject) => {
+                if let Some(register) = subject {
+                    self.emit(Instruction::Clear { register }, line);
+                }
             }
         }
         record(ExitScope::Loop(index), start..self.position());

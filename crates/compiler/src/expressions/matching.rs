@@ -4,7 +4,9 @@ use phera_ast as ast;
 use phera_bytecode::Reg;
 use phera_value::Value;
 
+use super::conditions::makes_a_value;
 use super::match_constants::match_constant;
+use super::operand_order::chosen_arm;
 use crate::ir::{Binary, Instruction, Target};
 use crate::{CompileError, Compiler};
 
@@ -20,7 +22,7 @@ impl Compiler<'_> {
         // instead reuse the CV after evaluating each arm's condition.
         let subject = match local {
             Some(local) if !has_jump_table(match_expression) => local,
-            _ => self.compile_expression(&match_expression.subject)?,
+            _ => self.compile_subject(&match_expression.subject)?,
         };
         let dst = self.allocate_register()?;
         let mut done = vec![];
@@ -30,9 +32,23 @@ impl Compiler<'_> {
         for arm in &match_expression.arms {
             if let Some(conditions) = &arm.conditions {
                 let mut jumps = vec![];
+                // The comparison uses its operand up: `new A => f()` destroys
+                // the `A` before it calls `f()`.
+                let mut compared: Vec<Reg> = vec![];
                 for condition in conditions {
+                    let condition = match checking_jump_table {
+                        true => chosen_arm(condition),
+                        false => condition,
+                    };
                     let mark = self.mark_temporaries();
-                    let rhs = self.compile_expression(condition)?;
+                    let start = self.temporaries_start();
+                    // Two variables are read, and reported, together.
+                    let rhs = if Some(subject) == local {
+                        self.compiled_operand(condition)?
+                    } else {
+                        self.compile_expression(condition)?
+                    };
+                    let operands = self.temporaries_since(start);
                     let test = self.allocate_register()?;
                     let test_line = if Some(subject) == local {
                         let folded = checking_jump_table
@@ -78,21 +94,25 @@ impl Compiler<'_> {
                         },
                         line,
                     ));
+                    if makes_a_value(condition) {
+                        for register in self.condition_owning_temporaries(&operands) {
+                            self.release(register, line);
+                            if !compared.contains(&register) {
+                                compared.push(register);
+                            }
+                        }
+                    }
                     self.release_temporaries(mark);
                 }
                 let skip = self.emit(Instruction::Jump(Target(0)), line);
                 for jump in jumps {
                     self.patch(jump, self.position())
                 }
+                for register in compared {
+                    self.release(register, line);
+                }
                 let mark = self.mark_temporaries();
-                let src = self.compile_expression(&arm.body)?;
-                self.emit(
-                    Instruction::Move {
-                        destination: dst,
-                        source: src,
-                    },
-                    line,
-                );
+                self.compile_arm(dst, &arm.body, line)?;
                 self.release_temporaries(mark);
                 done.push(self.emit(Instruction::Jump(Target(0)), line));
                 self.patch(skip, self.position());
@@ -101,14 +121,7 @@ impl Compiler<'_> {
             }
         }
         if let Some(expression) = default {
-            let src = self.compile_expression(expression)?;
-            self.emit(
-                Instruction::Move {
-                    destination: dst,
-                    source: src,
-                },
-                line,
-            );
+            self.compile_arm(dst, expression, line)?;
         } else {
             self.emit(
                 Instruction::MatchError {

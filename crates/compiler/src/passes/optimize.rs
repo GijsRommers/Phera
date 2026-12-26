@@ -62,8 +62,10 @@ pub(crate) fn optimize(function: &mut Function) {
                         fact(&facts, reg) != Fact::Unknown
                     }
             }
-            Instruction::Move { dst, .. } => {
+            // The read of a variable may report that it does not exist.
+            Instruction::Move { dst, src } => {
                 !has_handlers
+                    && src.index() >= function.locals.len()
                     && function
                         .instructions
                         .iter()

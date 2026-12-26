@@ -17,7 +17,9 @@
 //! the functions its extensions mark as callable without a frame, each for
 //! the argument counts given there.
 
-use phera_ast::{Argument, Arguments, Expression, ExpressionKind, Literal};
+use phera_ast::{
+    Argument, Arguments, BinaryOperator, Expression, ExpressionKind, Literal, Variable,
+};
 
 use crate::Compiler;
 use crate::policies::NameKind;
@@ -25,34 +27,91 @@ use crate::policies::NameKind;
 use super::builtin_format::is_compiled_format;
 
 impl Compiler<'_> {
-    /// Whether `expression`, written as an argument, is a value that a
-    /// by-reference parameter takes with a notice.
+    /// Whether `expression` is the result of a call. As an argument it is a
+    /// value that a by-reference parameter takes with a notice.
     pub(super) fn is_call_result(&self, expression: &Expression) -> bool {
         match &expression.kind {
-            ExpressionKind::MethodCall { .. }
-            | ExpressionKind::StaticCall { .. }
-            | ExpressionKind::New { .. }
+            // `$object->name(...)` makes a closure: not a call.
+            ExpressionKind::MethodCall { arguments, .. }
+            | ExpressionKind::StaticCall { arguments, .. } => {
+                matches!(arguments, Arguments::List(_))
+            }
+            ExpressionKind::New { .. }
             | ExpressionKind::Include { .. }
             | ExpressionKind::Eval(_) => true,
             ExpressionKind::Call {
                 callee, arguments, ..
-            } => {
-                // `strlen(...)` makes a closure: not a call.
-                let Arguments::List(arguments) = arguments else {
-                    return false;
-                };
-                match &callee.kind {
-                    ExpressionKind::Name(name) if callee.span == name.span => {
-                        let (resolved, fallback) = self.resolve(name, NameKind::Function);
-                        // `namespace App; strlen($s)` may mean `App\strlen`,
-                        // so PHP compiles it as an ordinary call.
-                        fallback.is_some() || !is_compiled_away(&resolved, arguments)
-                    }
-                    _ => true,
-                }
+            } => match arguments {
+                Arguments::List(arguments) => !self.is_compiled_call(callee, arguments),
+                Arguments::FirstClassCallable => false,
+            },
+            ExpressionKind::Binary {
+                operator: BinaryOperator::Pipe,
+                right,
+                ..
+            } => self.pipes_into_call(right),
+            _ => false,
+        }
+    }
+
+    /// Whether `$value |> right` is a call. `$value |> strlen(...)` is the
+    /// same as `strlen($value)`.
+    pub(super) fn pipes_into_call(&self, right: &Expression) -> bool {
+        let ExpressionKind::Call {
+            callee,
+            arguments: Arguments::FirstClassCallable,
+            ..
+        } = &right.kind
+        else {
+            return true;
+        };
+        // The value itself is not looked at, so any variable stands for it.
+        let piped = Argument {
+            name: None,
+            value: Expression {
+                kind: ExpressionKind::Variable(Variable::Named(String::new())),
+                span: right.span,
+            },
+            spread: false,
+            span: right.span,
+        };
+        !self.is_compiled_call(callee, &[piped])
+    }
+
+    fn is_compiled_call(&self, callee: &Expression, arguments: &[Argument]) -> bool {
+        match &callee.kind {
+            ExpressionKind::Name(name) if callee.span == name.span => {
+                let (resolved, fallback) = self.resolve(name, NameKind::Function);
+                // `namespace App; strlen($s)` may mean `App\strlen`, so PHP
+                // compiles it as an ordinary call.
+                fallback.is_none() && is_compiled_away(&resolved, arguments)
             }
             _ => false,
         }
+    }
+
+    /// Whether PHP works out `expression`, a call, while it compiles the
+    /// file: `chr(65)`, `ord('a')`, `strlen('abc')`.
+    pub(super) fn is_folded_call(&self, expression: &Expression) -> bool {
+        let ExpressionKind::Call {
+            callee,
+            arguments: Arguments::List(arguments),
+            ..
+        } = &expression.kind
+        else {
+            return false;
+        };
+        let ([argument], ExpressionKind::Name(name)) = (arguments.as_slice(), &callee.kind) else {
+            return false;
+        };
+        let names: &[&str] = match &argument.value.kind {
+            ExpressionKind::Literal(Literal::Int(_)) => &["chr"],
+            ExpressionKind::Literal(Literal::String(_)) => &["ord", "strlen"],
+            _ => return false,
+        };
+        let written = name.text.trim_start_matches('\\');
+        names.iter().any(|name| written.eq_ignore_ascii_case(name))
+            && self.is_compiled_call(callee, arguments)
     }
 }
 
@@ -76,7 +135,7 @@ pub(super) fn is_compiled_away(name: &str, arguments: &[Argument]) -> bool {
             "strlen" | "is_null" | "is_bool" | "is_long" | "is_int" | "is_integer" | "is_float"
             | "is_double" | "is_string" | "is_array" | "is_object" | "is_resource" | "is_scalar"
             | "boolval" | "intval" | "floatval" | "doubleval" | "strval" | "count" | "sizeof"
-            | "gettype",
+            | "gettype" | "clone",
             1,
         )
         | ("get_class", 0 | 1)

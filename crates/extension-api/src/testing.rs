@@ -47,7 +47,7 @@ impl Context for TestContext {
         site: CompileDiagnosticSite<'_>,
     ) {
         match diagnostic.kind {
-            CompileDiagnosticKind::Warning => {
+            CompileDiagnosticKind::Warning | CompileDiagnosticKind::HandledWarning => {
                 let (file, line) = match site {
                     CompileDiagnosticSite::Caller => self
                         .caller

@@ -92,6 +92,22 @@ pub(crate) fn optimize(function: &mut Function) {
                     };
                 }
             }
+            // `$a[$i]->name`: no PHP code runs before the first offset.
+            Instruction::Fetch { path, .. }
+                if local_is_defined(defined[index - 1], src)
+                    && path_uses.get(path.index()).copied() == Some(1)
+                    && index_only(function, index, path, dst, None) =>
+            {
+                if let Some(definition) = function.paths.get_mut(path.index())
+                    && matches!(definition.base, PathBase::Register(_))
+                    && let [Step::Index(reg), rest @ ..] = definition.steps.as_mut_slice()
+                    && *reg == dst
+                    && !rest.contains(&Step::Index(dst))
+                {
+                    *reg = src;
+                    function.instructions[index - 1] = Instruction::Nop;
+                }
+            }
             Instruction::AssignPath { path, .. }
             | Instruction::AssignOpPath { path, .. }
             | Instruction::IncDecPath { path, .. }
