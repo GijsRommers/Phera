@@ -17,6 +17,25 @@ use phera_extension_api::{
 };
 
 pub(crate) fn single(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    // With no output argument, PHP still checks a retry after an empty
+    // match for errors. No output cell, flags or offset need binding.
+    if arguments.len() == 2 {
+        let Some(compiled) = cache::get_value(context, "preg_match", args::value(arguments, 0))
+        else {
+            return Ok(Value::Bool(false));
+        };
+        let result = crate::frameless::predicate(&compiled, args::bytes(arguments, 1));
+        return Ok(match result {
+            Ok(hit) => {
+                errors::set(context, Error::None);
+                Value::Int(i64::from(hit))
+            }
+            Err(error) => {
+                errors::set(context, error);
+                Value::Bool(false)
+            }
+        });
+    }
     run(context, arguments, Function::Match)
 }
 
@@ -97,7 +116,6 @@ fn run(
             captures: args::reference(arguments, 2),
             flags: args::int(arguments, 3).unwrap_or(0),
             offset: args::int(arguments, 4).unwrap_or(0),
-            omitted_captures: arguments.len() < 3,
         },
     )
 }
@@ -109,7 +127,6 @@ struct MatchArguments<'a> {
     captures: Option<&'a Rc<RefCell<Value>>>,
     flags: i64,
     offset: i64,
-    omitted_captures: bool,
 }
 
 #[inline(never)]
@@ -163,7 +180,7 @@ fn execute(
             position,
             capture_flags,
             args.captures.is_some(),
-            args.omitted_captures,
+            false,
         );
         let (count, row) = match result {
             Ok((matched, row)) => (Value::Int(i64::from(matched)), row),
