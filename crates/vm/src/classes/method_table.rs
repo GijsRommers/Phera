@@ -145,8 +145,9 @@ impl MethodTable {
         let mut slots: Box<[PackedMethod]> = vec![PackedMethod::EMPTY; size].into_boxed_slice();
         let mut extras: Vec<MethodExtra> = Vec::new();
         let mut has_private = false;
-        let keys = phera_bytecode::name_keys::keys(class.methods.keys().map(String::as_str));
-        for ((_, method), key) in class.methods.iter().zip(keys.iter().copied()) {
+        let methods = class.methods.by_name();
+        let keys = phera_bytecode::name_keys::keys(methods.keys().map(String::as_str));
+        for ((_, method), key) in methods.iter().zip(keys.iter().copied()) {
             let scope = scope_of(method);
             let declaring = scope
                 .as_ref()

@@ -4,10 +4,9 @@
 
 use std::rc::Rc;
 
-use foldhash::HashMap;
 use phera_bytecode::{TypeMask, Visibility};
 
-use super::{Method, MethodBody};
+use super::{Method, MethodBody, methods_in_order::Methods};
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::function_facts::FunctionShape;
 
@@ -105,7 +104,7 @@ impl MagicMethods {
         self.get.is_some() || self.set.is_some() || self.isset.is_some() || self.unset.is_some()
     }
 
-    pub(super) fn link(methods: &HashMap<String, Rc<Method>>) -> Option<Box<Self>> {
+    pub(super) fn link(methods: &Methods) -> Option<Box<Self>> {
         let linked = Self {
             call: methods.get("__call").cloned(),
             call_static: methods.get("__callstatic").cloned(),

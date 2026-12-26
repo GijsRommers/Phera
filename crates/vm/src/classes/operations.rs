@@ -5,10 +5,8 @@
 //! // Classes implementing Items also participate in foreach.
 //! ```
 
-use super::{Class, Method};
+use super::{Class, methods_in_order::Methods};
 use std::rc::Rc;
-
-use foldhash::HashMap;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ClassOperations(u16);
@@ -68,7 +66,7 @@ impl ClassOperations {
     pub(crate) fn with_native_dimensions(
         mut self,
         hooks: Option<&phera_extension_api::ClassHooks>,
-        methods: &HashMap<String, Rc<super::Method>>,
+        methods: &Methods,
     ) -> Self {
         for kind in NativeDimension::ALL {
             self.0 &= !kind.bit();
@@ -155,7 +153,7 @@ pub(super) fn inherit_hooks(
 
 /// PHP uses a native iterator until a subclass replaces a method of its protocol.
 pub(super) fn user_hooks(
-    methods: &HashMap<String, Rc<Method>>,
+    methods: &Methods,
     parent: Option<&Class>,
     operations: ClassOperations,
 ) -> Option<Rc<phera_extension_api::ClassHooks>> {

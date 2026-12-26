@@ -4,11 +4,7 @@ use phera_bytecode::Visibility;
 use phera_extension_api::{NativeError, NativeResult, PropertyPurpose};
 use phera_value::{ArrayKey, PhpArray, Value};
 
-use crate::{
-    Vm,
-    class_intrinsics::ClassFunction,
-    classes::{Class, Method},
-};
+use crate::{Vm, class_intrinsics::ClassFunction, classes::Class};
 
 /// Whether a property that has no slot is public under exactly this name:
 /// it is no mangled private or protected name, no number, which an array
@@ -160,16 +156,16 @@ impl Vm {
     }
 }
 impl Vm {
-    pub(crate) fn class_methods(&self, class: &Class) -> NativeResult {
-        let mut methods: Vec<_> = class.methods.values().collect();
-        methods.sort_by_key(|method| self.method_listing_order(class, method));
-        let mut result = PhpArray::new();
-        for method in methods {
-            if self.check_method_visibility(method).is_ok() {
-                result.push(Value::from(method.name.clone()))?;
-            }
-        }
-        Ok(Value::from(result))
+    /// The names of the methods that the running code may call, in the
+    /// order of the class's table.
+    pub(crate) fn class_methods(&self, class: &Class) -> Value {
+        let scope = self.visibility_scope();
+        let names = class
+            .methods
+            .values()
+            .filter(|method| self.is_method_visible(method, scope))
+            .map(|method| Value::interned(method.name.as_bytes()));
+        Value::from(PhpArray::from_values(names, class.methods.len()))
     }
 }
 
@@ -319,57 +315,4 @@ fn append_interface<'a>(list: &mut Vec<&'a Class>, interface: &'a Class) -> bool
     }
     list.push(interface);
     true
-}
-
-/// PHP lists declared methods before inherited methods, retaining source order within each class.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct MethodOrder {
-    /// Zero denotes the requested class, then each successive parent.
-    depth: usize,
-    /// User function order or the native registration position.
-    declaration: usize,
-}
-
-impl Vm {
-    /// A method's declaring class determines its position independently of hash table order.
-    pub(crate) fn method_listing_order(&self, class: &Class, method: &Method) -> MethodOrder {
-        let mut ancestor = Some(class);
-        let mut depth = 0;
-        while let Some(class) = ancestor {
-            if class.name == method.declaring {
-                break;
-            }
-            depth += 1;
-            ancestor = class.parent.as_deref();
-        }
-        let declaration = match &method.body {
-            crate::classes::MethodBody::User(reference) => reference.index(),
-            crate::classes::MethodBody::Enum(operation) => match operation {
-                crate::classes::enums::EnumMethod::Cases => usize::MAX - 2,
-                crate::classes::enums::EnumMethod::From => usize::MAX - 1,
-                crate::classes::enums::EnumMethod::TryFrom => usize::MAX,
-            },
-            crate::classes::MethodBody::Closure(operation) => {
-                crate::closure_methods::ClosureMethod::entries()
-                    .iter()
-                    .position(|(entry, _)| entry == operation)
-                    .unwrap_or(0)
-            }
-            crate::classes::MethodBody::Native(_) => self
-                .registry
-                .get_class(&method.declaring)
-                .or_else(|| {
-                    let generator = &crate::generators::class::ENTRY;
-                    (method.declaring == generator.name).then_some(generator)
-                })
-                .and_then(|class| {
-                    class
-                        .methods
-                        .iter()
-                        .position(|entry| entry.name == method.name)
-                })
-                .unwrap_or(0),
-        };
-        MethodOrder { depth, declaration }
-    }
 }

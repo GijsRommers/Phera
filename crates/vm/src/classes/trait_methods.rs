@@ -2,19 +2,18 @@
 
 use std::rc::Rc;
 
-use foldhash::{HashMap, HashSet, HashSetExt};
+use foldhash::{HashSet, HashSetExt};
 
 use phera_bytecode::{ClassDeclaration, ClassKind, CompiledUnit, Visibility};
 use phera_extension_api::NativeError;
 
-use super::{Class, Method, MethodBody, inheritance_checks};
+use super::{Class, Method, MethodBody, inheritance_checks, methods_in_order::Methods};
 use crate::{Vm, autoload::MethodVariance};
-
-type MethodTable = HashMap<String, Rc<Method>>;
 
 #[derive(Default)]
 pub(super) struct TraitMethodVariance {
-    pub(super) overrides: Vec<(Rc<Method>, MethodVariance)>,
+    /// With the position of the overridden method in the parent.
+    pub(super) overrides: Vec<(usize, MethodVariance)>,
     pub(super) requirements: Vec<MethodVariance>,
 }
 
@@ -42,12 +41,14 @@ impl Vm {
         Ok(traits)
     }
 
+    /// Adds the methods of `traits` to those written in the class, and the
+    /// parent's between them and what the traits only require.
     pub(super) fn compose_trait_methods(
         &mut self,
-        declaration: &ClassDeclaration,
-        unit: &CompiledUnit,
+        (declaration, unit): (&ClassDeclaration, &CompiledUnit),
         traits: &[Rc<Class>],
-        methods: &mut MethodTable,
+        methods: &mut Methods,
+        inherited: Option<&Methods>,
     ) -> Result<TraitMethodVariance, NativeError> {
         let class = &declaration.name;
         let rules = self.trait_method_rules(declaration, traits)?;
@@ -58,15 +59,8 @@ impl Vm {
             requirements: Vec::new(),
         };
         for provider in traits {
-            let mut entries: Vec<_> = provider.methods.iter().collect();
-            entries.sort_by_key(|(key, method)| {
-                let order = match method.body {
-                    MethodBody::User(function) => function.index(),
-                    _ => 0,
-                };
-                (order, *key)
-            });
-            for (key, method) in entries {
+            for method in provider.methods.values() {
+                let key = &method.name.to_ascii_lowercase();
                 let provider_name = provider.name.to_ascii_lowercase();
                 let mut visibility = None;
                 let mut is_final = false;
@@ -98,13 +92,16 @@ impl Vm {
         let mut pending = TraitMethodVariance::default();
         for (name, import) in imported {
             let linked = self.import_method(&import, class);
-            if let Some(inherited) = methods.get(&name) {
+            if let Some((all, inherited)) = inherited.and_then(|all| Some((all, all.get(&name)?))) {
                 inheritance_checks::check_override(display(class), inherited, &linked)?;
                 if let Some(miss) = self.check_method_contract(inherited, &linked, unit)? {
-                    pending.overrides.push((inherited.clone(), miss));
+                    pending.overrides.push((all.position(inherited), miss));
                 }
             }
             methods.insert(name, linked);
+        }
+        if let Some(inherited) = inherited {
+            methods.inherit(inherited);
         }
         for requirement in requirements {
             let key = requirement.name.to_ascii_lowercase();
@@ -179,7 +176,7 @@ impl Vm {
 
 struct Imports<'a> {
     class: &'a str,
-    own: &'a MethodTable,
+    own: &'a Methods,
     methods: Vec<(String, Method)>,
     requirements: Vec<Method>,
 }
