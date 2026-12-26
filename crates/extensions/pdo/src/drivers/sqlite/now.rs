@@ -17,6 +17,7 @@ use crate::drivers::Prepared;
 use crate::fetch::FetchMode;
 use crate::parameters::Bindings;
 use crate::statement::{Statement, state};
+use crate::stream_fetch::Reader;
 
 fn handle(statement: &RefCell<Statement>) -> Option<Rc<phera_sqlite::Statement>> {
     match &statement.borrow().prepared {
@@ -129,7 +130,17 @@ fn fill(context: &mut dyn Context, state: &RefCell<Statement>) -> Option<Result<
         Ok(progress) => progress.map(|_| Ok(())),
         Err(error) => {
             drop(statement);
-            Some(keep(context, state, Err(error), Batch::default(), false).map(drop))
+            Some(
+                keep(
+                    context,
+                    state,
+                    Err(error),
+                    Batch::default(),
+                    false,
+                    Reader::Method,
+                )
+                .map(drop),
+            )
         }
     }
 }
@@ -200,7 +211,7 @@ pub fn all(
         Ok(progress) => progress.is_none_or(|progress| progress.paused),
         Err(error) => {
             drop(statement);
-            return keep(context, &state, Err(error), batch, true).err();
+            return keep(context, &state, Err(error), batch, true, Reader::Method).err();
         }
     };
     if paused {

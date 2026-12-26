@@ -31,6 +31,13 @@ impl From<&Attributes> for ValueOptions {
     }
 }
 
+impl ValueOptions {
+    /// Whether values go to PHP as the driver gives them.
+    fn keep_values(self) -> bool {
+        !self.stringify && matches!(self.nulls, NullHandling::Natural)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum FetchMode {
     Assoc,
@@ -85,6 +92,52 @@ impl FetchMode {
     }
 }
 
+impl FetchMode {
+    /// Whether [`plain_row`] makes the rows of this mode.
+    fn is_plain(self, layout: Layout<'_>) -> bool {
+        match self {
+            Self::Num => true,
+            Self::Assoc => layout.distinct,
+            Self::Both => layout.distinct && !layout.has_number,
+            _ => false,
+        }
+    }
+}
+
+/// A row of a mode that [is plain](FetchMode::is_plain), whose values nobody
+/// has to look at.
+#[inline]
+fn plain_row(
+    row: impl ExactSizeIterator<Item = Value>,
+    layout: Layout<'_>,
+    mode: FetchMode,
+) -> Value {
+    let width = row.len();
+    Value::from(match mode {
+        FetchMode::Assoc => distinct(
+            row.zip(layout.keys)
+                .map(|(value, key)| (key.array.clone(), value)),
+            width,
+        ),
+        FetchMode::Both => distinct(
+            row.zip(layout.keys)
+                .enumerate()
+                .flat_map(|(index, (value, key))| {
+                    let named = (key.array.clone(), value.clone());
+                    [named, (ArrayKey::Int(index as i64), value)]
+                }),
+            2 * width,
+        ),
+        _ => PhpArray::from_values(row, width),
+    })
+}
+
+fn distinct(entries: impl Iterator<Item = (ArrayKey, Value)>, capacity: usize) -> PhpArray {
+    let entries = entries.map(Ok::<_, std::convert::Infallible>);
+    let Ok(array) = PhpArray::try_from_distinct_with_capacity(entries, capacity);
+    array
+}
+
 pub fn convert(
     context: &mut dyn Context,
     mut row: impl ExactSizeIterator<Item = Value>,
@@ -93,6 +146,9 @@ pub fn convert(
     column: usize,
     attributes: ValueOptions,
 ) -> NativeResult {
+    if attributes.keep_values() && mode.is_plain(layout) {
+        return Ok(plain_row(row, layout, mode));
+    }
     if matches!(mode, FetchMode::Other(_)) {
         return Err(unsupported("This PDO fetch mode"));
     }
@@ -291,6 +347,27 @@ pub fn not_a_pair(
 pub fn group_key(context: &mut dyn Context, value: &Value) -> Result<ArrayKey, NativeError> {
     let text = to_php_string(value, context.diagnostics())?;
     Ok(ArrayKey::from_value(&Value::String(text))?)
+}
+
+/// The next row, which was read already, in the statement's own mode. `None`,
+/// with the row still there, when that can take more than making an array.
+pub fn next_plain(statement: &mut Statement) -> Option<Value> {
+    let mode = statement.fetch;
+    let attributes = ValueOptions::from(&*statement.connection.attributes.borrow());
+    let layout = match mode {
+        FetchMode::Num => Layout::default(),
+        _ => statement.keys.get(&statement.rows.columns),
+    };
+    if !attributes.keep_values() || !mode.is_plain(layout) {
+        return None;
+    }
+    let row = NextRow::take(
+        &mut statement.rows.values,
+        &mut statement.cursor,
+        &mut statement.sqlite_batch,
+        &mut statement.sqlite_row,
+    )?;
+    Some(plain_row(row, layout, mode))
 }
 
 fn next(

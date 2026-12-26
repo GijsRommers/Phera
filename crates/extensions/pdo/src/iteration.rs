@@ -51,6 +51,8 @@ struct Rows {
     /// Made by `getIterator()`, not by `foreach`.
     explicit: bool,
     current: Option<Value>,
+    /// The loop has the current row, and asks for the one after it next.
+    given: bool,
     /// `None` after the last row, where PHP's key is null.
     key: Option<i64>,
     started: bool,
@@ -65,6 +67,7 @@ impl Rows {
             statement,
             explicit,
             current: None,
+            given: false,
             key: Some(0),
             started: false,
             moved: false,
@@ -187,10 +190,30 @@ impl NativeIterator for Rows {
     }
 
     fn current(&mut self, _: &mut dyn Context) -> NativeResult {
+        self.given = true;
         Ok(self.current.clone().unwrap_or(Value::Null))
     }
 
     fn key(&mut self, _: &mut dyn Context) -> NativeResult {
         Ok(self.key.map_or(Value::Null, Value::Int))
+    }
+
+    /// The row goes to the loop, which is then the only one that holds it.
+    fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
+        let row = if self.given {
+            let state = state(Some(&self.statement)).ok()?;
+            if !has_next(&state) {
+                return None;
+            }
+            let row = crate::fetch::next_plain(&mut state.borrow_mut())?;
+            self.moved = true;
+            self.current = None;
+            self.key = self.key.map(|key| key.wrapping_add(1));
+            row
+        } else {
+            self.current.take()?
+        };
+        self.given = true;
+        Some((row, with_key.then_some(Value::Int(self.key?))))
     }
 }

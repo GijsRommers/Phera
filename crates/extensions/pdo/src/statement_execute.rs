@@ -225,38 +225,46 @@ fn refuses_objects(statement: &Statement) -> bool {
 pub fn fail(
     state: &RefCell<Statement>,
     context: &mut dyn Context,
-    mut error: DbError,
+    error: DbError,
     method: &str,
 ) -> NativeResult {
+    let error = keep_error(state, error);
     let mode = {
-        let mut statement = state.borrow_mut();
-        if statement.connection.name == crate::dsn::DriverName::Sqlite {
-            crate::drivers::sqlite::normalize(
-                &mut error,
-                statement.connection.attributes.borrow().extended,
-            );
-        }
-        let mut diagnostic = error.clone();
-        if error.state == "HY093" {
-            if statement.connection.name == crate::dsn::DriverName::Postgres {
-                if let Some(previous) = statement.connection.last_error.borrow().as_ref() {
-                    diagnostic.code = previous.code;
-                    diagnostic.detail = previous.detail.clone();
-                }
-            } else if let ErrorState::Failed(previous) = &statement.error {
-                diagnostic.code = previous.code;
-                diagnostic.detail = previous.detail.clone();
-            } else {
-                diagnostic.code = None;
-                diagnostic.detail.clear();
-            }
-        }
-        statement.error = ErrorState::Failed(diagnostic);
-        if error.state != "HY093" {
-            *statement.connection.last_error.borrow_mut() = Some(error.clone());
-        }
-        statement.set_rows(Rows::default());
+        let statement = state.borrow();
         statement.connection.attributes.borrow().errors
     };
     error.report(context, mode, method)
+}
+
+/// Makes `error` the one that `errorInfo()` tells, and returns it as PHP
+/// reports it.
+pub fn keep_error(state: &RefCell<Statement>, mut error: DbError) -> DbError {
+    let mut statement = state.borrow_mut();
+    if statement.connection.name == crate::dsn::DriverName::Sqlite {
+        crate::drivers::sqlite::normalize(
+            &mut error,
+            statement.connection.attributes.borrow().extended,
+        );
+    }
+    let mut diagnostic = error.clone();
+    if error.state == "HY093" {
+        if statement.connection.name == crate::dsn::DriverName::Postgres {
+            if let Some(previous) = statement.connection.last_error.borrow().as_ref() {
+                diagnostic.code = previous.code;
+                diagnostic.detail = previous.detail.clone();
+            }
+        } else if let ErrorState::Failed(previous) = &statement.error {
+            diagnostic.code = previous.code;
+            diagnostic.detail = previous.detail.clone();
+        } else {
+            diagnostic.code = None;
+            diagnostic.detail.clear();
+        }
+    }
+    statement.error = ErrorState::Failed(diagnostic);
+    if error.state != "HY093" {
+        *statement.connection.last_error.borrow_mut() = Some(error.clone());
+    }
+    statement.set_rows(Rows::default());
+    error
 }

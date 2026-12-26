@@ -4,13 +4,42 @@ use std::cell::RefCell;
 
 use phera_extension_api::{Context, NativeResult, Value};
 
+use crate::errors::DbError;
 use crate::statement::Statement;
-use crate::statement_execute::fail;
+use crate::statement_execute::{fail, keep_error};
+
+/// Who reads the next row, and how PHP hears of an error.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// A method like `fetch()`.
+    Method,
+    /// `foreach` looks at the statement's error after its last row, and
+    /// reports it once, in the name of the function that has the loop.
+    Loop,
+}
+
+impl Reader {
+    pub fn fail(
+        self,
+        context: &mut dyn Context,
+        state: &RefCell<Statement>,
+        error: DbError,
+    ) -> NativeResult {
+        match self {
+            Self::Method => fail(state, context, error, "PDOStatement::fetch"),
+            Self::Loop => {
+                keep_error(state, error);
+                Ok(Value::Bool(false))
+            }
+        }
+    }
+}
 
 pub async fn fill(
     context: &mut dyn Context,
     state: &RefCell<Statement>,
     all: bool,
+    reader: Reader,
 ) -> NativeResult {
     let (connection, owner) = {
         let statement = state.borrow();
@@ -46,7 +75,7 @@ pub async fn fill(
         Err(error) => {
             statement.stream_owner = None;
             drop(statement);
-            return fail(state, context, error, "PDOStatement::fetch");
+            return reader.fail(context, state, error);
         }
     }
     Ok(Value::Null)
