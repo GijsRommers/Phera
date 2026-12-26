@@ -64,7 +64,11 @@ impl Machine<'_> {
         let native = match call.callee {
             PreparedCallee::Native(id) => self.registry.function_at(id),
             PreparedCallee::Constructed => return Step::Slow,
-            _ => None,
+            PreparedCallee::General => match self.stack.top_callee().map(|it| &it.target) {
+                Some(CallTarget::Native(id)) => self.registry.function_at(*id),
+                _ => None,
+            },
+            PreparedCallee::Php(_) => None,
         };
         let room = self.registers.len().saturating_sub(base);
         if (native.is_none() && room < count)
@@ -87,10 +91,10 @@ impl Machine<'_> {
                     PreparedCallee::Php(function) => {
                         self.accepts_argument(function, first + offset, value)
                     }
-                    PreparedCallee::Native(_) => {
-                        native.is_some_and(|entry| takes(entry, first + offset))
-                    }
-                    other => self.other_accepts(other, first + offset, value),
+                    other => match native {
+                        Some(entry) => takes(entry, first + offset),
+                        None => self.other_accepts(other, first + offset, value),
+                    },
                 }
         };
         let accepted = match array.list_slots() {

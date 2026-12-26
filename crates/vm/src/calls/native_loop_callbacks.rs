@@ -18,7 +18,6 @@ use crate::calls::call_stack::CallStack;
 use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::frame::Frame;
-use crate::calls::frame_extras::ArgumentFacts;
 use crate::calls::native_loop_steps::LoopArguments;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
@@ -58,6 +57,7 @@ pub(super) fn callback_arguments_fit_direct(
     let parameters = usize::from(facts.parameters);
     facts.shape == FunctionShape::Plain
         && usize::from(facts.required) <= count
+        && count <= parameters + Frame::MAX_SURPLUS
         && (parameters >= count
             || env.code.function(function).argument_layout == phera_bytecode::ArgumentLayout::Fixed)
         && env.stack.depth() < env.frame_limit
@@ -120,7 +120,7 @@ pub(super) fn enter_php_callback_direct(
     let start = env.registers.len();
     let base = start + target.kind.prefix();
     let window = crate::calls::pending::php_window(env.code, target.function);
-    let surplus = place_arguments(
+    place_arguments(
         env.registers,
         usize::from(facts.parameters),
         (base, window),
@@ -129,10 +129,11 @@ pub(super) fn enter_php_callback_direct(
     if let Some(receiver) = target.receiver {
         env.registers.put_empty(start, Value::Object(receiver));
     }
-    let mut frame = Frame::of_kind(target.function, target.kind, base, None);
-    if usize::from(facts.parameters) > count {
-        frame = frame.with_passed(count);
-    }
+    let mut frame = counting(
+        Frame::of_kind(target.function, target.kind, base, None),
+        usize::from(facts.parameters),
+        count,
+    );
     frame.mark_native_loop();
     env.stack.push(frame);
     if let Some(called) = target.called
@@ -141,24 +142,20 @@ pub(super) fn enter_php_callback_direct(
         env.stack.set_called(called);
         frame.mark_called();
     }
-    record_surplus(env, &mut frame, surplus);
     Some(frame)
 }
 
 /// Writes the arguments of a direct entry into the window at `base`: one
 /// register per parameter, and the surplus ones after the window's
 /// `window` registers, where `ArgumentSlots` puts them for a prepared
-/// call. Answers the facts the frame must keep when there are surplus
-/// arguments, as `Vm::save_window_arguments` makes them (a function with
-/// a fixed layout saves no copy).
+/// call.
 pub(super) fn place_arguments(
     registers: &mut Registers,
     parameters: usize,
     (base, window): (usize, usize),
     arguments: &mut [Value],
-) -> Option<ArgumentFacts> {
-    let count = arguments.len();
-    let extra = count.saturating_sub(parameters);
+) {
+    let extra = arguments.len().saturating_sub(parameters);
     registers.grow_to(base + window + extra);
     for (index, argument) in arguments.iter_mut().enumerate() {
         let slot = match index < parameters {
@@ -167,19 +164,15 @@ pub(super) fn place_arguments(
         };
         registers.put_empty(slot, std::mem::take(argument));
     }
-    (extra > 0).then_some(ArgumentFacts {
-        supplied: Some(count),
-        count: Some(count),
-        extra,
-    })
 }
 
-/// Keeps the argument facts of a frame entered with surplus arguments, for
-/// `func_get_args()` and traces.
-fn record_surplus(env: &mut DirectLoopEnv<'_>, frame: &mut Frame, surplus: Option<ArgumentFacts>) {
-    if let Some(arguments) = surplus {
-        env.stack.current_extras_mut().arguments = arguments;
-        frame.mark_extras();
+/// `frame`, recording for `func_get_args()` and traces that its call passed
+/// `count` arguments, when the function has more or fewer parameters.
+fn counting(frame: Frame, parameters: usize, count: usize) -> Frame {
+    match count.checked_sub(parameters) {
+        None => frame.with_passed(count),
+        Some(0) => frame,
+        Some(surplus) => frame.with_surplus(surplus),
     }
 }
 
@@ -221,7 +214,7 @@ pub(super) fn enter_closure_callback_direct(
     let start = env.registers.len();
     let base = start + CallKind::Closure.prefix();
     let window = crate::calls::pending::php_window(env.code, function);
-    let surplus = place_arguments(
+    place_arguments(
         env.registers,
         usize::from(facts.parameters),
         (base, window),
@@ -237,13 +230,13 @@ pub(super) fn enter_closure_callback_direct(
         env.registers.put_empty(start + 1, Value::Object(receiver));
     }
     put_captures(env.registers, base + usize::from(facts.parameters), state);
-    let mut frame = Frame::of_kind(function, CallKind::Closure, base, None);
-    if usize::from(facts.parameters) > count {
-        frame = frame.with_passed(count);
-    }
+    let mut frame = counting(
+        Frame::of_kind(function, CallKind::Closure, base, None),
+        usize::from(facts.parameters),
+        count,
+    );
     frame.mark_native_loop();
     env.stack.push(frame);
-    record_surplus(env, &mut frame, surplus);
     Some(frame)
 }
 

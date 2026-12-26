@@ -247,11 +247,9 @@ impl Machine<'_> {
             (Intrinsic::FuncNumArgs, []) => {
                 let frame = *self.stack.current()?;
                 self.code.local(frame.function)?;
-                let arguments = &self.stack.current_extras().arguments;
-                let count = arguments
-                    .count
-                    .or(frame.passed())
-                    .unwrap_or_else(|| self.code.function(frame.function).parameters.len());
+                let parameters = self.code.facts(frame.function).parameters;
+                let count = self.stack.current_extras().arguments.count;
+                let count = count.unwrap_or_else(|| frame.arguments(parameters.into()));
                 Some(Value::Int(count as i64))
             }
             _ => None,
@@ -390,6 +388,13 @@ impl Machine<'_> {
                     };
                 }
             }
+        }
+        // More arguments than the quick answer takes, or of other types:
+        // `max(...$numbers)`.
+        if answer != 1
+            && let Some(step) = self.lean_prepared(position, destination, call, id)
+        {
+            return step;
         }
         Step::Slow
     }

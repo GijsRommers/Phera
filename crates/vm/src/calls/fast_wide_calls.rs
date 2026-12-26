@@ -33,9 +33,8 @@ use phera_value::{ArrayKey, PhpArray, Value};
 use smallvec::SmallVec;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::frame::Frame;
-use crate::calls::frame_extras::ArgumentFacts;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
+use crate::calls::variadic_calls::collects_whole;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast::{duplicate, store, store_integer};
 
@@ -507,19 +506,7 @@ impl Machine<'_> {
         {
             return None;
         }
-        let operand = self.registers.slot_at(source);
-        let value = operand.as_deref()?.as_ref()?.try_deref().ok()?;
-        let Value::Array(array) = &*value else {
-            return None;
-        };
-        let (_, elements) = array.list_slots()?;
-        // `current()` in the function starts at the first element.
-        (array.key() == Some(ArrayKey::Int(0))
-            && !elements
-                .iter()
-                .any(|element| matches!(element, None | Some(Value::Reference(_))))
-            && Rc::ptr_eq(&array.values_list(), array))
-        .then(|| array.clone())
+        self.plain_list(source).filter(collects_whole)
     }
 
     /// `Call` of the innermost prepared call, which is `call`, to the PHP
@@ -602,42 +589,12 @@ impl Machine<'_> {
             let values = (fixed..sent).map(|index| self.registers.take(callee.slot(index)));
             Rc::new(PhpArray::from_values(values, count))
         });
-        let mut extra = sent.saturating_sub(parameters);
-        if let Some(values) = &variadic {
-            self.registers
-                .put(callee.slot(fixed), Value::Array(values.clone()));
-            self.registers.truncate(callee.base + callee.window);
-            extra = 0;
-        }
-        if recorded {
-            let _ = self.stack.pop_plain();
-        }
-        self.publish(position.ip);
-        let mut frame = Frame::of_kind(function, call.kind, call.base(), Some(destination))
-            .with_fast_return(call.kind != CallKind::Constructor && facts.is_fast_return());
-        if sent < parameters {
-            frame = frame.with_passed(sent);
-        }
-        self.stack.push(frame);
-        if let Some(called) = call.called {
-            self.stack.set_called(called);
-        }
-        // An empty list says no more than that nothing was passed for it.
-        let original = variadic.filter(|values| !values.is_empty());
-        if sent > parameters || original.is_some() {
-            let extras = self.stack.current_extras_mut();
-            if sent > parameters {
-                extras.arguments = ArgumentFacts {
-                    supplied: Some(sent),
-                    count: Some(sent),
-                    extra,
-                };
-            }
-            extras.variadic = original;
-        }
-        if self.spend_work() {
-            return Step::Yield;
-        }
-        Step::Switched(0)
+        self.start_wide(
+            position,
+            destination,
+            (call, function, recorded),
+            sent,
+            variadic,
+        )
     }
 }

@@ -160,11 +160,14 @@ impl FrameFlags {
     /// frame's depth (see `CallStack::iterators`). Set when a loop starts
     /// and taken back when the last one ends.
     const ITERATORS: u16 = 1 << 8;
-    /// The top seven bits hold how many arguments the call passed, when it
-    /// passed fewer than the function's parameters (at most 64, see
-    /// `FunctionShape::Plain`), so that a call with defaults needs no
-    /// side-table entry. All ones means "one per parameter".
+    /// The top seven bits hold how many arguments the call passed, so that
+    /// a call with defaults, surplus arguments or a variadic parameter needs
+    /// no side-table entry. Below 64: that many, fewer than the function's
+    /// parameters (at most 64, see `FunctionShape::Plain`). From
+    /// `PASSED_SURPLUS` on: so many more than it has parameters. All ones
+    /// means "one per parameter".
     const PASSED_SHIFT: u16 = 9;
+    const PASSED_SURPLUS: u16 = 64;
     const PASSED_UNKNOWN: u16 = 0x7f;
 
     #[inline]
@@ -213,7 +216,28 @@ impl Frame {
     /// The same frame, recording that its call passed only `passed`
     /// arguments (fewer than 64).
     #[inline]
-    pub(crate) fn with_passed(mut self, passed: usize) -> Self {
+    pub(crate) fn with_passed(self, passed: usize) -> Self {
+        debug_assert!(passed < usize::from(FrameFlags::PASSED_SURPLUS));
+        self.with_count(passed)
+    }
+
+    /// The most surplus arguments that [`Self::with_surplus`] can record. A
+    /// call with more has them counted in the side table
+    /// ([`super::frame_extras::ArgumentFacts`]).
+    pub(crate) const MAX_SURPLUS: usize =
+        (FrameFlags::PASSED_UNKNOWN - FrameFlags::PASSED_SURPLUS - 1) as usize;
+
+    /// The same frame, recording that its call passed `surplus` arguments
+    /// more than the function has parameters. For a variadic function also
+    /// none: its last register then holds what was collected.
+    #[inline]
+    pub(crate) fn with_surplus(self, surplus: usize) -> Self {
+        debug_assert!(surplus <= Self::MAX_SURPLUS);
+        self.with_count(usize::from(FrameFlags::PASSED_SURPLUS) + surplus)
+    }
+
+    #[inline]
+    fn with_count(mut self, passed: usize) -> Self {
         let mask = FrameFlags::PASSED_UNKNOWN << FrameFlags::PASSED_SHIFT;
         self.flags.0 = (self.flags.0 & !mask) | ((passed as u16) << FrameFlags::PASSED_SHIFT);
         self
@@ -224,7 +248,26 @@ impl Frame {
     #[inline]
     pub(crate) fn passed(&self) -> Option<usize> {
         let passed = self.flags.0 >> FrameFlags::PASSED_SHIFT;
-        (passed != FrameFlags::PASSED_UNKNOWN).then_some(passed as usize)
+        (passed < FrameFlags::PASSED_SURPLUS).then_some(passed as usize)
+    }
+
+    /// Whether the call passed arguments that no parameter's register has:
+    /// the frame's window goes on past the registers of its code.
+    #[inline]
+    pub(crate) fn keeps_arguments(&self) -> bool {
+        let passed = self.flags.0 >> FrameFlags::PASSED_SHIFT;
+        (FrameFlags::PASSED_SURPLUS..FrameFlags::PASSED_UNKNOWN).contains(&passed)
+    }
+
+    /// How many arguments the call passed to the function, which has
+    /// `parameters`, unless the side table says otherwise.
+    #[inline]
+    pub(crate) fn arguments(&self, parameters: usize) -> usize {
+        match self.flags.0 >> FrameFlags::PASSED_SHIFT {
+            FrameFlags::PASSED_UNKNOWN => parameters,
+            passed if passed < FrameFlags::PASSED_SURPLUS => usize::from(passed),
+            passed => parameters + usize::from(passed - FrameFlags::PASSED_SURPLUS),
+        }
     }
 
     /// What kind of code the frame runs.

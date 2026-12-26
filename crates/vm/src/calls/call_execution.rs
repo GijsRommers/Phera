@@ -181,13 +181,30 @@ impl Vm {
             .flags
             .contains(CallFlags::TRACED_INVOKE)
             .then(|| self.sent_values(&call, slots, &extra_named));
-        let arguments = self.window_argument_facts(function, &call);
+        let is_variadic = self.code.function(function).argument_layout
+            == phera_bytecode::ArgumentLayout::Variadic;
+        let parameters = usize::from(self.code.facts(function).parameters);
+        // The frame itself can count most surplus arguments.
+        let surplus = (call.sent as usize)
+            .checked_sub(parameters)
+            .filter(|&surplus| {
+                call.sent == call.counted
+                    && surplus <= Frame::MAX_SURPLUS
+                    && (is_variadic || surplus > 0)
+            });
+        let arguments = match surplus {
+            Some(_) => None,
+            None => self.window_argument_facts(function, &call),
+        };
         self.diagnostic_reporter.muted = call.flags.contains(CallFlags::CHECKED_ONCE);
         let result = self.with_argument_origin(origin, |vm| {
             vm.bind_window(function, &call, slots, &extra_named)
         });
         self.diagnostic_reporter.muted = false;
-        let frame = Frame::of_kind(function, call.kind, call.base(), destination);
+        let mut frame = Frame::of_kind(function, call.kind, call.base(), destination);
+        if let Some(surplus) = surplus {
+            frame = frame.with_surplus(surplus);
+        }
         if result.is_ok() {
             self.code.record_hot_if_enabled(function);
         }
@@ -212,27 +229,24 @@ impl Vm {
             let refused = parameters.get(self.bound_parameter as usize);
             self.call_stack.current_extras_mut().refused_at = refused.map(|it| it.line);
         }
-        let body = self.code.function(function);
-        if body.argument_layout == phera_bytecode::ArgumentLayout::Variadic
-            && let Some(index) = body.parameters.len().checked_sub(1)
-        {
-            let variadic = if result.is_err() && (self.bound_parameter as usize) < index {
+        if is_variadic && let Some(index) = parameters.checked_sub(1) {
+            let collected = if result.is_err() && (self.bound_parameter as usize) < index {
                 // Binding stopped before the list was made. The trace still
                 // shows what the call passed: `f(zz: 1)`.
-                Some(Rc::new(self.passed_variadic(
-                    &call,
-                    slots,
-                    index,
-                    &extra_named,
-                )))
+                let passed = self.passed_variadic(&call, slots, index, &extra_named);
+                Some(Rc::new(passed))
             } else {
-                match self.registers.stored_at(slots.base + index) {
-                    Some(Some(Value::Array(variadic))) => Some(variadic.clone()),
+                match self.registers.value_at(slots.base + index) {
+                    Some(Value::Array(collected)) => Some(collected.clone()),
                     _ => None,
                 }
             };
-            if variadic.is_some() {
-                self.call_stack.current_extras_mut().variadic = variadic;
+            if let Some(collected) = collected {
+                let window = slots.slot(parameters);
+                self.registers.put(window - 1, Value::Array(collected));
+                if result.is_ok() {
+                    self.registers.truncate(window);
+                }
             }
         }
         result

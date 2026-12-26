@@ -376,14 +376,21 @@ impl Vm {
         let [Some(Value::Array(collected))] = kept.as_slice() else {
             return;
         };
-        let sent = fixed + collected.len();
-        let collected = collected.clone();
-        let extras = self.call_stack.current_extras_mut();
-        if sent > function.parameters.len() {
-            extras.arguments.supplied = Some(sent);
-            extras.arguments.count = Some(sent);
+        if collected.is_empty() {
+            return;
         }
-        extras.variadic = Some(collected);
+        let sent = fixed + collected.len();
+        let surplus = sent - function.parameters.len();
+        let collected = collected.clone();
+        let last = top.base() + php_window(&self.code, top.function) - 1;
+        self.registers.put(last, Value::Array(collected));
+        if surplus > Frame::MAX_SURPLUS {
+            let arguments = &mut self.call_stack.current_extras_mut().arguments;
+            arguments.supplied = Some(sent);
+            arguments.count = Some(sent);
+        } else if let Some(top) = self.call_stack.current_mut() {
+            *top = top.with_surplus(surplus);
+        }
     }
 
     /// Pushes an empty frame for a compiled activation, called by `caller`
@@ -1188,6 +1195,7 @@ impl Vm {
         self.aot2.nested < NESTING
             && self.aot2.shadows.len() + SPARE <= SHADOWS
             && !frame.has_extras()
+            && !frame.keeps_arguments()
             && !frame.discards_result()
             && self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php
             && self.debugger.is_none()

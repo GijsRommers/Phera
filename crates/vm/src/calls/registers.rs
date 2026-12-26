@@ -349,16 +349,17 @@ impl Registers {
         }
         self.top = start;
     }
-    /// Puts argument lists at the end of the window that is about to be
-    /// released: PHP lets go of those after the function's variables and
-    /// before `$this` ([`super::frame_extras::FrameExtras::take_outliving`]).
+    /// Puts what a call through a closure's own method holds at the end of
+    /// the window that is about to be released: PHP lets go of it after the
+    /// function's variables ([`super::frame_extras::FrameExtras::take_outliving`]).
     /// The window starts at `start`.
     #[inline]
-    pub(crate) fn keep_past_locals(&mut self, start: usize, kept: super::frame_extras::Outliving) {
-        if let Some(collected) = kept.variadic {
-            self.append(Value::Array(collected));
-        }
-        let Some(invoked) = kept.invoked else {
+    pub(crate) fn keep_past_locals(
+        &mut self,
+        start: usize,
+        invoked: Option<Box<super::frame_extras::Invoked>>,
+    ) {
+        let Some(invoked) = invoked else {
             return;
         };
         if invoked.bound {

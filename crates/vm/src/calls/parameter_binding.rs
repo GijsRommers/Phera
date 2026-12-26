@@ -104,7 +104,9 @@ impl Vm {
             let value = self.registers.one(slots.slot(offset)).as_slice()[0]
                 .clone()
                 .unwrap_or_default();
-            let checked = if call.flags.contains(CallFlags::DEFERRED_CHECKS) {
+            // After one that is refused, PHP keeps the others as they came:
+            // the trace shows them.
+            let checked = if failure.is_none() && call.flags.contains(CallFlags::DEFERRED_CHECKS) {
                 self.check_window_argument((entry, call), index, offset, value.clone())
             } else {
                 Ok(value.clone())
@@ -121,7 +123,6 @@ impl Vm {
             }
             if let Err(error) = checked {
                 failure = Some(error);
-                break;
             }
         }
         self.registers
@@ -270,7 +271,6 @@ impl Vm {
         let facts = ArgumentFacts {
             supplied: (supplied != parameters).then_some(supplied),
             count: (counted != parameters).then_some(counted),
-            extra: supplied.saturating_sub(parameters),
         };
         (facts.supplied.is_some() || facts.count.is_some()).then_some(facts)
     }

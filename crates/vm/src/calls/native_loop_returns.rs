@@ -143,7 +143,7 @@ impl Machine<'_> {
         if base != frame.base()
             || (frame.has_side_state()
                 && (frame.has_iterators() || !self.keeps_only_registers(frame, depth)))
-            || (repeat.surplus != 0 && !frame.has_extras())
+            || (repeat.surplus != 0 && !frame.keeps_arguments())
             || self.stack.has_calls_from(frame.start())
         {
             return None;
@@ -282,7 +282,7 @@ impl Machine<'_> {
             return false;
         }
         let parameters = usize::from(self.code.facts(function).parameters);
-        if arguments.len() > parameters && !frame.has_extras() {
+        if arguments.len() > parameters && frame.arguments(parameters) != arguments.len() {
             return false;
         }
         let window = super::pending::php_window(self.code, function);

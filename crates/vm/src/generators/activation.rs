@@ -155,22 +155,27 @@ impl Activation {
         } else {
             arguments.supplied
         };
-        let supplied = passed
-            .or(self.frame.passed())
-            .unwrap_or(function.parameters.len());
+        let supplied = passed.unwrap_or_else(|| self.frame.arguments(function.parameters.len()));
         let count = extras
             .and_then(|extras| extras.dynamic_count)
-            .unwrap_or(function.registers as usize);
-        let extra = slots
-            .get(count..count + arguments.extra)
-            .unwrap_or_default();
+            .unwrap_or(code.facts(self.frame.function).registers as usize);
+        let is_variadic = function.argument_layout == phera_bytecode::ArgumentLayout::Variadic;
+        let collected = match slots.get(count - 1) {
+            Some(Some(Value::Array(collected))) if is_variadic => Some(&**collected),
+            _ => None,
+        };
+        let surplus = supplied.saturating_sub(function.parameters.len());
+        let extra = match is_variadic {
+            true => &[],
+            false => slots.get(count..count + surplus).unwrap_or_default(),
+        };
         crate::exception_traces::snapshot_arguments(
             code,
             self.frame.function,
             supplied,
             &slots,
             extra,
-            extras.and_then(|extras| extras.variadic.as_deref()),
+            collected,
         )
     }
 

@@ -117,8 +117,8 @@ impl Machine<'_> {
         let Some(frame) = self.stack.current().copied() else {
             return Step::Slow;
         };
-        let registers = code.function(frame.function).registers as usize;
-        self.registers.truncate(frame.base() + registers);
+        let end = self.frame_view(frame).end();
+        self.registers.truncate(end);
         for register in &caught.cleanup {
             self.registers
                 .clear_arguments(frame.base() + register.index(), 1);
