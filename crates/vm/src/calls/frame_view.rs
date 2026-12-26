@@ -20,7 +20,7 @@ use crate::calls::frame_extras::FrameExtras;
 use crate::calls::registers::Registers;
 use crate::calls::window_context::WindowContext;
 use crate::classes::{Class, ClassTable, MethodContext};
-use crate::code_table::CodeTable;
+use crate::code_table::{CodeTable, FunctionShape};
 use crate::unit_caches::UnitCache;
 
 /// A frame together with everything needed to read about it: its code and
@@ -140,13 +140,14 @@ impl<'a> FrameView<'a> {
     }
 
     /// How many registers belong to the frame: its declared registers plus
-    /// variables created by name at run time.
+    /// variables created by name at run time. The last one of a variadic
+    /// function is that of [`FrameView::collected`].
     pub(crate) fn count(&self) -> usize {
         // The facts hold the count, one load away; the function itself is
         // reached through its file.
         self.extras
             .dynamic_count
-            .unwrap_or(self.code.facts(self.frame.function).registers as usize)
+            .unwrap_or(self.facts().registers as usize)
     }
 
     /// Local operands address only this activation, excluding surplus arguments.
@@ -170,6 +171,42 @@ impl<'a> FrameView<'a> {
             .unwrap_or_default()
     }
 
+    fn facts(&self) -> &'a crate::function_facts::FunctionFacts {
+        self.code.facts(self.frame.function)
+    }
+
+    fn parameters(&self) -> usize {
+        usize::from(self.facts().parameters)
+    }
+
+    /// Whether the function's last parameter is variadic.
+    fn is_variadic(&self) -> bool {
+        self.facts().shape != FunctionShape::Plain
+            && self.function().argument_layout == phera_bytecode::ArgumentLayout::Variadic
+    }
+
+    /// The arguments that a variadic parameter collected, as they came: PHP
+    /// keeps them when the variable is changed or unset. `None` when there
+    /// were none.
+    pub(crate) fn collected(&self) -> Option<&'a Rc<phera_value::PhpArray>> {
+        if !self.is_variadic() {
+            return None;
+        }
+        match self.registers.value_at(self.base() + self.count() - 1) {
+            Some(Value::Array(collected)) => Some(collected),
+            _ => None,
+        }
+    }
+
+    /// How many arguments follow the frame's registers, because the function
+    /// has no parameter for them.
+    pub(crate) fn surplus(&self) -> usize {
+        match self.is_variadic() {
+            true => 0,
+            false => self.supplied_arguments().saturating_sub(self.parameters()),
+        }
+    }
+
     /// PHP exposes current fixed parameters, but keeps the original variadic list separately.
     pub(crate) fn argument(
         &self,
@@ -177,15 +214,12 @@ impl<'a> FrameView<'a> {
         index: usize,
     ) -> Value {
         let function = self.function();
-        let fixed = function.parameters.len()
-            - usize::from(function.argument_layout == phera_bytecode::ArgumentLayout::Variadic);
+        let fixed = function.parameters.len() - usize::from(self.is_variadic());
         let slot = if index < fixed {
             self.base() + index
         } else if fixed < function.parameters.len() {
             return self
-                .extras
-                .variadic
-                .as_ref()
+                .collected()
                 .and_then(|values| values.get_int((index - fixed) as i64))
                 .map(|value| value.deref().clone())
                 .unwrap_or_default();
@@ -202,14 +236,47 @@ impl<'a> FrameView<'a> {
     }
 
     /// The arguments from number `first` on, as `func_get_args()` gives them:
-    /// what the parameters and surplus arguments hold now.
+    /// what the parameters and surplus arguments hold now, and what a
+    /// variadic parameter collected.
     pub(crate) fn arguments_from(&self, first: usize) -> Value {
         let count = self.argument_count();
-        let values = (first..count).map(|index| self.argument(self.registers, index));
-        Value::from(phera_value::PhpArray::from_values(
-            values,
-            count.saturating_sub(first),
-        ))
+        if count <= first {
+            return Value::Array(phera_value::PhpArray::empty_rc());
+        }
+        let parameters = self.parameters();
+        let fixed = parameters - usize::from(self.is_variadic());
+        let collected = self.collected();
+        // The array that the parameter got is a copy of it already.
+        if first == fixed
+            && let Some(collected) = collected
+            && collected.len() == count - fixed
+            && is_plain_list(collected)
+        {
+            return Value::Array(collected.clone());
+        }
+        let read = |slot: &Option<Value>| match slot {
+            Some(value @ Value::Reference(_)) => Some(value.deref().clone()),
+            Some(value) => Some(crate::fast::duplicate(value)),
+            None => Some(Value::Null),
+        };
+        let mut values = Vec::with_capacity(count - first);
+        let end = count.min(fixed);
+        if first < end {
+            let passed = self.registers.values(self.base() + first, end - first);
+            values.extend(passed.iter().map(read));
+        }
+        if fixed < parameters {
+            for index in first.max(fixed)..count {
+                values.push(Some(self.argument(self.registers, index)));
+            }
+        } else if fixed < count {
+            let past = first.max(fixed);
+            let start = self.base() + self.count() + past - fixed;
+            let surplus = self.registers.values(start, count - past);
+            values.extend(surplus.iter().map(read));
+        }
+        debug_assert_eq!(values.len(), count - first);
+        Value::from(phera_value::PhpArray::from_list_slots(values))
     }
 
     /// How many arguments the caller passed, for traces and `func_num_args()`.
@@ -217,8 +284,7 @@ impl<'a> FrameView<'a> {
         self.extras
             .arguments
             .supplied
-            .or(self.frame.passed())
-            .unwrap_or(self.function().parameters.len())
+            .unwrap_or_else(|| self.frame.arguments(self.parameters()))
     }
 
     /// What `func_num_args()` reports.
@@ -226,14 +292,13 @@ impl<'a> FrameView<'a> {
         self.extras
             .arguments
             .count
-            .or(self.frame.passed())
-            .unwrap_or(self.function().parameters.len())
+            .unwrap_or_else(|| self.frame.arguments(self.parameters()))
     }
 
     /// The first register past everything this frame owns: its registers
     /// and surplus arguments.
     pub(crate) fn end(&self) -> usize {
-        self.base() + self.count() + self.extras.arguments.extra
+        self.base() + self.count() + self.surplus()
     }
 
     /// IP has already advanced, so diagnostics use the previous instruction line.
@@ -249,4 +314,15 @@ impl<'a> FrameView<'a> {
             .copied()
             .unwrap_or(1) as usize
     }
+}
+
+/// Whether `array` is a list that can stand for a new array of its elements:
+/// none is a reference, and `current()` starts at the first.
+fn is_plain_list(array: &Rc<phera_value::PhpArray>) -> bool {
+    array.key() == Some(phera_value::ArrayKey::Int(0))
+        && array.list_slots().is_some_and(|(_, elements)| {
+            !elements
+                .iter()
+                .any(|element| matches!(element, None | Some(Value::Reference(_))))
+        })
 }

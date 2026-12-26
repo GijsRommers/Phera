@@ -331,7 +331,7 @@ impl Vm {
         let collected = if frame.has_extras() {
             self.call_stack.current_extras_mut().take_outliving()
         } else {
-            Default::default()
+            None
         };
         self.call_stack.pop_for_return();
         self.call_stack.abandon_calls_from(frame.start());

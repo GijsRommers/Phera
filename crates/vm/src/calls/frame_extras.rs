@@ -28,8 +28,6 @@ pub(crate) struct FrameExtras {
     /// How the call passed its arguments, when that differs from "one per
     /// parameter".
     pub(crate) arguments: ArgumentFacts,
-    /// PHP keeps the original list when the variadic local is changed or unset.
-    pub(crate) variadic: Option<std::rc::Rc<phera_value::PhpArray>>,
     /// The call of `$closure->__invoke(...)` or `$closure->call(...)` that
     /// entered the closure's frame.
     pub(crate) invoked: Option<Box<Invoked>>,
@@ -60,9 +58,9 @@ pub(crate) struct FrameExtras {
 }
 
 /// What a closure was called with through a method of its own. Few frames have
-/// this, so it is in a box: what every frame hands over stays two words. That method is
-/// a built-in one: its frame, between the closure and the caller, is only in
-/// traces, and shows the arguments as they came.
+/// this, so it is in a box. That method is a built-in one: its frame, between
+/// the closure and the caller, is only in traces, and shows the arguments as
+/// they came.
 #[derive(Clone)]
 pub(crate) struct Invoked {
     pub(crate) arguments: std::rc::Rc<phera_value::PhpArray>,
@@ -82,15 +80,6 @@ impl Invoked {
             false => "Closure->__invoke",
         }
     }
-}
-
-/// What a frame holds that PHP releases only after the function's variables:
-/// the arguments a variadic parameter collected, and those of a call of the
-/// closure's own method, whose frame ends last.
-#[derive(Default)]
-pub(crate) struct Outliving {
-    pub(crate) variadic: Option<std::rc::Rc<phera_value::PhpArray>>,
-    pub(crate) invoked: Option<Box<Invoked>>,
 }
 
 /// The other operand of a `.`, a register of the calling frame.
@@ -118,22 +107,20 @@ pub(crate) enum IssetEntry {
     Coalesce,
 }
 
-/// How many arguments a call passed and where the surplus ones are, for
-/// `func_get_args()`, traces and variadic parameters.
+/// How many arguments a call passed, for `func_get_args()` and traces, when
+/// the frame itself cannot say it ([`super::frame::Frame::arguments`]).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ArgumentFacts {
     /// Arguments passed, when not exactly one per parameter.
     pub(crate) supplied: Option<usize>,
     /// What `func_num_args()` reports, when not exactly one per parameter.
     pub(crate) count: Option<usize>,
-    /// Arguments past the declared parameters, stored after the frame's registers.
-    pub(crate) extra: usize,
 }
 
 impl ArgumentFacts {
     /// One argument per parameter.
     fn is_default(&self) -> bool {
-        self.supplied.is_none() && self.count.is_none() && self.extra == 0
+        self.supplied.is_none() && self.count.is_none()
     }
 }
 
@@ -143,12 +130,10 @@ impl FrameExtras {
         usize::from(std::mem::take(&mut self.magic_guards))
     }
 
-    /// Takes what PHP releases only after the function's variables.
-    pub(crate) fn take_outliving(&mut self) -> Outliving {
-        Outliving {
-            variadic: self.variadic.take(),
-            invoked: self.invoked.take(),
-        }
+    /// Takes what PHP releases only after the function's variables: the own
+    /// frame of `$closure->__invoke(...)` or `$closure->call(...)`.
+    pub(crate) fn take_outliving(&mut self) -> Option<Box<Invoked>> {
+        self.invoked.take()
     }
 
     /// An entry that holds nothing.
@@ -159,7 +144,6 @@ impl FrameExtras {
             dynamic_count: None,
             iterators: Iterators::new(0),
             arguments: ArgumentFacts::default(),
-            variadic: None,
             invoked: None,
             property_hook: None,
             magic_guards: 0,
@@ -177,7 +161,6 @@ impl FrameExtras {
         self.dynamic_count.is_none()
             && self.dynamic.is_empty()
             && self.arguments.is_default()
-            && self.variadic.is_none()
             && self.invoked.is_none()
             && self.magic_guards == 0
             && !self.returns_this
@@ -215,10 +198,8 @@ impl FrameExtras {
     /// may release this entry. It pops a `__get` guard and hands a
     /// `__clone`'s `$this` back itself, so those two do not stop it.
     ///
-    /// How many arguments the call passed does not matter. A variadic
-    /// function's list goes with this entry, before the registers, as in the
-    /// VM's return; surplus arguments sit above the registers, and go when
-    /// the window does.
+    /// How many arguments the call passed does not matter: surplus ones sit
+    /// above the registers, and go when the window does.
     pub(crate) fn loop_return_can_release(&self) -> bool {
         self.dynamic_count.is_none() && self.dynamic.is_empty()
     }
@@ -230,7 +211,6 @@ impl FrameExtras {
             && self.dynamic_count.is_none()
             && self.dynamic.is_empty()
             && self.iterators.is_empty()
-            && self.variadic.is_none()
             && self.invoked.is_none()
             && self.property_hook.is_none()
             && self.offset.is_none()
@@ -249,7 +229,6 @@ impl FrameExtras {
             self.iterators.clear();
         }
         self.arguments = ArgumentFacts::default();
-        self.variadic = None;
         self.invoked = None;
         if self.property_hook.is_some() {
             self.property_hook = None;
@@ -277,7 +256,6 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             dynamic_count: self.dynamic_count,
             iterators: self.iterators.fork_copy(fork),
             arguments: self.arguments,
-            variadic: self.variadic.fork_copy(fork),
             invoked: self.invoked.as_ref().map(|invoked| {
                 Box::new(Invoked {
                     arguments: invoked.arguments.fork_copy(fork),

@@ -1819,6 +1819,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         && matches!(entry_frame.kind(), CallKind::Function | CallKind::Method)
         && entry_frame.destination().is_some()
         && !entry_frame.has_side_state()
+        && !entry_frame.keeps_arguments()
         && code.facts(entry_frame.function).local().is_some()
         && !stack.has_calls_from(entry_frame.start());
 

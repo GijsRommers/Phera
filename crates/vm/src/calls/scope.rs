@@ -14,9 +14,13 @@ impl Vm {
             return Ok(register);
         }
         let count = frame.count();
-        let register = Reg(u16::try_from(count)
+        // What a variadic parameter collected stays the last register, and is
+        // released last ([`FrameView::collected`]).
+        let variadic = frame.function().argument_layout == phera_bytecode::ArgumentLayout::Variadic;
+        let place = count - usize::from(variadic);
+        let register = Reg(u16::try_from(place)
             .map_err(|_| NativeError::error("Phera register limit exceeded"))?);
-        let insertion = frame.base() + count;
+        let insertion = frame.base() + place;
         let value = if self.in_global_scope() {
             self.globals.declare(name);
             self.globals.take(name)

@@ -215,7 +215,6 @@ impl Vm {
             self.call_stack.current_extras_mut().arguments = ArgumentFacts {
                 supplied: Some(passed),
                 count: Some(passed),
-                extra: 0,
             };
         }
     }

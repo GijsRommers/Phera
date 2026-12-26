@@ -70,6 +70,9 @@ pub fn class_keys(unit: &CompiledUnit) -> Arc<[crate::NameKey]> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSignature {
+    /// The registers of the function's code, and for a variadic function one
+    /// more, which no instruction names: it keeps the arguments that the
+    /// variadic parameter collected, as they came.
     pub registers: u16,
     pub parameters: u16,
     pub required: u16,
@@ -101,10 +104,10 @@ impl FunctionSignature {
             special |= u64::from(parameter.by_reference || parameter.variadic) * bit;
             by_reference |= u64::from(parameter.by_reference && !parameter.variadic) * bit;
         }
-        let general =
-            body.parameters.len() > 64 || body.argument_layout == ArgumentLayout::Variadic;
+        let variadic = body.argument_layout == ArgumentLayout::Variadic;
+        let general = body.parameters.len() > 64 || variadic;
         Self {
-            registers: body.registers,
+            registers: body.registers + u16::from(variadic),
             parameters: body.parameters.len() as u16,
             required: body
                 .parameters

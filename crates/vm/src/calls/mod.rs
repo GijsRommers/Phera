@@ -101,6 +101,7 @@ mod sync_native_method;
 #[cfg(test)]
 mod tests;
 mod user_callback;
+mod variadic_calls;
 pub(crate) mod window_context;
 mod window_natives;
 

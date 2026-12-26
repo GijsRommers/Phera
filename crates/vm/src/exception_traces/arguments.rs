@@ -28,6 +28,7 @@ impl Vm {
     ) -> TraceArguments {
         if !sensitive
             && !frame.frame.has_extras()
+            && !frame.frame.keeps_arguments()
             && frame.function().argument_layout != phera_bytecode::ArgumentLayout::Variadic
         {
             // The parameters that were passed are all there is.
@@ -56,8 +57,8 @@ impl Vm {
             &self.registers.values(frame.base(), frame.count()),
             &self
                 .registers
-                .values(frame.base() + frame.count(), frame.extras.arguments.extra),
-            frame.extras.variadic.as_deref(),
+                .values(frame.base() + frame.count(), frame.surplus()),
+            frame.collected().map(|collected| &**collected),
         )
     }
 }

@@ -1436,6 +1436,7 @@ fn plain_frame_of(frame: &Frame, function: FunctionIndex) -> bool {
         && frame.destination().is_some()
         && !frame.has_side_state()
         && frame.passed().is_none()
+        && !frame.keeps_arguments()
 }
 
 /// Resumes a specialised kernel at a frame waiting for one of its

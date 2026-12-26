@@ -135,8 +135,11 @@ impl Machine<'_> {
         recorded: bool,
     ) -> Step {
         let facts = self.code.facts(function);
-        if facts.shape != FunctionShape::Plain || !self.no_destructor_waits::<GUARDED>() {
+        if !self.no_destructor_waits::<GUARDED>() {
             return self.stop_filling::<GUARDED>(position, call, recorded);
+        }
+        if facts.shape != FunctionShape::Plain {
+            return self.fill_variadic::<GUARDED>(position, function, call, recorded);
         }
         let base = call.base();
         let Sent {
