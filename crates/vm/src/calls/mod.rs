@@ -67,6 +67,7 @@ mod lean_natives;
 pub(crate) mod magic_dispatch;
 mod method_expression;
 mod native;
+mod native_attributes;
 mod native_calls;
 mod native_defaults;
 mod native_extension_loops;

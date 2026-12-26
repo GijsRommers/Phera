@@ -33,6 +33,9 @@
 //! ([`Vm::abandon_native_loop`]); the built-in's frame in a trace comes from
 //! the callback site pushed while it runs, as before.
 //!
+//! `$attribute->newInstance()` is a loop of one step, the attribute's
+//! constructor (`calls::native_attributes`).
+//!
 //! An extension's built-in takes the same road when it comes as a
 //! `CallbackLoop` (`preg_replace_callback`, see
 //! `calls::native_extension_loops`): the state is the extension's, and the
@@ -162,6 +165,9 @@ pub(super) enum Kind {
     /// `call_user_func` and `call_user_func_array`: one callback, whose
     /// value is the result.
     Forward,
+    /// `$attribute->newInstance()`: one call of a constructor, whose object
+    /// (`carry`) is the result (`calls::native_attributes`).
+    Construct,
 }
 
 /// `array_filter`'s mode: the value, the key (`ARRAY_FILTER_USE_KEY`) or

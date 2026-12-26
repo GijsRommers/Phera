@@ -381,7 +381,8 @@ impl Vm {
         let MethodBody::Native(entry) = method.body else {
             return false;
         };
-        if entry.quiet.is_none() && entry.direct.is_none() {
+        // An attribute's constructor has its own way (`Vm::start_attribute`).
+        if (entry.quiet.is_none() && entry.direct.is_none()) || entry.attribute.is_some() {
             return false;
         }
         let count = call.sent as usize;
@@ -506,8 +507,7 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         if has_destructor(self.classes.by_number(class)?) {
             return None;
         }
-        let state = self.native.request_state();
-        crate::reflection::construct_plain((self.code, self.classes, state), class, arguments)
+        crate::reflection::construct_plain(self.code, self.classes, class, arguments)
     }
 
     fn initializer_literal(

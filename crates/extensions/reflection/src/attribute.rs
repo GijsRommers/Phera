@@ -60,9 +60,10 @@ pub(crate) fn register(registry: &mut Registry) {
                 })
                 .with_reading_direct(literal_arguments)
                 .with_quiet(quiet_arguments)
+                .with_ready(ready_arguments)
                 .returning("array"),
                 MethodEntry::public_async("newInstance", &[], instantiate)
-                    .with_ready(instantiate_ready)
+                    .with_attribute(accepted)
                     .with_quiet(instantiate_quietly)
                     .returning("object"),
                 MethodEntry::public("__toString", &[], |_, o, _| {
@@ -311,12 +312,10 @@ fn instantiate(
     })
 }
 
+/// The attribute `newInstance()` makes an instance of, when its class is
+/// loaded and PHP accepts it where it is.
 #[inline(never)]
-fn instantiate_ready(
-    context: &mut dyn Context,
-    this: &Rc<Object>,
-    _: &[Value],
-) -> Option<NativeResult> {
+fn accepted(context: &mut dyn Context, this: &Rc<Object>) -> Option<(u32, Rc<AttributeInfo>)> {
     let attr = attribute(Some(this)).ok()?;
     let reflection = engine(context).ok()?;
     let class = reflection.reflect_loaded_class(&attr.info.name)?;
@@ -324,16 +323,11 @@ fn instantiate_ready(
         reflection.reflect_initializer_literal(initializer)
     })?;
     check_target(&attr, flags).ok()?;
-    reflection
-        .reflect_construct_plain(
-            &class,
-            ConstructionArguments::Attribute(&attr.info.arguments),
-        )
-        .map(Ok)
+    Some((class.id, attr.info))
 }
 
-/// `newInstance()` of an attribute of a loaded class whose constructor only
-/// stores its arguments.
+/// `newInstance()` of such an attribute whose constructor only stores its
+/// arguments.
 fn instantiate_quietly(
     env: &mut dyn MethodEnv,
     this: Option<&Rc<Object>>,
@@ -342,19 +336,32 @@ fn instantiate_quietly(
 ) -> Option<Value> {
     let attr = attribute(this).ok()?;
     let class = env.class_info(&attr.info.name)?;
-    let flags = literal_flags(&class, |initializer| env.initializer_literal(initializer))?;
+    if !class.only_stores_arguments {
+        return None;
+    }
+    let literal = |initializer: &Initializer| env.initializer_literal(initializer).cloned();
+    let flags = literal_flags(&class, literal)?;
     check_target(&attr, flags).ok()?;
+    // As many as such a constructor has at most.
+    let mut values = [const { Value::Null }; 4];
+    let values = values.get_mut(..attr.info.arguments.len())?;
+    for (value, (_, argument)) in values.iter_mut().zip(&attr.info.arguments) {
+        *value = match argument {
+            AttributeValue::Literal(value) => value.clone(),
+            AttributeValue::Expression(initializer) => literal(initializer)?,
+        };
+    }
     env.construct_plain(
         class.id,
-        ConstructionArguments::Attribute(&attr.info.arguments),
+        ConstructionArguments::Attribute(&attr.info, values),
     )
 }
 
 /// The flags of an attribute class whose `#[Attribute]` has a literal
 /// argument or none.
-fn literal_flags<'a>(
-    class: &'a ClassInfo,
-    literal: impl FnOnce(&Initializer) -> Option<&'a Value>,
+fn literal_flags(
+    class: &ClassInfo,
+    literal: impl FnOnce(&Initializer) -> Option<Value>,
 ) -> Option<i64> {
     let marker = class
         .attributes
@@ -364,13 +371,13 @@ fn literal_flags<'a>(
         return Some(127);
     };
     let value = match argument {
-        AttributeValue::Literal(value) => value,
+        AttributeValue::Literal(value) => value.clone(),
         AttributeValue::Expression(initializer) => literal(initializer)?,
     };
     let Value::Int(flags) = value else {
         return None;
     };
-    flags_value(*flags).ok()
+    flags_value(flags).ok()
 }
 
 fn check_target(attr: &ReflectedAttribute, flags: i64) -> Result<(), NativeError> {
@@ -446,14 +453,29 @@ fn quiet_arguments(
     _: &str,
     _: &[Option<Value>],
 ) -> Option<Value> {
-    known_arguments(this?, |initializer| env.initializer_literal(initializer))
+    known_arguments(this?, |initializer| {
+        env.initializer_literal(initializer).cloned()
+    })
+}
+
+/// The same the first time a request reads them.
+fn ready_arguments(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    _: &[Value],
+) -> Option<NativeResult> {
+    let reflection = engine(context).ok()?;
+    known_arguments(this, |initializer| {
+        reflection.reflect_initializer_literal(initializer)
+    })
+    .map(Ok)
 }
 
 /// Any other expression can run PHP, so leave the entire list to the
 /// evaluator on encountering one.
-fn known_arguments<'a>(
+fn known_arguments(
     object: &Object,
-    literal: impl Fn(&Initializer) -> Option<&'a Value>,
+    mut literal: impl FnMut(&Initializer) -> Option<Value>,
 ) -> Option<Value> {
     let native = object.native.try_borrow().ok()?;
     let attribute = native.as_ref()?.downcast_ref::<ReflectedAttribute>()?;
@@ -461,7 +483,7 @@ fn known_arguments<'a>(
     for (name, value) in &attribute.info.arguments {
         let value = match value {
             AttributeValue::Literal(value) => value.clone(),
-            AttributeValue::Expression(initializer) => literal(initializer)?.clone(),
+            AttributeValue::Expression(initializer) => literal(initializer)?,
         };
         append_argument(&mut result, name.as_deref(), value).ok()?;
     }

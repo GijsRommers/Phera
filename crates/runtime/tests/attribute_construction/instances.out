@@ -1,0 +1,470 @@
+== routes
+routes#0: Route {"seen":"0 [] []","made":[null,[],"Route",4],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#0: Route {"seen":"0 [] []","made":[null,[],"Route",5],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#0: Route {"seen":"0 [] []","made":[null,[],"Route",4],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#0: Route {"seen":"0 [] []","made":[null,[],"Route",5],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#1: Route {"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#1: Route {"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#1: Route {"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#1: Route {"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#2: Route {"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#2: Route {"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#2: Route {"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#2: Route {"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#3: Route {"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",4],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#3: Route {"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",5],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#3: Route {"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",4],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#3: Route {"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",5],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+routes#4: Route {"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",4],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"}
+routes#4: Route {"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",5],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"}
+routes#4: Route {"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",4],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"}
+routes#4: Route {"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",5],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"}
+routes#5: Route {"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",4],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"}
+routes#5: Route {"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",5],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"}
+routes#5: Route {"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",4],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"}
+routes#5: Route {"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",5],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"}
+routes#6: Route {"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",4],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"}
+routes#6: Route {"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",5],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"}
+routes#6: Route {"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",4],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"}
+routes#6: Route {"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",5],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"}
+routes#7: Inherited {"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}
+routes#7: Inherited {"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}
+routes#7: Inherited {"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}
+routes#7: Inherited {"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}
+== wrong
+wrong#0 threw Error: Named parameter $path overwrites previous argument @instances.php:145
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#0",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#0 threw Error: Named parameter $path overwrites previous argument @instances.php:145
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#0",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#0 threw Error: Named parameter $path overwrites previous argument @instances.php:145
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#0",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#0 threw Error: Named parameter $path overwrites previous argument @instances.php:145
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#0",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#1 threw Error: Unknown named parameter $unknown @instances.php:146
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#1",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#1 threw Error: Unknown named parameter $unknown @instances.php:146
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#1",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#1 threw Error: Unknown named parameter $unknown @instances.php:146
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#1",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#1 threw Error: Unknown named parameter $unknown @instances.php:146
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#1",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#2: Route {"seen":"2 [\"5\",\"6\"] []","made":["6",[],"Route",4],"path":"5","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+wrong#2: Route {"seen":"2 [\"5\",\"6\"] []","made":["6",[],"Route",5],"path":"5","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+wrong#2: Route {"seen":"2 [\"5\",\"6\"] []","made":["6",[],"Route",4],"path":"5","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+wrong#2: Route {"seen":"2 [\"5\",\"6\"] []","made":["6",[],"Route",5],"path":"5","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+wrong#3 threw TypeError: Route::__construct(): Argument #1 ($path) must be of type array|string, null given, called in instances.php on line 148 @instances.php:56
+  Route->__construct([null])@instances.php:148 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#3",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#3 threw TypeError: Route::__construct(): Argument #1 ($path) must be of type array|string, null given, called in instances.php on line 148 @instances.php:56
+  Route->__construct([null])@instances.php:148 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#3",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#3 threw TypeError: Route::__construct(): Argument #1 ($path) must be of type array|string, null given, called in instances.php on line 148 @instances.php:56
+  Route->__construct([null])@instances.php:148 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#3",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#3 threw TypeError: Route::__construct(): Argument #1 ($path) must be of type array|string, null given, called in instances.php on line 148 @instances.php:56
+  Route->__construct([null])@instances.php:148 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#3",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#4 threw TypeError: Route::__construct(): Argument #3 ($requirements) must be of type array, string given, called in instances.php on line 149 @instances.php:58
+  Route->__construct(["\/a",null,"none"])@instances.php:149 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#4",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#4 threw TypeError: Route::__construct(): Argument #3 ($requirements) must be of type array, string given, called in instances.php on line 149 @instances.php:58
+  Route->__construct(["\/a",null,"none"])@instances.php:149 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#4",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#4 threw TypeError: Route::__construct(): Argument #3 ($requirements) must be of type array, string given, called in instances.php on line 149 @instances.php:58
+  Route->__construct(["\/a",null,"none"])@instances.php:149 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["wrong#4",{}])@instances.php:28 < make(["wrong"])@instances.php:227
+wrong#4 threw TypeError: Route::__construct(): Argument #3 ($requirements) must be of type array, string given, called in instances.php on line 149 @instances.php:58
+  Route->__construct(["\/a",null,"none"])@instances.php:149 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["wrong#4",{}])@instances.php:29 < make(["wrong"])@instances.php:227
+wrong#5: Route {"seen":"7 [\"\\\/a\",null,[],{\"a\":1},[],[],7] []","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":7,"format":"Route!"}
+wrong#5: Route {"seen":"7 [\"\\\/a\",null,[],{\"a\":1},[],[],7] []","made":[null,[],"Route",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":7,"format":"Route!"}
+wrong#5: Route {"seen":"7 [\"\\\/a\",null,[],{\"a\":1},[],[],7] []","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":7,"format":"Route!"}
+wrong#5: Route {"seen":"7 [\"\\\/a\",null,[],{\"a\":1},[],[],7] []","made":[null,[],"Route",5],"path":"\/a","requirements":[],"options":{"a":1},"priority":7,"format":"Route!"}
+== kinds
+kinds#0: Surplus {"all":[1,2,3]}
+kinds#0: Surplus {"all":[1,2,3]}
+kinds#0: Surplus {"all":[1,2,3]}
+kinds#0: Surplus {"all":[1,2,3]}
+kinds#1: Surplus {"all":[]}
+kinds#1: Surplus {"all":[]}
+kinds#1: Surplus {"all":[]}
+kinds#1: Surplus {"all":[]}
+kinds#2: Variadic {"all":[1,{"0":2,"x":3}]}
+kinds#2: Variadic {"all":[1,{"0":2,"x":3}]}
+kinds#2: Variadic {"all":[1,{"0":2,"x":3}]}
+kinds#2: Variadic {"all":[1,{"0":2,"x":3}]}
+kinds#3: Variadic {"all":[1,[]]}
+kinds#3: Variadic {"all":[1,[]]}
+kinds#3: Variadic {"all":[1,[]]}
+kinds#3: Variadic {"all":[1,[]]}
+kinds#4 threw ArgumentCountError: Too few arguments to function Variadic::__construct(), 0 passed in instances.php on line 156 and exactly 1 expected @instances.php:74
+  Variadic->__construct([])@instances.php:156 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["kinds#4",{}])@instances.php:28 < make(["kinds"])@instances.php:227
+kinds#4 threw ArgumentCountError: Too few arguments to function Variadic::__construct(), 0 passed in instances.php on line 156 and exactly 1 expected @instances.php:74
+  Variadic->__construct([])@instances.php:156 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["kinds#4",{}])@instances.php:29 < make(["kinds"])@instances.php:227
+kinds#4 threw ArgumentCountError: Too few arguments to function Variadic::__construct(), 0 passed in instances.php on line 156 and exactly 1 expected @instances.php:74
+  Variadic->__construct([])@instances.php:156 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["kinds#4",{}])@instances.php:28 < make(["kinds"])@instances.php:227
+kinds#4 threw ArgumentCountError: Too few arguments to function Variadic::__construct(), 0 passed in instances.php on line 156 and exactly 1 expected @instances.php:74
+  Variadic->__construct([])@instances.php:156 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["kinds#4",{}])@instances.php:29 < make(["kinds"])@instances.php:227
+  [2] Refers::__construct(): Argument #1 ($one) must be passed by reference, value given @instances.php:157 ReflectionAttribute->newInstance([])@instances.php:14 < show(["kinds#5",{}])@instances.php:28 < make(["kinds"])@instances.php:227
+kinds#5: Refers {"all":[1,1]}
+  [2] Refers::__construct(): Argument #1 ($one) must be passed by reference, value given @instances.php:157 ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["kinds#5",{}])@instances.php:29 < make(["kinds"])@instances.php:227
+kinds#5: Refers {"all":[1,1]}
+  [2] Refers::__construct(): Argument #1 ($one) must be passed by reference, value given @instances.php:157 ReflectionAttribute->newInstance([])@instances.php:14 < show(["kinds#5",{}])@instances.php:28 < make(["kinds"])@instances.php:227
+kinds#5: Refers {"all":[1,1]}
+  [2] Refers::__construct(): Argument #1 ($one) must be passed by reference, value given @instances.php:157 ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["kinds#5",{}])@instances.php:29 < make(["kinds"])@instances.php:227
+kinds#5: Refers {"all":[1,1]}
+kinds#6: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 3,\n)"}
+kinds#6: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 3,\n)"}
+kinds#6: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 3,\n)"}
+kinds#6: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 3,\n)"}
+kinds#7: Floats {"all":"array (\n  0 => 1.5,\n  1 => 2.0,\n  2 => true,\n)"}
+kinds#7: Floats {"all":"array (\n  0 => 1.5,\n  1 => 2.0,\n  2 => true,\n)"}
+kinds#7: Floats {"all":"array (\n  0 => 1.5,\n  1 => 2.0,\n  2 => true,\n)"}
+kinds#7: Floats {"all":"array (\n  0 => 1.5,\n  1 => 2.0,\n  2 => true,\n)"}
+kinds#8: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 0,\n)"}
+kinds#8: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 0,\n)"}
+kinds#8: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 0,\n)"}
+kinds#8: Floats {"all":"array (\n  0 => 1.0,\n  1 => NULL,\n  2 => 0,\n)"}
+kinds#9: Stored {"path":"\/a","methods":[]}
+kinds#9: Stored {"path":"\/a","methods":[]}
+kinds#9: Stored {"path":"\/a","methods":[]}
+kinds#9: Stored {"path":"\/a","methods":[]}
+kinds#10: Stored {"path":"\/a","methods":["x"]}
+kinds#10: Stored {"path":"\/a","methods":["x"]}
+kinds#10: Stored {"path":"\/a","methods":["x"]}
+kinds#10: Stored {"path":"\/a","methods":["x"]}
+kinds#11: Stored {"path":"","methods":["x"]}
+kinds#11: Stored {"path":"","methods":["x"]}
+kinds#11: Stored {"path":"","methods":["x"]}
+kinds#11: Stored {"path":"","methods":["x"]}
+kinds#12: NoConstructor {"x":1}
+kinds#12: NoConstructor {"x":1}
+kinds#12: NoConstructor {"x":1}
+kinds#12: NoConstructor {"x":1}
+kinds#13: NoConstructor {"x":1}
+kinds#13: NoConstructor {"x":1}
+kinds#13: NoConstructor {"x":1}
+kinds#13: NoConstructor {"x":1}
+kinds#14: Returns {"v":"r"}
+kinds#14: Returns {"v":"r"}
+kinds#14: Returns {"v":"r"}
+kinds#14: Returns {"v":"r"}
+kinds#15: Yields {"v":1}
+kinds#15: Yields {"v":1}
+kinds#15: Yields {"v":1}
+kinds#15: Yields {"v":1}
+kinds#16: Fixed {"twice":8,"once":4}
+kinds#16: Fixed {"twice":8,"once":4}
+kinds#16: Fixed {"twice":8,"once":4}
+kinds#16: Fixed {"twice":8,"once":4}
+kinds#17: Hooked {"name":"LOW"}
+kinds#17: Hooked {"name":"LOW"}
+kinds#17: Hooked {"name":"LOW"}
+kinds#17: Hooked {"name":"LOW"}
+  autoload Later
+kinds#18: Untemplated {"own":"1xu"}
+kinds#18: Untemplated {"own":"1xu"}
+kinds#18: Untemplated {"own":"1xu"}
+kinds#18: Untemplated {"own":"1xu"}
+kinds#19: Traced {"line":"instances.php:171"}
+kinds#19: Traced {"line":"instances.php:171"}
+kinds#19: Traced {"line":"instances.php:171"}
+kinds#19: Traced {"line":"instances.php:171"}
+== failing
+failing#0 threw Error: Call to private Hidden::__construct() from global scope @instances.php:173
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#0",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#0 threw Error: Call to private Hidden::__construct() from global scope @instances.php:173
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#0",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#0 threw Error: Call to private Hidden::__construct() from global scope @instances.php:173
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#0",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#0 threw Error: Call to private Hidden::__construct() from global scope @instances.php:173
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#0",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#1 threw Error: Call to protected Guarded::__construct() from global scope @instances.php:174
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#1",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#1 threw Error: Call to protected Guarded::__construct() from global scope @instances.php:174
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#1",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#1 threw Error: Call to protected Guarded::__construct() from global scope @instances.php:174
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#1",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#1 threw Error: Call to protected Guarded::__construct() from global scope @instances.php:174
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#1",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#2 threw ArgumentCountError: Too few arguments to function Fails::__construct(), 0 passed in instances.php on line 175 and at least 1 expected @instances.php:94
+  Fails->__construct([])@instances.php:175 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#2",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#2 threw ArgumentCountError: Too few arguments to function Fails::__construct(), 0 passed in instances.php on line 175 and at least 1 expected @instances.php:94
+  Fails->__construct([])@instances.php:175 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#2",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#2 threw ArgumentCountError: Too few arguments to function Fails::__construct(), 0 passed in instances.php on line 175 and at least 1 expected @instances.php:94
+  Fails->__construct([])@instances.php:175 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#2",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#2 threw ArgumentCountError: Too few arguments to function Fails::__construct(), 0 passed in instances.php on line 175 and at least 1 expected @instances.php:94
+  Fails->__construct([])@instances.php:175 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#2",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  Fails->__construct(["nothing"])@instances.php:176 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#3",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#3: Fails {"how":"nothing","deep":0}
+  destructed nothing
+  Fails->__construct(["nothing"])@instances.php:176 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#3",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#3: Fails {"how":"nothing","deep":0}
+  destructed nothing
+  Fails->__construct(["nothing"])@instances.php:176 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#3",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#3: Fails {"how":"nothing","deep":0}
+  destructed nothing
+  Fails->__construct(["nothing"])@instances.php:176 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#3",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#3: Fails {"how":"nothing","deep":0}
+  destructed nothing
+failing#4 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:177 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#4",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#4 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:177 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#4",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#4 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:177 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#4",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#4 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:177 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#4",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#5 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw",0])@instances.php:96 < Fails->__construct(["throw",1])@instances.php:178 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#5",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#5 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw",0])@instances.php:96 < Fails->__construct(["throw",1])@instances.php:178 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#5",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#5 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw",0])@instances.php:96 < Fails->__construct(["throw",1])@instances.php:178 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#5",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#5 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw",0])@instances.php:96 < Fails->__construct(["throw",1])@instances.php:178 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#5",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  [512] from the constructor @instances.php:98 trigger_error(["from the constructor",512])@instances.php:98 < Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#6",{}])@instances.php:28 < make(["failing"])@instances.php:227
+  [2] Undefined variable $undefined @instances.php:98 Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#6",{}])@instances.php:28 < make(["failing"])@instances.php:227
+  Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#6",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#6: Fails {"how":"warn","deep":0}
+  destructed warn
+  [512] from the constructor @instances.php:98 trigger_error(["from the constructor",512])@instances.php:98 < Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#6",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  [2] Undefined variable $undefined @instances.php:98 Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#6",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#6",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#6: Fails {"how":"warn","deep":0}
+  destructed warn
+  [512] from the constructor @instances.php:98 trigger_error(["from the constructor",512])@instances.php:98 < Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#6",{}])@instances.php:28 < make(["failing"])@instances.php:227
+  [2] Undefined variable $undefined @instances.php:98 Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#6",{}])@instances.php:28 < make(["failing"])@instances.php:227
+  Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#6",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#6: Fails {"how":"warn","deep":0}
+  destructed warn
+  [512] from the constructor @instances.php:98 trigger_error(["from the constructor",512])@instances.php:98 < Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#6",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  [2] Undefined variable $undefined @instances.php:98 Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#6",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  Fails->__construct(["warn"])@instances.php:179 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#6",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#6: Fails {"how":"warn","deep":0}
+  destructed warn
+failing#7 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:180 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#7",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#7 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:180 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#7",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#7 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:180 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#7",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#7 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:180 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#7",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#8 threw DomainException: two @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#8",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#8 threw LogicException: one @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#8",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#8 threw DomainException: two @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#8",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#8 threw LogicException: one @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#8",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#8 threw DomainException: two @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#8",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#8 threw LogicException: one @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#8",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#8 threw DomainException: two @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#8",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#8 threw LogicException: one @instances.php:100
+  Fails->__construct(["finally"])@instances.php:181 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#8",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#9 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:182 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#9",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#9 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:182 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#9",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#9 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:182 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#9",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#9 threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:182 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#9",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#10 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:183 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#10",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#10 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:183 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#10",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#10 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:183 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#10",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#10 threw TypeError: strlen(): Argument #1 ($string) must be of type string, array given @instances.php:99
+  Fails->__construct(["type",0])@instances.php:96 < Fails->__construct(["type",1])@instances.php:183 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#10",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#11 threw Error: Undefined constant "MISSING" @instances.php:106
+  Defaults->__construct([1])@instances.php:184 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#11",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#11 threw Error: Undefined constant "MISSING" @instances.php:106
+  Defaults->__construct([1])@instances.php:184 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#11",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#11 threw Error: Undefined constant "MISSING" @instances.php:106
+  Defaults->__construct([1])@instances.php:184 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#11",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#11 threw Error: Undefined constant "MISSING" @instances.php:106
+  Defaults->__construct([1])@instances.php:184 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#11",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#12: Defaults {"v":[1,16,3,{"path":"d","methods":[]}]}
+failing#12: Defaults {"v":[1,16,3,{"path":"d","methods":[]}]}
+failing#12: Defaults {"v":[1,16,3,{"path":"d","methods":[]}]}
+failing#12: Defaults {"v":[1,16,3,{"path":"d","methods":[]}]}
+failing#13 threw ArgumentCountError: Defaults::__construct(): Argument #1 ($a) not passed @instances.php:106
+  Defaults->__construct([null,2])@instances.php:186 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#13",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#13 threw ArgumentCountError: Defaults::__construct(): Argument #1 ($a) not passed @instances.php:106
+  Defaults->__construct([null,2])@instances.php:186 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#13",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#13 threw ArgumentCountError: Defaults::__construct(): Argument #1 ($a) not passed @instances.php:106
+  Defaults->__construct([null,2])@instances.php:186 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#13",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#13 threw ArgumentCountError: Defaults::__construct(): Argument #1 ($a) not passed @instances.php:106
+  Defaults->__construct([null,2])@instances.php:186 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#13",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#14 threw Error: Attempting to use non-attribute class "Unfinished" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#14",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#14 threw Error: Attempting to use non-attribute class "Unfinished" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#14",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#14 threw Error: Attempting to use non-attribute class "Unfinished" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#14",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#14 threw Error: Attempting to use non-attribute class "Unfinished" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#14",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#15: Problem {"given":1}
+failing#15: Problem {"given":1}
+failing#15: Problem {"given":1}
+failing#15: Problem {"given":1}
+failing#16 threw Error: Attempting to use non-attribute class "Unmarked" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#16",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#16 threw Error: Attempting to use non-attribute class "Unmarked" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#16",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#16 threw Error: Attempting to use non-attribute class "Unmarked" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#16",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#16 threw Error: Attempting to use non-attribute class "Unmarked" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#16",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  autoload Missing
+failing#17 threw Error: Attribute class "Missing" not found @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#17",{}])@instances.php:28 < make(["failing"])@instances.php:227
+  autoload Missing
+failing#17 threw Error: Attribute class "Missing" not found @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#17",{}])@instances.php:29 < make(["failing"])@instances.php:227
+  autoload Missing
+failing#17 threw Error: Attribute class "Missing" not found @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#17",{}])@instances.php:28 < make(["failing"])@instances.php:227
+  autoload Missing
+failing#17 threw Error: Attribute class "Missing" not found @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#17",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#18 threw Error: Attribute "ForClasses" cannot target method (allowed targets: class) @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#18",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#18 threw Error: Attribute "ForClasses" cannot target method (allowed targets: class) @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#18",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#18 threw Error: Attribute "ForClasses" cannot target method (allowed targets: class) @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#18",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#18 threw Error: Attribute "ForClasses" cannot target method (allowed targets: class) @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#18",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#19 threw Error: Attempting to use non-attribute class "Verb" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#19",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#19 threw Error: Attempting to use non-attribute class "Verb" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#19",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#19 threw Error: Attempting to use non-attribute class "Verb" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#19",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#19 threw Error: Attempting to use non-attribute class "Verb" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#19",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#20 threw Error: Attempting to use non-attribute class "Shared" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#20",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#20 threw Error: Attempting to use non-attribute class "Shared" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#20",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#20 threw Error: Attempting to use non-attribute class "Shared" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#20",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#20 threw Error: Attempting to use non-attribute class "Shared" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#20",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#21 threw Error: Attempting to use non-attribute class "Suit" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#21",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#21 threw Error: Attempting to use non-attribute class "Suit" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#21",{}])@instances.php:29 < make(["failing"])@instances.php:227
+failing#21 threw Error: Attempting to use non-attribute class "Suit" as attribute @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["failing#21",{}])@instances.php:28 < make(["failing"])@instances.php:227
+failing#21 threw Error: Attempting to use non-attribute class "Suit" as attribute @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["failing#21",{}])@instances.php:29 < make(["failing"])@instances.php:227
+== repeated
+repeated#0 threw Error: Attribute "Once" must not be repeated @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["repeated#0",{}])@instances.php:28 < make(["repeated"])@instances.php:227
+repeated#0 threw Error: Attribute "Once" must not be repeated @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["repeated#0",{}])@instances.php:29 < make(["repeated"])@instances.php:227
+repeated#0 threw Error: Attribute "Once" must not be repeated @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["repeated#0",{}])@instances.php:28 < make(["repeated"])@instances.php:227
+repeated#0 threw Error: Attribute "Once" must not be repeated @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["repeated#0",{}])@instances.php:29 < make(["repeated"])@instances.php:227
+repeated#1 threw Error: Attribute "Once" must not be repeated @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["repeated#1",{}])@instances.php:28 < make(["repeated"])@instances.php:227
+repeated#1 threw Error: Attribute "Once" must not be repeated @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["repeated#1",{}])@instances.php:29 < make(["repeated"])@instances.php:227
+repeated#1 threw Error: Attribute "Once" must not be repeated @instances.php:14
+  ReflectionAttribute->newInstance([])@instances.php:14 < show(["repeated#1",{}])@instances.php:28 < make(["repeated"])@instances.php:227
+repeated#1 threw Error: Attribute "Once" must not be repeated @instances.php:29
+  ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["repeated#1",{}])@instances.php:29 < make(["repeated"])@instances.php:227
+== once
+once#0: Once {"v":"11"}
+once#0: Once {"v":"11"}
+once#0: Once {"v":"11"}
+once#0: Once {"v":"11"}
+== nested
+nested#0: Nested {"v":[{"seen":"0 [] []","made":[null,[],"Route",8],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",8],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",8],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",8],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",8],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"},{"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",8],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"},{"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",8],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"},{"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",8],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}]}
+nested#0: Nested {"v":[{"seen":"0 [] []","made":[null,[],"Route",9],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",9],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",9],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",9],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",9],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"},{"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",9],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"},{"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",9],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"},{"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",9],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}]}
+nested#0: Nested {"v":[{"seen":"0 [] []","made":[null,[],"Route",8],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",8],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",8],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",8],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",8],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"},{"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",8],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"},{"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",8],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"},{"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",8],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}]}
+nested#0: Nested {"v":[{"seen":"0 [] []","made":[null,[],"Route",9],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"1 [\"\\\/a\"] []","made":[null,[],"Route",9],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",9],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"6 [\"\\\/b\",null,[],{\"a\":1},[],\"POST\"] \"POST\"","made":[null,[],"Route",9],"path":"\/b","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"},{"seen":"8 [\"\\\/c\",\"name\",[],[],[],[],1,\"last\"] []","made":["name",[],"Route",9],"path":"\/c","requirements":[],"options":[],"priority":1,"format":"last"},{"seen":"8 [\"\\\/\",null,[],{\"a\":1},[],[],null,\"only\"] []","made":[null,[],"Route",9],"path":"\/","requirements":[],"options":{"a":1},"priority":null,"format":"only"},{"seen":"7 [\"\\\/\",\"constant\",[],{\"a\":1},[],[],5] []","made":["constant",[],"Route",9],"path":"\/","requirements":[],"options":{"a":1},"priority":5,"format":"Route!"},{"seen":"5 [\"\\\/a\",null,[],{\"a\":1},{\"x\":[1,2.5,null]}] []","made":[null,{"x":[1,2.5,null]},"Inherited",9],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!","extra":5}]}
+nested#1 threw Error: Attribute "Once" must not be repeated @instances.php:108
+  ReflectionAttribute->newInstance([])@instances.php:108 < Nested->{closure:Nested::__construct():108}([{"name":"Once"}])@- < array_map([{},[{"name":"Once"},{"name":"Once"}]])@instances.php:108 < Nested->__construct(["repeated"])@instances.php:202 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["nested#1",{}])@instances.php:28 < make(["nested"])@instances.php:227
+nested#1 threw Error: Attribute "Once" must not be repeated @instances.php:108
+  ReflectionAttribute->newInstance([])@instances.php:108 < Nested->{closure:Nested::__construct():108}([{"name":"Once"}])@- < array_map([{},[{"name":"Once"},{"name":"Once"}]])@instances.php:108 < Nested->__construct(["repeated"])@instances.php:202 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["nested#1",{}])@instances.php:29 < make(["nested"])@instances.php:227
+nested#1 threw Error: Attribute "Once" must not be repeated @instances.php:108
+  ReflectionAttribute->newInstance([])@instances.php:108 < Nested->{closure:Nested::__construct():108}([{"name":"Once"}])@- < array_map([{},[{"name":"Once"},{"name":"Once"}]])@instances.php:108 < Nested->__construct(["repeated"])@instances.php:202 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["nested#1",{}])@instances.php:28 < make(["nested"])@instances.php:227
+nested#1 threw Error: Attribute "Once" must not be repeated @instances.php:108
+  ReflectionAttribute->newInstance([])@instances.php:108 < Nested->{closure:Nested::__construct():108}([{"name":"Once"}])@- < array_map([{},[{"name":"Once"},{"name":"Once"}]])@instances.php:108 < Nested->__construct(["repeated"])@instances.php:202 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["nested#1",{}])@instances.php:29 < make(["nested"])@instances.php:227
+nested#2: Nested {"v":[{"v":"11"}]}
+nested#2: Nested {"v":[{"v":"11"}]}
+nested#2: Nested {"v":[{"v":"11"}]}
+nested#2: Nested {"v":[{"v":"11"}]}
+== kept
+kept#0: Keeps []
+kept#0: Keeps []
+kept#0: Keeps []
+kept#0: Keeps []
+kept#1 threw LogicException: kept @instances.php:116
+  Keeps->__construct([1])@instances.php:206 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["kept#1",{}])@instances.php:28 < make(["kept"])@instances.php:227
+kept#1 threw LogicException: kept @instances.php:116
+  Keeps->__construct([1])@instances.php:206 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["kept#1",{}])@instances.php:29 < make(["kept"])@instances.php:227
+kept#1 threw LogicException: kept @instances.php:116
+  Keeps->__construct([1])@instances.php:206 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["kept#1",{}])@instances.php:28 < make(["kept"])@instances.php:227
+kept#1 threw LogicException: kept @instances.php:116
+  Keeps->__construct([1])@instances.php:206 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["kept#1",{}])@instances.php:29 < make(["kept"])@instances.php:227
+== drops
+  dropped d Droppable->__destruct([])@instances.php:118 < Drops->__construct(["d"])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["drops#0",{}])@instances.php:28 < make(["drops"])@instances.php:227
+  dropped d last Droppable->__destruct([])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["drops#0",{}])@instances.php:28 < make(["drops"])@instances.php:227
+drops#0: Drops []
+  dropped d Droppable->__destruct([])@instances.php:118 < Drops->__construct(["d"])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["drops#0",{}])@instances.php:29 < make(["drops"])@instances.php:227
+  dropped d last Droppable->__destruct([])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["drops#0",{}])@instances.php:29 < make(["drops"])@instances.php:227
+drops#0: Drops []
+  dropped d Droppable->__destruct([])@instances.php:118 < Drops->__construct(["d"])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["drops#0",{}])@instances.php:28 < make(["drops"])@instances.php:227
+  dropped d last Droppable->__destruct([])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:14 < show(["drops#0",{}])@instances.php:28 < make(["drops"])@instances.php:227
+drops#0: Drops []
+  dropped d Droppable->__destruct([])@instances.php:118 < Drops->__construct(["d"])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["drops#0",{}])@instances.php:29 < make(["drops"])@instances.php:227
+  dropped d last Droppable->__destruct([])@instances.php:208 < ReflectionAttribute->newInstance([])@instances.php:29 < {closure:make():29}([])@instances.php:14 < show(["drops#0",{}])@instances.php:29 < make(["drops"])@instances.php:227
+drops#0: Drops []
+== late
+  autoload Late
+late#0: Late {"seen":["late",1]}
+late#0: Late {"seen":["late",1]}
+late#0: Late {"seen":["late",1]}
+late#0: Late {"seen":["late",1]}
+== calls
+too many threw ArgumentCountError: ReflectionAttribute::newInstance() expects exactly 0 arguments, 1 given @instances.php:231
+  ReflectionAttribute->newInstance([1])@instances.php:231 < {closure:instances.php:231}([])@instances.php:14 < show(["too many",{}])@instances.php:231
+named threw Error: Unknown named parameter $x @instances.php:232
+  {closure:instances.php:232}([])@instances.php:14 < show(["named",{}])@instances.php:232
+array_map: array (
+  0 => '0 [] []',
+  1 => '1 ["\\/a"] []',
+  2 => '6 ["\\/a",null,[],{"a":1},[],["GET"]] ["GET"]',
+  3 => '6 ["\\/b",null,[],{"a":1},[],"POST"] "POST"',
+  4 => '8 ["\\/c","name",[],[],[],[],1,"last"] []',
+  5 => '8 ["\\/",null,[],{"a":1},[],[],null,"only"] []',
+  6 => '7 ["\\/","constant",[],{"a":1},[],[],5] []',
+  7 => '5 ["\\/a",null,[],{"a":1},{"x":[1,2.5,null]}] []',
+)
+call_user_func: Route {"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+first class: Route {"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",4],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+distinct: false
+unused: 'unused'
+chained: array (
+)
+argument: '["\\/a",{"v":"r"}]'
+generator: Route {"seen":"6 [\"\\\/a\",null,[],{\"a\":1},[],[\"GET\"]] [\"GET\"]","made":[null,[],"Route",6],"path":"\/a","requirements":[],"options":{"a":1},"priority":null,"format":"Route!"}
+generator threw LogicException: from the constructor @instances.php:97
+  Fails->__construct(["throw"])@instances.php:177 < ReflectionAttribute->newInstance([])@instances.php:240 < {closure:instances.php:240}([])@- < Generator->next([])@instances.php:242 < {closure:instances.php:242}([])@instances.php:14 < show(["generator",{}])@instances.php:242
+== fiber
+waiting
+fiber: Waits {"got":["w","resumed"]}
+thrown into threw DomainException: into the constructor @instances.php:250
+  {closure:instances.php:250}([])@instances.php:14 < show(["thrown into",{}])@instances.php:250
+== recursion
+100
+  kept destructed
+  kept destructed
+  kept destructed
+  kept destructed
+== exit
+leaving

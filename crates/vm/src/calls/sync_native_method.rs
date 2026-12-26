@@ -47,6 +47,13 @@ impl Vm {
         let MethodBody::Native(entry) = method.body else {
             return fallback;
         };
+        // The constructor runs on the frame stack (`calls::native_attributes`).
+        if let Some(accept) = entry.attribute {
+            return match self.start_attribute(destination, accept)? {
+                Some(exit) => Ok(exit),
+                None => fallback,
+            };
+        }
         if let Some(ready) = entry.ready {
             return self.call_ready_native_method(call, destination, ready);
         }

@@ -32,6 +32,17 @@ impl Vm {
         let routed = self
             .prepare_call(callee)
             .and_then(|()| self.route_callback_array(array));
+        // PHP reports a list an attribute's constructor cannot take at the
+        // attribute's declaration.
+        let routed = match routed {
+            Err(error) if origin == ArgumentOrigin::Attribute => {
+                self.with_argument_origin(origin, |vm| {
+                    let declared = vm.location();
+                    Err(vm.materialize_error_at(error, declared))
+                })
+            }
+            routed => routed,
+        };
         Box::pin(self.finish_callback(routed, base, depth, origin))
     }
 

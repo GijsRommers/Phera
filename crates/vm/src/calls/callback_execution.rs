@@ -97,7 +97,10 @@ impl Vm {
     /// Restore argument strictness before interpreting the PHP body, even when entry fails.
     pub(crate) async fn run_callback_window(&mut self, origin: ArgumentOrigin) -> NativeResult {
         let refused = std::mem::take(&mut self.refuse_next_call);
-        self.warn_callback_references();
+        self.with_argument_origin(origin, |vm| {
+            vm.warn_callback_references();
+            Ok(())
+        })?;
         if !self.error_handlers.pending.is_empty() {
             Box::pin(self.drain_error_handlers()).await?;
         }
