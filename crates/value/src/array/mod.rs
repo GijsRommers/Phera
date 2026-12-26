@@ -65,17 +65,128 @@ pub struct PhpArray {
     /// The internal pointer of `current()` and `next()`: a slot position;
     /// see `pointer.rs`.
     pos: u32,
-    /// Starting integer key of `Storage::List` (0 when empty or map). Kept
-    /// beside `has_next_free` so `size_of::<PhpArray>()` stays 56 bytes.
+    /// Starting integer key of `Storage::List` (0 when empty or map).
     list_start: i32,
-    /// Whether any integer key has been inserted (so `next_free` is set).
-    has_next_free: bool,
+    /// Bit 0: `has_next_free`. Bits 1..=7: non-zero 7-bit tag of the request
+    /// charged for `heap_bytes()` (`0` = untracked). Packed into one byte so
+    /// `mark` keeps all 24 bits and `size_of::<PhpArray>()` stays 56 bytes.
+    meta: u8,
     /// Not zero when a `foreach` by reference walks this array, or did; see
     /// `walks.rs`.
     mark: walks::Mark,
 }
 
+const _: () = assert!(std::mem::size_of::<PhpArray>() == 56);
+
+const NEXT_FREE_BIT: u8 = 1;
+
+/// Check large reservations before allocating. Small vectors still count
+/// towards the live total, but do not need a separate preflight.
+const PREFLIGHT_BYTES: usize = 512;
+
+#[inline]
+fn reserve_slots<T>(count: usize) -> Option<Vec<T>> {
+    let bytes = count.saturating_mul(std::mem::size_of::<T>());
+    if bytes >= PREFLIGHT_BYTES {
+        crate::memory::growth_capacity(0, 0, bytes, bytes)?;
+    }
+    let mut slots = Vec::new();
+    slots.try_reserve_exact(count).ok()?;
+    Some(slots)
+}
+
+#[cold]
+#[inline(never)]
+fn grow_list_and_push(values: &mut Vec<Option<Value>>, meta: &mut u8, value: Option<Value>) {
+    let old = (
+        values.capacity() * size_of::<Option<Value>>(),
+        values.as_ptr() as usize,
+    );
+    // Callers such as element_or_null immediately borrow the new slot.
+    // Complete this insertion and report any failure at the VM boundary.
+    values.push(value);
+    sync_bytes_slow(
+        meta,
+        old,
+        (
+            values.capacity() * size_of::<Option<Value>>(),
+            values.as_ptr() as usize,
+        ),
+    );
+}
+
+#[inline(always)]
+pub(super) fn push_list_tracked(
+    values: &mut Vec<Option<Value>>,
+    meta: &mut u8,
+    value: Option<Value>,
+) {
+    if values.len() < values.capacity() {
+        values.push(value);
+    } else {
+        grow_list_and_push(values, meta, value);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn sync_bytes_slow(meta: &mut u8, old: (usize, usize), new: (usize, usize)) {
+    let owner = crate::memory::resize_array(*meta >> 1, old, new);
+    *meta = (*meta & NEXT_FREE_BIT) | (owner << 1);
+}
+
 impl PhpArray {
+    #[inline(always)]
+    pub(super) fn has_next_free(&self) -> bool {
+        self.meta & NEXT_FREE_BIT != 0
+    }
+
+    #[inline(always)]
+    pub(super) fn set_has_next_free(&mut self, value: bool) {
+        if value {
+            self.meta |= NEXT_FREE_BIT;
+        } else {
+            self.meta &= !NEXT_FREE_BIT;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn meta_with(has_next_free: bool, owner: u8) -> u8 {
+        u8::from(has_next_free) | (owner << 1)
+    }
+
+    #[inline]
+    pub(super) fn release_memory(&mut self) {
+        if self.meta >= 2 {
+            crate::memory::release_array(self.meta >> 1, self.heap_bytes(), self.address());
+            self.meta &= NEXT_FREE_BIT;
+        }
+    }
+
+    #[inline]
+    pub(super) fn charge_initial(&mut self) {
+        let owner = crate::memory::charge_array(self.heap_bytes(), self.address());
+        self.meta = (self.meta & NEXT_FREE_BIT) | (owner << 1);
+    }
+
+    #[inline]
+    fn address(&self) -> usize {
+        match &self.storage {
+            Storage::List(slots) => slots.as_ptr() as usize,
+            Storage::Map(map) => map.entries.as_ptr() as usize,
+        }
+    }
+
+    fn sync_memory(&mut self, old_bytes: usize, address: usize) {
+        let new = (self.heap_bytes(), self.address());
+        sync_bytes_slow(&mut self.meta, (old_bytes, address), new);
+    }
+
+    #[inline]
+    pub(super) fn map_bytes(entries_cap: usize, index_bytes: usize) -> usize {
+        entries_cap * size_of::<storage::Entry>() + index_bytes
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -94,18 +205,28 @@ impl PhpArray {
     }
 
     pub fn with_capacity(cap: usize) -> Self {
-        Self {
-            storage: Storage::List(Vec::with_capacity(cap)),
-            ..Self::default()
-        }
+        let Some(slots) = reserve_slots(cap) else {
+            return Self::new();
+        };
+        Self::from_list_slots(slots)
     }
 
     /// Reserves entries and lookup space for an associative array.
     pub fn with_map_capacity(capacity: usize) -> Self {
-        Self {
+        if capacity > storage::SCAN_LIMIT {
+            // Include at least the entries and one hash slot per key.
+            let bytes =
+                capacity.saturating_mul(size_of::<storage::Entry>() + size_of::<storage::Slot>());
+            if crate::memory::growth_capacity(0, 0, bytes, bytes).is_none() {
+                return Self::new();
+            }
+        }
+        let mut array = Self {
             storage: Storage::Map(storage::OrderedMap::with_capacity(capacity)),
             ..Self::default()
-        }
+        };
+        array.charge_initial();
+        array
     }
 
     /// Room for `capacity` entries of which `first` is the key of the first,
@@ -144,7 +265,9 @@ impl PhpArray {
 
     /// Builds a packed list, reserving the caller's known length up front.
     pub fn from_values(values: impl IntoIterator<Item = Value>, capacity: usize) -> Self {
-        let mut slots = Vec::with_capacity(capacity);
+        let Some(mut slots) = reserve_slots(capacity) else {
+            return Self::new();
+        };
         slots.extend(values.into_iter().map(Some));
         Self::from_list_slots(slots)
     }
@@ -155,12 +278,14 @@ impl PhpArray {
         debug_assert!(slots.iter().all(Option::is_some));
         let has_next_free = !slots.is_empty();
         let next_free = slots.len() as i64;
-        Self {
+        let mut array = Self {
             storage: Storage::List(slots),
             next_free,
-            has_next_free,
+            meta: Self::meta_with(has_next_free, 0),
             ..Self::default()
-        }
+        };
+        array.charge_initial();
+        array
     }
 
     /// Builds a fresh array with consecutive integer keys, starting at `start`.
@@ -171,8 +296,8 @@ impl PhpArray {
         use storage::{Entry, OrderedMap};
 
         let count = values.len();
-        if start == 0 || count == 0 {
-            return Ok(Self::from_values(values, count));
+        if count == 0 {
+            return Ok(Self::new());
         }
         let last = i64::try_from(count - 1)
             .ok()
@@ -182,30 +307,28 @@ impl PhpArray {
                     "Cannot add element to the array as the next element is already occupied",
                 )
             })?;
-        if let Ok(base) = i32::try_from(start) {
-            let mut slots = Vec::with_capacity(count);
+        let allocation_error = || crate::OpError::error("Could not allocate array");
+        let (list_start, storage) = if let Ok(base) = i32::try_from(start) {
+            let mut slots = reserve_slots(count).ok_or_else(allocation_error)?;
             slots.extend(values.map(Some));
-            return Ok(Self {
-                storage: Storage::List(slots),
-                next_free: last.saturating_add(1),
-                list_start: base,
-                has_next_free: true,
-                ..Self::default()
-            });
-        }
-        let entries = values
-            .enumerate()
-            .map(|(offset, value)| Entry {
+            (base, Storage::List(slots))
+        } else {
+            let mut entries = reserve_slots(count).ok_or_else(allocation_error)?;
+            entries.extend(values.enumerate().map(|(offset, value)| Entry {
                 key: ArrayKey::Int(start + offset as i64),
                 value: Some(value),
-            })
-            .collect();
-        Ok(Self {
-            storage: Storage::Map(OrderedMap::new(entries)),
+            }));
+            (0, Storage::Map(OrderedMap::new(entries)))
+        };
+        let mut array = Self {
+            storage,
             next_free: last.saturating_add(1),
-            has_next_free: true,
+            list_start,
+            meta: NEXT_FREE_BIT,
             ..Self::default()
-        })
+        };
+        array.charge_initial();
+        Ok(array)
     }
 
     pub fn len(&self) -> usize {
@@ -220,11 +343,7 @@ impl PhpArray {
         match &self.storage {
             storage::Storage::List(values) => values.capacity() * size_of::<Option<Value>>(),
             storage::Storage::Map(map) => {
-                map.entries.capacity() * size_of::<storage::Entry>()
-                    + map.index.as_ref().map_or(0, |index| {
-                        size_of::<storage::Index>()
-                            + index.positions.capacity() * (size_of::<[u32; 2]>() + 1)
-                    })
+                Self::map_bytes(map.entries.capacity(), map.index_bytes())
             }
         }
     }
@@ -235,13 +354,13 @@ impl PhpArray {
     /// The key `$a[]` would use next; see the field `next_free`.
     #[inline(always)]
     pub fn next_free_index(&self) -> Option<i64> {
-        self.has_next_free.then_some(self.next_free)
+        self.has_next_free().then_some(self.next_free)
     }
 
     #[inline(always)]
     pub(super) fn set_next_free(&mut self, value: i64) {
         self.next_free = value;
-        self.has_next_free = true;
+        self.set_has_next_free(true);
     }
 
     /// `array_is_list`: keys 0, 1, 2, ... in order. A list with holes is not

@@ -927,6 +927,9 @@ impl Vm {
                 arguments,
             );
         }
+        if self.call_stack.memory.is_exceeded() {
+            return Err(self.memory_native_error(name, arguments));
+        }
         if matches!(&error, NativeError::Unwind(unwind) if unwind.0.is::<PropertyViewRequest>()) {
             Ok(Some(BatchExit::NativeView(destination, Box::new(error))))
         } else {

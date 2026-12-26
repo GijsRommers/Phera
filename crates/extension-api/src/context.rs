@@ -154,6 +154,19 @@ pub trait Context: NativeEnv {
         0
     }
 
+    /// Tracked live memory bytes for the current request (`memory_get_usage(false)`).
+    fn memory_usage(&self) -> i64 {
+        0
+    }
+
+    /// Peak tracked live memory bytes for the current request (`memory_get_peak_usage(false)`).
+    fn memory_peak_usage(&self) -> i64 {
+        0
+    }
+
+    /// Resets the tracked peak memory mark for the current request (`memory_reset_peak_usage()`).
+    fn reset_memory_peak(&mut self) {}
+
     /// Finish the HTTP response while the PHP request keeps running.
     fn finish_response(&mut self, _function: &'static str) -> LocalFuture<'_, NativeResult> {
         Box::pin(async { Ok(Value::Bool(false)) })

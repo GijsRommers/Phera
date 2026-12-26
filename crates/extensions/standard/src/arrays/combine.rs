@@ -47,7 +47,13 @@ const ARRAY_MERGE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_merge(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
-    Ok(Value::Array(PhpArray::merged(arrays(arguments))))
+    let merged = PhpArray::merged(arrays(arguments));
+    if merged.is_empty() && phera_extension_api::value::memory::is_exceeded() {
+        return Err(phera_extension_api::NativeError::error(
+            "Could not allocate array",
+        ));
+    }
+    Ok(Value::Array(merged))
 }
 
 /// The checked array arguments.

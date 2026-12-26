@@ -54,6 +54,7 @@ pub(crate) struct Buffers {
     stack: Vec<Buffer>,
     running: Option<Running>,
     pub(crate) pending: Option<usize>,
+    pub(crate) memory_exceeded: bool,
     lock_broken: bool,
     finalizing: bool,
 }
@@ -66,6 +67,7 @@ struct Buffer {
     name: String,
     callback: Option<Callee>,
     bytes: Vec<u8>,
+    owner: u64,
     chunk: usize,
     capacity: usize,
     settings: i64,
@@ -75,12 +77,21 @@ struct Buffer {
     produced_output: bool,
 }
 
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        if self.owner != 0 {
+            phera_value::memory::release_for(self.owner, self.bytes.capacity());
+        }
+    }
+}
+
 impl Buffer {
     fn new(name: String, callback: Option<Callee>, chunk: usize, flags: i64) -> Self {
         Self {
             name,
             callback,
             bytes: Vec::new(),
+            owner: 0,
             chunk,
             capacity: aligned_capacity(chunk),
             settings: i64::from(flags as i32 & !0xf00f),
@@ -91,7 +102,14 @@ impl Buffer {
         }
     }
 
-    fn append(&mut self, bytes: &[u8]) {
+    /// Once the bytes leave the buffer, a subsequent append starts a new allocation.
+    fn take_bytes(&mut self) -> Vec<u8> {
+        let bytes = std::mem::take(&mut self.bytes);
+        phera_value::memory::release_for(std::mem::take(&mut self.owner), bytes.capacity());
+        bytes
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> bool {
         let available = self.capacity.saturating_sub(self.bytes.len());
         if bytes.len() >= available {
             let needed = bytes.len() - available;
@@ -99,7 +117,22 @@ impl Buffer {
                 .capacity
                 .saturating_add(aligned_capacity(self.chunk).max(aligned_capacity(needed)));
         }
+        if bytes.len() > self.bytes.capacity() - self.bytes.len() {
+            self.append_slow(bytes)
+        } else {
+            self.bytes.extend_from_slice(bytes);
+            true
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn append_slow(&mut self, bytes: &[u8]) -> bool {
+        if !phera_value::memory::reserve_bytes(&mut self.bytes, &mut self.owner, bytes.len()) {
+            return false;
+        }
         self.bytes.extend_from_slice(bytes);
+        true
     }
 
     fn status(&self, level: usize) -> Value {
@@ -157,7 +190,9 @@ impl Buffers {
             && !buffer.disabled
         {
             buffer.produced_output = true;
-            buffer.append(bytes);
+            if !buffer.append(bytes) {
+                self.memory_exceeded = true;
+            }
             return true;
         }
         let Some((index, buffer)) = self
@@ -175,7 +210,9 @@ impl Buffers {
         if self.running.is_some() {
             buffer.produced_output = true;
         }
-        buffer.append(bytes);
+        if !buffer.append(bytes) {
+            self.memory_exceeded = true;
+        }
         if buffer.chunk > 0 && buffer.bytes.len() >= buffer.chunk {
             self.pending = Some(index);
         }
@@ -204,6 +241,7 @@ impl crate::snapshot::ForkCopy for Buffers {
                     name: buffer.name.clone(),
                     callback: buffer.callback.fork_copy(fork),
                     bytes: Vec::new(),
+                    owner: 0,
                     chunk: buffer.chunk,
                     capacity: buffer.capacity,
                     settings: buffer.settings,
@@ -215,6 +253,7 @@ impl crate::snapshot::ForkCopy for Buffers {
                 .collect(),
             running: None,
             pending: None,
+            memory_exceeded: false,
             lock_broken: self.lock_broken,
             finalizing: false,
         }

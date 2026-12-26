@@ -232,6 +232,8 @@ impl super::PhpArray {
         let Storage::List(values) = &mut self.storage else {
             unreachable!("only lists need promotion");
         };
+        let address = values.as_ptr() as usize;
+        let old_bytes = values.capacity() * std::mem::size_of::<Option<Value>>();
         let start = std::mem::take(&mut self.list_start);
         let mut entries = if values.is_empty() {
             Vec::with_capacity(SCAN_LIMIT)
@@ -253,10 +255,19 @@ impl super::PhpArray {
             value: Some(value),
         });
         self.storage = Storage::Map(OrderedMap::new(entries));
+        self.sync_memory(old_bytes, address);
     }
 }
 
 impl OrderedMap {
+    #[inline(always)]
+    pub fn index_bytes(&self) -> usize {
+        match &self.index {
+            None => 0,
+            Some(index) => size_of::<Index>() + index.positions.allocation_size(),
+        }
+    }
+
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             entries: Vec::with_capacity(capacity),

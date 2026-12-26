@@ -292,6 +292,7 @@ impl Vm {
         if matches!(exit, BatchExit::Yield) || *work >= YIELD_AFTER_STEPS {
             *work = 0;
             self.check_execution_time()?;
+            self.check_memory_limit()?;
             if matches!(exit, BatchExit::Yield)
                 && self
                     .code
@@ -395,12 +396,18 @@ impl Vm {
             *work = machine.work;
             self.executed_instructions += machine.executed;
             let pending_error = machine.pending_error.take();
+            // Catch a failed allocation before committing queued output or
+            // handing control to a handler, even in a short final batch.
+            if phera_value::memory::is_exceeded() {
+                return Err(self.memory_error());
+            }
             if self
                 .fast_stack
                 .as_deref()
                 .is_some_and(|fast_stack| !fast_stack.scratch.echo.is_empty())
             {
                 self.write_fast_echo();
+                self.check_buffer_limit()?;
             }
             let instruction = match exit {
                 LoopExit::Slow(instruction) => instruction,
