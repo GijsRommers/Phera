@@ -62,6 +62,43 @@ fn keywords_after_member_access_and_ampersand_lookahead() {
 }
 
 #[test]
+fn operator_prefixes_at_end_of_file() {
+    check(
+        b"<?php ??=???-",
+        &[
+            (OpenTag, b"<?php "),
+            (NullCoalesceAssign, b"??="),
+            (NullCoalesce, b"??"),
+            (Question, b"?"),
+            (Minus, b"-"),
+        ],
+    );
+}
+
+#[test]
+fn interpolated_offsets_consume_one_punctuation_byte_at_a_time() {
+    check(
+        br#"<?php "$a[??=&&===]""#,
+        &[
+            (OpenTag, b"<?php "),
+            (DoubleQuote, b"\""),
+            (Variable, b"$a"),
+            (LeftBracket, b"["),
+            (Question, b"?"),
+            (Question, b"?"),
+            (Assign, b"="),
+            (OffsetAmpersand, b"&"),
+            (OffsetAmpersand, b"&"),
+            (Assign, b"="),
+            (Assign, b"="),
+            (Assign, b"="),
+            (RightBracket, b"]"),
+            (DoubleQuote, b"\""),
+        ],
+    );
+}
+
+#[test]
 fn malformed_and_deprecated_source_still_has_tokens() {
     check(
         b"<?php `echo ${value}`; (real) 0; \"unterminated",

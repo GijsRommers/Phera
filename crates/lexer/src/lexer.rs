@@ -21,76 +21,77 @@ use phera_source::Span;
 
 use crate::{LexError, LexErrorKind, Token, TokenKind};
 
-/// Operators and punctuation, longest first so that `===` wins over `==`.
-const OPERATORS: &[(&str, TokenKind)] = {
+/// Match only the leading bytes. Longer operators must precede their prefixes.
+fn operator(source: &[u8]) -> Option<(TokenKind, usize)> {
     use TokenKind::*;
 
-    &[
-        ("<=>", Spaceship),
-        ("**=", PowerAssign),
-        ("...", Ellipsis),
-        ("<<=", ShiftLeftAssign),
-        (">>=", ShiftRightAssign),
-        ("===", Identical),
-        ("!==", NotIdentical),
-        ("??=", NullCoalesceAssign),
-        ("?->", NullsafeArrow),
-        ("++", Increment),
-        ("--", Decrement),
-        ("->", Arrow),
-        ("=>", FatArrow),
-        ("::", DoubleColon),
-        ("??", NullCoalesce),
-        ("==", Equal),
-        ("!=", NotEqual),
-        ("<>", NotEqual),
-        ("<=", LessEqual),
-        (">=", GreaterEqual),
-        ("&&", LogicalAnd),
-        ("||", LogicalOr),
-        ("<<", ShiftLeft),
-        (">>", ShiftRight),
-        ("**", Power),
-        ("+=", PlusAssign),
-        ("-=", MinusAssign),
-        ("*=", StarAssign),
-        ("/=", SlashAssign),
-        (".=", DotAssign),
-        ("%=", PercentAssign),
-        ("&=", AmpersandAssign),
-        ("|=", PipeAssign),
-        ("^=", CaretAssign),
-        ("|>", PipeForward),
-        ("#[", AttributeStart),
-        ("+", Plus),
-        ("-", Minus),
-        ("*", Star),
-        ("/", Slash),
-        ("%", Percent),
-        (".", Dot),
-        ("=", Assign),
-        ("!", Not),
-        ("<", Less),
-        (">", Greater),
-        ("&", Ampersand),
-        ("|", Pipe),
-        ("^", Caret),
-        ("~", Tilde),
-        ("?", Question),
-        ("@", At),
-        ("$", Dollar),
-        ("\\", Backslash),
-        (":", Colon),
-        (";", Semicolon),
-        (",", Comma),
-        ("(", LeftParen),
-        (")", RightParen),
-        ("{", LeftBrace),
-        ("}", RightBrace),
-        ("[", LeftBracket),
-        ("]", RightBracket),
-    ]
-};
+    Some(match source {
+        [b'<', b'=', b'>', ..] => (Spaceship, 3),
+        [b'*', b'*', b'=', ..] => (PowerAssign, 3),
+        [b'.', b'.', b'.', ..] => (Ellipsis, 3),
+        [b'<', b'<', b'=', ..] => (ShiftLeftAssign, 3),
+        [b'>', b'>', b'=', ..] => (ShiftRightAssign, 3),
+        [b'=', b'=', b'=', ..] => (Identical, 3),
+        [b'!', b'=', b'=', ..] => (NotIdentical, 3),
+        [b'?', b'?', b'=', ..] => (NullCoalesceAssign, 3),
+        [b'?', b'-', b'>', ..] => (NullsafeArrow, 3),
+        [b'+', b'+', ..] => (Increment, 2),
+        [b'-', b'-', ..] => (Decrement, 2),
+        [b'-', b'>', ..] => (Arrow, 2),
+        [b'=', b'>', ..] => (FatArrow, 2),
+        [b':', b':', ..] => (DoubleColon, 2),
+        [b'?', b'?', ..] => (NullCoalesce, 2),
+        [b'=', b'=', ..] => (Equal, 2),
+        [b'!', b'=', ..] => (NotEqual, 2),
+        [b'<', b'>', ..] => (NotEqual, 2),
+        [b'<', b'=', ..] => (LessEqual, 2),
+        [b'>', b'=', ..] => (GreaterEqual, 2),
+        [b'&', b'&', ..] => (LogicalAnd, 2),
+        [b'|', b'|', ..] => (LogicalOr, 2),
+        [b'<', b'<', ..] => (ShiftLeft, 2),
+        [b'>', b'>', ..] => (ShiftRight, 2),
+        [b'*', b'*', ..] => (Power, 2),
+        [b'+', b'=', ..] => (PlusAssign, 2),
+        [b'-', b'=', ..] => (MinusAssign, 2),
+        [b'*', b'=', ..] => (StarAssign, 2),
+        [b'/', b'=', ..] => (SlashAssign, 2),
+        [b'.', b'=', ..] => (DotAssign, 2),
+        [b'%', b'=', ..] => (PercentAssign, 2),
+        [b'&', b'=', ..] => (AmpersandAssign, 2),
+        [b'|', b'=', ..] => (PipeAssign, 2),
+        [b'^', b'=', ..] => (CaretAssign, 2),
+        [b'|', b'>', ..] => (PipeForward, 2),
+        [b'#', b'[', ..] => (AttributeStart, 2),
+        [b'+', ..] => (Plus, 1),
+        [b'-', ..] => (Minus, 1),
+        [b'*', ..] => (Star, 1),
+        [b'/', ..] => (Slash, 1),
+        [b'%', ..] => (Percent, 1),
+        [b'.', ..] => (Dot, 1),
+        [b'=', ..] => (Assign, 1),
+        [b'!', ..] => (Not, 1),
+        [b'<', ..] => (Less, 1),
+        [b'>', ..] => (Greater, 1),
+        [b'&', ..] => (Ampersand, 1),
+        [b'|', ..] => (Pipe, 1),
+        [b'^', ..] => (Caret, 1),
+        [b'~', ..] => (Tilde, 1),
+        [b'?', ..] => (Question, 1),
+        [b'@', ..] => (At, 1),
+        [b'$', ..] => (Dollar, 1),
+        [b'\\', ..] => (Backslash, 1),
+        [b':', ..] => (Colon, 1),
+        [b';', ..] => (Semicolon, 1),
+        [b',', ..] => (Comma, 1),
+        [b'(', ..] => (LeftParen, 1),
+        [b')', ..] => (RightParen, 1),
+        [b'{', ..] => (LeftBrace, 1),
+        [b'}', ..] => (RightBrace, 1),
+        [b'[', ..] => (LeftBracket, 1),
+        [b']', ..] => (RightBracket, 1),
+        _ => return None,
+    })
+}
 
 /// What the lexer is currently inside of; see the module docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,10 +442,8 @@ impl<'src> Lexer<'src> {
             self.advance();
             self.begin(Mode::Backquotes);
             TokenKind::Backquote
-        } else if let Some(&(operator, kind)) =
-            OPERATORS.iter().find(|(op, _)| self.starts_with(op))
-        {
-            self.position += operator.len();
+        } else if let Some((kind, length)) = operator(&self.source[start..]) {
+            self.position += length;
             if self.tokenizer && kind == TokenKind::Ampersand {
                 self.ampersand_kind()
             } else {
@@ -888,7 +887,7 @@ impl<'src> Lexer<'src> {
             }
             _ if self.tokenizer => {
                 self.advance();
-                superfluous_offset_kind(c)
+                superfluous_offset_kind(self.source[start])
             }
             _ => {
                 self.advance();
@@ -1180,20 +1179,13 @@ impl<'src> Lexer<'src> {
     }
 }
 
-fn superfluous_offset_kind(c: char) -> TokenKind {
-    match c {
-        '"' => TokenKind::DoubleQuote,
-        '`' => TokenKind::Backquote,
-        _ => OPERATORS
-            .iter()
-            .find(|(op, _)| op.len() == 1 && op.starts_with(c))
-            .map_or(TokenKind::BadCharacter, |&(_, kind)| {
-                if kind == TokenKind::Ampersand {
-                    TokenKind::OffsetAmpersand
-                } else {
-                    kind
-                }
-            }),
+/// Inside an interpolated offset PHP consumes punctuation one byte at a time.
+fn superfluous_offset_kind(byte: u8) -> TokenKind {
+    match byte {
+        b'"' => TokenKind::DoubleQuote,
+        b'`' => TokenKind::Backquote,
+        b'&' => TokenKind::OffsetAmpersand,
+        _ => operator(&[byte]).map_or(TokenKind::BadCharacter, |(kind, _)| kind),
     }
 }
 
