@@ -92,11 +92,21 @@ fn key(offset: Value, append: bool) -> Result<Rc<Object>, NativeError> {
     }
 }
 
+// The attachment on the key is the entry. A lookup needs only the map's
+// identity, never its insertion order or the cursor state.
+fn lookup(map: &Object, key: &Object) -> Option<Value> {
+    key.read_attachment(map.identity(), |entry| entry.value.deref().duplicate())
+}
+
+fn contains(map: &Object, key: &Object) -> bool {
+    // PHP tests the stored slot itself. A reference to null is still present.
+    key.read_attachment(map.identity(), |entry| !matches!(entry.value, Value::Null))
+        .unwrap_or(false)
+}
+
 fn get(_: &mut dyn Context, map: &Object, offset: Value) -> NativeResult {
     let key = key(offset, false)?;
-    read_state(map, |state: &Map| state.get(&key))?
-        .map(|value| value.deref().clone())
-        .ok_or_else(|| missing_key(&key))
+    lookup(map, &key).ok_or_else(|| missing_key(&key))
 }
 
 fn missing_key(key: &Object) -> NativeError {
@@ -109,11 +119,7 @@ fn missing_key(key: &Object) -> NativeError {
 
 fn exists(_: &mut dyn Context, map: &Object, offset: Value) -> Result<bool, NativeError> {
     let key = key(offset, false)?;
-    read_state(map, |state: &Map| {
-        state
-            .get(&key)
-            .is_some_and(|value| !value.deref().is_null())
-    })
+    Ok(contains(map, &key))
 }
 
 fn set(_: &mut dyn Context, map: &Object, offset: Value, value: Value) -> Result<(), NativeError> {
@@ -145,8 +151,7 @@ const DIRECT: DirectDimensions = DirectDimensions {
         let Value::Object(key) = offset else {
             return None;
         };
-        let value = read_state(map, |state: &Map| state.get(key)).ok()??;
-        Some(value.deref().clone())
+        lookup(map, key)
     },
     write: |map, offset, value| {
         let Value::Object(key) = offset else {
@@ -164,10 +169,7 @@ const DIRECT: DirectDimensions = DirectDimensions {
         let Value::Object(key) = offset else {
             return None;
         };
-        read_state(map, |state: &Map| {
-            state.get(key).is_some_and(|value| !value.deref().is_null())
-        })
-        .ok()
+        Some(contains(map, key))
     }),
     unset: Some(|map, offset| {
         let Value::Object(key) = offset else {

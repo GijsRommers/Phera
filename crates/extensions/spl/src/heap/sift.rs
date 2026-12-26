@@ -22,7 +22,7 @@ enum Sift {
 }
 
 impl Sift {
-    fn pair(&mut self, length: usize) -> Option<(usize, usize)> {
+    fn pair(&self, length: usize) -> Option<(usize, usize)> {
         match *self {
             Self::Up(position) if position != 0 => Some(((position - 1) / 2, position)),
             Self::ChooseChild(root) => {
@@ -31,12 +31,10 @@ impl Sift {
                     return None;
                 }
                 let right = left + 1;
-                if right < length {
-                    Some((right, left))
-                } else {
-                    *self = Self::Descend { root, child: left };
-                    Some((root, left))
-                }
+                // PHP still compares the old bottom against the left child
+                // when the right slot is the one just removed. That bottom
+                // travels at the root of our current subtree.
+                Some((if right < length { right } else { root }, left))
             }
             Self::Descend { root, child } => Some((root, child)),
             _ => None,
@@ -66,7 +64,7 @@ impl Sift {
                 swap(items)?;
                 Self::Up(left)
             }
-            Self::Descend { .. } if ordering.is_lt() => {
+            Self::Descend { .. } if left != right && ordering.is_lt() => {
                 swap(items)?;
                 Self::ChooseChild(right)
             }
@@ -86,14 +84,22 @@ impl Change {
         let change = match self {
             Self::Insert(entry) => {
                 let position = heap.items.len();
-                heap.non_integer_weights += usize::from(!matches!(entry.weight(), Value::Int(_)));
+                match entry.weight() {
+                    Value::Int(_) => {}
+                    Value::String(_) | Value::InternedStr(_) => heap.string_weights += 1,
+                    _ => heap.other_weights += 1,
+                }
                 heap.items.push(entry);
                 (Sift::Up(position), None)
             }
             Self::Remove if heap.items.is_empty() => return Ok((Sift::Complete, None)),
             Self::Remove => {
                 let removed = heap.items.swap_remove(0);
-                heap.non_integer_weights -= usize::from(!matches!(removed.weight(), Value::Int(_)));
+                match removed.weight() {
+                    Value::Int(_) => {}
+                    Value::String(_) | Value::InternedStr(_) => heap.string_weights -= 1,
+                    _ => heap.other_weights -= 1,
+                }
                 (Sift::ChooseChild(0), Some(removed))
             }
         };
@@ -184,31 +190,57 @@ fn sift_native<E>(
     Ok(())
 }
 
-pub(super) fn apply_integers(heap: &mut Heap, change: Change) -> Option<Option<Entry>> {
-    if heap.non_integer_weights != 0
-        || matches!(&change, Change::Insert(entry) if !matches!(entry.weight(), Value::Int(_)))
-    {
+pub(super) fn direct_weight(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int(_) | Value::String(_) | Value::InternedStr(_)
+    )
+}
+
+pub(super) fn apply_direct(
+    heap: &mut Heap,
+    change: Change,
+    reverse: bool,
+) -> Option<Option<Entry>> {
+    // insert_direct checks the raw tag before copying an argument. Decline
+    // before changing a heap that already contains any other kind of weight.
+    debug_assert!(!matches!(&change, Change::Insert(entry) if !direct_weight(entry.weight())));
+    if heap.other_weights != 0 {
         return None;
     }
     let (sift, removed) = change.begin(heap).ok()?;
-    let Ok(()) = sift_native(&mut heap.items, sift, |left, right| {
-        let (Value::Int(left), Value::Int(right)) = (left, right) else {
-            unreachable!("integer heap must contain only integer weights");
-        };
-        Ok::<_, Infallible>(left.cmp(right))
-    });
+    // Choose the comparison once, outside the sift loop.
+    let Ok(()) = if heap.string_weights != 0 {
+        sift_native(&mut heap.items, sift, |a, b| {
+            let (a, b) = if reverse { (b, a) } else { (a, b) };
+            let order = match (a.as_str_bytes(), b.as_str_bytes()) {
+                (Some(a), Some(b)) => value::smart_strcmp(a, b),
+                _ => value::compare(a, b, &mut value::NoDiagnostics)
+                    .expect("integer and string comparisons are infallible"),
+            };
+            Ok::<_, Infallible>(order.cmp(&0))
+        })
+    } else if reverse {
+        sift_native(&mut heap.items, sift, |a, b| integer_compare(b, a))
+    } else {
+        sift_native(&mut heap.items, sift, integer_compare)
+    };
     finish(heap, false);
     Some(removed)
 }
 
-pub(super) async fn apply(
+fn integer_compare(left: &Value, right: &Value) -> Result<Ordering, Infallible> {
+    let (Value::Int(left), Value::Int(right)) = (left, right) else {
+        unreachable!("integer heap must contain only integer weights");
+    };
+    Ok(left.cmp(right))
+}
+
+pub(super) async fn apply_user(
     context: &mut dyn Context,
     object: &Rc<Object>,
     change: Change,
 ) -> Result<Option<Entry>, NativeError> {
-    if !context.is_user_method(object, "compare") {
-        return apply_native(context, object, change);
-    }
     let (mut sift, removed) = update(object, |heap| change.begin(heap))??;
     let result = async {
         while let Some(pair) = sift.pair(read(object, |heap| heap.items.len())?) {

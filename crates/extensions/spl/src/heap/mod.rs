@@ -7,6 +7,7 @@
 //! echo $heap->extract(); // 1
 //! ```
 
+mod callbacks;
 mod operations;
 mod registration;
 mod sift;
@@ -86,7 +87,9 @@ enum Status {
 #[derive(Clone, Default)]
 struct Heap {
     items: Vec<Entry>,
-    non_integer_weights: usize,
+    // Integer weights are implicit. Only other kinds update the counts.
+    string_weights: usize,
+    other_weights: usize,
     extract: Extract,
     status: Status,
 }

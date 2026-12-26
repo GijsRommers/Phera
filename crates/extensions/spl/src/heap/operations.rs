@@ -9,10 +9,13 @@ use std::rc::Rc;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeIterator, NativeResult, Object, Value, args,
+    traversal::IteratorStep,
 };
 
 use super::{
-    Entry, Extract, PRIORITY_QUEUE, Status, read, runtime,
+    Entry, Extract, PRIORITY_QUEUE, Status,
+    callbacks::Method,
+    read, runtime,
     sift::{self, Change},
     update,
 };
@@ -28,7 +31,9 @@ pub(super) fn insert(
         let mut arguments = arguments.into_iter();
         let data = arguments.next().unwrap_or(Value::Null);
         let priority = arguments.next();
-        sift::apply(context, object, Change::Insert(Entry { data, priority })).await?;
+        Method::Insert(Entry { data, priority })
+            .apply(context, object)
+            .await?;
         Ok(Value::Bool(true))
     })
 }
@@ -41,40 +46,51 @@ pub(super) fn extract(
     Box::pin(async move {
         let object = receiver(this.as_ref())?;
         let flags = read(object, |heap| heap.projection(object))?;
-        let entry = sift::apply(context, object, Change::Remove)
+        let entry = Method::Extract
+            .apply(context, object)
             .await?
             .ok_or_else(|| runtime("Can't extract from an empty heap"))?;
         Ok(flags.project(&entry))
     })
 }
 
-pub(super) fn insert_direct(object: &Object, args: &[Option<Value>]) -> Option<Value> {
-    let [Some(data), Some(Value::Int(priority))] = args else {
-        return None;
-    };
-    if object.class.name() != PRIORITY_QUEUE {
-        return None;
+/// A subclass may provide its own comparator, even for scalar weights.
+fn native_order(object: &Object) -> Option<bool> {
+    match object.class.name() {
+        "SplMinHeap" => Some(true),
+        "SplMaxHeap" | PRIORITY_QUEUE => Some(false),
+        _ => None,
     }
+}
+
+pub(super) fn insert_direct(object: &Object, args: &[Option<Value>]) -> Option<Value> {
+    let reverse = native_order(object)?;
+    let entry = match args {
+        [Some(value)] if sift::direct_weight(value) => Entry {
+            data: value.duplicate(),
+            priority: None,
+        },
+        [Some(data), Some(priority)] if sift::direct_weight(priority) => Entry {
+            data: data.deref().duplicate(),
+            priority: Some(priority.duplicate()),
+        },
+        _ => return None,
+    };
     update(object, |heap| {
-        sift::apply_integers(
-            heap,
-            Change::Insert(Entry {
-                data: data.deref().clone(),
-                priority: Some(Value::Int(*priority)),
-            }),
-        )?;
+        sift::apply_direct(heap, Change::Insert(entry), reverse)?;
         Some(Value::Bool(true))
     })
     .ok()?
 }
 
 pub(super) fn extract_direct(object: &Object, _: &[Option<Value>]) -> Option<Value> {
-    if object.class.name() != PRIORITY_QUEUE {
-        return None;
-    }
+    let reverse = native_order(object)?;
     crate::native_state::update_present_state(object, |heap: &mut super::Heap| {
-        let entry = sift::apply_integers(heap, Change::Remove)??;
-        Some(heap.extract.project(&entry))
+        let entry = sift::apply_direct(heap, Change::Remove, reverse)??;
+        Some(match heap.extract {
+            Extract::Heap | Extract::Data if !entry.data.is_reference() => entry.data,
+            flags => flags.project(&entry),
+        })
     })
     .ok()??
 }
@@ -115,7 +131,9 @@ pub(super) fn next(
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        sift::apply(context, receiver(this.as_ref())?, Change::Remove).await?;
+        Method::Next
+            .apply(context, receiver(this.as_ref())?)
+            .await?;
         Ok(Value::Null)
     })
 }
@@ -182,29 +200,90 @@ pub(super) fn compare_min(context: &mut dyn Context, _: This<'_>, args: &[Value]
 }
 
 pub(super) fn cursor(
-    _: &mut dyn Context,
+    context: &mut dyn Context,
     object: Rc<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
-    Ok(Box::new(Cursor(object)))
+    Ok(Box::new(Cursor {
+        reverse: native_order(&object),
+        user_compare: context.is_user_method(&object, "compare"),
+        object,
+        started: false,
+    }))
 }
 
-struct Cursor(Rc<Object>);
+struct Cursor {
+    object: Rc<Object>,
+    reverse: Option<bool>,
+    user_compare: bool,
+    started: bool,
+}
 
 impl NativeIterator for Cursor {
+    fn needs_input(&self, operation: IteratorStep) -> bool {
+        self.user_compare && matches!(operation, IteratorStep::Advance)
+    }
+
+    fn read_input<'a>(
+        &'a mut self,
+        context: &'a mut dyn Context,
+        _: IteratorStep,
+    ) -> LocalFuture<'a, Result<(), NativeError>> {
+        Box::pin(async move {
+            sift::apply_user(context, &self.object, Change::Remove)
+                .await
+                .map(drop)
+        })
+    }
+
     fn rewind(&mut self, _: &mut dyn Context) -> Result<(), NativeError> {
+        self.started = false;
         Ok(())
     }
     fn advance(&mut self, context: &mut dyn Context) -> Result<(), NativeError> {
-        sift::apply_native(context, &self.0, Change::Remove).map(drop)
+        if self.user_compare {
+            // read_input already completed the removal, including callbacks.
+            return Ok(());
+        }
+        sift::apply_native(context, &self.object, Change::Remove).map(drop)
     }
     fn valid(&mut self, _: &mut dyn Context) -> Result<bool, NativeError> {
-        read(&self.0, |heap| !heap.items.is_empty())
+        read(&self.object, |heap| !heap.items.is_empty())
     }
     fn current(&mut self, _: &mut dyn Context) -> NativeResult {
-        peek(&self.0, Peek::Current)
+        self.started = true;
+        peek(&self.object, Peek::Current)
     }
     fn key(&mut self, _: &mut dyn Context) -> NativeResult {
-        current_key(&self.0)
+        current_key(&self.object)
+    }
+
+    fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
+        let reverse = self.reverse?;
+        let row = update(&self.object, |heap| {
+            // Declining must leave the top in place. In particular, let the
+            // ordinary advance remove the final entry and report exhaustion.
+            if heap.items.len() <= usize::from(self.started)
+                || !matches!(heap.status, Status::Ready)
+            {
+                return None;
+            }
+            if self.started {
+                // Dropping queue data may run a destructor before the next read.
+                if matches!(
+                    heap.items[0].data,
+                    Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_)
+                ) {
+                    return None;
+                }
+                sift::apply_direct(heap, Change::Remove, reverse)?;
+            }
+            let value = heap.extract.project(&heap.items[0]);
+            let key = with_key.then_some(Value::Int(heap.items.len() as i64 - 1));
+            Some((value, key))
+        })
+        .ok()??;
+        self.started = true;
+        Some(row)
     }
 }
 

@@ -43,11 +43,6 @@ pub(super) struct Entries {
 }
 
 impl Entries {
-    /// The value stored for `key`.
-    pub(super) fn get(&self, key: &Object) -> Option<Value> {
-        key.attachment(self.owner)
-    }
-
     /// Changes the value stored for `key` in place.
     pub(super) fn update<R>(
         &self,
