@@ -2,7 +2,7 @@
     "name": "phera/psr",
     "description": "PSR-3, PSR-7, PSR-15, PSR-17 and PSR-18 adapters for Phera's native Phera\\Http and Phera\\Log classes",
     "type": "library",
-    "license": "MIT",
+    "license": "LicenseRef-MITNC-1.0",
     "keywords": ["phera", "psr-3", "psr-7", "psr-15", "psr-17", "psr-18", "http", "log"],
     "require": {
         "php": "^8.5",

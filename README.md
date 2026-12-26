@@ -4,7 +4,7 @@
 
 ![status](https://img.shields.io/badge/status-early%20development-orange)
 ![rust](https://img.shields.io/badge/rust-2024%20edition-b7410e?logo=rust)
-![license](https://img.shields.io/badge/license-MIT-blue)
+![license](https://img.shields.io/badge/license-MITNC--1.0-blue)
 
 PHP runs a huge share of the web, but its classic execution model starts every
 request from scratch and leans on process managers to scale. Phera takes a
@@ -890,7 +890,7 @@ PHERA_PHPT_BIN="php -n -d fatal_error_backtraces=0 -d display_errors=1" make php
 
 ## 📜 License
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT + No Claude License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`), a source-available license.
 
 ---
 

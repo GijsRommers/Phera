@@ -30,7 +30,7 @@ members = [
 edition = "2024"
 version = "0.1.0"
 authors = ["Gijs Rommers <gijs.rommers@gmail.com>"]
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
 
 # Phera is written in safe Rust only. Unsafe code in dependencies is fine;
 # unsafe code in this workspace does not compile.

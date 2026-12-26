@@ -160,7 +160,7 @@ jobs:
       LABELS: |
         org.opencontainers.image.title=Phera
         org.opencontainers.image.description=A PHP 8.5 runtime, web server and toolchain written in safe Rust
-        org.opencontainers.image.licenses=MIT
+        org.opencontainers.image.licenses=LicenseRef-MITNC-1.0
         org.opencontainers.image.version=${{ needs.version.outputs.version }}
         org.opencontainers.image.revision=${{ needs.version.outputs.commit }}
     steps:
