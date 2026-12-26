@@ -1,7 +1,7 @@
 //! Per-request memory accounting and `memory_limit` enforcement in safe Rust.
 //!
 //! Each running request installs its [`BudgetSnapshot`] into a thread-local
-//! cell for the duration of a single Tokio `poll`. Concurrent async requests
+//! budget for the duration of a single Tokio `poll`. Concurrent async requests
 //! on the same worker thread swap their budgets cleanly without sharing state.
 //!
 //! Every heap allocation records a non-zero request owner (`u64` for heap
@@ -74,8 +74,59 @@ impl BudgetSnapshot {
     }
 }
 
+// Copy a snapshot at poll boundaries. Allocation and drop touch individual
+// fields in place, including the pin count for an array's tag.
+struct ActiveBudget {
+    id: Cell<u64>,
+    array_tag: Cell<u8>,
+    limit: Cell<u64>,
+    used: Cell<u64>,
+    peak: Cell<u64>,
+    exceeded: Cell<u64>,
+    pins: [Cell<usize>; OVERFLOW as usize],
+    owners: [Cell<u64>; OVERFLOW as usize],
+    free: Cell<u128>,
+}
+
 thread_local! {
-    static ACTIVE: Cell<BudgetSnapshot> = const { Cell::new(BudgetSnapshot::UNTRACKED) };
+    static ACTIVE: ActiveBudget = const { ActiveBudget::new(BudgetSnapshot::UNTRACKED) };
+}
+
+impl ActiveBudget {
+    const fn new(initial: BudgetSnapshot) -> Self {
+        Self {
+            id: Cell::new(initial.id),
+            array_tag: Cell::new(initial.array_tag),
+            limit: Cell::new(initial.limit),
+            used: Cell::new(initial.used),
+            peak: Cell::new(initial.peak),
+            exceeded: Cell::new(initial.exceeded),
+            pins: [const { Cell::new(0) }; OVERFLOW as usize],
+            owners: [const { Cell::new(0) }; OVERFLOW as usize],
+            // Zero is untracked. Tags 1 through 126 are initially free.
+            free: Cell::new((1_u128 << OVERFLOW) - 2),
+        }
+    }
+
+    fn snapshot(&self) -> BudgetSnapshot {
+        BudgetSnapshot {
+            id: self.id.get(),
+            array_tag: self.array_tag.get(),
+            limit: self.limit.get(),
+            used: self.used.get(),
+            peak: self.peak.get(),
+            exceeded: self.exceeded.get(),
+        }
+    }
+
+    fn install(&self, snapshot: BudgetSnapshot) {
+        self.id.set(snapshot.id);
+        self.array_tag.set(snapshot.array_tag);
+        self.limit.set(snapshot.limit);
+        self.used.set(snapshot.used);
+        self.peak.set(snapshot.peak);
+        self.exceeded.set(snapshot.exceeded);
+    }
 }
 
 /// Restores the previous thread-local budget and saves the updated one back
@@ -89,11 +140,14 @@ impl ActiveGuard {
     #[inline]
     pub fn enter(state: Rc<Cell<BudgetSnapshot>>) -> Self {
         let mut current = state.get();
-        let previous = ACTIVE.get();
-        if previous.id != current.id {
-            current.array_tag = acquire_tag(current.id, current.array_tag);
-            ACTIVE.set(current);
-        }
+        let previous = ACTIVE.with(|b| {
+            let previous = b.snapshot();
+            if previous.id != current.id {
+                current.array_tag = b.acquire_tag(current.id, current.array_tag);
+                b.install(current);
+            }
+            previous
+        });
         Self { state, previous }
     }
 }
@@ -103,9 +157,11 @@ impl Drop for ActiveGuard {
     fn drop(&mut self) {
         // Re-entering the same request must not roll back its allocations.
         if self.previous.id != self.state.get().id {
-            let updated = ACTIVE.replace(self.previous);
-            unpin_tag(updated.array_tag);
-            self.state.set(updated);
+            ACTIVE.with(|b| {
+                self.state.set(b.snapshot());
+                b.unpin_tag(b.array_tag.get());
+                b.install(self.previous);
+            });
         }
     }
 }
@@ -113,12 +169,16 @@ impl Drop for ActiveGuard {
 /// Keep the inactive copy in sync on configuration changes. During a poll
 /// allocations update only the thread-local copy.
 fn update(state: &Cell<BudgetSnapshot>, change: impl FnOnce(&mut BudgetSnapshot)) {
-    let mut snapshot = current_for(state);
-    change(&mut snapshot);
-    state.set(snapshot);
-    if snapshot.id != 0 && snapshot.id == active_id() {
-        ACTIVE.set(snapshot);
-    }
+    ACTIVE.with(|b| {
+        let stored = state.get();
+        let active = stored.id != 0 && b.id.get() == stored.id;
+        let mut snapshot = if active { b.snapshot() } else { stored };
+        change(&mut snapshot);
+        state.set(snapshot);
+        if active {
+            b.install(snapshot);
+        }
+    });
 }
 
 pub fn set_limit(state: &Cell<BudgetSnapshot>, limit: u64) {
@@ -132,13 +192,14 @@ pub fn set_limit(state: &Cell<BudgetSnapshot>, limit: u64) {
 
 #[inline]
 pub fn current_for(state: &Cell<BudgetSnapshot>) -> BudgetSnapshot {
-    let active = ACTIVE.get();
     let stored = state.get();
-    if active.id != 0 && active.id == stored.id {
-        active
-    } else {
-        stored
-    }
+    ACTIVE.with(|b| {
+        if stored.id != 0 && b.id.get() == stored.id {
+            b.snapshot()
+        } else {
+            stored
+        }
+    })
 }
 
 pub fn clear_exceeded_for(state: &Cell<BudgetSnapshot>) {
@@ -160,67 +221,78 @@ pub fn note_peak_for(state: &Cell<BudgetSnapshot>, total: u64) {
 /// Returns the non-zero active request id, or `0` if untracked.
 #[inline(always)]
 pub fn active_id() -> u64 {
-    ACTIVE.get().id
+    ACTIVE.with(|b| b.id.get())
 }
 
 /// Returns whether the active request has exceeded `memory_limit`.
 #[inline(always)]
 pub fn is_exceeded() -> bool {
-    ACTIVE.get().exceeded != 0
+    ACTIVE.with(|b| b.exceeded.get()) != 0
 }
 
 /// Returns the failed allocation size if the active request exceeded its limit.
 #[inline(always)]
 pub fn exceeded_alloc() -> Option<u64> {
-    let alloc = ACTIVE.get().exceeded;
+    let alloc = ACTIVE.with(|b| b.exceeded.get());
     (alloc != 0).then_some(alloc)
 }
 
 /// Returns the active request's current tracked usage in bytes.
 #[inline]
 pub fn active_used() -> u64 {
-    ACTIVE.get().used
+    ACTIVE.with(|b| b.used.get())
 }
 
-impl BudgetSnapshot {
-    #[inline]
-    fn fail(&mut self, bytes: u64) {
-        if self.exceeded == 0 {
-            self.exceeded = bytes.max(1);
+impl ActiveBudget {
+    #[cold]
+    fn fail(&self, bytes: u64) {
+        if self.exceeded.get() == 0 {
+            self.exceeded.set(bytes.max(1));
         }
     }
 
     #[inline]
-    fn add(&mut self, bytes: u64) {
-        self.used = self.used.saturating_add(bytes);
-        self.peak = self.peak.max(self.used);
-        if self.used > self.limit {
+    fn add(&self, bytes: u64) {
+        let used = self.used.get().saturating_add(bytes);
+        self.used.set(used);
+        if used > self.peak.get() {
+            self.peak.set(used);
+        }
+        // Unlimited requests still expose usage and can enable a limit.
+        // No used count can exceed the u64::MAX sentinel.
+        if used > self.limit.get() {
             self.fail(bytes);
         }
     }
 
     #[inline]
-    fn resize(&mut self, owned: bool, old: usize, new: usize) {
+    fn release(&self, bytes: usize) {
+        self.used.set(self.used.get().saturating_sub(bytes as u64));
+    }
+
+    #[inline]
+    fn resize(&self, owned: bool, old: usize, new: usize) {
         let old = if owned { old } else { 0 };
         if new > old {
             self.add((new - old) as u64);
         } else {
-            self.used = self.used.saturating_sub((old - new) as u64);
+            self.release(old - new);
         }
     }
 }
 
-/// Even unlimited requests need the live count for memory_get_usage and
-/// a subsequent ini_set. Their limit comparison never needs a special case.
 #[inline]
 pub(crate) fn charge(bytes: usize) -> u64 {
-    let mut b = ACTIVE.get();
-    if b.id == 0 || bytes == 0 {
+    if bytes == 0 {
         return 0;
     }
-    b.add(bytes as u64);
-    ACTIVE.set(b);
-    b.id
+    ACTIVE.with(|b| {
+        let id = b.id.get();
+        if id != 0 {
+            b.add(bytes as u64);
+        }
+        id
+    })
 }
 
 #[cfg(test)]
@@ -238,21 +310,22 @@ pub(crate) fn growth_capacity(
     needed: usize,
     preferred: usize,
 ) -> Option<usize> {
-    let mut b = ACTIVE.get();
-    if b.limit == u64::MAX {
-        return Some(preferred);
-    }
-    let credit = if owner == b.id { old } else { 0 };
-    let available = b.limit.saturating_sub(b.used.saturating_sub(credit as u64));
-    if preferred as u64 <= available {
-        Some(preferred)
-    } else if needed as u64 <= available {
-        Some(needed)
-    } else {
-        b.fail(needed.saturating_sub(credit) as u64);
-        ACTIVE.set(b);
-        None
-    }
+    ACTIVE.with(|b| {
+        let limit = b.limit.get();
+        if limit == u64::MAX {
+            return Some(preferred);
+        }
+        let credit = if owner == b.id.get() { old } else { 0 };
+        let available = limit.saturating_sub(b.used.get().saturating_sub(credit as u64));
+        if preferred as u64 <= available {
+            Some(preferred)
+        } else if needed as u64 <= available {
+            Some(needed)
+        } else {
+            b.fail(needed.saturating_sub(credit) as u64);
+            None
+        }
+    })
 }
 
 /// Called only when a string or output buffer has exhausted its capacity.
@@ -266,21 +339,24 @@ pub fn reserve_bytes(data: &mut Vec<u8>, owner: &mut u64, extra: usize) -> bool 
     if data.try_reserve_exact(target - data.len()).is_err() {
         return false;
     }
-    let mut b = ACTIVE.get();
-    if b.id != 0 {
-        b.resize(*owner == b.id, old, data.capacity());
-        *owner = b.id;
-        ACTIVE.set(b);
-    }
+    ACTIVE.with(|b| {
+        let id = b.id.get();
+        if id != 0 {
+            b.resize(*owner == id, old, data.capacity());
+            *owner = id;
+        }
+    });
     true
 }
 
 #[inline]
 pub fn release_for(owner: u64, bytes: usize) {
-    if owner != 0 && bytes != 0 && active_id() == owner {
-        let mut b = ACTIVE.get();
-        b.used = b.used.saturating_sub(bytes as u64);
-        ACTIVE.set(b);
+    if owner != 0 && bytes != 0 {
+        ACTIVE.with(|b| {
+            if b.id.get() == owner {
+                b.release(bytes);
+            }
+        });
     }
 }
 
@@ -294,13 +370,14 @@ pub struct CapacityCharge {
 
 impl CapacityCharge {
     pub fn resize(&mut self, bytes: usize) {
-        let mut b = ACTIVE.get();
-        if b.id != 0 {
-            b.resize(self.owner == b.id, self.bytes, bytes);
-            self.owner = b.id;
-            self.bytes = bytes;
-            ACTIVE.set(b);
-        }
+        ACTIVE.with(|b| {
+            let id = b.id.get();
+            if id != 0 {
+                b.resize(self.owner == id, self.bytes, bytes);
+                self.owner = id;
+                self.bytes = bytes;
+            }
+        });
     }
 }
 
@@ -316,100 +393,110 @@ impl Drop for CapacityCharge {
 // workers need the overflow table, keyed by the backing allocation.
 const OVERFLOW: u8 = 127;
 thread_local! {
-    static TAGS: [Cell<(u64, usize)>; 127] = const { [const { Cell::new((0, 0)) }; 127] };
-    static FREE: Cell<u128> = const { Cell::new((1_u128 << 127) - 2) };
     static EXTRA: RefCell<HashMap<usize, u64>> = RefCell::default();
 }
 
-fn acquire_tag(id: u64, previous: u8) -> u8 {
-    if id == 0 || previous == OVERFLOW {
-        return previous;
-    }
-    TAGS.with(|slots| {
-        let slot = &slots[previous as usize];
-        let (owner, count) = slot.get();
-        if owner == id && count != 0 {
-            slot.set((id, count + 1));
+impl ActiveBudget {
+    fn acquire_tag(&self, id: u64, previous: u8) -> u8 {
+        if id == 0 || previous == OVERFLOW {
             return previous;
         }
-        let free = FREE.get();
+        let pins = &self.pins[previous as usize];
+        if self.owners[previous as usize].get() == id && pins.get() != 0 {
+            pins.set(pins.get() + 1);
+            return previous;
+        }
+        let free = self.free.get();
         if free == 0 {
             return OVERFLOW;
         }
         let tag = free.trailing_zeros() as u8;
-        FREE.set(free & (free - 1));
-        slots[tag as usize].set((id, 1));
+        self.free.set(free & (free - 1));
+        self.owners[tag as usize].set(id);
+        self.pins[tag as usize].set(1);
         tag
-    })
+    }
+
+    #[inline]
+    fn unpin_tag(&self, tag: u8) {
+        if tag != 0 && tag != OVERFLOW {
+            let pins = &self.pins[tag as usize];
+            let count = pins.get() - 1;
+            pins.set(count);
+            if count == 0 {
+                self.free.set(self.free.get() | (1_u128 << tag));
+            }
+        }
+    }
+
+    #[inline]
+    fn charge_array(&self, bytes: usize, address: usize) -> u8 {
+        let tag = self.array_tag.get();
+        if tag == 0 || bytes == 0 {
+            return 0;
+        }
+        self.add(bytes as u64);
+        if tag == OVERFLOW {
+            track_overflow(address, self.id.get());
+        } else {
+            let pins = &self.pins[tag as usize];
+            pins.set(pins.get() + 1);
+        }
+        tag
+    }
+
+    #[inline]
+    fn release_array(&self, tag: u8, bytes: usize, address: usize) {
+        let owned = if tag == OVERFLOW {
+            release_overflow(address, self.id.get())
+        } else {
+            self.unpin_tag(tag);
+            tag != 0 && tag == self.array_tag.get()
+        };
+        if owned {
+            self.release(bytes);
+        }
+    }
 }
 
-#[inline]
-fn unpin_tag(tag: u8) {
-    if tag != 0 && tag != OVERFLOW {
-        TAGS.with(|slots| {
-            let slot = &slots[tag as usize];
-            let (id, count) = slot.get();
-            slot.set((id, count - 1));
-            if count == 1 {
-                FREE.set(FREE.get() | (1_u128 << tag));
-            }
-        });
-    }
+#[cold]
+fn track_overflow(address: usize, owner: u64) {
+    EXTRA.with_borrow_mut(|extra| extra.insert(address, owner));
+}
+
+#[cold]
+fn release_overflow(address: usize, owner: u64) -> bool {
+    EXTRA
+        .try_with(|extra| extra.borrow_mut().remove(&address))
+        .ok()
+        .flatten()
+        == Some(owner)
 }
 
 #[inline]
 pub(crate) fn charge_array(bytes: usize, address: usize) -> u8 {
-    let owner = charge(bytes);
-    if owner == 0 {
-        return 0;
-    }
-    let tag = ACTIVE.get().array_tag;
-    if tag == OVERFLOW {
-        EXTRA.with_borrow_mut(|extra| extra.insert(address, owner));
-    } else {
-        TAGS.with(|slots| {
-            let slot = &slots[tag as usize];
-            slot.set((owner, slot.get().1 + 1));
-        });
-    }
-    tag
+    ACTIVE.with(|b| b.charge_array(bytes, address))
 }
 
 #[inline]
 pub(crate) fn release_array(tag: u8, bytes: usize, address: usize) {
-    let active = ACTIVE.get();
-    let owned = if tag == OVERFLOW {
-        EXTRA
-            .try_with(|extra| extra.borrow_mut().remove(&address))
-            .ok()
-            .flatten()
-            == Some(active.id)
-    } else {
-        unpin_tag(tag);
-        tag != 0 && tag == active.array_tag
-    };
-    if owned {
-        ACTIVE.set(BudgetSnapshot {
-            used: active.used.saturating_sub(bytes as u64),
-            ..active
-        });
-    }
+    ACTIVE.with(|b| b.release_array(tag, bytes, address));
 }
 
 /// A backing store moved or changed capacity. No ownership work is
 /// necessary for a resize by the request holding the tag.
 pub(crate) fn resize_array(tag: u8, old: (usize, usize), new: (usize, usize)) -> u8 {
-    let mut b = ACTIVE.get();
-    if tag != 0 && tag != OVERFLOW && tag == b.array_tag && new.0 != 0 {
-        b.resize(true, old.0, new.0);
-        ACTIVE.set(b);
-        tag
-    } else {
-        if tag != 0 {
-            release_array(tag, old.0, old.1);
+    ACTIVE.with(|b| {
+        if tag != 0 && tag != OVERFLOW && tag == b.array_tag.get() && new.0 != 0 {
+            b.resize(true, old.0, new.0);
+            tag
+        } else {
+            if tag != 0 {
+                b.release_array(tag, old.0, old.1);
+            }
+            b.charge_array(new.0, new.1)
         }
-        charge_array(new.0, new.1)
-    }
+    })
 }
 
 #[cfg(test)]
@@ -444,6 +531,35 @@ mod tests {
         assert_eq!(active_used(), 0);
         drop(ga);
         assert_eq!(active_id(), 0);
+    }
+
+    #[test]
+    fn array_charge_and_failure_survive_poll_boundaries() {
+        use crate::PhpArray;
+
+        let budget = Rc::new(Cell::new(BudgetSnapshot::new(u64::MAX)));
+        let array = {
+            let _guard = ActiveGuard::enter(budget.clone());
+            let array = PhpArray::with_capacity(2);
+            let bytes = array.heap_bytes() as u64;
+            set_limit(&budget, bytes);
+            assert!(try_reserve(1).is_none());
+            array
+        };
+        let saved = budget.get();
+        assert_eq!(saved.used, array.heap_bytes() as u64);
+        assert_eq!(saved.peak, saved.used);
+        assert_eq!(saved.limit, saved.used);
+        assert_eq!(saved.exceeded, 1);
+        assert_eq!(active_used(), 0);
+
+        let _guard = ActiveGuard::enter(budget.clone());
+        assert_eq!(exceeded_alloc(), Some(1));
+        set_limit(&budget, u64::MAX);
+        assert!(!is_exceeded());
+        drop(array);
+        assert_eq!(active_used(), 0);
+        assert_eq!(current_for(&budget).peak, saved.peak);
     }
 
     #[test]
@@ -535,9 +651,7 @@ mod tests {
         assert!(PhpString::filled(128 * 1024, |_| {}).is_none());
         assert_eq!(exceeded_alloc(), Some(128 * 1024));
         assert_eq!(active_used(), 0);
-        let mut s = ACTIVE.get();
-        s.exceeded = 0;
-        ACTIVE.set(s);
+        ACTIVE.with(|b| b.exceeded.set(0));
 
         // Normal heap string grows and releases back to 0.
         let mut text = PhpString::filled(1024, |b| b.fill(b'a')).unwrap();
