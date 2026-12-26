@@ -95,22 +95,9 @@ impl Compiler<'_> {
             }
         };
         let jump = self.emit(branch, line);
-        let (source, move_line) = if operator == ast::BinaryOperator::NullCoalesce
-            && let Some(local) = self.compiled_variable(right)?
-        {
-            // The previous branch proved the destination null. Read the
-            // fallback local straight into it, with the local's warning line.
-            (local, self.lines.line(right.span.start))
-        } else {
-            (self.compile_expression(right)?, line)
-        };
-        self.emit(
-            Instruction::Move {
-                destination: dst,
-                source,
-            },
-            move_line,
-        );
+        // For `??` the branch proved the destination null, so a fallback that
+        // is a variable is read straight into it.
+        self.compile_arm(dst, right, line)?;
         self.patch(jump, self.position());
         if operator != ast::BinaryOperator::NullCoalesce {
             self.emit(
@@ -154,8 +141,9 @@ impl Compiler<'_> {
             self.emit(Instruction::Suppress(false), line);
             return Ok(register);
         }
+        let start = self.temporaries_start();
         let src = self.compile_expression(operand)?;
-        let dst = self.allocate_register()?;
+        let dst = self.operator_destination(start, src)?;
         let operator = match operator {
             ast::UnaryOperator::Plus => Unary::Plus,
             ast::UnaryOperator::Minus => Unary::Minus,

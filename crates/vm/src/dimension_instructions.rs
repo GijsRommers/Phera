@@ -153,7 +153,7 @@ impl Vm {
             }
             Instruction::AppendLocal { src, .. } => (Write::Assign(self.read_local(src)), None),
             Instruction::AssignOpPath { op, dst, src, .. } => {
-                (Write::Compound(op, self.get(src)), Some(dst))
+                (Write::Compound(op, self.read_local(src)), Some(dst))
             }
             Instruction::IncDecPath { mode, dst, .. }
             | Instruction::IncDecProp { mode, dst, .. } => (Write::Increment(mode), Some(dst)),

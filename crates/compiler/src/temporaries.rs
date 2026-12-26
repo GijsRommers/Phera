@@ -25,7 +25,6 @@ use std::collections::HashSet;
 
 use phera_bytecode::Reg;
 
-use crate::ir::Instruction;
 use crate::{CompileError, Compiler};
 
 /// The allocation state before one step of a list or a chain.
@@ -112,18 +111,11 @@ impl Compiler<'_> {
         // allocated again since.
         let cleared: Vec<usize> = (mark.next..end)
             .filter(|index| !new_locals.contains(index))
-            .filter(|index| {
-                !u16::try_from(*index).is_ok_and(|index| self.released.contains(&index))
-            })
+            .filter(|index| !self.released.contains(*index))
             .collect();
         for index in cleared {
             if let Ok(index) = u16::try_from(index) {
-                self.emit(
-                    Instruction::Clear {
-                        register: Reg(index),
-                    },
-                    line,
-                );
+                self.clear_registers(&[Reg(index)], line);
             }
         }
         self.release_temporaries(mark);

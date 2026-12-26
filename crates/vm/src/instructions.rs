@@ -157,7 +157,11 @@ impl Vm {
             I::LoadBool { dst, value } => self.set(dst, Value::Bool(value)),
             I::LoadInt { dst, value } => self.set(dst, Value::Int(i64::from(value))),
             I::LoadConst { dst, constant } => self.load_constant(dst, constant)?,
-            I::Move { dst, src } => self.move_local(dst, src)?,
+            I::Move { dst, src } => {
+                if !self.move_local(dst, src) {
+                    return Ok(Some(BatchExit::Instruction(instruction)));
+                }
+            }
             I::Clear { reg } | I::UnsetLocal { local: reg } => self.clear_local(reg)?,
             I::ClearSet { registers } => self.clear_set(registers)?,
             I::Assign { local, src } => return self.execute_assign(local, src),
@@ -283,8 +287,14 @@ impl Vm {
                 return self.assign_path(path, src);
             }
             I::AssignPathFromLocal { path, src, dst } => {
+                let place = self.path(path)?;
+                if self.is_assigned_late(&place, src)? {
+                    self.assign_late(&place, src)?;
+                    let value = self.read_defined_local(src).unwrap_or_default();
+                    self.set(dst, value);
+                    return Ok(None);
+                }
                 let handled = if let Some(value) = self.read_defined_local(src) {
-                    let place = self.path(path)?;
                     if self.assign_property_site(&place, &value, Some((src, dst)))? {
                         true
                     } else if place.has_properties()?

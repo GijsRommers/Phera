@@ -3,22 +3,27 @@
 /// Zend distinguishes warnings from the scanner from ordinary runtime warnings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompileDiagnosticKind {
+    /// E_COMPILE_WARNING of the scanner, which no handler sees.
     Warning,
+    /// E_WARNING that PHP gives while compiling, as for `continue` in a
+    /// `switch`. A handler sees it.
+    HandledWarning,
     Deprecated,
 }
 
 impl CompileDiagnosticKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Warning => "Warning",
+            Self::Warning | Self::HandledWarning => "Warning",
             Self::Deprecated => "Deprecated",
         }
     }
 
     pub fn error_level(self) -> i64 {
         match self {
-            Self::Warning => 128,     // E_COMPILE_WARNING
-            Self::Deprecated => 8192, // E_DEPRECATED
+            Self::Warning => 128,      // E_COMPILE_WARNING
+            Self::HandledWarning => 2, // E_WARNING
+            Self::Deprecated => 8192,  // E_DEPRECATED
         }
     }
 }

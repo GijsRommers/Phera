@@ -171,12 +171,13 @@ impl Compiler<'_> {
                 self.compile_arguments(arguments, line)
             }
             ast::ExpressionKind::Clone { object, with } => {
+                let start = self.temporaries_start();
                 let source = self.compile_expression(object)?;
+                let destination = self.operator_destination(start, source)?;
                 let with = with
                     .as_ref()
                     .map(|with| self.compile_expression(with))
                     .transpose()?;
-                let destination = self.allocate_register()?;
                 self.emit(
                     Instruction::Clone {
                         destination,
@@ -238,8 +239,9 @@ impl Compiler<'_> {
                 self.compile_arguments(arguments, line)
             }
             ast::ExpressionKind::InstanceOf { value, class } => {
+                let start = self.temporaries_start();
                 let source = self.compile_expression(value)?;
-                let destination = self.allocate_register()?;
+                let destination = self.operator_destination(start, source)?;
                 if matches!(class.kind, ast::ExpressionKind::Name(_)) {
                     let class = self.object_class_name(class, line)?;
                     self.emit(

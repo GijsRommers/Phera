@@ -57,6 +57,10 @@ impl Compiler<'_> {
         } else {
             self.compile_expression(subject)?
         };
+        // PHP frees what the subject was computed from before the loop.
+        let operands = self.temporaries_since(mark);
+        self.release_all_but(&operands, src, line);
+        let mark = self.temporaries_start();
         // The subject, and the registers the loop writes entries into. A
         // plain local is written straight into its own register, skipping the
         // copy the temporary needed; references, list destructuring and
@@ -96,6 +100,7 @@ impl Compiler<'_> {
         };
         let owned = self.temporaries_since(mark);
         let subject_temporary = (!self.locals.values().any(|&local| local == src)).then_some(src);
+        let path = self.temporaries_start();
         let place = if reference_subject {
             Some(if crate::writable(subject) {
                 self.place(subject)?
@@ -117,6 +122,8 @@ impl Compiler<'_> {
             },
             line,
         );
+        let path = self.temporaries_since(path);
+        self.release_all_but(&path, src, line);
         let start = self.position();
         let jump = self.emit(
             Instruction::IterNext {
@@ -195,7 +202,7 @@ impl Compiler<'_> {
         subject: Option<Reg>,
         line: usize,
     ) {
-        let mut registers = self.owning_temporaries(owned);
+        let mut registers = self.loop_owning_temporaries(owned);
         // The body can overwrite the local from which the subject was copied.
         if let Some(subject) = subject
             && !registers.contains(&subject)

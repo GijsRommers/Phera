@@ -3,7 +3,7 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 
-use crate::ir::{Instruction, Target};
+use crate::ir::{Instruction, PlaceScope, Target};
 use crate::{CompileError, Compiler, binary, writable};
 
 impl Compiler<'_> {
@@ -16,13 +16,15 @@ impl Compiler<'_> {
         line: usize,
     ) -> Result<Reg, CompileError> {
         if contains_property(target) {
-            let place = self.place(target)?;
+            let mut indexes = Vec::new();
+            let place = self.assignment_place(target, &mut indexes)?;
             if matches!(
                 value.kind,
                 ast::ExpressionKind::Variable(ast::Variable::Named(_))
             ) {
                 let source = self.readable_place(value)?;
                 if source.scope == crate::ir::PlaceScope::Local && source.path.is_empty() {
+                    self.read_deferred_indexes(&indexes);
                     let destination = self.allocate_register()?;
                     self.emit(
                         Instruction::WriteFromLocal {
@@ -36,6 +38,7 @@ impl Compiler<'_> {
                 }
             }
             let source = self.compile_expression(value)?;
+            self.read_deferred_indexes(&indexes);
             self.emit(Instruction::Write { place, source }, line);
             return Ok(source);
         }
@@ -43,7 +46,7 @@ impl Compiler<'_> {
             return self.compile_index_assignment(target, value, line);
         }
         if let ast::ExpressionKind::Variable(ast::Variable::Named(name)) = &target.kind {
-            self.declare_file_symbol(name);
+            self.declare_symbol(name);
         }
         let references = super::places::contains_reference(target);
         if references && !super::places::is_variable_or_call(value) {
@@ -60,6 +63,8 @@ impl Compiler<'_> {
                 line,
             );
             dst
+        } else if matches!(target.kind, ast::ExpressionKind::List(_)) {
+            self.compile_subject(value)?
         } else {
             self.compile_expression(value)?
         };
@@ -82,13 +87,33 @@ impl Compiler<'_> {
     ) -> Result<Reg, CompileError> {
         let mut indexes = Vec::new();
         let place = self.assignment_place(target, &mut indexes)?;
-        let source = self.compile_expression(value)?;
-        self.read_deferred_indexes(&indexes);
+        let source = self.compile_assigned_value(&place, &indexes, value)?;
         self.emit(Instruction::Write { place, source }, line);
         Ok(source)
     }
 
-    fn read_deferred_indexes(&mut self, indexes: &[super::paths::DeferredIndex]) {
+    /// The value of `$a[$i] = $value`, and the variables among the keys. The
+    /// assignment reads its keys and then a variable that it assigns; any
+    /// other value comes before both, also `$a[$i] = $a`, which PHP copies.
+    fn compile_assigned_value(
+        &mut self,
+        place: &crate::ir::Place,
+        indexes: &[super::paths::DeferredIndex],
+        value: &ast::Expression,
+    ) -> Result<Reg, CompileError> {
+        if self
+            .compiled_variable(value)?
+            .is_some_and(|variable| place.scope != PlaceScope::Local || variable != place.base)
+        {
+            self.read_deferred_indexes(indexes);
+            return self.compile_expression(value);
+        }
+        let source = self.compile_expression(value)?;
+        self.read_deferred_indexes(indexes);
+        Ok(source)
+    }
+
+    pub(super) fn read_deferred_indexes(&mut self, indexes: &[super::paths::DeferredIndex]) {
         for index in indexes {
             self.emit(
                 Instruction::Read {
@@ -185,8 +210,24 @@ impl Compiler<'_> {
         if *operator != ast::BinaryOperator::NullCoalesce {
             let mut indexes = Vec::new();
             let place = self.assignment_place(target, &mut indexes)?;
-            let source = self.compile_expression(value)?;
-            self.read_deferred_indexes(&indexes);
+            // `$a[$i] += $b` reports a missing `$b` after the element, and
+            // `$a[1] .= $a` appends what `$a` was before it got the element.
+            let operand = match self.compiled_variable(value)? {
+                Some(variable)
+                    if place.scope != PlaceScope::Local
+                        || (!place.path.is_empty() && variable != place.base) =>
+                {
+                    Some(variable)
+                }
+                _ => None,
+            };
+            let source = match operand {
+                Some(variable) => {
+                    self.read_deferred_indexes(&indexes);
+                    variable
+                }
+                None => self.compile_assigned_value(&place, &indexes, value)?,
+            };
             let dst =
                 if !used && place.scope == crate::ir::PlaceScope::Local && place.path.is_empty() {
                     place.base
@@ -237,6 +278,22 @@ impl Compiler<'_> {
         );
         let end = self.emit(Instruction::Jump(Target(0)), line);
         self.patch(jump, self.position());
+        if !place.path.is_empty()
+            && let Some(source) = self.compiled_variable(value)?
+            && (place.scope != PlaceScope::Local || source != place.base)
+        {
+            self.read_deferred_indexes(&indexes);
+            self.emit(
+                Instruction::WriteFromLocal {
+                    place,
+                    source,
+                    destination: lhs,
+                },
+                line,
+            );
+            self.patch(end, self.position());
+            return Ok(lhs);
+        }
         let rhs = self.compile_expression(value)?;
         self.read_deferred_indexes(&indexes);
         self.emit(Instruction::Write { place, source: rhs }, line);

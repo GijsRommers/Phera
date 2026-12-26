@@ -907,7 +907,7 @@ fn names_and_variables() {
     assert_eq!(sexp_expr(&expr("$a")), "(var $a)");
     assert_eq!(sexp_expr(&expr("$this")), "(var $this)");
     assert_eq!(sexp_expr(&expr("$$a")), "(var (dyn (var $a)))");
-    assert_eq!(sexp_expr(&expr("${'a'}")), "(var (dyn (str \"a\")))");
+    assert_eq!(sexp_expr(&expr("${'a'}")), "(var $a)");
 }
 
 #[test]

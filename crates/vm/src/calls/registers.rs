@@ -32,6 +32,15 @@ impl Vm {
         })
     }
 
+    /// Whether two registers are one variable, or two names of one.
+    pub(crate) fn is_same_variable(&self, one: Reg, other: Reg) -> bool {
+        one == other
+            || matches!(
+                (self.raw_local(one), self.raw_local(other)),
+                (Value::Reference(one), Value::Reference(other)) if std::rc::Rc::ptr_eq(&one, &other)
+            )
+    }
+
     /// `[...$nope]`: PHP refuses the null of a missing variable even when the
     /// warning's handler threw, whose exception is then the previous one.
     pub(crate) async fn refuse_missing_operand(

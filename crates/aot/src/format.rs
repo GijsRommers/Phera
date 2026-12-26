@@ -18,10 +18,12 @@ pub const FORMAT_VERSION: u16 = 2;
 /// fallthrough from null. Inline and split guarded calls have different PCs.
 /// Revisions 8 and 9 clear an operand's temporary right behind the instruction
 /// that consumed it.
+/// Revisions 10 and 11 do so for what a condition or a loop's subject leaves,
+/// and read the variables among the keys of a path after all of its keys.
 pub const BYTECODE_REVISION: u32 = if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
-    9
+    11
 } else {
-    8
+    10
 };
 
 /// Fixed header size in bytes.

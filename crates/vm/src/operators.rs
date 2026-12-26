@@ -149,29 +149,100 @@ impl Vm {
         lhs: Reg,
         rhs: Reg,
     ) -> Result<(), NativeError> {
-        // Zend emits `right < left` for `left > right` after compiling both
-        // operand expressions in source order.
-        let (left_missing, right_missing) =
-            if matches!(op, BinaryOp::Greater | BinaryOp::GreaterEqual) {
-                let right = self.warn_missing_operand(rhs).await?;
-                (self.warn_missing_operand(lhs).await?, right)
-            } else {
-                let left = self.warn_missing_operand(lhs).await?;
-                (left, self.warn_missing_operand(rhs).await?)
-            };
-        let left = if left_missing {
-            Value::Null
-        } else {
-            self.get(lhs)
-        };
-        let right = if right_missing {
-            Value::Null
-        } else {
-            self.get(rhs)
-        };
-        let value = self.settled_binary(op, left, right).await?;
+        let value = self.binary_of_undefined_operand(op, lhs, rhs).await?;
         self.set(destination, value);
         Ok(())
+    }
+
+    /// Warns about each operand that was never assigned, and goes on with null.
+    pub(crate) async fn binary_of_undefined_operand(
+        &mut self,
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+    ) -> NativeResult {
+        let (left, right) = match self.warn_missing_operands(op, lhs, rhs).await {
+            Ok((left_missing, right_missing)) => (
+                if left_missing {
+                    Value::Null
+                } else {
+                    self.get(lhs)
+                },
+                if right_missing {
+                    Value::Null
+                } else {
+                    self.get(rhs)
+                },
+            ),
+            Err(thrown) => {
+                let (left, right) = (self.get(lhs), self.get(rhs));
+                return Err(self.failed_after_warning(op, &left, &right, thrown));
+            }
+        };
+        self.settled_binary(op, left, right).await
+    }
+
+    async fn warn_missing_operands(
+        &mut self,
+        op: BinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+    ) -> Result<(bool, bool), NativeError> {
+        // Zend emits `right < left` for `left > right` after compiling both
+        // operand expressions in source order.
+        if matches!(op, BinaryOp::Greater | BinaryOp::GreaterEqual) {
+            let right = self.warn_missing_operand(rhs).await?;
+            return Ok((self.warn_missing_operand(lhs).await?, right));
+        }
+        let left = self.warn_missing_operand(lhs).await?;
+        Ok((left, self.warn_missing_operand(rhs).await?))
+    }
+
+    /// The error of an instruction whose warning's handler threw first. PHP
+    /// does not name unsupported operands, nor a value that a property's type
+    /// refuses, while an exception is on its way: `$o->count = $undefined`
+    /// only throws what the handler threw.
+    #[cold]
+    pub(crate) fn chain_after_handler(
+        &mut self,
+        thrown: NativeError,
+        error: NativeError,
+    ) -> NativeError {
+        match &error {
+            NativeError::Throw { message, .. }
+                if message.starts_with("Unsupported operand types")
+                    || (message.starts_with("Cannot assign ")
+                        && message.contains(" to property ")) =>
+            {
+                thrown
+            }
+            _ => self.chain_exceptions(thrown, error),
+        }
+    }
+
+    /// The handler of an "Undefined variable" warning threw `thrown`. PHP goes
+    /// on with null, so `$undefined % 0` still is a `DivisionByZeroError`, with
+    /// `thrown` as its previous exception.
+    #[cold]
+    pub(crate) fn failed_after_warning(
+        &mut self,
+        op: BinaryOp,
+        left: &Value,
+        right: &Value,
+        thrown: NativeError,
+    ) -> NativeError {
+        if left.is_object() || right.is_object() {
+            return thrown;
+        }
+        // An operand that is not converted without a report, as the 1.5 of
+        // `1.5 % $undefined`, ends the operator while an exception is on its way.
+        let mut reports = phera_value::CollectDiagnostics::default();
+        match ops::binary(op, left, right, &mut reports) {
+            Err(error) if reports.entries.is_empty() => {
+                self.chain_after_handler(thrown, error.into())
+            }
+            _ => thrown,
+        }
     }
 
     /// Append directly to strings, including referenced strings, to retain amortized growth.

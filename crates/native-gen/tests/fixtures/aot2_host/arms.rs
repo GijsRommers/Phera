@@ -23,7 +23,7 @@ pub fn aot2_u0_f5_leaf<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Option
             }
             r2 = t5.val();
             let t6 = box_int(rt, i0);
-            let t7 = multiply(rt, r2, t6);
+            let t7 = multiply(rt, t6, r2);
             drop_ref(rt, t6);
             if t7.declined() {
                 let _ = release(rt, r2);
@@ -183,7 +183,7 @@ pub fn aot2_u0_f5_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exit
             }
             r2 = t4.val();
             let t5 = box_int(rt, i0);
-            let t6 = multiply(rt, r2, t5);
+            let t6 = multiply(rt, t5, r2);
             drop_ref(rt, t5);
             if t6.declined() {
                 break 'd 1;

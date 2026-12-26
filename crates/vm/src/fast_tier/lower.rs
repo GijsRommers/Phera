@@ -548,7 +548,7 @@ fn lower_body(
         // --- Fusion 1b: `LoadInt(t, !=0) / LoadBool(t, true) + JumpIf(t, target)` -> `Jump(target)` ---
         if let Some(I::JumpIf { condition, target }) = next
             && condition.index() >= locals
-            && temp_dead_after(instructions, &is_target, i + 1, condition, function)
+            && temp_dead_from(instructions, target.index(), condition, function)
             && match inst {
                 I::LoadInt { dst, value } => dst == condition && value != 0,
                 I::LoadBool { dst, value } => dst == condition && value,
@@ -3305,15 +3305,19 @@ fn temp_dead_after(
     reg: Reg,
     function: &Function,
 ) -> bool {
+    temp_dead_from(instructions, after_idx + 1, reg, function)
+}
+
+/// Exact forward CFG liveness: `reg` is dead at `start` iff no reachable path
+/// from there reads `reg` before overwriting it.
+fn temp_dead_from(instructions: &[I], start: usize, reg: Reg, function: &Function) -> bool {
     let len = instructions.len();
-    if after_idx + 1 >= len {
+    if start >= len {
         return true;
     }
-    // Exact forward CFG liveness: `reg` is dead right after `after_idx` iff no
-    // reachable path from `after_idx + 1` reads `reg` before overwriting it.
     let mut visited = vec![false; len];
     let mut stack = Vec::with_capacity(16);
-    stack.push(after_idx + 1);
+    stack.push(start);
     while let Some(mut k) = stack.pop() {
         while k < len {
             if visited[k] {

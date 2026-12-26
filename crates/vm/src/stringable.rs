@@ -138,7 +138,10 @@ impl Vm {
         if let Some(value) = self.native_binary(op, &left, &right)? {
             return Ok(value);
         }
-        if op == BinaryOp::Concat {
+        // Only these run PHP code or warn, and PHP stops when that throws.
+        let converts =
+            |value: &Value| matches!(&*value.deref(), Value::Object(_) | Value::Array(_));
+        if op == BinaryOp::Concat && (converts(&left) || converts(&right)) {
             let lhs = self.stringify_value(&left).await?;
             self.settle_diagnostics().await?;
             let rhs = self.stringify_value(&right).await?;

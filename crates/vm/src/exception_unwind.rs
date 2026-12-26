@@ -153,23 +153,10 @@ impl Vm {
             return;
         };
         let (base, end) = (frame.base(), frame.end());
-        let iterators: Vec<_> = if !self.call_stack.current_iterates() {
-            Vec::new()
+        let iterators = if self.call_stack.current_iterates() {
+            left_iterators(&frame.function().instructions, target)
         } else {
-            frame
-                .function()
-                .instructions
-                .iter()
-                .enumerate()
-                .filter_map(|(start, instruction)| {
-                    let (iterator, end) = match instruction {
-                        Instruction::IterNext { iter, end, .. }
-                        | Instruction::IterNextKeyed { iter, end, .. } => (*iter, *end),
-                        _ => return None,
-                    };
-                    (!(start <= target && target < end.index())).then_some(iterator)
-                })
-                .collect()
+            Vec::new()
         };
         self.abandon_calls_unconstructed(end);
         self.closure_captures.retain(|capture| capture.base < base);
@@ -350,4 +337,36 @@ impl PreviousKeys {
         }
         Some(last)
     }
+}
+
+/// The iterators of the loops that a jump to the handler at `target` leaves.
+///
+/// Loops that never run together share an iterator:
+///
+/// ```php
+/// foreach ($a as &$x) { }
+/// foreach ($b as &$y) { try { f(); } catch (E) { /* target */ } }
+/// ```
+///
+/// The first loop does not contain the handler, but its iterator is the one
+/// that the second loop still walks with.
+fn left_iterators(instructions: &[Instruction], target: usize) -> Vec<phera_bytecode::IterId> {
+    let loops = || {
+        instructions
+            .iter()
+            .enumerate()
+            .filter_map(|(start, instruction)| match instruction {
+                Instruction::IterNext { iter, end, .. }
+                | Instruction::IterNextKeyed { iter, end, .. } => {
+                    Some((*iter, start <= target && target < end.index()))
+                }
+                _ => None,
+            })
+    };
+    let running: Vec<_> = loops()
+        .filter_map(|(iterator, contains)| contains.then_some(iterator))
+        .collect();
+    loops()
+        .filter_map(|(iterator, _)| (!running.contains(&iterator)).then_some(iterator))
+        .collect()
 }

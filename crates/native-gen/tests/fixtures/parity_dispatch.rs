@@ -1152,7 +1152,7 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
 // PHP: op_name
 pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U0_F1.off() {
-        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(22, &RESTARTS_U0_F1, fast_u0_f1_body::<G>); }
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(21, &RESTARTS_U0_F1, fast_u0_f1_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -1161,87 +1161,86 @@ pub fn phera_aot_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         let value = fast_u0_f1::<G>(ctx, f, this.get(), called, depth, l0.get());
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(22, value); }
+        if let Some(value) = value { return ctx.direct_entered(21, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b22: {    'b20: {    'b18: {    'b16: {    'b14: {    'b12: {    'b10: {    'b8: {    'b0: {
+    'b21: {    'b19: {    'b17: {    'b15: {    'b13: {    'b11: {    'b9: {    'b7: {    'b0: {
     match resume {
         0 => break 'b0,
-        8 => break 'b8,
-        10 => break 'b10,
-        12 => break 'b12,
-        14 => break 'b14,
-        16 => break 'b16,
-        18 => break 'b18,
-        20 => break 'b20,
-        22 => break 'b22,
+        7 => break 'b7,
+        9 => break 'b9,
+        11 => break 'b11,
+        13 => break 'b13,
+        15 => break 'b15,
+        17 => break 'b17,
+        19 => break 'b19,
+        21 => break 'b21,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.move_reg(0, Reg(1), Reg(0)) { return exit; }
-    match ctx.switch_int(Reg(1)) {
-        Some(0) => { break 'b8; }
-        Some(1) => { break 'b10; }
-        Some(-2) => { break 'b12; }
-        Some(3) => { break 'b14; }
-        Some(40) => { break 'b18; }
-        Some(_) => { break 'b20; }
+    match ctx.switch_int(Reg(0)) {
+        Some(0) => { break 'b7; }
+        Some(1) => { break 'b9; }
+        Some(-2) => { break 'b11; }
+        Some(3) => { break 'b13; }
+        Some(40) => { break 'b17; }
+        Some(_) => { break 'b19; }
         _ => {}
     }
-    match ctx.compare_int_branch(1, BinaryOp::Equal, Reg(1), 0i32) {
-        Ok(true) => { break 'b8; }
+    match ctx.compare_int_branch(0, BinaryOp::Equal, Reg(0), 0i32) {
+        Ok(true) => { break 'b7; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    match ctx.compare_int_branch(2, BinaryOp::Equal, Reg(1), 1i32) {
-        Ok(true) => { break 'b10; }
+    match ctx.compare_int_branch(1, BinaryOp::Equal, Reg(0), 1i32) {
+        Ok(true) => { break 'b9; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    match ctx.compare_int_branch(3, BinaryOp::Equal, Reg(1), -2i32) {
-        Ok(true) => { break 'b12; }
+    match ctx.compare_int_branch(2, BinaryOp::Equal, Reg(0), -2i32) {
+        Ok(true) => { break 'b11; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    match ctx.compare_int_branch(4, BinaryOp::Equal, Reg(1), 3i32) {
-        Ok(true) => { break 'b14; }
+    match ctx.compare_int_branch(3, BinaryOp::Equal, Reg(0), 3i32) {
+        Ok(true) => { break 'b13; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    match ctx.compare_int_branch(5, BinaryOp::Equal, Reg(1), 1i32) {
-        Ok(true) => { break 'b16; }
+    match ctx.compare_int_branch(4, BinaryOp::Equal, Reg(0), 1i32) {
+        Ok(true) => { break 'b15; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    match ctx.compare_int_branch(6, BinaryOp::Equal, Reg(1), 40i32) {
-        Ok(true) => { break 'b18; }
+    match ctx.compare_int_branch(5, BinaryOp::Equal, Reg(0), 40i32) {
+        Ok(true) => { break 'b17; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    break 'b20;
+    break 'b19;
     }
-    if let Err(exit) = ctx.load_const(8, Reg(2), ConstId(21)) { return exit; }
-    return ctx.return_at(9, Some(Reg(2)));
+    if let Err(exit) = ctx.load_const(7, Reg(1), ConstId(21)) { return exit; }
+    return ctx.return_at(8, Some(Reg(1)));
     }
-    if let Err(exit) = ctx.load_const(10, Reg(3), ConstId(22)) { return exit; }
-    return ctx.return_at(11, Some(Reg(3)));
+    if let Err(exit) = ctx.load_const(9, Reg(2), ConstId(22)) { return exit; }
+    return ctx.return_at(10, Some(Reg(2)));
     }
-    if let Err(exit) = ctx.load_const(12, Reg(4), ConstId(23)) { return exit; }
-    return ctx.return_at(13, Some(Reg(4)));
+    if let Err(exit) = ctx.load_const(11, Reg(3), ConstId(23)) { return exit; }
+    return ctx.return_at(12, Some(Reg(3)));
     }
-    if let Err(exit) = ctx.load_const(14, Reg(4), ConstId(24)) { return exit; }
-    return ctx.return_at(15, Some(Reg(4)));
+    if let Err(exit) = ctx.load_const(13, Reg(4), ConstId(24)) { return exit; }
+    return ctx.return_at(14, Some(Reg(4)));
     }
-    if let Err(exit) = ctx.load_const(16, Reg(4), ConstId(25)) { return exit; }
-    return ctx.return_at(17, Some(Reg(4)));
+    if let Err(exit) = ctx.load_const(15, Reg(5), ConstId(25)) { return exit; }
+    return ctx.return_at(16, Some(Reg(5)));
     }
-    if let Err(exit) = ctx.load_const(18, Reg(4), ConstId(26)) { return exit; }
-    return ctx.return_at(19, Some(Reg(4)));
+    if let Err(exit) = ctx.load_const(17, Reg(6), ConstId(26)) { return exit; }
+    return ctx.return_at(18, Some(Reg(6)));
     }
-    if let Err(exit) = ctx.load_const(20, Reg(4), ConstId(27)) { return exit; }
-    return ctx.return_at(21, Some(Reg(4)));
+    if let Err(exit) = ctx.load_const(19, Reg(7), ConstId(27)) { return exit; }
+    return ctx.return_at(20, Some(Reg(7)));
     }
-    return ctx.interpret_at(22);
+    return ctx.interpret_at(21);
 }
 
 pub(crate) static RESTARTS_U0_F1: Restarts = Restarts::new();
@@ -1261,31 +1260,29 @@ pub fn fast_u0_f1<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn,
 fn fast_u0_f1_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<&Value>) -> Option<Value> {
     let mut r0: Option<&Value> = a0;
     if let Some(value) = r0 { if !ctx.direct_param_ref(f, 0, value) { return None; } }
-    let mut r1: Option<Value> = None;
-    { let value = direct::copy(r0?); direct::set(&mut r1, value); }
-    'b20: {
-    'b18: {
-    'b16: {
-    'b14: {
-    'b12: {
-    'b10: {
-    'b8: {
-    match direct::switch_int(r1.as_ref()) {
-        Some(0) => { break 'b8; }
-        Some(1) => { break 'b10; }
-        Some(-2) => { break 'b12; }
-        Some(3) => { break 'b14; }
-        Some(40) => { break 'b18; }
-        Some(_) => { break 'b20; }
+    'b19: {
+    'b17: {
+    'b15: {
+    'b13: {
+    'b11: {
+    'b9: {
+    'b7: {
+    match direct::switch_int(r0) {
+        Some(0) => { break 'b7; }
+        Some(1) => { break 'b9; }
+        Some(-2) => { break 'b11; }
+        Some(3) => { break 'b13; }
+        Some(40) => { break 'b17; }
+        Some(_) => { break 'b19; }
         None => return None,
     }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(0i64))? { break 'b8; }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(1i64))? { break 'b10; }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(-2i64))? { break 'b12; }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(3i64))? { break 'b14; }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(1i64))? { break 'b16; }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, &Value::Int(40i64))? { break 'b18; }
-    break 'b20;
+    if direct::holds(BinaryOp::Equal, r0?, &Value::Int(0i64))? { break 'b7; }
+    if direct::holds(BinaryOp::Equal, r0?, &Value::Int(1i64))? { break 'b9; }
+    if direct::holds(BinaryOp::Equal, r0?, &Value::Int(-2i64))? { break 'b11; }
+    if direct::holds(BinaryOp::Equal, r0?, &Value::Int(3i64))? { break 'b13; }
+    if direct::holds(BinaryOp::Equal, r0?, &Value::Int(1i64))? { break 'b15; }
+    if direct::holds(BinaryOp::Equal, r0?, &Value::Int(40i64))? { break 'b17; }
+    break 'b19;
     }
     { let mut value = ctx.direct_const(f, ConstId(21))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     }
@@ -1312,26 +1309,25 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         let this = ctx.direct_lend_this();
         let value = fast_u0_f2::<G>(ctx, f, this.get(), called, depth, ctx.direct_copy(Reg(0)));
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(28, value); }
+        if let Some(value) = value { return ctx.direct_entered(27, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b28: {    'b26: {    'b24: {    'b22: {    'b20: {    'b18: {    'b16: {    'b14: {    'b0: {
+    'b27: {    'b25: {    'b23: {    'b21: {    'b19: {    'b17: {    'b15: {    'b13: {    'b0: {
     match resume {
         0 => break 'b0,
-        14 => break 'b14,
-        16 => break 'b16,
-        18 => break 'b18,
-        20 => break 'b20,
-        22 => break 'b22,
-        24 => break 'b24,
-        26 => break 'b26,
-        28 => break 'b28,
+        13 => break 'b13,
+        15 => break 'b15,
+        17 => break 'b17,
+        19 => break 'b19,
+        21 => break 'b21,
+        23 => break 'b23,
+        25 => break 'b25,
+        27 => break 'b27,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.move_reg(0, Reg(1), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.load_const(1, Reg(2), ConstId(2)) { return exit; }
-    let arm = match ctx.switch_str(Reg(1)) {
+    if let Err(exit) = ctx.load_const(0, Reg(1), ConstId(2)) { return exit; }
+    let arm = match ctx.switch_str(Reg(0)) {
         Some(b"year") => 0u32,
         Some(b"month") => 1u32,
         Some(b"day") => 2u32,
@@ -1341,73 +1337,73 @@ pub fn phera_aot_u0_f2<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         None => 4294967295,
     };
     match arm {
-        0 => { break 'b14; }
-        1 => { if let Err(exit) = ctx.load_const(3, Reg(2), ConstId(3)) { return exit; } break 'b16; }
-        2 => { if let Err(exit) = ctx.load_const(5, Reg(2), ConstId(4)) { return exit; } break 'b18; }
-        3 => { if let Err(exit) = ctx.load_const(7, Reg(2), ConstId(5)) { return exit; } break 'b20; }
-        4 => { if let Err(exit) = ctx.load_const(9, Reg(2), ConstId(6)) { return exit; } break 'b22; }
-        5 => { if let Err(exit) = ctx.load_const(11, Reg(2), ConstId(4)) { return exit; } break 'b26; }
+        0 => { break 'b13; }
+        1 => { if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(3)) { return exit; } break 'b15; }
+        2 => { if let Err(exit) = ctx.load_const(4, Reg(1), ConstId(4)) { return exit; } break 'b17; }
+        3 => { if let Err(exit) = ctx.load_const(6, Reg(1), ConstId(5)) { return exit; } break 'b19; }
+        4 => { if let Err(exit) = ctx.load_const(8, Reg(1), ConstId(6)) { return exit; } break 'b21; }
+        5 => { if let Err(exit) = ctx.load_const(10, Reg(1), ConstId(4)) { return exit; } break 'b25; }
         _ => {}
     }
-    match ctx.compare_branch(2, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b14; }
+    match ctx.compare_branch(1, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b13; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(3, Reg(2), ConstId(3)) { return exit; }
-    match ctx.compare_branch(4, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b16; }
+    if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(3)) { return exit; }
+    match ctx.compare_branch(3, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b15; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(5, Reg(2), ConstId(4)) { return exit; }
-    match ctx.compare_branch(6, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b18; }
+    if let Err(exit) = ctx.load_const(4, Reg(1), ConstId(4)) { return exit; }
+    match ctx.compare_branch(5, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b17; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(7, Reg(2), ConstId(5)) { return exit; }
-    match ctx.compare_branch(8, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b20; }
+    if let Err(exit) = ctx.load_const(6, Reg(1), ConstId(5)) { return exit; }
+    match ctx.compare_branch(7, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b19; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(9, Reg(2), ConstId(6)) { return exit; }
-    match ctx.compare_branch(10, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b22; }
+    if let Err(exit) = ctx.load_const(8, Reg(1), ConstId(6)) { return exit; }
+    match ctx.compare_branch(9, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b21; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(11, Reg(2), ConstId(4)) { return exit; }
-    match ctx.compare_branch(12, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b24; }
+    if let Err(exit) = ctx.load_const(10, Reg(1), ConstId(4)) { return exit; }
+    match ctx.compare_branch(11, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b23; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    break 'b26;
+    break 'b25;
     }
-    if ctx.load_int(Reg(2), 1i64) { return CompiledExit::Destructors { ip: 15 }; }
-    return ctx.return_at(15, Some(Reg(2)));
+    if ctx.load_int(Reg(1), 1i64) { return CompiledExit::Destructors { ip: 14 }; }
+    return ctx.return_at(14, Some(Reg(1)));
     }
-    if ctx.load_int(Reg(3), 2i64) { return CompiledExit::Destructors { ip: 17 }; }
-    return ctx.return_at(17, Some(Reg(3)));
+    if ctx.load_int(Reg(2), 2i64) { return CompiledExit::Destructors { ip: 16 }; }
+    return ctx.return_at(16, Some(Reg(2)));
     }
-    if ctx.load_int(Reg(4), 3i64) { return CompiledExit::Destructors { ip: 19 }; }
-    return ctx.return_at(19, Some(Reg(4)));
+    if ctx.load_int(Reg(3), 3i64) { return CompiledExit::Destructors { ip: 18 }; }
+    return ctx.return_at(18, Some(Reg(3)));
     }
-    if ctx.load_int(Reg(4), 4i64) { return CompiledExit::Destructors { ip: 21 }; }
-    return ctx.return_at(21, Some(Reg(4)));
+    if ctx.load_int(Reg(4), 4i64) { return CompiledExit::Destructors { ip: 20 }; }
+    return ctx.return_at(20, Some(Reg(4)));
     }
-    if ctx.load_int(Reg(4), 5i64) { return CompiledExit::Destructors { ip: 23 }; }
-    return ctx.return_at(23, Some(Reg(4)));
+    if ctx.load_int(Reg(5), 5i64) { return CompiledExit::Destructors { ip: 22 }; }
+    return ctx.return_at(22, Some(Reg(5)));
     }
-    if ctx.load_int(Reg(4), 6i64) { return CompiledExit::Destructors { ip: 25 }; }
-    return ctx.return_at(25, Some(Reg(4)));
+    if ctx.load_int(Reg(6), 6i64) { return CompiledExit::Destructors { ip: 24 }; }
+    return ctx.return_at(24, Some(Reg(6)));
     }
-    if ctx.load_int(Reg(4), 0i64) { return CompiledExit::Destructors { ip: 27 }; }
-    return ctx.return_at(27, Some(Reg(4)));
+    if ctx.load_int(Reg(7), 0i64) { return CompiledExit::Destructors { ip: 26 }; }
+    return ctx.return_at(26, Some(Reg(7)));
     }
-    return ctx.interpret_at(28);
+    return ctx.interpret_at(27);
 }
 
 pub(crate) static RESTARTS_U0_F2: Restarts = Restarts::new();
@@ -1428,37 +1424,35 @@ fn fast_u0_f2_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r0: Option<Value> = a0;
     if let Some(value) = r0.as_mut() { if !ctx.direct_param(f, 0, value) { return None; } }
     let mut r1: Option<Value> = None;
-    let mut r2: Option<Value> = None;
-    { let value = direct::copy(r0.as_ref()?); direct::set(&mut r1, value); }
-    { let value = ctx.direct_const(f, ConstId(2))?; direct::set(&mut r2, value); }
-    'b26: {
-    'b24: {
-    'b22: {
-    'b20: {
-    'b18: {
-    'b16: {
-    'b14: {
-    match direct::switch_str(r1.as_ref()) {
-        Some(b"year") => { break 'b14; }
-        Some(b"month") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(3))?); break 'b16; }
-        Some(b"day") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(4))?); break 'b18; }
-        Some(b"a\"b\\c\x0a") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(5))?); break 'b20; }
-        Some(b"") => { direct::set(&mut r2, ctx.direct_const(f, ConstId(6))?); break 'b22; }
-        Some(_) => { direct::set(&mut r2, ctx.direct_const(f, ConstId(4))?); break 'b26; }
+    { let value = ctx.direct_const(f, ConstId(2))?; direct::set(&mut r1, value); }
+    'b25: {
+    'b23: {
+    'b21: {
+    'b19: {
+    'b17: {
+    'b15: {
+    'b13: {
+    match direct::switch_str(r0.as_ref()) {
+        Some(b"year") => { break 'b13; }
+        Some(b"month") => { direct::set(&mut r1, ctx.direct_const(f, ConstId(3))?); break 'b15; }
+        Some(b"day") => { direct::set(&mut r1, ctx.direct_const(f, ConstId(4))?); break 'b17; }
+        Some(b"a\"b\\c\x0a") => { direct::set(&mut r1, ctx.direct_const(f, ConstId(5))?); break 'b19; }
+        Some(b"") => { direct::set(&mut r1, ctx.direct_const(f, ConstId(6))?); break 'b21; }
+        Some(_) => { direct::set(&mut r1, ctx.direct_const(f, ConstId(4))?); break 'b25; }
         None => return None,
     }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b14; }
-    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b16; }
-    { let value = ctx.direct_const(f, ConstId(4))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b18; }
-    { let value = ctx.direct_const(f, ConstId(5))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b20; }
-    { let value = ctx.direct_const(f, ConstId(6))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b22; }
-    { let value = ctx.direct_const(f, ConstId(4))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b24; }
-    break 'b26;
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b13; }
+    { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b15; }
+    { let value = ctx.direct_const(f, ConstId(4))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b17; }
+    { let value = ctx.direct_const(f, ConstId(5))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b19; }
+    { let value = ctx.direct_const(f, ConstId(6))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b21; }
+    { let value = ctx.direct_const(f, ConstId(4))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b23; }
+    break 'b25;
     }
     { let mut value = Value::Int(1i64); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     }
@@ -1485,64 +1479,63 @@ pub fn phera_aot_u0_f3<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         let this = ctx.direct_lend_this();
         let value = fast_u0_f3::<G>(ctx, f, this.get(), called, depth, ctx.direct_copy(Reg(0)));
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(20, value); }
+        if let Some(value) = value { return ctx.direct_entered(19, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b20: {    'b18: {    'b16: {    'b14: {    'b12: {    'b10: {    'b0: {
+    'b19: {    'b17: {    'b15: {    'b13: {    'b11: {    'b9: {    'b0: {
     match resume {
         0 => break 'b0,
-        10 => break 'b10,
-        12 => break 'b12,
-        14 => break 'b14,
-        16 => break 'b16,
-        18 => break 'b18,
-        20 => break 'b20,
+        9 => break 'b9,
+        11 => break 'b11,
+        13 => break 'b13,
+        15 => break 'b15,
+        17 => break 'b17,
+        19 => break 'b19,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.move_reg(0, Reg(1), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.load_const(1, Reg(2), ConstId(28)) { return exit; }
-    match ctx.compare_branch(2, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b10; }
+    if let Err(exit) = ctx.load_const(0, Reg(1), ConstId(28)) { return exit; }
+    match ctx.compare_branch(1, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b9; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(3, Reg(2), ConstId(14)) { return exit; }
-    match ctx.compare_branch(4, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b12; }
+    if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(14)) { return exit; }
+    match ctx.compare_branch(3, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b11; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(5, Reg(2), ConstId(29)) { return exit; }
-    match ctx.compare_branch(6, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b14; }
+    if let Err(exit) = ctx.load_const(4, Reg(1), ConstId(29)) { return exit; }
+    match ctx.compare_branch(5, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b13; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(7, Reg(2), ConstId(13)) { return exit; }
-    match ctx.compare_branch(8, BinaryOp::Equal, Reg(1), Reg(2)) {
-        Ok(true) => { break 'b16; }
+    if let Err(exit) = ctx.load_const(6, Reg(1), ConstId(13)) { return exit; }
+    match ctx.compare_branch(7, BinaryOp::Equal, Reg(0), Reg(1)) {
+        Ok(true) => { break 'b15; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    break 'b18;
+    break 'b17;
     }
-    if let Err(exit) = ctx.load_const(10, Reg(2), ConstId(28)) { return exit; }
-    return ctx.return_at(11, Some(Reg(2)));
+    if let Err(exit) = ctx.load_const(9, Reg(1), ConstId(28)) { return exit; }
+    return ctx.return_at(10, Some(Reg(1)));
     }
-    if let Err(exit) = ctx.load_const(12, Reg(3), ConstId(14)) { return exit; }
-    return ctx.return_at(13, Some(Reg(3)));
+    if let Err(exit) = ctx.load_const(11, Reg(2), ConstId(14)) { return exit; }
+    return ctx.return_at(12, Some(Reg(2)));
     }
-    if let Err(exit) = ctx.load_const(14, Reg(4), ConstId(29)) { return exit; }
-    return ctx.return_at(15, Some(Reg(4)));
+    if let Err(exit) = ctx.load_const(13, Reg(3), ConstId(29)) { return exit; }
+    return ctx.return_at(14, Some(Reg(3)));
     }
-    if let Err(exit) = ctx.load_const(16, Reg(5), ConstId(30)) { return exit; }
-    return ctx.return_at(17, Some(Reg(5)));
+    if let Err(exit) = ctx.load_const(15, Reg(4), ConstId(30)) { return exit; }
+    return ctx.return_at(16, Some(Reg(4)));
     }
-    if let Err(exit) = ctx.load_const(18, Reg(6), ConstId(31)) { return exit; }
-    return ctx.return_at(19, Some(Reg(6)));
+    if let Err(exit) = ctx.load_const(17, Reg(5), ConstId(31)) { return exit; }
+    return ctx.return_at(18, Some(Reg(5)));
     }
-    return ctx.interpret_at(20);
+    return ctx.interpret_at(19);
 }
 
 pub(crate) static RESTARTS_U0_F3: Restarts = Restarts::new();
@@ -1563,22 +1556,20 @@ fn fast_u0_f3_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r0: Option<Value> = a0;
     if let Some(value) = r0.as_mut() { if !ctx.direct_param(f, 0, value) { return None; } }
     let mut r1: Option<Value> = None;
-    let mut r2: Option<Value> = None;
-    { let value = direct::copy(r0.as_ref()?); direct::set(&mut r1, value); }
-    { let value = ctx.direct_const(f, ConstId(28))?; direct::set(&mut r2, value); }
-    'b18: {
-    'b16: {
-    'b14: {
-    'b12: {
-    'b10: {
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b10; }
-    { let value = ctx.direct_const(f, ConstId(14))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b12; }
-    { let value = ctx.direct_const(f, ConstId(29))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b14; }
-    { let value = ctx.direct_const(f, ConstId(13))?; direct::set(&mut r2, value); }
-    if direct::holds(BinaryOp::Equal, r1.as_ref()?, r2.as_ref()?)? { break 'b16; }
-    break 'b18;
+    { let value = ctx.direct_const(f, ConstId(28))?; direct::set(&mut r1, value); }
+    'b17: {
+    'b15: {
+    'b13: {
+    'b11: {
+    'b9: {
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b9; }
+    { let value = ctx.direct_const(f, ConstId(14))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b11; }
+    { let value = ctx.direct_const(f, ConstId(29))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b13; }
+    { let value = ctx.direct_const(f, ConstId(13))?; direct::set(&mut r1, value); }
+    if direct::holds(BinaryOp::Equal, r0.as_ref()?, r1.as_ref()?)? { break 'b15; }
+    break 'b17;
     }
     { let mut value = ctx.direct_const(f, ConstId(28))?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     }
@@ -1595,7 +1586,7 @@ fn fast_u0_f3_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 // PHP: no_default
 pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U0_F4.off() {
-        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(28, &RESTARTS_U0_F4, fast_u0_f4_body::<G>); }
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(24, &RESTARTS_U0_F4, fast_u0_f4_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -1604,25 +1595,24 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         let value = fast_u0_f4::<G>(ctx, f, this.get(), called, depth, l0.get());
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(28, value); }
+        if let Some(value) = value { return ctx.direct_entered(24, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b28: {    'b25: {    'b21: {    'b17: {    'b13: {    'b11: {    'b0: {
+    'b24: {    'b21: {    'b18: {    'b15: {    'b12: {    'b10: {    'b0: {
     match resume {
         0 => break 'b0,
-        11 => break 'b11,
-        13 => break 'b13,
-        17 => break 'b17,
+        10 => break 'b10,
+        12 => break 'b12,
+        15 => break 'b15,
+        18 => break 'b18,
         21 => break 'b21,
-        25 => break 'b25,
-        28 => break 'b28,
+        24 => break 'b24,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
     if let Err(exit) = ctx.assign_const(0, Reg(1), ConstId(32)) { return exit; }
-    if let Err(exit) = ctx.move_reg(1, Reg(3), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.load_const(2, Reg(4), ConstId(16)) { return exit; }
-    let arm = match ctx.switch_str(Reg(3)) {
+    if let Err(exit) = ctx.load_const(1, Reg(3), ConstId(16)) { return exit; }
+    let arm = match ctx.switch_str(Reg(0)) {
         Some(b"a") => 0u32,
         Some(b"b") => 1u32,
         Some(b"c") => 2u32,
@@ -1631,61 +1621,58 @@ pub fn phera_aot_u0_f4<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         None => 4294967295,
     };
     match arm {
-        0 => { break 'b11; }
-        1 => { if let Err(exit) = ctx.load_const(4, Reg(4), ConstId(33)) { return exit; } break 'b13; }
-        2 => { if let Err(exit) = ctx.load_const(6, Reg(4), ConstId(17)) { return exit; } break 'b17; }
-        3 => { if let Err(exit) = ctx.load_const(8, Reg(4), ConstId(34)) { return exit; } break 'b21; }
-        4 => { if let Err(exit) = ctx.load_const(8, Reg(4), ConstId(34)) { return exit; } break 'b25; }
+        0 => { break 'b10; }
+        1 => { if let Err(exit) = ctx.load_const(3, Reg(3), ConstId(33)) { return exit; } break 'b12; }
+        2 => { if let Err(exit) = ctx.load_const(5, Reg(3), ConstId(17)) { return exit; } break 'b15; }
+        3 => { if let Err(exit) = ctx.load_const(7, Reg(3), ConstId(34)) { return exit; } break 'b18; }
+        4 => { if let Err(exit) = ctx.load_const(7, Reg(3), ConstId(34)) { return exit; } break 'b21; }
         _ => {}
     }
-    match ctx.compare_branch(3, BinaryOp::Equal, Reg(3), Reg(4)) {
-        Ok(true) => { break 'b11; }
+    match ctx.compare_branch(2, BinaryOp::Equal, Reg(0), Reg(3)) {
+        Ok(true) => { break 'b10; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(4, Reg(4), ConstId(33)) { return exit; }
-    match ctx.compare_branch(5, BinaryOp::Equal, Reg(3), Reg(4)) {
-        Ok(true) => { break 'b13; }
+    if let Err(exit) = ctx.load_const(3, Reg(3), ConstId(33)) { return exit; }
+    match ctx.compare_branch(4, BinaryOp::Equal, Reg(0), Reg(3)) {
+        Ok(true) => { break 'b12; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(6, Reg(4), ConstId(17)) { return exit; }
-    match ctx.compare_branch(7, BinaryOp::Equal, Reg(3), Reg(4)) {
-        Ok(true) => { break 'b17; }
+    if let Err(exit) = ctx.load_const(5, Reg(3), ConstId(17)) { return exit; }
+    match ctx.compare_branch(6, BinaryOp::Equal, Reg(0), Reg(3)) {
+        Ok(true) => { break 'b15; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(8, Reg(4), ConstId(34)) { return exit; }
-    match ctx.compare_branch(9, BinaryOp::Equal, Reg(3), Reg(4)) {
-        Ok(true) => { break 'b21; }
+    if let Err(exit) = ctx.load_const(7, Reg(3), ConstId(34)) { return exit; }
+    match ctx.compare_branch(8, BinaryOp::Equal, Reg(0), Reg(3)) {
+        Ok(true) => { break 'b18; }
         Ok(false) => {}
         Err(exit) => return exit,
     }
-    break 'b25;
+    break 'b21;
     }
-    if let Err(exit) = ctx.load_const(11, Reg(4), ConstId(35)) { return exit; }
-    if let Err(exit) = ctx.assign_concat(12, Reg(1), Reg(4), false) { return exit; }
+    if let Err(exit) = ctx.load_const(10, Reg(3), ConstId(35)) { return exit; }
+    if let Err(exit) = ctx.assign_concat(11, Reg(1), Reg(3), false) { return exit; }
     }
-    if let Err(exit) = ctx.load_const(13, Reg(4), ConstId(36)) { return exit; }
-    if let Err(exit) = ctx.assign_concat(14, Reg(1), Reg(4), false) { return exit; }
-    if ctx.clear_reg(Reg(3)) { return CompiledExit::Destructors { ip: 16 }; }
-    break 'b25;
+    if let Err(exit) = ctx.load_const(12, Reg(3), ConstId(36)) { return exit; }
+    if let Err(exit) = ctx.assign_concat(13, Reg(1), Reg(3), false) { return exit; }
+    break 'b21;
     }
-    if let Err(exit) = ctx.load_const(17, Reg(4), ConstId(37)) { return exit; }
-    if let Err(exit) = ctx.assign_concat(18, Reg(1), Reg(4), false) { return exit; }
-    if ctx.clear_reg(Reg(3)) { return CompiledExit::Destructors { ip: 20 }; }
-    break 'b25;
+    if let Err(exit) = ctx.load_const(15, Reg(3), ConstId(37)) { return exit; }
+    if let Err(exit) = ctx.assign_concat(16, Reg(1), Reg(3), false) { return exit; }
+    break 'b21;
     }
-    if let Err(exit) = ctx.load_const(21, Reg(4), ConstId(38)) { return exit; }
-    if let Err(exit) = ctx.assign_concat(22, Reg(1), Reg(4), false) { return exit; }
-    if ctx.clear_reg(Reg(3)) { return CompiledExit::Destructors { ip: 24 }; }
-    break 'b25;
+    if let Err(exit) = ctx.load_const(18, Reg(3), ConstId(38)) { return exit; }
+    if let Err(exit) = ctx.assign_concat(19, Reg(1), Reg(3), false) { return exit; }
+    break 'b21;
     }
-    if let Err(exit) = ctx.load_const(25, Reg(5), ConstId(39)) { return exit; }
-    if let Err(exit) = ctx.concat(26, Reg(4), Reg(1), Reg(5)) { return exit; }
-    return ctx.return_at(27, Some(Reg(4)));
+    if let Err(exit) = ctx.load_const(21, Reg(4), ConstId(39)) { return exit; }
+    if let Err(exit) = ctx.concat(22, Reg(3), Reg(1), Reg(4)) { return exit; }
+    return ctx.return_at(23, Some(Reg(3)));
     }
-    return ctx.return_at(28, None);
+    return ctx.return_at(24, None);
 }
 
 pub(crate) static RESTARTS_U0_F4: Restarts = Restarts::new();
@@ -1708,52 +1695,47 @@ fn fast_u0_f4_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     let mut r1: Option<Value> = None;
     let mut r3: Option<Value> = None;
     let mut r4: Option<Value> = None;
-    let mut r5: Option<Value> = None;
     { let value = ctx.direct_const(f, ConstId(32))?; direct::set(&mut r1, value); }
-    { let value = direct::copy(r0?); direct::set(&mut r3, value); }
-    { let value = ctx.direct_const(f, ConstId(16))?; direct::set(&mut r4, value); }
-    'b25: {
+    { let value = ctx.direct_const(f, ConstId(16))?; direct::set(&mut r3, value); }
     'b21: {
-    'b17: {
-    'b13: {
-    'b11: {
-    match direct::switch_str(r3.as_ref()) {
-        Some(b"a") => { break 'b11; }
-        Some(b"b") => { direct::set(&mut r4, ctx.direct_const(f, ConstId(33))?); break 'b13; }
-        Some(b"c") => { direct::set(&mut r4, ctx.direct_const(f, ConstId(17))?); break 'b17; }
-        Some(b"d") => { direct::set(&mut r4, ctx.direct_const(f, ConstId(34))?); break 'b21; }
-        Some(_) => { direct::set(&mut r4, ctx.direct_const(f, ConstId(34))?); break 'b25; }
+    'b18: {
+    'b15: {
+    'b12: {
+    'b10: {
+    match direct::switch_str(r0) {
+        Some(b"a") => { break 'b10; }
+        Some(b"b") => { direct::set(&mut r3, ctx.direct_const(f, ConstId(33))?); break 'b12; }
+        Some(b"c") => { direct::set(&mut r3, ctx.direct_const(f, ConstId(17))?); break 'b15; }
+        Some(b"d") => { direct::set(&mut r3, ctx.direct_const(f, ConstId(34))?); break 'b18; }
+        Some(_) => { direct::set(&mut r3, ctx.direct_const(f, ConstId(34))?); break 'b21; }
         None => return None,
     }
-    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b11; }
-    { let value = ctx.direct_const(f, ConstId(33))?; direct::set(&mut r4, value); }
-    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b13; }
-    { let value = ctx.direct_const(f, ConstId(17))?; direct::set(&mut r4, value); }
-    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b17; }
-    { let value = ctx.direct_const(f, ConstId(34))?; direct::set(&mut r4, value); }
-    if direct::holds(BinaryOp::Equal, r3.as_ref()?, r4.as_ref()?)? { break 'b21; }
-    break 'b25;
+    if direct::holds(BinaryOp::Equal, r0?, r3.as_ref()?)? { break 'b10; }
+    { let value = ctx.direct_const(f, ConstId(33))?; direct::set(&mut r3, value); }
+    if direct::holds(BinaryOp::Equal, r0?, r3.as_ref()?)? { break 'b12; }
+    { let value = ctx.direct_const(f, ConstId(17))?; direct::set(&mut r3, value); }
+    if direct::holds(BinaryOp::Equal, r0?, r3.as_ref()?)? { break 'b15; }
+    { let value = ctx.direct_const(f, ConstId(34))?; direct::set(&mut r3, value); }
+    if direct::holds(BinaryOp::Equal, r0?, r3.as_ref()?)? { break 'b18; }
+    break 'b21;
     }
-    { let value = ctx.direct_const(f, ConstId(35))?; direct::set(&mut r4, value); }
-    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
+    { let value = ctx.direct_const(f, ConstId(35))?; direct::set(&mut r3, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r3.as_ref()?)?; direct::set(&mut r1, value); }
     }
-    { let value = ctx.direct_const(f, ConstId(36))?; direct::set(&mut r4, value); }
-    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
-    direct::clear(&mut r3);
-    break 'b25;
+    { let value = ctx.direct_const(f, ConstId(36))?; direct::set(&mut r3, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r3.as_ref()?)?; direct::set(&mut r1, value); }
+    break 'b21;
     }
-    { let value = ctx.direct_const(f, ConstId(37))?; direct::set(&mut r4, value); }
-    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
-    direct::clear(&mut r3);
-    break 'b25;
+    { let value = ctx.direct_const(f, ConstId(37))?; direct::set(&mut r3, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r3.as_ref()?)?; direct::set(&mut r1, value); }
+    break 'b21;
     }
-    { let value = ctx.direct_const(f, ConstId(38))?; direct::set(&mut r4, value); }
-    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r1, value); }
-    direct::clear(&mut r3);
+    { let value = ctx.direct_const(f, ConstId(38))?; direct::set(&mut r3, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r3.as_ref()?)?; direct::set(&mut r1, value); }
     }
-    { let value = ctx.direct_const(f, ConstId(39))?; direct::set(&mut r5, value); }
-    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r5.as_ref()?)?; direct::set(&mut r4, value); }
-    { let mut value = direct::take(&mut r4)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
+    { let value = ctx.direct_const(f, ConstId(39))?; direct::set(&mut r4, value); }
+    { let value = direct::binary(BinaryOp::Concat, r1.as_ref()?, r4.as_ref()?)?; direct::set(&mut r3, value); }
+    { let mut value = direct::take(&mut r3)?; if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
     return None;
 }
 
