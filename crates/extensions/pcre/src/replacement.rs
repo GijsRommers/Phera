@@ -9,15 +9,13 @@
 //! A group number has at most two digits; a group that did not take part,
 //! or does not exist, stands for nothing.
 
-use pcre2::bytes::CaptureLocations;
 use phera_extension_api::value::StringBuilder;
 
-/// Appends `template` to `output`, with the groups of `captures` filled in.
-pub(crate) fn expand(
+/// Appends `template` to `output`, with each requested group filled in.
+pub(crate) fn expand<'a>(
     output: &mut StringBuilder,
     template: &[u8],
-    subject: &[u8],
-    captures: &CaptureLocations,
+    capture: impl Fn(usize) -> Option<&'a [u8]>,
 ) {
     let mut position = 0;
     while position < template.len() {
@@ -30,8 +28,8 @@ pub(crate) fn expand(
         if matches!(byte, b'\\' | b'$')
             && let Some((group, length)) = group_reference(&template[position..])
         {
-            if let Some((start, end)) = captures.get(group) {
-                output.push(&subject[start..end]);
+            if let Some(bytes) = capture(group) {
+                output.push(bytes);
             }
             position += length;
             continue;

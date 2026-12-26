@@ -68,6 +68,7 @@ impl Matcher {
 
 pub(crate) struct Compiled {
     pub matcher: Matcher,
+    pub runs: Option<Box<crate::runs::Runs>>,
     /// The `$matches` key of each named group, by group number, made once
     /// here rather than for every match.
     pub names: Box<[Option<ArrayKey>]>,
@@ -176,6 +177,7 @@ pub(crate) fn compile(bytes: &[u8], settings: Settings) -> Result<Compiled, Stri
         .collect();
     Ok(Compiled {
         matcher: Matcher::new(regex),
+        runs: crate::runs::Runs::compile(&parsed, settings),
         named_groups: names.iter().flatten().count(),
         names,
         marks,
