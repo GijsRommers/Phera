@@ -499,7 +499,7 @@ impl PhpArray {
         if let Some(integer) = integer {
             self.note_int_key(integer);
         }
-        self.maybe_compact();
+        self.after_insert();
         self.storage.len() - 1
     }
 
