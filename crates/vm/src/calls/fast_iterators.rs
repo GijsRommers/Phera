@@ -98,7 +98,8 @@ impl Machine<'_> {
         while enters
             && let Round::Call(method) = round
             && let Some(leaf) = walk.plan.leaf(method)
-            && let Some(answer) = self.leaf_answer(&walk.object, leaf)
+            && let Some(answer) =
+                leaf.answer((self.code, &*self.classes, self.registry), &walk.object)
         {
             round = walk.answer(method, answer, key.is_some());
         }

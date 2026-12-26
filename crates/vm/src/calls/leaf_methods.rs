@@ -19,10 +19,11 @@ use phera_bytecode::{
     BinaryOp, Constant, FetchMode, IncDec, Instruction as I, PathBase, PathId, Reg, Step, SymbolId,
     Target, TypeMask,
 };
-use phera_value::{ArrayKey, KeyRef, Object, PhpArray, SlotRead, Value};
+use phera_extension_api::Registry;
+use phera_value::{KeyRef, Object, PhpArray, SlotRead, Value};
 
-use super::execution_loop::Machine;
-use super::fast_calls::return_fits;
+use super::fast_calls::{return_fits, returns_class};
+use super::fast_named_calls::named_target_at;
 use super::method_expression::{plain_signature, readable_property};
 use crate::classes::{Class, ClassTable};
 use crate::code_table::{CodeTable, FunctionIndex};
@@ -164,7 +165,7 @@ impl Question {
             Self::Current => array
                 .current()
                 .map_or(Value::Bool(false), |value| value.deref().clone()),
-            Self::Key => array.key().map_or(Value::Null, ArrayKey::into),
+            Self::Key => array.key().map_or(Value::Null, Value::from),
         }
     }
 }
@@ -480,15 +481,19 @@ impl Resolver<'_> {
     }
 }
 
-impl Machine<'_> {
-    /// What `leaf` returns for `object`, with its one write made. `None`,
-    /// with nothing changed, when the method needs a frame this time.
+impl LeafMethod {
+    /// What the method returns for `object`, with its one write made.
+    /// `None`, with nothing changed, when it needs a frame this time.
     #[inline]
-    pub(super) fn leaf_answer(&self, object: &Object, leaf: &LeafMethod) -> Option<Value> {
+    pub(super) fn answer(
+        &self,
+        (code, classes, registry): (&CodeTable, &ClassTable, &Registry),
+        object: &Object,
+    ) -> Option<Value> {
         let mut held = [const { Value::Null }; REGISTERS];
         let mut at = 0;
         let value = loop {
-            let step = leaf.steps.get(at)?;
+            let step = self.steps.get(at)?;
             at += 1;
             match *step {
                 LeafStep::Load { to, ref value } => {
@@ -526,11 +531,11 @@ impl Machine<'_> {
                     after,
                 } => {
                     let NamedTarget::Native(id, _) =
-                        self.named_target_at(leaf.function, after, symbol)
+                        named_target_at(code, self.function, after, symbol)
                     else {
                         return None;
                     };
-                    if self.registry.function_at(id)?.name != question.name() {
+                    if registry.function_at(id)?.name != question.name() {
                         return None;
                     }
                     held[usize::from(to)] =
@@ -608,17 +613,22 @@ impl Machine<'_> {
                 LeafStep::Jump { target } => at = usize::from(target),
                 LeafStep::Return { value } => {
                     let value = std::mem::take(&mut held[usize::from(value)]);
-                    if let Some(mask) = leaf.returns
+                    if let Some(mask) = self.returns
                         && !return_fits(mask, &value)
                         && !(value.is_object()
-                            && self.returns_class(leaf.function, &value, class_of(object)))
+                            && returns_class(
+                                (code, classes),
+                                self.function,
+                                &value,
+                                class_of(object),
+                            ))
                     {
                         return None;
                     }
                     break value;
                 }
                 LeafStep::ReturnNull => {
-                    if leaf
+                    if self
                         .returns
                         .is_some_and(|mask| !return_fits(mask, &Value::Null))
                     {
@@ -641,7 +651,7 @@ impl Machine<'_> {
                 }
             }
         };
-        self.code.record_hot_if_enabled(leaf.function);
+        code.record_hot_if_enabled(self.function);
         Some(value)
     }
 }

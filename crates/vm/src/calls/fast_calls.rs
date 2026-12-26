@@ -20,7 +20,8 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
 use crate::calls::frame_extras::IssetEntry;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCallee};
-use crate::code_table::{FunctionIndex, FunctionShape};
+use crate::classes::ClassTable;
+use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::function_facts::FunctionFacts;
 
 impl Machine<'_> {
@@ -322,31 +323,7 @@ impl Machine<'_> {
         } else {
             None
         };
-        self.returns_class(frame.function, value, called)
-    }
-
-    /// Whether the type `function` declares takes `value`, an object, with
-    /// `called` for `static`.
-    pub(super) fn returns_class(
-        &self,
-        function: FunctionIndex,
-        value: &Value,
-        called: Option<crate::classes::ClassIndex>,
-    ) -> bool {
-        let Some(declared) = self.code.function(function).return_type else {
-            return false;
-        };
-        crate::class_types::fast_class_type_matches_in(
-            self.code,
-            self.classes,
-            function,
-            declared,
-            value,
-            called,
-        ) || crate::types::closure_for_callable(
-            value,
-            &self.code.unit(function).types[declared.index()],
-        )
+        returns_class((self.code, self.classes), frame.function, value, called)
     }
 
     #[inline(never)]
@@ -1152,6 +1129,21 @@ impl Machine<'_> {
 pub(crate) fn return_fits(mask: phera_bytecode::TypeMask, value: &Value) -> bool {
     mask.intersects(crate::types::own_type(value))
         || (mask.intersects(phera_bytecode::TypeMask::VOID) && value.is_null())
+}
+
+/// Whether the type `function` declares takes `value`, an object, with
+/// `called` for `static`.
+pub(super) fn returns_class(
+    (code, classes): (&CodeTable, &ClassTable),
+    function: FunctionIndex,
+    value: &Value,
+    called: Option<crate::classes::ClassIndex>,
+) -> bool {
+    let Some(declared) = code.function(function).return_type else {
+        return false;
+    };
+    crate::class_types::fast_class_type_matches_in(code, classes, function, declared, value, called)
+        || crate::types::closure_for_callable(value, &code.unit(function).types[declared.index()])
 }
 
 /// What a returning frame's result becomes in the caller.
