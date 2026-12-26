@@ -24,18 +24,16 @@
 //! nothing, as before. A producer reading the variable keeps the temporary,
 //! except a binary operator, which reads its operands before it writes.
 
-use std::collections::HashSet;
-
 use phera_bytecode::{CaptureKind, Function, Handler, Instruction, PathBase, Reg, Target};
 
-use crate::passes::integer_operands::dead_after;
+use crate::passes::{integer_operands::dead_after, optimize::BlockBoundaries};
 
 /// Rewrite one function, after the takes pass has formed `AssignTake`.
 pub(crate) fn rewrite(function: &mut Function) {
     let Some(plain) = plain_locals(function) else {
         return;
     };
-    let entries = entries(function);
+    let mut entries = BlockBoundaries::new(function);
     let locals = function.locals.len();
     let mut changed = false;
     for index in 1..function.instructions.len() {
@@ -47,7 +45,7 @@ pub(crate) fn rewrite(function: &mut Function) {
         if temporary.index() < locals
             || local.index() >= locals
             || !plain.contains(local)
-            || entries.contains(&index)
+            || entries.contains(index)
             || function.lines.get(index - 1) != function.lines.get(index)
             || (!taken && !dead_after(function, index, temporary))
         {
@@ -63,16 +61,16 @@ pub(crate) fn rewrite(function: &mut Function) {
     }
     if changed {
         crate::passes::takes::remove_nops(function);
+        entries = BlockBoundaries::new(function);
     }
-    retarget_guarded_natives(function, &plain);
+    retarget_guarded_natives(function, &plain, &entries);
 }
 
 /// A guarded built-in call whose fast path jumps straight to `AssignTake $x, tmp`
 /// writes `$x` directly and skips the assignment on the fast path; the general
 /// namespaced call still writes `tmp` and falls into `AssignTake`.
-fn retarget_guarded_natives(function: &mut Function, plain: &LocalSet) {
+fn retarget_guarded_natives(function: &mut Function, plain: &LocalSet, entries: &BlockBoundaries) {
     let locals = function.locals.len();
-    let entries = entries(function);
     let len = function.instructions.len();
     for call in 0..len.saturating_sub(1) {
         let Instruction::CallNativeDirect {
@@ -90,7 +88,7 @@ fn retarget_guarded_natives(function: &mut Function, plain: &LocalSet) {
         };
         let after = target.index();
         if after <= call + 1
-            || entries.contains(&(call + 1))
+            || entries.contains(call + 1)
             || dst.index() < locals
             || function.lines.get(call) != function.lines.get(after)
         {
@@ -231,27 +229,6 @@ impl LocalSet {
             .get(register.index() / 64)
             .is_some_and(|word| word >> (register.index() % 64) & 1 == 1)
     }
-}
-
-/// Every position a jump, a handler or a method site's return can enter.
-pub(super) fn entries(function: &Function) -> HashSet<usize> {
-    let mut entries: HashSet<usize> = function
-        .instructions
-        .iter()
-        .filter_map(crate::passes::optimize::target)
-        .map(|target| target.index())
-        .collect();
-    for handler in &function.handlers {
-        entries.extend([handler.start.index(), handler.end.index()]);
-        entries.extend(
-            [handler.catch, handler.finally]
-                .into_iter()
-                .flatten()
-                .map(|target| target.index()),
-        );
-    }
-    entries.extend(function.method_sites.iter().map(|site| site.after.index()));
-    entries
 }
 
 /// `producer` writing `local` instead of `temporary`, when it writes

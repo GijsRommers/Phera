@@ -38,6 +38,8 @@ use phera_bytecode::{
     PathId, Reg, Symbol, SymbolId,
 };
 
+use super::optimize::BlockBoundaries;
+
 /// What the pass needs to know about a function the file declares at its
 /// top level.
 pub(crate) struct DirectCallee {
@@ -110,7 +112,7 @@ pub(crate) fn rewrite(
     if calls.is_empty() {
         return None;
     }
-    let boundaries = crate::passes::optimize::block_boundaries(function);
+    let boundaries = BlockBoundaries::new(function);
     // Lowering reserves one last slot for reference binding and the slow
     // comparison branch. When neither can run, the first argument window
     // can start in that slot. A truthiness jump can still fuse with its
@@ -547,7 +549,7 @@ fn places(
 fn direct_local_copy(
     function: &Function,
     call: &DirectCall,
-    boundaries: &std::collections::HashSet<usize>,
+    boundaries: &BlockBoundaries,
 ) -> Option<Reg> {
     let DirectTarget::Php(_) = call.callee else {
         return None;
@@ -555,7 +557,7 @@ fn direct_local_copy(
     let &[(send, 0)] = call.sends.as_slice() else {
         return None;
     };
-    if send + 1 != call.call || boundaries.contains(&call.call) {
+    if send + 1 != call.call || boundaries.contains(call.call) {
         return None;
     }
     match function.instructions[send] {
@@ -571,7 +573,7 @@ fn rewrite_call(
     function: &mut Function,
     call: &DirectCall,
     area: usize,
-    boundaries: &std::collections::HashSet<usize>,
+    boundaries: &BlockBoundaries,
     constants: &mut Vec<Constant>,
 ) {
     let unused = call.names.iter().map(|&(index, _)| index);

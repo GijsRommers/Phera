@@ -9,10 +9,10 @@
 use phera_bytecode::{Function, Instruction as I, Reg};
 
 use super::{
-    direct_destinations::{entries, plain_locals_except},
+    direct_destinations::plain_locals_except,
     integer_operands::dead_after,
     operand_regs,
-    optimize::{compact_nops, target},
+    optimize::{BlockBoundaries, compact_nops, target},
 };
 
 /// Let each dynamic call read its callee from the variable, when only the
@@ -34,7 +34,7 @@ pub(super) fn rewrite(function: &mut Function, by_reference: &[Reg]) {
     let Some(plain) = plain_locals_except(function, by_reference.iter().copied()) else {
         return;
     };
-    let entries = entries(function);
+    let entries = BlockBoundaries::new(function);
     let locals = function.locals.len();
     let mut changed = false;
     for copy in copies {
@@ -46,7 +46,7 @@ pub(super) fn rewrite(function: &mut Function, by_reference: &[Reg]) {
         if dst.index() < locals
             || src.index() >= locals
             || !plain.contains(src)
-            || entries.contains(&init)
+            || entries.contains(init)
             || function.lines.get(copy) != function.lines.get(init)
         {
             continue;

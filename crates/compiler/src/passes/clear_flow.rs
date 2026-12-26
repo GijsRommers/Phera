@@ -15,7 +15,7 @@ use super::{
     direct_operands::{self, PathCopies},
     integer_operands::{dead_after, dead_after_jump},
     operand_regs,
-    optimize::{compact_nops, target},
+    optimize::{BlockBoundaries, compact_nops, target},
 };
 
 /// The value in the register itself. Even a reference to a scalar owns memory.
@@ -85,27 +85,7 @@ pub(super) fn elide(
 /// temporary then goes with the other redundant releases.
 fn unread_copies(function: &Function) -> Vec<usize> {
     let locals = function.locals.len();
-    let mut entries = vec![false; function.instructions.len() + 1];
-    for target in function.instructions.iter().filter_map(target) {
-        if let Some(entry) = entries.get_mut(target.index()) {
-            *entry = true;
-        }
-    }
-    for handler in &function.handlers {
-        for edge in [
-            Some(handler.start),
-            Some(handler.end),
-            handler.catch,
-            handler.finally,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(entry) = entries.get_mut(edge.index()) {
-                *entry = true;
-            }
-        }
-    }
+    let entries = BlockBoundaries::new(function);
     let mut copies = Vec::new();
     for (ip, pair) in function.instructions.windows(2).enumerate() {
         let ip = ip + 1;
@@ -122,7 +102,7 @@ fn unread_copies(function: &Function) -> Vec<usize> {
         if written
             && src.index() < locals
             && dst.index() >= locals
-            && !entries[ip]
+            && !entries.contains(ip)
             && dead_after(function, ip, dst)
         {
             copies.push(ip);

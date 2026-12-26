@@ -26,11 +26,11 @@
 
 use phera_bytecode::{Function, Instruction, RegisterSet};
 
-use crate::passes::optimize::target;
+use crate::passes::optimize::BlockBoundaries;
 
 /// Merge the runs of `Clear` in `function`.
 pub(crate) fn merge(function: &mut Function) {
-    let entries = entries(function);
+    let entries = BlockBoundaries::new(function);
     let mut merged = false;
     let mut index = 0;
     while index < function.instructions.len() {
@@ -42,7 +42,10 @@ pub(crate) fn merge(function: &mut Function) {
         let mut registers = RegisterSet::new(reg);
         let mut next = index + 1;
         while let Some(&Instruction::Clear { reg }) = function.instructions.get(next) {
-            if entries[next] || function.lines.get(next).copied() != line || !registers.push(reg) {
+            if entries.contains(next)
+                || function.lines.get(next).copied() != line
+                || !registers.push(reg)
+            {
                 break;
             }
             next += 1;
@@ -59,34 +62,6 @@ pub(crate) fn merge(function: &mut Function) {
     if merged {
         crate::passes::takes::remove_nops(function);
     }
-}
-
-/// Every position execution can reach other than from the instruction
-/// before it: a jump target, a `catch` or `finally` entry, either end of a
-/// `try` range, and the return point of a method site.
-fn entries(function: &Function) -> Vec<bool> {
-    let mut entries = vec![false; function.instructions.len() + 1];
-    let mut mark = |position: usize| {
-        if let Some(entry) = entries.get_mut(position) {
-            *entry = true;
-        }
-    };
-    for instruction in function.instructions.iter() {
-        if let Some(target) = target(instruction) {
-            mark(target.index());
-        }
-    }
-    for handler in &function.handlers {
-        mark(handler.start.index());
-        mark(handler.end.index());
-        for target in [handler.catch, handler.finally].into_iter().flatten() {
-            mark(target.index());
-        }
-    }
-    for site in &function.method_sites {
-        mark(site.after.index());
-    }
-    entries
 }
 
 #[cfg(test)]

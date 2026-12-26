@@ -8,45 +8,71 @@
 //! For example, LoadInt followed by Binary can become BinaryInt when the
 //! literal temporary is proven dead; scalar-only Clear instructions disappear.
 
-use std::collections::HashSet;
-
 use phera_bytecode::{BinaryOp, Function, Instruction, PathBase, Reg, Target};
 
 use crate::passes::integer_operands::fuse_integer_operands;
 
-/// Collect every control-flow entry boundary: branch targets plus exception
-/// handler starts, ends, catch entries, and finally entries.
-pub(crate) fn block_boundaries(function: &Function) -> HashSet<usize> {
-    let mut boundaries: HashSet<usize> = function
-        .instructions
-        .iter()
-        .filter_map(target)
-        .map(|target| target.index())
-        .collect();
-    for handler in &function.handlers {
-        boundaries.insert(handler.start.index());
-        boundaries.insert(handler.end.index());
-        if let Some(catch) = handler.catch {
-            boundaries.insert(catch.index());
+/// Offsets where a rewrite cannot assume the previous instruction ran.
+/// Keep the first 64 positions inline. The extra position at the end of
+/// the instruction stream can be the exclusive end of a handler.
+pub(super) struct BlockBoundaries {
+    first: u64,
+    rest: Vec<u64>,
+}
+
+impl BlockBoundaries {
+    pub(super) fn new(function: &Function) -> Self {
+        let mut boundaries = Self {
+            first: 0,
+            rest: vec![0; function.instructions.len() / 64],
+        };
+        for edge in function.instructions.iter().filter_map(target) {
+            boundaries.insert(edge);
         }
-        if let Some(finally) = handler.finally {
-            boundaries.insert(finally.index());
+        for handler in &function.handlers {
+            boundaries.insert(handler.start);
+            boundaries.insert(handler.end);
+            for edge in [handler.catch, handler.finally].into_iter().flatten() {
+                boundaries.insert(edge);
+            }
+        }
+        for site in &function.method_sites {
+            boundaries.insert(site.after);
+        }
+        boundaries
+    }
+
+    fn insert(&mut self, edge: Target) {
+        let index = edge.index();
+        let mask = 1u64 << (index % 64);
+        if index < 64 {
+            self.first |= mask;
+        } else {
+            self.rest[index / 64 - 1] |= mask;
         }
     }
-    boundaries
+
+    pub(super) fn contains(&self, index: usize) -> bool {
+        let word = if index < 64 {
+            self.first
+        } else {
+            self.rest[index / 64 - 1]
+        };
+        word & (1u64 << (index % 64)) != 0
+    }
 }
 
 /// Optimize operands in place while retaining source locations and valid branch targets.
 pub(crate) fn optimize(function: &mut Function) {
     let has_handlers = !function.handlers.is_empty();
-    let boundaries = block_boundaries(function);
+    let mut boundaries = BlockBoundaries::new(function);
     let mut facts = vec![Fact::Unknown; function.registers as usize];
     let mut offsets = Vec::new();
     let mut instructions = Vec::new();
     let mut lines = Vec::new();
     for (index, instruction) in function.instructions.iter().copied().enumerate() {
         offsets.push(instructions.len() as u32);
-        if boundaries.contains(&index) {
+        if boundaries.contains(index) {
             facts.fill(Fact::Unknown);
         }
         let remove = match instruction {
@@ -99,16 +125,22 @@ pub(crate) fn optimize(function: &mut Function) {
             target.0 = offsets.get(target.index()).copied().unwrap_or(target.0);
         }
     }
+    let removed = instructions.len() != function.instructions.len();
     function.instructions = instructions.into();
     function.lines = lines;
-    fuse_integer_operands(function);
-    crate::passes::direct_operands::optimize(function);
-    crate::passes::direct_operands::fold_operand_copies(function);
-    crate::passes::integer_operands::fuse_integer_branches(function);
+    // Only compaction moves targets. The operand passes leave Nops and
+    // preserve the destination of every branch they fuse.
+    if removed {
+        boundaries = BlockBoundaries::new(function);
+    }
+    fuse_integer_operands(function, &boundaries);
+    crate::passes::direct_operands::optimize(function, &boundaries);
+    crate::passes::direct_operands::fold_operand_copies(function, &boundaries);
+    crate::passes::integer_operands::fuse_integer_branches(function, &boundaries);
     crate::passes::direct_operands::specialize_appends(function);
     crate::passes::direct_operands::specialize_indexes(function);
     crate::passes::direct_operands::specialize_properties(function);
-    crate::passes::integer_operands::fuse_inc_local_jump(function);
+    crate::passes::integer_operands::fuse_inc_local_jump(function, &boundaries);
     compact_nops(function);
 }
 
@@ -349,5 +381,82 @@ fn fact(facts: &[Fact], register: phera_bytecode::Reg) -> Fact {
 fn set_fact(facts: &mut [Fact], register: phera_bytecode::Reg, value: Fact) {
     if let Some(slot) = facts.get_mut(register.index()) {
         *slot = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use phera_bytecode::{Handler, MethodSite, NameId};
+
+    #[test]
+    fn a_jump_past_a_literal_still_blocks_fusion_after_compaction() {
+        let binary = Instruction::Binary {
+            op: BinaryOp::Add,
+            dst: Reg(0),
+            lhs: Reg(0),
+            rhs: Reg(1),
+        };
+        let mut function = Function {
+            registers: 2,
+            instructions: vec![
+                Instruction::LoadInt {
+                    dst: Reg(1),
+                    value: 5,
+                },
+                Instruction::Jump { target: Target(4) },
+                Instruction::Nop,
+                Instruction::LoadInt {
+                    dst: Reg(1),
+                    value: 6,
+                },
+                binary,
+                Instruction::Return { src: Reg(0) },
+            ]
+            .into(),
+            lines: vec![1, 2, 3, 4, 5, 6],
+            ..Function::default()
+        };
+        optimize(&mut function);
+        assert_eq!(
+            function.instructions[1],
+            Instruction::Jump { target: Target(3) }
+        );
+        assert_eq!(function.instructions[3], binary);
+        assert_eq!(function.lines, [1, 2, 4, 5, 6]);
+    }
+
+    #[test]
+    fn boundaries_span_words_and_include_the_exclusive_end() {
+        let mut instructions = vec![Instruction::Nop; 192];
+        instructions[0] = Instruction::Jump { target: Target(63) };
+        let function = Function {
+            instructions: instructions.into(),
+            handlers: vec![Handler {
+                start: Target(64),
+                end: Target(192),
+                catch: Some(Target(127)),
+                finally: Some(Target(128)),
+                exception: Reg(0),
+                cleanup: Vec::new(),
+            }],
+            method_sites: vec![MethodSite {
+                receiver: Reg(0),
+                method: NameId(0),
+                first_argument: 0,
+                arguments: 0,
+                after: Target(130),
+                receiver_taken: false,
+                this: false,
+            }],
+            ..Function::default()
+        };
+        let boundaries = BlockBoundaries::new(&function);
+        for index in 0..=192 {
+            assert_eq!(
+                boundaries.contains(index),
+                matches!(index, 63 | 64 | 127 | 128 | 130 | 192)
+            );
+        }
     }
 }
