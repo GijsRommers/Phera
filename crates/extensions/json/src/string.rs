@@ -25,9 +25,9 @@ pub(crate) fn encode_string(
     while !remaining.is_empty() {
         let plain = plain_bytes.prefix(remaining);
         let (run, rest) = remaining.split_at(plain);
-        // Every byte in `run` is proven ASCII (`0x20..=0x7f`), so it is valid
-        // UTF-8 and needs no second validation pass.
-        out.extend_from_slice(run);
+        if !run.is_empty() {
+            out.extend_from_slice(run);
+        }
         if rest.is_empty() {
             break;
         }
@@ -82,35 +82,68 @@ impl PlainBytes {
         }
     }
 
+    #[inline]
     fn prefix(&self, bytes: &[u8]) -> usize {
-        let mut tail = bytes;
-        if self.scan_words {
-            while let Some((chunk, rest)) = tail.split_first_chunk::<8>() {
-                let word = u64::from_ne_bytes(*chunk);
-                // A high bit flags non-ASCII, or a borrow from subtracting
-                // space flags a control byte. XOR turns delimiters into zero
-                // bytes for the same test. Recheck candidate words exactly,
-                // including whether a slash needs escaping.
-                const ONES: u64 = 0x0101_0101_0101_0101;
-                let zero = |x: u64| x.wrapping_sub(ONES) & !x;
-                let special = word
-                    | word.wrapping_sub(0x20 * ONES)
-                    | zero(word ^ (u64::from(b'"') * ONES))
-                    | zero(word ^ (u64::from(b'\\') * ONES))
-                    | zero(word ^ (u64::from(b'/') * ONES));
-                if special & (0x80 * ONES) != 0 {
-                    break;
-                }
-                tail = rest;
-            }
+        let Some((&first, rest)) = bytes.split_first() else {
+            return 0;
+        };
+        if !self.contains(first) {
+            return 0;
         }
-        bytes.len() - tail.len() + tail.iter().take_while(|&&byte| self.contains(byte)).count()
+        if self.scan_words && bytes.len() >= 8 {
+            if self.contains(b'/') {
+                plain_run::<false, false>(bytes)
+            } else {
+                plain_run::<true, false>(bytes)
+            }
+        } else {
+            1 + rest.iter().take_while(|&&byte| self.contains(byte)).count()
+        }
     }
 
     #[inline(always)]
     fn contains(&self, byte: u8) -> bool {
         byte < 0x80 && self.bits[usize::from(byte >> 6)] >> (byte & 63) & 1 != 0
     }
+}
+
+/// Find the first byte requiring special handling in a JSON string.
+/// Decoding can accept raw slashes and validate UTF-8 separately.
+#[inline]
+pub(crate) fn plain_run<const ESCAPE_SLASH: bool, const ALLOW_UTF8: bool>(bytes: &[u8]) -> usize {
+    let plain = |byte: u8| {
+        (byte >= 0x20)
+            & (ALLOW_UTF8 | byte.is_ascii())
+            & (byte != b'"')
+            & (byte != b'\\')
+            & (!ESCAPE_SLASH | (byte != b'/'))
+    };
+    const ONES: u128 = u128::from_le_bytes([1; 16]);
+    let mut tail = bytes;
+    while let Some((chunk, rest)) = tail.split_first_chunk::<16>() {
+        // Put the first byte in the low lane. A borrow can flag a later
+        // lane too, but cannot change the first set high bit.
+        let word = u128::from_le_bytes(*chunk);
+        // A control byte borrows when subtracting space. XOR makes a
+        // delimiter zero so that subtracting one flags it the same way.
+        let matches = |byte: u8| (word ^ (u128::from(byte) * ONES)).wrapping_sub(ONES);
+        let mut special = word.wrapping_sub(0x20 * ONES) | matches(b'"') | matches(b'\\');
+        if ESCAPE_SLASH {
+            special |= matches(b'/');
+        }
+        // The high bit of a non-ASCII byte overrides every ASCII test.
+        if ALLOW_UTF8 {
+            special &= !word;
+        } else {
+            special |= word;
+        }
+        let mask = special & (0x80 * ONES);
+        if mask != 0 {
+            return bytes.len() - tail.len() + (mask.trailing_zeros() / 8) as usize;
+        }
+        tail = rest;
+    }
+    bytes.len() - tail.len() + tail.iter().take_while(|&&byte| plain(byte)).count()
 }
 
 /// Length of the UTF-8 sequence that starts `bytes`, valid or not. As in
@@ -186,7 +219,7 @@ mod tests {
     use crate::flags;
 
     #[test]
-    fn word_scan_matches_scalar_for_every_byte_and_alignment() {
+    fn run_scan_matches_scalar_for_every_byte_and_alignment() {
         for bits in [
             0,
             flags::UNESCAPED_SLASHES,
@@ -194,12 +227,22 @@ mod tests {
             flags::HEX_AMP | flags::HEX_APOS,
         ] {
             let plain = PlainBytes::new(EncodeFlags::from_bits(bits));
-            for position in 0..24 {
-                let mut bytes = [b'a'; 25];
+            for position in 0..48 {
+                let mut bytes = [b'a'; 49];
                 for byte in 0..=255 {
                     bytes[position] = byte;
                     let expected = bytes.iter().take_while(|&&b| plain.contains(b)).count();
                     assert_eq!(plain.prefix(&bytes), expected, "{byte} at {position}");
+                    let end = if matches!(byte, 0..=31 | b'"' | b'\\') {
+                        position
+                    } else {
+                        bytes.len()
+                    };
+                    assert_eq!(
+                        plain_run::<false, true>(&bytes),
+                        end,
+                        "{byte} at {position}"
+                    );
                 }
             }
         }
