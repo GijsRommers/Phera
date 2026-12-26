@@ -416,6 +416,17 @@ impl Machine<'_> {
         call: PreparedCall,
         recorded: bool,
     ) -> Step {
+        // Most often the rest of the call needs no more than that.
+        if !recorded
+            && self.no_destructor_waits::<GUARDED>()
+            && let PreparedCallee::Php(function) = call.callee
+            && self.goes_on_wide(&call, position)
+        {
+            let step = self.fill_wide::<GUARDED>(position, true, (call, function), false);
+            if !matches!(step, Step::Slow) {
+                return step;
+            }
+        }
         if !recorded {
             self.stack.push_call(call, None);
         } else if let Some(record) = self.stack.last_call_mut() {
@@ -468,6 +479,28 @@ impl Machine<'_> {
         }
     }
 
+    /// Whether the instruction at `position` is one that only
+    /// [`Self::fill_wide`] runs: a named argument, an unpacked array, an
+    /// argument past the last parameter, or the `Call` after such.
+    fn goes_on_wide(&self, call: &PreparedCall, position: Position) -> bool {
+        let code = self.code.instructions(position.frame.function);
+        match code.get(position.ip) {
+            Some(
+                Instruction::NameArgument { .. }
+                | Instruction::SendSpread { .. }
+                | Instruction::Call { .. },
+            ) => true,
+            Some(
+                Instruction::SendLocal { .. }
+                | Instruction::SendTake { .. }
+                | Instruction::SendValue { .. }
+                | Instruction::SendConst { .. }
+                | Instruction::SendPath { .. },
+            ) => !self.takes_one_more(call),
+            _ => false,
+        }
+    }
+
     /// Whether the function is a plain one with a parameter for the next
     /// argument by position.
     fn takes_one_more(&self, call: &PreparedCall) -> bool {
@@ -481,7 +514,7 @@ impl Machine<'_> {
     /// The result of a call that needs no frame. Its window starts at
     /// register `start`; the `count` arguments, checked, are from `base` up.
     #[inline(always)]
-    fn entered_leaf(
+    pub(super) fn entered_leaf(
         &self,
         function: FunctionIndex,
         facts: &FunctionFacts,

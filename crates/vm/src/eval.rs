@@ -47,6 +47,7 @@ impl Vm {
             let natives = native_functions(&self.registry);
             let natives = phera_compiler::NativeFunctions {
                 lookup: &natives,
+                parameters: &|name| crate::native_parameters(&self.registry, name),
                 fold_string_call: &|_, _| None,
             };
             phera_compiler::compile_eval_on_stack(&source, &file, anonymous_seed, Some(&natives))
@@ -56,6 +57,7 @@ impl Vm {
                 let natives = native_functions(&registry);
                 let natives = phera_compiler::NativeFunctions {
                     lookup: &natives,
+                    parameters: &|name| crate::native_parameters(&registry, name),
                     fold_string_call: &|_, _| None,
                 };
                 let natives = Some(&natives);

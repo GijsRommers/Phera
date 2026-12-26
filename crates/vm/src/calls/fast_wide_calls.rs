@@ -26,7 +26,9 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{ArgumentLayout, CallbackArguments, Function, Instruction, Reg, TypeMask};
+use phera_bytecode::{
+    ArgumentLayout, CallbackArguments, Function, Instruction, NameId, Reg, TypeMask,
+};
 use phera_value::{ArrayKey, PhpArray, Value};
 use smallvec::SmallVec;
 
@@ -34,7 +36,7 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
 use crate::calls::frame_extras::ArgumentFacts;
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
-use crate::code_table::{CodeTable, FunctionIndex};
+use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast::{duplicate, store, store_integer};
 
 /// The function of a prepared call, and where its arguments go.
@@ -88,6 +90,17 @@ impl<'a> WideCallee<'a> {
         }
     }
 
+    /// The parameter that a `NameArgument` of `caller` names, not counting a
+    /// variadic one. Both files have the number of their names, so no text
+    /// is read.
+    #[inline]
+    fn position_named(&self, caller: FunctionIndex, name: NameId) -> Option<usize> {
+        let key = self.code.unit_prop_key(caller, name);
+        self.body.parameters[..self.fixed()]
+            .iter()
+            .position(|parameter| self.code.unit_prop_key(self.function, parameter.name) == key)
+    }
+
     /// The parameter called `name`, not counting a variadic one.
     fn position_of(&self, name: &[u8]) -> Option<usize> {
         let names = &self.code.unit(self.function).names;
@@ -109,9 +122,24 @@ impl Machine<'_> {
         position: Position,
         enter: bool,
     ) -> Step {
-        let Some((function, mut call)) = self.wide_php_call() else {
+        let Some((function, call)) = self.wide_php_call() else {
             return Step::Slow;
         };
+        self.fill_wide::<GUARDED>(position, enter, (call, function), true)
+    }
+
+    /// [`Self::continue_wide`] of `call`, a call of the PHP function
+    /// `function`. `recorded` says whether the stack of prepared calls holds
+    /// it already. If not, it is put there only when something stops the
+    /// sends after the first; [`Step::Slow`] has not put it there.
+    #[inline(never)]
+    pub(super) fn fill_wide<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        enter: bool,
+        (mut call, function): (PreparedCall, FunctionIndex),
+        recorded: bool,
+    ) -> Step {
         let table = self.code;
         let caller = position.frame.function;
         let code = table.instructions(caller);
@@ -141,11 +169,7 @@ impl Machine<'_> {
                 }
                 // Always directly before the send it is for.
                 Instruction::NameArgument { name } => {
-                    let names = &table.cache(caller).names;
-                    let Some(index) = names
-                        .get(name.index())
-                        .and_then(|name| callee.position_of(name.text.as_bytes()))
-                    else {
+                    let Some(index) = callee.position_named(caller, name) else {
                         break;
                     };
                     let Some(send) = code.get(ip + 1) else {
@@ -170,7 +194,8 @@ impl Machine<'_> {
                         && let Some(Instruction::Call { dst, .. }) = code.get(ip + 1)
                         && let Some(list) = self.spread_whole(source, &callee, &call)
                     {
-                        let entered = self.enter_with(after(2), *dst, (call, function), Some(list));
+                        let call = (call, function, recorded);
+                        let entered = self.enter_with::<GUARDED>(after(2), *dst, call, Some(list));
                         if !matches!(entered, Step::Slow) {
                             return entered;
                         }
@@ -181,12 +206,11 @@ impl Machine<'_> {
                     ip += 1;
                 }
                 Instruction::Call { dst, .. } if enter => {
-                    self.record_call(call);
-                    return match self.enter_wide(after(1), dst, call, function) {
-                        Step::Slow if ip == position.ip => Step::Slow,
-                        Step::Slow => Step::Done(ip),
-                        step => step,
-                    };
+                    let entering = (call, function, recorded);
+                    match self.enter_with::<GUARDED>(after(1), dst, entering, None) {
+                        Step::Slow => break,
+                        step => return step,
+                    }
                 }
                 // What it overwrites may have a destructor in the other loop.
                 _ if GUARDED => break,
@@ -215,7 +239,11 @@ impl Machine<'_> {
         if ip == position.ip {
             return Step::Slow;
         }
-        self.record_call(call);
+        if !recorded {
+            self.stack.push_call(call, None);
+        } else if let Some(record) = self.stack.last_call_mut() {
+            *record = call;
+        }
         Step::Done(ip)
     }
 
@@ -231,12 +259,6 @@ impl Machine<'_> {
                 Some((function, *call))
             }
             _ => None,
-        }
-    }
-
-    fn record_call(&mut self, call: PreparedCall) {
-        if let Some(record) = self.stack.last_call_mut() {
-            *record = call;
         }
     }
 
@@ -423,6 +445,26 @@ impl Machine<'_> {
     ) -> bool {
         let first = call.sent as usize;
         let mut next = first;
+        // Most lists fill parameters that take any value.
+        let facts = self.code.facts(callee.function);
+        if first + elements.len() <= callee.fixed()
+            && facts.typed_parameters() == 0
+            && facts.takes_values_only()
+            && !elements
+                .iter()
+                .any(|element| matches!(element, None | Some(Value::Reference(_))))
+        {
+            self.registers.grow_to(callee.base + first + elements.len());
+            for value in elements.iter().flatten() {
+                self.registers
+                    .put_empty(callee.base + next, duplicate(value));
+                next += 1;
+            }
+            if next > first {
+                call.mark_sent(next - 1, true);
+            }
+            return true;
+        }
         for element in elements.iter().flatten() {
             let fitting = element.try_deref().ok().and_then(|value| {
                 let fit = self.wide_fit(callee, next, &value);
@@ -492,16 +534,17 @@ impl Machine<'_> {
         call: PreparedCall,
         function: FunctionIndex,
     ) -> Step {
-        self.enter_with(position, destination, (call, function), None)
+        self.enter_with::<true>(position, destination, (call, function, true), None)
     }
 
-    /// [`Self::enter_wide`]. `whole` is what the variadic parameter gets
-    /// when its arguments were not sent one by one ([`Self::spread_whole`]).
-    fn enter_with(
+    /// [`Self::enter_wide`] of a call that the stack of prepared calls holds
+    /// if it is `recorded`. `whole` is what the variadic parameter gets when
+    /// its arguments were not sent one by one ([`Self::spread_whole`]).
+    fn enter_with<const GUARDED: bool>(
         &mut self,
         position: Position,
         destination: Reg,
-        (call, function): (PreparedCall, FunctionIndex),
+        (call, function, recorded): (PreparedCall, FunctionIndex, bool),
         whole: Option<Rc<PhpArray>>,
     ) -> Step {
         let facts = self.code.facts(function);
@@ -526,6 +569,28 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
+        // No body without a frame reads the arguments that no parameter gets.
+        let end = callee.slot(sent.saturating_sub(1)) + 1;
+        if matches!(call.kind, CallKind::Function | CallKind::Method)
+            && sent >= parameters.max(1)
+            && facts.shape == FunctionShape::Plain
+            && facts.takes_values_only()
+            && self.may_skip_frame::<GUARDED>()
+            && !(GUARDED && self.registers.frees_any(call.start(), end))
+            && let Some(value) =
+                self.entered_leaf(function, facts, (call.start(), call.base(), parameters))
+        {
+            if recorded {
+                let _ = self.stack.pop_plain();
+            }
+            if GUARDED {
+                self.registers
+                    .release_frame(self.ids, call.start(), call.base());
+            } else {
+                self.registers.release_prepared(call.start(), end);
+            }
+            return self.finish_leaf::<GUARDED>(position, destination, value, function);
+        }
         let variadic = callee.is_variadic().then(|| {
             if let Some(whole) = whole {
                 return whole;
@@ -544,7 +609,9 @@ impl Machine<'_> {
             self.registers.truncate(callee.base + callee.window);
             extra = 0;
         }
-        let _ = self.stack.pop_plain();
+        if recorded {
+            let _ = self.stack.pop_plain();
+        }
         self.publish(position.ip);
         let mut frame = Frame::of_kind(function, call.kind, call.base(), Some(destination))
             .with_fast_return(call.kind != CallKind::Constructor && facts.is_fast_return());

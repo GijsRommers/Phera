@@ -6,7 +6,7 @@ use phera_bytecode::{CompiledUnit, Reg};
 use phera_extension_api::{Registry, RequestState};
 use phera_value::{PhpArray, Value};
 
-pub use native_functions::native_function;
+pub use native_functions::{native_function, native_parameters};
 pub use native_tables::NativeTables;
 pub use snapshot::WarmupSink;
 pub use snapshot::{BootOutcome, Snapshot, SnapshotMode};

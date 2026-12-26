@@ -22,8 +22,10 @@
 //!
 //! A call written inside another call's arguments uses the next area, so
 //! `add(1, add(2, 3))` keeps the outer call's first argument while the inner
-//! call runs. Calls with named or spread arguments, more arguments than
-//! parameters, a variadic or by-reference parameter keep the general
+//! call runs. An argument with a name goes to the register of its parameter:
+//! `in_array($id, $ids, strict: true)` and `add(b: 2, a: $x)` are calls like
+//! any other (see [`places`]). Calls with spread arguments, more arguments
+//! than parameters, a variadic or by-reference parameter keep the general
 //! sequence, except that a native function's by-reference parameter may
 //! receive a variable: `preg_match($pattern, $subject, $matches)` makes
 //! `$matches` a reference into the area (`MakeReference`), as the general
@@ -32,15 +34,16 @@
 use std::collections::HashMap;
 
 use phera_bytecode::{
-    FetchMode, Function, FunctionId, Instruction, Path, PathBase, PathId, Reg, Symbol, SymbolId,
+    ConstId, Constant, FetchMode, Function, FunctionId, Instruction, NameId, Path, PathBase,
+    PathId, Reg, Symbol, SymbolId,
 };
 
 /// What the pass needs to know about a function the file declares at its
 /// top level.
-#[derive(Clone, Copy)]
 pub(crate) struct DirectCallee {
     pub(crate) function: FunctionId,
-    pub(crate) parameters: usize,
+    /// The names of its parameters.
+    pub(crate) parameters: Vec<String>,
     /// A variadic or by-reference parameter: arguments need the general path.
     pub(crate) needs_general_call: bool,
 }
@@ -49,28 +52,44 @@ pub(crate) struct DirectCallee {
 pub(crate) type DirectCallees = HashMap<String, DirectCallee>;
 
 /// A call whose arguments are being scanned.
-struct OpenCall {
-    callee: Option<DirectTarget>,
+struct OpenCall<'a> {
+    callee: Option<DirectTarget<'a>>,
     init: usize,
     /// How many enclosing calls to top-level functions are open.
     level: usize,
     sends: Vec<usize>,
-    /// A named or spread argument was seen.
+    /// The `NameArgument`s, each just before the send it names.
+    names: Vec<(usize, NameId)>,
+    /// A spread argument was seen.
     general: bool,
 }
 
 /// A call that will become `CallDirect`.
-struct DirectCall {
-    callee: DirectTarget,
+struct DirectCall<'a> {
+    callee: DirectTarget<'a>,
     init: usize,
     level: usize,
-    sends: Vec<usize>,
+    /// Each `Send`, with the position of its parameter.
+    sends: Vec<(usize, usize)>,
+    /// How many registers of the area the arguments fill.
+    count: usize,
     call: usize,
+    names: Vec<(usize, NameId)>,
+    /// The parameters that named arguments skip, with their default values.
+    skipped: Vec<(usize, Constant)>,
+}
+
+/// What the file calls, and the functions it can reach directly.
+pub(crate) struct Names<'a> {
+    pub(crate) symbols: &'a [Symbol],
+    pub(crate) names: &'a [String],
+    pub(crate) callees: &'a DirectCallees,
+    pub(crate) native_functions: Option<&'a crate::NativeFunctions<'a>>,
 }
 
 #[derive(Clone, Copy)]
-enum DirectTarget {
-    Php(DirectCallee),
+enum DirectTarget<'a> {
+    Php(&'a DirectCallee),
     Native {
         symbol: SymbolId,
         positional: usize,
@@ -84,11 +103,10 @@ enum DirectTarget {
 /// areas start, or `None` when nothing was rewritten.
 pub(crate) fn rewrite(
     function: &mut Function,
-    symbols: &[Symbol],
-    callees: &DirectCallees,
-    native_functions: Option<&crate::NativeFunctions<'_>>,
+    known: &Names<'_>,
+    constants: &mut Vec<Constant>,
 ) -> Option<usize> {
-    let calls = find_direct_calls(function, symbols, callees, native_functions);
+    let calls = find_direct_calls(function, known);
     if calls.is_empty() {
         return None;
     }
@@ -117,7 +135,7 @@ pub(crate) fn rewrite(
         if areas.len() <= call.level {
             areas.resize(call.level + 1, 0);
         }
-        areas[call.level] = areas[call.level].max(call.sends.len());
+        areas[call.level] = areas[call.level].max(call.count);
     }
     let starts: Vec<usize> = areas
         .iter()
@@ -132,7 +150,7 @@ pub(crate) fn rewrite(
     function.registers = registers;
     for call in calls {
         let area = starts.get(call.level).copied().unwrap_or(first);
-        rewrite_call(function, &call, area, &boundaries);
+        rewrite_call(function, &call, area, &boundaries, constants);
     }
     if end > first {
         for handler in &mut function.handlers {
@@ -334,25 +352,20 @@ fn retarget(instruction: Instruction, from: Reg, to: Reg) -> Option<Instruction>
 
 /// Scan the function once, matching every call start with its `Send`s and
 /// its `Call`.
-fn find_direct_calls(
-    function: &Function,
-    symbols: &[Symbol],
-    callees: &DirectCallees,
-    native_functions: Option<&crate::NativeFunctions<'_>>,
-) -> Vec<DirectCall> {
+fn find_direct_calls<'a>(function: &Function, known: &Names<'a>) -> Vec<DirectCall<'a>> {
     let mut open: Vec<OpenCall> = Vec::new();
     let mut found = Vec::new();
     for (index, instruction) in function.instructions.iter().enumerate() {
         match instruction {
             Instruction::InitCall { function } => {
-                let callee = symbols.get(function.index()).and_then(|symbol| {
-                    if let Some(callee) = callees.get(&symbol.name) {
-                        return Some(DirectTarget::Php(*callee));
+                let callee = known.symbols.get(function.index()).and_then(|symbol| {
+                    if let Some(callee) = known.callees.get(&symbol.name) {
+                        return Some(DirectTarget::Php(callee));
                     }
                     if symbol.fallback.is_some() {
                         return None;
                     }
-                    match (native_functions?.lookup)(&symbol.name)? {
+                    match (known.native_functions?.lookup)(&symbol.name)? {
                         crate::NativeFunction::Direct {
                             positional,
                             by_reference,
@@ -381,9 +394,12 @@ fn find_direct_calls(
                     call.sends.push(index);
                 }
             }
-            Instruction::SendSpread { .. }
-            | Instruction::NameArgument { .. }
-            | Instruction::SendUserCallback { .. } => {
+            Instruction::NameArgument { name } => {
+                if let Some(call) = open.last_mut() {
+                    call.names.push((index, *name));
+                }
+            }
+            Instruction::SendSpread { .. } | Instruction::SendUserCallback { .. } => {
                 if let Some(call) = open.last_mut() {
                     call.general = true;
                 }
@@ -391,7 +407,7 @@ fn find_direct_calls(
             Instruction::Call { .. } => {
                 if let Some(call) = open
                     .pop()
-                    .and_then(|call| direct_call(function, call, index))
+                    .and_then(|call| direct_call(function, known, call, index))
                 {
                     found.push(call);
                 }
@@ -407,12 +423,17 @@ fn find_direct_calls(
 
 /// Start tracking a call; its argument area is one deeper than the
 /// enclosing direct call's.
-fn open_call(open: &[OpenCall], callee: Option<DirectTarget>, init: usize) -> OpenCall {
+fn open_call<'a>(
+    open: &[OpenCall<'a>],
+    callee: Option<DirectTarget<'a>>,
+    init: usize,
+) -> OpenCall<'a> {
     OpenCall {
         callee,
         init,
         level: open.iter().filter(|call| call.callee.is_some()).count(),
         sends: Vec::new(),
+        names: Vec::new(),
         general: false,
     }
 }
@@ -420,31 +441,104 @@ fn open_call(open: &[OpenCall], callee: Option<DirectTarget>, init: usize) -> Op
 /// The finished call, if it can be a `CallDirect`. A native function's
 /// by-reference parameter must receive a variable (`SendLocal`); anything
 /// else there (a property, an element, a value) keeps the general call.
-fn direct_call(function: &Function, call: OpenCall, index: usize) -> Option<DirectCall> {
+fn direct_call<'a>(
+    function: &Function,
+    known: &Names<'_>,
+    call: OpenCall<'a>,
+    index: usize,
+) -> Option<DirectCall<'a>> {
     let callee = call.callee?;
-    let count = call.sends.len();
-    let fits = !call.general
-        && match callee {
-            DirectTarget::Php(callee) => !callee.needs_general_call && count <= callee.parameters,
-            DirectTarget::Native {
-                positional,
-                by_reference,
-                ..
-            } => {
-                count <= positional
-                    && call.sends.iter().enumerate().all(|(position, &send)| {
-                        by_reference & (1 << position) == 0
-                            || matches!(function.instructions[send], Instruction::SendLocal { .. })
-                    })
-            }
-        };
+    if call.general {
+        return None;
+    }
+    let (sends, skipped) = places(&call, callee, known)?;
+    let count = sends.len() + skipped.len();
+    let fits = match callee {
+        DirectTarget::Php(callee) => !callee.needs_general_call && count <= callee.parameters.len(),
+        DirectTarget::Native {
+            positional,
+            by_reference,
+            ..
+        } => {
+            count <= positional
+                && sends.iter().all(|&(send, position)| {
+                    by_reference & (1 << position) == 0
+                        || matches!(function.instructions[send], Instruction::SendLocal { .. })
+                })
+        }
+    };
     fits.then_some(DirectCall {
         callee,
         init: call.init,
         level: call.level,
-        sends: call.sends,
+        sends,
+        count,
         call: index,
+        names: call.names,
+        skipped,
     })
+}
+
+/// Each `Send` with the position of its parameter.
+type Sends = Vec<(usize, usize)>;
+
+/// The parameter each argument is for, and the default values of the
+/// parameters that names skip.
+///
+/// ```php
+/// in_array($id, $ids, strict: true);                // 0, 1, 2
+/// add(b: 2, a: $x);                                 // 1, 0
+/// json_decode($json, flags: JSON_THROW_ON_ERROR);   // 0, 3; skips 1 and 2
+/// ```
+///
+/// PHP gives a built-in function the default values as arguments. A function
+/// written in PHP can see which arguments were left out, so a call that skips
+/// one of its parameters is not for here, nor is one that names an unknown
+/// parameter, one twice, or skips one without a default.
+fn places(
+    call: &OpenCall<'_>,
+    callee: DirectTarget<'_>,
+    known: &Names<'_>,
+) -> Option<(Sends, Vec<(usize, Constant)>)> {
+    let positional = call.sends.len().checked_sub(call.names.len())?;
+    let mut sends: Sends = call.sends[..positional]
+        .iter()
+        .enumerate()
+        .map(|(position, &send)| (send, position))
+        .collect();
+    if call.names.is_empty() {
+        return Some((sends, Vec::new()));
+    }
+    let natives = match callee {
+        DirectTarget::Php(_) => Vec::new(),
+        DirectTarget::Native { symbol, .. } => {
+            (known.native_functions?.parameters)(&known.symbols.get(symbol.index())?.name)
+        }
+    };
+    // Bit `n`: parameter `n` has its argument.
+    let mut filled = match positional {
+        0..64 => (1u64 << positional) - 1,
+        _ => return None,
+    };
+    for (&send, &(named, name)) in call.sends[positional..].iter().zip(&call.names) {
+        let name = known.names.get(name.index())?;
+        let position = match callee {
+            DirectTarget::Php(callee) => callee.parameters.iter().position(|known| known == name),
+            DirectTarget::Native { .. } => natives.iter().position(|known| known.name == name),
+        }?;
+        if named + 1 != send || position >= 64 || filled & (1 << position) != 0 {
+            return None;
+        }
+        filled |= 1 << position;
+        sends.push((send, position));
+    }
+    let count = 64 - filled.leading_zeros() as usize;
+    let skipped = (0..count)
+        .filter(|position| filled & (1 << position) == 0)
+        .map(|position| Some((position, natives.get(position)?.default.clone()?)))
+        .collect::<Option<Vec<_>>>()?;
+    // Each is loaded where a name or the start of the call was.
+    (skipped.len() <= call.names.len() + 1).then_some((sends, skipped))
 }
 
 /// A 1-argument PHP direct call whose sole send is `SendLocal` immediately
@@ -458,13 +552,13 @@ fn direct_local_copy(
     let DirectTarget::Php(_) = call.callee else {
         return None;
     };
-    let [send] = call.sends.as_slice() else {
+    let &[(send, 0)] = call.sends.as_slice() else {
         return None;
     };
-    if *send + 1 != call.call || boundaries.contains(&call.call) {
+    if send + 1 != call.call || boundaries.contains(&call.call) {
         return None;
     }
-    match function.instructions[*send] {
+    match function.instructions[send] {
         Instruction::SendLocal { local } => Some(local),
         _ => None,
     }
@@ -478,13 +572,21 @@ fn rewrite_call(
     call: &DirectCall,
     area: usize,
     boundaries: &std::collections::HashSet<usize>,
+    constants: &mut Vec<Constant>,
 ) {
-    function.instructions[call.init] = Instruction::Nop;
+    let unused = call.names.iter().map(|&(index, _)| index);
+    for index in unused.clone().chain([call.init]) {
+        function.instructions[index] = Instruction::Nop;
+    }
+    for (index, (position, value)) in unused.chain([call.init]).zip(&call.skipped) {
+        let dst = Reg((area + position) as u16);
+        function.instructions[index] = load(dst, value, constants);
+    }
     if let Some(local) = direct_local_copy(function, call, boundaries)
         && let DirectTarget::Php(callee) = call.callee
         && let Instruction::Call { dst, result } = function.instructions[call.call]
     {
-        function.instructions[call.sends[0]] = Instruction::Nop;
+        function.instructions[call.sends[0].0] = Instruction::Nop;
         function.instructions[call.call] = Instruction::CallDirect {
             function: callee.function,
             args: local,
@@ -499,7 +601,7 @@ fn rewrite_call(
         DirectTarget::Native { by_reference, .. } => by_reference,
         DirectTarget::Php(_) => 0,
     };
-    for (position, &send) in call.sends.iter().enumerate() {
+    for &(send, position) in &call.sends {
         let dst = Reg((area + position) as u16);
         function.instructions[send] = match function.instructions[send] {
             Instruction::SendValue { src, .. } => Instruction::Move { dst, src },
@@ -523,7 +625,7 @@ fn rewrite_call(
     }
     if let Instruction::Call { dst, result } = function.instructions[call.call] {
         let args = Reg(area as u16);
-        let count = call.sends.len() as u16;
+        let count = call.count as u16;
         function.instructions[call.call] = match call.callee {
             DirectTarget::Php(callee) => Instruction::CallDirect {
                 function: callee.function,
@@ -541,5 +643,23 @@ fn rewrite_call(
                 result,
             },
         };
+    }
+}
+
+/// The instruction that puts a parameter's default value into `dst`.
+fn load(dst: Reg, value: &Constant, constants: &mut Vec<Constant>) -> Instruction {
+    match *value {
+        Constant::Null => Instruction::LoadNull { dst },
+        Constant::Bool(value) => Instruction::LoadBool { dst, value },
+        Constant::Int(value) if let Ok(value) = i32::try_from(value) => {
+            Instruction::LoadInt { dst, value }
+        }
+        ref value => {
+            constants.push(value.clone());
+            Instruction::LoadConst {
+                dst,
+                constant: ConstId(constants.len() as u32 - 1),
+            }
+        }
     }
 }
