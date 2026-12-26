@@ -21,6 +21,7 @@ use crate::calls::registers::Registers;
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast_tier::dynamic_calls;
+use crate::fast_tier::foreach;
 use crate::fast_tier::int_rec::run_int_rec_entry;
 use crate::fast_tier::oop::{self, NewResult, StaticEntry};
 use crate::fast_tier::scalar_loop::{ScalarExit, try_run_scalar_loop};
@@ -1871,12 +1872,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
 
     fast_stack.reset();
     debug_assert_eq!(DUE, classes.ids().has_due());
-    let mut cur_has_heap = fast_stack.load_entry_from_vm(
-        registers,
-        entry_vm_base,
-        entry_fast.reg_count as usize,
-        entry_fast.clean as usize,
-    );
+    let mut cur_has_heap = fast_stack.load_entry_from_vm(registers, entry_vm_base, entry_fast);
 
     let mut cur_fn: &'a FastFunction = entry_fast;
     let mut cur_ops = &cur_fn.ops[..];
@@ -3238,6 +3234,38 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     }
                     t[r] = TAG_UNINIT;
                     ip += 1;
+                }
+
+                // =============================================================
+                // FOREACH BY VALUE OVER AN ARRAY
+                // =============================================================
+                Op::IterStart => {
+                    if !foreach::start(t, v, heap, free_heap, *op, code, cur_fn) {
+                        break 'frame_loop;
+                    }
+                    cur_has_heap = true;
+                    ip += 1;
+                }
+                Op::IterNext => {
+                    let to = foreach::next::<DUE, false>(t, v, heap, free_heap, *op, ip);
+                    if to == foreach::NOT_MADE {
+                        break 'frame_loop;
+                    }
+                    ip = to;
+                }
+                Op::IterNextKeyed => {
+                    let to = foreach::next::<DUE, true>(t, v, heap, free_heap, *op, ip);
+                    if to == foreach::NOT_MADE {
+                        break 'frame_loop;
+                    }
+                    ip = to;
+                }
+                Op::IterEnd => {
+                    let to = foreach::finish(t, v, heap, free_heap, *op, ip);
+                    if to == foreach::NOT_MADE {
+                        break 'frame_loop;
+                    }
+                    ip = to;
                 }
 
                 // =============================================================
@@ -5433,7 +5461,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         fast_stack,
         fast_table,
         entry_frame,
-        entry_fast.reg_count as usize,
+        entry_fast,
         running!(),
         cur_fn,
         ip,
@@ -5521,7 +5549,7 @@ fn materialize_deopt<const DUE: bool>(
     fast_stack: &mut FastStack<DUE>,
     fast_table: &[FastEntry],
     entry_frame: Frame,
-    entry_reg_count: usize,
+    entry_fast: &FastFunction,
     running: Running,
     cur_fn: &FastFunction,
     cur_fast_ip: usize,
@@ -5597,14 +5625,17 @@ fn materialize_deopt<const DUE: bool>(
         entry_consts,
         0,
         entry_frame.base(),
-        entry_reg_count,
+        entry_fast.bytecode_registers(),
     );
+    foreach::put_loops(fast_stack, stack, entry_fast, 0);
 
     let final_frame = if saved.is_empty() {
         let mut frame = entry_frame;
         frame.set_ip(cur_bc_ip);
         if let Some(current) = stack.current_mut() {
             current.set_ip(cur_bc_ip);
+            // It may have loops again.
+            frame = *current;
         }
         frame
     } else {
@@ -5623,7 +5654,8 @@ fn materialize_deopt<const DUE: bool>(
             let callee = callees.next().flatten();
             put_copy(registers, &prev, caller_base, &callee);
             let kind = f.entered.kind();
-            let registers_of = compiled(fast_table, f.function).reg_count as usize;
+            let function = compiled(fast_table, f.function);
+            let registers_of = function.bytecode_registers();
             let prefix = kind.prefix();
             let start = registers.len();
             let vm_base = start + prefix;
@@ -5647,6 +5679,7 @@ fn materialize_deopt<const DUE: bool>(
             }
             vm_frame.set_ip(resume_ip(&f));
             stack.push(vm_frame);
+            foreach::put_loops(fast_stack, stack, function, f.base as usize);
         }
         let last = saved.last().expect("non-empty saved frames");
         let callee = callees.next().flatten();
@@ -5654,7 +5687,7 @@ fn materialize_deopt<const DUE: bool>(
         let prefix = cur_kind.prefix();
         let start = registers.len();
         let inner_vm_base = start + prefix;
-        registers.grow_to(inner_vm_base + cur_fn.reg_count as usize);
+        registers.grow_to(inner_vm_base + cur_fn.bytecode_registers());
         if cur_kind == CallKind::Closure {
             put_closure(registers, start, callee);
         } else if let Some(this_val) = cur_this_val.take() {
@@ -5666,7 +5699,7 @@ fn materialize_deopt<const DUE: bool>(
             cur_consts,
             cur_base,
             inner_vm_base,
-            cur_fn.reg_count as usize,
+            cur_fn.bytecode_registers(),
         );
         let mut inner_frame = Frame::of_kind(
             cur_fn_idx,
@@ -5679,7 +5712,8 @@ fn materialize_deopt<const DUE: bool>(
         }
         inner_frame.set_ip(cur_bc_ip);
         stack.push(inner_frame);
-        inner_frame
+        foreach::put_loops(fast_stack, stack, cur_fn, cur_base);
+        *stack.current().unwrap_or(&inner_frame)
     };
 
     if !fast_stack.scratch.pending_news.is_empty() {

@@ -139,6 +139,30 @@ impl Iterators {
         }
     }
 
+    /// Takes a by-value loop over an array out, for Tier 2 to go on with: the
+    /// array and where the next round starts. `Some(None)` for an empty slot,
+    /// and `None`, leaving it in place, for any other loop.
+    pub(crate) fn take_array(&mut self, index: u16) -> Option<Option<(Rc<PhpArray>, usize)>> {
+        let Some(slot @ Some(_)) = self.slots.get_mut(usize::from(index)) else {
+            return Some(None);
+        };
+        let Some(IteratorState {
+            walked:
+                Walked::Array {
+                    array,
+                    bulk_resume: false,
+                },
+            next,
+        }) = slot
+        else {
+            return None;
+        };
+        let taken = (Rc::clone(array), *next);
+        *slot = None;
+        self.vacate(usize::from(index));
+        Some(Some(taken))
+    }
+
     /// Ending foreach transfers its remaining owners out of the activation.
     pub(crate) fn remove(&mut self, index: &u16) -> Option<IteratorState> {
         let taken = self.slots.get_mut(*index as usize)?.take();

@@ -225,6 +225,19 @@ impl PhpArray {
         }
     }
 
+    /// The key and the value (`None` for a hole) of the slot at a physical
+    /// position of an array that is no list (see [`PhpArray::list_slots`]).
+    #[inline(always)]
+    pub fn map_slot(&self, pos: usize) -> Option<(&ArrayKey, Option<&Value>)> {
+        match &self.storage {
+            Storage::List(_) => None,
+            Storage::Map(map) => {
+                let entry = map.entries.get(pos)?;
+                Some((&entry.key, entry.value.as_ref()))
+            }
+        }
+    }
+
     /// Like [`PhpArray::entry_at`], with the value writable. The key is a
     /// copy, so the stored key cannot change.
     #[inline(always)]

@@ -2116,6 +2116,7 @@ fn fast_op_reads_reg(op: FastOp, reg: u8) -> bool {
         | Op::BranchNeImm
         | Op::BranchIdentImm
         | Op::BranchNotIdentImm
+        | Op::IterStart
         | Op::ReturnReg => op.a == reg,
         _ => false,
     }

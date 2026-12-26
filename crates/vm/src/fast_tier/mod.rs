@@ -10,6 +10,7 @@
 
 pub(crate) mod dynamic_calls;
 pub(crate) mod exec;
+pub(crate) mod foreach;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
 pub(crate) mod lower;
@@ -127,6 +128,17 @@ pub(crate) enum Op {
     MulAssign,
     MulAddAssign,
     StrAppend,
+
+    // `foreach` by value over an array (see `foreach.rs`)
+    /// Starts the loop in register `b` over the array in `a`.
+    IterStart,
+    /// The next element of the loop in `b` goes to `a`; after the last one, on
+    /// to `imm`.
+    IterNext,
+    /// The same, and its key goes to `c`.
+    IterNextKeyed,
+    /// Ends the loop in `a`.
+    IterEnd,
 
     // Constants, moves, clears
     LoadInt,
@@ -288,7 +300,11 @@ pub(crate) struct FastFunction {
     /// closure of the same body can be bound to another class
     /// (`oop::adopt_scope`).
     pub(crate) closure_scope: AtomicU32,
+    /// The registers of its frame: those of the bytecode, and above them two
+    /// for each `foreach` (see `foreach.rs`).
     pub(crate) reg_count: u8,
+    /// How many `foreach` loops have registers.
+    pub(crate) loops: u8,
     pub(crate) local_count: u8,
     pub(crate) typed_params: u64,
     pub(crate) param_masks: Arc<[TypeMask]>,
@@ -317,6 +333,12 @@ pub(crate) struct FastFunction {
 }
 
 impl FastFunction {
+    /// How many of its registers the bytecode knows.
+    #[inline(always)]
+    pub(crate) fn bytecode_registers(&self) -> usize {
+        self.reg_count as usize - foreach::REGISTERS * self.loops as usize
+    }
+
     /// The registers of `count` arguments from `first` on.
     #[inline(always)]
     pub(crate) fn arguments(&self, first: u32, count: usize) -> &[u8] {
@@ -386,7 +408,7 @@ pub fn kernel_functions(unit: &Arc<phera_bytecode::CompiledUnit>) -> Vec<(usize,
     let kernel = |(index, function): (usize, &phera_bytecode::Function)| {
         let candidate = lower::classify_fast_candidate(function, Some(index as u32));
         let found = match candidate {
-            FastCandidate::None => None,
+            FastCandidate::None | FastCandidate::Late => None,
             _ => tier_two(index),
         };
         let found = found.or_else(|| adds_by_key(function).then_some(Kernel::Loop));
