@@ -170,6 +170,9 @@ impl Round {
 /// A running loop over an object with PHP iterator methods.
 pub(crate) struct IteratorLoop {
     pub(crate) object: Rc<Object>,
+    /// What `getIterator()` was called on. PHP lets go of it after the first
+    /// `valid()`.
+    aggregate: Option<Rc<Object>>,
     pub(crate) plan: Rc<IteratorPlan>,
     pub(crate) stage: Stage,
     /// The element, held while `key()` runs: PHP assigns both after it.
@@ -195,6 +198,7 @@ impl IteratorLoop {
         }
         Some(Box::new(Self {
             object: object.clone(),
+            aggregate: None,
             plan: plan.clone(),
             stage: Stage::Calls(plan.first),
             value: Value::Null,
@@ -209,7 +213,15 @@ impl IteratorLoop {
         let Value::Object(iterator) = &*returned else {
             return None;
         };
-        Self::start(tables, iterator).filter(|walk| walk.plan.first == IteratorMethod::Rewind)
+        let mut opened = Self::start(tables, iterator).filter(|walk| !walk.is_aggregate())?;
+        opened.aggregate = Some(self.object.clone());
+        Some(opened)
+    }
+
+    /// Whether the loop starts with `getIterator()`. It then has the only
+    /// use of its subject.
+    pub(crate) fn is_aggregate(&self) -> bool {
+        self.plan.first == IteratorMethod::GetIterator
     }
 
     /// What follows on `method`, which returned `result`.
@@ -224,10 +236,15 @@ impl IteratorLoop {
                 drop(result);
                 Round::Call(IteratorMethod::Valid)
             }
-            IteratorMethod::Valid => match is_true(&result) {
-                true => Round::Call(IteratorMethod::Current),
-                false => Round::End,
-            },
+            IteratorMethod::Valid => {
+                if self.aggregate.is_some() {
+                    self.aggregate = None;
+                }
+                match is_true(&result) {
+                    true => Round::Call(IteratorMethod::Current),
+                    false => Round::End,
+                }
+            }
             IteratorMethod::Current => {
                 self.value = crate::iteration::owned_value(result);
                 match keyed {
@@ -249,6 +266,15 @@ fn is_true(value: &Value) -> bool {
         Value::Boolean(value) => value.get(),
         value => to_bool(&value.deref()),
     }
+}
+
+/// Whether a loop over `object` starts with `getIterator()`, a PHP method.
+pub(crate) fn is_aggregate(object: &Object) -> bool {
+    object
+        .class
+        .as_any()
+        .downcast_ref::<Class>()
+        .is_some_and(|class| class.operations.has(ClassOperations::AGGREGATE))
 }
 
 /// The register in which a frame of `function` gets the results of iterator

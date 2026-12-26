@@ -45,7 +45,17 @@ impl Machine<'_> {
         if !loops.is_free(iterator.0) {
             return Step::Slow;
         }
+        // A temporary is the loop's from here on. The compiler can also name
+        // the variable itself.
+        let locals = self.code.function(position.frame.function).locals.len();
+        let owns = walk.is_aggregate() && source.index() >= locals;
         loops.insert(iterator.0, IteratorState::over(Walked::Iterator(walk)));
+        if owns {
+            drop((
+                object,
+                self.registers.take(position.frame.base() + source.index()),
+            ));
+        }
         match position.frame.has_iterators() {
             true => Step::Done(position.ip),
             false => Step::Switched(position.ip),
@@ -102,6 +112,13 @@ impl Machine<'_> {
                 leaf.answer((self.code, &*self.classes, self.registry), &walk.object)
         {
             round = walk.answer(method, answer, key.is_some());
+            if GUARDED && self.ids.has_doomed() {
+                walk.stage = round.pending();
+                return Step::Done(match round {
+                    Round::End => end.index(),
+                    _ => position.ip - 1,
+                });
+            }
         }
         match round {
             Round::Call(method) => {
