@@ -208,10 +208,18 @@ pub fn write_bulk_pair(out: &mut Vec<u8>, first: &[u8], second: &[u8]) {
 
 #[inline]
 fn encode_bulk(first: &[u8], second: &[u8], mut append: impl FnMut(&[u8])) {
-    let mut buf = itoa::Buffer::new();
-    append(b"$");
-    append(buf.format(first.len() + second.len()).as_bytes());
-    append(b"\r\n");
+    let len = first.len() + second.len();
+    // Emit short bulk headers in one append, also for prefixed keys.
+    if len < 10 {
+        append(&[b'$', b'0' + len as u8, b'\r', b'\n']);
+    } else if len < 100 {
+        let n = len as u8;
+        append(&[b'$', b'0' + n / 10, b'0' + n % 10, b'\r', b'\n']);
+    } else {
+        append(b"$");
+        append(itoa::Buffer::new().format(len).as_bytes());
+        append(b"\r\n");
+    }
     append(first);
     append(second);
     append(b"\r\n");
@@ -282,7 +290,7 @@ pub enum DirectReply {
 
 /// Result of attempting to decode one RESP reply synchronously from bytes
 /// already sitting in `ReadBuf` (zero async state-machine overhead).
-pub enum TryDecode {
+enum TryDecode {
     Ready(DirectReply),
     NeedMore,
     Fallback,
@@ -766,10 +774,10 @@ impl ReadBuf {
     /// Attempts to decode one RESP reply completely synchronously from bytes
     /// already present in `self.buf[self.pos..self.len]`.
     ///
-    /// Never modifies `self.pos` when returning `NeedMore` or `Fallback`, so
-    /// the caller can either `fill()` and retry or delegate to the async parser.
+    /// Leave the cursor untouched on incomplete or unsupported frames so the
+    /// streaming parser can start at the same tag.
     #[inline]
-    pub fn try_decode_direct_sync(&mut self, shape: Shape, options: &ReplyOptions) -> TryDecode {
+    fn try_decode_direct_sync(&mut self, shape: Shape, options: &ReplyOptions) -> TryDecode {
         let len = self.len;
         let mut p = self.pos;
         if p >= len {
@@ -807,18 +815,25 @@ impl ReadBuf {
         options: &ReplyOptions,
     ) -> ClientResult<DirectReply> {
         debug_assert!(matches!(options.serializer, Serializer::None));
-        loop {
-            match self.try_decode_direct_sync(shape, options) {
-                TryDecode::Ready(reply) => return Ok(reply),
-                TryDecode::NeedMore => {
-                    if self.len - self.pos >= LARGE_BULK_THRESHOLD {
-                        break;
-                    }
-                    self.fill(stream).await?;
-                }
-                TryDecode::Fallback => break,
-            }
+        if self.pos == self.len {
+            self.fill(stream).await?;
         }
+        if let TryDecode::Ready(reply) = self.try_decode_direct_sync(shape, options) {
+            return Ok(reply);
+        }
+        // Retrying a fragmented array from its first byte on each fill would
+        // rebuild and drop the same PHP values repeatedly. Let the streaming
+        // decoder retain progress, keeping its state out of the common future.
+        Box::pin(self.read_direct_streaming(stream, shape, options)).await
+    }
+
+    #[cold]
+    async fn read_direct_streaming<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+        shape: Shape,
+        options: &ReplyOptions,
+    ) -> ClientResult<DirectReply> {
         let tag = self.skip_attributes(stream).await?;
 
         match shape {
@@ -2314,6 +2329,57 @@ mod tests {
             assert!(matches!(
                 buf.read_resp_value(&mut reader).await.unwrap(),
                 RespValue::Int(99)
+            ));
+        }
+    }
+
+    #[test]
+    fn prefixed_bulk_lengths_match_at_decimal_boundaries() {
+        for len in [0, 1, 9, 10, 11, 99, 100, 999, 1000, 4096] {
+            let bytes = vec![0xff; len];
+            let (prefix, key) = bytes.split_at(len / 2);
+            let mut wire = Vec::new();
+            write_bulk_pair(&mut wire, prefix, key);
+            assert_eq!(
+                wire,
+                [format!("${len}\r\n").as_bytes(), &bytes, b"\r\n"].concat()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fragmented_direct_arrays_leave_the_next_reply_intact() {
+        let data = b"*4\r\n$3\r\na\0b\r\n$-1\r\n$0\r\n\r\n:42\r\n+OK\r\n";
+        let options = ReplyOptions::default();
+        for chunk in 1..=data.len() {
+            let mut reader = ChunkedReader {
+                data: Cursor::new(data),
+                chunk,
+            };
+            let mut buf = ReadBuf::new();
+            let DirectReply::Value(Value::Array(arr)) = buf
+                .read_direct(&mut reader, Shape::Values, &options)
+                .await
+                .unwrap()
+            else {
+                panic!("expected array")
+            };
+            assert_eq!(arr.len(), 4);
+            assert_eq!(
+                arr.get(&ArrayKey::Int(0)).and_then(Value::as_str_bytes),
+                Some(b"a\0b".as_slice())
+            );
+            assert_eq!(arr.get(&ArrayKey::Int(1)), Some(&Value::Bool(false)));
+            assert_eq!(
+                arr.get(&ArrayKey::Int(2)).and_then(Value::as_str_bytes),
+                Some(b"".as_slice())
+            );
+            assert_eq!(arr.get(&ArrayKey::Int(3)), Some(&Value::Int(42)));
+            assert!(matches!(
+                buf.read_direct(&mut reader, Shape::Raw, &options)
+                    .await
+                    .unwrap(),
+                DirectReply::Okay(_)
             ));
         }
     }

@@ -262,14 +262,9 @@ async fn decode_direct_batch(
     let mut db_idx = 0usize;
 
     for (index, meta) in replies.iter().enumerate() {
-        let reply = match read_buf.try_decode_direct_sync(meta.shape, &meta.options) {
-            crate::resp::TryDecode::Ready(reply) => reply,
-            _ => {
-                read_buf
-                    .read_direct(stream, meta.shape, &meta.options)
-                    .await?
-            }
-        };
+        let reply = read_buf
+            .read_direct(stream, meta.shape, &meta.options)
+            .await?;
         let value = match reply {
             DirectReply::Value(v) => v,
             DirectReply::Okay(v) => {
