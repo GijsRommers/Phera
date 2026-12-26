@@ -1,6 +1,9 @@
 //! Reference foreach over objects follows live property positions and shares each property's cell.
 
-use crate::{Vm, calls::frame::IteratorState};
+use crate::{
+    Vm,
+    calls::frame::{IteratorState, Walked},
+};
 use phera_bytecode::{Reg, Target};
 use phera_extension_api::NativeError;
 use phera_value::{Object, Value};
@@ -17,7 +20,10 @@ impl Vm {
         end: Target,
     ) -> Result<(), NativeError> {
         let properties = object.to_array();
-        let mut position = properties.live_from(state.next);
+        let Walked::Reference { walk, .. } = &state.walked else {
+            return Err(internal_error!("a loop by reference without its position"));
+        };
+        let mut position = properties.live_from(walk.position_in_object(object.id));
         while let Some(index) = position {
             let Some((stored_key, value)) = properties.entry_at(index) else {
                 break;
@@ -28,7 +34,7 @@ impl Vm {
                 .is_ok_and(|resolved| resolved == stored_key)
             {
                 let reference = self.object_iteration_cell(object, &stored_key, value.clone())?;
-                state.next = index + 1;
+                walk.go_to(index + 1);
                 if let Some(key) = key {
                     self.set_iteration_target(key, Value::from(name))?;
                 }

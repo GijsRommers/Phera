@@ -360,7 +360,7 @@ fn sort_plain(
         // The copy separates the references that only this array holds.
         Rc::make_mut(array).reorder(order, renumber);
     } else {
-        *array = Rc::new(if renumber {
+        let sorted = if renumber {
             let values = order.map(|position| {
                 let value = array.value_at(position).expect("live sort position");
                 value.clone()
@@ -368,7 +368,8 @@ fn sort_plain(
             PhpArray::from_values(values, array.len())
         } else {
             array.reordered(order)
-        });
+        };
+        *array = Rc::new(array.sorted_into(sorted));
     }
     true
 }
@@ -554,7 +555,7 @@ async fn sort_array(
         if sort.keys == IntegerKeys::Preserve {
             result.preserve_append_index(array);
         }
-        *array = result;
+        *array = array.sorted_into(result);
         Ok(())
     })?;
     match failure {

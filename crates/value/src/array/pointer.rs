@@ -107,11 +107,16 @@ impl PhpArray {
         if self.pointed().is_none() {
             return before;
         }
+        self.live_before(before)
+    }
+
+    /// How many elements stand before a slot.
+    pub(super) fn live_before(&self, position: usize) -> usize {
         let (list, entries) = self.storage.parts();
-        let live_list = list.iter().take(before).filter(|value| value.is_some());
+        let live_list = list.iter().take(position).filter(|value| value.is_some());
         let live_map = entries
             .iter()
-            .take(before)
+            .take(position)
             .filter(|entry| entry.value.is_some());
         live_list.count() + live_map.count()
     }

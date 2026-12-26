@@ -63,6 +63,7 @@ impl PhpArray {
     /// `renumber` as a list. The entries move: an array with one owner is
     /// sorted without touching the reference count of any element.
     pub fn reorder(&mut self, positions: impl ExactSizeIterator<Item = usize>, renumber: bool) {
+        let mark = self.mark_in_place();
         let start = self.list_start;
         let mut old = std::mem::take(&mut self.storage);
         let count = positions.len();
@@ -81,6 +82,7 @@ impl PhpArray {
             let mut slots = Vec::with_capacity(count);
             slots.extend(positions.map(|position| take(position).1));
             *self = Self::from_list_slots(slots);
+            self.mark = mark;
             return;
         }
         let mut entries = Vec::with_capacity(count);
@@ -92,6 +94,7 @@ impl PhpArray {
             storage: Storage::Map(OrderedMap::new(entries)),
             next_free: self.next_free,
             has_next_free: self.has_next_free,
+            mark,
             ..Self::default()
         };
     }
@@ -119,6 +122,7 @@ impl PhpArray {
 
     /// Array `+`. The left keys win. Both operands copy elements as on
     /// separation: a live alias stays shared, a lone reference becomes a value.
+    /// A loop by reference over the left one goes on in the sum, as in a copy.
     pub(crate) fn union(&self, right: &Self) -> Self {
         // Zend duplicates an empty array without a table. Its first
         // insertion starts a packed table for keys below HT_MIN_SIZE,
@@ -130,7 +134,7 @@ impl PhpArray {
         {
             let mut result = Self::new();
             result.merge_missing(right);
-            return result;
+            return self.continued_by(result);
         }
         match (self.dense_slots(), &right.storage) {
             (Some((start, left)), Storage::List(other))
@@ -148,7 +152,7 @@ impl PhpArray {
                 result.next_free += start;
                 result.preserve_append_index(self);
                 result.pos = self.copied_pointer();
-                result
+                self.continued_by(result)
             }
             (Some((start, left)), Storage::Map(map))
                 if map
@@ -187,7 +191,7 @@ impl PhpArray {
                     });
                 }
                 result.storage = Storage::Map(OrderedMap::new(entries));
-                result
+                self.continued_by(result)
             }
             _ => {
                 let mut result = self.clone();

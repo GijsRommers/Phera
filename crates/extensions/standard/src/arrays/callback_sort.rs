@@ -170,7 +170,16 @@ async fn sort_with_callback(
     }
     // Like every PHP sort, the internal pointer starts at the first entry again.
     sorted.reset();
-    *variable.borrow_mut() = Value::from(sorted);
+    let mut target = variable
+        .try_borrow_mut()
+        .map_err(|_| super::variable_in_use())?;
+    if let Value::Array(array) = &*target {
+        sorted = array.sorted_into(sorted);
+    }
+    let replaced = std::mem::replace(&mut *target, Value::from(sorted));
+    // Released once the variable is free: a destructor may read it.
+    drop(target);
+    drop(replaced);
     match failure {
         Some(error) => Err(error),
         None => Ok(Value::Bool(true)),

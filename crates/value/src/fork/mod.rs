@@ -36,6 +36,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use foldhash::HashMap;
+use smallvec::SmallVec;
 
 use crate::PhpArray;
 use crate::object::{Object, ObjectIds, Resource};
@@ -145,6 +146,8 @@ pub struct Fork<'n> {
     references: HashMap<usize, Rc<RefCell<Value>>>,
     resources: HashMap<usize, Rc<Resource>>,
     pub(crate) arrays: HashMap<usize, Rc<crate::PhpArray>>,
+    /// The marks of arrays that loops by reference walk, with their copies'.
+    marks: SmallVec<[(u32, u32); 1]>,
     native_copies: Option<HashMap<(TypeId, usize), NativeCopy>>,
     /// Copies made but not filled yet.
     pub(crate) unfilled_objects: Vec<(Rc<Object>, Rc<Object>)>,
@@ -231,6 +234,7 @@ impl<'n> Fork<'n> {
             references: reserved_map(layout.map_or(object_hint / 4, |layout| layout.references)),
             resources: reserved_map(layout.map_or(0, |layout| layout.resources)),
             arrays: reserved_map(layout.map_or(object_hint / 2, |layout| layout.arrays)),
+            marks: SmallVec::new(),
             native_copies: None,
             unfilled_objects: Vec::with_capacity(object_hint),
             unfilled_references: Vec::new(),

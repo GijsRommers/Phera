@@ -2000,7 +2000,7 @@ impl<'a> Machine<'a> {
             if state.walks_generator() {
                 return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
             }
-            if matches!(state.walked, Walked::Reference(_)) {
+            if matches!(state.walked, Walked::Reference { .. }) {
                 return self.next_reference(position, iterator, (None, value), end);
             }
         }
