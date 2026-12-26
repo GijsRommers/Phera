@@ -211,6 +211,11 @@ impl FunctionFacts {
     /// it calls reads as the caller's mode, without a look at the body.
     pub(crate) const CALL_STRICT_TYPES: u8 = 1 << 4;
 
+    /// [`Self::CALL_SHORT_BODY`] says whether a callback's body is one that
+    /// `calls::callback_bodies` runs: it has been looked at.
+    pub(crate) const CALL_BODY_SEEN: u8 = 1 << 5;
+    pub(crate) const CALL_SHORT_BODY: u8 = 1 << 6;
+
     /// Whether the function's file declares `strict_types=1`.
     #[inline(always)]
     pub(crate) fn strict_types(&self) -> bool {
