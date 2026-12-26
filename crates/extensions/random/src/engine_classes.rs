@@ -298,7 +298,7 @@ const ENGINE_PROPERTIES: phera_extension_api::NativePropertyAccess =
             phera_extension_api::NativePropertyMutation::Assign(_) => {
                 Err(NativeError::error(format!(
                     "Cannot create dynamic property {}::${name}",
-                    object.class.name()
+                    object.class.display_name()
                 )))
             }
             _ => Ok(false),

@@ -240,25 +240,25 @@ impl Vm {
             if parent.kind == ClassKind::Enum {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend enum {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if parent.is_final {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend final class {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if parent.kind == ClassKind::Interface {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend interface {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if parent.kind == ClassKind::Trait {
                 return Err(NativeError::error(format!(
                     "Class {display} cannot extend trait {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
             if declaration.is_readonly != parent.is_readonly {
@@ -269,7 +269,7 @@ impl Vm {
                 };
                 return Err(NativeError::error(format!(
                     "{child} class {display} cannot extend {inherited} class {}",
-                    parent.name
+                    parent.display_name()
                 )));
             }
         }

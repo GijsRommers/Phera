@@ -143,7 +143,7 @@ fn invalid_closure_binding(
     {
         return Some(format!(
             "Cannot bind closure to scope of internal class {}",
-            scope.name
+            scope.display_name()
         ));
     }
     if state.origin == ClosureOrigin::Callable && !same_scope {
@@ -178,7 +178,7 @@ fn receiver_binding_error(
             return Some(format!(
                 "Cannot bind method {}() to object of class {}",
                 state.callee.name,
-                receiver.class.name()
+                receiver.class.display_name()
             ));
         }
     } else if state.origin == ClosureOrigin::Callable

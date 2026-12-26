@@ -83,6 +83,6 @@ pub(super) fn set(
 pub(super) fn unset(_: &mut dyn Context, object: &Object, _: Value) -> Result<(), NativeError> {
     Err(NativeError::error(format!(
         "Cannot use object of type {} as array",
-        object.class.name()
+        object.class.display_name()
     )))
 }

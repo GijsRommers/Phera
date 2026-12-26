@@ -20,7 +20,7 @@ pub fn backup<'a>(
         let target = session(Some(object)).map_err(|_| {
             NativeError::type_error(format!(
                 "SQLite3::backup(): Argument #1 ($destination) must be of type SQLite3, {} given",
-                object.class.name()
+                object.class.display_name()
             ))
         })?;
         let source_name = args::string(&arguments, 1)

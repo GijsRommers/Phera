@@ -58,11 +58,12 @@ impl Vm {
         };
         let scope = scope.map_or_else(
             || "global scope".into(),
-            |scope| format!("scope {}", scope.name),
+            |scope| format!("scope {}", scope.display_name()),
         );
         Err(NativeError::error(format!(
             "Cannot {action} {visibility}(set){readonly} property {}::${} from {scope}",
-            property.declaring, property.name
+            phera_value::class_display_name(&property.declaring),
+            property.name
         )))
     }
 }

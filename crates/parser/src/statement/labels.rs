@@ -67,37 +67,23 @@ impl Parser<'_> {
     /// The current token as PHP's parse errors name it.
     pub(crate) fn describe_unexpected(&self) -> String {
         let kind = match self.kind() {
-            TokenKind::Identifier => "identifier",
+            TokenKind::Identifier | TokenKind::True | TokenKind::False | TokenKind::Null => {
+                "identifier"
+            }
             TokenKind::QualifiedName => "namespaced name",
             TokenKind::FullyQualifiedName => "fully qualified name",
             TokenKind::RelativeName => "namespace-relative name",
             TokenKind::Variable => "variable",
             TokenKind::Integer => "integer",
             TokenKind::Float => "floating-point number",
-            TokenKind::String => {
-                let text = self.text();
-                let (description, contents) = if let Some(contents) = text.strip_prefix('\'') {
-                    (
-                        "single-quoted string",
-                        contents.strip_suffix('\'').unwrap_or(contents),
-                    )
-                } else if let Some(contents) = text.strip_prefix('"') {
-                    (
-                        "double-quoted string",
-                        contents.strip_suffix('"').unwrap_or(contents),
-                    )
-                } else {
-                    ("quoted string", text.trim_end_matches(['\'', '"']))
-                };
-                return format!("{description} \"{contents}\"");
-            }
+            TokenKind::String => match self.bytes_of(self.current()).first() {
+                Some(b'\'') => "single-quoted string",
+                Some(b'"') => "double-quoted string",
+                _ => "quoted string",
+            },
             TokenKind::InlineHtml => return format!("T_INLINE_HTML \"{}\"", self.text()),
             TokenKind::DoubleQuote => return "double-quote mark".into(),
-            TokenKind::StartHeredoc => {
-                let text = self.text();
-                let line = text.lines().next().unwrap_or_default();
-                return format!("heredoc start \"{line}\"");
-            }
+            TokenKind::StartHeredoc => "heredoc start",
             // PHP's parser gets a close tag as the `;` that it stands for.
             TokenKind::CloseTag => return "token \";\"".into(),
             TokenKind::YieldFrom => return "token \"yield from\"".into(),
@@ -118,7 +104,7 @@ impl Parser<'_> {
             }
             _ => return self.describe_current(),
         };
-        let token = self.describe_current();
-        format!("{kind} {}", token.trim_start_matches("token "))
+        let text = crate::diagnostics::error_text(self.bytes_of(self.current()));
+        format!("{kind} \"{text}\"")
     }
 }

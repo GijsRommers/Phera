@@ -85,7 +85,9 @@ fn mutate(
         return Ok(false);
     }
     let message = match change {
-        NativePropertyMutation::Unset => format!("Cannot unset {}::${name}", object.class.name()),
+        NativePropertyMutation::Unset => {
+            format!("Cannot unset {}::${name}", object.class.display_name())
+        }
         _ => format!("Cannot modify readonly property {CLASS}::${name}"),
     };
     Err(NativeError::error(message))

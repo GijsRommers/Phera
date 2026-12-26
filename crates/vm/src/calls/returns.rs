@@ -474,10 +474,10 @@ impl Vm {
                     self.drain_return_handlers().await?;
                 }
             }
-            if matches!(
-                kind,
-                DispatchedReturn::Checked(_) | DispatchedReturn::Generator(_)
-            ) {
+            if matches!(kind, DispatchedReturn::Generator(_)) {
+                self.finish_generator(value, stop)
+                    .map(DispatchResult::from_return)
+            } else if matches!(kind, DispatchedReturn::Checked(_)) {
                 self.finish_return_value(value, stop)
                     .map(DispatchResult::from_return)
             } else {

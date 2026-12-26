@@ -240,7 +240,7 @@ fn as_string(
                 "BadMethodCallException",
                 format!(
                     "{} does not fetch string value (see CachingIterator::__construct)",
-                    object.class.name()
+                    object.class.display_name()
                 ),
             )),
             StringMode::CaptureValue | StringMode::CaptureInner => {

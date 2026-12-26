@@ -297,7 +297,7 @@ impl Vm {
                 .ok_or_else(|| Self::class_miss(&class, "Class"))?;
             return Err(NativeError::error(format!(
                 "Attempt to unset static property {}::${name}",
-                class.name
+                class.display_name()
             )));
         }
         if let Some((class, name)) = crate::static_places::static_base(place.base()?) {

@@ -96,7 +96,7 @@ impl Writer {
                         "Exception",
                         format!(
                             "Serialization of '{}' is not supported by SPL legacy serialization",
-                            object.class.name(),
+                            object.class.display_name(),
                         ),
                     ));
                 }

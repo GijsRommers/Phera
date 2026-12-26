@@ -192,7 +192,7 @@ impl<'src> Parser<'src> {
 
     // --- Token access --------------------------------------------------------
 
-    fn current(&self) -> &Token {
+    pub(crate) fn current(&self) -> &Token {
         &self.tokens[self.pos.min(self.tokens.len() - 1)]
     }
 

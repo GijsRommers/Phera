@@ -309,7 +309,12 @@ impl Compiler<'_> {
             self.clear_condition_temporaries(&temporaries, line);
             return self.compile_return(Some(otherwise), line);
         }
+        // PHP goes on from the line that the value ends on.
+        let line = expression.map_or(line, |expression| self.operand_line(expression));
         let source = if let Some(expression) = expression {
+            if returns_reference {
+                self.check_returned_place(expression)?;
+            }
             if !returns_reference
                 && self.finalies.is_empty()
                 && let ast::ExpressionKind::Variable(ast::Variable::Named(name)) = &expression.kind

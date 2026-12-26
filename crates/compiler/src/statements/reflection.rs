@@ -118,12 +118,11 @@ impl Compiler<'_> {
     pub(super) fn reflected_parameter(
         &self,
         parameter: &phera_ast::Parameter,
+        is_optional: bool,
     ) -> Result<ParameterMetadata, CompileError> {
         let scope = self.class_scope.as_deref();
-        let default = parameter
-            .default
-            .as_ref()
-            .map(|expression| self.remember_initializer(expression, scope));
+        let written = parameter.default.as_ref().filter(|_| is_optional);
+        let default = written.map(|expression| self.remember_initializer(expression, scope));
         Ok(ParameterMetadata {
             attributes: self.compile_attributes(
                 &parameter.attributes,
@@ -135,10 +134,7 @@ impl Compiler<'_> {
                 },
             )?,
             default,
-            default_constant: parameter
-                .default
-                .as_ref()
-                .and_then(|expr| self.default_constant(expr)),
+            default_constant: written.and_then(|expr| self.default_constant(expr)),
             promoted: parameter.is_promoted(),
         })
     }

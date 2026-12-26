@@ -38,9 +38,12 @@ pub fn get_iterator(
 }
 
 fn initialized(object: &Rc<Object>) -> Result<(), NativeError> {
-    state(Some(object))
-        .map(drop)
-        .map_err(|_| NativeError::error(format!("{} object is uninitialized", object.class.name())))
+    state(Some(object)).map(drop).map_err(|_| {
+        NativeError::error(format!(
+            "{} object is uninitialized",
+            object.class.display_name()
+        ))
+    })
 }
 
 struct Rows {

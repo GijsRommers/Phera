@@ -18,6 +18,7 @@ impl Compiler<'_> {
             if crate::helpers::is_this(expression) {
                 return Err(self.error("Cannot unset $this", line));
             }
+            let start = self.temporaries_start();
             let parameter = self.place(expression)?;
             if parameter
                 .path
@@ -27,6 +28,9 @@ impl Compiler<'_> {
                 return Err(self.error("Cannot use [] for unsetting", line));
             }
             self.emit(Instruction::Unset(parameter), line);
+            // `unset($set[$object])` keeps no copy of its key.
+            let temporaries = self.temporaries_since(start);
+            self.clear_condition_temporaries(&temporaries, line);
         }
 
         Ok(())
@@ -120,7 +124,7 @@ impl Compiler<'_> {
                 source: src,
                 place,
             },
-            line,
+            self.operand_line(subject),
         );
         let path = self.temporaries_since(path);
         self.release_all_but(&path, src, line);

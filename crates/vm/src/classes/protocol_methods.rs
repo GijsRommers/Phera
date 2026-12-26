@@ -47,7 +47,10 @@ impl Vm {
             })
             .cloned()
             .ok_or_else(|| {
-                NativeError::error(format!("Call to undefined method {}::{name}()", class.name))
+                NativeError::error(format!(
+                    "Call to undefined method {}::{name}()",
+                    class.display_name()
+                ))
             })?;
         let scope = self
             .classes

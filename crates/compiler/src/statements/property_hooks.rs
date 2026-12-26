@@ -186,7 +186,7 @@ impl Compiler<'_> {
             {
                 body.function.metadata.parameters = parameters
                     .iter()
-                    .map(|parameter| body.reflected_parameter(parameter))
+                    .map(|parameter| body.reflected_parameter(parameter, true))
                     .collect::<Result<_, _>>()?;
             }
             if body.has_builtin(source.attributes, "Deprecated")

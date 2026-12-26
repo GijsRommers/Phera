@@ -29,7 +29,7 @@ impl Vm {
         let seed = u64::from(self.code.next_unit_index().0) << 32;
         let file = format!("dbgp://{}", self.code.next_unit_index().0);
         let unit = tokio::task::spawn_blocking(move || {
-            phera_compiler::compile_eval_with_seed(&script, &file, seed)
+            phera_compiler::compile_eval_with_seed(&script, &file, seed, None)
         })
         .await
         .map_err(|error| phera_extension_api::NativeError::error(error.to_string()))?

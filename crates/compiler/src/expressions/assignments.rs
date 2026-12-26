@@ -144,6 +144,7 @@ impl Compiler<'_> {
             self.emit(Instruction::Rebind { place, source: src }, line);
             return Ok(src);
         }
+        self.refuse_temporary(value)?;
         let source = self.readable_place(value)?;
         if !place.path.is_empty() {
             // Binding leaves the expression's result in the shared cell.

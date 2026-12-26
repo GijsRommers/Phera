@@ -100,7 +100,7 @@ impl Vm {
                 }
                 return Err(NativeError::type_error(format!(
                     "Cannot access offset of type {} on string",
-                    o.class.name()
+                    o.class.display_name()
                 )));
             }
             Value::Resource(_) => {
@@ -160,7 +160,7 @@ impl Vm {
             Value::Object(object) => {
                 return Err(NativeError::error(format!(
                     "Cannot use object of type {} as array",
-                    object.class.name()
+                    object.class.display_name()
                 )));
             }
             _ => return Err(NativeError::error("Cannot use a scalar value as an array")),
@@ -292,7 +292,7 @@ impl Vm {
             Value::Object(object) => {
                 return Err(NativeError::error(format!(
                     "Cannot use object of type {} as array",
-                    object.class.name()
+                    object.class.display_name()
                 )));
             }
             _ => {
@@ -397,7 +397,7 @@ impl Vm {
                 "Deprecated",
                 format!(
                     "Creation of dynamic property {}::${name} is deprecated",
-                    class.name
+                    phera_value::class_display_name(&class.name)
                 ),
             );
         }
@@ -421,7 +421,7 @@ impl Vm {
         crate::property_storage::write(object, key.clone(), Value::Null);
         self.warn(format!(
             "Undefined property: {}::${name}",
-            object.class.name()
+            object.class.display_name()
         ));
         Ok(Value::Null)
     }
@@ -462,7 +462,7 @@ impl Vm {
         if let Value::Object(object) = value {
             return Err(NativeError::error(format!(
                 "Cannot use object of type {} as array",
-                object.class.name()
+                object.class.display_name()
             )));
         }
         if missing == Missing::Warn {

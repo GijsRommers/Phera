@@ -70,7 +70,7 @@ async fn new_wrapper(
             "BadMethodCallException",
             format!(
                 "{}::getIterator() must be called exactly once per instance",
-                object.class.name()
+                object.class.display_name()
             ),
         ));
     }
@@ -109,7 +109,7 @@ pub(crate) async fn actual_iterator(
                     "Exception",
                     format!(
                         "Objects returned by {}::getIterator() must be traversable or implement interface Iterator",
-                        iterator.class.name(),
+                        iterator.class.display_name(),
                     ),
                 ));
             }

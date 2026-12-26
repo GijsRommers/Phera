@@ -151,7 +151,7 @@ impl Compiler<'_> {
                         line,
                     ),
                     ast::MemberName::Expression(name) => {
-                        let method = self.compile_expression(name)?;
+                        let method = self.compile_method_name(name, line)?;
                         self.emit(
                             Instruction::DynamicMethodCall {
                                 receiver: current,

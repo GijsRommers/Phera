@@ -3,7 +3,7 @@
 
 use phera_extension_api::{NativeError, Value};
 use phera_lexer::TokenKind;
-use phera_parser::ParseError;
+use phera_parser::{ParseError, error_text};
 
 use crate::{
     stream::{SourceToken, newlines},
@@ -135,7 +135,7 @@ fn literal_error(
             || token.text.starts_with(b"b'")
             || token.text.starts_with(b"B'"))
     {
-        let text = description_text(token.text);
+        let text = error_text(token.text);
         return Some(format!(
             "syntax error, unexpected string content \"{text}\", expecting end of file"
         ));
@@ -260,7 +260,7 @@ fn in_echo_expression(tokens: &[SourceToken<'_>]) -> bool {
 fn unexpected_token(token: &SourceToken<'_>) -> String {
     use TokenKind::*;
 
-    let text = description_text(token.text);
+    let text = error_text(token.text);
     let (label, text) = match token.kind {
         Identifier | True | False | Null => ("identifier", text),
         QualifiedName => ("namespaced name", text),
@@ -278,23 +278,4 @@ fn unexpected_token(token: &SourceToken<'_>) -> String {
         _ => ("token", text.to_ascii_lowercase()),
     };
     format!("{label} \"{text}\"")
-}
-
-fn description_text(bytes: &[u8]) -> String {
-    let content = bytes.split(|&byte| byte == b'\n').next().unwrap_or(bytes);
-    let content = content
-        .strip_prefix(b"\"")
-        .or_else(|| content.strip_prefix(b"'"))
-        .unwrap_or(content);
-    let content = content
-        .strip_suffix(b"\"")
-        .or_else(|| content.strip_suffix(b"'"))
-        .unwrap_or(content);
-    let (content, suffix) = if content.len() > 33 {
-        (&content[..30], "...")
-    } else {
-        (content, "")
-    };
-    let printable = content.split(|&byte| byte == 0).next().unwrap_or(content);
-    format!("{}{suffix}", String::from_utf8_lossy(printable))
 }

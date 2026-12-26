@@ -230,6 +230,11 @@ impl ClassHandle for Class {
 }
 
 impl Class {
+    /// The name in messages; see `ClassHandle::display_name`.
+    pub(crate) fn display_name(&self) -> &str {
+        phera_value::class_display_name(&self.name)
+    }
+
     /// Name-based fallback for class handles that have no request class table.
     pub(crate) fn is_a(&self, name: &str) -> bool {
         if self.name.eq_ignore_ascii_case(name) {

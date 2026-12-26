@@ -101,19 +101,19 @@ impl Vm {
             };
             return Err(NativeError::error(format!(
                 "Cannot instantiate {kind} {}",
-                class.name
+                class.display_name()
             )));
         }
         if class.is_abstract {
             return Err(NativeError::error(format!(
                 "Cannot instantiate abstract class {}",
-                class.name
+                class.display_name()
             )));
         }
         if class.kind == ClassKind::Enum {
             return Err(NativeError::error(format!(
                 "Cannot instantiate enum {}",
-                class.name
+                class.display_name()
             )));
         }
         Self::check_script_construction(&class)?;

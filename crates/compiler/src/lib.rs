@@ -151,7 +151,7 @@ pub fn compile_eval(
     source: &[u8],
     file: &str,
 ) -> Result<phera_bytecode::CompiledUnit, CompileError> {
-    compile_eval_with_seed(source, file, 0)
+    compile_eval_with_seed(source, file, 0, None)
 }
 
 /// Repeated evals at the same source location declare distinct anonymous classes.
@@ -159,13 +159,14 @@ pub fn compile_eval_with_seed(
     source: &[u8],
     file: &str,
     anonymous_seed: u64,
+    native_functions: Option<&NativeFunctions<'_>>,
 ) -> Result<phera_bytecode::CompiledUnit, CompileError> {
     let code = [b"<?php ".as_slice(), source].concat();
     compile_source(
         &code,
         file,
         pipeline::SourceKind::Eval { anonymous_seed },
-        None,
+        native_functions,
     )
 }
 
@@ -176,10 +177,11 @@ pub fn compile_eval_on_stack(
     source: &[u8],
     file: &str,
     anonymous_seed: u64,
+    native_functions: Option<&NativeFunctions<'_>>,
 ) -> Result<phera_bytecode::CompiledUnit, CompileError> {
     let code = [b"<?php ".as_slice(), source].concat();
     let kind = pipeline::SourceKind::Eval { anonymous_seed };
-    pipeline::compile_on_stack(&code, file, kind, None)
+    pipeline::compile_on_stack(&code, file, kind, native_functions)
 }
 
 /// The most stack that compiling `bytes` of source can take. Only nesting

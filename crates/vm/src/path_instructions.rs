@@ -143,7 +143,7 @@ impl Vm {
             if let Value::Object(object) = &root {
                 return Err(NativeError::error(format!(
                     "Cannot use object of type {} as array",
-                    object.class.name()
+                    object.class.display_name()
                 )));
             }
             if !root.is_array() {

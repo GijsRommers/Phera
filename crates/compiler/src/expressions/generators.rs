@@ -44,6 +44,9 @@ impl Compiler<'_> {
         expression: &Expression,
         line: usize,
     ) -> Result<Reg, CompileError> {
+        if self.function.returns_reference {
+            self.check_returned_place(expression)?;
+        }
         if self.function.returns_reference && crate::helpers::reference_capable(expression) {
             let place = self.readable_place(expression)?;
             let destination = self.allocate_register()?;

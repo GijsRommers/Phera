@@ -33,7 +33,7 @@ impl Parser<'_> {
                 // `#[A] fn() => 1;` at the top level is an expression statement.
                 let is_static = self.eat(TokenKind::Static)?;
                 let expression = self.parse_inline_function(attributes, is_static, start)?;
-                self.expect_end()?;
+                self.expect_expression_end()?;
                 return Ok(Statement {
                     kind: StatementKind::Expression(expression),
                     span: self.span_since(start),
@@ -191,7 +191,7 @@ impl Parser<'_> {
                     // `#[A] function () {}` as a statement is a closure expression.
                     let is_static = self.eat(TokenKind::Static)?;
                     let expression = self.parse_inline_function(attributes, is_static, start)?;
-                    self.expect_end()?;
+                    self.expect_expression_end()?;
                     StatementKind::Expression(expression)
                 } else {
                     let mut statement = self.parse_attributed_declaration(attributes, false)?;
@@ -207,13 +207,13 @@ impl Parser<'_> {
                 // `function () {}` / `function &() {}` as a statement is a
                 // closure expression, not a declaration.
                 let expression = self.parse_expr(0)?;
-                self.expect_end()?;
+                self.expect_expression_end()?;
                 StatementKind::Expression(expression)
             }
             // `readonly(...)` is a call to a function named `readonly`.
             TokenKind::Readonly if self.at2(TokenKind::LeftParen) => {
                 let expression = self.parse_expr(0)?;
-                self.expect_end()?;
+                self.expect_expression_end()?;
                 StatementKind::Expression(expression)
             }
             TokenKind::Function
@@ -229,7 +229,7 @@ impl Parser<'_> {
             TokenKind::Const if top => return self.parse_const_statement(Vec::new()),
             _ => {
                 let expression = self.parse_expr(0)?;
-                self.expect_end()?;
+                self.expect_expression_end()?;
                 StatementKind::Expression(expression)
             }
         };
@@ -706,6 +706,9 @@ impl Parser<'_> {
         while self.eat(TokenKind::Comma)? {
             expressions.push(self.parse_expr(0)?);
         }
+        if !self.ends_statement() {
+            return Err(self.unexpected("\",\" or \";\""));
+        }
         self.expect_end()?;
 
         Ok(Statement {
@@ -856,6 +859,19 @@ impl Parser<'_> {
         }
         self.expect(TokenKind::RightBrace, "'}'")?;
         Ok(())
+    }
+
+    fn ends_statement(&self) -> bool {
+        self.at(TokenKind::Semicolon) || self.at(TokenKind::CloseTag)
+    }
+
+    /// The end of an expression that is a statement. So much can follow an
+    /// expression that PHP names none of it.
+    fn expect_expression_end(&mut self) -> Result<(), ParseError> {
+        if !self.ends_statement() {
+            return Err(self.unexpected(""));
+        }
+        self.expect_end()
     }
 
     /// The end of a statement: `;`, or a close tag, which acts like one.

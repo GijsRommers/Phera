@@ -168,11 +168,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 .with_quiet(quiet_no_attributes),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     data(o, |p| {
-                        Value::from(if p.internal {
-                            crate::function::display::display_parameter(p)
-                        } else {
-                            format!("Parameter #{} [ ${} ]\n", p.position, p.name)
-                        })
+                        Value::from(crate::function::display::display_parameter(p))
                     })
                 })
                 .returning("string"),

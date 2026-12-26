@@ -1259,7 +1259,7 @@ impl Vm {
         if class.kind == phera_bytecode::ClassKind::Interface {
             return Err(phera_extension_api::NativeError::error(format!(
                 "Cannot instantiate interface {}",
-                class.name
+                class.display_name()
             )));
         }
         if matches!(
@@ -1269,13 +1269,13 @@ impl Vm {
             return Err(NativeError::error(format!(
                 "Cannot instantiate {} {}",
                 class.kind.description().to_ascii_lowercase(),
-                class.name
+                class.display_name()
             )));
         }
         if class.is_abstract {
             return Err(phera_extension_api::NativeError::error(format!(
                 "Cannot instantiate abstract class {}",
-                class.name
+                class.display_name()
             )));
         }
         Ok(())

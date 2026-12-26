@@ -195,7 +195,10 @@ fn walk(
                 }
                 let Value::Array(array) = current else {
                     let message = if let Value::Object(object) = current {
-                        format!("Cannot use object of type {} as array", object.class.name())
+                        format!(
+                            "Cannot use object of type {} as array",
+                            object.class.display_name()
+                        )
                     } else {
                         "Cannot use a scalar value as an array".to_owned()
                     };

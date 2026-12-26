@@ -199,7 +199,7 @@ impl Value {
     /// `get_debug_type`-style name used in error messages.
     pub fn type_name(&self) -> String {
         match &*self.deref() {
-            Value::Object(o) => o.class.name().to_string(),
+            Value::Object(o) => o.class.display_name().to_string(),
             other => other.plain_type_name().into(),
         }
     }
@@ -234,7 +234,7 @@ impl Value {
             Value::Double(_) => "float".into(),
             Value::InternedStr(_) | Value::String(_) => "string".into(),
             Value::Array(_) => "array".into(),
-            Value::Object(o) => o.class.name().to_string(),
+            Value::Object(o) => o.class.display_name().to_string(),
             Value::Resource(_) => "resource".into(),
             Value::Reference(_) => "reference".into(),
         }

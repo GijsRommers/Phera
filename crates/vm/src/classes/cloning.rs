@@ -159,7 +159,7 @@ impl Vm {
         {
             return Err(NativeError::error(format!(
                 "Trying to clone an uncloneable object of class {}",
-                class.name
+                class.display_name()
             )));
         }
         if class.origin == ClassOrigin::Closure {
@@ -187,7 +187,7 @@ impl Vm {
             {
                 return Err(NativeError::error(format!(
                     "Trying to clone an uncloneable object of class {}",
-                    class.name
+                    class.display_name()
                 )));
             }
             _ => {}
