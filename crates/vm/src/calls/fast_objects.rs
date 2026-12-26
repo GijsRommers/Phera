@@ -53,9 +53,9 @@ impl Machine<'_> {
                 return Step::Slow;
             }
         };
-        let Some(template) = self.classes.template(&class) else {
+        if self.classes.template(&class).is_none() {
             return Step::Slow;
-        };
+        }
         // An object with a destructor makes the plain loop unsafe: the
         // general handler creates it, and the next batch is guarded.
         if class.origin == ClassOrigin::Closure
@@ -78,6 +78,12 @@ impl Machine<'_> {
                 MethodBody::User(function)
                     if method.visibility == Visibility::Public && !method.is_abstract =>
                 {
+                    if let Some(promoted) = class.promoted_ctor(self.code, self.classes)
+                        && let Some(step) =
+                            self.construct_promoted::<GUARDED>(position, &class, promoted)
+                    {
+                        return step;
+                    }
                     Some(function)
                 }
                 MethodBody::Native(entry)
@@ -85,7 +91,9 @@ impl Machine<'_> {
                         && !method.is_abstract
                         && !method.is_static =>
                 {
-                    let template = template.clone();
+                    let Some(template) = self.classes.template(&class).cloned() else {
+                        return Step::Slow;
+                    };
                     let object = self
                         .classes
                         .allocate_with_properties(class.clone(), template);
@@ -113,7 +121,9 @@ impl Machine<'_> {
                 _ => return Step::Slow,
             },
         };
-        let template = template.clone();
+        let Some(template) = self.classes.template(&class).cloned() else {
+            return Step::Slow;
+        };
         let object = self.classes.allocate_with_properties(class, template);
         if constructor.is_none()
             && let Some(Instruction::Call { dst, .. }) = self
