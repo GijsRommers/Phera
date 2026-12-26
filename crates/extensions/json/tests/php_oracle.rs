@@ -52,6 +52,31 @@ fn php_matrix() {
             );
         }
     }
+    // Encoding consumes malformed sequences at PHP's character boundaries
+    // and escapes line separators independently from surrounding Unicode.
+    for middle in [
+        &b"\xe0\x80\x80"[..],
+        b"\xe1\x80",
+        b"\xf4\x90\x80\x80",
+        b"\xed\xa0\x80\xff",
+        b"\xe1\x80/",
+        b"",
+    ] {
+        let bytes = [
+            "雪😀\u{2028}é".as_bytes(),
+            middle,
+            "文\u{2029}€</".as_bytes(),
+        ]
+        .concat();
+        for utf8 in [0, 1 << 20, 1 << 21, 3 << 20] {
+            for flags in [0, 256, 256 | 2048, 256 | 64 | 1, 512, 1 << 22] {
+                matrix.case(
+                    "json_encode",
+                    vec![Value::from(bytes.clone()), Value::Int(utf8 | flags)],
+                );
+            }
+        }
+    }
     for index in 0..12000 {
         let number = random(&mut seed) as i64;
         let value = list(vec![

@@ -29,7 +29,7 @@ impl Owner {
 
 pub(super) struct Container {
     owner: Owner,
-    next: Option<usize>,
+    next: usize,
     pub(super) object: bool,
     pub(super) level: usize,
     pub(super) wrote_entry: bool,
@@ -38,7 +38,7 @@ pub(super) struct Container {
 impl Container {
     pub(super) fn new(owner: Owner, object: bool, level: usize) -> Self {
         Self {
-            next: owner.entries().first_position(),
+            next: 0,
             owner,
             object,
             level,
@@ -52,9 +52,8 @@ impl Container {
 
     pub(super) fn next_entry(&mut self) -> Option<(bool, ArrayKey, &Value)> {
         let entries = self.owner.entries();
-        while let Some(position) = self.next {
-            self.next = entries.next_position(position);
-            let (key, value) = entries.entry_at(position)?;
+        while let Some((position, key, value)) = entries.live_entry(self.next) {
+            self.next = position + 1;
             if matches!(self.owner, Owner::Object(..))
                 && let Some(name) = key.as_str_bytes()
                 && split_property_key(name).1 != PropertyScope::Public

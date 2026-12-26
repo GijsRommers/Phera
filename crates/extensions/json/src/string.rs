@@ -37,21 +37,40 @@ pub(crate) fn encode_string(
             remaining = &rest[1..];
             continue;
         }
-        let (sequence, rest) = rest.split_at(sequence_length(rest));
-        if let Ok(text) = std::str::from_utf8(sequence) {
+        let end = rest.iter().position(u8::is_ascii).unwrap_or(rest.len());
+        encode_non_ascii(out, &rest[..end], flags)?;
+        remaining = &rest[end..];
+    }
+    out.push(b'"');
+    Ok(())
+}
+
+/// ASCII always starts a new character, even after malformed input. Within
+/// the run validate whole spans, but consume each invalid sequence using
+/// PHP's boundaries, which can differ from Rust's UTF-8 error length.
+fn encode_non_ascii(out: &mut Vec<u8>, mut bytes: &[u8], flags: EncodeFlags) -> Result<(), Error> {
+    while let Some(chunk) = bytes.utf8_chunks().next() {
+        let text = chunk.valid();
+        if flags.unescaped_unicode
+            && (flags.unescaped_line_terminators || !text.contains(['\u{2028}', '\u{2029}']))
+        {
+            out.extend_from_slice(text.as_bytes());
+        } else {
             for character in text.chars() {
                 escape_char(character, flags, out);
             }
-        } else {
-            match flags.invalid_utf8 {
-                InvalidUtf8::Ignore => {}
-                InvalidUtf8::Substitute => escape_char(char::REPLACEMENT_CHARACTER, flags, out),
-                InvalidUtf8::Fail => return Err(Error::Utf8),
-            }
         }
-        remaining = rest;
+        bytes = &bytes[text.len()..];
+        if bytes.is_empty() {
+            break;
+        }
+        match flags.invalid_utf8 {
+            InvalidUtf8::Ignore => {}
+            InvalidUtf8::Substitute => escape_char(char::REPLACEMENT_CHARACTER, flags, out),
+            InvalidUtf8::Fail => return Err(Error::Utf8),
+        }
+        bytes = &bytes[sequence_length(bytes)..];
     }
-    out.push(b'"');
     Ok(())
 }
 
