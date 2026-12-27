@@ -73,6 +73,16 @@ fn graceful_shutdown_completes_in_flight_requests() {
     let (tx, started) = mpsc::channel();
     let (server, addr) = common::start(SlowFactory(tx), 1, 64 * 1024);
     let mut client = Client::connect(addr);
+    client.send("GET /first HTTP/1.1", &[], b"");
+    started
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .send(())
+        .unwrap();
+    let first = client.read_response();
+    assert_eq!(first.body, b"done");
+    assert_ne!(first.header("connection"), Some("close"));
+
     client.send("GET /slow HTTP/1.1", &[], b"");
 
     let shutdown_took = drain(&server, &started, 1);
@@ -85,6 +95,7 @@ fn graceful_shutdown_completes_in_flight_requests() {
     let response = client.read_response();
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"done");
+    assert_eq!(response.header("connection"), Some("close"));
 
     // And the port has stopped accepting.
     assert!(
@@ -116,6 +127,7 @@ fn graceful_shutdown_completes_in_flight_requests_multi_worker() {
         let response = client.read_response();
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"done");
+        assert_eq!(response.header("connection"), Some("close"));
     }
 
     assert!(
