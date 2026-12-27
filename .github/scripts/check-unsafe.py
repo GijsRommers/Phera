@@ -5,6 +5,10 @@ import pathlib
 import re
 import sys
 
+RAW_STRING = re.compile(r'(?:br|cr|r)(#*)"')
+CHARACTER = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'")
+IDENTIFIER = re.compile(r'\w+')
+
 
 def unsafe_offsets(source):
     offset = 0
@@ -24,9 +28,9 @@ def unsafe_offsets(source):
                     offset += 2
                 else:
                     offset += 1
-        elif raw := re.match(r'(?:br|cr|r)(#*)"', source[offset:]):
+        elif raw := RAW_STRING.match(source, offset):
             terminator = '"' + raw[1]
-            end = source.find(terminator, offset + raw.end())
+            end = source.find(terminator, raw.end())
             if end == -1:
                 raise ValueError('unterminated Rust raw string')
             offset = end + len(terminator)
@@ -40,13 +44,13 @@ def unsafe_offsets(source):
                     break
                 else:
                     offset += 1
-        elif char := re.match(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'", source[offset:]):
+        elif char := CHARACTER.match(source, offset):
             # A lifetime has no closing quote and must remain code.
-            offset += char.end()
-        elif identifier := re.match(r'\w+', source[offset:]):
+            offset = char.end()
+        elif identifier := IDENTIFIER.match(source, offset):
             if identifier[0] == 'unsafe':
                 yield offset
-            offset += identifier.end()
+            offset = identifier.end()
         else:
             offset += 1
 
