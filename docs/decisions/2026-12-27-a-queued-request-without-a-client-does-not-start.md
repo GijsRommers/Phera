@@ -35,3 +35,8 @@ within milliseconds, while their client is still there.
 
 The first 32 requests start at once and all finish. A client that closes
 only its sending side counts as gone, as it already did after a flush.
+
+An HTTP/1.1 client that sends its next request before it has the answer
+to the last (pipelining) is not watched while the bytes of that next
+request wait: then the server cannot tell from the socket whether the
+client left. Such requests still run after it did, as before.
