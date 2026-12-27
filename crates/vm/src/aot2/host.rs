@@ -767,7 +767,6 @@ impl Aot2Runtime for Vm {
             let reader = ConstantReader {
                 classes: &self.classes,
                 states: &self.class_states,
-                constants: &self.constants,
                 cases: &self.enum_cases,
             };
             let key = self.code.unit_prop_key(first, name);
@@ -781,7 +780,6 @@ impl Aot2Runtime for Vm {
             let reader = ConstantReader {
                 classes: &self.classes,
                 states: &self.class_states,
-                constants: &self.constants,
                 cases: &self.enum_cases,
             };
             let key = self.code.unit_prop_key(first, name);

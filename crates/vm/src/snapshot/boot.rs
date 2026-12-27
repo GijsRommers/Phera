@@ -132,7 +132,6 @@ impl Snapshot {
             frozen.code.link_string_arguments(
                 &frozen.classes,
                 &frozen.class_states,
-                &frozen.constants,
                 &frozen.enum_cases,
             );
         }
