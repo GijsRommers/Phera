@@ -69,6 +69,10 @@ pub struct DistinctEntries {
 }
 
 impl DistinctEntries {
+    /// Capacity of the first map allocation for a string key. A linear
+    /// duplicate check suffices until an additional entry needs an index.
+    pub const SMALL_MAP_CAPACITY: usize = SCAN_LIMIT;
+
     /// No entries yet, with room for `capacity` of them.
     #[inline]
     pub fn with_capacity(capacity: usize) -> Self {

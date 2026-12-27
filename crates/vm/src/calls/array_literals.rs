@@ -17,11 +17,11 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{Instruction, Reg};
-use phera_value::{ArrayKey, KeyRef, PhpArray, Value};
+use phera_bytecode::{Instruction, Reg, UNRESERVED_ARRAY_CAPACITY};
+use phera_value::{ArrayKey, DistinctEntries, KeyRef, PhpArray, Value};
 
 use crate::calls::registers::Tail;
-use crate::fast::{duplicate, store};
+use crate::fast::{duplicate, holds_plain, store};
 
 /// Where the value of a register that the run has not written comes from.
 #[derive(Clone, Copy)]
@@ -33,7 +33,23 @@ enum Source<'a> {
     Null,
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    /// Decode a load without executing it. The caller checks that a move
+    /// reads a register whose value is still available.
+    #[inline(always)]
+    fn load(instruction: Instruction, constants: &'a [Value]) -> Option<(Reg, Self)> {
+        Some(match instruction {
+            Instruction::LoadConst { dst, constant } => {
+                (dst, Self::Constant(constants.get(constant.index())?))
+            }
+            Instruction::LoadInt { dst, value } => (dst, Self::Int(i64::from(value))),
+            Instruction::LoadBool { dst, value } => (dst, Self::Bool(value)),
+            Instruction::LoadNull { dst } => (dst, Self::Null),
+            Instruction::Move { dst, src } => (dst, Self::Register(src)),
+            _ => return None,
+        })
+    }
+
     /// A copy of the value, not a PHP reference.
     #[inline(always)]
     fn read<const FIXED: bool>(self, slots: &Tail<'_, FIXED>) -> Option<Value> {
@@ -75,6 +91,11 @@ pub(super) fn array_literal_step<const GUARDED: bool, const FIXED: bool>(
                 }
                 store::<GUARDED, _>(&mut slots, dst, crate::arrays::new_array(capacity));
                 return Some(ip);
+            }
+            if capacity == UNRESERVED_ARRAY_CAPACITY
+                && let Some(next) = keyed_prefix(dst, code, constants, &mut slots, ip)
+            {
+                return Some(next);
             }
             let array = crate::arrays::new_array(capacity);
             store::<false, _>(&mut slots, dst, Value::Null);
@@ -149,6 +170,83 @@ pub(super) fn unpack<const FIXED: bool>(
     slots
         .array_mut(target)
         .is_some_and(|array| array.separate().unpack(&source).is_ok())
+}
+
+/// A literal such as `['id' => $id, 'active' => true]` reuses the same
+/// two temporaries for each field. Read independent loads straight into
+/// the map, then publish just the last pair of loads. Nothing is written
+/// for a field that needs the ordinary path, including its key load.
+#[inline(never)]
+fn keyed_prefix<const FIXED: bool>(
+    dst: Reg,
+    code: &[Instruction],
+    constants: &[Value],
+    slots: &mut Tail<'_, FIXED>,
+    ip: usize,
+) -> Option<usize> {
+    use Instruction as I;
+    let (fields, _) = code.get(ip..)?.as_chunks::<3>();
+    let [_, _, I::ArraySet { array, key, src }] = *fields.first()? else {
+        return None;
+    };
+    if array != dst
+        || key == src
+        || key == dst
+        || src == dst
+        || !holds_plain(slots.slot(dst)?.as_ref())
+        || !holds_plain(slots.slot(key)?.as_ref())
+        || !holds_plain(slots.slot(src)?.as_ref())
+    {
+        return None;
+    }
+    let mut entries = None;
+    for field in fields.iter().take(DistinctEntries::SMALL_MAP_CAPACITY) {
+        let [
+            I::LoadConst { dst: k, constant },
+            load,
+            I::ArraySet {
+                array,
+                key: index,
+                src: value,
+            },
+        ] = *field
+        else {
+            break;
+        };
+        if array != dst || k != key || index != key || value != src {
+            break;
+        }
+        let Some(Value::InternedStr(name)) = constants.get(constant.index()) else {
+            break;
+        };
+        let Some((target, source)) = Source::load(load, constants) else {
+            break;
+        };
+        if target != src
+            || matches!(source, Source::Register(from) if from == dst || from == key || from == src)
+            || name.numeric_key().is_some()
+        {
+            break;
+        }
+        let Some(value) = source.read(slots) else {
+            break;
+        };
+        let entries = entries.get_or_insert_with(|| {
+            DistinctEntries::with_capacity(DistinctEntries::SMALL_MAP_CAPACITY)
+        });
+        let name = ArrayKey::Interned(name);
+        if entries.iter().any(|(key, _)| *key == name) {
+            break;
+        }
+        entries.push(name, value);
+    }
+    let array = entries?.into_array();
+    let next = ip + 3 * array.len();
+    let (name, value) = array.entry_at(array.len() - 1)?;
+    store::<false, _>(slots, key, Value::from(name));
+    store::<false, _>(slots, src, duplicate(value));
+    store::<false, _>(slots, dst, Value::from(array));
+    Some(next)
 }
 
 /// Runs the instructions from `at` on that add elements to `held`, an array
@@ -285,20 +383,6 @@ fn fill<const FIXED: bool>(
     let mut loads: Loads<'_> = [None; 2];
     while let Some(instruction) = code.get(at) {
         let load = match *instruction {
-            Instruction::LoadConst { dst, constant } => match constants.get(constant.index()) {
-                Some(value) => (dst, Source::Constant(value)),
-                None => break,
-            },
-            Instruction::LoadInt { dst, value } => (dst, Source::Int(i64::from(value))),
-            Instruction::LoadBool { dst, value } => (dst, Source::Bool(value)),
-            Instruction::LoadNull { dst } => (dst, Source::Null),
-            Instruction::Move { dst, src }
-                if matches!(slots.stored(src), Some(value) if !value.is_reference())
-                    && src != register
-                    && !loads.iter().flatten().any(|(loaded, _)| *loaded == src) =>
-            {
-                (dst, Source::Register(src))
-            }
             Instruction::ArraySet {
                 array: target,
                 key,
@@ -327,7 +411,19 @@ fn fill<const FIXED: bool>(
                 at += 1;
                 continue;
             }
-            _ => break,
+            other => {
+                let Some(load) = Source::load(other, constants) else {
+                    break;
+                };
+                if let Source::Register(src) = load.1
+                    && (src == register
+                        || loads.iter().flatten().any(|(loaded, _)| *loaded == src)
+                        || !matches!(slots.stored(src), Some(value) if !value.is_reference()))
+                {
+                    break;
+                }
+                load
+            }
         };
         // A load of the array's own register is not part of a literal, and
         // neither is one of a register that a load before it still names.
@@ -380,4 +476,58 @@ fn array_key<const FIXED: bool>(
         Source::Bool(_) | Source::Null => return None,
     };
     Some(KeyRef::of(value)?.to_key())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calls::registers::Registers;
+    use phera_bytecode::ConstId;
+
+    #[test]
+    fn keyed_prefix_publishes_only_completed_loads() {
+        let (array, key, src) = (Reg(0), Reg(1), Reg(2));
+        let load = |id| Instruction::LoadConst {
+            dst: key,
+            constant: ConstId(id),
+        };
+        let number = |value| Instruction::LoadInt { dst: src, value };
+        let set = Instruction::ArraySet { array, key, src };
+        let constants = [
+            Value::interned(b"a"),
+            Value::interned(b"b"),
+            Value::interned(b"3"),
+        ];
+        for (next_key, next_value) in [
+            (load(0), number(9)), // duplicate key
+            (load(2), number(9)), // numeric key
+            (
+                load(1),
+                Instruction::Move {
+                    dst: src,
+                    src: Reg(3),
+                },
+            ), // undefined
+            (load(1), Instruction::Move { dst: src, src: key }), // reads a pending load
+        ] {
+            let code = [load(0), number(7), set, next_key, next_value, set];
+            let mut regs = Registers::new();
+            regs.grow_to(4);
+            let mut slots = regs.frame_mut(0);
+            assert_eq!(
+                keyed_prefix(array, &code, &constants, &mut slots, 0),
+                Some(3)
+            );
+            assert_eq!(slots.stored(key), Some(&constants[0]));
+            assert_eq!(slots.stored(src), Some(&Value::Int(7)));
+            let Some(Value::Array(map)) = slots.stored(array) else {
+                panic!()
+            };
+            assert_eq!(map.len(), 1);
+            assert_eq!(
+                map.get_interned(phera_value::InternedStr::byte(b'a')),
+                Some(&Value::Int(7))
+            );
+        }
+    }
 }
