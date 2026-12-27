@@ -238,8 +238,12 @@ fn pgsql_matches_the_php_oracle() {
             );
         }
     }
+    compare(&comparison, &script, &labels);
+}
+
+fn compare(comparison: &Comparison, script: &str, labels: &[String]) {
     let path = comparison.artifacts.join("calls.php");
-    std::fs::write(&path, &script).expect("write comparison script");
+    std::fs::write(&path, script).expect("write comparison script");
     let php = comparison
         .command(Runtime::Php, &path)
         .output()
@@ -255,7 +259,7 @@ fn pgsql_matches_the_php_oracle() {
             .collect::<Vec<_>>()
     };
     let _ = comparison.check("calls", &php, &phera);
-    oracle::compare("pgsql", &labels, &lines(&php.stdout), &lines(&phera.stdout));
+    oracle::compare("pgsql", labels, &lines(&php.stdout), &lines(&phera.stdout));
     assert!(php.status.success() && phera.status.success());
     assert_eq!(php.stderr, phera.stderr);
 }
@@ -264,3 +268,110 @@ fn add(script: &mut String, labels: &mut Vec<String>, label: &str, expression: &
     labels.push(label.into());
     script.push_str(&format!("run('{label}', fn() => {expression});\n"));
 }
+
+/// `pg_fetch_*` with every form of the row argument. Each case runs three
+/// times from the same place in the script, since the second call of a
+/// built-in goes through what the first one remembered.
+#[test]
+fn fetched_rows_match_php() {
+    let Some(comparison) = Comparison::from_environment("pgsql-fetched-rows") else {
+        return;
+    };
+    let mut script = format!("<?php\n{}{SETUP}{ROWS_SETUP}\n", oracle::PHP_PREAMBLE);
+    let mut labels = Vec::new();
+    for (label, body) in ROWS {
+        add(
+            &mut script,
+            &mut labels,
+            label,
+            &format!(
+                "(function () use ($db) {{ $all = []; foreach ([1, 2, 3] as $round) {{
+                    $all[] = (function () use ($db, $round) {{ {body} }})(); }} return $all; }})()"
+            ),
+        );
+    }
+    compare(&comparison, &script, &labels);
+}
+
+const ROWS_SETUP: &str = r#"
+function some($db) {
+    return pg_query($db, "SELECT 1 AS id, 'one' AS name, NULL AS n UNION ALL SELECT 2, '', 'x' UNION ALL SELECT 3, 'three', 'y'");
+}
+function tried($f) { try { return $f(); } catch (Throwable $e) { return get_class($e) . ': ' . $e->getMessage(); } }
+class Row { public $id; public ?string $name = 'before'; public $extra = 'own'; }
+"#;
+
+const ROWS: &[(&str, &str)] = &[
+    (
+        "object",
+        "$r = some($db); $out = []; while ($o = pg_fetch_object($r)) { $o->added = $o->id; $out[] = $o; } $out[] = pg_fetch_object($r); return $out;",
+    ),
+    (
+        "object-row",
+        "$r = some($db); return [pg_fetch_object($r, 2), pg_fetch_object($r, 0), pg_fetch_object($r), pg_fetch_object($r, null), pg_fetch_object($r, null)];",
+    ),
+    (
+        "object-row-outside",
+        "$r = some($db); return [tried(fn() => pg_fetch_object($r, -1)), tried(fn() => pg_fetch_row($r, -1)), tried(fn() => pg_fetch_assoc($r, PHP_INT_MIN)), pg_fetch_object($r)];",
+    ),
+    (
+        "object-row-converted",
+        "$r = some($db); return [pg_fetch_object($r, '1'), tried(fn() => pg_fetch_object($r, 'x')), pg_fetch_object($r, 2.0)];",
+    ),
+    (
+        "object-class",
+        "$r = some($db); return [print_r(pg_fetch_object($r, null, 'Row'), true), print_r(pg_fetch_object($r, 2, 'Row'), true), print_r(pg_fetch_object($r, class: 'Row'), true)];",
+    ),
+    (
+        "object-class-given-as-row",
+        "$r = some($db); return tried(fn() => pg_fetch_object($r, 'Row'));",
+    ),
+    (
+        "object-plain-class",
+        "$r = some($db); return [pg_fetch_object($r, null, 'stdClass'), tried(fn() => pg_fetch_object($r, null, 'stdClass', [1])), tried(fn() => pg_fetch_object($r, null, 'Missing'))];",
+    ),
+    (
+        "object-same-names",
+        "return [print_r(pg_fetch_object(odd($db)), true), print_r(pg_fetch_object(odd($db), 0), true), print_r(pg_fetch_object(odd($db), 0, 'stdClass'), true)];",
+    ),
+    (
+        "object-number-names",
+        "$o = pg_fetch_object(odd($db)); $o->a .= '!'; return [isset($o->{'0'}), property_exists($o, '7'), @$o->{'-3'}, array_keys((array) $o), json_encode($o), serialize($o), $o == clone $o];",
+    ),
+    (
+        "object-number-names-class",
+        "return print_r((array) pg_fetch_object(odd($db), null, 'Row'), true);",
+    ),
+    (
+        "object-named",
+        "$r = some($db); return [pg_fetch_object(result: $r), pg_fetch_object(row: 2, result: $r), pg_fetch_object(...[$r]), ('pg_fetch_object')($r), call_user_func('pg_fetch_object', $r, 0)];",
+    ),
+    (
+        "object-wrong",
+        "return [tried(fn() => pg_fetch_object($db)), tried(fn() => pg_fetch_object(null)), tried(fn() => pg_fetch_object()), tried(fn() => pg_fetch_object('x'))];",
+    ),
+    (
+        "object-after-free",
+        "$r = some($db); $free = pg_free_result($r); return [$free, tried(fn() => pg_fetch_object($r)), tried(fn() => pg_fetch_object($r, 0)), tried(fn() => pg_fetch_assoc($r)), tried(fn() => pg_num_rows($r))];",
+    ),
+    (
+        "object-then-array",
+        "$r = some($db); return [pg_fetch_object($r), pg_fetch_assoc($r), pg_fetch_row($r), pg_fetch_object($r)];",
+    ),
+    (
+        "object-seek",
+        "$r = some($db); return [pg_result_seek($r, 2), pg_fetch_object($r), pg_result_seek($r, 0), pg_fetch_object($r), pg_result_seek($r, 9)];",
+    ),
+    (
+        "object-types",
+        "return pg_fetch_object(pg_query($db, \"SELECT true AS t, 1.50::numeric AS d, '{1,2}'::int[] AS a, '\\x00ff'::bytea AS b, 1.5::float8 AS f, '' AS e\"));",
+    ),
+    (
+        "object-no-columns",
+        "return var_export(pg_fetch_object(pg_query($db, 'SELECT FROM generate_series(1, 2)')), true);",
+    ),
+    (
+        "arrays",
+        "$r = some($db); $out = []; while ($row = pg_fetch_assoc($r)) { $out[] = $row; } $out[] = pg_fetch_array($r, 0); $out[] = pg_fetch_row($r, 1); $out[] = pg_fetch_all($r); $out[] = pg_fetch_result($r, 2, 'name'); return $out;",
+    ),
+];

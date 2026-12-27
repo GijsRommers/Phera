@@ -36,9 +36,7 @@ use super::callback_binding::ArgumentBinding;
 use super::execution_loop::{BatchExit, HandedBack, Machine, Position, Step};
 use super::fast_native_methods::quiet_env;
 use super::native_frames::NativeFrame;
-use super::native_signature::{
-    DIRECT_SITE_ARGUMENTS, SYNC_SITE_ARGUMENTS, exact_types, native_type,
-};
+use super::native_signature::{DIRECT_SITE_ARGUMENTS, SYNC_SITE_ARGUMENTS, takes_as_it_is};
 use crate::Vm;
 use crate::classes::{Class, Invocation, Method, MethodBody, MethodContext};
 
@@ -157,7 +155,7 @@ impl Machine<'_> {
             let [Some(value)] = register.as_slice() else {
                 return None;
             };
-            if value.is_reference() || !exact_types(parameter).intersects(native_type(value)) {
+            if value.is_reference() || !takes_as_it_is(parameter, value) {
                 return None;
             }
             *slot = value.clone();

@@ -16,7 +16,7 @@ use super::call_state::CallTarget;
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::BatchExit;
 use super::native_loop_starts::LoopBuiltin;
-use super::native_signature::{exact_types, native_type};
+use super::native_signature::{exact_types, native_type, takes_as_it_is};
 use super::pending::LinkedFunction;
 use super::prepared_call::PreparedCall;
 use crate::Vm;
@@ -405,6 +405,23 @@ impl NativeLink {
             || !matches!(first, Some(Some(Value::Object(_)))))
     }
 
+    /// [`NativeLink::accepts`] with an object of the class that a parameter
+    /// names, `mysqli_num_rows($result)`. The masks have no classes, so the
+    /// interpreter loops leave these calls to the VM.
+    #[inline(never)]
+    fn accepts_objects(
+        &self,
+        registry: &phera_extension_api::Registry,
+        values: &[Option<Value>],
+    ) -> bool {
+        values
+            .iter()
+            .any(|value| matches!(value, Some(Value::Object(_))))
+            && registry
+                .function_at(self.id)
+                .is_some_and(|entry| accepts_lean_window(registry, *entry, values))
+    }
+
     /// The synchronous body for these arguments, and the function's name.
     #[inline]
     pub(crate) fn select_body(
@@ -472,7 +489,9 @@ impl Vm {
         if let Some(link) = link
             && link.takes(count)
             && let Some((handler, name)) = self.registers.with_arguments(base, count, |values| {
-                if values.len() != count || !link.accepts(values) {
+                if values.len() != count
+                    || !link.accepts(values) && !link.accepts_objects(&self.registry, values)
+                {
                     return None;
                 }
                 link.select_body(&self.registry, values)
@@ -503,6 +522,19 @@ impl Vm {
         self.call_native_direct_fallback(symbol, base, count, destination)
     }
 
+    fn link_direct_native(&self, target: &CallTarget) -> Option<NativeLink> {
+        match *target {
+            CallTarget::Native(id) => {
+                let entry = self.registry.function_at(id)?;
+                NativeLink::new(*entry, &self.registry).or_else(|| NativeLink::of_loop(entry))
+            }
+            CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap) => {
+                Some(NativeLink::ARRAY_MAP)
+            }
+            _ => None,
+        }
+    }
+
     /// Link once, then preserve binding and coercion for arguments that need them.
     #[cold]
     fn call_native_direct_fallback(
@@ -515,20 +547,9 @@ impl Vm {
         let LinkedFunction::Other(callee) = self.linked_function(symbol)? else {
             return Err(internal_error!("direct native target"));
         };
-        let link = match callee.target {
-            CallTarget::Native(id) => self.registry.function_at(id).and_then(|entry| {
-                NativeLink::new(*entry, &self.registry).or_else(|| NativeLink::of_loop(entry))
-            }),
-            CallTarget::Intrinsic(crate::intrinsics::Intrinsic::ArrayMap) => {
-                Some(NativeLink::ARRAY_MAP)
-            }
-            _ => None,
-        };
-        if link.is_some()
-            && let Some(frame) = self.call_stack.current()
-        {
+        if let Some(frame) = self.call_stack.current() {
             let cache = self.code.cache(frame.function);
-            cache.link_native(symbol.index(), || link);
+            cache.link_native(symbol.index(), || self.link_direct_native(&callee.target));
         }
         self.prepare_call(callee)?;
         for offset in 0..count {
@@ -999,9 +1020,7 @@ fn accepts_with_references(parameters: &[Param], slots: &[Option<Value>]) -> boo
                         })
                 }
                 Some(value) => {
-                    !parameter.by_ref
-                        && !parameter.variadic
-                        && exact_types(parameter).intersects(native_type(value))
+                    !parameter.by_ref && !parameter.variadic && takes_as_it_is(parameter, value)
                 }
                 None => false,
             }

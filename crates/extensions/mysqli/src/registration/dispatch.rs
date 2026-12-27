@@ -1,6 +1,8 @@
 //! Procedural calls such as `mysqli_query($db, $sql)` share the method implementation.
 
-use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
+use phera_extension_api::{
+    Context, LocalFuture, NativeError, NativeResult, Object, SyncFn, Value, args,
+};
 use std::rc::Rc;
 
 use crate::connection::{self, commands, escape, properties, query};
@@ -293,6 +295,14 @@ pub fn result_now<const OP: usize>(
     result::is_received(object).then(|| result::execute::<OP>(c, object, a, METHODS[OP]))
 }
 
+/// [`result_now`] for a function, `mysqli_fetch_assoc($result)`.
+pub fn select_result_proc<const OP: usize>(arguments: &[Option<Value>]) -> Option<SyncFn> {
+    match arguments {
+        [Some(Value::Object(object)), ..] if result::is_received(object) => Some(result_proc::<OP>),
+        _ => None,
+    }
+}
+
 pub fn result_async_proc<const OP: usize>(
     c: &mut dyn Context,
     a: Vec<Value>,
@@ -355,6 +365,27 @@ pub fn fetch_object<'a>(
         let object = o.ok_or_else(|| NativeError::error("mysqli_result object is missing"))?;
         result::fetch_object(c, object, a, call).await
     })
+}
+
+/// `$result->fetch_object()`: no class to load and no constructor to call.
+pub fn fetch_object_now(
+    c: &mut dyn Context,
+    object: &Rc<Object>,
+    a: &[Value],
+) -> Option<NativeResult> {
+    (a.is_empty() && result::is_received(object)).then(|| result::fetch_plain_object(c, object))
+}
+
+/// `mysqli_fetch_object($result)`, the same.
+pub fn select_fetch_object(arguments: &[Option<Value>]) -> Option<SyncFn> {
+    match arguments {
+        [Some(Value::Object(object))] if result::is_received(object) => Some(|c, a| {
+            let object = args::object(a, 0)
+                .ok_or_else(|| NativeError::error("mysqli_result object is missing"))?;
+            result::fetch_plain_object(c, object)
+        }),
+        _ => None,
+    }
 }
 
 pub fn fetch_object_proc(c: &mut dyn Context, a: Vec<Value>) -> LocalFuture<'_, NativeResult> {

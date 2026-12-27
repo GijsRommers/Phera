@@ -4,6 +4,16 @@ use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, arg
 
 use super::{closed, handle};
 
+/// The next row as an object of `stdClass`.
+pub fn fetch_plain_object(context: &mut dyn Context, object: &Object) -> NativeResult {
+    let handle = handle(object)?;
+    let mut state = handle.borrow_mut();
+    match state.as_mut().ok_or_else(closed)?.next_property_array() {
+        Some(row) => context.create_object("stdClass", row),
+        None => Ok(Value::Null),
+    }
+}
+
 pub async fn fetch_object(
     context: &mut dyn Context,
     object: &Object,
@@ -23,6 +33,16 @@ pub async fn fetch_object(
             "{call}(): Argument #{argument} ($class) must be a valid class name, {name} given"
         )));
     };
+    // Creating these two says itself why it is not possible.
+    if !class.is_instance_of("Closure")
+        && !class.is_instance_of("Generator")
+        && context.ensure_instantiable(&name).is_err()
+    {
+        return Err(NativeError::error(format!(
+            "Class {} cannot be instantiated",
+            class.display_name()
+        )));
+    }
     if !super::stream::load(context, object, false, call).await? {
         return Ok(Value::Bool(false));
     }

@@ -2,7 +2,7 @@
 
 pub mod fields;
 mod object;
-pub use object::fetch_object;
+pub use object::{fetch_object, select_fetch_object};
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -298,9 +298,12 @@ impl ResultSet {
         call: &str,
     ) -> Result<Option<usize>, NativeError> {
         if let Some(row) = row {
-            let index = usize::try_from(row)
-                .ok()
-                .filter(|i| *i < self.rows.values.len());
+            let index = usize::try_from(row).map_err(|_| {
+                NativeError::value_error(format!(
+                    "{call}(): Argument #2 ($row) must be greater than or equal to 0"
+                ))
+            })?;
+            let index = Some(index).filter(|index| *index < self.rows.values.len());
             if let Some(index) = index {
                 self.position = index;
             } else {

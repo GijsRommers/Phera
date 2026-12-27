@@ -36,6 +36,7 @@ pub fn register(registry: &mut Registry) {
             registry.function(entry);
         }
     }
+    registry.register_sync_selector("pg_fetch_object", crate::result::select_fetch_object);
     aliases::register(registry, groups.into_iter().flatten());
     return_types::register(registry);
     large_objects::register(registry);

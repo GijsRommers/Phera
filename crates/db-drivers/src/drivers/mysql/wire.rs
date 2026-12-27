@@ -284,6 +284,18 @@ impl Transport {
             let _ = socket.shutdown().await;
         }
     }
+
+    /// [`Transport::shutdown`] after `COM_QUIT`, once the server has left too.
+    /// Until then it counts the session, and a pool that is full would open
+    /// one more than `max_user_connections` allows.
+    async fn finish(&mut self) {
+        let Some(mut socket) = self.socket.take() else {
+            return;
+        };
+        if socket.shutdown().await.is_ok() {
+            let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+        }
+    }
 }
 
 async fn receive(
@@ -353,6 +365,25 @@ mod tests {
             exchange(compressed, &[FULL - 1, FULL, 5, FULL + 1, 2 * FULL, 1]).await?;
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_finished_when_the_server_has_left() {
+        let (client, mut server) = tokio::io::duplex(100);
+        let mut client = Transport::new(Box::new(client));
+        let left = std::cell::Cell::new(false);
+        let serve = async {
+            let mut rest = Vec::new();
+            server.read_to_end(&mut rest).await.expect("read the end");
+            tokio::task::yield_now().await;
+            left.set(true);
+            drop(server);
+        };
+        let finish = async {
+            client.finish().await;
+            assert!(left.get());
+        };
+        tokio::join!(finish, serve);
     }
 
     #[tokio::test]
