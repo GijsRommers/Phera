@@ -59,6 +59,10 @@ impl Client {
         self.transport.is_broken()
     }
 
+    pub(in super::super) async fn close(&mut self) {
+        self.transport.finish().await;
+    }
+
     pub(in super::super) fn pid(&self) -> i32 {
         self.session.pid
     }
