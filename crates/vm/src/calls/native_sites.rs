@@ -76,15 +76,24 @@ impl Machine<'_> {
         {
             return Step::Done(position.ip);
         }
-        // Lent out of their registers, and put back in the reverse order: a
-        // variable sent twice is there only once, so that call declines.
+        // A single argument (e.g. getAttributes($name)) already forms a
+        // contiguous window. Only multiple operands need gathering.
         let base = position.frame.base();
         let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
-        for (slot, argument) in arguments.iter_mut().zip(sent) {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
-        }
-        let lent = &arguments[..sent.len()];
+        let lent = match sent {
+            [] => &[][..],
+            [arg] => match self.registers.stored_at(base + arg.register().index()) {
+                Some(slot) => std::slice::from_ref(slot),
+                None => return Step::Done(position.ip),
+            },
+            _ => {
+                for (slot, argument) in arguments.iter_mut().zip(sent) {
+                    self.registers
+                        .swap_value(base + argument.register().index(), slot);
+                }
+                &arguments[..sent.len()]
+            }
+        };
         let value = if lent
             .iter()
             .all(|slot| slot.as_ref().is_some_and(|value| !value.is_reference()))
@@ -94,9 +103,12 @@ impl Machine<'_> {
         } else {
             None
         };
-        for (slot, argument) in arguments.iter_mut().zip(sent).rev() {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
+        if sent.len() > 1 {
+            // Restore in reverse order when a variable was sent twice.
+            for (slot, argument) in arguments.iter_mut().zip(sent).rev() {
+                self.registers
+                    .swap_value(base + argument.register().index(), slot);
+            }
         }
         let Some(value) = value else {
             return self.call_site_sync(position, (body, site), object.clone(), destination);
