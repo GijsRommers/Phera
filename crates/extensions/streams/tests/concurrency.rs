@@ -75,11 +75,17 @@ fn fifo_waits_without_blocking_the_worker_and_keeps_state_request_local() {
             pipe.write_all(b"x").expect("unblock FIFO");
         });
         let marker = root.join("private/temporary-path");
-        while !marker.is_file() && start.elapsed() < Duration::from_millis(800) {
+        // The file is there, but empty, before PHP has written the path to it.
+        let temporary_path = loop {
+            match fs::read_to_string(&marker) {
+                Ok(path) if !path.is_empty() => break path,
+                _ => assert!(
+                    start.elapsed() < Duration::from_millis(800),
+                    "the waiting request did not open its temporary file"
+                ),
+            }
             std::thread::sleep(Duration::from_millis(5));
-        }
-        let temporary_path =
-            fs::read_to_string(marker).expect("waiting request opened its temporary file");
+        };
         assert!(std::path::Path::new(&temporary_path).is_file());
         let responses = server.get_all((0..20).map(|request| format!("/quick.php?n={request}")));
         assert!(
