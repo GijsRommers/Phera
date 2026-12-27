@@ -151,6 +151,12 @@ impl Transport {
         Ok(())
     }
 
+    /// The first byte of the next packet, if that has arrived.
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.input.unread().get(HEADER).copied()
+    }
+
     /// Where the next packet is in [`Transport::content`], if all of it is
     /// there. It stays there until more is read.
     #[inline]

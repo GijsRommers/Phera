@@ -12,7 +12,9 @@ mod information;
 mod native;
 pub use native::{Outcome, Reply, identifier};
 mod statements;
+mod stored;
 pub use statements::Statement;
+pub use stored::{Malformed, StoredRows};
 mod stream;
 mod text;
 mod tls;
@@ -25,11 +27,12 @@ mod auth_tests;
 
 use smallvec::SmallVec;
 
-use super::{Execution, Prepared, RowBuffer, Rows};
+use super::{Execution, Prepared, Rows};
 use crate::connect_options::MysqlOptions;
 use crate::errors::DbError;
 use crate::parameters::{BoundValue, literal, push_literal};
 use crate::placeholders::{Sql, Syntax};
+use stored::{Decoded, Keep};
 use values::{Decoder, Parameter, parameter};
 use wire::{Format, Head};
 
@@ -66,6 +69,15 @@ pub struct Mysql {
     host: String,
     reusable: bool,
     unix_socket: bool,
+}
+
+impl Outcome<Decoded> {
+    fn decoded(self) -> Rows {
+        Rows {
+            affected: self.reply.affected,
+            ..self.rows.rows
+        }
+    }
 }
 
 impl Mysql {
@@ -172,7 +184,7 @@ impl Mysql {
                 let query = Query::Prepared(statement, &values);
                 self.run(query, true, options.mysql_stream.as_ref())
                     .await
-                    .map(|outcome| outcome.rows)
+                    .map(Outcome::decoded)
             }
             Prepared::Emulated => {
                 let owner = options.mysql_stream.as_ref();
@@ -223,17 +235,17 @@ impl Mysql {
         self.session_dirty |= !facts.clean;
         self.run(Text::Text(sql), native, owner)
             .await
-            .map(|outcome| outcome.rows)
+            .map(Outcome::decoded)
     }
 
     /// Runs a command and reads all of its answer, unless the statement of
     /// `owner` fetches the rows itself.
-    async fn run<B: AsRef<[u8]>>(
+    async fn run<B: AsRef<[u8]>, R: Keep>(
         &mut self,
         query: Query<'_, B>,
         native: bool,
         owner: Option<&Arc<()>>,
-    ) -> Result<Outcome, DbError> {
+    ) -> Result<Outcome<R>, DbError> {
         let outcome = self.answer(query, native, owner).await;
         match &outcome {
             Ok(outcome) => {
@@ -246,12 +258,12 @@ impl Mysql {
         outcome
     }
 
-    async fn answer<B: AsRef<[u8]>>(
+    async fn answer<B: AsRef<[u8]>, R: Keep>(
         &mut self,
         query: Query<'_, B>,
         native: bool,
         owner: Option<&Arc<()>>,
-    ) -> Result<Outcome, DbError> {
+    ) -> Result<Outcome<R>, DbError> {
         let (head, format) = match query {
             Query::Text(sql) => (self.client.query(sql).await?, Format::Text),
             Query::Prepared(statement, values) => {
@@ -272,10 +284,7 @@ impl Mysql {
                 decoder: Decoder::new(columns, format, native),
             });
             return Ok(Outcome {
-                rows: Rows {
-                    columns: columns.clone(),
-                    ..Rows::default()
-                },
+                rows: R::new(columns.clone(), format, native, 0),
                 reply: Reply::default(),
             });
         }
@@ -285,41 +294,26 @@ impl Mysql {
     }
 
     /// Reads the rest of one result.
-    async fn outcome(
+    async fn outcome<R: Keep>(
         &mut self,
         head: Head,
         format: Format,
         native: bool,
-    ) -> Result<Outcome, DbError> {
+    ) -> Result<Outcome<R>, DbError> {
         let columns = match head {
             Head::Done(reply) => {
-                let rows = Rows {
-                    affected: reply.affected,
-                    ..Rows::default()
-                };
+                let rows = R::new(columns::Columns::default(), format, native, 0);
                 return Ok(Outcome { rows, reply });
             }
             Head::Rows(columns) => columns,
         };
-        let decoder = Decoder::new(&columns, format, native);
-        let mut values = RowBuffer::with_capacity(columns.len(), 4);
-        let reply = self
-            .client
-            .rows(usize::MAX, |row| decoder.row(row, &mut values))
-            .await?;
-        let affected = values.len() as u64;
-        Ok(Outcome {
-            rows: Rows {
-                columns,
-                values,
-                affected,
-                has_pending_rows: false,
-            },
-            reply: Reply {
-                affected,
-                ..reply.unwrap_or_default()
-            },
-        })
+        let mut rows = R::new(columns, format, native, 4);
+        let reply = self.client.rows(usize::MAX, |row| rows.push(row)).await?;
+        let reply = Reply {
+            affected: rows.len() as u64,
+            ..reply.unwrap_or_default()
+        };
+        Ok(Outcome { rows, reply })
     }
 
     pub async fn exec(&mut self, sql: &[u8]) -> Result<Rows, DbError> {

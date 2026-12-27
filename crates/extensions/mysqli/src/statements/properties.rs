@@ -42,9 +42,12 @@ fn mutate(
     _: &mut dyn Context,
     _: &Object,
     name: &str,
-    _: NativePropertyMutation<'_>,
+    how: NativePropertyMutation<'_>,
 ) -> Result<bool, NativeError> {
     if NAMES.contains(&name) {
+        if matches!(how, NativePropertyMutation::Unset) {
+            return Ok(true);
+        }
         return Err(NativeError::error(format!(
             "Cannot write read-only property mysqli_stmt::${name}"
         )));
@@ -62,8 +65,8 @@ pub fn value(object: &Object, index: usize) -> NativeResult {
         0 => uint(state.reply.affected),
         1 => uint(state.reply.insert_id),
         2 => uint(state.rows.as_ref().map_or(0, |rows| {
-            if state.stored || state.row > rows.values.len() {
-                rows.values.len() as u64
+            if state.stored || state.row > rows.len() {
+                rows.len() as u64
             } else {
                 0
             }

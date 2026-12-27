@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use phera_db_drivers::drivers::{Rows, mysql::Outcome};
+use phera_db_drivers::drivers::mysql::{Outcome, StoredRows};
 use phera_db_drivers::errors::DbError;
 use phera_extension_api::{Context, NativeError, NativeResult, Value, args};
 
@@ -20,7 +20,7 @@ pub const USE: usize = 5;
 pub const MORE: usize = 6;
 
 pub struct Pending {
-    pub rows: Rows,
+    pub rows: StoredRows,
     pub stream: Option<Stream>,
 }
 
@@ -209,6 +209,6 @@ pub fn failure(
         error = errors::out_of_sync();
     }
     state.error = Some(error.clone());
-    state.reply.affected = 0;
+    state.reply.affected = result::stream::UNKNOWN;
     errors::report(context, &error, call, false)
 }

@@ -24,6 +24,7 @@ pub const ENTRIES: &[MethodEntry] = &[
         dispatch::fetch_object,
     )
     .with_ready(dispatch::fetch_object_now)
+    .with_quiet(dispatch::fetch_object_quietly)
     .tentative_return("object|false|null"),
     MethodEntry::public_async("close", &[], dispatch::result_async::<{ result::FREE }>)
         .with_ready(dispatch::result_now::<{ result::FREE }>)
@@ -40,6 +41,7 @@ pub const ENTRIES: &[MethodEntry] = &[
     .tentative_return("void"),
     MethodEntry::public_async("fetch_row", &[], dispatch::result_async::<{ result::ROW }>)
         .with_ready(dispatch::result_now::<{ result::ROW }>)
+        .with_direct(result::execute_quietly::<{ result::ROW }>)
         .tentative_return("array|false|null"),
     MethodEntry::public_async(
         "fetch_assoc",
@@ -47,6 +49,7 @@ pub const ENTRIES: &[MethodEntry] = &[
         dispatch::result_async::<{ result::ASSOC }>,
     )
     .with_ready(dispatch::result_now::<{ result::ASSOC }>)
+    .with_direct(result::execute_quietly::<{ result::ASSOC }>)
     .tentative_return("array|false|null"),
     MethodEntry::public_async(
         "fetch_array",
@@ -55,6 +58,7 @@ pub const ENTRIES: &[MethodEntry] = &[
         dispatch::result_async::<{ result::ARRAY }>,
     )
     .with_ready(dispatch::result_now::<{ result::ARRAY }>)
+    .with_direct(result::execute_quietly::<{ result::ARRAY }>)
     .tentative_return("array|false|null"),
     MethodEntry::public_async(
         "fetch_all",
@@ -70,18 +74,21 @@ pub const ENTRIES: &[MethodEntry] = &[
         dispatch::result_async::<{ result::COLUMN }>,
     )
     .with_ready(dispatch::result_now::<{ result::COLUMN }>)
+    .with_direct(result::execute_quietly::<{ result::COLUMN }>)
     .returning("string|int|float|false|null"),
     MethodEntry::public(
         "data_seek",
         &[Param::new("offset", ParamType::Int)],
         dispatch::result_method::<{ result::SEEK }>,
     )
+    .with_direct(result::execute_quietly::<{ result::SEEK }>)
     .tentative_return("bool"),
     MethodEntry::public(
         "field_seek",
         &[Param::new("index", ParamType::Int)],
         dispatch::result_method::<{ result::FIELD_SEEK }>,
     )
+    .with_direct(result::execute_quietly::<{ result::FIELD_SEEK }>)
     .tentative_return("true"),
     MethodEntry::public(
         "fetch_field",

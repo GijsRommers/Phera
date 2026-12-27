@@ -1,7 +1,7 @@
 //! Procedural calls such as `mysqli_query($db, $sql)` share the method implementation.
 
 use phera_extension_api::{
-    Context, LocalFuture, NativeError, NativeResult, Object, SyncFn, Value, args,
+    Context, LocalFuture, MethodEnv, NativeError, NativeResult, Object, SyncFn, Value, args,
 };
 use std::rc::Rc;
 
@@ -295,6 +295,17 @@ pub fn result_now<const OP: usize>(
     result::is_received(object).then(|| result::execute::<OP>(c, object, a, METHODS[OP]))
 }
 
+/// [`result::execute_quietly`] for a function, `mysqli_fetch_assoc($result)`.
+pub fn result_quietly<const OP: usize>(
+    _: &mut dyn MethodEnv,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let (Some(Value::Object(object)), arguments) = arguments.split_first()? else {
+        return None;
+    };
+    result::execute_quietly::<OP>(object, arguments)
+}
+
 /// [`result_now`] for a function, `mysqli_fetch_assoc($result)`.
 pub fn select_result_proc<const OP: usize>(arguments: &[Option<Value>]) -> Option<SyncFn> {
     match arguments {
@@ -373,7 +384,32 @@ pub fn fetch_object_now(
     object: &Rc<Object>,
     a: &[Value],
 ) -> Option<NativeResult> {
-    (a.is_empty() && result::is_received(object)).then(|| result::fetch_plain_object(c, object))
+    (a.is_empty() && result::is_received(object))
+        .then(|| result::fetch_plain_object(c, object, "mysqli_result::fetch_object"))
+}
+
+/// The same inside the interpreter loop.
+pub fn fetch_object_quietly(
+    env: &mut dyn MethodEnv,
+    object: Option<&Rc<Object>>,
+    _: &str,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    match arguments {
+        [] => result::fetch_plain_object_quietly(env, object?),
+        _ => None,
+    }
+}
+
+/// `mysqli_fetch_object($result)` inside the interpreter loop.
+pub fn fetch_object_proc_quietly(
+    env: &mut dyn MethodEnv,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    match arguments {
+        [Some(Value::Object(object))] => result::fetch_plain_object_quietly(env, object),
+        _ => None,
+    }
 }
 
 /// `mysqli_fetch_object($result)`, the same.
@@ -382,7 +418,7 @@ pub fn select_fetch_object(arguments: &[Option<Value>]) -> Option<SyncFn> {
         [Some(Value::Object(object))] if result::is_received(object) => Some(|c, a| {
             let object = args::object(a, 0)
                 .ok_or_else(|| NativeError::error("mysqli_result object is missing"))?;
-            result::fetch_plain_object(c, object)
+            result::fetch_plain_object(c, object, "mysqli_fetch_object")
         }),
         _ => None,
     }

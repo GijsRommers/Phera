@@ -237,9 +237,14 @@ fn accepts_with(
 /// ([`exact_types`]), or an object of its class (`mysqli_num_rows($result)`).
 #[inline]
 pub(crate) fn takes_as_it_is(parameter: &Param, value: &Value) -> bool {
-    exact_types(parameter).intersects(native_type(value))
-        || matches!((parameter.ty, value), (ParamType::Class(name), Value::Object(object))
-            if !parameter.by_ref && !parameter.variadic && object.class.is_instance_of(name))
+    exact_types(parameter).intersects(native_type(value)) || takes_object(parameter, value)
+}
+
+/// Whether the value is an object of the class that a parameter by value names.
+#[inline]
+pub(crate) fn takes_object(parameter: &Param, value: &Value) -> bool {
+    matches!((parameter.ty, value), (ParamType::Class(name), Value::Object(object))
+        if !parameter.by_ref && !parameter.variadic && object.class.is_instance_of(name))
 }
 
 pub(crate) fn exact_types(parameter: &Param) -> TypeMask {
