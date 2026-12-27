@@ -208,16 +208,13 @@ fn run<const DUE: bool>(
         return None;
     }
     if matches!(instructions.get(ip), Some(Instruction::Clear { reg }) if reg == received) {
-        *destination = None;
+        crate::fast::write_slot(destination, None);
         ip += 1;
         *executed += 1;
     } else {
-        *destination = Some(crate::fast::duplicate(sent));
+        crate::fast::write_slot(destination, Some(crate::fast::duplicate(sent)));
     }
-    let yielded = loop {
-        let Some(instruction) = instructions.get(ip) else {
-            break None;
-        };
+    while let Some(instruction) = instructions.get(ip) {
         let mut next = ip + 1;
         if let &Instruction::Yield { dst, key, value } = instruction {
             // The element before this one goes now.
@@ -227,22 +224,52 @@ fn run<const DUE: bool>(
                     .as_ref()
                     .is_some_and(|item| phera_value::releases_run_code([&item.key, &item.value]))
             {
-                break None;
+                break;
             }
             let Some(key) = read_operand(key, registers) else {
-                break None;
+                break;
             };
             let Some(value) = read_operand(value, registers) else {
-                break None;
+                break;
             };
             *executed += 1;
-            ip = next;
-            break Some((dst, key, value.unwrap_or_default()));
+            generator.activation.frame.set_ip(next);
+            *received = dst;
+            generator.publish(key, value.unwrap_or_default());
+            return Some(());
         }
         if DUE && release_runs_code(instruction, registers) {
-            break None;
+            break;
         }
         let complete = match *instruction {
+            Instruction::IncDecLocal { .. }
+                if matches!(
+                    instructions.get(next),
+                    Some(
+                        Instruction::BinaryBranchIf { .. }
+                            | Instruction::BinaryIntBranchIf { .. }
+                            | Instruction::BinaryBranch { .. }
+                            | Instruction::BinaryIntBranch { .. }
+                    )
+                ) =>
+            {
+                // A loop's update and test have no intervening effects. Let
+                // the scalar interpreter handle both while the window is hot.
+                if scalar_step::<false, _>(instruction, registers, &mut next)
+                    != ScalarStep::Complete
+                {
+                    break;
+                }
+                *executed += 1;
+                ip = next;
+                next += 1;
+                if scalar_step::<false, _>(&instructions[ip], registers, &mut next)
+                    != ScalarStep::Complete
+                {
+                    continue;
+                }
+                true
+            }
             Instruction::IterNext { iter, value, end } => {
                 iterators.get_mut(iter.0).is_some_and(|running| {
                     snapshot_step(value, end, running, registers, &mut next)
@@ -294,7 +321,7 @@ fn run<const DUE: bool>(
             if backward {
                 work += 1;
                 if work >= YIELD_AFTER_STEPS {
-                    break None;
+                    break;
                 }
             }
             continue;
@@ -309,17 +336,11 @@ fn run<const DUE: bool>(
         ) {
             generator.needs_frame = true;
         }
-        break None;
-    };
-    generator.activation.frame.set_ip(ip);
-    if let Some((destination, key, value)) = yielded {
-        *received = destination;
-        generator.publish(key, value);
-        Some(())
-    } else {
-        generator.state = State::Ready;
-        None
+        break;
     }
+    generator.activation.frame.set_ip(ip);
+    generator.state = State::Ready;
+    None
 }
 
 /// A suspended foreach can pull from another suspended generator without
@@ -359,25 +380,44 @@ fn nested_element(
     if !writable(value) || key.is_some_and(|reg| !writable(reg)) {
         return false;
     }
-    state(object, |inner| {
-        if inner.reference
-            || inner.needs_frame
-            || inner.activation.is_silenced()
-            || run::<false>(code, inner, &Value::Null, executed, depth + 1).is_none()
-        {
-            return false;
+    let Some(mut inner) = nested_generator(object) else {
+        return false;
+    };
+    // A delegate can be shared. Only resume a local yield, leaving a
+    // changed or exhausted chain to the ordinary driver.
+    let leaf = inner.delegation_leaf();
+    let mut delegate = match &leaf {
+        Some(leaf) => match nested_generator(leaf) {
+            Some(generator) if matches!(generator.state, State::Yielded(_)) => Some(generator),
+            _ => return false,
+        },
+        None => None,
+    };
+    let source = delegate.as_deref_mut().unwrap_or(&mut inner);
+    if run::<false>(code, source, &Value::Null, executed, depth + 1).is_none() {
+        return false;
+    }
+    let Some(item) = &source.item else {
+        return false;
+    };
+    registers.store::<false>(value, crate::fast::duplicate(&item.value));
+    if let Some(key) = key {
+        registers.store::<false>(key, crate::fast::duplicate(&item.key));
+    }
+    inner.first_yield = false;
+    true
+}
+
+#[inline]
+fn nested_generator(object: &Object) -> Option<std::cell::RefMut<'_, Generator>> {
+    std::cell::RefMut::filter_map(object.native.try_borrow_mut().ok()?, |storage| {
+        let generator = storage.as_mut()?.downcast_mut::<Generator>()?;
+        if generator.reference || generator.needs_frame || generator.activation.is_silenced() {
+            return None;
         }
-        let Some(item) = &inner.item else {
-            return false;
-        };
-        inner.first_yield = false;
-        registers.store::<false>(value, crate::fast::duplicate(&item.value));
-        if let Some(key) = key {
-            registers.store::<false>(key, crate::fast::duplicate(&item.key));
-        }
-        true
+        Some(generator)
     })
-    .unwrap_or(false)
+    .ok()
 }
 
 /// Whether what one of the instructions that run in place gives up would run

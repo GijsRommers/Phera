@@ -969,7 +969,10 @@ impl Machine<'_> {
                 let mut result = Value::Null;
                 let take = |item: &Item| {
                     if call == MethodCall::Send {
-                        result = item.value.deref().clone();
+                        result = match &item.value {
+                            Value::Reference(_) => item.value.deref().clone(),
+                            value => value.duplicate(),
+                        };
                     }
                 };
                 let progress = match GUARDED && self.ids.has_due() {
