@@ -29,7 +29,7 @@ use crate::calls::fast_natives::{eval_pure_native, literal_contains};
 use crate::calls::path_reads::{Keys, walk};
 use crate::classes::ClassTable;
 use crate::code_table::CodeTable;
-use crate::fast_tier::exec::compare_nums_slow;
+use crate::fast_tier::exec::compare_nums;
 use crate::fast_tier::oop::{OopTables, PropScope, Window, prop_site};
 use crate::fast_tier::stack::{Bits, FastStack, Running, Tags, WINDOW};
 use crate::fast_tier::{
@@ -175,8 +175,11 @@ impl Copied {
 
 /// Runs the op at `ip` of the function that is `running`, and the ones after
 /// it, for as long as they are ops for here. Returns where the loop of Tier 2
-/// goes on, and whether it does: if not, the op there is one for the
-/// interpreter. A jump back ends it, for the caller to count.
+/// goes on, and whether it does: if not, nothing was done, and the op is one
+/// for the interpreter. A jump back ends it, for the caller to count.
+///
+/// The ops after the first can have any values, also the numbers that the loop
+/// would not have asked about.
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -217,8 +220,7 @@ pub(crate) fn go_on<'a, const DUE: bool>(
         let next = match step(at, &mut window, op, running.this_slot) {
             Done::Next => ip + 1,
             Done::Jump => op.imm as usize,
-            Done::Not => return (ip, false),
-            Done::Other => return (ip, ip != start),
+            Done::Not => return (ip, ip != start),
         };
         if next <= ip {
             return (next, true);
@@ -232,10 +234,8 @@ pub(crate) fn go_on<'a, const DUE: bool>(
 enum Done {
     Next,
     Jump,
-    /// It is one for here, but not with these values. Nothing has changed.
+    /// It is not one for here, or not with these values. Nothing has changed.
     Not,
-    /// It is not one for here.
-    Other,
 }
 
 impl Done {
@@ -294,7 +294,7 @@ fn step<const DUE: bool>(
         Op::CmpNum => truth(compare(operands, op.imm as u8, b, c)),
         Op::CastBool => truth(truthy(operands, b)),
         Op::NotBool => truth(truthy(operands, b).map(|truth| !truth)),
-        _ => return Done::Other,
+        _ => return Done::Not,
     };
     Done::when(read.is_some_and(|copied| copied.put(window, a)))
 }
@@ -303,7 +303,7 @@ fn step<const DUE: bool>(
 #[inline(never)]
 fn compare(operands: Operands<'_>, cmp: u8, left: usize, right: usize) -> Option<bool> {
     let (t, v) = (operands.t, operands.v);
-    if let Some(result) = compare_nums_slow(cmp, t[left], v[left], t[right], v[right]) {
+    if let Some(result) = compare_nums(cmp, t[left], v[left], t[right], v[right]) {
         return Some(result);
     }
     let (left, right) = (operands.held(left)?, operands.held(right)?);

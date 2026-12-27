@@ -97,7 +97,7 @@ fn return_mask_fits(
 }
 
 #[inline(always)]
-fn compare_nums(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
+pub(super) fn compare_nums(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
     if lt == TAG_INT && rt == TAG_INT {
         let a = lb as i64;
         let b = rb as i64;
@@ -128,7 +128,7 @@ fn compare_nums(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
 }
 
 #[inline(never)]
-pub(super) fn compare_nums_slow(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
+fn compare_nums_slow(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
     if (lt == TAG_INT || lt == TAG_FLOAT) && (rt == TAG_INT || rt == TAG_FLOAT) {
         if cmp == CMP_IDENT {
             return Some(false);
