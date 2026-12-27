@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use phera_extension_api::{Context, NativeResult, Value};
+use phera_extension_api::{Context, NativeResult, PhpArray, Value};
 
 use crate::errors::DbError;
 use crate::statement::Statement;
@@ -11,14 +11,24 @@ use crate::statement_execute::{fail, keep_error};
 /// Who reads the next row, and how PHP hears of an error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reader {
-    /// A method like `fetch()`.
-    Method,
+    /// A method like `fetch()`, with the name that a warning shows.
+    Method(&'static str),
+    /// `fetchAll()`, which returns no rows at all after an error.
+    All,
     /// `foreach` looks at the statement's error after its last row, and
     /// reports it once, in the name of the function that has the loop.
     Loop,
 }
 
 impl Reader {
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Method(name) => name,
+            Self::All => "PDOStatement::fetchAll",
+            Self::Loop => "PDOStatement::fetch",
+        }
+    }
+
     pub fn fail(
         self,
         context: &mut dyn Context,
@@ -26,7 +36,10 @@ impl Reader {
         error: DbError,
     ) -> NativeResult {
         match self {
-            Self::Method => fail(state, context, error, "PDOStatement::fetch"),
+            Self::Method(name) => fail(state, context, error, name),
+            Self::All => {
+                fail(state, context, error, self.method()).map(|_| Value::from(PhpArray::new()))
+            }
             Self::Loop => {
                 keep_error(state, error);
                 Ok(Value::Bool(false))
