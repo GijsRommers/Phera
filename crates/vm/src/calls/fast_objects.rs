@@ -135,6 +135,19 @@ impl Machine<'_> {
                         && !method.is_abstract
                         && !method.is_static =>
                 {
+                    if entry.quiet.is_some()
+                        && class.name == "ReflectionClass"
+                        && self.runs_lean()
+                        && let Some(after) = crate::reflection::new_reflection_class(
+                            position,
+                            self.code,
+                            self.classes,
+                            self.registers,
+                            self.natives.reflection,
+                        )
+                    {
+                        return Step::Done(after);
+                    }
                     let Some(template) = self.classes.template(&class).cloned() else {
                         return Step::Slow;
                     };

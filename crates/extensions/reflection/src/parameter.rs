@@ -7,7 +7,7 @@ use phera_extension_api::reflection::{
 };
 use phera_extension_api::{
     ArrayKey, ClassEntry, Context, LocalFuture, MethodEntry, NativeResult, Object, Param,
-    ParamType, PhpArray, Registry, Value,
+    ParamType, Registry, Value,
 };
 
 use crate::class::{NAME_PROPERTY, reflect_class, target_class};
@@ -277,7 +277,7 @@ pub(crate) fn quiet_all(
         )?;
         parameters.push(Some(reflected));
     }
-    Some(PhpArray::from_list_slots(parameters).into())
+    Some(crate::reflector_list(parameters))
 }
 
 fn construct(

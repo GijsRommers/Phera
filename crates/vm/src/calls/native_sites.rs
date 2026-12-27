@@ -62,12 +62,12 @@ impl Machine<'_> {
     pub(super) fn call_site_quiet(
         &mut self,
         position: Position,
-        (body, site): (&Function, &MethodSite),
+        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
         object: &Rc<Object>,
         handler: QuietMethod,
         destination: Reg,
     ) -> Step {
-        let Some(sent) = body.site_arguments.get(site.argument_range()) else {
+        let Some(sent) = site_arguments.get(site.argument_range()) else {
             return Step::Done(position.ip);
         };
         if !self.runs_lean()
@@ -111,6 +111,7 @@ impl Machine<'_> {
             }
         }
         let Some(value) = value else {
+            let body = self.code.function(position.frame.function);
             return self.call_site_sync(position, (body, site), object.clone(), destination);
         };
         if site.receiver_taken {

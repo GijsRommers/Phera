@@ -474,6 +474,16 @@ impl Machine<'_> {
                         self.registers.put_fast(base + destination.index(), value);
                         return Step::Done(site.after.index());
                     }
+                    SiteOutcome::Quiet(handler) => {
+                        let object = object.clone();
+                        return self.call_site_quiet(
+                            position,
+                            (site_arguments, site),
+                            &object,
+                            handler,
+                            destination,
+                        );
+                    }
                     SiteOutcome::Direct(handler, masks) => {
                         return self.call_site_direct(
                             position,
@@ -1053,7 +1063,13 @@ impl Machine<'_> {
             ),
             SiteOutcome::Quiet(handler) => {
                 let object = object.clone();
-                self.call_site_quiet(position, (body, site), &object, handler, destination)
+                self.call_site_quiet(
+                    position,
+                    (&body.site_arguments, site),
+                    &object,
+                    handler,
+                    destination,
+                )
             }
             SiteOutcome::Sync => {
                 let object = object.clone();
@@ -1750,6 +1766,22 @@ impl Machine<'_> {
         let MethodBody::Native(entry) = method.body else {
             return Step::Slow;
         };
+        if self.runs_lean()
+            && matches!(
+                context.scope.name.as_str(),
+                "ReflectionClass" | "ReflectionProperty"
+            )
+            && let Some(after) = crate::reflection::call_with_literal(
+                position,
+                self.code,
+                self.classes,
+                self.registers,
+                &context,
+                entry,
+            )
+        {
+            return Step::Done(after);
+        }
         match entry.direct {
             Some(_) => self.prepare_direct_method(position, context, method, entry),
             None => self.prepare_native_method(position, context, method),
