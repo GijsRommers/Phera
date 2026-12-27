@@ -112,12 +112,15 @@ impl Vm {
         // Extensions' state may look objects up by identity: every object
         // reachable from the VM is copied first.
         fork.drain();
-        let state = self
-            .state
-            .fork(self.registry.state_forks(), &mut fork)
-            .map_err(|name| {
-                SnapshotRefusal::state(name, "this extension's request state cannot be copied")
-            })?;
+        let forks = self.registry.state_forks();
+        let state = match layout {
+            // A frozen VM keeps the registry it was frozen with.
+            Some(_) => self.state.fork_frozen(forks, &mut fork),
+            None => self.state.fork(forks, &mut fork),
+        }
+        .map_err(|name| {
+            SnapshotRefusal::state(name, "this extension's request state cannot be copied")
+        })?;
         fork.drain();
         let property_references = Rc::new(std::cell::RefCell::new(Default::default()));
         for (original, keys) in natives.rebind.take() {
