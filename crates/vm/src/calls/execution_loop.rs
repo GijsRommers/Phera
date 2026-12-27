@@ -19,7 +19,7 @@ mod range;
 
 use std::cell::Cell;
 
-use phera_bytecode::{BinaryOp, Instruction, MethodSite, Reg, RegisterSet, SiteArgument, Target};
+use phera_bytecode::{BinaryOp, Instruction, Reg, RegisterSet, Target};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
@@ -37,7 +37,7 @@ use crate::fast::{
 };
 use crate::function_facts::FastState;
 use crate::object_iteration::property_step;
-use crate::unit_caches::{PropSite, SiteRecord};
+use crate::unit_caches::PropSite;
 
 /// How many loop rounds or calls a script may run before it lets other tasks
 /// on the same thread have a turn.
@@ -209,9 +209,6 @@ pub(crate) struct Machine<'a> {
     /// What decides whether `echo` in Tier 2 may collect its output; `None`
     /// under the debugger, which sees every write.
     pub(crate) echo: Option<crate::output::EchoGate<'a>>,
-    /// The method sites of the function the last method call ran in, kept
-    /// as [`Machine::prop_sites`] is.
-    pub(super) method_sites: Option<MethodSiteTables<'a>>,
     /// Explicit error staged by a native AOT [`CompiledBody`] before returning
     /// `CompiledExit::Unwind`.
     pub(crate) pending_error: Option<Box<NativeError>>,
@@ -220,15 +217,6 @@ pub(crate) struct Machine<'a> {
     /// What a built-in called in the loop may use.
     pub(super) natives: Natives<'a>,
     pub(crate) count_instructions: bool,
-}
-
-/// A function's method call sites, their arguments and their records.
-#[derive(Clone, Copy)]
-pub(super) struct MethodSiteTables<'a> {
-    pub(super) function: FunctionIndex,
-    pub(super) sites: &'a [MethodSite],
-    pub(super) arguments: &'a [SiteArgument],
-    pub(super) records: &'a [Cell<SiteRecord>],
 }
 
 impl<'a> Machine<'a> {
@@ -242,25 +230,6 @@ impl<'a> Machine<'a> {
                 let sites = cache.prop_sites_slice(facts, body.paths.len());
                 self.prop_sites = Some((function, sites));
                 sites
-            }
-        }
-    }
-
-    /// The method sites of `function` (see [`Machine::method_sites`]).
-    #[inline(always)]
-    pub(super) fn method_sites_of(&mut self, function: FunctionIndex) -> MethodSiteTables<'a> {
-        match self.method_sites {
-            Some(tables) if tables.function == function => tables,
-            _ => {
-                let (body, cache, facts) = self.code.function_parts(function);
-                let tables = MethodSiteTables {
-                    function,
-                    sites: &body.method_sites,
-                    arguments: &body.site_arguments,
-                    records: cache.site_records_slice(facts, body.method_sites.len()),
-                };
-                self.method_sites = Some(tables);
-                tables
             }
         }
     }
@@ -365,7 +334,6 @@ impl Vm {
                     output: &self.output_writer,
                 }),
                 prop_sites: None,
-                method_sites: None,
                 pending_error: None,
                 generator_releases: self.generator_releases.as_ref(),
                 natives: Natives {
@@ -850,7 +818,7 @@ impl<'a> Machine<'a> {
 
     /// Unified interpreter loop: scalar instructions, inline property sites,
     /// direct calls, monomorphic method calls, and plain returns run inside
-    /// one `'frames` loop with `ip`, `work`, and 1-entry inline site caches
+    /// one `'frames` loop with `ip`, `work`, and the property sites
     /// kept in registers across calls and returns.
     ///
     /// Monomorphized only on `(GUARDED, COMPILED)` (4 hot/AOT copies total);
@@ -1961,7 +1929,7 @@ impl<'a> Machine<'a> {
                 step
             }
             Instruction::CallMethod { site, dst, .. } => {
-                self.call_method::<GUARDED>(position, site, dst, work)
+                self.call_method::<GUARDED>(position, facts, site, dst, work)
             }
             Instruction::SendValue { .. }
             | Instruction::SendLocal { .. }

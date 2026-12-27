@@ -738,7 +738,7 @@ impl SiteOutcome {
         };
         SiteOutcome::EnterPlain {
             function,
-            registers: callee_facts.registers,
+            registers: callee_facts.registers.max(callee_facts.parameters).max(1),
             param0_mask,
             parameters: callee_facts.parameters as u8,
             required: callee_facts.required as u8,
