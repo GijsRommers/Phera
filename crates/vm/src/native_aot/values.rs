@@ -754,10 +754,12 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
             .machine
             .registers
             .slot_mut_at(self.base + array.index());
-        match slot {
-            Some(Some(Value::Array(array))) if array.for_filling().fill(position, value) => Ok(()),
-            _ => self.general(ip),
+        if let Some(Some(Value::Array(array))) = slot
+            && array.for_filling().fill(position, value)
+        {
+            return Ok(());
         }
+        self.general(ip)
     }
 
     /// `AppendLocal`: `$list[] = $src` on a local array.
