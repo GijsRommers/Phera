@@ -6,6 +6,7 @@ use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::KeyRef;
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
     ParamType, PhpArray, Registry, Value, args, finish_now,
@@ -273,7 +274,7 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
         if array.len() <= 1 {
             return Some(Value::Array(array.clone()));
         }
-        let mut seen = HashSet::with_capacity(array.len());
+        let mut seen = ScalarSet::new(array);
         selected(array, |_, value| Some(seen.insert(string_key(value)?)))
     });
     registry.register_quiet("array_diff", |_, slots| plain_set(slots, Keep::InNone));
@@ -286,36 +287,132 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
     });
 }
 
-/// An integer and its canonical decimal spelling have the same string
-/// representation. Array keys implement precisely this normalization, so
-/// mixed inputs need neither temporary decimal strings nor a second pass.
-fn string_key(value: &Value) -> Option<ArrayKey> {
+/// Canonical decimal strings and integers stringify identically. Borrow all
+/// other strings, including binary strings, for the duration of the quiet call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StringKey<'a> {
+    Int(i64),
+    Bytes(&'a [u8]),
+}
+
+#[inline(always)]
+fn string_key(value: &Value) -> Option<StringKey<'_>> {
     Some(match value {
-        Value::Int(n) => ArrayKey::Int(*n),
-        Value::InternedStr(s) => s.to_array_key(),
-        Value::String(s) => ArrayKey::from_string(s.clone()),
-        Value::Boolean(Flag::True) => ArrayKey::Int(1),
-        Value::Boolean(Flag::False) | Value::Null => ArrayKey::interned(b""),
+        Value::Int(n) => StringKey::Int(*n),
+        Value::InternedStr(_) | Value::String(_) => match KeyRef::of(value)?.as_int() {
+            Some(n) => StringKey::Int(n),
+            None => StringKey::Bytes(value.as_str_bytes()?),
+        },
+        Value::Boolean(Flag::True) => StringKey::Int(1),
+        Value::Boolean(Flag::False) | Value::Null => StringKey::Bytes(b""),
         _ => return None,
     })
 }
 
+/// Keep a 256-ID window around the first integer in four words. Wrapping
+/// subtraction is one-to-one even at PHP_INT_MIN and PHP_INT_MAX. Sparse
+/// integers and borrowed strings use separate, untagged sets.
+struct ScalarSet<'a> {
+    base: i64,
+    bits: [u64; 4],
+    capacity: usize,
+    numbers: HashSet<i64>,
+    strings: HashSet<&'a [u8]>,
+}
+
+impl<'a> ScalarSet<'a> {
+    fn new(array: &PhpArray) -> Self {
+        let first = array.values().next().and_then(string_key);
+        let base = match first {
+            Some(StringKey::Int(n)) => n.wrapping_sub(64),
+            _ => 0,
+        };
+        let strings = match first {
+            Some(StringKey::Bytes(_)) => HashSet::with_capacity(array.len()),
+            _ => HashSet::new(),
+        };
+        Self {
+            base,
+            bits: [0; 4],
+            capacity: array.len(),
+            numbers: HashSet::new(),
+            strings,
+        }
+    }
+
+    #[inline(always)]
+    fn insert(&mut self, key: StringKey<'a>) -> bool {
+        let n = match key {
+            StringKey::Bytes(bytes) => return self.strings.insert(bytes),
+            StringKey::Int(n) => n,
+        };
+        let delta = n.wrapping_sub(self.base) as u64;
+        if delta >= 256 {
+            if self.numbers.is_empty() {
+                self.numbers.reserve(self.capacity);
+            }
+            return self.numbers.insert(n);
+        }
+        let word = &mut self.bits[delta as usize / 64];
+        let bit = 1 << (delta % 64);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+
+    #[inline(always)]
+    fn contains(&self, key: StringKey<'_>) -> bool {
+        let n = match key {
+            StringKey::Bytes(bytes) => return self.strings.contains(bytes),
+            StringKey::Int(n) => n,
+        };
+        let delta = n.wrapping_sub(self.base) as u64;
+        if delta >= 256 {
+            return self.numbers.contains(&n);
+        }
+        self.bits[delta as usize / 64] & (1 << (delta % 64)) != 0
+    }
+
+    fn extend(&mut self, array: &'a PhpArray) -> Option<()> {
+        for value in array.values() {
+            self.insert(string_key(value)?);
+        }
+        Some(())
+    }
+}
+
 /// The result is a fresh array. Only keys actually retained contribute to
 /// the next append index. Declining here cannot repeat a conversion or warning.
-fn selected(
-    array: &PhpArray,
-    mut keep: impl FnMut(&ArrayKey, &Value) -> Option<bool>,
+fn selected<'a>(
+    array: &'a PhpArray,
+    mut keep: impl FnMut(&ArrayKey, &'a Value) -> Option<bool>,
 ) -> Option<Value> {
     if let Some((base, slots)) = array.dense_slots() {
-        let mut result = PhpArray::with_capacity(slots.len());
+        // A single retained run can be copied directly, without allocating
+        // space for rejected entries or inserting each retained key.
+        let mut run = 0..0;
+        let mut result = None;
         for (i, slot) in slots.iter().enumerate() {
             let key = base + i as i64;
             let value = slot.as_ref().expect("dense list");
-            if keep(&ArrayKey::Int(key), value)? {
-                result.insert_int(key, array.copy_element(value));
+            if !keep(&ArrayKey::Int(key), value)? {
+                continue;
+            }
+            if run.is_empty() {
+                run = i..i + 1;
+            } else if i == run.end {
+                run.end += 1;
+            } else {
+                if result.is_none() {
+                    result = Some(array.copy_dense_range(run.clone(), base + run.start as i64)?);
+                }
+                result.as_mut()?.insert_int(key, array.copy_element(value));
             }
         }
-        return Some(Value::from(result));
+        return Some(Value::from(match result {
+            Some(result) => result,
+            None => array.copy_dense_range(run.clone(), base + run.start as i64)?,
+        }));
     }
     let mut result = array.with_capacity_like(array.len());
     for (key, value) in array.iter() {
@@ -327,29 +424,67 @@ fn selected(
 }
 
 fn plain_set(slots: &[Option<Value>], keep: Keep) -> Option<Value> {
-    let [Some(Value::Array(first)), Some(Value::Array(other))] = slots else {
+    let [
+        Some(Value::Array(first)),
+        Some(Value::Array(other)),
+        rest @ ..,
+    ] = slots
+    else {
         return None;
     };
-    if first.len() <= 1 || other.is_empty() {
+    if first.len() <= 1 {
         return None;
     }
-    let mut values = HashSet::with_capacity(other.len());
-    for value in other.values() {
-        values.insert(string_key(value)?);
-    }
+    let mut values = ScalarSet::new(other);
+    values.extend(other)?;
     if keep == Keep::InNone {
-        return selected(first, |_, v| Some(!values.contains(&string_key(v)?)));
+        let mut empty = other.is_empty();
+        for arg in rest {
+            let Some(Value::Array(array)) = arg else {
+                return None;
+            };
+            values.extend(array)?;
+            empty &= array.is_empty();
+        }
+        if empty {
+            return Some(Value::Array(first.clone()));
+        }
+        return selected(first, |_, v| Some(!values.contains(string_key(v)?)));
     }
+
     // Intersection starts with a copy and unsets rejected entries. Its
     // cursor and next free key therefore come from the original array.
+    // Reuse the surviving rows for each input, with only one set live.
     let mut result = (**first).clone();
-    for (key, value) in first.iter() {
-        let value = value.try_deref().ok()?;
-        if !values.contains(&string_key(&value)?) {
-            result.remove(&key);
-        }
+    intersect(&mut result, &values)?;
+    for arg in rest {
+        let Some(Value::Array(array)) = arg else {
+            return None;
+        };
+        values = ScalarSet::new(array);
+        values.extend(array)?;
+        intersect(&mut result, &values)?;
     }
     Some(Value::from(result))
+}
+
+fn intersect(result: &mut PhpArray, values: &ScalarSet<'_>) -> Option<()> {
+    if result.is_empty() {
+        return Some(());
+    }
+    let mut start = 0;
+    while let Some((slot, value)) = result.live_value(start) {
+        let keep = {
+            let value = value.try_deref().ok()?;
+            values.contains(string_key(&value)?)
+        };
+        if !keep {
+            let (key, _) = result.entry_at(slot)?;
+            result.remove(&key);
+        }
+        start = slot + 1;
+    }
+    Some(())
 }
 
 fn plain_assoc(slots: &[Option<Value>], keep: Keep) -> Option<Value> {
