@@ -81,9 +81,9 @@ impl Postgres {
         !self.is_broken() && self.client.status() != b'I'
     }
 
-    pub async fn close(self) {
-        // Dropping the socket rolls back any transaction on the server.
-        drop(self);
+    /// The server rolls back any transaction.
+    pub async fn close(mut self) {
+        self.client.close().await;
     }
 
     pub async fn reset(&mut self) -> Result<(), DbError> {
