@@ -334,3 +334,35 @@ fn a_variable_without_a_value_is_never_named() {
     assert!(loops > 1000, "{loops} loops");
     assert!(forms > 100, "{forms} direct forms");
 }
+
+/// A site has a bit for each argument that moves into the call. A longer
+/// call is the interpreter's.
+#[test]
+fn a_call_has_no_more_arguments_than_a_site_has_bits() {
+    let sites = Regex::new(r"Aot2Site::new\(\d+, \d+, \d+, (\d+),").expect("pattern");
+    for count in [15, 16, 17, 32, 33, 40] {
+        let moved = |index| format!("$k . '{index}'");
+        let arguments: Vec<String> = (0..count).map(moved).collect();
+        let arguments = arguments.join(", ");
+        let source = format!(
+            "<?php class A {{ function m(...$all) {{ return count($all); }} }}
+            function named(...$all) {{ return count($all); }}
+            function f($o, $c, $k) {{
+                $sum = 0;
+                foreach ([1, 2, 3] as $x) {{
+                    $sum += $o->m({arguments}) + named({arguments}) + $c({arguments}) + max({arguments});
+                }}
+                return $sum;
+            }}
+            echo f(new A, named(...), $argv[0]);"
+        );
+        let module = program::Program::new(&source).generate(|_| {});
+        for site in sites.captures_iter(&module.source) {
+            let take = &site[1];
+            assert!(take.parse::<u16>().is_ok(), "{count} arguments: {take}");
+        }
+        if count <= 16 {
+            assert!(sites.is_match(&module.source), "{count} arguments: no call");
+        }
+    }
+}

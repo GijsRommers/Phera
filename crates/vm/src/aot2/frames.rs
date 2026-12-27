@@ -1370,7 +1370,7 @@ impl Vm {
     }
 }
 
-pub(super) const MAX_ARGUMENTS: usize = 16;
+pub(super) use super::abi::MAX_ARGUMENTS;
 
 /// A body that can stand in for a frame.
 struct Enterable {

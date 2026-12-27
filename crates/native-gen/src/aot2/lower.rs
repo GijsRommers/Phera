@@ -70,6 +70,9 @@ pub enum SkipReason {
     /// A closure with `use` variables.
     Captures,
     TooManyParameters,
+    /// A call with more than [`abi::MAX_ARGUMENTS`] that the interpreter
+    /// cannot make as a whole.
+    TooManyArguments,
     /// More than [`abi::MAX_SLOTS`] registers are in use at exits.
     TooManySlots(u32),
     /// A `goto` into a loop.
@@ -1016,6 +1019,13 @@ impl<'a> Body<'a> {
             mode == Mode::Body
                 && bridge::is_foreign((world, config), function, (plan, steps), cells)
         })?;
+        if flow
+            .plans
+            .iter()
+            .any(|plan| plan.args.len() > abi::MAX_ARGUMENTS)
+        {
+            return Err(SkipReason::TooManyArguments);
+        }
         let blocks = flow.starts.len() + f.handlers.len();
         let slots = flow.slots;
         let mut body = Self {
