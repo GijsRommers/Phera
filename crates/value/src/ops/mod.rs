@@ -217,6 +217,30 @@ mod tests {
     }
 
     #[test]
+    fn empty_concat_keeps_conversions_and_separates_on_write() {
+        let mut d = CollectDiagnostics::default();
+        for empty in [Value::from(""), Value::Null, r(Value::Bool(false))] {
+            let source = Value::from(&b"a\0\xff"[..]);
+            for (a, b) in [(&empty, &source), (&source, &empty)] {
+                let Value::String(mut result) = concat(a, b, &mut d).unwrap() else {
+                    panic!("expected dynamic string");
+                };
+                result.push_bytes(b"!");
+                assert_eq!(result.as_bytes(), b"a\0\xff!");
+                assert_eq!(source.as_str_bytes().unwrap(), b"a\0\xff");
+            }
+            assert!(d.entries.is_empty());
+            assert_eq!(
+                concat(&empty, &Value::empty_array(), &mut d),
+                Ok(Value::from("Array"))
+            );
+            assert_eq!(d.entries.len(), 1);
+            assert_eq!(d.entries[0].1, "Array to string conversion");
+            d.entries.clear();
+        }
+    }
+
+    #[test]
     fn concatenating_integers_preserves_signs_and_full_width() {
         let mut d = NoDiagnostics;
         for left in [i64::MIN, -1, 0, 9, 10, i64::MAX] {

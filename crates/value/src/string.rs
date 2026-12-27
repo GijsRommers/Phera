@@ -163,41 +163,27 @@ impl Bytes {
         }
     }
 
-    /// The bytes of `parts` one after another, inline when they fit.
+    /// Join the two slices directly. Only an accumulating string asks for
+    /// extra capacity when it spills out of the inline buffer.
     #[inline]
-    fn joined(parts: &[&[u8]]) -> Bytes {
-        let total: usize = parts.iter().map(|part| part.len()).sum();
-        if total <= INLINE_CAPACITY {
-            let mut buffer = [0; INLINE_CAPACITY];
-            let mut len = 0;
-            for part in parts {
-                buffer[len..len + part.len()].copy_from_slice(part);
-                len += part.len();
-            }
-            Bytes::Inline {
-                len: len as u8,
-                buffer,
-            }
-        } else {
-            let Some(mut heap) = HeapBytes::allocate(total, total) else {
-                return Bytes::EMPTY;
-            };
-            for part in parts {
-                heap.data.extend_from_slice(part);
-            }
-            Bytes::Heap(heap)
-        }
-    }
-
-    /// `left` then `right`, inline when they fit, and otherwise in a buffer
-    /// with room for as much again, for a string that is appended to.
-    #[inline]
-    fn grown(left: &[u8], right: &[u8]) -> Bytes {
+    fn joined(left: &[u8], right: &[u8], growing: bool) -> Bytes {
         let total = left.len().saturating_add(right.len());
         if total <= INLINE_CAPACITY {
-            return Bytes::joined(&[left, right]);
+            let mut buffer = [0; INLINE_CAPACITY];
+            let (prefix, suffix) = buffer[..total].split_at_mut(left.len());
+            prefix.copy_from_slice(left);
+            suffix.copy_from_slice(right);
+            return Bytes::Inline {
+                len: total as u8,
+                buffer,
+            };
         }
-        let Some(mut heap) = HeapBytes::allocate(total, total.saturating_mul(2)) else {
+        let preferred = if growing {
+            total.saturating_mul(2)
+        } else {
+            total
+        };
+        let Some(mut heap) = HeapBytes::allocate(total, preferred) else {
             return Bytes::EMPTY;
         };
         heap.data.extend_from_slice(left);
@@ -355,13 +341,13 @@ impl PhpString {
     /// `left` followed by `right`, in one allocation when they fit inline.
     #[inline]
     pub fn concat(left: &[u8], right: &[u8]) -> Self {
-        Self::from_bytes(Bytes::joined(&[left, right]))
+        Self::from_bytes(Bytes::joined(left, right, false))
     }
 
     /// [`PhpString::concat`] for a string that is appended to next: a
     /// result too long to be inline gets room to grow.
     pub fn concat_growing(left: &[u8], right: &[u8]) -> Self {
-        Self::from_bytes(Bytes::grown(left, right))
+        Self::from_bytes(Bytes::joined(left, right, true))
     }
 
     /// Appends bytes, cloning the backing buffer only when shared.
@@ -423,7 +409,7 @@ impl PhpString {
             }
             return true;
         }
-        let grown = Bytes::grown(self.as_bytes(), more);
+        let grown = Bytes::joined(self.as_bytes(), more, true);
         if matches!(&grown, Bytes::Inline { len: 0, .. }) && !more.is_empty() {
             return false;
         }

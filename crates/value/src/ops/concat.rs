@@ -13,7 +13,13 @@ use crate::value::Value;
 /// result is written once, into a string sized for both sides.
 pub fn concat(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
     if let (Some(sa), Some(sb)) = (a.as_str_bytes(), b.as_str_bytes()) {
-        return Ok(joined(a, sa, b, sb));
+        if sa.is_empty() {
+            return Ok(b.duplicate());
+        }
+        if sb.is_empty() {
+            return Ok(a.duplicate());
+        }
+        return Ok(Value::String(PhpString::concat(sa, sb)));
     }
     // An integer is written into the result, not into a string of its own.
     if let (Some(left), Value::Int(number)) = (a.as_str_bytes(), b) {
@@ -38,21 +44,22 @@ pub fn concat(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, Op
             &right[offset..],
         )));
     }
+    concat_converted(a, b, d)
+}
+
+/// Convert both operands in order, even when the first is empty. The
+/// converted values belong to this call so an empty join can move one out.
+#[inline(never)]
+fn concat_converted(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Value, OpError> {
     let a_val = crate::convert::to_string_value(a, d)?;
     let b_val = crate::convert::to_string_value(b, d)?;
     let sa = a_val.as_str_bytes().expect("string value");
     let sb = b_val.as_str_bytes().expect("string value");
-    Ok(joined(&a_val, sa, &b_val, sb))
-}
-
-/// The string values `a` (bytes `sa`) and `b` (bytes `sb`) joined.
-#[inline]
-fn joined(a: &Value, sa: &[u8], b: &Value, sb: &[u8]) -> Value {
     if sa.is_empty() {
-        return b.clone();
+        return Ok(b_val);
     }
     if sb.is_empty() {
-        return a.clone();
+        return Ok(a_val);
     }
-    Value::String(PhpString::concat(sa, sb))
+    Ok(Value::String(PhpString::concat(sa, sb)))
 }
