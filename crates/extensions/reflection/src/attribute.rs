@@ -40,9 +40,10 @@ pub(crate) fn register(registry: &mut Registry) {
             &[
                 MethodEntry::public("__construct", &[], |_, _, _| Ok(Value::Null))
                     .with_visibility(Visibility::Private),
-                getter!("getName", |a: &ReflectedAttribute| Value::from(
-                    a.info.name.as_str()
-                ))
+                getter!("getName", |a: &ReflectedAttribute| a
+                    .info
+                    .name_value
+                    .clone())
                 .returning("string"),
                 getter!("getTarget", |a: &ReflectedAttribute| Value::Int(
                     a.info.target as i64
@@ -334,7 +335,7 @@ fn instantiate_quietly(
     _: &str,
     _: &[Option<Value>],
 ) -> Option<Value> {
-    let attr = attribute(this).ok()?;
+    let attr = crate::quiet_state::<ReflectedAttribute>(this)?;
     let class = env.class_info(attr.info.name.as_bytes())?;
     if !class.only_stores_arguments {
         return None;

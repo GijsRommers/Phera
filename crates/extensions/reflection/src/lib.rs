@@ -131,6 +131,15 @@ fn load<T: Any + Clone>(this: Option<&Rc<Object>>) -> Result<T, NativeError> {
     inspect(this, T::clone)
 }
 
+/// Quiet methods can borrow the state across MethodEnv operations because
+/// they cannot call PHP. A missing or busy receiver takes the normal path.
+fn quiet_state<T: Any>(this: Option<&Rc<Object>>) -> Option<std::cell::Ref<'_, T>> {
+    std::cell::Ref::filter_map(this?.native.try_borrow().ok()?, |state| {
+        state.as_ref()?.downcast_ref::<T>()
+    })
+    .ok()
+}
+
 /// Read native reflector data without taking an owned copy. The reader
 /// works on the data only, since the reflector stays borrowed until it returns.
 fn inspect<T: Any, R>(
@@ -247,7 +256,7 @@ fn quiet_reflector<T: Any>(
     state: T,
 ) -> Option<Value> {
     let object = env.reflector(kind, names)?;
-    bind_value(&object, None, state).ok()?;
+    *object.native.try_borrow_mut().ok()? = Some(Box::new(state));
     Some(Value::Object(object))
 }
 

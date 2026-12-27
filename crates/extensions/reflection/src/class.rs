@@ -89,11 +89,10 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             if object.class.name() != "ReflectionClass" {
                 return None;
             }
-            *object.native.try_borrow_mut().ok()? = Some(Box::new(ReflectedClass {
-                info: info.clone(),
-                object: None,
-            }));
-            object.update(|properties| properties.set_slot(0, info.name_value.clone()));
+            let name = info.name_value.clone();
+            *object.native.try_borrow_mut().ok()? =
+                Some(Box::new(ReflectedClass { info, object: None }));
+            object.update(|properties| properties.set_slot(0, name));
             Some(Value::Null)
         }),
         MethodEntry::public("getName", &[], |_, o, _| {
@@ -303,7 +302,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 [Some(Value::Array(arguments))] => arguments,
                 _ => return None,
             };
-            let class = inspect(this, |class: &ReflectedClass| class.info.id).ok()?;
+            let class = crate::quiet_state::<ReflectedClass>(this)?.info.id;
             env.construct_plain(class, ConstructionArguments::Array(arguments))
         }),
         MethodEntry::public("newInstanceWithoutConstructor", &[], |c, o, _| {
@@ -318,8 +317,9 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
         })
         .with_ready(attributes_ready)
         .with_quiet(|env, this, _, args| {
-            let info = inspect(this, |class: &ReflectedClass| class.info.clone()).ok()?;
-            if crate::attribute::class_marker(&info).is_some() {
+            let class = crate::quiet_state::<ReflectedClass>(this)?;
+            let info = &class.info;
+            if crate::attribute::class_marker(info).is_some() {
                 return None;
             }
             crate::attribute::quiet_list(env, &info.attributes, args)
