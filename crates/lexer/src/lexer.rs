@@ -501,33 +501,46 @@ impl<'src> Lexer<'src> {
     /// Lexes an identifier, keyword, or qualified name like `Foo\Bar`.
     fn lex_name(&mut self) -> TokenKind {
         let start = self.position;
-        self.eat_name();
-
-        let name = self.source[start..self.position].to_ascii_lowercase();
+        let uppercase = self.eat_name();
+        let name = &self.source[start..self.position];
 
         if self.starts_qualified_part() {
             self.eat_qualified_name();
 
-            return if name == b"namespace" {
+            return if name.eq_ignore_ascii_case(b"namespace") {
                 TokenKind::RelativeName
             } else {
                 TokenKind::QualifiedName
             };
         }
 
+        if name.len() > MAX_KEYWORD_LEN {
+            return TokenKind::Identifier;
+        }
+        let mut scratch = [0; MAX_KEYWORD_LEN];
+        let name = if uppercase {
+            lowercase_word(name, &mut scratch)
+        } else {
+            name
+        };
         // A few keywords depend on what follows them.
-        match name.as_slice() {
+        match name {
             // `enum` is only a keyword when it starts a declaration, so that
             // `enum` stays usable as a class or function name.
             b"enum" => {
                 let after = self
                     .trivia_end(self.position, false)
                     .unwrap_or(self.position);
-                let following = self.name_at(after).to_ascii_lowercase();
+                let following = self.name_at(after);
 
+                let starts_with = |prefix: &[u8]| {
+                    following
+                        .get(..prefix.len())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+                };
                 let declares = !following.is_empty()
-                    && !following.starts_with(b"extends")
-                    && !following.starts_with(b"implements");
+                    && !starts_with(b"extends")
+                    && !starts_with(b"implements");
 
                 return if declares {
                     TokenKind::Enum
@@ -548,7 +561,7 @@ impl<'src> Lexer<'src> {
             b"public" | b"protected" | b"private" if self.starts_with_ignore_case("(set)") => {
                 self.position += "(set)".len();
 
-                return match name.as_slice() {
+                return match name {
                     b"public" => TokenKind::PublicSet,
                     b"protected" => TokenKind::ProtectedSet,
                     _ => TokenKind::PrivateSet,
@@ -557,26 +570,20 @@ impl<'src> Lexer<'src> {
             _ => {}
         }
 
-        name_kind(&name)
+        keyword_bytes(name).unwrap_or(TokenKind::Identifier)
     }
 
     /// The name starting at `position`, or `""` if there is none.
     fn name_at(&self, position: usize) -> &'src [u8] {
-        let end = self.source[position..]
+        let rest = &self.source[position..];
+        if !rest.first().is_some_and(|&b| is_name_start(char::from(b))) {
+            return &[];
+        }
+        let length = rest
             .iter()
-            .copied()
-            .map(char::from)
-            .enumerate()
-            .find(|&(i, c)| {
-                !(if i == 0 {
-                    is_name_start(c)
-                } else {
-                    is_name_char(c)
-                })
-            })
-            .map_or(self.source.len(), |(i, _)| position + i);
-
-        &self.source[position..end]
+            .take_while(|&&b| NAME_BYTES[b as usize] != 0)
+            .count();
+        &rest[..length]
     }
 
     /// Lexes a cast like `(int)` or `( string )`; `None` if `(` isn't one.
@@ -603,7 +610,7 @@ impl<'src> Lexer<'src> {
             return Ok(None);
         }
 
-        let kind = match word.to_ascii_lowercase().as_slice() {
+        let kind = match lowercase_word(word, &mut [0; MAX_KEYWORD_LEN]) {
             b"int" | b"integer" => TokenKind::IntCast,
             b"float" | b"double" => TokenKind::FloatCast,
             b"real" if self.tokenizer => TokenKind::FloatCast,
@@ -877,8 +884,8 @@ impl<'src> Lexer<'src> {
                 if self.tokenizer {
                     TokenKind::Identifier
                 } else {
-                    let name = self.source[start..self.position].to_ascii_lowercase();
-                    name_kind(&name)
+                    let name = &self.source[start..self.position];
+                    name_kind(name)
                 }
             }
             ' ' | '\t' | '\r' | '\n' | '\\' | '\'' | '#' if self.tokenizer => {
@@ -918,8 +925,8 @@ impl<'src> Lexer<'src> {
             if self.tokenizer {
                 TokenKind::Identifier
             } else {
-                let name = self.source[start..self.position].to_ascii_lowercase();
-                name_kind(&name)
+                let name = &self.source[start..self.position];
+                name_kind(name)
             }
         };
 
@@ -1116,10 +1123,18 @@ impl<'src> Lexer<'src> {
 
     // --- Cursor helpers ----------------------------------------------------------
 
-    fn eat_name(&mut self) {
-        while self.peek().is_some_and(is_name_char) {
-            self.advance();
+    /// Consume the name and report whether keyword lookup needs case folding.
+    fn eat_name(&mut self) -> bool {
+        let mut flags = 0;
+        while let Some(&b) = self.source.get(self.position) {
+            let class = NAME_BYTES[b as usize];
+            if class == 0 {
+                break;
+            }
+            flags |= class;
+            self.position += 1;
         }
+        flags & UPPERCASE != 0
     }
 
     fn starts_qualified_part(&self) -> bool {
@@ -1195,11 +1210,23 @@ fn find_bytes(source: &[u8], pattern: &[u8]) -> Option<usize> {
         .position(|bytes| bytes == pattern)
 }
 
-fn name_kind(lowercase_name: &[u8]) -> TokenKind {
-    std::str::from_utf8(lowercase_name)
-        .ok()
-        .and_then(keyword)
-        .unwrap_or(TokenKind::Identifier)
+// The longest keyword also bounds all contextual keywords and casts.
+// Longer identifiers cannot match, so leave their bytes untouched.
+const MAX_KEYWORD_LEN: usize = b"__halt_compiler".len();
+
+fn lowercase_word<'a>(word: &'a [u8], scratch: &'a mut [u8; MAX_KEYWORD_LEN]) -> &'a [u8] {
+    if word.len() > scratch.len() {
+        return word;
+    }
+    let lower = &mut scratch[..word.len()];
+    for (out, byte) in lower.iter_mut().zip(word) {
+        *out = byte.to_ascii_lowercase();
+    }
+    lower
+}
+
+fn name_kind(name: &[u8]) -> TokenKind {
+    keyword_bytes(lowercase_word(name, &mut [0; MAX_KEYWORD_LEN])).unwrap_or(TokenKind::Identifier)
 }
 
 /// PHP only treats these four characters as whitespace.
@@ -1207,12 +1234,30 @@ fn is_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
+// Zero terminates an identifier. Track uppercase ASCII while scanning so
+// ordinary lowercase keywords can be matched directly against the source.
+const UPPERCASE: u8 = 2;
+const NAME_BYTES: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        let b = i as u8;
+        table[i] = if b.is_ascii_uppercase() {
+            UPPERCASE
+        } else {
+            is_name_char(b as char) as u8
+        };
+        i += 1;
+    }
+    table
+};
+
 /// Names may start with a letter, `_`, or any non-ASCII character.
-fn is_name_start(c: char) -> bool {
+const fn is_name_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_' || !c.is_ascii()
 }
 
-fn is_name_char(c: char) -> bool {
+const fn is_name_char(c: char) -> bool {
     is_name_start(c) || c.is_ascii_digit()
 }
 
@@ -1221,90 +1266,94 @@ fn is_name_char(c: char) -> bool {
 /// `enum` and `yield from` aren't here: whether they're keywords depends on
 /// what follows them, which only the lexer knows.
 pub fn keyword(name: &str) -> Option<TokenKind> {
+    keyword_bytes(name.as_bytes())
+}
+
+fn keyword_bytes(name: &[u8]) -> Option<TokenKind> {
     use TokenKind::*;
 
     let kind = match name {
-        "abstract" => Abstract,
-        "and" => And,
-        "array" => Array,
-        "as" => As,
-        "break" => Break,
-        "callable" => Callable,
-        "case" => Case,
-        "catch" => Catch,
-        "class" => Class,
-        "clone" => Clone,
-        "const" => Const,
-        "continue" => Continue,
-        "declare" => Declare,
-        "default" => Default,
-        "die" | "exit" => Exit,
-        "do" => Do,
-        "echo" => Echo,
-        "else" => Else,
-        "elseif" => ElseIf,
-        "empty" => Empty,
-        "enddeclare" => EndDeclare,
-        "endfor" => EndFor,
-        "endforeach" => EndForeach,
-        "endif" => EndIf,
-        "endswitch" => EndSwitch,
-        "endwhile" => EndWhile,
-        "eval" => Eval,
-        "extends" => Extends,
-        "final" => Final,
-        "finally" => Finally,
-        "fn" => Fn,
-        "for" => For,
-        "foreach" => Foreach,
-        "function" => Function,
-        "global" => Global,
-        "goto" => Goto,
-        "if" => If,
-        "implements" => Implements,
-        "include" => Include,
-        "include_once" => IncludeOnce,
-        "instanceof" => InstanceOf,
-        "insteadof" => InsteadOf,
-        "interface" => Interface,
-        "isset" => Isset,
-        "list" => List,
-        "match" => Match,
-        "namespace" => Namespace,
-        "new" => New,
-        "or" => Or,
-        "print" => Print,
-        "private" => Private,
-        "protected" => Protected,
-        "public" => Public,
-        "readonly" => Readonly,
-        "require" => Require,
-        "require_once" => RequireOnce,
-        "return" => Return,
-        "static" => Static,
-        "switch" => Switch,
-        "throw" => Throw,
-        "trait" => Trait,
-        "try" => Try,
-        "unset" => Unset,
-        "use" => Use,
-        "var" => Var,
-        "while" => While,
-        "xor" => Xor,
-        "yield" => Yield,
-        "__halt_compiler" => HaltCompiler,
-        "true" => True,
-        "false" => False,
-        "null" => Null,
-        "__dir__" => MagicDir,
-        "__file__" => MagicFile,
-        "__line__" => MagicLine,
-        "__class__" => MagicClass,
-        "__function__" => MagicFunction,
-        "__method__" => MagicMethod,
-        "__namespace__" => MagicNamespace,
-        "__trait__" => MagicTrait,
-        "__property__" => MagicProperty,
+        b"abstract" => Abstract,
+        b"and" => And,
+        b"array" => Array,
+        b"as" => As,
+        b"break" => Break,
+        b"callable" => Callable,
+        b"case" => Case,
+        b"catch" => Catch,
+        b"class" => Class,
+        b"clone" => Clone,
+        b"const" => Const,
+        b"continue" => Continue,
+        b"declare" => Declare,
+        b"default" => Default,
+        b"die" | b"exit" => Exit,
+        b"do" => Do,
+        b"echo" => Echo,
+        b"else" => Else,
+        b"elseif" => ElseIf,
+        b"empty" => Empty,
+        b"enddeclare" => EndDeclare,
+        b"endfor" => EndFor,
+        b"endforeach" => EndForeach,
+        b"endif" => EndIf,
+        b"endswitch" => EndSwitch,
+        b"endwhile" => EndWhile,
+        b"eval" => Eval,
+        b"extends" => Extends,
+        b"final" => Final,
+        b"finally" => Finally,
+        b"fn" => Fn,
+        b"for" => For,
+        b"foreach" => Foreach,
+        b"function" => Function,
+        b"global" => Global,
+        b"goto" => Goto,
+        b"if" => If,
+        b"implements" => Implements,
+        b"include" => Include,
+        b"include_once" => IncludeOnce,
+        b"instanceof" => InstanceOf,
+        b"insteadof" => InsteadOf,
+        b"interface" => Interface,
+        b"isset" => Isset,
+        b"list" => List,
+        b"match" => Match,
+        b"namespace" => Namespace,
+        b"new" => New,
+        b"or" => Or,
+        b"print" => Print,
+        b"private" => Private,
+        b"protected" => Protected,
+        b"public" => Public,
+        b"readonly" => Readonly,
+        b"require" => Require,
+        b"require_once" => RequireOnce,
+        b"return" => Return,
+        b"static" => Static,
+        b"switch" => Switch,
+        b"throw" => Throw,
+        b"trait" => Trait,
+        b"try" => Try,
+        b"unset" => Unset,
+        b"use" => Use,
+        b"var" => Var,
+        b"while" => While,
+        b"xor" => Xor,
+        b"yield" => Yield,
+        b"__halt_compiler" => HaltCompiler,
+        b"true" => True,
+        b"false" => False,
+        b"null" => Null,
+        b"__dir__" => MagicDir,
+        b"__file__" => MagicFile,
+        b"__line__" => MagicLine,
+        b"__class__" => MagicClass,
+        b"__function__" => MagicFunction,
+        b"__method__" => MagicMethod,
+        b"__namespace__" => MagicNamespace,
+        b"__trait__" => MagicTrait,
+        b"__property__" => MagicProperty,
         _ => return None,
     };
 
