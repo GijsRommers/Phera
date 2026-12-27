@@ -35,7 +35,7 @@ impl Vm {
         let global = self.in_global_scope();
         if global {
             for (name, value) in self.globals.iter() {
-                array.insert(ArrayKey::str(name.as_str()), value.deref().clone());
+                array.insert(ArrayKey::str(&**name), value.deref().clone());
             }
         }
         if let Some(frame) = self.current() {

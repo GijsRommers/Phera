@@ -16,7 +16,7 @@ impl Vm {
             .to_string_lossy();
         drop(diagnostics);
         let local = self.named_slot(&name)?;
-        self.bind_global(local, name)?;
+        self.bind_global(local, &name)?;
         Ok(())
     }
 
@@ -55,15 +55,15 @@ impl Vm {
         // (`Machine::bind_known_global`), while it stays where it is.
         let binding = match place {
             Place::Register(binding) => {
-                self.bind_global(local, name)?;
+                self.bind_global(local, &name)?;
                 Some(binding)
             }
             Place::ByName => {
-                self.bind_global(local, name)?;
+                self.bind_global(local, &name)?;
                 None
             }
             Place::Table => {
-                let value = self.globals.reference(name.clone());
+                let value = self.globals.reference(&name);
                 self.set(local, value);
                 let index = self.globals.index_of(&name);
                 index

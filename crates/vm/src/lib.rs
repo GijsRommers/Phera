@@ -494,7 +494,7 @@ impl Vm {
     /// Defines a global variable before the script starts, such as a
     /// superglobal the runtime fills from the request.
     pub fn set_global(&mut self, name: &str, value: Value) {
-        self.publish_global(name.into(), value);
+        self.publish_global(name, value);
     }
 
     /// The value of a global variable (seen through a reference), such as
@@ -515,10 +515,9 @@ impl Vm {
         for argument in arguments {
             let _ = array.push(Value::from(argument.clone()));
         }
+        self.globals.insert("argv", Value::Array(Rc::new(array)));
         self.globals
-            .insert("argv".into(), Value::Array(Rc::new(array)));
-        self.globals
-            .insert("argc".into(), Value::Int(arguments.len() as i64));
+            .insert("argc", Value::Int(arguments.len() as i64));
     }
 
     /// Run a compiled top-level function on the request heap stack and report its exit status.

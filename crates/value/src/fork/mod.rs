@@ -128,7 +128,12 @@ pub struct SnapshotLayout {
 }
 
 fn reserved_map<K, V>(capacity: usize) -> HashMap<K, V> {
-    HashMap::with_capacity_and_hasher(capacity, Default::default())
+    sized_map(capacity, &Default::default())
+}
+
+/// The maps of one copier are keyed by addresses and share one hasher.
+fn sized_map<K, V>(capacity: usize, hasher: &foldhash::fast::RandomState) -> HashMap<K, V> {
+    HashMap::with_capacity_and_hasher(capacity, hasher.clone())
 }
 
 /// One copy in progress. Make it with [`Fork::new`], map each root with
@@ -224,16 +229,26 @@ impl<'n> Fork<'n> {
         object_hint: usize,
         layout: Option<&'n SnapshotLayout>,
     ) -> Self {
+        let hasher = foldhash::fast::RandomState::default();
         Fork {
             ids,
             natives,
             layout,
             object_copies,
-            objects: reserved_map(layout.map_or(object_hint, |layout| layout.other_objects)),
-            identities: HashMap::default(),
-            references: reserved_map(layout.map_or(object_hint / 4, |layout| layout.references)),
-            resources: reserved_map(layout.map_or(0, |layout| layout.resources)),
-            arrays: reserved_map(layout.map_or(object_hint / 2, |layout| layout.arrays)),
+            objects: sized_map(
+                layout.map_or(object_hint, |layout| layout.other_objects),
+                &hasher,
+            ),
+            identities: sized_map(0, &hasher),
+            references: sized_map(
+                layout.map_or(object_hint / 4, |layout| layout.references),
+                &hasher,
+            ),
+            resources: sized_map(layout.map_or(0, |layout| layout.resources), &hasher),
+            arrays: sized_map(
+                layout.map_or(object_hint / 2, |layout| layout.arrays),
+                &hasher,
+            ),
             marks: SmallVec::new(),
             native_copies: None,
             unfilled_objects: Vec::with_capacity(object_hint),

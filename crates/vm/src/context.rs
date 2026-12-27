@@ -252,7 +252,7 @@ impl Context for Vm {
     }
 
     fn replace_request_global(&mut self, name: &str, value: Value) {
-        self.publish_global(name.into(), value);
+        self.publish_global(name, value);
     }
 
     fn register_request_finalizer(&mut self, callback: phera_extension_api::AsyncFn) {
