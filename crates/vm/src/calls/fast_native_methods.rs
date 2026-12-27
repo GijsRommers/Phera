@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{MethodSite, Reg};
+use phera_bytecode::{Instruction, MethodSite, Reg};
 use phera_extension_api::MethodEntry;
 use phera_value::{Object, Value};
 
@@ -42,6 +42,98 @@ macro_rules! quiet_env {
 pub(super) use quiet_env;
 
 impl Machine<'_> {
+    pub(super) fn prepare_static_native<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        context: MethodContext,
+        method: Rc<Method>,
+    ) -> Step {
+        if let MethodBody::Native(entry) = method.body {
+            if (entry.direct_reads_only || (context.receiver.is_none() && entry.quiet.is_some()))
+                && let Some(step) =
+                    self.borrow_static_arguments::<GUARDED>(position, &context, entry)
+            {
+                return step;
+            }
+            if context.receiver.is_some() {
+                return self.prepare_direct_method(position, context, method, entry);
+            }
+        }
+        self.prepare_native_method(position, context, method)
+    }
+
+    /// Static syntax has already resolved the method and its called class.
+    /// For e.g. `parent::format($pattern)`, the caller's locals are already
+    /// a complete argument window. Only borrow consecutive, by-value locals
+    /// through the call. A decline leaves every send for normal preparation.
+    #[inline(never)]
+    fn borrow_static_arguments<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        context: &MethodContext,
+        entry: MethodEntry,
+    ) -> Option<Step> {
+        if !self.runs_lean() || !self.may_skip_frame::<GUARDED>() || entry.preparation.is_some() {
+            return None;
+        }
+        let code = self
+            .code
+            .instructions(position.frame.function)
+            .get(position.ip..)?;
+        let first = match code.first()? {
+            Instruction::SendLocal { local } => local.index(),
+            Instruction::Call { .. } => 0,
+            _ => return None,
+        };
+        let mut count = 0;
+        while let Some(Instruction::SendLocal { local }) = code.get(count) {
+            if local.index() != first + count || count == entry.params.len() {
+                return None;
+            }
+            count += 1;
+        }
+        let Instruction::Call { dst, .. } = *code.get(count)? else {
+            return None;
+        };
+        if !super::native_signature::fits_positional(entry, count) {
+            return None;
+        }
+        let base = position.frame.base();
+        let value = self.registers.with_arguments(base + first, count, |args| {
+            if args.len() != count {
+                return None;
+            }
+            if let Some(handler) = entry.quiet {
+                if args
+                    .iter()
+                    .any(|arg| arg.as_ref().is_none_or(Value::is_reference))
+                {
+                    return None;
+                }
+                let mut env = quiet_env!(self, position.frame.function);
+                handler(
+                    &mut env,
+                    context.receiver.as_ref(),
+                    &context.called.name,
+                    args,
+                )
+            } else {
+                if !super::native_signature::accepts_direct(entry.params, args) {
+                    return None;
+                }
+                entry.direct?(context.receiver.as_deref()?, args)
+            }
+        })?;
+        self.registers.put(base + dst.index(), value);
+        let after = position.ip + count + 1;
+        Some(if self.spend_work() {
+            self.publish(after);
+            Step::Yield
+        } else {
+            Step::Done(after)
+        })
+    }
+
     /// Retain the ordinary call details for named, missing or unhandled arguments.
     pub(super) fn prepare_direct_method(
         &mut self,
