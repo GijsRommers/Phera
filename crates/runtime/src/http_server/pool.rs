@@ -26,6 +26,7 @@ use super::response;
 use super::router::{Lookup, Method, ParamRanges, RouteId, Router};
 use super::router_obj::{ActiveRouterSlot, BootRouterSlot, RouterData};
 use crate::snapshots::FileStamps;
+use crate::turn::not_started;
 use crate::{HttpRequest, HttpResponse, WebWorker};
 
 /// Result of booting a script as a `Phera\Http\Router`.
@@ -336,14 +337,9 @@ impl WebWorker {
         let _permit = match &pool.limit {
             Some(sem) => match sem.try_acquire() {
                 Ok(permit) => Some(permit),
-                Err(_) => match sem.acquire().await {
-                    Ok(permit) => Some(permit),
-                    Err(_) => {
-                        return RouteDispatch::Handled(HttpResponse::plain(
-                            503,
-                            "Service Unavailable",
-                        ));
-                    }
+                Err(_) => match self.wait_for_turn(sem).await {
+                    Some(permit) => Some(permit),
+                    None => return RouteDispatch::Handled(not_started()),
                 },
             },
             None => None,
