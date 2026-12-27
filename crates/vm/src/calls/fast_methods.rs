@@ -34,7 +34,8 @@ use crate::classes::{Class, ClassIndex, ClassTable, Invocation, MethodBody, Meth
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
 use crate::function_facts::FunctionLeaf;
 use crate::unit_caches::{
-    LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
+    CachedSite, LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode,
+    StaticSite,
 };
 
 impl Machine<'_> {
@@ -72,6 +73,43 @@ impl Machine<'_> {
         };
         let Ok(name_value) = name.try_deref() else {
             return Step::Slow;
+        };
+        // A function's lexical scope is fixed except when a closure is
+        // rebound. An interned string's ID identifies its exact spelling,
+        // including case. Never retain a dynamically allocated PHP string.
+        let remember = match &*name_value {
+            Value::InternedStr(name) if position.frame.kind() != CallKind::Closure => {
+                let id = name.id();
+                let cached = self
+                    .code
+                    .read_site(position.frame.function, position.ip, |site| match site {
+                        CachedSite::DynamicMethod {
+                            class,
+                            name,
+                            function,
+                        } => Some((*class, *name, *function)),
+                        _ => None,
+                    })
+                    .flatten();
+                if let Some((owner, name, function)) = cached
+                    && owner == class.index
+                    && name == id
+                {
+                    let this = object.clone();
+                    drop(name_value);
+                    drop(receiver);
+                    return self.prepare_php_method::<GUARDED>(
+                        position,
+                        function,
+                        Some(this),
+                        None,
+                    );
+                }
+                // Alternating names or classes must not continually rewrite
+                // the cell or grow the request's list of changed sites.
+                cached.is_none().then_some(id)
+            }
+            _ => None,
         };
         let Some(bytes) = name_value.as_str_bytes() else {
             return Step::Slow;
@@ -127,6 +165,17 @@ impl Machine<'_> {
         let (this, called) = if method.is_static {
             (None, Some(class.index))
         } else {
+            if let Some(name) = remember {
+                self.code.write_site(
+                    position.frame.function,
+                    position.ip,
+                    CachedSite::DynamicMethod {
+                        class: class.index,
+                        name,
+                        function,
+                    },
+                );
+            }
             (Some(object.clone()), None)
         };
         drop(name_value);

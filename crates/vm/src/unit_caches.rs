@@ -1001,6 +1001,13 @@ pub(crate) enum CachedSite {
     /// What `Function` was in an earlier request, in the same way.
     Settled(Box<crate::calls::pending::LinkedFunction>),
     StaticCall(StaticCallCache),
+    /// A resolved instance call with a computed, interned name. All three
+    /// IDs fit in the existing cell. Keep this request's resolution local.
+    DynamicMethod {
+        class: ClassIndex,
+        name: u32,
+        function: crate::code_table::FunctionIndex,
+    },
 }
 
 const _: () = assert!(std::mem::size_of::<CachedSite>() == 16);
@@ -1815,9 +1822,10 @@ impl CachedSite {
     /// everything that holds no object of the VM it was made in.
     pub(crate) fn shared(&self) -> CachedSite {
         match self {
-            CachedSite::Empty | CachedSite::GlobalBuiltin | CachedSite::Settled(_) => {
-                CachedSite::Empty
-            }
+            CachedSite::Empty
+            | CachedSite::GlobalBuiltin
+            | CachedSite::Settled(_)
+            | CachedSite::DynamicMethod { .. } => CachedSite::Empty,
             CachedSite::Property(entry) => CachedSite::Property(entry.clone()),
             CachedSite::BuiltinGuard(resolution) => CachedSite::BuiltinGuard(*resolution),
             CachedSite::Function(linked) => match linked.shared() {
