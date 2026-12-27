@@ -185,8 +185,15 @@ impl Vm {
             return Ok(value);
         };
         let actual = crate::types::property_value_type(&value);
-        self.coerce_property(value, property, declaration)
-            .map_err(|_| reference_type_error(&actual, property))
+        let raised = self.error_handlers.pending.len();
+        let converted = self
+            .coerce_property(value, property, declaration)
+            .map_err(|_| reference_type_error(&actual, property))?;
+        if self.reports_first(raised) {
+            let refusal = reference_type_error(&actual, property);
+            self.error_handlers.refusals.push((raised, refusal));
+        }
+        Ok(converted)
     }
 }
 

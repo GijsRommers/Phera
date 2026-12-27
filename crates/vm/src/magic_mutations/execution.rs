@@ -63,6 +63,7 @@ impl Vm {
                     let mut value = value.into_value(self);
                     let given = own_type(&value);
                     let current = self.read_root(register, Missing::Silent);
+                    let raised = self.error_handlers.pending.len();
                     let handled = self.validate_property_mutation(
                         current,
                         &keys,
@@ -73,6 +74,9 @@ impl Vm {
                         Ok(None)
                     } else {
                         let checked = converted(given, &value);
+                        if self.reports_first(raised) {
+                            self.drain_error_handlers().await?;
+                        }
                         let written =
                             self.write_resolved_place(place, register, *keys, value, binding)?;
                         Ok(written.or(checked))

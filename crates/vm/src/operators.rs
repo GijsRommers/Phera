@@ -563,11 +563,7 @@ impl Vm {
         {
             self.check_increment_reference(&cell, limit)?;
         }
-        let result = if matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement) {
-            old
-        } else {
-            value.clone()
-        };
+        let result = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement).then_some(old);
         self.store_local(local, value, Some((destination, result)))
     }
 

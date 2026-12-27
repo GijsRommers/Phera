@@ -1,6 +1,7 @@
 //! Property and array mutations share iterative path reconstruction and PHP reference binding.
 
 use crate::access_mode::{Binding, Creation, Missing, Mutation};
+use crate::deferred_stores::{ConvertedStore, DeferredStore};
 use crate::property_set_visibility::PropertyChange;
 use crate::types::{converted, own_type};
 use crate::{
@@ -24,6 +25,7 @@ impl Vm {
         binding: Binding,
     ) -> Result<Option<Value>, NativeError> {
         let given = own_type(&value);
+        let raised = self.error_handlers.pending.len();
         let register = self
             .base_register(place, Creation::Create, Missing::Silent)?
             .ok_or_else(|| internal_error!("missing place"))?;
@@ -74,6 +76,10 @@ impl Vm {
             keys
         };
         let checked = converted(given, &value);
+        if self.reports_first(raised) {
+            self.write_converted(place, register, keys, value, binding);
+            return Ok(checked);
+        }
         let written = self.write_resolved_place(place, register, keys, value, binding)?;
         Ok(written.or(checked))
     }
@@ -130,7 +136,14 @@ impl Vm {
             .and_then(Option::take)
             .unwrap_or_default();
         if binding == Binding::ByValue {
+            let raised = self.error_handlers.pending.len();
             match self.check_path_reference_assignment(&root, &keys, value) {
+                Ok(value) if self.reports_first(raised) => {
+                    let converted = converted(given, &value);
+                    self.set(register, root);
+                    self.write_converted(place, register, keys, value, binding);
+                    return Ok(converted);
+                }
                 Ok(converted) => value = converted,
                 Err(error) => {
                     self.set(register, root);
@@ -174,6 +187,30 @@ impl Vm {
             self.release_property_reference(reference);
         }
         Ok(converted)
+    }
+
+    /// Queues the write of a value that a declared type has converted behind
+    /// the handlers of what it raised: they still see the old value, and one
+    /// that throws leaves it.
+    #[cold]
+    pub(crate) fn write_converted(
+        &mut self,
+        place: &AccessPath,
+        register: phera_bytecode::Reg,
+        keys: crate::inline_stack::InlineStack<PathKey>,
+        value: Value,
+        binding: Binding,
+    ) {
+        let store = ConvertedStore {
+            place: place.clone(),
+            register,
+            keys,
+            value,
+            binding,
+        };
+        self.error_handlers
+            .stores
+            .push(DeferredStore::Converted(Box::new(store)));
     }
 
     /// Promote a slot to a shared reference cell only when an alias is requested.

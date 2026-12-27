@@ -11,6 +11,7 @@ use crate::magic_places::{ReadPlace, UpdateTarget};
 use crate::magic_property_write::SelectedWrite;
 use crate::path_update::property_name;
 use crate::property_hook_continuation::{HookContinuation, WriteCompletion};
+use crate::typed_references::path_reference;
 use crate::types::{converted, own_type};
 use crate::{AccessPath, Vm};
 
@@ -145,16 +146,27 @@ impl Vm {
                 if keys.is_empty() {
                     let converted =
                         self.finish_indexed_update(place, Some(register), *keys, value)?;
+                    self.finish_converted().await?;
                     completion.finish(self, converted);
                     return Ok(());
                 }
                 let current = self.read_root(register, crate::access_mode::Missing::Silent);
                 let mut value = value;
                 let given = own_type(&value);
+                let raised = self.error_handlers.pending.len();
+                if self.has_typed_references()
+                    && let Some(held) = path_reference(&current, &keys)
+                {
+                    self.convert_for_reference(&held, &mut value);
+                }
                 if !self.validate_property_mutation(current, &keys, &mut value, Mutation::Assign)? {
                     let checked = converted(given, &value);
+                    if self.reports_first(raised) {
+                        self.drain_error_handlers().await?;
+                    }
                     let written =
                         self.write_resolved_place(place, register, *keys, value, Binding::ByValue)?;
+                    self.finish_converted().await?;
                     completion.finish(self, written.or(checked));
                     return Ok(());
                 }
@@ -180,6 +192,19 @@ impl Vm {
                     .flatten()
                     .and_then(|stored| self.held_by_type(&stored))
                     .map(|held| (held, value.clone()));
+                let raised = self.error_handlers.pending.len();
+                let given = own_type(&value);
+                let mut value = value;
+                if let Some((held, _)) = &held {
+                    self.convert_for_reference(held, &mut value);
+                }
+                let checked = converted(given, &value);
+                if self.reports_first(raised)
+                    && let Err(error) = self.drain_error_handlers().await
+                {
+                    self.diagnostic_reporter.updating_at = outer;
+                    return Err(error);
+                }
                 let setter = self.plan_selected_property_write(object, key, value).await;
                 self.diagnostic_reporter.updating_at = outer;
                 let setter = match (setter, held) {
@@ -191,7 +216,7 @@ impl Vm {
                 let setter = match setter {
                     SelectedWrite::Setter(setter) => setter,
                     SelectedWrite::Written(converted) => {
-                        completion.finish(self, converted);
+                        completion.finish(self, converted.or(checked));
                         return Ok(());
                     }
                 };

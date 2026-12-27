@@ -285,6 +285,16 @@ impl Vm {
         }
     }
 
+    /// The result of `$object->name += 1` goes through the reference `held`
+    /// when the property has one: what holds that reference converts it, each
+    /// from the same value. One that they do not take stays as it is, for the
+    /// write to refuse.
+    pub(crate) fn convert_for_reference(&mut self, held: &Rc<RefCell<Value>>, value: &mut Value) {
+        if let Ok(converted) = self.check_reference_assignment(held, value.clone()) {
+            *value = converted;
+        }
+    }
+
     pub(crate) fn has_typed_references(&self) -> bool {
         !self.property_references.borrow().constraints.is_empty()
     }

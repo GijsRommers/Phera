@@ -49,6 +49,10 @@ pub(crate) struct ErrorHandlers {
     pub(crate) lazy_site_count: u64,
     pub(crate) warning_site: Option<crate::exception_traces::WarningSite>,
     pub(crate) pending: Vec<DiagnosticEvent>,
+    /// The error that an exception for the event at that place in `pending`
+    /// is the previous one of: PHP takes a conversion for a typed reference
+    /// whose handler throws as refused.
+    pub(crate) refusals: Vec<(usize, NativeError)>,
     /// The warning for which a handler threw last.
     pub(crate) threw_for: PhpString,
     /// What the current instruction stores once `pending` is handled.
@@ -75,6 +79,7 @@ impl Default for ErrorHandlers {
             lazy_site_count: 0,
             warning_site: None,
             pending: Vec::new(),
+            refusals: Vec::new(),
             threw_for: PhpString::default(),
             stores: Vec::new(),
             reporting: 30719,
@@ -254,6 +259,7 @@ impl Vm {
         // A handler that throws leaves them undone.
         let stores = std::mem::take(&mut self.error_handlers.stores);
         let mut constants = std::mem::take(&mut self.error_handlers.constants);
+        let mut refusals = std::mem::take(&mut self.error_handlers.refusals);
         self.refresh_pending_callbacks();
         for (index, event) in pending.into_iter().enumerate() {
             // There is no handler while it runs, except one that it sets.
@@ -293,6 +299,13 @@ impl Vm {
                 let result = result.inspect_err(|_| {
                     self.error_handlers.threw_for = event.message.clone();
                 });
+                let result = match result {
+                    Err(error) => match refusals.iter().position(|(at, _)| *at == index) {
+                        Some(at) => Err(self.with_previous(refusals.swap_remove(at).1, error)),
+                        None => Err(error),
+                    },
+                    result => result,
+                };
                 !matches!(result?, Value::Boolean(Flag::False))
             } else {
                 false

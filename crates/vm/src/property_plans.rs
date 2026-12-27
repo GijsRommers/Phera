@@ -53,6 +53,18 @@ impl PlainProperty {
         self.class.default_keyed(&self.key, |_| true)
     }
 
+    /// Whether something else holds the reference that it is.
+    fn is_shared_reference(&self) -> bool {
+        self.object
+            .with_properties(|properties| {
+                matches!(
+                    properties.get_at(&self.key, self.slot_hint),
+                    Some(Value::Reference(cell)) if Rc::strong_count(cell) > 1
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// Its value, if it has one.
     pub(crate) fn stored(&self) -> Option<Value> {
         self.object
@@ -118,6 +130,16 @@ impl Vm {
         };
         let declared = property.declared();
         let value = match declared {
+            // The conversion is reported once, by the path that can write.
+            Some(declared)
+                if declared
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| !crate::types::accepts_as_is(value, ty))
+                    && property.is_shared_reference() =>
+            {
+                return Ok(None);
+            }
             Some(declared) => match self.plain_declared_value(declared, value)? {
                 Some(value) => value,
                 None => return Ok(None),
@@ -210,6 +232,15 @@ impl Vm {
         if matches!(value, Value::Object(_)) {
             // A class match, or a `__toString` conversion, is the general
             // path's.
+            return Ok(None);
+        }
+        // The general path runs the error handler before it writes.
+        if self.error_handlers.error.is_some()
+            && matches!(
+                value,
+                Value::Double(_) | Value::String(_) | Value::InternedStr(_)
+            )
+        {
             return Ok(None);
         }
         // A scalar: PHP's conversion, or the TypeError, without PHP code.

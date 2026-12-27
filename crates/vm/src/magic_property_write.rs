@@ -70,6 +70,9 @@ impl Vm {
                 argument: value,
             }));
         }
+        // PHP writes the result of an update of a hooked property without
+        // looking at what became of it.
+        let hooked = declared.is_some_and(|property| property.hooks.is_some());
         if declared.is_none()
             && stored.is_none()
             && !slot
@@ -89,7 +92,7 @@ impl Vm {
         keys.push(PathKey::Property(key));
         self.write_detached_place(Value::Object(object), &keys, value, Mutation::Assign)
             .await
-            .map(SelectedWrite::Written)
+            .map(|converted| SelectedWrite::Written(converted.filter(|_| !hooked)))
     }
 
     pub(crate) async fn write_detached_place(
@@ -107,11 +110,15 @@ impl Vm {
         {
             value = self.property_string(&object, key, value).await?;
         }
+        let raised = self.error_handlers.pending.len();
         if self.validate_property_mutation(root.deref().clone(), keys, &mut value, mutation)? {
             return Ok(converted(given, &value));
         }
         if mutation == Mutation::Assign {
             value = self.check_path_reference_assignment(&root, keys, value)?;
+        }
+        if self.reports_first(raised) {
+            self.drain_error_handlers().await?;
         }
         if mutation == Mutation::Unset
             && matches!(keys.iter().next(), Some(PathKey::Index(_)))

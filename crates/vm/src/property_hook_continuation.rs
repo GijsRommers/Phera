@@ -386,6 +386,7 @@ impl Vm {
                 Ok(())
             }
             MutationStep::Complete(converted) => {
+                self.finish_converted().await?;
                 completion.finish(self, converted);
                 Ok(())
             }
@@ -431,6 +432,14 @@ impl Vm {
         }
     }
 
+    /// Makes a write that waits for the handlers of its conversion.
+    pub(crate) async fn finish_converted(&mut self) -> Result<(), NativeError> {
+        if self.error_handlers.stores.is_empty() {
+            return Ok(());
+        }
+        self.drain_error_handlers().await
+    }
+
     pub(crate) async fn suspend_for_hook(
         &mut self,
         function: FunctionIndex,
@@ -451,6 +460,8 @@ impl Vm {
             }
         }
         self.call_stack.current_extras_mut().property_hook = Some(Box::new(continuation));
-        Ok(())
+        // What the hook's parameter made of the value is reported before the
+        // hook runs.
+        self.settle_diagnostics().await
     }
 }

@@ -11,7 +11,7 @@ use phera_bytecode::{Reg, Target};
 use phera_extension_api::NativeError;
 use phera_value::{Flag, PhpArray, Value};
 
-use crate::access_mode::Missing;
+use crate::access_mode::{Binding, Missing};
 use crate::{AccessPath, Vm, inline_stack::InlineStack, path_update::PathKey};
 
 /// The place of an indexed update, resolved before the operation.
@@ -29,14 +29,26 @@ pub(crate) struct IndexedStore {
     pub(crate) gives_stored: bool,
 }
 
+/// A write whose value a declared type has converted, with a diagnostic. The
+/// place was found before.
+pub(crate) struct ConvertedStore {
+    pub(crate) place: AccessPath,
+    pub(crate) register: Reg,
+    pub(crate) keys: InlineStack<PathKey>,
+    pub(crate) value: Value,
+    pub(crate) binding: Binding,
+}
+
 /// One queued store of the current frame.
 pub(crate) enum DeferredStore {
     /// The result of an expression.
     Register(Reg, Value),
-    /// A variable, through its reference when it has one, and the value of
-    /// the expression that changes it when that is used.
-    Local(Reg, Value, Option<(Reg, Value)>),
+    /// A variable, through its reference when it has one, and where the
+    /// expression that changes it has its result: a value of its own, or
+    /// `None` for the value that the variable has then.
+    Local(Reg, Value, Option<(Reg, Option<Value>)>),
     Indexed(Box<IndexedStore>),
+    Converted(Box<ConvertedStore>),
     /// A branch whose condition raised the diagnostic, and whether to jump.
     Branch(Target, bool),
 }
@@ -62,7 +74,7 @@ impl Vm {
         &mut self,
         local: Reg,
         value: Value,
-        result: Option<(Reg, Value)>,
+        result: Option<(Reg, Option<Value>)>,
     ) -> Result<(), NativeError> {
         let store = DeferredStore::Local(local, value, result);
         if self.error_handlers.pending.is_empty() {
@@ -84,16 +96,39 @@ impl Vm {
         Ok(())
     }
 
+    /// Whether the handlers of what was raised since `raised` diagnostics were
+    /// queued are to run before anything is stored.
+    #[inline]
+    pub(crate) fn reports_first(&self, raised: usize) -> bool {
+        self.error_handlers.pending.len() > raised
+    }
+
     pub(crate) fn finish_store(&mut self, store: DeferredStore) -> Result<(), NativeError> {
         match store {
             DeferredStore::Register(destination, value) => self.set(destination, value),
             DeferredStore::Local(local, value, result) => {
-                self.assign_local(local, value)?;
+                let stored = match result {
+                    Some((_, None)) => value.clone(),
+                    _ => Value::Null,
+                };
+                let converted = self.assign_and_convert(local, value)?;
                 if let Some((destination, value)) = result {
-                    self.set(destination, value);
+                    let value = value.or(converted).unwrap_or(stored);
+                    self.store_result(destination, value);
                 }
             }
             DeferredStore::Indexed(store) => self.finish_indexed_store(*store)?,
+            DeferredStore::Converted(store) => {
+                let store = *store;
+                let (register, keys) = (store.register, store.keys);
+                self.write_resolved_place(
+                    &store.place,
+                    register,
+                    keys,
+                    store.value,
+                    store.binding,
+                )?;
+            }
             DeferredStore::Branch(target, jumps) => {
                 if jumps {
                     self.jump(target)?;
@@ -142,7 +177,7 @@ impl Vm {
         let result = converted
             .filter(|_| store.gives_stored)
             .unwrap_or(store.result);
-        self.set(store.destination, result);
+        self.store_result(store.destination, result);
         Ok(())
     }
 }

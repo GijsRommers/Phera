@@ -358,7 +358,19 @@ impl Vm {
             let Some(held) = held else {
                 return self.write_place(place, value, Binding::ByValue);
             };
+            let raised = self.error_handlers.pending.len();
+            let given = own_type(&value);
+            let mut value = value;
+            self.convert_for_reference(&held, &mut value);
+            let converted = converted(given, &value);
+            if let Some(register) = register
+                && self.reports_first(raised)
+            {
+                self.write_converted(place, register, keys, value, Binding::ByValue);
+                return Ok(converted);
+            }
             self.write_place(place, value.clone(), Binding::ByValue)
+                .map(|written| written.or(converted))
                 .map_err(|error| self.refused_update(&held, value, error))
         } else {
             let register = match register {
