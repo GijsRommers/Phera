@@ -12,7 +12,7 @@
 //! Run while every reader of a temporary is an instruction of its own:
 //! before method sites are formed, whose tables read registers too.
 
-use phera_bytecode::{Function, Instruction as I};
+use phera_bytecode::{BinaryOp, Function, Instruction as I};
 
 use super::{
     integer_operands::{dead_after, dead_after_jump},
@@ -33,10 +33,26 @@ pub(super) fn mark(function: &mut Function) {
             I::BinaryBranch { target, .. } | I::BinaryBranchIf { target, .. } => {
                 reads(function, next, dst) && dead_after_jump(function, index, dst, target)
             }
-            I::FetchIndex { .. }
-            | I::Binary { .. }
-            | I::AssignOp { .. }
-            | I::AssignOpTake { .. }
+            // Arithmetic copies its operands anyway, and a number costs no
+            // more to copy than to borrow.
+            I::Binary {
+                op:
+                    BinaryOp::Concat
+                    | BinaryOp::Identical
+                    | BinaryOp::NotIdentical
+                    | BinaryOp::Equal
+                    | BinaryOp::NotEqual,
+                ..
+            }
+            | I::AssignOp {
+                op: BinaryOp::Concat,
+                ..
+            }
+            | I::AssignOpTake {
+                op: BinaryOp::Concat,
+                ..
+            }
+            | I::FetchIndex { .. }
             | I::Move { .. } => reads(function, next, dst) && dead_after(function, index, dst),
             _ => false,
         };
@@ -63,7 +79,7 @@ fn reads(function: &Function, instruction: I, register: phera_bytecode::Reg) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use phera_bytecode::{BinaryOp, ConstId, Reg, Target};
+    use phera_bytecode::{ConstId, Reg, Target};
 
     fn marked(rest: Vec<I>) -> bool {
         let mut instructions = vec![I::LoadConst {

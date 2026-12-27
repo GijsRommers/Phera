@@ -8,12 +8,17 @@
 //! For example, LoadInt(r2, 1); Binary(Add, r1, r0, r2) can become
 //! Nop; BinaryInt(Add, r1, r0, 1) when r2 is dead after the operation.
 
-use phera_bytecode::{Function, Instruction};
+use phera_bytecode::{BinaryOp, Function, Instruction};
 
+use crate::passes::direct_destinations::plain_locals;
 use crate::passes::optimize::BlockBoundaries;
 
 /// Replace literal loads used only by the next binary instruction.
+///
+/// `$x += 5` is `$x = $x + 5` when `$x` can hold no PHP reference: then no
+/// error handler can change it between the warning and the assignment.
 pub(super) fn fuse_integer_operands(function: &mut Function, boundaries: &BlockBoundaries) {
+    let mut plain = None;
     for index in 1..function.instructions.len() {
         if boundaries.contains(index) {
             continue;
@@ -25,8 +30,16 @@ pub(super) fn fuse_integer_operands(function: &mut Function, boundaries: &BlockB
         else {
             continue;
         };
-        let Instruction::Binary { op, dst, lhs, rhs } = function.instructions[index] else {
-            continue;
+        let (op, dst, lhs, rhs) = match function.instructions[index] {
+            Instruction::Binary { op, dst, lhs, rhs } => (op, dst, lhs, rhs),
+            Instruction::AssignOp { op, local, src } if op != BinaryOp::Concat => {
+                let plain = plain.get_or_insert_with(|| plain_locals(function));
+                if !plain.as_ref().is_some_and(|plain| plain.contains(local)) {
+                    continue;
+                }
+                (op, local, local, src)
+            }
+            _ => continue,
         };
         // The literal slot must be a compiler temporary consumed by this result.
         // Retain its load: later instructions may reuse that same literal slot.
@@ -38,7 +51,9 @@ pub(super) fn fuse_integer_operands(function: &mut Function, boundaries: &BlockB
             continue;
         }
         let mut source = lhs;
-        if index >= 2
+        // After `$x = $y; $x += 1;`, `$x` is `$y` when the sum throws.
+        if matches!(function.instructions[index], Instruction::Binary { .. })
+            && index >= 2
             && !boundaries.contains(index - 1)
             && let Instruction::Move { dst: snapshot, src } = function.instructions[index - 2]
             && snapshot == lhs

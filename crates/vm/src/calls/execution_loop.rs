@@ -896,6 +896,11 @@ impl<'a> Machine<'a> {
             // A non-scalar step can reallocate the register stack, but the
             // instruction slice stays valid until we switch functions.
             let mut stream: &'a [Instruction] = &facts.instructions;
+            // The literals of the running function's file. A lookup per
+            // literal costs more than the literal.
+            let code: &'a CodeTable = self.code;
+            let mut unit = facts.unit;
+            let mut constants: &'a [Value] = &code.unit_cache(facts).constants;
             if facts.registers as usize > WINDOW {
                 self.work = work;
                 match self.run_wide::<GUARDED>(Position { ip, ..position }) {
@@ -933,7 +938,6 @@ impl<'a> Machine<'a> {
                              ip: &mut usize,
                              read: (Reg, bool),
                              constant: phera_bytecode::ConstId| {
-                                let constants = &self.code.unit_cache(facts).constants;
                                 match constants.get(constant.index()) {
                                     Some(value) => {
                                         super::literal_operands::literal_step::<GUARDED, _>(
@@ -1085,6 +1089,10 @@ impl<'a> Machine<'a> {
                                     }
                                 }
                                 stream = &facts.instructions;
+                                if facts.unit != unit {
+                                    unit = facts.unit;
+                                    constants = &code.unit_cache(facts).constants;
+                                }
                                 continue 'frames;
                             }
                         }
@@ -1167,6 +1175,10 @@ impl<'a> Machine<'a> {
                                 }
                             }
                             stream = &facts.instructions;
+                            if facts.unit != unit {
+                                unit = facts.unit;
+                                constants = &code.unit_cache(facts).constants;
+                            }
                         }
                     }
                     Step::Slow => {
