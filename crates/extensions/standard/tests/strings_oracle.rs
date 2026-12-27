@@ -575,3 +575,84 @@ fn comparison_results_are_reduced_to_their_sign() {
         "strcmp=E:TypeError:00"
     );
 }
+
+#[test]
+fn insensitive_search_and_replacement_match_php() {
+    let mut table = OracleTable::new();
+    for haystack in [
+        &b""[..],
+        b"aaaaaaaaaaaaaaaaaaaaaaaaaaaBaaaaaaabaaaaaa",
+        b"----aB-------aB-----AB------aB-----",
+        b"\xffa-----\0------A\0-------\xffA------\0a",
+        b"aaabAAAbaaa",
+        b"AAAXAaABaaax",
+        b"abCabcAB",
+        b"@A[`a{",
+        b"\0a\xffA\0A\xdfa\0",
+    ] {
+        for needle in [
+            &b""[..],
+            b"a",
+            b"AAAb",
+            b"AB",
+            b"aX",
+            b"@",
+            b"[",
+            b"\0",
+            b"\xff",
+            b"\xffa",
+            b"A\0",
+        ] {
+            for offset in [-5, -1, 0, 1, 4] {
+                for function in ["stripos", "strripos"] {
+                    table.check(
+                        function,
+                        vec![
+                            Value::from(haystack),
+                            Value::from(needle),
+                            Value::Int(offset),
+                        ],
+                    );
+                }
+            }
+            for before in [false, true] {
+                table.check(
+                    "stristr",
+                    vec![
+                        Value::from(haystack),
+                        Value::from(needle),
+                        Value::Bool(before),
+                    ],
+                );
+            }
+            for replacement in ["", "a", "X", "xy"] {
+                table.check_by_reference(
+                    "str_ireplace",
+                    vec![
+                        Value::from(needle),
+                        Value::from(replacement),
+                        Value::from(haystack),
+                        Value::Null,
+                    ],
+                    3,
+                );
+            }
+        }
+    }
+    table.finish("insensitive search and replacement", str::to_owned);
+}
+
+#[test]
+fn single_byte_replacement_handles_a_denied_copy() {
+    use phera_extension_api::value::memory::{self, ActiveGuard, BudgetSnapshot};
+    use std::{cell::Cell, rc::Rc};
+
+    let mut subject = [b'-'; 64];
+    subject[32] = b'a';
+    let mut count = 0;
+    let _guard = ActiveGuard::enter(Rc::new(Cell::new(BudgetSnapshot::new(1))));
+    let result = phera_ext_standard::frameless::str_replace(b"a", b"b", &subject, &mut count);
+    assert!(result.is_err());
+    assert!(memory::is_exceeded());
+    assert_eq!(count, 0);
+}

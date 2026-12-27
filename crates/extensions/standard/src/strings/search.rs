@@ -13,7 +13,11 @@ use super::{CaseSensitivity, find};
 use crate::offsets::{clamped_range, contained_offset};
 
 /// These read their arguments where the caller put them.
-pub(super) const IN_PLACE: &[InPlace] = &[("stripos", stripos), ("substr_count", substr_count)];
+pub(super) const IN_PLACE: &[InPlace] = &[
+    ("stripos", stripos),
+    ("strripos", strripos),
+    ("substr_count", substr_count),
+];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     STRPOS,
@@ -81,14 +85,17 @@ const STRIPOS: FunctionEntry = FunctionEntry::lean(
 );
 
 fn stripos(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
-    crate::frameless::stripos(
+    find_first(
         args::bytes(arguments, 0),
         args::bytes(arguments, 1),
         args::int(arguments, 2).unwrap_or_default(),
+        "stripos",
+        CaseSensitivity::Insensitive,
     )
     .map(position_or_false)
 }
 
+#[inline]
 pub(crate) fn find_first(
     haystack: &[u8],
     needle: &[u8],
@@ -96,6 +103,9 @@ pub(crate) fn find_first(
     function: &str,
     case: CaseSensitivity,
 ) -> Result<Option<usize>, NativeError> {
+    if offset == 0 {
+        return Ok(case.find(haystack, needle));
+    }
     let start =
         contained_offset(haystack.len(), offset).ok_or_else(|| offset_not_contained(function))?;
     let found = case.find(&haystack[start..], needle);
@@ -146,15 +156,18 @@ const STRRIPOS: FunctionEntry = FunctionEntry::lean(
     strripos,
 );
 
-fn strripos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    crate::frameless::strripos(
+fn strripos(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
+    find_last(
         args::bytes(arguments, 0),
         args::bytes(arguments, 1),
         args::int(arguments, 2).unwrap_or_default(),
+        "strripos",
+        CaseSensitivity::Insensitive,
     )
     .map(position_or_false)
 }
 
+#[inline]
 pub(crate) fn find_last(
     haystack: &[u8],
     needle: &[u8],
@@ -162,6 +175,9 @@ pub(crate) fn find_last(
     function: &str,
     case: CaseSensitivity,
 ) -> Result<Option<usize>, NativeError> {
+    if offset == 0 {
+        return Ok(case.rfind(haystack, needle));
+    }
     let position =
         contained_offset(haystack.len(), offset).ok_or_else(|| offset_not_contained(function))?;
     let Some(mut last) = haystack.len().checked_sub(needle.len()) else {
