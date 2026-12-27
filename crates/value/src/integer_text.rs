@@ -26,7 +26,18 @@ pub fn integer_digits(number: i64) -> ([u8; 20], usize) {
     let mut digits = [0u8; 20];
     let mut at = digits.len();
     let mut rest = number.unsigned_abs();
-    while rest >= 100 {
+    // Take four digits per division, including leading zeroes in each
+    // group. Only the leading group may have fewer than four digits.
+    while rest >= 10_000 {
+        let group = (rest % 10_000) as usize;
+        rest /= 10_000;
+        let hi = group / 100 * 2;
+        let lo = group % 100 * 2;
+        at -= 4;
+        digits[at..at + 2].copy_from_slice(&PAIRS[hi..hi + 2]);
+        digits[at + 2..at + 4].copy_from_slice(&PAIRS[lo..lo + 2]);
+    }
+    if rest >= 100 {
         let pair = (rest % 100) as usize * 2;
         rest /= 100;
         at -= 2;
@@ -102,7 +113,11 @@ mod tests {
             10,
             99,
             100,
+            10_001,
             12_345,
+            10_000_001,
+            -900_000_007_000_005,
+            1_000_000_000_000_000_001,
             -1,
             -10,
             -987_654_321,

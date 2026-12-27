@@ -485,6 +485,7 @@ pub fn to_string_value(v: &Value, diag: &mut dyn Diagnostics) -> Result<Value, O
         Value::Int(i @ 0..=9) => Ok(Value::InternedStr(crate::InternedStr::byte(
             b'0' + *i as u8,
         ))),
+        Value::Int(i) => Ok(Value::String(crate::integer_text::integer_string(*i))),
         Value::Boolean(Flag::True) => Ok(Value::InternedStr(crate::InternedStr::byte(b'1'))),
         Value::Null | Value::Boolean(Flag::False) => {
             Ok(Value::InternedStr(crate::InternedStr::empty()))
