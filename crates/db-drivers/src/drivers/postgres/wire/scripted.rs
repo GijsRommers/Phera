@@ -1,10 +1,13 @@
 //! A local scripted peer for the worker's PostgreSQL socket.
 
+use std::time::Duration;
+
 use bytes::{BufMut, BytesMut};
 use postgres_protocol::authentication::md5_hash;
 use postgres_protocol::message::backend::Message;
 use ring::{hmac, pbkdf2};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::time::Instant;
 
 use super::{Client, Transport, startup};
 use crate::parameters::BoundValue;
@@ -538,4 +541,65 @@ async fn oversized_parameter_status_retires_the_socket() {
         };
         tokio::join!(server, client);
     }
+}
+
+/// Closes a client whose server reads everything, says nothing and only leaves
+/// after `leaves`. Gives how long the close took.
+async fn close_takes(client: &mut Client, mut peer: DuplexStream, leaves: Duration) -> Duration {
+    let start = Instant::now();
+    let server = async {
+        peer.read_to_end(&mut Vec::new()).await.unwrap();
+        tokio::time::sleep(leaves).await;
+        drop(peer);
+    };
+    let ((), took) = tokio::join!(server, async {
+        client.close().await;
+        start.elapsed()
+    });
+    took
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_running_query_keeps_the_connection_until_the_server_has_left() {
+    let within = |took: Duration, seconds: u64| {
+        let expected = Duration::from_secs(seconds);
+        assert!(
+            (expected..expected + Duration::from_millis(100)).contains(&took),
+            "{took:?}"
+        );
+    };
+    // The server ends its query after 15 seconds, or goes on for much longer.
+    for (leaves, closed) in [(15, 15), (500, 30)] {
+        let (mut client, peer) = client_and_peer().await;
+        client.simple("SELECT pg_sleep(15)").await.unwrap();
+        within(
+            close_takes(&mut client, peer, Duration::from_secs(leaves)).await,
+            closed,
+        );
+    }
+    // Nothing runs before the first query and after the answer to one.
+    let (mut client, peer) = client_and_peer().await;
+    within(
+        close_takes(&mut client, peer, Duration::from_secs(500)).await,
+        1,
+    );
+    let (mut client, mut peer) = client_and_peer().await;
+    client.simple("SELECT 1").await.unwrap();
+    let mut reply = BytesMut::new();
+    frame(b'C', b"SELECT 1\0", &mut reply);
+    frame(b'Z', b"I", &mut reply);
+    peer.write_all(&reply).await.unwrap();
+    while !matches!(client.next().await.unwrap(), Message::ReadyForQuery(_)) {}
+    within(
+        close_takes(&mut client, peer, Duration::from_secs(500)).await,
+        1,
+    );
+    // A check that gets no answer is not a query of a script.
+    let (mut client, peer) = client_and_peer().await;
+    client.checks = true;
+    client.simple("SELECT 1").await.unwrap();
+    within(
+        close_takes(&mut client, peer, Duration::from_secs(500)).await,
+        1,
+    );
 }
