@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::time::Duration;
 
 use bytes::{BufMut, BytesMut};
 use fallible_iterator::FallibleIterator;
@@ -20,8 +21,19 @@ const ASYNC_MESSAGES: usize = 4096;
 // Each queue holds up to 4 MiB, for a total of 8 MiB per connection.
 const ASYNC_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 
+/// How long a server gets to end a session that has nothing to do.
+const GOODBYE: Duration = Duration::from_secs(1);
+/// The same in the middle of a query. PostgreSQL goes on with `pg_sleep(20)`
+/// without noticing that nobody waits for it, unless
+/// `client_connection_check_interval` is set.
+const LAST_QUERY: Duration = Duration::from_secs(30);
+
 pub(in super::super) struct Client {
     transport: Transport,
+    /// The server has not said yet that it is ready for the next query.
+    busy: bool,
+    /// The query only asks whether the server is still there.
+    pub(in super::super) checks: bool,
     session: Session,
     notices: AsyncQueue<String>,
     notifications: AsyncQueue<Notification>,
@@ -49,6 +61,8 @@ impl Client {
     pub(in super::super) fn new(transport: Transport, session: Session) -> Self {
         Self {
             transport,
+            busy: false,
+            checks: false,
             session,
             notices: AsyncQueue::new(),
             notifications: AsyncQueue::new(),
@@ -60,7 +74,11 @@ impl Client {
     }
 
     pub(in super::super) async fn close(&mut self) {
-        self.transport.finish().await;
+        let limit = match self.busy && !self.checks {
+            true => LAST_QUERY,
+            false => GOODBYE,
+        };
+        self.transport.finish(limit).await;
     }
 
     pub(in super::super) fn pid(&self) -> i32 {
@@ -103,6 +121,7 @@ impl Client {
         &mut self,
         encode: impl FnOnce(&mut BytesMut) -> io::Result<()>,
     ) -> Result<(), DbError> {
+        self.busy = true;
         self.transport.send(encode).await.map_err(connection_error)
     }
 
@@ -197,6 +216,7 @@ impl Client {
             }
             Message::ReadyForQuery(ref ready) => {
                 self.session.status = ready_status(ready.status())?;
+                self.busy = false;
                 return Ok(Some(message));
             }
             message => return Ok(Some(message)),

@@ -106,6 +106,9 @@ async fn process_pool_live_contract() {
         threads::idle_handoff(name).await;
         limits::fifo_timeout_cancellation(name).await;
         limits::interrupted_socket_is_retired(name).await;
+        if name == "pgsql" {
+            limits::stopped_postgres_query_keeps_its_place().await;
+        }
         limits::expiry_and_killed(name).await;
         let pool = TestPool::new(name, options(1));
         let mut first = pool.connect().await;

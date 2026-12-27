@@ -106,7 +106,10 @@ impl Postgres {
     }
 
     pub async fn health(&mut self) -> Result<(), DbError> {
-        self.run_unprepared("SELECT 1").await.map(|_| ())
+        self.client.checks = true;
+        let health = self.run_unprepared("SELECT 1").await;
+        self.client.checks = false;
+        health.map(|_| ())
     }
 
     pub fn prepare(&self, number: u64, sql: &Sql) -> Statement {
