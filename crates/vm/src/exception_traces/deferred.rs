@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::{
     Field, Fields, FrameFields, TraceArguments, add_function, name_value, scoped_unit_name,
 };
-use crate::calls::frame::FrameView;
+use crate::calls::{call_stack::CallStack, frame::FrameView};
 use crate::exception_rendering::RenderedFrame;
 use crate::recursion_memory::{HeldTrace, LONG_TRACE};
 use crate::unit_caches::TraceName;
@@ -75,6 +75,7 @@ impl TraceFrame {
     /// The construct in `caller` that runs a file or `eval` code. `file` is
     /// where that code made the call of the entry before: PHP takes the path
     /// from there, and has none when the trace starts in the code itself.
+    #[cold]
     fn unit(caller: FrameView<'_>, file: Option<&Value>) -> Option<Self> {
         let kind = scoped_unit_name(caller)?;
         let path = file.filter(|_| kind != "eval");
@@ -122,7 +123,7 @@ impl TraceFrame {
 }
 
 impl DeferredTrace {
-    pub(crate) fn capture(vm: &mut Vm, origin: TraceOrigin, redact: bool) -> Option<Self> {
+    pub(crate) fn capture(vm: &mut Vm, origin: TraceOrigin, redact: bool) -> Option<Box<Self>> {
         let depth = vm.call_stack.depth();
         if depth <= 1
             || vm.active_fiber.is_some()
@@ -135,39 +136,69 @@ impl DeferredTrace {
         {
             return None;
         }
-        let frames = SmallVec::with_capacity(depth - 1);
-        Self::capture_from::<false>(vm, redact, frames, false)
-    }
-
-    /// Goes on when the frames so far were all calls, and the next one runs a
-    /// file or `eval` code.
-    #[cold]
-    #[inline(never)]
-    fn capture_units(vm: &mut Vm, redact: bool, frames: Frames, sensitive: bool) -> Option<Self> {
-        Self::capture_from::<true>(vm, redact, frames, sensitive)
-    }
-
-    /// Copies the entries after those in `frames`. Without `UNITS` it hands
-    /// over at the first file or `eval` code, so that a trace of only calls
-    /// pays nothing for those.
-    #[inline]
-    fn capture_from<const UNITS: bool>(
-        vm: &mut Vm,
-        redact: bool,
-        mut frames: Frames,
-        mut has_sensitive: bool,
-    ) -> Option<Self> {
-        let depth = vm.call_stack.depth();
-        let mut stack = vm.frames().rev();
-        if UNITS {
-            // Each entry is one frame of the stack.
-            for _ in 0..frames.len() {
-                stack.next();
+        let (mut trace, has_sensitive) = Self::snapshot(
+            vm.current()?,
+            &vm.call_stack,
+            !vm.error_handlers.trace_ignore_args,
+            redact,
+        )?;
+        // A sensitive wrapper has a PHP object identity. Allocate it while capturing,
+        // even if the trace array will never be read.
+        if has_sensitive {
+            for frame in trace.frames.get_mut() {
+                if let Some(arguments) = &mut frame.arguments {
+                    for (_, value, sensitive) in arguments {
+                        if *sensitive {
+                            *value = crate::sensitive_parameters::wrap_value(
+                                &mut vm.classes,
+                                std::mem::take(value),
+                            );
+                        }
+                    }
+                }
             }
         }
-        let mut callee = stack.next()?;
-        let mut meets_unit = false;
-        for caller in stack {
+        trace.held = vm.hold_trace(depth - 1, size_of::<TraceFrame>());
+        Some(trace)
+    }
+
+    /// The loop has not allocated the exception yet. Sensitive wrappers must
+    /// receive their object IDs after it, so let the VM handle those calls.
+    pub(crate) fn for_constructor(
+        current: FrameView<'_>,
+        stack: &CallStack,
+        arguments: bool,
+        redact: bool,
+    ) -> Option<Box<Self>> {
+        let (trace, sensitive) = Self::snapshot(current, stack, arguments, redact)?;
+        (!sensitive).then_some(trace)
+    }
+
+    /// Build in the property's final allocation. This keeps the inline frame
+    /// and its inline argument in place when handing the trace to the object.
+    fn snapshot<'a>(
+        mut callee: FrameView<'a>,
+        stack: &'a CallStack,
+        arguments: bool,
+        redact: bool,
+    ) -> Option<(Box<Self>, bool)> {
+        // The loop already has the running frame with its current instruction.
+        // Only its callers need to be read from the stack.
+        let (_, callers) = stack.frames().split_last()?;
+        let mut trace = Box::new(Self {
+            frames: Cell::new(Frames::with_capacity(callers.len())),
+            materialized: OnceCell::new(),
+            held: None,
+        });
+        let frames = trace.frames.get_mut();
+        let mut has_sensitive = false;
+        for (index, frame) in callers.iter().enumerate().rev() {
+            let caller = FrameView {
+                frame: *frame,
+                extras: stack.extras(index),
+                called: stack.called(index),
+                ..callee
+            };
             // Suspended native calls have their own trace entries.
             if callee.extras.invoked.is_some()
                 || callee
@@ -183,54 +214,28 @@ impl DeferredTrace {
                 if redact {
                     return None;
                 }
-                if !UNITS {
-                    meets_unit = true;
-                    break;
-                }
                 let file = frames.last().map(|frame| &frame.file);
                 frames.push(TraceFrame::unit(caller, file)?);
                 callee = caller;
                 continue;
             }
             let (mut frame, sensitive) = TraceFrame::new(callee, caller);
-            if !vm.error_handlers.trace_ignore_args {
+            if arguments {
                 frame.arguments = Some(if redact {
                     TraceArguments::new()
                 } else {
-                    vm.frame_trace_arguments(callee, sensitive)
+                    callee.snapshot_arguments(sensitive)
                 });
                 has_sensitive |= sensitive;
             }
             frames.push(frame);
             callee = caller;
         }
-        if meets_unit {
-            return Self::capture_units(vm, redact, frames, has_sensitive);
-        }
         // No code called a shutdown function: "[internal function]".
         if callee.function_id().is_some() {
             return None;
         }
-        // A sensitive wrapper has a PHP object identity. Allocate it while capturing,
-        // even if the trace array will never be read.
-        for frame in frames.iter_mut().filter(|_| has_sensitive) {
-            if let Some(arguments) = &mut frame.arguments {
-                for (_, value, sensitive) in arguments {
-                    if *sensitive {
-                        *value = crate::sensitive_parameters::wrap_value(
-                            &mut vm.classes,
-                            std::mem::take(value),
-                        );
-                    }
-                }
-            }
-        }
-        let held = vm.hold_trace(depth - 1, size_of::<TraceFrame>());
-        Some(Self {
-            frames: Cell::new(frames),
-            materialized: OnceCell::new(),
-            held,
-        })
+        Some((trace, has_sensitive))
     }
 
     /// A long trace that is an array already.
@@ -309,18 +314,18 @@ impl DeferredProperty for DeferredTrace {
         })
     }
 
-    fn release(self: Box<Self>, work: &mut Vec<Value>) {
-        if let Some(trace) = self.materialized.into_inner().flatten() {
+    fn release(mut self: Box<Self>, work: &mut Vec<Value>) {
+        if let Some(trace) = self.materialized.take().flatten() {
             work.push(trace);
             return;
         }
-        for frame in self.frames.into_inner().into_iter().rev() {
-            for (_, value, _) in frame.arguments.into_iter().flatten().rev() {
+        for frame in self.frames.get_mut().iter_mut().rev() {
+            for (_, value, _) in frame.arguments.iter_mut().flatten().rev() {
                 if matches!(
                     value,
                     Value::Array(_) | Value::Object(_) | Value::Reference(_) | Value::Resource(_)
                 ) {
-                    work.push(value);
+                    work.push(std::mem::take(value));
                 }
             }
         }
