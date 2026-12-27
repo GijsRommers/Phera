@@ -168,3 +168,39 @@ fn attribute_prefix_is_a_comment_while_scanning_a_property_name() {
         ],
     );
 }
+
+#[test]
+fn mixed_case_names_keep_their_bytes_and_context() {
+    check(
+        b"<?php NaMeSpAcE\\ClAsS YieLD/**/FrOm PuBlic(SeT) (BoOlEaN) \xffIF9",
+        &[
+            (OpenTag, b"<?php "),
+            (RelativeName, b"NaMeSpAcE\\ClAsS"),
+            (Whitespace, b" "),
+            (YieldFrom, b"YieLD/**/FrOm"),
+            (Whitespace, b" "),
+            (PublicSet, b"PuBlic(SeT)"),
+            (Whitespace, b" "),
+            (BoolCast, b"(BoOlEaN)"),
+            (Whitespace, b" "),
+            (Identifier, b"\xffIF9"),
+        ],
+    );
+}
+
+#[test]
+fn keyword_length_limit_does_not_truncate_names() {
+    check(
+        b"<?php __HALT_COMPILERx __HaLt_CoMpIlEr();IF",
+        &[
+            (OpenTag, b"<?php "),
+            (Identifier, b"__HALT_COMPILERx"),
+            (Whitespace, b" "),
+            (HaltCompiler, b"__HaLt_CoMpIlEr"),
+            (LeftParen, b"("),
+            (RightParen, b")"),
+            (Semicolon, b";"),
+            (InlineHtml, b"IF"),
+        ],
+    );
+}
