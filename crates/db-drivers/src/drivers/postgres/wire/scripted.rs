@@ -133,7 +133,7 @@ async fn script_scram(end: ScramEnd) -> Result<startup::Session, startup::StartE
 }
 
 async fn scram_peer(
-    peer: &mut dyn super::super::stream::Socket,
+    peer: &mut dyn crate::drivers::socket::Socket,
     mechanisms: &[u8],
     expected: Option<(&str, &str, &[u8])>,
     end: ScramEnd,

@@ -318,7 +318,8 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
             Param::new("constructorArgs", ParamType::Array).optional(),
         ],
         crate::drivers::sqlite::fetch::object,
-    ),
+    )
+    .with_ready(crate::drivers::sqlite::now::object),
     MethodEntry::public(
         "bindColumn",
         &[

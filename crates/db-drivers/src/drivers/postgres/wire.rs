@@ -2,13 +2,15 @@
 
 use std::io;
 use std::task::Poll;
+use std::time::Duration;
 
 use bytes::BytesMut;
 use fallible_iterator::FallibleIterator;
 use postgres_protocol::message::backend::{ErrorFields, Header, Message};
+use postgres_protocol::message::frontend;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::stream::Socket;
+use crate::drivers::socket::Socket;
 use crate::errors::DbError;
 
 mod client;
@@ -22,6 +24,8 @@ mod scripted;
 
 pub(super) const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 const READ_CHUNK: usize = 16 * 1024;
+/// How much of a result may still come after the goodbye.
+const LEFT_OVER: u64 = 1024 * 1024;
 
 pub(super) struct Transport {
     socket: Option<Box<dyn Socket>>,
@@ -44,6 +48,26 @@ impl Transport {
 
     fn retire(&mut self) {
         self.socket = None;
+    }
+
+    /// Says goodbye, and waits until the server has left too. Until then it
+    /// counts the session, and a pool that is full would open one more than
+    /// the server allows.
+    async fn finish(&mut self) {
+        let goodbye = async {
+            self.send(|out| {
+                frontend::terminate(out);
+                Ok(())
+            })
+            .await?;
+            let mut socket = self.socket.take().ok_or_else(closed)?;
+            socket.shutdown().await?;
+            let mut left_over = socket.take(LEFT_OVER);
+            tokio::io::copy(&mut left_over, &mut tokio::io::sink()).await
+        };
+        // A server that hangs does not keep the place in the pool.
+        let _ = tokio::time::timeout(Duration::from_secs(1), goodbye).await;
+        self.retire();
     }
 
     pub(super) async fn send(
@@ -246,6 +270,50 @@ mod tests {
             assert_eq!(ready.status(), b'I');
         };
         tokio::join!(server, client);
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_finished_when_the_server_has_left() {
+        let (socket, mut peer) = tokio::io::duplex(128);
+        let mut transport = Transport::new(Box::new(socket));
+        let left = std::cell::Cell::new(false);
+        let server = async {
+            let mut goodbye = Vec::new();
+            peer.read_to_end(&mut goodbye).await.unwrap();
+            assert_eq!(goodbye, b"X\0\0\0\x04");
+            // The rest of a result that nobody reads.
+            peer.write_all(&[b'D'; 1000]).await.unwrap();
+            tokio::task::yield_now().await;
+            left.set(true);
+            drop(peer);
+        };
+        let client = async {
+            transport.finish().await;
+            assert!(left.get());
+            assert!(transport.is_broken());
+        };
+        tokio::join!(server, client);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_on_is_left() {
+        // One is silent, the other sends without end.
+        for sends in [false, true] {
+            let (socket, mut peer) = tokio::io::duplex(1 << 16);
+            let mut transport = Transport::new(Box::new(socket));
+            let server = async {
+                let mut sent = 0;
+                while sends && peer.write_all(&[b'D'; 4096]).await.is_ok() {
+                    sent += 4096;
+                }
+                sent
+            };
+            let start = std::time::Instant::now();
+            let (sent, ()) = tokio::join!(server, transport.finish());
+            assert!(sent <= 2 * LEFT_OVER, "{sent}");
+            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(transport.is_broken());
+        }
     }
 
     #[tokio::test]

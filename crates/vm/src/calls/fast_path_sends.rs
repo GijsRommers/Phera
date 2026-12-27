@@ -79,7 +79,7 @@ impl Machine<'_> {
     pub(super) fn this_argument(&self, position: Position, path: PathId) -> Option<&Option<Value>> {
         let path = self
             .code
-            .function(position.frame.function)
+            .function_of(self.code.facts(position.frame.function))
             .paths
             .get(path.index())?;
         if !matches!(path.base, PathBase::This { .. })

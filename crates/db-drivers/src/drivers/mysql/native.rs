@@ -2,15 +2,13 @@
 
 use std::sync::Arc;
 
-use futures_util::TryStreamExt;
-use mysql_async::consts::StatusFlags;
-use mysql_async::prelude::Queryable;
-use mysql_async::{ChangeUserOpts, Params, Row, Value};
-
-use super::{Mysql, Statement, TextFacts, error};
-use crate::drivers::RawRows;
+use super::values::Parameter;
+use super::wire::{Account, Format};
+use super::{Charset, Mysql, Query, Statement, Text, TextFacts};
+use crate::drivers::Rows;
 use crate::errors::DbError;
 
+/// What the server says of a statement that it ran.
 #[derive(Clone, Default)]
 pub struct Reply {
     pub affected: u64,
@@ -20,7 +18,7 @@ pub struct Reply {
 }
 
 pub struct Outcome {
-    pub rows: RawRows,
+    pub rows: Rows,
     pub reply: Reply,
 }
 
@@ -30,13 +28,13 @@ impl Mysql {
     }
 
     pub fn thread_id(&self) -> u32 {
-        self.connection
-            .as_ref()
-            .map_or(0, |connection| connection.id())
+        self.client.id()
     }
 
-    pub fn default_charset(&self) -> &str {
-        self.charset.as_deref().unwrap_or("utf8mb4")
+    /// What the connection started with: `charset=`, or else what the server
+    /// greeted with, if PHP knows that.
+    pub fn charset(&self) -> Option<Charset> {
+        self.charset
     }
 
     pub async fn select_db(&mut self, name: &str) -> Result<(), DbError> {
@@ -45,27 +43,23 @@ impl Mysql {
         self.session_dirty = true;
         self.change_reading().await;
         let name = identifier(name);
-        self.connection()?
-            .query_drop(format!("USE {name}"))
-            .await
-            .map_err(error)
+        self.client.run(format!("USE {name}").as_bytes()).await
     }
 
     pub async fn set_charset(&mut self, name: &str) -> Result<(), DbError> {
         self.check_pending().await?;
         self.session_dirty = true;
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        if Charset::named(name).is_none() {
             return Err(DbError {
                 state: "HY000".into(),
                 code: Some(2019),
-                detail: format!("Invalid character set was provided ({name})"),
+                detail: "Invalid character set was provided".into(),
             });
         }
         self.change_reading().await;
-        self.connection()?
-            .query_drop(format!("SET NAMES {name}"))
+        self.client
+            .run(format!("SET NAMES {name}").as_bytes())
             .await
-            .map_err(error)
     }
 
     pub async fn change_user(
@@ -80,11 +74,12 @@ impl Mysql {
         self.reusable = false;
         self.session_dirty = true;
         self.shelf().clear();
-        let options = ChangeUserOpts::new()
-            .with_user(Some(user))
-            .with_pass(Some(password))
-            .with_db_name(database);
-        self.connection()?.change_user(options).await.map_err(error)
+        let account = Account {
+            user,
+            password,
+            database: database.unwrap_or_default(),
+        };
+        self.client.change_user(account).await
     }
 
     pub async fn prepare_native(&mut self, sql: &[u8]) -> Result<Statement, DbError> {
@@ -96,150 +91,73 @@ impl Mysql {
     pub async fn execute_native(
         &mut self,
         statement: &Statement,
-        values: Vec<Value>,
+        values: &[Parameter],
     ) -> Result<Outcome, DbError> {
         self.check_pending().await?;
-        let statement = self.statement_for(statement, &values).await?;
-        let params = Params::Positional(values);
-        let outcome = {
-            let mut result = match self.connection()?.exec_iter(statement, params).await {
-                Ok(result) => result,
-                Err(cause) => {
-                    self.session_dirty = true;
-                    return Err(error(cause));
-                }
-            };
-            let columns = result.columns_ref().to_vec();
-            let reply = Reply {
-                affected: result.affected_rows(),
-                insert_id: result.last_insert_id().unwrap_or(0),
-                info: result.info().into_owned(),
-                warnings: result.warnings(),
-            };
-            let rows: Result<Vec<Row>, _> = result.collect().await;
-            let dropped = result.drop_result().await;
-            match (rows, dropped) {
-                (Ok(rows), Ok(())) => Ok((columns, rows, reply)),
-                (Err(cause), _) | (_, Err(cause)) => Err(error(cause)),
-            }
-        };
-        let (columns, rows, reply) = match outcome {
-            Ok(done) => done,
-            Err(cause) => {
-                self.session_dirty = true;
-                return Err(cause);
-            }
-        };
-        if reply.insert_id != 0 {
-            self.session_dirty = true;
-        }
-        Ok(Outcome {
-            rows: RawRows::Mysql {
-                columns,
-                rows,
-                affected: reply.affected,
-            },
-            reply,
-        })
+        self.run(Query::Prepared(statement, values), true, None)
+            .await
     }
 
-    /// The text protocol reader waits for an explicit fetch request after its header.
+    /// `MYSQLI_USE_RESULT`: the rows stay on the server until PHP fetches them.
     pub async fn start_native_stream(
         &mut self,
-        sql: Vec<u8>,
+        sql: &[u8],
+        native: bool,
         owner: &Arc<()>,
     ) -> Result<Outcome, DbError> {
         self.check_pending().await?;
         self.session_dirty = true;
-        self.note_text(TextFacts::of(&sql)).await;
-        self.validate_native_text(&sql).await?;
-        self.stream(super::stream::Query::Text(sql), owner).await
+        self.note_text(TextFacts::of(sql)).await;
+        self.allow_multiple(sql, false).await?;
+        self.run(Text::Text(sql), native, Some(owner)).await
     }
 
-    async fn validate_native_text(&mut self, sql: &[u8]) -> Result<(), DbError> {
+    /// Without a separator there is only one statement to run.
+    async fn allow_multiple(&mut self, sql: &[u8], multiple: bool) -> Result<(), DbError> {
         if sql.contains(&b';') {
-            // mysql_async negotiates multi-statements and cannot switch them off.
-            // Ask the server to parse SQL with separators before sending it as text.
-            let connection = self.connection()?;
-            let statement = connection.prep(sql).await.map_err(error)?;
-            connection.close(statement).await.map_err(error)?;
+            self.client.allow_multiple(multiple).await?;
         }
         Ok(())
     }
 
-    pub async fn query_native(
-        &mut self,
-        sql: &[u8],
-        multiple: bool,
-    ) -> Result<Vec<Result<Outcome, DbError>>, DbError> {
+    pub async fn query_native(&mut self, sql: &[u8], native: bool) -> Result<Outcome, DbError> {
         self.check_pending().await?;
         let facts = TextFacts::of(sql);
         self.note_text(facts).await;
-        self.session_dirty |= multiple || !facts.clean;
-        if !multiple {
-            self.validate_native_text(sql).await?;
-        }
-        let single = {
-            let mut result = match self.connection()?.query_iter(sql).await {
-                Ok(result) => result,
-                Err(cause) => {
-                    self.session_dirty = true;
-                    return Err(error(cause));
-                }
-            };
-            if multiple {
-                let mut outcomes = Vec::new();
-                loop {
-                    // is_empty() does not distinguish a pending OK packet from the end
-                    // of the batch and can also hide a queued server error.
-                    let set = match result.stream::<Row>().await {
-                        Ok(Some(set)) => set,
-                        Ok(None) => break,
-                        Err(cause) if outcomes.is_empty() => return Err(error(cause)),
-                        Err(cause) => {
-                            outcomes.push(Err(error(cause)));
-                            break;
-                        }
-                    };
-                    let columns = set.columns_ref().to_vec();
-                    let reply = Reply {
-                        affected: set.affected_rows(),
-                        insert_id: set.last_insert_id().unwrap_or(0),
-                        info: set.info().into_owned(),
-                        warnings: set.get_warnings(),
-                    };
-                    let rows = set.try_collect().await.map_err(error)?;
-                    outcomes.push(Ok(buffered_outcome(columns, rows, reply)));
-                }
-                return Ok(outcomes);
-            }
+        self.session_dirty |= !facts.clean;
+        self.allow_multiple(sql, false).await?;
+        self.run(Text::Text(sql), native, None).await
+    }
 
-            let columns = result.columns_ref().to_vec();
-            let mut reply = Reply {
-                affected: result.affected_rows(),
-                insert_id: result.last_insert_id().unwrap_or(0),
-                info: result.info().into_owned(),
-                warnings: result.warnings(),
+    /// `$mysqli->multi_query('SELECT 1; SELECT 2')`: an error of the first
+    /// statement is the error of the call. The cells stay text, see
+    /// [`super::values::make_native`].
+    pub async fn query_multiple(
+        &mut self,
+        sql: &[u8],
+    ) -> Result<Vec<Result<Outcome, DbError>>, DbError> {
+        self.check_pending().await?;
+        self.note_text(TextFacts::of(sql)).await;
+        self.session_dirty = true;
+        self.allow_multiple(sql, true).await?;
+        let mut outcomes = Vec::new();
+        let mut head = self.client.query(sql).await.map(Some);
+        loop {
+            let outcome = match head {
+                Ok(Some(head)) => self.outcome(head, Format::Text, false).await,
+                Ok(None) => return Ok(outcomes),
+                Err(cause) => Err(cause),
             };
-            let rows = result.collect().await;
-            reply.warnings = result.warnings();
-            let dropped = result.drop_result().await;
-            match (rows, dropped) {
-                (Ok(rows), Ok(())) => Ok((columns, rows, reply)),
-                (Err(cause), _) | (_, Err(cause)) => Err(error(cause)),
+            match outcome {
+                Err(cause) if outcomes.is_empty() => return Err(cause),
+                Err(cause) => {
+                    outcomes.push(Err(cause));
+                    return Ok(outcomes);
+                }
+                outcome => outcomes.push(outcome),
             }
-        };
-        let (columns, rows, reply) = match single {
-            Ok(done) => done,
-            Err(cause) => {
-                self.session_dirty = true;
-                return Err(cause);
-            }
-        };
-        if reply.insert_id != 0 {
-            self.session_dirty = true;
+            head = self.client.next().await;
         }
-        Ok(vec![Ok(buffered_outcome(columns, rows, reply))])
     }
 
     pub fn backslashes_enabled(&self) -> bool {
@@ -247,32 +165,7 @@ impl Mysql {
     }
 
     pub(super) fn observed_backslashes(&self) -> Option<bool> {
-        self.connection
-            .as_ref()
-            .and_then(|connection| connection.last_ok_packet())
-            .map(|packet| {
-                !packet
-                    .status_flags()
-                    .contains(StatusFlags::SERVER_STATUS_NO_BACKSLASH_ESCAPES)
-            })
-    }
-}
-
-fn buffered_outcome(
-    columns: Vec<mysql_async::Column>,
-    rows: Vec<Row>,
-    mut reply: Reply,
-) -> Outcome {
-    if !columns.is_empty() {
-        reply.affected = rows.len() as u64;
-    }
-    Outcome {
-        rows: RawRows::Mysql {
-            columns,
-            rows,
-            affected: reply.affected,
-        },
-        reply,
+        self.client.backslash_escapes()
     }
 }
 

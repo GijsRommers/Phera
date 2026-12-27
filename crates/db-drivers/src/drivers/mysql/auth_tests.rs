@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use mysql_async::{Conn, OptsBuilder};
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
 use rsa::{Generate, Oaep, PrivateKey};
 use rustls::ServerConfig;
@@ -11,9 +10,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
-use super::tls;
+use super::Mysql;
 use crate::connect_options::MysqlTls;
 use crate::drivers::tls::certificates::certificates;
+use crate::dsn::{DriverName, Dsn};
 
 const PASSWORD: &str = "pdo-test-password";
 const NONCE: &[u8; 20] = b"test-nonce-123456789";
@@ -45,30 +45,28 @@ async fn caching_sha2_password_uses_verified_tls_or_rsa() {
             encrypted.then(|| config.clone()),
             key.clone(),
         ));
-        let mut options = OptsBuilder::default()
-            .ip_or_hostname("127.0.0.1")
-            .tcp_port(port)
-            .prefer_socket(false)
-            .user(Some("pdo_test"))
-            .pass(Some(PASSWORD))
-            .max_allowed_packet(Some(1024 * 1024))
-            .wait_timeout(Some(1));
+        let mut dsn = Dsn {
+            driver: DriverName::Mysql,
+            fields: Default::default(),
+            options: Default::default(),
+        };
+        dsn.fields.insert("host".into(), "127.0.0.1".into());
+        dsn.fields.insert("port".into(), port.to_string());
         if encrypted {
-            let settings = MysqlTls {
+            dsn.options.mysql.ssl = Some(MysqlTls {
                 ca: None,
                 capath: Some(roots.to_str().unwrap().into()),
                 cert: Some(cert.to_str().unwrap().into()),
                 key: Some(key_file.to_str().unwrap().into()),
                 verify: true,
-            };
-            options = options.ssl_opts(tls::options(&settings).await.unwrap());
+            });
         }
-        let connection =
-            tokio::time::timeout(std::time::Duration::from_secs(5), Conn::new(options))
-                .await
-                .unwrap()
-                .unwrap();
-        connection.disconnect().await.unwrap();
+        let connect = Mysql::connect(&dsn, "pdo_test", PASSWORD);
+        let connection = tokio::time::timeout(std::time::Duration::from_secs(5), connect)
+            .await
+            .unwrap()
+            .unwrap();
+        connection.close().await;
         server.await.unwrap();
     }
 }

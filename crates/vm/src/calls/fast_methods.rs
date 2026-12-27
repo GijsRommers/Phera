@@ -32,7 +32,7 @@ use crate::calls::window_context::WindowContext;
 use crate::classes::method_table::{MethodExtra, MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, Invocation, MethodBody, MethodContext};
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
-use crate::function_facts::FunctionLeaf;
+use crate::function_facts::{FunctionFacts, FunctionLeaf};
 use crate::unit_caches::{
     LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
 };
@@ -184,58 +184,33 @@ impl Machine<'_> {
                 self.prepare_php_method::<GUARDED>(position, function, Some(object), None)
             }
             // The methods of a generator have their own preparation in the VM.
-            MethodKind::Native => self.prepare_method_native(position, slot, packed, key),
+            MethodKind::Native => {
+                if class.name == "Closure" || class.name == "Generator" {
+                    return Step::Slow;
+                }
+                let Some(extra) = table.extra(packed) else {
+                    return Step::Slow;
+                };
+                if let Some((after, destination, value)) =
+                    self.run_direct_method(position, object, (packed, extra, key))
+                {
+                    self.registers
+                        .put(position.frame.base() + destination.index(), value);
+                    return Step::Done(after);
+                }
+                let Some((context, method)) =
+                    self.native_class_method((object, class), (packed, extra), key)
+                else {
+                    return Step::Slow;
+                };
+                self.prepare_resolved_native(position, context, method)
+            }
             MethodKind::Closure => {
                 let object = object.clone();
                 let extra = table.extra(packed).cloned();
                 self.prepare_closure_method(position, object, extra.as_ref())
             }
             MethodKind::Enum => Step::Slow,
-        }
-    }
-
-    #[inline(never)]
-    fn prepare_method_native(
-        &mut self,
-        position: Position,
-        slot: usize,
-        packed: PackedMethod,
-        key: NameKey,
-    ) -> Step {
-        let operand = self.registers.one(slot);
-        let object = match operand.as_slice() {
-            [Some(Value::Object(object))] => object,
-            _ => return Step::Slow,
-        };
-        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
-            return Step::Slow;
-        };
-        if class.name == "Closure" || class.name == "Generator" {
-            return Step::Slow;
-        }
-        let table = self.classes.method_table(class);
-        let Some(extra) = table.extra(packed) else {
-            return Step::Slow;
-        };
-        let MethodBody::Native(entry) = extra.method.body else {
-            return Step::Slow;
-        };
-        if entry.direct.is_some()
-            && let Some((after, destination, value)) =
-                self.run_direct_method(position, object, (packed, extra, key))
-        {
-            self.registers
-                .put(position.frame.base() + destination.index(), value);
-            return Step::Done(after);
-        }
-        let Some((context, method)) =
-            self.native_class_method((object, class), (packed, extra), key)
-        else {
-            return Step::Slow;
-        };
-        match entry.direct {
-            Some(_) => self.prepare_direct_method(position, context, method, entry),
-            None => self.prepare_native_method(position, context, method),
         }
     }
 
@@ -1743,9 +1718,6 @@ impl Machine<'_> {
         (class, key): (&Class, NameKey),
         (packed, extra): (PackedMethod, &MethodExtra),
     ) -> Step {
-        let MethodBody::Native(entry) = extra.method.body else {
-            return Step::Slow;
-        };
         if packed.is_abstract()
             || packed.is_static()
             || class.name == "Closure"
@@ -1753,9 +1725,8 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        if entry.direct.is_some()
-            && let Some((after, destination, value)) =
-                self.run_direct_method(position, object, (packed, extra, key))
+        if let Some((after, destination, value)) =
+            self.run_direct_method(position, object, (packed, extra, key))
         {
             self.registers
                 .put(position.frame.base() + destination.index(), value);
@@ -1764,6 +1735,19 @@ impl Machine<'_> {
         let Some((context, method)) =
             self.native_class_method((object, class), (packed, extra), key)
         else {
+            return Step::Slow;
+        };
+        self.prepare_resolved_native(position, context, method)
+    }
+
+    #[inline(never)]
+    fn prepare_resolved_native(
+        &mut self,
+        position: Position,
+        context: MethodContext,
+        method: Rc<crate::classes::Method>,
+    ) -> Step {
+        let MethodBody::Native(entry) = method.body else {
             return Step::Slow;
         };
         match entry.direct {
@@ -1837,9 +1821,10 @@ impl Machine<'_> {
         object: &Rc<Object>,
         (packed, extra, key): (PackedMethod, &MethodExtra, NameKey),
     ) -> Option<(usize, Reg, Value)> {
-        let MethodBody::Native(entry) = extra.method.body else {
+        let MethodBody::Native(entry) = &extra.method.body else {
             return None;
         };
+        let handler = entry.direct?;
         let code = self
             .code
             .instructions(position.frame.function)
@@ -1852,11 +1837,16 @@ impl Machine<'_> {
                 Instruction::SendPath { path },
                 Instruction::Call { dst, .. },
                 ..,
-            ] if self.echo.is_some() && !self.ids.has_doomed() => (
-                position.ip + 2,
-                dst,
-                Some(self.this_argument(position, path)?),
-            ),
+            ] if packed.direct_argument.intersects(TypeMask::OBJECT)
+                && self.echo.is_some()
+                && !self.ids.has_doomed() =>
+            {
+                (
+                    position.ip + 2,
+                    dst,
+                    Some(self.this_argument(position, path)?),
+                )
+            }
             _ => return None,
         };
         if packed.visibility() != Visibility::Public
@@ -1865,17 +1855,8 @@ impl Machine<'_> {
         {
             return None;
         }
-        let value = match argument {
-            None => entry.direct?(object, &[])?,
-            Some(argument) => {
-                let (handler, masks) = direct_site(entry, 1)?;
-                super::native_signature::run_direct(
-                    (handler, &masks),
-                    object,
-                    std::slice::from_ref(argument),
-                )?
-            }
-        };
+        let arguments = argument.map_or(&[][..], std::slice::from_ref);
+        let value = handler(object, arguments)?;
         Some((after, destination, value))
     }
 
@@ -1919,9 +1900,10 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         let position = *position;
-        if position.frame.kind() != CallKind::Closure
-            && let Some(cached) = self.known_static_call(position)
-        {
+        if position.frame.kind() == CallKind::Closure {
+            return self.prepare_closure_static::<GUARDED>(position, symbols, binding);
+        }
+        if let Some(cached) = self.known_static_call(position) {
             let (receiver, called) = match cached.mode {
                 StaticCallMode::Static => (None, Some(cached.called)),
                 StaticCallMode::Forward => {
@@ -1971,6 +1953,45 @@ impl Machine<'_> {
         self.resolve_static_call::<GUARDED>(position, symbols, binding)
     }
 
+    /// [`Self::prepare_static`] in a closure. Out of line, so that the calls
+    /// in functions and methods do not pay for it. The record it takes is
+    /// one a closure made, which never takes `$this` along.
+    #[inline(never)]
+    fn prepare_closure_static<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        symbols: (SymbolId, SymbolId),
+        binding: ClassBinding,
+    ) -> Step {
+        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        let scope = self.static_site_scope(position.frame, facts);
+        let known = cache
+            .site_position(facts, position.ip)
+            .and_then(|at| cache.static_sites_at(at))
+            .and_then(|(last, before)| {
+                [Some(last), before.map(std::cell::Cell::get)]
+                    .into_iter()
+                    .flatten()
+                    .find(|site| self.static_site_holds(site, scope))
+            });
+        let Some(StaticSite { call, .. }) = known else {
+            return self.resolve_static_call::<GUARDED>(position, symbols, binding);
+        };
+        let called = match call.mode {
+            StaticCallMode::Static => Some(call.called),
+            StaticCallMode::Forward => match self.current_context() {
+                Some(context) => context
+                    .called_index()
+                    .or_else(|| context.called().map(|called| called.index)),
+                None => Some(call.called),
+            },
+            StaticCallMode::Instance => {
+                return self.resolve_static_call::<GUARDED>(position, symbols, binding);
+            }
+        };
+        self.enter_with_sends::<GUARDED>(position, call.function, CallKind::Method, None, called)
+    }
+
     /// What the file's record for this call site says to call, if it was
     /// made in the same class scope and, for `static::`, for the same
     /// called class (see [`StaticSite`]).
@@ -1986,6 +2007,19 @@ impl Machine<'_> {
         let before = before?.get();
         self.static_site_holds(&before, scope)
             .then_some(before.call)
+    }
+
+    /// The class scope of `frame`, the running one, as a [`StaticSite`] has
+    /// it. `facts` are those of its function.
+    #[inline(always)]
+    fn static_site_scope(&self, frame: Frame, facts: &FunctionFacts) -> u32 {
+        match frame.kind() {
+            CallKind::Function => PropSite::NO_SCOPE,
+            CallKind::Method | CallKind::Constructor => PropSite::scope_bits(facts.class()),
+            CallKind::Closure => {
+                PropSite::scope_bits(self.closure_scope(frame)) | StaticSite::IN_CLOSURE
+            }
+        }
     }
 
     /// Whether a record of a static call holds here: made in the class
@@ -2149,9 +2183,9 @@ impl Machine<'_> {
         }
         let class_index = class_ref.index;
         let (_, cache, facts) = self.code.function_parts(function);
-        if position.frame.kind() != CallKind::Closure
-            // A named instance target may only match some receivers of a site.
-            && (relative || receiver.is_none())
+        // With `$this`, a named target or a closure bound to another class may
+        // only match some receivers of a site.
+        if (receiver.is_none() || (relative && position.frame.kind() != CallKind::Closure))
             && let Some(at) = cache.site_position(facts, position.ip)
             && let Some(tag) = StaticSite::tag(at)
         {
@@ -2167,7 +2201,7 @@ impl Machine<'_> {
             let late = if is_late_static { StaticSite::LATE } else { 0 };
             let site = StaticSite {
                 at: tag,
-                scope: PropSite::scope_bits(scope.map(|scope| scope.index)) | late,
+                scope: self.static_site_scope(position.frame, facts) | late,
                 call: StaticCallCache {
                     function: target_function,
                     called: class_index,
@@ -2514,12 +2548,17 @@ impl Machine<'_> {
         receiver: Option<Rc<Object>>,
         called: Option<ClassIndex>,
     ) -> Step {
+        let code = self.code;
+        let facts = code.facts(function);
         if receiver.is_none() && self.may_skip_frame::<GUARDED>() {
-            let step = match self.code.facts(function).leaf {
+            let step = match facts.leaf {
                 FunctionLeaf::ReturnNonNullPath(_) | FunctionLeaf::ReturnNonObjectParam => {
                     self.call_static_leaf::<GUARDED>(position, function, called)
                 }
-                _ => self.try_leaf_zero_arg_call::<GUARDED>(position, function),
+                _ if facts.required == 0 => {
+                    self.try_leaf_zero_arg_call::<GUARDED>(position, function)
+                }
+                _ => None,
             };
             if let Some(step) = step {
                 return step;
@@ -2527,7 +2566,6 @@ impl Machine<'_> {
         }
         let this = receiver.map(Value::Object);
         let has_this = this.is_some();
-        let facts = self.code.facts(function);
         if facts.shape == FunctionShape::Plain
             && facts.required == 0
             && self.stack.depth() < self.frame_limit

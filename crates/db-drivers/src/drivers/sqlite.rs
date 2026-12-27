@@ -23,7 +23,7 @@
 
 use phera_sqlite::{Database, Opening};
 
-use super::RawRows;
+use super::Rows;
 use crate::dsn::Dsn;
 use crate::errors::DbError;
 
@@ -83,11 +83,14 @@ impl Sqlite {
     }
 
     /// SQL text, which may hold several statements: `exec()`, `BEGIN` ...
-    pub async fn run_unprepared(&self, sql: &str) -> Result<RawRows, DbError> {
+    pub async fn run_unprepared(&self, sql: &str) -> Result<Rows, DbError> {
         self.database
             .exec(sql.into())
             .await
-            .map(RawRows::Affected)
+            .map(|affected| Rows {
+                affected,
+                ..Rows::default()
+            })
             .map_err(error)
     }
 

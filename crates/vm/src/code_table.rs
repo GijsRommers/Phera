@@ -22,6 +22,7 @@ use phera_bytecode::{CompiledUnit, Function, FunctionSignature, Instruction};
 
 pub(crate) use crate::function_facts::{ColdFacts, FunctionFacts, FunctionShape};
 
+use crate::fast_tier::named_calls::BoundNames;
 use crate::function_facts::FastState;
 use crate::function_table::FunctionTable;
 use crate::unit_caches::{CachedSite, Sites, UnitCache};
@@ -123,6 +124,9 @@ pub(crate) struct CodeTable {
     fast_tier: std::cell::RefCell<Vec<crate::fast_tier::FastEntry>>,
     /// Guard so HTTP forks/rollbacks never touch `fast_tier.borrow()`.
     has_fast_tier: std::cell::Cell<bool>,
+    /// The functions whose Tier-2 code calls others by name: what a name
+    /// means can change between requests (see `fast_tier::named_calls`).
+    fast_names: std::cell::RefCell<Vec<FunctionIndex>>,
     /// Per native function number, what the interpreter loop answers for a
     /// call prepared by `InitCall` (see `calls::fast_natives`): `0` not
     /// looked at yet, `1` nothing, `2` `strlen`, `3 + n` the pure built-in
@@ -187,6 +191,7 @@ impl CodeTable {
             imports: None,
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
+            fast_names: std::cell::RefCell::new(Vec::new()),
             native_answers: std::cell::RefCell::new(Vec::new()),
             fast_rests: std::cell::RefCell::new(Vec::new()),
             native_registry: None,
@@ -599,7 +604,6 @@ impl CodeTable {
         &mut self,
         classes: &crate::classes::ClassTable,
         states: &crate::classes::class_state::ClassStates,
-        constants_table: &crate::constant_table::ConstantTable,
         cases: &crate::classes::enums::EnumCases,
     ) {
         use phera_bytecode::{ConstId, PathBase};
@@ -632,7 +636,6 @@ impl CodeTable {
                     let reader = crate::calls::fast_class_constants::ConstantReader {
                         classes,
                         states,
-                        constants: constants_table,
                         cases,
                     };
                     let value = reader.read(None, linked, property)?;
@@ -842,6 +845,7 @@ impl CodeTable {
                 fast.truncate(functions_len);
             }
         }
+        self.forget_fast_names(new_functions);
         if self.trait_method_names.len() != trait_names.len() {
             self.trait_method_names = trait_names.clone();
         }
@@ -853,6 +857,41 @@ impl CodeTable {
                 loaded.cache.reset_mutable_cells();
             }
         }
+    }
+
+    /// Drops the Tier-2 code that is not right for another request, one that
+    /// has not declared the functions that this one declared if there are
+    /// `new_functions`.
+    fn forget_fast_names(&mut self, new_functions: bool) {
+        let names = self.fast_names.get_mut();
+        if names.is_empty() {
+            return;
+        }
+        let table = self.fast_tier.get_mut();
+        let functions = &self.functions;
+        names.retain(|function| {
+            use crate::fast_tier::FastEntry;
+            let index = function.index();
+            let Some(entry) = table.get_mut(index) else {
+                return false;
+            };
+            let stays = match entry {
+                FastEntry::Compiled(fast) => match fast.bound_names {
+                    BoundNames::None => return false,
+                    BoundNames::Declared => !new_functions,
+                    BoundNames::Request => false,
+                },
+                _ => return false,
+            };
+            if !stays {
+                *entry = FastEntry::Unchecked;
+                // By the time a loop has run for a while, its calls have
+                // found their functions again.
+                let facts = &functions[index];
+                facts.fast_state.set(facts.fast_candidate.first_state());
+            }
+            stays
+        });
     }
 
     /// Empty placeholder table with zero heap allocations, used when moving a
@@ -875,6 +914,7 @@ impl CodeTable {
             imports: None,
             fast_tier: std::cell::RefCell::new(Vec::new()),
             has_fast_tier: std::cell::Cell::new(false),
+            fast_names: std::cell::RefCell::new(Vec::new()),
             native_answers: std::cell::RefCell::new(Vec::new()),
             fast_rests: std::cell::RefCell::new(Vec::new()),
             native_registry: None,
@@ -1465,6 +1505,14 @@ impl CodeTable {
         self.compile_fast_transitive_with(function, false);
     }
 
+    /// Whether no compiled body always runs in the place of `function`.
+    pub(crate) fn is_for_fast_tier(&self, function: FunctionIndex) -> bool {
+        !self.has_compiled_bodies
+            || self
+                .compiled_body(function)
+                .is_none_or(|body| body.defers_to_fast_tier)
+    }
+
     #[cold]
     #[inline(never)]
     fn compile_fast_transitive(&self, root: FunctionIndex) {
@@ -1485,11 +1533,7 @@ impl CodeTable {
             // A hand-written compiled body always runs, so Tier 2 never
             // compiles its function. A lowered one leaves the function to
             // Tier 2 when Tier 2 takes it.
-            if self.has_compiled_bodies
-                && self
-                    .compiled_body(func_idx)
-                    .is_some_and(|body| !body.defers_to_fast_tier)
-            {
+            if !self.is_for_fast_tier(func_idx) {
                 let mut table = self.fast_tier.borrow_mut();
                 if table.len() <= idx {
                     table.resize(idx + 1, FastEntry::Unchecked);
@@ -1515,6 +1559,9 @@ impl CodeTable {
             self.has_fast_tier.set(true);
             match lowered {
                 Some((fast, callees)) => {
+                    if fast.bound_names != BoundNames::None {
+                        self.fast_names.borrow_mut().push(func_idx);
+                    }
                     table[idx] = FastEntry::Compiled(fast);
                     drop(table);
                     for callee in callees {
@@ -1853,7 +1900,7 @@ impl LoadParts {
 /// copies of their caches (see `crate::snapshot`).
 impl crate::snapshot::ForkCopy for CodeTable {
     fn fork_copy(&self, fork: &mut phera_value::Fork<'_>) -> Self {
-        CodeTable {
+        let mut table = CodeTable {
             units: self
                 .units
                 .iter()
@@ -1907,6 +1954,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 Vec::new()
             }),
             has_fast_tier: std::cell::Cell::new(self.has_fast_tier.get()),
+            fast_names: std::cell::RefCell::new(self.fast_names.borrow().clone()),
             native_answers: std::cell::RefCell::new(Vec::new()),
             fast_rests: std::cell::RefCell::new(Vec::new()),
             native_registry: self.native_registry.clone(),
@@ -1924,7 +1972,9 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 ))
             }),
             names: self.names.forked(),
-        }
+        };
+        table.forget_fast_names(false);
+        table
     }
 }
 

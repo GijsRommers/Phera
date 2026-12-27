@@ -15,7 +15,7 @@
 
 use std::rc::{Rc, Weak};
 
-use phera_bytecode::Visibility;
+use phera_bytecode::{TypeMask, Visibility};
 
 use super::{Class, ClassIndex, Method, MethodBody};
 use crate::code_table::{FunctionIndex, NameKey};
@@ -46,7 +46,9 @@ pub(crate) struct PackedMethod {
     /// into [`MethodTable::extras`].
     payload: u32,
     flags: u16,
-    _pad: u16,
+    /// Exact types accepted by a direct call with one positional argument.
+    /// Zero when binding or coercion must run. Fits the slot's final 16 bits.
+    pub(crate) direct_argument: TypeMask,
 }
 
 const _: () = assert!(std::mem::size_of::<PackedMethod>() == 16);
@@ -57,7 +59,7 @@ impl PackedMethod {
         declaring: ClassIndex::INVALID,
         payload: 0,
         flags: 0,
-        _pad: 0,
+        direct_argument: TypeMask(0),
     };
 
     #[inline(always)]
@@ -121,11 +123,12 @@ pub(crate) struct MethodTable {
     slots: Box<[PackedMethod]>,
     /// Side metadata for native/enum/closure methods (empty for pure PHP classes).
     extras: Box<[MethodExtra]>,
-    /// Whether any method in the table is private. A call made from inside
-    /// a class must first ask whether that class has a private method of
-    /// the name (PHP calls it then, not an inherited one); for a class with
-    /// none, which is most, this answers without a lookup.
-    has_private: bool,
+    /// The class of the table if it declares a private method itself, or
+    /// `ClassIndex::INVALID`. A call made from inside a class must first ask
+    /// whether that class declares a private method of the name (PHP calls it
+    /// then, not the one of the object's class); for a class with none, which
+    /// is most, this answers without a lookup.
+    private_of: ClassIndex,
 }
 
 impl MethodTable {
@@ -138,13 +141,13 @@ impl MethodTable {
             return Self {
                 slots: Box::new([PackedMethod::EMPTY]),
                 extras: Box::default(),
-                has_private: false,
+                private_of: ClassIndex::INVALID,
             };
         }
         let size = (class.methods.len() * 2).next_power_of_two().max(4);
         let mut slots: Box<[PackedMethod]> = vec![PackedMethod::EMPTY; size].into_boxed_slice();
         let mut extras: Vec<MethodExtra> = Vec::new();
-        let mut has_private = false;
+        let mut private_of = ClassIndex::INVALID;
         let methods = class.methods.by_name();
         let keys = phera_bytecode::name_keys::keys(methods.keys().map(String::as_str));
         for ((_, method), key) in methods.iter().zip(keys.iter().copied()) {
@@ -152,9 +155,16 @@ impl MethodTable {
             let declaring = scope
                 .as_ref()
                 .map_or(ClassIndex::INVALID, |scope| scope.index);
+            let mut direct_argument = TypeMask(0);
             let (kind, payload) = match &method.body {
                 MethodBody::User(function) => (MethodKind::User, function.0),
-                MethodBody::Native(_) => {
+                MethodBody::Native(entry) => {
+                    if entry.direct.is_some()
+                        && let Some((_, masks)) =
+                            crate::calls::native_signature::direct_site(*entry, 1)
+                    {
+                        direct_argument = masks[0];
+                    }
                     let idx = extras.len() as u32;
                     extras.push(MethodExtra {
                         method: method.clone(),
@@ -191,7 +201,9 @@ impl MethodTable {
             if method.is_abstract {
                 flags |= FLAG_ABSTRACT;
             }
-            has_private |= method.visibility == Visibility::Private;
+            if method.visibility == Visibility::Private && declaring == class.index {
+                private_of = class.index;
+            }
             let mut index = start(key, size);
             while !slots[index].is_empty() {
                 index = (index + 1) & (size - 1);
@@ -201,24 +213,26 @@ impl MethodTable {
                 declaring,
                 payload,
                 flags,
-                _pad: 0,
+                direct_argument,
             };
         }
         Self {
             slots,
             extras: extras.into_boxed_slice(),
-            has_private,
+            private_of,
         }
     }
 
-    /// The private method with this name key, if the class has one.
+    /// The private method with this name key that the class declares itself.
+    /// One that it inherits is not for its code: it never hides a method.
     #[inline(always)]
     pub(crate) fn private(&self, key: NameKey) -> Option<PackedMethod> {
-        if !self.has_private {
+        if !self.private_of.is_valid() {
             return None;
         }
-        self.get(key)
-            .filter(|packed| packed.visibility() == Visibility::Private)
+        self.get(key).filter(|packed| {
+            packed.visibility() == Visibility::Private && packed.declaring == self.private_of
+        })
     }
 
     /// The packed method descriptor for `key`, in 2 registers with zero indirection.

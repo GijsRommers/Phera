@@ -1,11 +1,15 @@
 //! `fetch()` awaits the next SQLite row; MySQL and PostgreSQL retain their existing paths.
 
+use crate::constants::{FETCH_CLASS, FETCH_PROPS_LATE};
 use crate::drivers::Prepared;
 use crate::drivers::sqlite::statement::{finish, take_rows};
+use crate::fetch_class::Caller;
 use crate::statement::{Statement, state};
 use crate::stream_fetch::Reader;
 use phera_extension_api::Flag;
-use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value};
+use phera_extension_api::{
+    Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value,
+};
 use phera_sqlite::{Batch, Progress};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -38,17 +42,16 @@ async fn fill(
         let mut batch = Batch::default();
         let started = handle.start(handle.values(), &mut batch).await;
         let started = match started {
-            Ok(_) => finish(
-                context,
-                &state,
-                &handle,
-                started,
-                batch,
-                "PDOStatement::fetch",
-            )?,
-            Err(error) => reader.fail(context, &state, crate::drivers::sqlite::error(error))?,
+            Ok(_) => finish(context, &state, &handle, started, batch, reader.method())?,
+            Err(error) => {
+                return reader.fail(context, &state, crate::drivers::sqlite::error(error));
+            }
         };
-        if !all || matches!(started, Value::Boolean(Flag::False)) {
+        let failed = matches!(started, Value::Boolean(Flag::False));
+        if all && failed {
+            return Ok(Value::from(PhpArray::new()));
+        }
+        if !all {
             return Ok(started);
         }
     }
@@ -95,6 +98,12 @@ pub fn keep(
     let progress = match read {
         Ok(progress) => progress,
         Err(error) => {
+            if all {
+                let mut statement = state.borrow_mut();
+                take_rows(&mut statement);
+                statement.rows.values.clear();
+                statement.cursor = 0;
+            }
             return Err(reader.fail(context, state, crate::drivers::sqlite::error(error)));
         }
     };
@@ -112,12 +121,18 @@ pub fn fetch<'a>(
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
         if matches!(
-            fill(context, this.as_ref(), false, Reader::Method).await?,
+            fill(
+                context,
+                this.as_ref(),
+                false,
+                Reader::Method("PDOStatement::fetch")
+            )
+            .await?,
             Value::Boolean(Flag::False)
         ) {
             return Ok(Value::Bool(false));
         }
-        filled(context, this.as_ref(), &args).await
+        filled(context, this.as_ref(), &args, Some("PDOStatement->fetch")).await
     })
 }
 
@@ -134,21 +149,30 @@ pub async fn next_row(
     {
         return Ok(None);
     }
-    filled(context, Some(this), &[]).await.map(Some)
+    filled(context, Some(this), &[], None).await.map(Some)
 }
+
+const FETCH_LATE: i64 = FETCH_CLASS | FETCH_PROPS_LATE;
 
 async fn filled(
     context: &mut dyn Context,
     this: Option<&Rc<Object>>,
     args: &[Value],
+    method: Option<&'static str>,
 ) -> NativeResult {
+    let given = phera_extension_api::args::int(args, 0).unwrap_or(0);
+    // The class takes this flag, see `with_flags_of`.
+    let how = match given {
+        FETCH_LATE => FETCH_CLASS,
+        how => how,
+    };
     let (mode, row_class) = {
         let state = state(this)?;
         let statement = state.borrow();
         (statement.fetch, statement.row_class.clone())
     };
     if matches!(
-        crate::fetch::FetchMode::parse(phera_extension_api::args::int(args, 0).unwrap_or(0), mode)?,
+        crate::fetch::FetchMode::parse(how, mode)?,
         crate::fetch::FetchMode::Class
     ) {
         let row_class = row_class.ok_or_else(|| {
@@ -158,7 +182,8 @@ async fn filled(
                 0,
             )
         })?;
-        return row_class.next(context, this).await;
+        let caller = Caller::new(method, this, args);
+        return row_class.with_flags_of(given).next(context, caller).await;
     }
     crate::fetch::fetch(context, this, args)
 }
@@ -170,7 +195,13 @@ pub fn column<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
-        fill(context, this.as_ref(), false, Reader::Method).await?;
+        fill(
+            context,
+            this.as_ref(),
+            false,
+            Reader::Method("PDOStatement::fetchColumn"),
+        )
+        .await?;
         crate::fetch::column(context, this.as_ref(), &args)
     })
 }
@@ -182,7 +213,13 @@ pub fn object<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
-        fill(context, this.as_ref(), false, Reader::Method).await?;
+        fill(
+            context,
+            this.as_ref(),
+            false,
+            Reader::Method("PDOStatement::fetchObject"),
+        )
+        .await?;
         crate::fetch_class::RowClass::object(context, this.as_ref(), &args).await
     })
 }
@@ -194,12 +231,16 @@ pub fn all<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
-        fill(context, this.as_ref(), true, Reader::Method).await?;
+        let read = fill(context, this.as_ref(), true, Reader::All).await?;
+        if matches!(read, Value::Array(_)) {
+            return Ok(read);
+        }
+        let caller = Caller::new(Some("PDOStatement->fetchAll"), this.as_ref(), &args);
         if let Some(class) =
             crate::fetch_class::RowClass::configured(context, &args, 0, "PDOStatement::fetchAll")
                 .await?
         {
-            return class.all(context, this.as_ref()).await;
+            return class.all(context, caller).await;
         }
         if phera_extension_api::args::int(&args, 0).unwrap_or(0) == 0 {
             let class = {
@@ -211,7 +252,7 @@ pub fn all<'a>(
                 }
             };
             if let Some(class) = class {
-                return class.all(context, this.as_ref()).await;
+                return class.all(context, caller).await;
             }
         }
         crate::fetch_all::all(context, this.as_ref(), &args)

@@ -632,6 +632,23 @@ impl Context for Vm {
         self.fill_row(&class, object, row, false)
     }
 
+    fn set_row_column<'a>(
+        &'a mut self,
+        object: &'a std::rc::Rc<phera_value::Object>,
+        name: phera_value::ArrayKey,
+        value: Value,
+    ) -> LocalFuture<'a, Result<(), NativeError>> {
+        Box::pin(self.set_column(object, name, value))
+    }
+
+    fn plain_row_class(&self, name: &str) -> Option<std::rc::Rc<dyn phera_value::ClassHandle>> {
+        let class = self.classes.get_ref(name)?;
+        (class.constructor.is_none()
+            && !crate::row_objects::runs_code(class)
+            && Vm::check_factory_class(class).is_ok())
+        .then(|| class.clone() as std::rc::Rc<dyn phera_value::ClassHandle>)
+    }
+
     fn has_constructor(&self, object: &phera_value::Object) -> bool {
         object
             .class

@@ -6,6 +6,7 @@ use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
 };
 
+use phera_db_drivers::drivers::mysql::columns::{MysqlColumn, flag, kind};
 use postgres_types::Type;
 
 use crate::constants::{PARAM_BOOL, PARAM_INT, PARAM_LOB, PARAM_STR};
@@ -83,58 +84,39 @@ pub fn get<'a>(
     })
 }
 
-pub fn mysql(column: &mysql_async::Column) -> PhpArray {
-    use mysql_async::consts::{ColumnFlags, ColumnType};
-    let kind = column.column_type();
-    let native = format!("{kind:?}")
-        .trim_start_matches("MYSQL_TYPE_")
-        .to_owned();
-    let pdo_type = match kind {
-        ColumnType::MYSQL_TYPE_TINY
-        | ColumnType::MYSQL_TYPE_SHORT
-        | ColumnType::MYSQL_TYPE_LONG
-        | ColumnType::MYSQL_TYPE_LONGLONG
-        | ColumnType::MYSQL_TYPE_INT24
-        | ColumnType::MYSQL_TYPE_YEAR
-        | ColumnType::MYSQL_TYPE_BIT => PARAM_INT,
+pub fn mysql(column: &MysqlColumn) -> PhpArray {
+    let pdo_type = match column.kind {
+        kind::TINY
+        | kind::SHORT
+        | kind::LONG
+        | kind::LONGLONG
+        | kind::INT24
+        | kind::YEAR
+        | kind::BIT => PARAM_INT,
         _ => PARAM_STR,
     };
     let mut values = PhpArray::new();
-    insert(&mut values, "native_type", Value::from(native));
+    if let Some(name) = column.type_name() {
+        insert(&mut values, "native_type", Value::from(name));
+    }
     insert(&mut values, "pdo_type", Value::Int(pdo_type));
     let mut flags = PhpArray::new();
     for (flag, name) in [
-        (ColumnFlags::NOT_NULL_FLAG, "not_null"),
-        (ColumnFlags::PRI_KEY_FLAG, "primary_key"),
-        (ColumnFlags::UNIQUE_KEY_FLAG, "unique_key"),
-        (ColumnFlags::MULTIPLE_KEY_FLAG, "multiple_key"),
-        (ColumnFlags::BLOB_FLAG, "blob"),
+        (flag::NOT_NULL, "not_null"),
+        (flag::PRIMARY_KEY, "primary_key"),
+        (flag::UNIQUE_KEY, "unique_key"),
+        (flag::MULTIPLE_KEY, "multiple_key"),
+        (flag::BLOB, "blob"),
     ] {
-        if column.flags().contains(flag) {
+        if column.flags & flag != 0 {
             flags.insert(ArrayKey::Int(flags.len() as i64), Value::from(name));
         }
     }
     insert(&mut values, "flags", Value::from(flags));
-    insert(
-        &mut values,
-        "table",
-        Value::from(column.table_str().into_owned()),
-    );
-    insert(
-        &mut values,
-        "name",
-        Value::from(column.name_str().into_owned()),
-    );
-    insert(
-        &mut values,
-        "len",
-        Value::Int(i64::from(column.column_length())),
-    );
-    insert(
-        &mut values,
-        "precision",
-        Value::Int(i64::from(column.decimals())),
-    );
+    insert(&mut values, "table", Value::from(column.table()));
+    insert(&mut values, "name", Value::from(column.name()));
+    insert(&mut values, "len", Value::Int(column.length.into()));
+    insert(&mut values, "precision", Value::Int(column.decimals.into()));
     values
 }
 

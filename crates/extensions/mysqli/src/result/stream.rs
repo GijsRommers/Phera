@@ -9,7 +9,7 @@ use phera_db_drivers::errors::DbError;
 use phera_db_drivers::pool::Lease;
 use phera_extension_api::{Context, NativeError, Object};
 
-use super::{closed, decode, handle};
+use super::{closed, handle};
 use crate::connection;
 
 #[derive(Clone)]
@@ -17,16 +17,14 @@ pub struct Stream {
     connection: Weak<RefCell<connection::Connection>>,
     lease: Lease,
     pub owner: Arc<()>,
-    native: bool,
 }
 
 impl Stream {
-    pub fn new(connection: &connection::Handle, lease: Lease, native: bool) -> Self {
+    pub fn new(connection: &connection::Handle, lease: Lease) -> Self {
         Self {
             connection: Rc::downgrade(connection),
             lease,
             owner: Arc::new(()),
-            native,
         }
     }
 
@@ -43,9 +41,7 @@ impl Stream {
             Box::pin(async move { driver.read_stream(&owner, all).await })
         })
         .await?;
-        Ok(response.map_or((Rows::default(), true), |(rows, done)| {
-            (decode(rows, self.native), done)
-        }))
+        Ok(response.unwrap_or((Rows::default(), true)))
     }
 
     pub fn complete(&self, affected: u64) {

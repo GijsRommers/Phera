@@ -1,254 +1,413 @@
-//! Decode MySQL binary and text result values with PDO's scalar types.
+//! Parameters go to MySQL and cells come back: `execute([42])` sends `42` as
+//! an integer, and a column `INT` gives one.
 
-use mysql_async::consts::ColumnType;
-use mysql_async::{Row, Value as MysqlValue};
+use std::io;
+
 use phera_extension_api::Value;
+use smallvec::SmallVec;
 
+use super::Quoting;
+use super::columns::{MysqlColumn, flag, kind, mysql};
+use super::wire::{Format, Reader, malformed, push_text};
 use crate::drivers::{Column, RowBuffer, Rows};
 use crate::parameters::BoundValue;
 
-pub fn parameter(value: &BoundValue) -> MysqlValue {
+/// The value for a `?`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parameter<B = Vec<u8>> {
+    Null,
+    Int(i64),
+    Double(f64),
+    Bytes(B),
+}
+
+pub(super) fn parameter(value: &BoundValue) -> Parameter<&[u8]> {
     match value {
-        BoundValue::Null => MysqlValue::NULL,
-        BoundValue::Int(value) => MysqlValue::Int(*value),
-        BoundValue::Bool(value) => MysqlValue::Int(i64::from(*value)),
-        BoundValue::String(value) | BoundValue::Blob(value) => MysqlValue::Bytes(value.clone()),
+        BoundValue::Null => Parameter::Null,
+        BoundValue::Int(value) => Parameter::Int(*value),
+        BoundValue::Bool(value) => Parameter::Int(i64::from(*value)),
+        BoundValue::String(value) | BoundValue::Blob(value) => Parameter::Bytes(value),
     }
 }
 
-pub fn convert(columns: Vec<mysql_async::Column>, rows: Vec<Row>, affected: u64) -> Rows {
-    convert_rows(columns, rows, affected, NumericTypes::Pdo)
+impl<B: AsRef<[u8]>> Parameter<B> {
+    fn kind(&self) -> u8 {
+        match self {
+            Self::Null => kind::NULL,
+            Self::Int(_) => kind::LONGLONG,
+            Self::Double(_) => kind::DOUBLE,
+            Self::Bytes(_) => kind::VAR_STRING,
+        }
+    }
+
+    /// The value in SQL text, `'O\'Reilly'`.
+    pub fn literal(&self, quoting: Quoting) -> Vec<u8> {
+        match self {
+            Self::Null => "NULL".into(),
+            Self::Int(value) => value.to_string().into(),
+            Self::Double(value) => value.to_string().into(),
+            Self::Bytes(bytes) => quoting.quote(bytes.as_ref()),
+        }
+    }
 }
 
-pub fn convert_mysqlnd(
-    columns: Vec<mysql_async::Column>,
-    rows: Vec<Row>,
-    affected: u64,
-    native: bool,
-) -> Rows {
-    convert_rows(columns, rows, affected, NumericTypes::Mysqlnd { native })
+/// Which are NULL, the types, and the values of the others.
+pub(super) fn push_parameters<B: AsRef<[u8]>>(values: &[Parameter<B>], out: &mut Vec<u8>) {
+    out.extend(values.chunks(8).map(|chunk| {
+        let nulls = chunk.iter().enumerate();
+        nulls.fold(0, |byte, (bit, value)| {
+            byte | u8::from(matches!(value, Parameter::Null)) << bit
+        })
+    }));
+    out.push(1);
+    out.extend(values.iter().flat_map(|value| [value.kind(), 0]));
+    for value in values {
+        match value {
+            Parameter::Null => {}
+            Parameter::Int(value) => out.extend_from_slice(&value.to_le_bytes()),
+            Parameter::Double(value) => out.extend_from_slice(&value.to_le_bytes()),
+            Parameter::Bytes(bytes) => push_text(out, bytes.as_ref()),
+        }
+    }
+}
+
+/// How the bytes of a cell become a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    /// As they are, after their length.
+    Bytes,
+    /// `-12`, `0.5` and the bits of `b'101'`, after their length.
+    Integer,
+    Double,
+    Bits,
+    /// `b'101'` as the text `5`.
+    BitsText,
+    Null,
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
+    F32,
+    F64,
+    /// An unsigned number of so many bytes that becomes text of at least this
+    /// width: `INT(6) ZEROFILL` and `YEAR`.
+    Filled {
+        bytes: u8,
+        width: u8,
+    },
+    Date,
+    DateTime,
+    Time,
 }
 
 #[derive(Clone, Copy)]
-enum NumericTypes {
-    Pdo,
-    Mysqlnd { native: bool },
+struct Cell {
+    read: Read,
+    decimals: u8,
 }
 
-fn convert_rows(
-    columns: Vec<mysql_async::Column>,
-    rows: Vec<Row>,
-    affected: u64,
-    numeric: NumericTypes,
-) -> Rows {
-    let mut values = RowBuffer::with_capacity(columns.len(), rows.len());
-    for row in rows {
-        push_row(&mut values, row, &columns, numeric);
+impl Cell {
+    /// Without `native`, numbers in the text protocol stay text.
+    fn new(column: Option<&MysqlColumn>, format: Format, native: bool) -> Self {
+        let Some(column) = column else {
+            let read = Read::Bytes;
+            return Self { read, decimals: 0 };
+        };
+        Self {
+            read: match format {
+                Format::Text => Self::text(column, native),
+                Format::Binary => Self::binary(column),
+            },
+            decimals: column.decimals,
+        }
     }
-    finish(columns, values, affected)
-}
 
-pub(super) fn push_pdo_row(values: &mut RowBuffer, row: Row, columns: &[mysql_async::Column]) {
-    push_row(values, row, columns, NumericTypes::Pdo);
-}
+    fn text(column: &MysqlColumn, native: bool) -> Read {
+        match column.kind {
+            kind::BIT if native => Read::Bits,
+            kind::BIT => Read::BitsText,
+            _ if !native => Read::Bytes,
+            kind::FLOAT | kind::DOUBLE => Read::Double,
+            _ if column.integer_size() > 0 && !column.has(flag::ZEROFILL) => Read::Integer,
+            _ => Read::Bytes,
+        }
+    }
 
-fn push_row(
-    values: &mut RowBuffer,
-    row: Row,
-    columns: &[mysql_async::Column],
-    numeric: NumericTypes,
-) {
-    values.push(
-        row.unwrap_raw()
-            .into_iter()
-            .zip(columns)
-            .map(|(value, column)| {
-                cell(
-                    value.unwrap_or(MysqlValue::NULL),
-                    column.column_type(),
-                    column.decimals(),
-                    numeric,
-                )
-            }),
-    );
-}
+    fn binary(column: &MysqlColumn) -> Read {
+        if column.has(flag::ZEROFILL) && column.integer_size() > 0 {
+            return Read::Filled {
+                bytes: column.integer_size(),
+                width: u8::try_from(column.length).unwrap_or(u8::MAX),
+            };
+        }
+        match (column.kind, column.has(flag::UNSIGNED)) {
+            (kind::TINY, false) => Read::I8,
+            (kind::TINY, true) => Read::U8,
+            (kind::SHORT | kind::YEAR, false) => Read::I16,
+            (kind::SHORT | kind::YEAR, true) => Read::U16,
+            (kind::LONG | kind::INT24, false) => Read::I32,
+            (kind::LONG | kind::INT24, true) => Read::U32,
+            (kind::LONGLONG, false) => Read::I64,
+            (kind::LONGLONG, true) => Read::U64,
+            (kind::FLOAT, _) => Read::F32,
+            (kind::DOUBLE, _) => Read::F64,
+            (kind::DATE, _) => Read::Date,
+            (kind::DATETIME | kind::TIMESTAMP, _) => Read::DateTime,
+            (kind::TIME, _) => Read::Time,
+            (kind::BIT, _) => Read::Bits,
+            (kind::NULL, _) => Read::Null,
+            _ => Read::Bytes,
+        }
+    }
 
-pub(super) fn finish(columns: Vec<mysql_async::Column>, values: RowBuffer, affected: u64) -> Rows {
-    let affected = if columns.is_empty() {
-        affected
-    } else {
-        values.len() as u64
-    };
-    Rows {
-        columns: columns
-            .into_iter()
-            .map(|column| Column {
-                name: column.name_str().into(),
-                metadata: crate::metadata::Metadata::Mysql(column),
-            })
-            .collect(),
-        values,
-        affected,
-        has_pending_rows: false,
+    #[inline]
+    fn value(self, read: &mut Reader<'_>) -> io::Result<Value> {
+        Ok(match self.read {
+            Read::Bytes => Value::from(read.text()?),
+            Read::Integer => integer(read.text()?),
+            Read::Double => double(read.text()?),
+            Read::Bits => unsigned(bits(read.text()?)),
+            Read::BitsText => Value::from(bits(read.text()?).to_string()),
+            Read::Null => Value::Null,
+            Read::I8 => Value::Int(i8::from_le_bytes(read.array()?).into()),
+            Read::U8 => Value::Int(read.u8()?.into()),
+            Read::I16 => Value::Int(i16::from_le_bytes(read.array()?).into()),
+            Read::U16 => Value::Int(read.u16()?.into()),
+            Read::I32 => Value::Int(i32::from_le_bytes(read.array()?).into()),
+            Read::U32 => Value::Int(read.u32()?.into()),
+            Read::I64 => Value::Int(i64::from_le_bytes(read.array()?)),
+            Read::U64 => unsigned(read.u64()?),
+            Read::F32 => Value::Float(float(f32::from_le_bytes(read.array()?), self.decimals)),
+            Read::F64 => Value::Float(f64::from_le_bytes(read.array()?)),
+            Read::Filled { bytes, width } => {
+                let bytes = read.bytes(usize::from(bytes))?.iter().rev();
+                let number = bytes.fold(0, |number, &byte| number << 8 | u64::from(byte));
+                let width = usize::from(width);
+                Value::from(format!("{number:0width$}"))
+            }
+            Read::Date => date(read, None)?,
+            Read::DateTime => date(read, Some(self.decimals))?,
+            Read::Time => time(read, self.decimals)?,
+        })
     }
 }
 
-fn cell(value: MysqlValue, kind: ColumnType, decimals: u8, numeric: NumericTypes) -> Value {
-    let native = !matches!(numeric, NumericTypes::Mysqlnd { native: false });
-    let mysqlnd = matches!(numeric, NumericTypes::Mysqlnd { .. });
-    match value {
-        MysqlValue::Int(value) if mysqlnd && kind == ColumnType::MYSQL_TYPE_YEAR => {
-            Value::from(format!("{value:04}"))
+/// Turns the rows of one result into PHP values.
+pub(super) struct Decoder {
+    cells: SmallVec<[Cell; 16]>,
+    format: Format,
+}
+
+impl Decoder {
+    pub(super) fn new(columns: &[Column], format: Format, native: bool) -> Self {
+        let cell = |column| Cell::new(mysql(column), format, native);
+        Self {
+            cells: columns.iter().map(cell).collect(),
+            format,
         }
-        MysqlValue::UInt(value) if mysqlnd && kind == ColumnType::MYSQL_TYPE_YEAR => {
-            Value::from(format!("{value:04}"))
+    }
+
+    pub(super) fn row(&self, row: &[u8], values: &mut RowBuffer) -> io::Result<()> {
+        let mut read = Reader::new(row);
+        if self.format == Format::Text {
+            let mut cell = |cell: &Cell| {
+                if read.null() {
+                    return Ok(Value::Null);
+                }
+                cell.value(&mut read)
+            };
+            return values.try_push(self.cells.iter().map(&mut cell));
         }
-        MysqlValue::NULL => Value::Null,
-        MysqlValue::Int(value) => Value::Int(value),
-        MysqlValue::UInt(value) => {
-            i64::try_from(value).map_or_else(|_| Value::from(value.to_string()), Value::Int)
+        read.u8()?;
+        // The first two bits are not used.
+        let nulls = read.bytes((self.cells.len() + 9) / 8)?;
+        let mut cell = |(i, cell): (usize, &Cell)| {
+            if nulls[(i + 2) / 8] & 1 << ((i + 2) % 8) != 0 {
+                return Ok(Value::Null);
+            }
+            cell.value(&mut read)
+        };
+        values.try_push(self.cells.iter().enumerate().map(&mut cell))
+    }
+}
+
+/// Gives the text of a stored result the types of its columns, when
+/// `MYSQLI_OPT_INT_AND_FLOAT_NATIVE` asks for them.
+pub fn make_native(rows: &mut Rows) {
+    let cell = |column| Cell::new(mysql(column), Format::Text, true);
+    let cells: SmallVec<[Cell; 16]> = rows.columns.iter().map(cell).collect();
+    for index in 0..rows.values.len() {
+        let Some(row) = rows.values.get_mut(index) else {
+            return;
+        };
+        for (value, cell) in row.iter_mut().zip(&cells) {
+            let Value::String(text) = &*value else {
+                continue;
+            };
+            *value = match cell.read {
+                Read::Integer | Read::Bits => integer(text.as_bytes()),
+                Read::Double => double(text.as_bytes()),
+                _ => continue,
+            };
         }
-        MysqlValue::Float(value) => Value::Float(if mysqlnd {
-            mysqlnd_float(value, decimals)
+    }
+}
+
+/// `-12`. What does not fit stays text: `18446744073709551615`.
+#[inline]
+fn integer(text: &[u8]) -> Value {
+    let digits = text.strip_prefix(b"-").unwrap_or(text);
+    // Eighteen digits always fit.
+    if (1..=18).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit) {
+        let number = digits
+            .iter()
+            .fold(0, |number, digit| number * 10 + i64::from(digit - b'0'));
+        return Value::Int(if digits.len() == text.len() {
+            number
         } else {
-            f64::from(value)
-        }),
-        MysqlValue::Double(value) => Value::Float(value),
-        MysqlValue::Bytes(bytes) => {
-            if kind == ColumnType::MYSQL_TYPE_BIT {
-                let number = bytes
-                    .iter()
-                    .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
-                if !native {
-                    return Value::from(number.to_string());
-                }
-                return i64::try_from(number)
-                    .map_or_else(|_| Value::from(number.to_string()), Value::Int);
-            }
-            if !native || (mysqlnd && kind == ColumnType::MYSQL_TYPE_YEAR) {
-                return Value::from(bytes);
-            }
-            match kind {
-                ColumnType::MYSQL_TYPE_TINY
-                | ColumnType::MYSQL_TYPE_SHORT
-                | ColumnType::MYSQL_TYPE_LONG
-                | ColumnType::MYSQL_TYPE_LONGLONG
-                | ColumnType::MYSQL_TYPE_INT24
-                | ColumnType::MYSQL_TYPE_YEAR => {
-                    if let Ok(text) = std::str::from_utf8(&bytes)
-                        && let Ok(number) = text.parse::<i64>()
-                    {
-                        return Value::Int(number);
-                    }
-                }
-                ColumnType::MYSQL_TYPE_FLOAT | ColumnType::MYSQL_TYPE_DOUBLE => {
-                    if let Ok(text) = std::str::from_utf8(&bytes)
-                        && let Ok(number) = text.parse::<f64>()
-                    {
-                        return Value::Float(number);
-                    }
-                }
-                _ => {}
-            }
-            Value::from(bytes)
+            -number
+        });
+    }
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .map_or_else(|| Value::from(text), Value::Int)
+}
+
+fn double(text: &[u8]) -> Value {
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .map_or_else(|| Value::from(text), Value::Float)
+}
+
+fn bits(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0, |value, byte| value << 8 | u64::from(*byte))
+}
+
+fn unsigned(value: u64) -> Value {
+    i64::try_from(value).map_or_else(|_| Value::from(value.to_string()), Value::Int)
+}
+
+/// `2024-05-01`, and with a time `2024-05-01 12:30:00.25`. The server leaves
+/// out what is zero at the end.
+fn date(read: &mut Reader<'_>, decimals: Option<u8>) -> io::Result<Value> {
+    let length = read.u8()?;
+    if !matches!(length, 0 | 4 | 7 | 11) {
+        return Err(malformed());
+    }
+    let (mut year, mut month, mut day) = (0, 0, 0);
+    if length >= 4 {
+        year = read.u16()?;
+        [month, day] = read.array()?;
+    }
+    let [hour, minute, second] = if length >= 7 { read.array()? } else { [0; 3] };
+    let micros = if length >= 11 { read.u32()? } else { 0 };
+    let mut text = Text::new();
+    text.digits(year.into(), 4);
+    text.push(b'-');
+    text.digits(month.into(), 2);
+    text.push(b'-');
+    text.digits(day.into(), 2);
+    if let Some(decimals) = decimals {
+        text.push(b' ');
+        text.clock(hour.into(), minute, second);
+        text.fraction(micros, decimals);
+    }
+    Ok(Value::from(text.as_bytes()))
+}
+
+/// `-838:59:59`
+fn time(read: &mut Reader<'_>, decimals: u8) -> io::Result<Value> {
+    let length = read.u8()?;
+    if !matches!(length, 0 | 8 | 12) {
+        return Err(malformed());
+    }
+    let mut negative = false;
+    let (mut hours, mut minute, mut second) = (0, 0, 0);
+    if length >= 8 {
+        negative = read.u8()? != 0;
+        let days = read.u32()?;
+        let clock: [u8; 3] = read.array()?;
+        hours = u64::from(days) * 24 + u64::from(clock[0]);
+        [minute, second] = [clock[1], clock[2]];
+    }
+    let micros = if length >= 12 { read.u32()? } else { 0 };
+    let mut text = Text::new();
+    if negative {
+        text.push(b'-');
+    }
+    text.clock(hours, minute, second);
+    text.fraction(micros, decimals);
+    Ok(Value::from(text.as_bytes()))
+}
+
+/// Room for the longest date or time.
+struct Text {
+    bytes: [u8; 40],
+    length: usize,
+}
+
+impl Text {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 40],
+            length: 0,
         }
-        MysqlValue::Date(year, month, day, hour, minute, second, micros) => {
-            let mut buf = [0u8; 32];
-            let mut len = write_date(&mut buf, year, month, day);
-            if kind != ColumnType::MYSQL_TYPE_DATE {
-                buf[len] = b' ';
-                len += 1;
-                len += write_two(&mut buf[len..], hour);
-                buf[len] = b':';
-                len += 1;
-                len += write_two(&mut buf[len..], minute);
-                buf[len] = b':';
-                len += 1;
-                len += write_two(&mut buf[len..], second);
-                len += write_fraction(&mut buf[len..], micros, decimals);
-            }
-            Value::from(&buf[..len])
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.bytes[self.length] = byte;
+        self.length += 1;
+    }
+
+    /// The number in at least `width` digits.
+    fn digits(&mut self, mut number: u64, width: usize) {
+        let mut digits = [b'0'; 20];
+        let mut start = digits.len();
+        while number > 0 {
+            start -= 1;
+            digits[start] = b'0' + (number % 10) as u8;
+            number /= 10;
         }
-        MysqlValue::Time(negative, days, hours, minutes, seconds, micros) => {
-            let mut buf = [0u8; 32];
-            let mut len = 0;
-            if negative {
-                buf[len] = b'-';
-                len += 1;
-            }
-            let total_hours = u64::from(days) * 24 + u64::from(hours);
-            len += write_hours(&mut buf[len..], total_hours);
-            buf[len] = b':';
-            len += 1;
-            len += write_two(&mut buf[len..], minutes);
-            buf[len] = b':';
-            len += 1;
-            len += write_two(&mut buf[len..], seconds);
-            len += write_fraction(&mut buf[len..], micros, decimals);
-            Value::from(&buf[..len])
+        let start = start.min(digits.len() - width);
+        let end = self.length + digits.len() - start;
+        self.bytes[self.length..end].copy_from_slice(&digits[start..]);
+        self.length = end;
+    }
+
+    fn clock(&mut self, hours: u64, minute: u8, second: u8) {
+        self.digits(hours, 2);
+        self.push(b':');
+        self.digits(minute.into(), 2);
+        self.push(b':');
+        self.digits(second.into(), 2);
+    }
+
+    fn fraction(&mut self, micros: u32, decimals: u8) {
+        if !(1..=6).contains(&decimals) {
+            return;
         }
+        self.push(b'.');
+        let start = self.length;
+        self.digits(micros.into(), 6);
+        self.length = start + usize::from(decimals);
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
     }
 }
 
-#[inline]
-fn write_two(buf: &mut [u8], value: u8) -> usize {
-    buf[0] = b'0' + (value / 10);
-    buf[1] = b'0' + (value % 10);
-    2
-}
-
-#[inline]
-fn write_date(buf: &mut [u8], year: u16, month: u8, day: u8) -> usize {
-    buf[0] = b'0' + ((year / 1000) % 10) as u8;
-    buf[1] = b'0' + ((year / 100) % 10) as u8;
-    buf[2] = b'0' + ((year / 10) % 10) as u8;
-    buf[3] = b'0' + (year % 10) as u8;
-    buf[4] = b'-';
-    write_two(&mut buf[5..], month);
-    buf[7] = b'-';
-    write_two(&mut buf[8..], day);
-    10
-}
-
-#[inline]
-fn write_hours(buf: &mut [u8], hours: u64) -> usize {
-    if hours < 100 {
-        return write_two(buf, hours as u8);
-    }
-    let mut tmp = [0u8; 20];
-    let mut n = hours;
-    let mut count = 0;
-    while n > 0 {
-        tmp[count] = b'0' + (n % 10) as u8;
-        n /= 10;
-        count += 1;
-    }
-    for i in 0..count {
-        buf[i] = tmp[count - 1 - i];
-    }
-    count
-}
-
-#[inline]
-fn write_fraction(buf: &mut [u8], micros: u32, decimals: u8) -> usize {
-    if decimals == 0 || decimals > 6 {
-        return 0;
-    }
-    buf[0] = b'.';
-    let mut n = micros;
-    let mut digits = [b'0'; 6];
-    for slot in digits.iter_mut().rev() {
-        *slot = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    let d = usize::from(decimals);
-    buf[1..1 + d].copy_from_slice(&digits[..d]);
-    1 + d
-}
-
-// mysqlnd widens a binary FLOAT through decimal text, with six significant digits
-// for columns without a fixed decimal scale.
-fn mysqlnd_float(value: f32, decimals: u8) -> f64 {
+/// PHP widens a FLOAT through decimal text, with six digits that count for a
+/// column without a number of decimals: `0.1` and not `0.10000000149011612`.
+fn float(value: f32, decimals: u8) -> f64 {
     let value = f64::from(value);
     let text = if decimals < 31 {
         format!("{value:.precision$}", precision = usize::from(decimals))
@@ -256,4 +415,77 @@ fn mysqlnd_float(value: f32, decimals: u8) -> f64 {
         format!("{value:.5e}")
     };
     text.parse().unwrap_or(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_that_does_not_fit_stays_text() {
+        for (text, value) in [
+            ("0", Value::Int(0)),
+            ("-12", Value::Int(-12)),
+            ("00042", Value::Int(42)),
+            ("999999999999999999", Value::Int(999_999_999_999_999_999)),
+            ("9223372036854775807", Value::Int(i64::MAX)),
+            ("-9223372036854775808", Value::Int(i64::MIN)),
+            ("9223372036854775808", Value::from("9223372036854775808")),
+            ("", Value::from("")),
+            ("-", Value::from("-")),
+        ] {
+            assert_eq!(integer(text.as_bytes()), value, "{text}");
+        }
+    }
+
+    #[test]
+    fn dates_come_back_in_every_length() -> io::Result<()> {
+        let date = |bytes: &[u8], decimals| date(&mut Reader::new(bytes), decimals);
+        let time = |bytes: &[u8], decimals| time(&mut Reader::new(bytes), decimals);
+        assert_eq!(date(&[0], None)?, Value::from("0000-00-00"));
+        assert_eq!(date(&[0], Some(0))?, Value::from("0000-00-00 00:00:00"));
+        assert_eq!(
+            date(&[4, 0xe8, 7, 5, 1], Some(3))?,
+            Value::from("2024-05-01 00:00:00.000")
+        );
+        assert_eq!(
+            date(&[11, 0xe8, 7, 5, 1, 12, 30, 9, 0x90, 0xd0, 3, 0], Some(2))?,
+            Value::from("2024-05-01 12:30:09.25")
+        );
+        assert_eq!(time(&[0], 0)?, Value::from("00:00:00"));
+        assert_eq!(
+            time(&[8, 1, 34, 0, 0, 0, 22, 59, 59], 0)?,
+            Value::from("-838:59:59")
+        );
+        // The largest that a server could make up has room too.
+        let far = [12, 1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255];
+        assert!(time(&far, 6).is_ok());
+        assert!(
+            date(
+                &[11, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255],
+                Some(6)
+            )
+            .is_ok()
+        );
+        assert!(date(&[5, 0, 0, 0, 0, 0], None).is_err());
+        assert!(date(&[7, 0, 0], None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parameters_have_their_nulls_types_and_values() {
+        let mut out = Vec::new();
+        let mut values = vec![Parameter::Null; 9];
+        values[0] = Parameter::Int(-2);
+        values[1] = Parameter::Bytes(&b"ab"[..]);
+        values[8] = Parameter::Double(1.0);
+        push_parameters(&values, &mut out);
+        let mut expected = vec![0b1111_1100, 0, 1, 8, 0, 253, 0];
+        expected.extend([6, 0].repeat(6));
+        expected.extend([5, 0]);
+        expected.extend((-2_i64).to_le_bytes());
+        expected.extend(b"\x02ab");
+        expected.extend(1_f64.to_le_bytes());
+        assert_eq!(out, expected);
+    }
 }

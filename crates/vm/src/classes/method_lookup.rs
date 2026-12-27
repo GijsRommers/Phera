@@ -19,8 +19,9 @@ pub(crate) struct ResolvedMethod {
     pub(crate) scope: Rc<Class>,
 }
 
-/// An instance call prefers a private method of its lexical class while
-/// the receiver derives from that class.
+/// An instance call prefers a private method that its lexical class declares
+/// while the receiver derives from that class. One that the lexical class only
+/// inherits belongs to code of its parent.
 pub(crate) fn instance_method<'a>(
     class: &'a Class,
     lower: &str,
@@ -28,8 +29,11 @@ pub(crate) fn instance_method<'a>(
 ) -> Option<&'a Rc<Method>> {
     scope
         .filter(|scope| class.derives_from_index(scope.index))
-        .and_then(|scope| scope.methods.get(lower))
-        .filter(|method| method.visibility == Visibility::Private)
+        .and_then(|scope| {
+            let method = scope.methods.get(lower)?;
+            (method.visibility == Visibility::Private && method.declaring == scope.name)
+                .then_some(method)
+        })
         .or_else(|| class.methods.get(lower))
 }
 

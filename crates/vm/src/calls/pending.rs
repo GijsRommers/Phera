@@ -50,6 +50,13 @@ impl LinkedFunction {
             {
                 NamedTarget::Native(*id, entry.params.len().max(1) as u32)
             }
+            LinkedFunction::Other(Callee {
+                target: CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(query)),
+                argument_binding:
+                    crate::calls::callback_binding::ArgumentBinding::Caller
+                    | crate::calls::callback_binding::ArgumentBinding::Frameless,
+                ..
+            }) => NamedTarget::Class(*query),
             LinkedFunction::Other(_) => NamedTarget::Other,
             LinkedFunction::NamespaceFallback => NamedTarget::Unknown,
         }

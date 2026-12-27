@@ -1,7 +1,7 @@
 //! Operations on the live MySQL session, such as `$db->set_charset('utf8mb4')`.
 
 use phera_db_drivers::drivers::RowBuffer;
-use phera_db_drivers::drivers::mysql::identifier;
+use phera_db_drivers::drivers::mysql::{Charset, Outcome, identifier};
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, args};
 
 use super::query::failure;
@@ -29,6 +29,14 @@ pub async fn execute<const OP: usize>(
     arguments: &[Value],
     call: &str,
 ) -> NativeResult {
+    if OP == GET_CHARSET {
+        let charset = {
+            let state = handle.borrow();
+            state.ensure_open()?;
+            state.character_set
+        };
+        return charset_object(context, charset);
+    }
     let lease = match super::lease(context, &handle, call).await {
         Ok(lease) => lease,
         Err(answer) => return answer,
@@ -83,13 +91,6 @@ pub async fn execute<const OP: usize>(
                 AUTOCOMMIT => mysql.set_autocommit(enabled).await?,
                 PING => mysql.health().await?,
                 STAT => return mysql.server_info().await.map(Answer::Text),
-                GET_CHARSET => {
-                    let query = b"SELECT cs.CHARACTER_SET_NAME, c.COLLATION_NAME, \
-                        cs.MAXLEN, c.ID FROM information_schema.CHARACTER_SETS cs \
-                        JOIN information_schema.COLLATIONS c USING (CHARACTER_SET_NAME) \
-                        WHERE c.COLLATION_NAME = @@collation_connection";
-                    return mysql.query_native(query, false).await.map(Answer::Results);
-                }
                 _ => {
                     let sql = match OP {
                         KILL => format!("KILL CONNECTION {flags}"),
@@ -100,7 +101,7 @@ pub async fn execute<const OP: usize>(
                     return mysql
                         .query_native(sql.as_bytes(), false)
                         .await
-                        .map(Answer::Results);
+                        .map(Answer::Result);
                 }
             }
             Ok(Answer::Done)
@@ -112,7 +113,9 @@ pub async fn execute<const OP: usize>(
         Ok(Answer::Done) => {
             state.error = None;
             if OP == SET_CHARSET {
-                state.charset = Some(requested);
+                state.character_set = Charset::named(&requested);
+                let name = state.character_set.map(|charset| charset.name().into());
+                state.charset = name;
             }
             if let Some(statement) = noted {
                 state.session.record(statement.into_bytes());
@@ -120,17 +123,7 @@ pub async fn execute<const OP: usize>(
             Ok(Value::Bool(true))
         }
         Ok(Answer::Text(text)) => Ok(Value::from(text)),
-        Ok(Answer::Results(mut results)) => {
-            let Some(Ok(outcome)) = results.pop() else {
-                return Ok(Value::Bool(false));
-            };
-            if OP == GET_CHARSET {
-                let rows = outcome
-                    .rows
-                    .into_php()
-                    .map_err(|error| NativeError::error(error.detail))?;
-                return charset_object(context, &rows.values);
-            }
+        Ok(Answer::Result(outcome)) => {
             state.observe(&outcome);
             Ok(Value::Bool(true))
         }
@@ -160,20 +153,11 @@ pub(crate) async fn warnings(
         );
     }
     let fetched = run(&lease, |driver| {
-        Box::pin(async { driver.query_native(b"SHOW WARNINGS", false).await })
+        Box::pin(async { driver.query_native(b"SHOW WARNINGS", true).await })
     })
     .await;
     match fetched {
-        Ok(mut results) => {
-            let Some(Ok(outcome)) = results.pop() else {
-                return Ok(Value::Bool(false));
-            };
-            let rows = outcome
-                .rows
-                .into_php()
-                .map_err(|cause| NativeError::error(cause.detail))?;
-            warning(context, rows.values)
-        }
+        Ok(outcome) => warning(context, outcome.rows.values),
         Err(error) => failure(context, &mut handle.borrow_mut(), error, call),
     }
 }
@@ -197,9 +181,7 @@ pub(crate) fn deprecated_command(context: &mut dyn Context, call: &str, method: 
 enum Answer {
     Done,
     Text(String),
-    Results(
-        Vec<Result<phera_db_drivers::drivers::mysql::Outcome, phera_db_drivers::errors::DbError>>,
-    ),
+    Result(Outcome),
 }
 
 fn transaction(operation: usize, flags: i64, name: Option<&str>) -> String {
@@ -246,20 +228,22 @@ fn transaction(operation: usize, flags: i64, name: Option<&str>) -> String {
     format!("{command}{name}{chain}{release}")
 }
 
-fn charset_object(context: &mut dyn Context, rows: &RowBuffer) -> NativeResult {
-    let Some(row) = rows.get(0) else {
+/// PHP takes it from its own table too, and asks the server nothing.
+fn charset_object(context: &mut dyn Context, charset: Option<Charset>) -> NativeResult {
+    let Some(charset) = charset else {
         return Ok(Value::Null);
     };
+    let (min_length, max_length) = charset.bytes();
     let mut props = PhpArray::new();
     for (name, value) in [
-        ("charset", row.first().cloned().unwrap_or(Value::Null)),
-        ("collation", row.get(1).cloned().unwrap_or(Value::Null)),
+        ("charset", Value::from(charset.name())),
+        ("collation", Value::from(charset.collation())),
         ("dir", Value::from("")),
-        ("min_length", Value::Int(1)),
-        ("max_length", row.get(2).cloned().unwrap_or(Value::Null)),
-        ("number", row.get(3).cloned().unwrap_or(Value::Int(0))),
+        ("min_length", Value::Int(min_length.into())),
+        ("max_length", Value::Int(max_length.into())),
+        ("number", Value::Int(charset.number.into())),
         ("state", Value::Int(1)),
-        ("comment", Value::from("")),
+        ("comment", Value::from(charset.comment())),
     ] {
         props.insert(ArrayKey::str(name), value);
     }

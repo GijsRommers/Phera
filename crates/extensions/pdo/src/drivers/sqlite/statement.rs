@@ -173,7 +173,7 @@ pub fn take_rows(statement: &mut Statement) {
 /// and table names from the new program.
 fn describe(statement: &mut Statement, columns: Arc<[phera_sqlite::Column]>) {
     if statement.rows.columns.len() == columns.len() {
-        for column in &mut statement.rows.columns {
+        for column in Arc::make_mut(&mut statement.rows.columns) {
             if let Metadata::Sqlite(sqlite) = &mut column.metadata {
                 sqlite.columns = columns.clone();
             }

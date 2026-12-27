@@ -128,6 +128,27 @@ const CALLS: &[(&str, &str)] = &[
             }
         })()",
     ),
+    (
+        "error-of-a-statement-on-the-connection",
+        "(function () use ($db) {
+            $db->query('CREATE TEMPORARY TABLE stmt_error_probe (n INT PRIMARY KEY)');
+            $stmt = $db->prepare('INSERT INTO stmt_error_probe VALUES (1)');
+            $seen = [];
+            foreach ([1, 2, 3] as $i) {
+                try {
+                    $stmt->execute();
+                } catch (mysqli_sql_exception $e) {
+                    $seen[] = $e->getMessage();
+                }
+                $seen[] = [$stmt->errno, $db->errno, $db->sqlstate, $db->error, $db->error_list];
+                if ($i === 2) {
+                    $db->query('DELETE FROM stmt_error_probe');
+                }
+            }
+            $db->query('DROP TEMPORARY TABLE stmt_error_probe');
+            return $seen;
+        })()",
+    ),
     ("deprecated-init-before-arity", "$db->init(0)"),
     ("deprecated-ping-before-arity", "$db->ping(0)"),
     (
@@ -170,6 +191,41 @@ const CALLS: &[(&str, &str)] = &[
     ("default-report", "(new mysqli_driver())->report_mode"),
     ("host-info", "mysqli_get_host_info($db)"),
     ("charset", "$db->character_set_name()"),
+    ("charset-object", "(array) $db->get_charset()"),
+    (
+        "charset-of-the-greeting",
+        "(function () {
+            $db = new mysqli('127.0.0.1', 'phera', 'phera', 'mysqli_ext', 33069);
+            return [$db->character_set_name(), (array) $db->get_charset()];
+        })()",
+    ),
+    (
+        "every-charset",
+        "(function () use ($db) {
+            $all = [];
+            foreach (['big5', 'dec8', 'cp850', 'hp8', 'koi8r', 'latin1', 'latin2', 'swe7', 'ascii', 'ujis', 'sjis', 'hebrew',
+                'filename', 'tis620', 'euckr', 'koi8u', 'gb2312', 'greek', 'cp1250', 'gbk', 'latin5', 'armscii8', 'utf8', 'UTF8',
+                'utf8mb3', 'ucs2', 'cp866', 'keybcs2', 'macce', 'macroman', 'cp852', 'latin7', 'cp1256', 'cp1257', 'binary',
+                'eucjpms', 'cp1251', 'utf16', 'utf16le', 'geostd8', 'cp932', 'gb18030', 'utf32', 'none', '', 'a b', 'utf8mb4'] as $name) {
+                try {
+                    $set = $db->set_charset($name);
+                } catch (mysqli_sql_exception $e) {
+                    $set = [$e->getCode(), $e->getSqlState(), $e->getMessage()];
+                }
+                $all[$name] = [$set, $db->errno, $db->error, $db->character_set_name(), (array) mysqli_get_charset($db)];
+            }
+            return $all;
+        })()",
+    ),
+    (
+        "charset-after-set-names",
+        "(function () use ($db) {
+            $db->query('SET NAMES latin1');
+            $charset = $db->get_charset();
+            $db->query('SET NAMES utf8mb4');
+            return [$charset->charset, $db->character_set_name()];
+        })()",
+    ),
     ("sqlstate", "mysqli_sqlstate($db)"),
     ("error-list", "$db->error_list"),
     ("procedural-column", "mysqli_fetch_column(rows($db), 1)"),
@@ -211,6 +267,17 @@ const CALLS: &[(&str, &str)] = &[
                 }
             }
             return $all;
+        })()"#,
+    ),
+    (
+        "numbers-with-zeros-in-front",
+        r#"(function () use ($db) {
+            $db->query('CREATE TEMPORARY TABLE zeros (a INT(6) ZEROFILL, b TINYINT(2) ZEROFILL, c YEAR, d FLOAT(8,2) ZEROFILL)');
+            $db->query('INSERT INTO zeros VALUES (42, 255, 2024, 1.5), (NULL, 0, 0, 0)');
+            $statement = $db->prepare('SELECT * FROM zeros');
+            $statement->execute();
+            $prepared = $statement->get_result()->fetch_all();
+            return [$db->query('SELECT * FROM zeros')->fetch_all(), $prepared];
         })()"#,
     ),
     ("empty-query", "mysqli_query($db, '')"),
@@ -360,4 +427,314 @@ fn compare(comparison: &Comparison, script: &str, labels: &[String]) {
     oracle::compare("mysqli", labels, &lines(&php.stdout), &lines(&phera.stdout));
     assert!(php.status.success() && phera.status.success());
     assert_eq!(php.stderr, phera.stderr);
+}
+
+/// The `mysqli_*` functions, objects and `foreach` over rows that are in
+/// memory, and over rows that still have to come. Each case runs three times
+/// from the same place in the script, since the second call of a built-in
+/// goes through what the first one remembered.
+#[test]
+fn fetched_rows_match_php() {
+    let Some(comparison) = Comparison::from_environment("mysqli-fetched-rows") else {
+        return;
+    };
+    let mut script = format!("<?php\n{}{SETUP}{ROWS_SETUP}\n", oracle::PHP_PREAMBLE);
+    let mut labels = Vec::new();
+    for (label, body) in ROWS {
+        add(
+            &mut script,
+            &mut labels,
+            label,
+            &format!(
+                "(function () use ($db) {{ $all = []; foreach ([1, 2, 3] as $round) {{
+                    $all[] = (function () use ($db, $round) {{ {body} }})(); }} return $all; }})()"
+            ),
+        );
+    }
+    compare(&comparison, &script, &labels);
+}
+
+const ROWS_SETUP: &str = r#"
+function some($db, $mode = MYSQLI_STORE_RESULT) {
+    return $db->query("SELECT 1 AS id, 'one' AS name, NULL AS n UNION ALL SELECT 2, '', 'x' UNION ALL SELECT 3, 'three', 'y'", $mode);
+}
+function tried($f) { try { return $f(); } catch (Throwable $e) { return get_class($e) . ': ' . $e->getMessage(); } }
+class Row { public $id; public ?string $name = 'before'; public $extra = 'own'; }
+class Seen { public static $log = []; public $id; function __destruct() { self::$log[] = $this->id; } }
+class Guarded { private $id = 'private'; protected $name; public $n = 'n'; public function __set($name, $value) { throw new Exception($name); } }
+"#;
+
+const ROWS: &[(&str, &str)] = &[
+    (
+        "fetch-assoc",
+        "$r = some($db); $out = []; while ($row = mysqli_fetch_assoc($r)) { $out[] = $row; } $out[] = mysqli_fetch_assoc($r); return $out;",
+    ),
+    (
+        "fetch-row",
+        "$r = some($db); $out = []; while ($row = mysqli_fetch_row($r)) { $out[] = $row; } $out[] = mysqli_fetch_row($r); return $out;",
+    ),
+    (
+        "fetch-array",
+        "$r = some($db); return [mysqli_fetch_array($r), mysqli_fetch_array($r, MYSQLI_NUM), mysqli_fetch_array($r, MYSQLI_ASSOC), mysqli_fetch_array($r)];",
+    ),
+    (
+        "fetch-array-wrong-mode",
+        "$r = some($db); return [tried(fn() => mysqli_fetch_array($r, 9)), tried(fn() => mysqli_fetch_all($r, 0)), mysqli_fetch_row($r)];",
+    ),
+    (
+        "fetch-all",
+        "return [mysqli_fetch_all(some($db)), mysqli_fetch_all(some($db), MYSQLI_ASSOC), mysqli_fetch_all(some($db), MYSQLI_BOTH)];",
+    ),
+    (
+        "fetch-all-the-rest",
+        "$r = some($db); mysqli_fetch_row($r); return [mysqli_fetch_all($r), mysqli_fetch_all($r), mysqli_fetch_row($r)];",
+    ),
+    (
+        "fetch-column",
+        "$r = some($db); return [mysqli_fetch_column($r), mysqli_fetch_column($r, 1), mysqli_fetch_column($r, 2), mysqli_fetch_column($r)];",
+    ),
+    (
+        "fetch-column-outside",
+        "$r = some($db); return [tried(fn() => mysqli_fetch_column($r, 3)), tried(fn() => mysqli_fetch_column($r, -1)), mysqli_fetch_column($r)];",
+    ),
+    (
+        "fetch-by-name",
+        "$r = some($db); return [('mysqli_fetch_assoc')($r), call_user_func('mysqli_fetch_row', $r), call_user_func_array('mysqli_fetch_array', [$r, MYSQLI_NUM])];",
+    ),
+    (
+        "fetch-named",
+        "$r = some($db); return [mysqli_fetch_array(mode: MYSQLI_NUM, result: $r), mysqli_fetch_column(column: 1, result: $r), mysqli_fetch_assoc(...[$r])];",
+    ),
+    (
+        "fetch-converted",
+        "$r = some($db); return [mysqli_fetch_column($r, '1'), mysqli_fetch_array($r, '1'), tried(fn() => mysqli_fetch_column($r, 'x'))];",
+    ),
+    (
+        "fetch-by-reference",
+        "$r = some($db); $same = &$r; return [mysqli_fetch_assoc($same), mysqli_fetch_assoc($r)];",
+    ),
+    (
+        "fetch-wrong-object",
+        "return [tried(fn() => mysqli_fetch_assoc($db)), tried(fn() => mysqli_fetch_object(new stdClass)), tried(fn() => mysqli_fetch_row(null)), tried(fn() => mysqli_fetch_all('x'))];",
+    ),
+    (
+        "fetch-too-many",
+        "$r = some($db); return [tried(fn() => mysqli_fetch_assoc($r, 1)), tried(fn() => mysqli_fetch_assoc()), tried(fn() => mysqli_fetch_object($r, 'Row', [], 1)), mysqli_fetch_row($r)];",
+    ),
+    (
+        "fetch-after-free",
+        "$r = some($db); $free = mysqli_free_result($r); return [$free, tried(fn() => mysqli_fetch_assoc($r)), tried(fn() => mysqli_fetch_object($r)), tried(fn() => $r->fetch_object()), tried(fn() => mysqli_fetch_all($r)), tried(fn() => mysqli_free_result($r)), tried(fn() => mysqli_num_rows($r))];",
+    ),
+    (
+        "fetch-after-seek",
+        "$r = some($db); mysqli_fetch_all($r); $s = [mysqli_data_seek($r, 1), mysqli_fetch_assoc($r), mysqli_data_seek($r, 3), mysqli_fetch_assoc($r), tried(fn() => mysqli_data_seek($r, -1))]; return $s;",
+    ),
+    (
+        "lengths",
+        "$r = some($db); $out = [mysqli_fetch_lengths($r)]; while (mysqli_fetch_object($r)) { $out[] = mysqli_fetch_lengths($r); } $out[] = $r->lengths; return $out;",
+    ),
+    (
+        "counts",
+        "$r = some($db); mysqli_fetch_row($r); return [mysqli_num_rows($r), mysqli_num_fields($r), mysqli_field_count($db), mysqli_affected_rows($db), mysqli_errno($db)];",
+    ),
+    (
+        "unbuffered-functions",
+        "$r = some($db, MYSQLI_USE_RESULT); $out = [mysqli_fetch_assoc($r), mysqli_fetch_object($r), mysqli_fetch_row($r), mysqli_fetch_row($r)]; mysqli_free_result($r); return $out;",
+    ),
+    (
+        "unbuffered-all",
+        "$r = some($db, MYSQLI_USE_RESULT); $out = mysqli_fetch_all($r, MYSQLI_ASSOC); return $out;",
+    ),
+    (
+        "unbuffered-half",
+        "$r = some($db, MYSQLI_USE_RESULT); $out = [mysqli_fetch_column($r, 1), $r->fetch_object()]; mysqli_free_result($r); return [$out, some($db)->fetch_row()];",
+    ),
+    (
+        "prepared",
+        "$s = mysqli_prepare($db, 'SELECT ? AS a, ? AS b'); $a = $round; $b = 'text'; mysqli_stmt_bind_param($s, 'is', $a, $b); $out = [mysqli_stmt_execute($s)]; $r = mysqli_stmt_get_result($s); $out[] = mysqli_fetch_assoc($r); $out[] = mysqli_fetch_assoc($r); return $out;",
+    ),
+    (
+        "prepared-objects",
+        "$r = $db->execute_query('SELECT ? AS a, 1.5e0 AS f, ? AS b', [$round, 'text']); return [mysqli_fetch_object($r), $r->fetch_object()];",
+    ),
+    (
+        "object",
+        "$r = some($db); $out = []; while ($o = mysqli_fetch_object($r)) { $out[] = $o; } $out[] = $r->fetch_object(); return [$out, $out[0] == $out[1], $out[0] === $out[0]];",
+    ),
+    (
+        "object-method",
+        "$r = some($db); $out = []; while ($o = $r->fetch_object()) { $o->added = $o->id; unset($o->n); $out[] = $o; } return $out;",
+    ),
+    (
+        "object-plain-class",
+        "$r = some($db); return [$r->fetch_object('stdClass'), $r->fetch_object('stdClass', []), tried(fn() => $r->fetch_object('stdClass', [1]))];",
+    ),
+    (
+        "object-class",
+        "$r = some($db); return [print_r($r->fetch_object('Row'), true), print_r(mysqli_fetch_object($r, 'Row'), true), print_r(mysqli_fetch_object($r, class: 'Row'), true)];",
+    ),
+    (
+        "object-guarded",
+        "$r = some($db); return print_r($r->fetch_object('Guarded'), true);",
+    ),
+    (
+        "object-unknown-class",
+        "$r = some($db); return [tried(fn() => $r->fetch_object('Missing')), tried(fn() => mysqli_fetch_object($r, 'Countable')), $r->fetch_row()];",
+    ),
+    (
+        "object-same-names",
+        "return [print_r(odd($db)->fetch_object(), true), print_r(mysqli_fetch_object(odd($db)), true), var_export((array) odd($db)->fetch_object(), true)];",
+    ),
+    (
+        "object-number-names",
+        "$o = odd($db)->fetch_object(); $o->{'7'} = 'new'; $o->{'-3'}++; $out = []; foreach ($o as $k => $v) { $out[] = [$k, $v]; } return $out;",
+    ),
+    (
+        "object-empty-name",
+        "return [tried(fn() => print_r($db->query(\"SELECT 1 AS ` a`, 2 AS `b c`\")->fetch_object(), true)), get_object_vars($db->query('SELECT 1')->fetch_object())];",
+    ),
+    (
+        "object-released",
+        "Seen::$log = []; $r = some($db); while ($o = mysqli_fetch_object($r, 'Seen')) { Seen::$log[] = 'got ' . $o->id; } return Seen::$log;",
+    ),
+    (
+        "each",
+        "$out = []; foreach (some($db) as $k => $row) { $out[] = [$k, $row]; } return $out;",
+    ),
+    (
+        "each-without-key",
+        "$out = []; foreach (some($db) as $row) { $row['id'] .= '!'; $out[] = $row; } return $out;",
+    ),
+    (
+        "each-destructured",
+        "$out = []; foreach (some($db) as ['name' => $name, 'id' => $id]) { $out[] = \"$id$name\"; } return $out;",
+    ),
+    (
+        "each-again",
+        "$r = some($db); $out = []; foreach ([1, 2] as $_) { foreach ($r as $k => $row) { $out[] = $k . $row['id']; } } return $out;",
+    ),
+    (
+        "each-stopped",
+        "$r = some($db); foreach ($r as $k => $row) { if ($k == 1) { break; } } $out = [$row, $r->fetch_assoc(), $r->fetch_assoc()]; foreach ($r as $k => $row) { $out[] = [$k, $row['id']]; } return $out;",
+    ),
+    (
+        "each-after-a-row",
+        "$r = some($db); $r->fetch_row(); $out = []; foreach ($r as $k => $row) { $out[] = [$k, $row['id']]; } return $out;",
+    ),
+    (
+        "each-with-fetch-inside",
+        "$r = some($db); $out = []; foreach ($r as $k => $row) { $out[] = [$k, $row['id'], $r->fetch_row()]; } return $out;",
+    ),
+    (
+        "each-with-seek-inside",
+        "$r = some($db); $out = []; foreach ($r as $k => $row) { $out[] = [$k, $row['id']]; if (count($out) < 5) { $r->data_seek(0); } } return $out;",
+    ),
+    (
+        "each-freed-inside",
+        "$r = some($db); $out = []; $out[] = tried(function () use ($r, &$out) { foreach ($r as $k => $row) { $out[] = [$k, $row['id']]; $r->free(); } }); return $out;",
+    ),
+    (
+        "each-nested",
+        "$r = some($db); $out = []; foreach ($r as $a) { foreach ($r as $b) { $out[] = $a['id'] . $b['id']; } } return $out;",
+    ),
+    (
+        "each-lengths-inside",
+        "$r = some($db); $out = []; foreach ($r as $row) { $out[] = [$r->lengths, $r->current_field]; } return $out;",
+    ),
+    (
+        "each-unbuffered",
+        "$r = some($db, MYSQLI_USE_RESULT); $out = []; foreach ($r as $k => $row) { $out[] = [$k, $row]; } $out[] = $r->num_rows; $r->free(); return $out;",
+    ),
+    (
+        "each-unbuffered-stopped",
+        "$r = some($db, MYSQLI_USE_RESULT); foreach ($r as $row) { break; } $out = [$row, $r->fetch_row(), $r->fetch_row(), $r->fetch_row()]; $r->free(); return $out;",
+    ),
+    (
+        "each-unbuffered-again",
+        "$r = some($db, MYSQLI_USE_RESULT); $out = []; foreach ($r as $row) { $out[] = $row['id']; } $out[] = tried(function () use ($r) { foreach ($r as $row) { return $row; } return 'nothing'; }); $r->free(); return $out;",
+    ),
+    (
+        "each-unbuffered-all-first",
+        "$r = some($db, MYSQLI_USE_RESULT); $out = [count($r->fetch_all())]; foreach ($r as $row) { $out[] = $row; } $r->free(); return $out;",
+    ),
+    (
+        "each-unbuffered-rows-first",
+        "$r = some($db, MYSQLI_USE_RESULT); $r->fetch_row(); $r->fetch_row(); $r->fetch_row(); foreach ($r as $row) { return $row; } foreach ($r as $row) { return $row; } $r->free(); return 'end';",
+    ),
+    (
+        "object-abstract-class",
+        "$r = some($db); return [tried(fn() => $r->fetch_object('FilterIterator')), tried(fn() => $r->fetch_object('Closure')), $r->fetch_row()];",
+    ),
+    (
+        "each-empty",
+        "$out = []; foreach ($db->query('SELECT 1 WHERE 1 = 0') as $row) { $out[] = $row; } return $out;",
+    ),
+    (
+        "each-number-names",
+        "foreach (odd($db) as $row) { return var_export($row, true); }",
+    ),
+    (
+        "each-through-generator",
+        "return iterator_to_array((function () use ($db) { yield from some($db); yield 'last'; })(), false);",
+    ),
+    (
+        "to-array",
+        "$r = some($db); return [iterator_to_array($r), iterator_count($r), iterator_to_array($r, false)];",
+    ),
+    (
+        "iterator",
+        "$i = some($db)->getIterator(); $out = [get_class($i)]; $i->rewind(); while ($i->valid()) { $out[] = [$i->key(), $i->current(), $i->current()]; $i->next(); } $out[] = $i->current(); return $out;",
+    ),
+    (
+        "iterator-in-a-loop",
+        "$i = some($db)->getIterator(); $out = []; foreach ($i as $k => $row) { $out[] = [$k, $row['id'], $i->key(), $i->current()]; } return $out;",
+    ),
+    (
+        "iterator-stopped",
+        "$i = some($db)->getIterator(); foreach ($i as $k => $row) { if ($k == 1) { break; } } $out = [$i->current(), $i->key(), $i->valid()]; $i->next(); $out[] = $i->current(); $out[] = tried(function () use ($i) { foreach ($i as $row) { return $row; } }); return $out;",
+    ),
+    (
+        "iterator-wrapped",
+        "$i = new IteratorIterator(some($db)); $out = []; foreach ($i as $k => $row) { $out[] = [$k, $row['id'], $i->current()]; } foreach (new LimitIterator($i, 1, 1) as $k => $row) { $out[] = [$k, $row]; } return $out;",
+    ),
+    (
+        "procedural-connection",
+        "$out = [mysqli_ping($db), mysqli_real_escape_string($db, \"a'b\"), mysqli_character_set_name($db)]; mysqli_query($db, 'SET @v = 5'); $r = mysqli_query($db, 'SELECT @v AS v'); $out[] = mysqli_fetch_all($r, MYSQLI_ASSOC); return $out;",
+    ),
+];
+
+/// Classes with `__set()` or property hooks, which run while a row becomes
+/// an object. The same classes as `sqlite_78_columns_through_set.php`.
+#[test]
+fn columns_through_set_match_php() {
+    let Some(comparison) = Comparison::from_environment("mysqli-columns-through-set") else {
+        return;
+    };
+    let shared = include_str!("../../pdo/tests/scripts/sqlite_78_columns_through_set.php");
+    let classes = shared
+        .lines()
+        .filter(|line| line.contains("class ") && line.ends_with('}'));
+    let classes: Vec<_> = classes.filter(|line| !line.contains("PDO::")).collect();
+    let mut script = format!(
+        "<?php\n{}{SETUP}{ROWS_SETUP}\nfunction say($text) {{ echo $text, ';'; }}\n{}\n",
+        oracle::PHP_PREAMBLE,
+        classes.join("\n"),
+    );
+    script.push_str(
+        "function filled($r, $class) { ob_start(); try { print_r($r->fetch_object($class)); print_r($r->fetch_object($class)); }
+            catch (Throwable $e) { echo get_class($e), preg_replace('/, called in .*/', '', $e->getMessage()); }
+            return [ob_get_clean(), $r->fetch_row()]; }\n",
+    );
+    let mut labels = Vec::new();
+    for class in classes.iter().filter(|line| line.starts_with("class ")) {
+        let name = class.split(' ').nth(1).expect("class name");
+        add(
+            &mut script,
+            &mut labels,
+            name,
+            &format!("filled(some($db), '{name}')"),
+        );
+    }
+    assert!(labels.len() > 20);
+    compare(&comparison, &script, &labels);
 }

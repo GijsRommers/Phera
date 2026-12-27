@@ -3,6 +3,7 @@
 //! normal frame entry, including coercions, diagnostics and exception traces.
 
 use super::execution_loop::Machine;
+use super::method_steps::MethodStep;
 use crate::classes::Class;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::unit_caches::{
@@ -135,9 +136,30 @@ fn integer_write(
 
 impl Expr {
     /// Called only for a visible, non-static PHP method with a plain signature.
+    pub(crate) fn resolve(
+        table: &CodeTable,
+        classes: &crate::classes::ClassTable,
+        function: FunctionIndex,
+        site: &MethodSite,
+        class: &Class,
+    ) -> Option<Expr> {
+        if let Some(step) = MethodStep::of(table, classes, function, site, class) {
+            return Some(if step.takes_integers(table, function) {
+                if step.is_of_property() {
+                    Expr::PropertyStep(step)
+                } else {
+                    Expr::IntegerStep(step)
+                }
+            } else {
+                Expr::Step(step)
+            });
+        }
+        Self::resolve_shape(table, classes, function, site, class)
+    }
+
     #[cold]
     #[inline(never)]
-    pub(crate) fn resolve(
+    fn resolve_shape(
         table: &CodeTable,
         classes: &crate::classes::ClassTable,
         function: FunctionIndex,
@@ -237,15 +259,6 @@ impl Expr {
             };
             return Some(Expr::Forward { target, plan });
         }
-        if matches!(
-            code.first(),
-            Some(I::Move { .. } | I::AssignPathFromLocal { .. })
-        ) {
-            if site.arguments != 1 || !plain_signature(table, function) {
-                return None;
-            }
-            return integer_write(table, classes, function, class).map(Expr::Write);
-        }
         if !matches!(
             code.first()?,
             I::FetchProp { .. }
@@ -265,53 +278,6 @@ impl Expr {
         }
         let slot = |id| property_slot(table, classes, function, class, id);
         match code {
-            [
-                I::FetchProp {
-                    dst: source,
-                    path,
-                    mode: FetchMode::Read,
-                    is_this: true,
-                    ..
-                },
-                I::BinaryInt { op, dst, lhs, rhs },
-                I::Return { src },
-                I::ReturnNull,
-            ] if source == lhs
-                && src == dst
-                && facts
-                    .return_mask
-                    .is_none_or(|m| m.intersects(TypeMask::INT))
-                && matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply) =>
-            {
-                Some(Expr::IntegerProperty {
-                    slot: slot(*path)?,
-                    op: *op,
-                    rhs: *rhs,
-                })
-            }
-            [
-                I::FetchProp {
-                    dst: a,
-                    path: first,
-                    mode: FetchMode::Read,
-                    is_this: true,
-                    ..
-                },
-                I::FetchProp {
-                    dst: b,
-                    path: second,
-                    mode: FetchMode::Read,
-                    is_this: true,
-                    ..
-                },
-                I::Binary { op, dst, lhs, rhs },
-                I::Return { src },
-                I::ReturnNull,
-            ] if a != b && a == lhs && b == rhs && dst == src => Some(Expr::Properties {
-                left: slot(*first)?,
-                right: slot(*second)?,
-                op: *op,
-            }),
             [
                 I::FetchClassName { dst: target, class },
                 I::FetchClassConstant {
@@ -367,7 +333,7 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn method_expression(
         &self,
-        object: &Object,
+        object: &std::rc::Rc<Object>,
         function: FunctionIndex,
         expression: Expr,
         base: usize,
@@ -376,6 +342,17 @@ impl Machine<'_> {
     ) -> Option<Value> {
         if self.classes.has_lazy_objects && object.lazy().is_some() {
             return None;
+        }
+        match expression {
+            Expr::IntegerStep(step) | Expr::PropertyStep(step) => {
+                let lent = arguments.get(site.argument_range())?;
+                return self.integer_step(object, function, step, base, lent);
+            }
+            Expr::Step(step) => {
+                let lent = arguments.get(site.argument_range())?;
+                return self.method_step(object, function, step, base, lent);
+            }
+            _ => {}
         }
         let facts = self.code.facts(function);
         let unary = |op, input: TypeMask| {
@@ -387,19 +364,6 @@ impl Machine<'_> {
             crate::builtin_calls::builtin_value(op, value)
         };
         match expression {
-            Expr::Properties { left, right, op } => {
-                let read = |slot: u16| match object.read_slot_fast(usize::from(slot)) {
-                    SlotRead::Int(n) => Some(Value::Int(n)),
-                    SlotRead::Float(f) => Some(Value::Float(f)),
-                    _ => None,
-                };
-                super::fast_leaf::evaluate_binary(
-                    op,
-                    facts.return_mask,
-                    &read(left)?,
-                    &read(right)?,
-                )
-            }
             Expr::Constant(key) => {
                 let called = self.classes.borrow_for_object(object)?;
                 let value = self.read_linked_constant(facts.class(), called, key)?;
@@ -414,16 +378,10 @@ impl Machine<'_> {
                 };
                 a.is_empty().then_some(Value::Null)
             })?,
-            Expr::IntegerProperty { slot, op, rhs } => {
-                let SlotRead::Int(n) = object.read_slot_fast(usize::from(slot)) else {
-                    return None;
-                };
-                crate::fast::integer_arithmetic(op, n, i64::from(rhs)).map(Value::Int)
-            }
+            Expr::Step(_) | Expr::IntegerStep(_) | Expr::PropertyStep(_) => None,
             Expr::Integers(plan) => {
                 self.integer_expression(function, plan, base, arguments.get(site.argument_range())?)
             }
-            Expr::Write(write) => self.write_integer(object, write, base, site, arguments),
             Expr::Unary { op, input } => {
                 let value = unary(op, input)?;
                 facts
@@ -795,7 +753,7 @@ impl SiteRecord {
     /// current lookup result and change only how that target is entered.
     #[cold]
     #[inline(never)]
-    pub(super) fn use_frame(
+    pub(crate) fn use_frame(
         code: &CodeTable,
         primary: &std::cell::Cell<Self>,
         function: FunctionIndex,

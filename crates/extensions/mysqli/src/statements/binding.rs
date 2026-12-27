@@ -1,12 +1,12 @@
 //! `$stmt->bind_param('is', $id, $name)` reads references on each execute.
 
-use mysql_async::Value as Parameter;
 use phera_extension_api::{
     Context, NativeError, NativeResult, PhpArray, Value, args,
     value::{to_float, to_int, to_php_string},
 };
 
 use super::{Reference, State};
+use phera_db_drivers::drivers::mysql::values::Parameter;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -29,7 +29,7 @@ pub fn bind(state: &mut State, arguments: &[Value], call: &str, arg: usize) -> N
             "The number of elements in the type definition string must match the number of bind variables",
         ));
     }
-    if types.len() != usize::from(state.statement()?.num_params()) {
+    if types.len() != state.statement()?.num_params() {
         return Err(NativeError::argument_count_error(
             "The number of variables must match the number of parameters in the prepared statement",
         ));
@@ -78,7 +78,7 @@ pub fn sources(
     list: Option<&PhpArray>,
     call: &str,
 ) -> Result<Vec<Source>, NativeError> {
-    let count = usize::from(state.statement()?.num_params());
+    let count = state.statement()?.num_params();
     if let Some(list) = list {
         let arg = if call.ends_with("execute_query") {
             if call.contains("::") { 2 } else { 3 }
@@ -125,9 +125,9 @@ pub async fn convert(
     let mut parameters = Vec::with_capacity(sources.len());
     for source in &sources {
         parameters.push(match source {
-            Source::Value(_, Value::Null) => Parameter::NULL,
+            Source::Value(_, Value::Null) => Parameter::Null,
             Source::Value(Kind::Integer, value) => integer(context, value)?,
-            _ => Parameter::NULL,
+            _ => Parameter::Null,
         });
     }
     for (parameter, source) in parameters.iter_mut().zip(sources) {

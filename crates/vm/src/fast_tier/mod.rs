@@ -11,9 +11,11 @@
 pub(crate) mod dynamic_calls;
 pub(crate) mod exec;
 pub(crate) mod foreach;
+mod inline;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
 pub(crate) mod lower;
+pub(crate) mod named_calls;
 pub(crate) mod oop;
 pub(crate) mod scalar_loop;
 pub(crate) mod stack;
@@ -252,7 +254,8 @@ pub(crate) enum LeafBody {
 /// A static call by name, or a call of a value (`$next($request)`), whose
 /// arguments the loop can work out in its own frame: its `InitStaticCall` or
 /// `InitDynamicCall` up to its `Call` are one [`Op::CallStatic`] or
-/// [`Op::CallDynamic`].
+/// [`Op::CallDynamic`]. A call of a function by name (`named_calls`) is an
+/// [`Op::CallFast`], and has only the two positions here.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StaticCall {
     /// The bytecode IP of the instruction that finds the callee.
@@ -320,7 +323,8 @@ pub(crate) struct FastFunction {
     pub(crate) optional: u8,
     /// How many tags from its base on have to be empty when it starts, other
     /// than those of its arguments: its registers and, above those, the ones
-    /// in which it puts arguments for a static call.
+    /// in which it puts arguments for a static call, and those of the functions
+    /// that were put into it.
     pub(crate) clean: u16,
     /// The first function of the file it is in: `TAG_CONST` counts the
     /// literals of one file.
@@ -330,6 +334,8 @@ pub(crate) struct FastFunction {
     /// `static_calls`.
     pub(crate) argument_registers: Box<[u8]>,
     pub(crate) static_calls: Box<[StaticCall]>,
+    /// For how long it is right about the functions it calls by name.
+    pub(crate) bound_names: named_calls::BoundNames,
 }
 
 impl FastFunction {

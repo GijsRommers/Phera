@@ -10,10 +10,10 @@
 use std::mem::take;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use mysql_async::prelude::Queryable;
-use mysql_async::{Column, Value};
-
-use super::{Mysql, TextFacts, error};
+use super::columns::{Columns, is_number};
+use super::values::Parameter;
+use super::wire::Server;
+use super::{Mysql, TextFacts};
 use crate::errors::DbError;
 
 /// The server statements a connection keeps without a PHP statement.
@@ -34,27 +34,18 @@ enum Kind {
     /// Any other text for a number, never the same as another.
     OddText,
     Int,
-    UInt,
-    Float,
     Double,
-    Time,
 }
 
 impl Kind {
-    fn new(value: &Value, parameter: Option<&Column>) -> Self {
+    /// For a value of a parameter that the server gave the type `parameter`.
+    fn new<B: AsRef<[u8]>>(value: &Parameter<B>, parameter: u8) -> Self {
         match value {
-            Value::NULL => Self::Null,
-            Value::Bytes(text)
-                if parameter.is_some_and(|column| column.column_type().is_numeric_type()) =>
-            {
-                Self::number(text)
-            }
-            Value::Bytes(_) => Self::Bytes,
-            Value::Int(_) => Self::Int,
-            Value::UInt(_) => Self::UInt,
-            Value::Float(_) => Self::Float,
-            Value::Double(_) => Self::Double,
-            Value::Date(..) | Value::Time(..) => Self::Time,
+            Parameter::Null => Self::Null,
+            Parameter::Bytes(text) if is_number(parameter) => Self::number(text.as_ref()),
+            Parameter::Bytes(_) => Self::Bytes,
+            Parameter::Int(_) => Self::Int,
+            Parameter::Double(_) => Self::Double,
         }
     }
 
@@ -91,7 +82,7 @@ pub(super) struct Shelf {
     /// The one that was given back last is at the end.
     idle: Vec<Kept>,
     /// Closed on the server before the next `prepare()`.
-    closing: Vec<mysql_async::Statement>,
+    closing: Vec<u32>,
     /// PHP statements that got a server statement with a past and may not have
     /// run yet; see [`Mysql::change_reading`].
     reused: Vec<Weak<Owned>>,
@@ -110,7 +101,9 @@ struct Kept {
     sql: Arc<[u8]>,
     /// See [`TextFacts::keeps_reading`].
     keeps_reading: bool,
-    server: mysql_async::Statement,
+    server: Server,
+    /// The columns of its last result.
+    seen: Columns,
     /// The types of the parameters it ran with; `None` if it never ran.
     types: Option<Types>,
 }
@@ -139,21 +132,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Kept {
-    fn kinds<'a>(&'a self, values: &'a [Value]) -> impl Iterator<Item = Kind> + 'a {
-        let parameters = self.server.params();
-        let kind = |(i, value)| Kind::new(value, parameters.get(i));
-        values.iter().enumerate().map(kind)
+    fn kinds<'a, B: AsRef<[u8]>>(
+        &'a self,
+        values: &'a [Parameter<B>],
+    ) -> impl Iterator<Item = Kind> + 'a {
+        let values = values.iter().zip(self.server.parameters.iter());
+        values.map(|(value, &parameter)| Kind::new(value, parameter))
     }
 
     /// Whether a new statement would answer these values in the same way.
-    fn fits(&self, values: &[Value]) -> bool {
+    fn fits<B: AsRef<[u8]>>(&self, values: &[Parameter<B>]) -> bool {
         self.allows(self.types.as_deref(), values)
     }
 
     /// Whether a statement that ran with `types` is as good as a new one.
-    fn allows(&self, types: Option<&[Kind]>, values: &[Value]) -> bool {
+    fn allows<B: AsRef<[u8]>>(&self, types: Option<&[Kind]>, values: &[Parameter<B>]) -> bool {
         // MySQL forgets a NULL, but its type shows in the columns of a result.
-        let any = self.server.num_columns() == 0;
+        let any = self.server.columns.is_empty();
         types.is_none_or(|types| {
             types.iter().zip(self.kinds(values)).all(|(&old, new)| {
                 old == new && new != Kind::OddText
@@ -177,25 +172,24 @@ fn note(types: &mut Option<Types>, new: &[Kind]) {
 }
 
 impl Shelf {
-    fn take(&mut self, sql: &[u8], values: Option<&[Value]>) -> Option<Kept> {
-        let index = self
-            .idle
-            .iter()
-            .rposition(|kept| *kept.sql == *sql && values.is_none_or(|values| kept.fits(values)))?;
+    /// The last one with this SQL that `fits`.
+    fn take(&mut self, sql: &[u8], fits: impl Fn(&Kept) -> bool) -> Option<Kept> {
+        let mut idle = self.idle.iter();
+        let index = idle.rposition(|kept| *kept.sql == *sql && fits(kept))?;
         Some(self.idle.remove(index))
     }
 
     fn put(&mut self, kept: Kept) {
         self.idle.push(kept);
         if self.idle.len() > IDLE {
-            self.closing.push(self.idle.remove(0).server);
+            self.closing.push(self.idle.remove(0).server.id);
         }
     }
 
     /// The session reads SQL in another way from now on.
     fn forget(&mut self) {
         self.now.reading = self.now.reading.wrapping_add(1);
-        let idle = self.idle.drain(..).map(|kept| kept.server);
+        let idle = self.idle.drain(..).map(|kept| kept.server.id);
         self.closing.extend(idle);
     }
 
@@ -233,15 +227,20 @@ impl Statement {
     }
 
     pub fn id(&self) -> u32 {
-        lock(&self.0.held).kept.server.id()
+        lock(&self.0.held).kept.server.id
     }
 
-    pub fn num_params(&self) -> u16 {
-        lock(&self.0.held).kept.server.num_params()
+    pub fn num_params(&self) -> usize {
+        lock(&self.0.held).kept.server.parameters.len()
     }
 
-    pub fn columns(&self) -> Arc<[Column]> {
-        lock(&self.0.held).kept.server.columns()
+    pub fn columns(&self) -> Columns {
+        lock(&self.0.held).kept.server.columns.clone()
+    }
+
+    /// The next result most likely has the columns of this one.
+    pub(super) fn saw(&self, columns: &Columns) {
+        lock(&self.0.held).kept.seen = columns.clone();
     }
 }
 
@@ -255,14 +254,14 @@ impl Drop for Owned {
         if held.prepared.session != shelf.now.session {
             return;
         }
-        let server = held.kept.server.clone();
         if held.mixed || held.prepared != shelf.now {
-            shelf.closing.push(server);
+            shelf.closing.push(held.kept.server.id);
         } else {
             shelf.put(Kept {
                 sql: held.kept.sql.clone(),
                 keeps_reading: held.kept.keeps_reading,
-                server,
+                server: take(&mut held.kept.server),
+                seen: take(&mut held.kept.seen),
                 types: take(&mut held.kept.types),
             });
         }
@@ -299,14 +298,14 @@ impl Mysql {
             // Without a new one it keeps what it has.
             if let Ok(kept) = self.prepare_on_server(sql).await {
                 let other = std::mem::replace(&mut lock(&owned.held).kept, kept);
-                self.shelf().closing.push(other.server);
+                self.shelf().closing.push(other.server.id);
             }
         }
         self.shelf().forget();
     }
 
     pub(super) async fn prepare_statement(&mut self, sql: &[u8]) -> Result<Statement, DbError> {
-        let kept = self.shelf().take(sql, None);
+        let kept = self.shelf().take(sql, |_| true);
         let kept = match kept {
             Some(kept) => kept,
             None => self.prepare_on_server(sql.into()).await?,
@@ -316,32 +315,33 @@ impl Mysql {
 
     async fn prepare_on_server(&mut self, sql: Arc<[u8]>) -> Result<Kept, DbError> {
         let closing = take(&mut self.shelf().closing);
-        let connection = self.connection()?;
-        for statement in closing {
-            connection.close(statement).await.map_err(error)?;
+        for id in closing {
+            self.client.close_statement(id).await?;
         }
-        match connection.prep(&*sql).await {
+        match self.client.prepare(&sql).await {
             Ok(server) => Ok(Kept {
                 keeps_reading: TextFacts::of(&sql).keeps_reading,
                 sql,
+                seen: server.columns.clone(),
                 server,
                 types: None,
             }),
             Err(cause) => {
                 self.session_dirty = true;
-                Err(error(cause))
+                Err(cause)
             }
         }
     }
 
     /// The server statement to run with these values. At `prepare()` their
     /// types are not known yet, so the first execution can exchange the
-    /// statement, and so can a later one after nothing but NULLs.
-    pub(super) async fn statement_for(
+    /// statement, and so can a later one after nothing but NULLs. Returns its
+    /// number and the columns that it had.
+    pub(super) async fn statement_for<B: AsRef<[u8]>>(
         &mut self,
         statement: &Statement,
-        values: &[Value],
-    ) -> Result<mysql_async::Statement, DbError> {
+        values: &[Parameter<B>],
+    ) -> Result<(u32, Columns), DbError> {
         let held = &statement.0.held;
         let (sql, keeps_reading) = {
             let kept = &lock(held).kept;
@@ -352,9 +352,12 @@ impl Mysql {
         }
         let types: Types = {
             let held = &mut *lock(held);
-            if values.len() != usize::from(held.kept.server.num_params()) {
-                // An error the client finds itself.
-                return Ok(held.kept.server.clone());
+            if values.len() != held.kept.server.parameters.len() {
+                return Err(DbError {
+                    state: "HY000".into(),
+                    code: Some(2031),
+                    detail: "No data supplied for parameters in prepared statement".into(),
+                });
             }
             let types = held.kept.kinds(values).collect::<Types>();
             let fits = held.kept.fits(values);
@@ -365,11 +368,11 @@ impl Mysql {
                 note(&mut held.kept.types, &types);
                 note(&mut held.ran, &types);
                 held.mixed |= !fits;
-                return Ok(held.kept.server.clone());
+                return Ok((held.kept.server.id, held.kept.seen.clone()));
             }
             types
         };
-        let kept = self.shelf().take(&sql, Some(values));
+        let kept = self.shelf().take(&sql, |kept| kept.fits(values));
         let kept = match kept {
             Some(kept) => kept,
             None => self.prepare_on_server(sql).await?,
@@ -379,7 +382,7 @@ impl Mysql {
         self.shelf().put(other);
         note(&mut held.kept.types, &types);
         note(&mut held.ran, &types);
-        Ok(held.kept.server.clone())
+        Ok((held.kept.server.id, held.kept.seen.clone()))
     }
 }
 

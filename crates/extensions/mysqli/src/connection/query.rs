@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use phera_db_drivers::drivers::{RawRows, mysql::Outcome};
+use phera_db_drivers::drivers::{Rows, mysql::Outcome};
 use phera_db_drivers::errors::DbError;
 use phera_extension_api::{Context, NativeError, NativeResult, Value, args};
 
@@ -20,7 +20,7 @@ pub const USE: usize = 5;
 pub const MORE: usize = 6;
 
 pub struct Pending {
-    pub rows: RawRows,
+    pub rows: Rows,
     pub stream: Option<Stream>,
 }
 
@@ -40,7 +40,8 @@ pub async fn execute<const OP: usize>(
         return match state.more.pop_front() {
             Some(Ok(outcome)) => {
                 state.observe(&outcome);
-                state.pending = outcome.rows.has_columns().then_some(Pending {
+                let has_columns = !outcome.rows.columns.is_empty();
+                state.pending = has_columns.then_some(Pending {
                     rows: outcome.rows,
                     stream: None,
                 });
@@ -82,13 +83,13 @@ pub async fn execute<const OP: usize>(
     }
     if OP == REAL_QUERY || (OP == QUERY && mode == 1) {
         let native = state.borrow().native_numbers;
-        let stream = Stream::new(&state, lease.clone(), native);
+        let stream = Stream::new(&state, lease.clone());
         let owner = stream.owner.clone();
         let output = run(&lease, move |driver| {
             Box::pin(async move {
-                let outcome = driver.start_native_stream(sql, &owner).await?;
-                let backslashes =
-                    (!outcome.rows.has_columns()).then(|| driver.backslashes_enabled());
+                let outcome = driver.start_native_stream(&sql, native, &owner).await?;
+                let done = outcome.rows.columns.is_empty();
+                let backslashes = done.then(|| driver.backslashes_enabled());
                 Ok((outcome, backslashes))
             })
         })
@@ -107,7 +108,7 @@ pub async fn execute<const OP: usize>(
                 state.backslashes = backslashes;
             }
         }
-        if outcome.rows.has_columns() {
+        if !outcome.rows.columns.is_empty() {
             state.borrow_mut().pending_stream = Some(Arc::downgrade(&stream.owner));
             let pending = Pending {
                 rows: outcome.rows,
@@ -121,9 +122,14 @@ pub async fn execute<const OP: usize>(
         }
         return Ok(Value::Bool(true));
     }
+    let native = state.borrow().native_numbers;
     let output = run(&lease, move |driver| {
         Box::pin(async move {
-            let outcomes = driver.query_native(&sql, OP == MULTI_QUERY).await?;
+            let outcomes = if OP == MULTI_QUERY {
+                driver.query_multiple(&sql).await?
+            } else {
+                vec![Ok(driver.query_native(&sql, native).await?)]
+            };
             Ok((outcomes, driver.backslashes_enabled()))
         })
     })
@@ -145,12 +151,12 @@ pub async fn execute<const OP: usize>(
         state.session.ran(sql);
     }
     if OP == QUERY {
-        if outcome.rows.has_columns() {
-            return result::create(context, outcome.rows, state.native_numbers, mode == 1);
+        if !outcome.rows.columns.is_empty() {
+            return result::create_rows(context, outcome.rows, false);
         }
     } else {
         state.more = outcomes.collect();
-        if outcome.rows.has_columns() {
+        if !outcome.rows.columns.is_empty() {
             state.pending = Some(Pending {
                 rows: outcome.rows,
                 stream: None,
@@ -185,10 +191,7 @@ impl Connection {
     pub fn observe(&mut self, result: &Outcome) {
         self.error = None;
         self.pending_stream = None;
-        self.field_count = match &result.rows {
-            RawRows::Mysql { columns, .. } => columns.len(),
-            _ => 0,
-        };
+        self.field_count = result.rows.columns.len();
         self.reply.affected = result.reply.affected;
         self.reply.insert_id = result.reply.insert_id;
         self.reply.warnings = result.reply.warnings;

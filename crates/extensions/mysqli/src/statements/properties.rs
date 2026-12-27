@@ -68,7 +68,7 @@ pub fn value(object: &Object, index: usize) -> NativeResult {
                 0
             }
         })),
-        3 => Value::Int(statement.as_ref().map_or(0, |s| i64::from(s.num_params()))),
+        3 => Value::Int(statement.as_ref().map_or(0, |s| s.num_params() as i64)),
         4 => Value::Int(statement.as_ref().map_or(0, |s| s.columns().len() as i64)),
         5 => errors::errno(error),
         6 => errors::message(error),

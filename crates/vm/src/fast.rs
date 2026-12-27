@@ -265,6 +265,23 @@ pub(crate) fn scalar_step<const GUARDED: bool, const FIXED: bool>(
     scalar_step_with_reads::<GUARDED, _>(instruction, slots, ip, |_| None, |_| None)
 }
 
+/// A predicate cast in place needs neither conversion machinery nor
+/// a release. Keep coercion and diagnostics in the ordinary cast path.
+#[inline(never)]
+fn cast_integer_in_place(slot: Option<&mut Option<Value>>) -> ScalarStep {
+    let Some(Some(value)) = slot else {
+        return ScalarStep::Fallback;
+    };
+    let integer = match value {
+        Value::Boolean(flag) => i64::from(flag.get()),
+        Value::Null => 0,
+        Value::Int(_) => return ScalarStep::Complete,
+        _ => return ScalarStep::Fallback,
+    };
+    *value = Value::Int(integer);
+    ScalarStep::Complete
+}
+
 /// Read the receiver and literals in the scalar opcode match. Decoding them
 /// in a second match on every fallback adds another indirect branch to calls.
 #[inline(always)]
@@ -294,6 +311,11 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
         }
         Instruction::LoadNull { dst } => store::<GUARDED, _>(slots, dst, Value::Null),
         Instruction::LoadBool { dst, value } => store::<GUARDED, _>(slots, dst, Value::Bool(value)),
+        Instruction::Cast {
+            to: phera_bytecode::CastKind::Int,
+            dst,
+            src,
+        } if dst == src => cast_integer_in_place(slots.slot_mut(src)),
         Instruction::BuiltinUnary { op, dst, src }
         | Instruction::NamespacedBuiltin { op, dst, src } => {
             builtin_step::<GUARDED, _>(op, dst, src, &mut slots.lent())

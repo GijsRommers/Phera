@@ -70,9 +70,7 @@ impl Origin {
         let thread_id = run(&lease, move |mysql| {
             Box::pin(async move {
                 for statement in &statements {
-                    for outcome in mysql.query_native(statement, false).await? {
-                        outcome?;
-                    }
+                    mysql.query_native(statement, false).await?;
                 }
                 Ok(mysql.thread_id())
             })
@@ -114,6 +112,7 @@ impl Connection {
             status,
             options: self.options.clone(),
             charset: self.charset.clone(),
+            character_set: self.character_set,
             native_numbers: self.native_numbers,
             error: self.error.clone(),
             reply: self.reply.clone(),

@@ -26,6 +26,7 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::pending::{LinkedFunction, prepare_general};
 use crate::calls::prepared_call::CallKind;
 use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
+use crate::class_function::ClassFunction;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast::{duplicate, store};
 use crate::intrinsics::Intrinsic;
@@ -48,7 +49,7 @@ enum NamedCall {
 /// [`Machine::named_target`] for the instruction before position `ip` of
 /// `function`.
 #[inline(always)]
-pub(super) fn named_target_at(
+pub(crate) fn named_target_at(
     code: &CodeTable,
     function: FunctionIndex,
     ip: usize,
@@ -83,8 +84,13 @@ impl Machine<'_> {
         let call = match self.named_target(position, symbol) {
             NamedTarget::Php(function) => NamedCall::Php(function),
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
+            NamedTarget::Class(query)
+                if let Some((call, dst, answer)) = self.borrowed_class_query(position, query) =>
+            {
+                return self.store_query_answer(position.frame.base(), call, dst, answer);
+            }
             // The full record: a general callee, or what this site bound.
-            NamedTarget::Other | NamedTarget::Diverged => {
+            NamedTarget::Class(_) | NamedTarget::Other | NamedTarget::Diverged => {
                 let decide = |linked: &LinkedFunction| {
                     if let LinkedFunction::Other(Callee {
                         target: CallTarget::Intrinsic(intrinsic),
@@ -158,6 +164,54 @@ impl Machine<'_> {
         Some(NamedCall::Answered(position.ip, dst, answer))
     }
 
+    /// Queries whose sends borrow all operands. There are no temporary
+    /// registers to release and no argument window on either side.
+    #[inline(never)]
+    fn borrowed_class_query(
+        &self,
+        position: Position,
+        function: ClassFunction,
+    ) -> Option<(usize, Reg, Value)> {
+        let code = self.code.instructions(position.frame.function);
+        let base = position.frame.base();
+        match *code.get(position.ip..)? {
+            [
+                Instruction::SendConst { constant },
+                Instruction::Call { dst, .. },
+                ..,
+            ] if function == ClassFunction::ClassUses => {
+                let constants = &self.code.cache(position.frame.function).constants;
+                let name = constants.get(constant.index())?;
+                // A literal naming the declaring class already identifies
+                // the linked class. Aliases and other spellings still resolve.
+                let class = self
+                    .code
+                    .facts(position.frame.function)
+                    .class()
+                    .map(|index| self.classes.class(index).as_ref())
+                    .filter(|class| name.as_str_bytes() == Some(class.name.as_bytes()))
+                    .or_else(|| self.classes.loaded_class(name))?;
+                let answer = crate::class_listings::class_uses(class);
+                Some((position.ip + 1, dst, answer))
+            }
+            [
+                Instruction::SendPath { path },
+                Instruction::SendLocal { local },
+                Instruction::Call { dst, .. },
+                ..,
+            ] if function == ClassFunction::MethodExists => {
+                let Some(Value::Object(object)) = self.this_argument(position, path)? else {
+                    return None;
+                };
+                let name = self.registers.stored_at(base + local.index())?.as_ref()?;
+                let name = name.try_deref().ok()?;
+                let answer = self.classes.object_method_exists(object, &name)?;
+                Some((position.ip + 2, dst, answer))
+            }
+            _ => None,
+        }
+    }
+
     /// `method_exists($object, 'name')` and the other class queries, read
     /// from the operands of the sends between the `InitCall` and its `Call`:
     /// the answer needs the class table alone, so no call is prepared.
@@ -167,7 +221,7 @@ impl Machine<'_> {
     fn class_query_at_site<const GUARDED: bool>(
         &self,
         position: Position,
-        function: crate::class_intrinsics::ClassFunction,
+        function: ClassFunction,
     ) -> Option<NamedCall> {
         let code = self.code.instructions(position.frame.function);
         let base = position.frame.base();
@@ -219,6 +273,16 @@ impl Machine<'_> {
                 drop(self.registers.take_defined(base + src.index()));
             }
         }
+        self.store_query_answer(base, call, destination, answer)
+    }
+
+    fn store_query_answer(
+        &mut self,
+        base: usize,
+        call: usize,
+        destination: Reg,
+        answer: Value,
+    ) -> Step {
         let slots = &mut self.registers.tail_mut(base);
         let _ = store::<true, _>(slots, destination, answer);
         if self.spend_work() {

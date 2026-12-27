@@ -8,7 +8,9 @@ use phera_value::{ArrayKey, Object, Value};
 
 use crate::Vm;
 use crate::classes::property_facts::PropertyFacts;
+use crate::classes::property_hooks::property_error;
 use crate::classes::{Class, class::PropertyDefault};
+use crate::magic_properties::PropertyHook;
 
 impl Vm {
     pub(crate) fn create_row(
@@ -25,6 +27,8 @@ impl Vm {
         Ok(Value::Object(object))
     }
 
+    /// Sets the columns as properties. When that can run PHP code, they stay
+    /// in `row` for [`Vm::set_column`].
     pub(crate) fn fill_row(
         &mut self,
         class: &Class,
@@ -35,9 +39,32 @@ impl Vm {
         let facts = class
             .property_facts
             .get_or_init(|| PropertyFacts::of(class));
-        let quiet = PropertyFacts::DYNAMIC.with(PropertyFacts::MAGIC_SET);
-        let quiet = facts.has_any(quiet) || whole && class.defaults.is_empty();
+        let magic = facts.has_any(PropertyFacts::MAGIC_SET);
+        let hooked = facts.has_any(PropertyFacts::HOOKS);
+        // A virtual property has no storage, so it does not count.
+        let adopts = whole
+            && !magic
+            && (class.defaults.is_empty() || hooked && class.defaults.iter().all(is_virtual));
+        if magic || hooked && !adopts {
+            return Ok(());
+        }
+        let quiet = adopts || facts.has(PropertyFacts::DYNAMIC);
+        self.fill_plain(class, object, row, adopts, quiet)
+    }
+
+    fn fill_plain(
+        &mut self,
+        class: &Class,
+        object: &Object,
+        row: &mut dyn Iterator<Item = (ArrayKey, Value)>,
+        adopts: bool,
+        quiet: bool,
+    ) -> Result<(), NativeError> {
         for (place, (key, value)) in row.enumerate() {
+            // Only `pg_fetch_object` gives such keys, for a column "1".
+            if !adopts && matches!(key, ArrayKey::Int(_)) {
+                continue;
+            }
             let Some((slot, property)) = declared(class, place, &key) else {
                 if !quiet
                     && object.get(&key).is_none()
@@ -49,6 +76,14 @@ impl Vm {
                 object.set(key, value);
                 continue;
             };
+            if property.is_readonly && object.has(&property.key) {
+                return Err(property_error(
+                    object,
+                    &property.name,
+                    "Cannot modify readonly property ",
+                    "",
+                ));
+            }
             let value = match &property.ty {
                 Some(ty) => self.coerce_property_in_mode(value, property, ty, Some(false))?,
                 None => value,
@@ -59,6 +94,68 @@ impl Vm {
         }
         Ok(())
     }
+
+    /// Sets one column in a class with `__set()` or hooks. The class itself
+    /// does so: `private $id` is set directly, and `__set()` gets what the
+    /// class does not declare and what the constructor has unset.
+    pub(crate) async fn set_column(
+        &mut self,
+        object: &Rc<Object>,
+        key: ArrayKey,
+        value: Value,
+    ) -> Result<(), NativeError> {
+        if matches!(key, ArrayKey::Int(_)) {
+            return Ok(());
+        }
+        let class = self
+            .classes
+            .for_object(object)
+            .ok_or_else(|| internal_error!("row object class"))?;
+        let mut stored = object.has(&key);
+        if let Some((_, property)) = declared(&class, 0, &key) {
+            stored = object.has(&property.key)
+                || self.typed_property_uninitialized(&class, object, &property.key);
+            if let Some(hooks) = &property.hooks {
+                if let Some(setter) = &hooks.hooks.set {
+                    let setter = setter.function;
+                    return self
+                        .invoke_declared_hook(setter, object.clone(), Some(value))
+                        .await
+                        .map(drop);
+                }
+                if hooks.hooks.is_virtual {
+                    let name = &property.name;
+                    return Err(property_error(object, name, "Property ", " is read-only"));
+                }
+            }
+        }
+        let hook = PropertyHook::Set;
+        if !stored && let Some(method) = self.property_hook(&class, object, &key, hook) {
+            return self
+                .invoke_property_hook(class, object.clone(), hook, key, method, Some(value))
+                .await
+                .map(drop);
+        }
+        let quiet = class
+            .property_facts
+            .get_or_init(|| PropertyFacts::of(&class))
+            .has(PropertyFacts::DYNAMIC);
+        let mut column = std::iter::once((key, value));
+        self.fill_plain(&class, object, &mut column, false, quiet)
+    }
+}
+
+/// Whether setting the columns of a row can call `__set()` or a hook.
+pub(crate) fn runs_code(class: &Class) -> bool {
+    class
+        .property_facts
+        .get_or_init(|| PropertyFacts::of(class))
+        .has_any(PropertyFacts::MAGIC_SET.with(PropertyFacts::HOOKS))
+}
+
+fn is_virtual(property: &PropertyDefault) -> bool {
+    let hooks = property.hooks.as_ref();
+    hooks.is_some_and(|hooks| hooks.hooks.is_virtual)
 }
 
 /// The property that `$this->$key = 1` means in the class itself. Mostly a

@@ -7,14 +7,15 @@ mod properties;
 pub(crate) mod stream;
 
 pub use iteration::{get_iterator, iterator};
-pub use object::fetch_object;
+pub use object::{fetch_object, fetch_plain_object};
 pub use properties::ACCESS;
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::connection::properties::uint;
-use phera_db_drivers::drivers::{RawRows, Rows, mysql::values};
+use phera_db_drivers::drivers::Rows;
+use phera_db_drivers::drivers::mysql::values::make_native;
 use phera_db_drivers::row_keys::{Numbers, RowKeys};
 use phera_extension_api::value::to_php_string;
 use phera_extension_api::{
@@ -72,21 +73,6 @@ impl Fetch {
     }
 }
 
-pub fn decode(raw: RawRows, native: bool) -> Rows {
-    match raw {
-        RawRows::Mysql {
-            rows,
-            columns,
-            affected,
-        } => values::convert_mysqlnd(columns, rows, affected, native),
-        _ => Rows::default(),
-    }
-}
-
-pub fn create(context: &mut dyn Context, raw: RawRows, native: bool, stream: bool) -> NativeResult {
-    create_rows(context, decode(raw, native), stream)
-}
-
 pub fn create_rows(context: &mut dyn Context, rows: Rows, unbuffered: bool) -> NativeResult {
     let value = context.create_object("mysqli_result", PhpArray::new())?;
     if let Value::Object(object) = &value {
@@ -122,11 +108,13 @@ fn handle(object: &Object) -> Result<Handle, NativeError> {
 
 /// Whether the result is open and the server has nothing more to send for it.
 pub fn is_received(object: &Object) -> bool {
-    handle(object).is_ok_and(|handle| {
-        handle
-            .borrow()
-            .as_ref()
-            .is_some_and(|set| set.stream.is_none())
+    let native = object.native.borrow();
+    let handle = native
+        .as_ref()
+        .and_then(|state| state.downcast_ref::<Handle>());
+    handle.is_some_and(|handle| {
+        let set = handle.borrow();
+        set.as_ref().is_some_and(|set| set.stream.is_none())
     })
 }
 
@@ -212,7 +200,10 @@ async fn attach_pending(
     native: bool,
     unbuffered: bool,
 ) -> Result<(), NativeError> {
-    let mut rows = decode(pending.rows, native);
+    let mut rows = pending.rows;
+    if native && pending.stream.is_none() {
+        make_native(&mut rows);
+    }
     if !unbuffered && let Some(stream) = pending.stream.take() {
         rows.values = stream
             .read(true)
@@ -238,15 +229,26 @@ impl ResultSet {
         )))
     }
 
-    /// The next row as the properties of an object.
-    fn next_properties(&mut self) -> Option<impl Iterator<Item = (ArrayKey, Value)> + '_> {
+    /// The next row, with what its columns are called as properties.
+    fn next_cells(&mut self) -> Option<(&RowKeys, impl Iterator<Item = Value> + '_)> {
         let index = self.next_index()?;
         let values = self.rows.values.get(index)?;
         let columns = &self.rows.columns;
         let keys = self
             .properties
             .get_or_init(|| RowKeys::properties(columns.iter().map(|column| &*column.name)));
-        Some(keys.entries(values.iter().cloned()))
+        Some((keys, values.iter().cloned()))
+    }
+
+    /// The next row as the properties of an object.
+    fn next_properties(&mut self) -> Option<impl Iterator<Item = (ArrayKey, Value)> + '_> {
+        let (keys, cells) = self.next_cells()?;
+        Some(keys.entries(cells))
+    }
+
+    fn next_property_array(&mut self) -> Option<PhpArray> {
+        let (keys, cells) = self.next_cells()?;
+        Some(keys.row(cells, Numbers::None))
     }
 
     fn next_index(&mut self) -> Option<usize> {
@@ -254,6 +256,16 @@ impl ResultSet {
         self.last = (index < self.rows.values.len()).then_some(index);
         self.position = index.saturating_add(1);
         self.last
+    }
+
+    /// Whether the next row is in memory.
+    fn has_next(&self) -> bool {
+        self.stream.is_none() && self.position < self.rows.values.len()
+    }
+
+    /// Whether a fetch was told that there are no more rows.
+    fn is_read_to_the_end(&self) -> bool {
+        self.stream.is_none() && self.position > self.rows.values.len()
     }
 
     fn take(&mut self) -> Option<&[Value]> {

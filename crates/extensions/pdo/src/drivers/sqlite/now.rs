@@ -15,6 +15,7 @@ use super::statement::{finish, out_of_range, take_rows, value, values};
 use crate::connection::session;
 use crate::drivers::Prepared;
 use crate::fetch::FetchMode;
+use crate::fetch_class::RowClass;
 use crate::parameters::Bindings;
 use crate::statement::{Statement, state};
 use crate::stream_fetch::Reader;
@@ -103,7 +104,11 @@ fn is_plain(value: &Value) -> bool {
 }
 
 /// Reads the next row. `None` if that is not done at once.
-fn fill(context: &mut dyn Context, state: &RefCell<Statement>) -> Option<Result<(), NativeResult>> {
+fn fill(
+    context: &mut dyn Context,
+    state: &RefCell<Statement>,
+    method: &'static str,
+) -> Option<Result<(), NativeResult>> {
     let mut statement = state.borrow_mut();
     let has_row = statement.has_row();
     let Statement {
@@ -137,7 +142,7 @@ fn fill(context: &mut dyn Context, state: &RefCell<Statement>) -> Option<Result<
                     Err(error),
                     Batch::default(),
                     false,
-                    Reader::Method,
+                    Reader::Method(method),
                 )
                 .map(drop),
             )
@@ -155,10 +160,32 @@ pub fn fetch(
         return None;
     }
     state.borrow_mut().forget_error();
-    if let Err(result) = fill(context, &state)? {
+    if let Err(result) = fill(context, &state, "PDOStatement::fetch")? {
         return Some(result);
     }
     Some(crate::fetch::fetch(context, Some(this), arguments))
+}
+
+/// `fetchObject(Row::class)` for a class that runs no code of its own.
+pub fn object(
+    context: &mut dyn Context,
+    this: &Rc<Object>,
+    arguments: &[Value],
+) -> Option<NativeResult> {
+    let class = match arguments {
+        [] | [Value::Null] => context.plain_row_class("stdClass"),
+        [_] => {
+            let name = phera_extension_api::args::string(arguments, 0)?;
+            context.plain_row_class(std::str::from_utf8(name.as_bytes()).ok()?)
+        }
+        _ => None,
+    }?;
+    let state = state(Some(this)).ok()?;
+    state.borrow_mut().forget_error();
+    if let Err(result) = fill(context, &state, "PDOStatement::fetchObject")? {
+        return Some(result);
+    }
+    Some(RowClass::plain(class.name()).next_at_once(context, this))
 }
 
 pub fn column(
@@ -168,7 +195,7 @@ pub fn column(
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
     state.borrow_mut().forget_error();
-    if let Err(result) = fill(context, &state)? {
+    if let Err(result) = fill(context, &state, "PDOStatement::fetchColumn")? {
         return Some(result);
     }
     Some(crate::fetch::column(context, Some(this), arguments))
@@ -211,7 +238,7 @@ pub fn all(
         Ok(progress) => progress.is_none_or(|progress| progress.paused),
         Err(error) => {
             drop(statement);
-            return keep(context, &state, Err(error), batch, true, Reader::Method).err();
+            return keep(context, &state, Err(error), batch, true, Reader::All).err();
         }
     };
     if paused {

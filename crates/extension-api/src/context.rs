@@ -847,6 +847,14 @@ pub trait Context: NativeEnv {
     ///
     /// With `whole`, a class that declares no property and no `__set()` gets
     /// the row as its properties without a word about dynamic ones.
+    ///
+    /// Setting a column of a class with `__set()` or property hooks can run
+    /// PHP code. For such a class the columns stay in `row`, and the caller
+    /// gives each to [`Context::set_row_column`]:
+    ///
+    /// ```php
+    /// class Row { public $data = []; function __set($name, $value) { $this->data[$name] = $value; } }
+    /// ```
     fn create_row_object(
         &mut self,
         class: &str,
@@ -866,6 +874,25 @@ pub trait Context: NativeEnv {
             object.set(name, value);
         }
         Ok(())
+    }
+
+    /// Sets a column that [`Context::create_row_object`] or
+    /// [`Context::fill_row_object`] left, which can call `__set()` or a hook.
+    fn set_row_column<'a>(
+        &'a mut self,
+        object: &'a Rc<Object>,
+        name: ArrayKey,
+        value: Value,
+    ) -> LocalFuture<'a, Result<(), NativeError>> {
+        object.set(name, value);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// The class of this name, if a row becomes an object of it at once: it is
+    /// loaded, it can be instantiated, and it has no constructor, `__set()` or
+    /// property hook that would run.
+    fn plain_row_class(&self, _name: &str) -> Option<Rc<dyn phera_value::ClassHandle>> {
+        None
     }
 
     /// Whether [`Context::call_hydration_constructor`] has something to call.

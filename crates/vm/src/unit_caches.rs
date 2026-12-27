@@ -491,15 +491,16 @@ impl PropSite {
 /// at resolution. Each call checks its current values before commit.
 #[derive(Clone, Copy)]
 pub(crate) enum MethodExpression {
-    Properties {
-        left: u16,
-        right: u16,
-        op: phera_bytecode::BinaryOp,
-    },
     Constant(phera_bytecode::PropKey),
     EmptyIteration(u16),
     Integers(IntegerMethod),
-    Write(IntegerWrite),
+    /// One operator on properties and arguments, and one write.
+    Step(crate::calls::method_steps::MethodStep),
+    /// One whose types all take integers, which are tried first.
+    IntegerStep(crate::calls::method_steps::MethodStep),
+    /// The same for `return $this->count + 1;`, which
+    /// [`crate::calls::method_steps::MethodStep::of_property`] computes.
+    PropertyStep(crate::calls::method_steps::MethodStep),
     Unary {
         op: phera_bytecode::BuiltinUnary,
         input: phera_bytecode::TypeMask,
@@ -509,11 +510,6 @@ pub(crate) enum MethodExpression {
     Forward {
         target: crate::code_table::FunctionIndex,
         plan: ForwardedMethod,
-    },
-    IntegerProperty {
-        slot: u16,
-        op: phera_bytecode::BinaryOp,
-        rhs: i32,
     },
 }
 
@@ -750,7 +746,7 @@ pub(crate) enum StaticCallMode {
 }
 
 /// Cached resolution for an `InitStaticCall` site whose target class is fixed
-/// (`self::`, `parent::`, or a named class — never `static::` and never inside a closure).
+/// (`self::`, `parent::`, or a named class — never `static::`).
 #[derive(Clone, Copy)]
 pub(crate) struct StaticCallCache {
     pub(crate) function: crate::code_table::FunctionIndex,
@@ -780,7 +776,8 @@ pub(crate) struct StaticSite {
     /// + 1; 0 for a cell not made yet.
     pub(crate) at: u32,
     /// The caller's class scope (`PropSite::scope_bits`), with
-    /// [`StaticSite::LATE`] set for `static::`.
+    /// [`StaticSite::LATE`] set for `static::` and
+    /// [`StaticSite::IN_CLOSURE`] in a closure.
     pub(crate) scope: u32,
     /// What to call; for `static::`, `called` is the called class the
     /// record was made for.
@@ -836,6 +833,11 @@ impl StaticSite {
     /// The record of a `static::` call.
     pub(crate) const LATE: u32 = 1 << 31;
 
+    /// The record of a call in a closure. A closure's class scope is that of
+    /// the object that runs, not of its function, so no reader that goes by
+    /// the function may take one of these for its own.
+    pub(crate) const IN_CLOSURE: u32 = 1 << 30;
+
     const EMPTY: Self = Self {
         at: 0,
         scope: 0,
@@ -866,6 +868,8 @@ pub(crate) enum NamedTarget {
     /// A synchronous native function, and how many registers its
     /// arguments take.
     Native(phera_extension_api::NativeId, u32),
+    /// The class query itself fits the existing symbol cell.
+    Class(crate::class_function::ClassFunction),
     /// Anything else (a native function the loop does not prepare, an
     /// intrinsic): the loop reads the file's full record.
     Other,

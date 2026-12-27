@@ -3,8 +3,9 @@
 mod functions0;
 mod methods0;
 
+use super::dispatch;
 use crate::result;
-use phera_extension_api::{ClassEntry, MethodEntry, Registry};
+use phera_extension_api::{ClassEntry, MethodEntry, Registry, SyncSelector};
 use phera_extension_api::{ClassHooks, NativeClone};
 
 const HOOKS: ClassHooks = ClassHooks {
@@ -24,6 +25,36 @@ pub fn register(registry: &mut Registry) {
     });
     for &entry in functions0::ENTRIES {
         registry.function(entry);
+    }
+    // For a result whose rows are all in memory, as most are.
+    for (name, selector) in [
+        (
+            "mysqli_free_result",
+            dispatch::select_result_proc::<{ result::FREE }> as SyncSelector,
+        ),
+        (
+            "mysqli_fetch_row",
+            dispatch::select_result_proc::<{ result::ROW }>,
+        ),
+        (
+            "mysqli_fetch_assoc",
+            dispatch::select_result_proc::<{ result::ASSOC }>,
+        ),
+        (
+            "mysqli_fetch_array",
+            dispatch::select_result_proc::<{ result::ARRAY }>,
+        ),
+        (
+            "mysqli_fetch_all",
+            dispatch::select_result_proc::<{ result::ALL }>,
+        ),
+        (
+            "mysqli_fetch_column",
+            dispatch::select_result_proc::<{ result::COLUMN }>,
+        ),
+        ("mysqli_fetch_object", dispatch::select_fetch_object),
+    ] {
+        registry.register_sync_selector(name, selector);
     }
 }
 

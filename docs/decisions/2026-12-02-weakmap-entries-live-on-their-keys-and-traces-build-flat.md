@@ -42,6 +42,12 @@
   operator names, split `Class::method` at its first colon, and gather a
   frame's fields on the stack to build its array in one go
   (`PhpArray::build_distinct`). Each frame allocated eight to ten strings.
+- **An exception below `include`, `require` or `eval` keeps its trace
+  unbuilt, too** (added 2026-12-27). An exception copies its frames and builds
+  their arrays only when PHP code reads them, but a file or `eval` code on the
+  stack used to build them all at once. A web application's front controller
+  is nearly always such a file. The entry of the construct is now one of the
+  copied frames.
 - **`hash()` digests on the stack**, the common algorithm names are matched
   before the case-folding search, and the three CRC32s use tables (slicing by
   eight for `crc32b` and `crc32c`) instead of eight shifts per byte.

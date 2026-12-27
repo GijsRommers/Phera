@@ -298,11 +298,7 @@ impl Lease {
         all: bool,
     ) -> Result<Option<(Rows, bool)>, DbError> {
         self.run(async |driver| match driver {
-            Driver::Mysql(mysql) => mysql
-                .read_stream(&owner, all)
-                .await?
-                .map(|(rows, done)| rows.into_php().map(|rows| (rows, done)))
-                .transpose(),
+            Driver::Mysql(mysql) => mysql.read_stream(&owner, all).await,
             Driver::Postgres(postgres) => postgres.read_lazy(&owner, all).await,
             Driver::Sqlite(_) => Ok(None),
         })
