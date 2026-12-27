@@ -351,7 +351,7 @@ async fn a_running_query_keeps_the_connection_until_the_server_has_left() {
             let mut goodbye = Vec::new();
             let end = socket.read_to_end(&mut goodbye).await;
             assert_eq!(end.expect("it hangs up"), 0, "{goodbye:?}");
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
             left.set(true);
             drop(socket);
         };
@@ -377,10 +377,22 @@ async fn a_server_that_goes_on_with_a_query_is_left() {
             sent
         };
         let start = Instant::now();
-        let (sent, ()) = ends(async { tokio::join!(serve, client.close()) }).await;
+        let (sent, ()) = tokio::join!(serve, client.close());
         assert!(sent <= 4 * LEFT_OVER, "{sent}");
-        assert!(start.elapsed() <= Duration::from_secs(1));
+        let limit = Duration::from_secs(if in_rows { 1 } else { 30 });
+        assert!(start.elapsed() <= limit + Duration::from_millis(10));
     }
+}
+
+/// A pooled connection that no longer answers has no query to wait for.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_ping_is_not_a_running_query() {
+    let (mut client, _peer) = connected(ALL, &MysqlOptions::default()).await;
+    let ping = timeout(Duration::from_millis(10), client.ping());
+    assert!(ping.await.is_err());
+    let start = Instant::now();
+    client.close().await;
+    assert!(start.elapsed() <= Duration::from_millis(1010));
 }
 
 /// `SET SESSION wait_timeout = 1`, and nothing for longer than that.

@@ -92,13 +92,14 @@ pub async fn stopped_postgres_query_keeps_its_place() {
 }
 
 /// The server is still busy with the query of a request that was stopped. Its
-/// session counts, so the next one starts after it.
+/// session counts, so the next one starts after it. `SLEEP()` notices that its
+/// client is gone after five seconds, and the pool waits for two.
 pub async fn running_query_keeps_its_place(name: &'static str) {
     let mut observer = direct(name).await;
     let pool = TestPool::new(name, options(1));
     let mut connection = pool.connect().await;
     let original = id(&mut connection, name).await;
-    let query = rows(&mut connection, "SELECT SLEEP(0.5)");
+    let query = rows(&mut connection, "SELECT SLEEP(3)");
     assert!(
         tokio::time::timeout(Duration::from_millis(50), query)
             .await
@@ -110,6 +111,12 @@ pub async fn running_query_keeps_its_place(name: &'static str) {
     );
     assert_eq!(scalar(&mut observer, &running).await, Value::Int(1));
     drop(connection);
+    let error = pool.try_connect().await.err().unwrap();
+    assert!(
+        error.detail.contains("(1 held by closing connections;"),
+        "{}",
+        error.detail
+    );
     let mut next = pool.connect().await;
     assert_eq!(scalar(&mut observer, &running).await, Value::Int(0));
     assert_ne!(id(&mut next, name).await, original);
