@@ -189,7 +189,7 @@ impl Vm {
         let converted = self
             .coerce_property(value, property, declaration)
             .map_err(|_| reference_type_error(&actual, property))?;
-        if self.reports_first(raised) {
+        if self.error_handlers.pending.len() > raised {
             let refusal = reference_type_error(&actual, property);
             self.error_handlers.refusals.push((raised, refusal));
         }

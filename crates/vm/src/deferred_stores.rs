@@ -96,11 +96,12 @@ impl Vm {
         Ok(())
     }
 
-    /// Whether the handlers of what was raised since `raised` diagnostics were
-    /// queued are to run before anything is stored.
+    /// Whether a type that `converted` an assigned value has queued something
+    /// for the error handler, on top of `raised` diagnostics: the handler runs
+    /// before the write then.
     #[inline]
-    pub(crate) fn reports_first(&self, raised: usize) -> bool {
-        self.error_handlers.pending.len() > raised
+    pub(crate) fn reports_first(&self, raised: usize, converted: &Option<Value>) -> bool {
+        converted.is_some() && self.error_handlers.pending.len() > raised
     }
 
     pub(crate) fn finish_store(&mut self, store: DeferredStore) -> Result<(), NativeError> {

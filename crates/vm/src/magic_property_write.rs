@@ -117,7 +117,8 @@ impl Vm {
         if mutation == Mutation::Assign {
             value = self.check_path_reference_assignment(&root, keys, value)?;
         }
-        if self.reports_first(raised) {
+        let converted = converted(given, &value);
+        if self.reports_first(raised, &converted) {
             self.drain_error_handlers().await?;
         }
         if mutation == Mutation::Unset
@@ -131,7 +132,6 @@ impl Vm {
                 "Cannot unset offset in a non-array variable",
             ));
         }
-        let converted = converted(given, &value);
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         crate::path_update::update(
             &mut root,

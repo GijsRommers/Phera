@@ -76,7 +76,7 @@ impl Vm {
             keys
         };
         let checked = converted(given, &value);
-        if self.reports_first(raised) {
+        if self.reports_first(raised, &checked) {
             self.write_converted(place, register, keys, value, binding);
             return Ok(checked);
         }
@@ -138,13 +138,15 @@ impl Vm {
         if binding == Binding::ByValue {
             let raised = self.error_handlers.pending.len();
             match self.check_path_reference_assignment(&root, &keys, value) {
-                Ok(value) if self.reports_first(raised) => {
-                    let converted = converted(given, &value);
-                    self.set(register, root);
-                    self.write_converted(place, register, keys, value, binding);
-                    return Ok(converted);
+                Ok(checked) => {
+                    let converted = converted(given, &checked);
+                    if self.reports_first(raised, &converted) {
+                        self.set(register, root);
+                        self.write_converted(place, register, keys, checked, binding);
+                        return Ok(converted);
+                    }
+                    value = checked;
                 }
-                Ok(converted) => value = converted,
                 Err(error) => {
                     self.set(register, root);
                     return Err(error);

@@ -116,7 +116,7 @@ impl Vm {
             let raised = self.error_handlers.pending.len();
             let value = self.check_reference_assignment(&reference, value)?;
             let converted = converted(given, &value);
-            if self.reports_first(raised) {
+            if self.reports_first(raised, &converted) {
                 self.store_local(register, value, None)?;
                 return Ok(converted);
             }

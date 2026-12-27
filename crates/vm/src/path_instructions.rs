@@ -364,7 +364,7 @@ impl Vm {
             self.convert_for_reference(&held, &mut value);
             let converted = converted(given, &value);
             if let Some(register) = register
-                && self.reports_first(raised)
+                && self.reports_first(raised, &converted)
             {
                 self.write_converted(place, register, keys, value, Binding::ByValue);
                 return Ok(converted);

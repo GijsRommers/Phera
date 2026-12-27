@@ -161,7 +161,7 @@ impl Vm {
                 }
                 if !self.validate_property_mutation(current, &keys, &mut value, Mutation::Assign)? {
                     let checked = converted(given, &value);
-                    if self.reports_first(raised) {
+                    if self.reports_first(raised, &checked) {
                         self.drain_error_handlers().await?;
                     }
                     let written =
@@ -199,7 +199,7 @@ impl Vm {
                     self.convert_for_reference(held, &mut value);
                 }
                 let checked = converted(given, &value);
-                if self.reports_first(raised)
+                if self.reports_first(raised, &checked)
                     && let Err(error) = self.drain_error_handlers().await
                 {
                     self.diagnostic_reporter.updating_at = outer;

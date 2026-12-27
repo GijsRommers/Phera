@@ -74,7 +74,7 @@ impl Vm {
                         Ok(None)
                     } else {
                         let checked = converted(given, &value);
-                        if self.reports_first(raised) {
+                        if self.reports_first(raised, &checked) {
                             self.drain_error_handlers().await?;
                         }
                         let written =
