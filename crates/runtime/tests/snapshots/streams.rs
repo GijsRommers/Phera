@@ -174,3 +174,108 @@ echo fgets($socket);
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realpaths_survive_requests_only_on_their_worker() {
+    use crate::{Site, answer};
+    use phera_runtime::{BootReport, Runtime};
+    use std::{fs, os::unix::fs::symlink};
+
+    let site = Site::new("worker-realpath");
+    let script = site.root.join("index.php");
+    for name in ["first", "second"] {
+        fs::write(site.root.join(name), "").unwrap();
+    }
+    let link = site.root.join("current");
+    for boot in ["", r"Phera\snapshot();"] {
+        let runtime = Runtime::new();
+        fs::write(
+            &script,
+            format!(
+                r#"<?php
+{boot}
+$path = __DIR__ . '/current';
+if (isset($_GET['mutate'])) clearstatcache(true, $path);
+else clearstatcache();
+echo isset(realpath_cache_get()[$path]) ? 'hit ' : 'miss ';
+echo basename(realpath('current'));
+"#
+            ),
+        )
+        .unwrap();
+        symlink("first", &link).unwrap();
+        let a = runtime.web_worker(0);
+        let b = runtime.web_worker(1);
+        if !boot.is_empty() {
+            assert!(matches!(
+                a.boot(&script, &site.root).await,
+                BootReport::Snapshot { .. }
+            ));
+        }
+        assert_eq!(answer(&a, &site.root, &script, false).await, "miss first");
+        // External changes are invisible until eviction. On the same thread
+        // another worker starts cold, including its introspection results.
+        fs::remove_file(&link).unwrap();
+        symlink("second", &link).unwrap();
+        assert_eq!(
+            answer(&a.clone(), &site.root, &script, false).await,
+            "hit first"
+        );
+        assert_eq!(answer(&b, &site.root, &script, false).await, "miss second");
+        assert_eq!(answer(&a, &site.root, &script, true).await, "miss second");
+        assert_eq!(answer(&a, &site.root, &script, false).await, "hit second");
+        fs::remove_file(&link).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realpath_entries_match_php_with_startup_limits() {
+    use crate::{Site, answer};
+    use phera_runtime::Runtime;
+    use std::{fs, os::unix::fs::symlink, process::Command};
+
+    let Some(php) = phera_extension_api::testing::oracle::find_php() else {
+        eprintln!("skipped: no PHP to compare with");
+        return;
+    };
+    let site = Site::new("realpath-limits");
+    let script = site.root.join("index.php");
+    symlink("index.php", site.root.join("alias")).unwrap();
+    // With no TTL the expiration field is deterministic too.
+    fs::write(
+        &script,
+        r#"<?php
+clearstatcache(true);
+realpath(__DIR__ . '/alias');
+realpath(__DIR__ . '/./index.php');
+echo realpath_cache_size(), "\n", serialize(realpath_cache_get());
+"#,
+    )
+    .unwrap();
+    for size in ["0", "180", "4K"] {
+        let expected = Command::new(&php)
+            .args([
+                "-n",
+                "-d",
+                "realpath_cache_ttl=0",
+                "-d",
+                &format!("realpath_cache_size={size}"),
+            ])
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(expected.status.success());
+        let worker = Runtime::new()
+            .with_startup_ini(vec![
+                ("realpath_cache_size".into(), size.into()),
+                ("realpath_cache_ttl".into(), "0".into()),
+            ])
+            .web_worker(0);
+        let got = answer(&worker, &site.root, &script, false).await;
+        assert_eq!(
+            got,
+            String::from_utf8(expected.stdout).unwrap(),
+            "size={size}"
+        );
+    }
+}

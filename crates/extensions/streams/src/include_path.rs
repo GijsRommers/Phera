@@ -25,7 +25,7 @@ fn resolve(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
             .resolve(path(file))
             .ok()
             .and_then(|p| p.canonicalize().ok()),
-        Target::File(file) => search(directory(context), file, &include_path, script.as_deref()),
+        Target::File(file) => search(context, file, &include_path, script.as_deref()),
         Target::Unavailable(scheme) => {
             wrapper_warning(context, "stream_resolve_include_path", scheme);
             None

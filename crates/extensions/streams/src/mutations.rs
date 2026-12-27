@@ -174,7 +174,10 @@ async fn remove(
         Err(error) => Err(error),
     };
     match result {
-        Ok(()) => Ok(Value::Bool(true)),
+        Ok(()) => {
+            crate::user_stat::invalidate_paths(context);
+            Ok(Value::Bool(true))
+        }
         Err(_) if matches!(Target::parse(name), Target::Data(_) | Target::Php(_)) => {
             if function == "unlink" {
                 let wrapper = if matches!(Target::parse(name), Target::Data(_)) {

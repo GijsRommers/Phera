@@ -13,6 +13,8 @@ use phera_extension_api::{Context, RequestState, Value, WorkingDirectory, value:
 use crate::input::RequestInput;
 
 pub struct Files {
+    pub(crate) entry_resolved: bool,
+    pub(crate) realpaths: Option<crate::RealpathCache>,
     pub mask: u32,
     pub directory: Option<Rc<Resource>>,
     pub input: RequestInput,
@@ -27,6 +29,8 @@ pub struct Files {
 impl Default for Files {
     fn default() -> Self {
         Self {
+            entry_resolved: false,
+            realpaths: None,
             mask: 0o022,
             directory: None,
             input: RequestInput::default(),
@@ -129,7 +133,7 @@ pub fn directory(context: &mut dyn Context) -> &mut WorkingDirectory {
 }
 
 pub fn search(
-    directory: &WorkingDirectory,
+    context: &mut dyn Context,
     filename: &[u8],
     include: &phera_extension_api::PhpString,
     script: Option<&Path>,
@@ -139,17 +143,22 @@ pub fn search(
         return None;
     }
     if name.is_absolute() || filename.starts_with(b"./") || filename.starts_with(b"../") {
-        return canonical(&directory.resolve(name).ok()?).ok();
+        let absolute = directory(context).resolve(name).ok()?;
+        return crate::realpath::expand(context, &absolute);
     }
     let components = include.as_bytes().split(|byte| *byte == b':');
     for component in components.filter(|component| !component.is_empty()) {
-        let candidate = directory.resolve(&path(component).join(name)).ok()?;
-        if let Ok(found) = canonical(&candidate) {
+        let candidate = directory(context)
+            .resolve(&path(component).join(name))
+            .ok()?;
+        if let Some(found) = crate::realpath::expand(context, &candidate) {
             return Some(found);
         }
     }
-    let candidate = directory.resolve(&script?.parent()?.join(name)).ok()?;
-    canonical(&candidate).ok()
+    let candidate = directory(context)
+        .resolve(&script?.parent()?.join(name))
+        .ok()?;
+    crate::realpath::expand(context, &candidate)
 }
 
 /// On some platforms realpath accepts a trailing slash on a regular file.
@@ -178,6 +187,7 @@ pub(crate) fn fork_files(
         );
     }
     let mut copy = Files::default();
+    copy.realpaths = files.realpaths.clone();
     copy.mask = files.mask;
     copy.next_id = files.next_id;
     copy.wrappers = files.wrappers.clone();

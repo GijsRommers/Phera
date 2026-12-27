@@ -54,11 +54,10 @@ pub(crate) async fn open_gzip(
             let include = options
                 .include_path
                 .then(|| (context.include_path(), context.script_path()));
-            let directory = directory(context);
             let found = include.and_then(|(include, script)| {
-                search(directory, filename, &include, script.as_deref())
+                search(context, filename, &include, script.as_deref())
             });
-            Some(found.map_or_else(|| directory.resolve(path(filename)), Ok))
+            Some(found.map_or_else(|| directory(context).resolve(path(filename)), Ok))
         }
         // zlib needs a descriptor, so a temp stream would spill immediately.
         Target::Php(name)

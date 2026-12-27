@@ -90,12 +90,9 @@ fn resolved_path<'a>(context: &mut dyn Context, path: &'a [u8]) -> (Cow<'a, [u8]
     if let Target::File(filename) = Target::parse(path) {
         let include_path = context.include_path();
         let script = context.script_path();
-        if let Some(resolved) = crate::request::search(
-            crate::request::directory(context),
-            filename,
-            &include_path,
-            script.as_deref(),
-        ) {
+        if let Some(resolved) =
+            crate::request::search(context, filename, &include_path, script.as_deref())
+        {
             return (Cow::Owned(crate::request::bytes(&resolved).to_vec()), 0);
         }
     }
