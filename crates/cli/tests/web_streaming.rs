@@ -345,6 +345,12 @@ return $router;
 /// The same with streams of one connection that stays open.
 #[tokio::test(flavor = "current_thread")]
 async fn a_waiting_http2_stream_that_was_reset_does_not_start() {
+    tokio::time::timeout(Duration::from_secs(20), reset_waiting_http2_streams())
+        .await
+        .expect("every request that was not reset got its answer");
+}
+
+async fn reset_waiting_http2_streams() {
     let root = tempfile::tempdir().unwrap();
     let script = format!("{WAIT_FOR_CLIENT}{WORK}echo work($_GET['name']);");
     std::fs::write(root.path().join("index.php"), script).unwrap();
