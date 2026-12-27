@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
+use crate::drivers::mysql::columns::MysqlColumn;
+
 #[derive(Clone, Debug)]
 pub enum Metadata {
     Postgres(PostgresColumn),
-    Mysql(mysql_async::Column),
+    Mysql(MysqlColumn),
     Sqlite(SqliteColumn),
 }
 

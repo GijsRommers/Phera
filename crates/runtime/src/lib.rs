@@ -257,9 +257,9 @@ impl Runtime {
     }
 
     pub fn with_environment(environment: Environment) -> Self {
-        // mysql_async builds its own ClientConfig and requires a process-default provider.
-        static MYSQL_TLS: std::sync::Once = std::sync::Once::new();
-        MYSQL_TLS.call_once(|| {
+        // `phera add` downloads with reqwest, which takes the provider of the process.
+        static TLS: std::sync::Once = std::sync::Once::new();
+        TLS.call_once(|| {
             let _ = phera_io_pool::tls::provider()
                 .as_ref()
                 .clone()

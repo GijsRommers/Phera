@@ -54,9 +54,7 @@ uses ring's default cipher suites with TLS 1.2 and 1.3. Ring builds its C and
 assembly with the platform toolchain. Phera's crates use the safe Rust API.
 PDO uses platform trust roots with WebPKI fallback and supports driver-specific
 trust and client certificate options. Redis uses the bundled WebPKI roots and
-verifies the server name. PostgreSQL and Redis receive the policy explicitly.
-`mysql_async` builds its own rustls configuration, so the runtime registers
-ring once at startup and PDO supplies the selected roots through its options.
+verifies the server name. Every client receives the policy explicitly.
 
 ## 2. Concurrency: M:N on Tokio, thread per core
 
@@ -2274,7 +2272,7 @@ use are part of the binary: one download, nothing to install or enable.
   API and knows nothing about the VM. The runtime loads all of them.
 - **Each stands on the best Rust crate for its job** rather than on the C
   library PHP wraps, so the build needs no system packages: PCRE2 (bundled
-  source) for `preg`, `tokio-postgres` and `mysql_async` for PDO,
+  source) for `preg`, `postgres-protocol` for PDO,
   `encoding_rs` and the Unicode crates for mbstring, the RustCrypto crates for
   hashing. A C dependency is accepted only where nothing else gives
   PHP-exact results.

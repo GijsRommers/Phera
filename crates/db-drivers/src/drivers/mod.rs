@@ -5,7 +5,7 @@
 //! $pdo = new PDO('pgsql:host=127.0.0.1;dbname=app', $user, $password); // Driver::connect
 //! $statement = $pdo->prepare('SELECT * FROM t WHERE id = ?');           // Driver::prepare
 //! $statement->execute([42]);                                           // Driver::execute
-//! $statement->fetchAll();                                              // RawRows::into_php
+//! $statement->fetchAll();                                              // Rows
 //! ```
 //!
 //! A driver's methods run on the current PHP worker (see `crate::pool`).
@@ -18,13 +18,14 @@
 //!    [`Driver`], and give every method its arm; the compiler points out
 //!    each one that is missing.
 //! 2. Add its [`DriverName`] and DSN prefix in `crate::dsn`.
-//! 3. Add its prepared statement to [`Prepared`], its result to
-//!    [`RawRows`] and its column description to `crate::metadata::Metadata`.
+//! 3. Add its prepared statement to [`Prepared`] and its column description
+//!    to `crate::metadata::Metadata`.
 //! 4. Compare it with PHP: scripts in `tests/scripts`.
 
 pub mod mysql;
 pub mod postgres;
 mod row_buffer;
+mod socket;
 pub mod sqlite;
 mod tls;
 
@@ -50,7 +51,7 @@ pub struct Column {
 /// A result as PHP values, kept by the statement for its fetch calls.
 #[derive(Clone, Default)]
 pub struct Rows {
-    pub columns: Vec<Column>,
+    pub columns: Arc<[Column]>,
     pub values: RowBuffer,
     /// `rowCount()`: rows changed, or for a query the rows returned.
     pub affected: u64,
@@ -61,6 +62,8 @@ pub struct Rows {
 #[derive(Default)]
 pub struct Execution {
     pub national_strings: bool,
+    /// `PDO::ATTR_STRINGIFY_FETCHES`
+    pub stringify: bool,
     pub mysql_stream: Option<Arc<()>>,
     pub postgres_stream: Option<Arc<()>>,
 }
@@ -84,40 +87,6 @@ pub enum Prepared {
     Mysql(mysql::Statement),
     /// A SQLite statement with its live cursor; see `sqlite`.
     Sqlite(std::rc::Rc<phera_sqlite::Statement>),
-}
-
-/// A result whose client rows still have to be converted into PHP cells.
-pub enum RawRows {
-    /// No result set, only the number of rows changed.
-    Affected(u64),
-    Mysql {
-        columns: Vec<mysql_async::Column>,
-        rows: Vec<mysql_async::Row>,
-        affected: u64,
-    },
-}
-
-impl RawRows {
-    pub fn has_columns(&self) -> bool {
-        match self {
-            Self::Affected(_) => false,
-            Self::Mysql { columns, .. } => !columns.is_empty(),
-        }
-    }
-
-    pub fn into_php(self) -> Result<Rows, DbError> {
-        match self {
-            Self::Affected(affected) => Ok(Rows {
-                affected,
-                ..Rows::default()
-            }),
-            Self::Mysql {
-                columns,
-                rows,
-                affected,
-            } => Ok(mysql::values::convert(columns, rows, affected)),
-        }
-    }
 }
 
 /// An open connection to one of the databases PDO supports.
@@ -207,10 +176,7 @@ impl Driver {
                 driver.run_unprepared(&String::from_utf8_lossy(sql)).await
             }
             Self::Mysql(driver) => driver.exec(sql).await,
-            Self::Sqlite(driver) => {
-                let sql = String::from_utf8_lossy(sql);
-                driver.run_unprepared(&sql).await?.into_php()
-            }
+            Self::Sqlite(driver) => driver.run_unprepared(&String::from_utf8_lossy(sql)).await,
         }
     }
 
@@ -223,10 +189,7 @@ impl Driver {
                 driver.run_unprepared(&String::from_utf8_lossy(sql)).await
             }
             Self::Mysql(driver) => driver.run_unprepared(sql).await,
-            Self::Sqlite(driver) => {
-                let sql = String::from_utf8_lossy(sql);
-                driver.run_unprepared(&sql).await?.into_php()
-            }
+            Self::Sqlite(driver) => driver.run_unprepared(&String::from_utf8_lossy(sql)).await,
         }
     }
 

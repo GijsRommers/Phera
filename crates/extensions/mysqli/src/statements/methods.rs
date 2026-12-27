@@ -1,6 +1,6 @@
 //! Fetching prepared results either copies rows into references or makes a mysqli_result.
 
-use phera_db_drivers::drivers::{RawRows, Rows};
+use phera_db_drivers::drivers::Rows;
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, args};
 use std::rc::Rc;
 
@@ -62,26 +62,21 @@ pub fn execute<const OP: usize>(
             Ok(Value::Bool(false))
         }
         META => {
-            let columns = statement.columns().to_vec();
+            let columns = statement.columns();
             if columns.is_empty() {
                 return Ok(Value::Bool(false));
             }
-            result::create(
-                context,
-                RawRows::Mysql {
-                    columns,
-                    rows: Vec::new(),
-                    affected: 0,
-                },
-                true,
-                false,
-            )
+            let rows = Rows {
+                columns,
+                ..Rows::default()
+            };
+            result::create_rows(context, rows, false)
         }
         LONG_DATA => {
             let index = args::int(arguments, 0).unwrap_or_default();
             let Some(index) = usize::try_from(index)
                 .ok()
-                .filter(|index| *index < usize::from(statement.num_params()))
+                .filter(|index| *index < statement.num_params())
             else {
                 return Err(NativeError::value_error(format!(
                     "{call}(): Argument #{arg} ($param_num) must be less than the number of parameters"

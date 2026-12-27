@@ -24,7 +24,8 @@ pub struct ColumnKeys {
 
 struct Described {
     keys: Vec<Key>,
-    distinct: bool,
+    /// Asked for only by rows that have no shape.
+    distinct: OnceCell<bool>,
     has_number: bool,
     shapes: Shapes,
 }
@@ -41,12 +42,11 @@ struct Shapes {
 #[derive(Clone, Copy, Default)]
 pub struct Layout<'a> {
     pub keys: &'a [Key],
-    pub distinct: bool,
     /// A name like `"1"`, which can be the number of another column.
     pub has_number: bool,
     /// The number of the first column in `FETCH_BOTH`.
     pub first: usize,
-    shapes: Option<&'a Shapes>,
+    described: Option<&'a Described>,
 }
 
 impl<'a> Layout<'a> {
@@ -54,15 +54,23 @@ impl<'a> Layout<'a> {
         Self {
             keys: self.keys.get(1..).unwrap_or_default(),
             first: self.first + 1,
-            shapes: None,
             ..self
         }
+    }
+
+    /// Whether no name comes twice in the result.
+    pub fn distinct(self) -> bool {
+        self.described.is_some_and(|described| {
+            *described
+                .distinct
+                .get_or_init(|| are_keys_distinct(&described.keys))
+        })
     }
 
     /// The keys of a row in this mode, if no name comes twice in it.
     #[inline]
     pub fn shape(self, mode: FetchMode) -> Option<&'a RowShape> {
-        let shapes = self.shapes.filter(|_| self.distinct)?;
+        let shapes = &self.described.filter(|_| self.first == 0)?.shapes;
         let keys = self.keys.iter();
         match mode {
             FetchMode::Assoc => shapes
@@ -107,11 +115,12 @@ impl ColumnKeys {
         };
         if self.keys.get().is_some()
             && self.naming.is_some_and(|naming| !naming.table_names)
-            && previous.len() == columns.len()
-            && previous
-                .iter()
-                .zip(columns)
-                .all(|(old, new)| old.name == new.name)
+            && (std::ptr::eq(previous, columns)
+                || previous.len() == columns.len()
+                    && previous
+                        .iter()
+                        .zip(columns)
+                        .all(|(old, new)| old.name == new.name))
         {
             return;
         }
@@ -128,21 +137,19 @@ impl ColumnKeys {
                 .iter()
                 .map(|column| key_from_name(naming.name(column)))
                 .collect();
-            let distinct = are_keys_distinct(&keys);
             let has_number = keys.iter().any(|key| matches!(key.array, ArrayKey::Int(_)));
             Described {
                 keys,
-                distinct,
+                distinct: OnceCell::new(),
                 has_number,
                 shapes: Shapes::default(),
             }
         });
         Layout {
             keys: &described.keys,
-            distinct: described.distinct,
             has_number: described.has_number,
             first: 0,
-            shapes: Some(&described.shapes),
+            described: Some(described),
         }
     }
 }
@@ -179,7 +186,8 @@ impl Naming {
     fn name<'a>(self, column: &'a Column) -> Cow<'a, str> {
         let mut name = match (&column.metadata, self.table_names) {
             (Metadata::Mysql(mysql), true) => {
-                Cow::Owned(format!("{}.{}", mysql.table_str(), column.name))
+                let table = String::from_utf8_lossy(mysql.table());
+                Cow::Owned(format!("{table}.{}", column.name))
             }
             _ => Cow::Borrowed(&*column.name),
         };
@@ -229,7 +237,7 @@ mod tests {
         column_keys.describe(&[], &columns, &attributes);
 
         let layout = column_keys.get(&columns);
-        assert!(layout.distinct);
+        assert!(layout.distinct());
         assert_eq!(layout.keys.len(), 12);
         for key in &layout.keys[..11] {
             assert!(matches!(key.array, ArrayKey::Interned(_)));
@@ -271,7 +279,7 @@ mod tests {
         column_keys.describe(&[], &columns, &attributes);
 
         let layout = column_keys.get(&columns);
-        assert!(!layout.distinct);
+        assert!(!layout.distinct());
         assert_eq!(layout.keys.len(), 12);
 
         // FETCH_ASSOC keeps the last value; FETCH_NAMED groups duplicates.
@@ -320,11 +328,11 @@ mod tests {
         let mut wide: Vec<_> = (0..500).map(|i| col(format!("c_{i}"))).collect();
         let mut keys = ColumnKeys::default();
         keys.describe(&[], &wide, &attributes);
-        assert!(keys.get(&wide).distinct);
+        assert!(keys.get(&wide).distinct());
         wide.push(col("c_499"));
         let mut keys = ColumnKeys::default();
         keys.describe(&[], &wide, &attributes);
-        assert!(!keys.get(&wide).distinct);
+        assert!(!keys.get(&wide).distinct());
 
         let exact_128 = "a".repeat(MAX_INTERNED_COLUMN_LEN);
         let over_128 = "b".repeat(MAX_INTERNED_COLUMN_LEN + 1);
@@ -332,7 +340,7 @@ mod tests {
         let mut keys = ColumnKeys::default();
         keys.describe(&[], &cols, &attributes);
         let layout = keys.get(&cols);
-        assert!(layout.distinct);
+        assert!(layout.distinct());
         assert!(matches!(layout.keys[0].array, ArrayKey::Interned(_)));
         assert!(matches!(layout.keys[0].property, ArrayKey::Interned(_)));
         assert!(matches!(layout.keys[1].array, ArrayKey::String(_)));
@@ -349,7 +357,7 @@ mod tests {
         let mut keys = ColumnKeys::default();
         keys.describe(&[], &columns, &attributes);
         let layout = keys.get(&columns);
-        assert!(!layout.distinct);
+        assert!(!layout.distinct());
     }
 
     #[test]

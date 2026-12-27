@@ -11,8 +11,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use super::connect::{failed, tls_failure};
-use super::stream::Socket;
-use super::verify::VerifyChain;
+use crate::drivers::socket::{self, Socket};
+use crate::drivers::tls::verify::VerifyChain;
 use crate::drivers::{connection_error, tls};
 use crate::dsn::Dsn;
 use crate::errors::DbError;
@@ -64,11 +64,7 @@ pub(super) async fn negotiate(
     port: u16,
     mode: Mode,
 ) -> Result<Negotiated, DbError> {
-    #[cfg(target_os = "macos")]
-    let mut socket = super::stream::read_interest::Tcp::new(socket)
-        .map_err(|error| failed(host, port, error))?;
-    #[cfg(not(target_os = "macos"))]
-    let mut socket = socket;
+    let mut socket = socket::tcp(socket).map_err(|error| failed(host, port, error))?;
 
     if matches!(mode, Mode::Disable | Mode::Allow) {
         return Ok(Negotiated::plain(socket));
