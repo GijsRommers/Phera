@@ -2023,16 +2023,16 @@ pub(crate) fn run_fast<'a, const DUE: bool, const KEYS: bool>(
         // It ends with a call, which the code below it makes, or, with `KEYS`,
         // with an op that goes on out of line.
         let mut aside = false;
-        macro_rules! go_on_aside {
-            () => {{
-                if !KEYS {
-                    break 'frame_loop;
-                }
-                aside = true;
-                break 'ops Call::none(cur_fn);
-            }};
-        }
         let call = 'ops: loop {
+            macro_rules! go_on_aside {
+                () => {{
+                    if !KEYS {
+                        break 'frame_loop;
+                    }
+                    aside = true;
+                    break 'ops Call::none(cur_fn);
+                }};
+            }
             let Some(op) = cur_ops.get(ip) else {
                 break 'frame_loop;
             };
