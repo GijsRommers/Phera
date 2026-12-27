@@ -84,6 +84,20 @@ impl Machine<'_> {
 }
 
 impl ClassTable {
+    pub(super) fn object_method_exists(
+        &self,
+        object: &phera_value::Object,
+        name: &Value,
+    ) -> Option<Value> {
+        let class = self.borrow_for_object(object)?;
+        let mut buffer = [0; 64];
+        let lower =
+            crate::class_member_queries::lowercase_method_bytes(name.as_str_bytes()?, &mut buffer)?;
+        Some(Value::Bool(crate::class_member_queries::method_exists(
+            class, true, lower,
+        )))
+    }
+
     /// The answer of class query `function` to `args` whose first argument
     /// is an object: it needs nothing but the class table.
     pub(crate) fn object_class_answer(
@@ -112,15 +126,7 @@ impl ClassTable {
                 class_relations(function, &class)
             }
             (ClassFunction::MethodExists, [Some(Value::Object(object)), Some(name)]) => {
-                let class = self.borrow_for_object(object)?;
-                let mut buffer = [0; 64];
-                let lower = crate::class_member_queries::lowercase_method_bytes(
-                    name.as_str_bytes()?,
-                    &mut buffer,
-                )?;
-                Value::Bool(crate::class_member_queries::method_exists(
-                    class, true, lower,
-                ))
+                self.object_method_exists(object, name)?
             }
             (
                 ClassFunction::IsA | ClassFunction::IsSubclassOf,

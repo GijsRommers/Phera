@@ -15,7 +15,7 @@
 
 use std::rc::{Rc, Weak};
 
-use phera_bytecode::Visibility;
+use phera_bytecode::{TypeMask, Visibility};
 
 use super::{Class, ClassIndex, Method, MethodBody};
 use crate::code_table::{FunctionIndex, NameKey};
@@ -46,7 +46,9 @@ pub(crate) struct PackedMethod {
     /// into [`MethodTable::extras`].
     payload: u32,
     flags: u16,
-    _pad: u16,
+    /// Exact types accepted by a direct call with one positional argument.
+    /// Zero when binding or coercion must run. Fits the slot's final 16 bits.
+    pub(crate) direct_argument: TypeMask,
 }
 
 const _: () = assert!(std::mem::size_of::<PackedMethod>() == 16);
@@ -57,7 +59,7 @@ impl PackedMethod {
         declaring: ClassIndex::INVALID,
         payload: 0,
         flags: 0,
-        _pad: 0,
+        direct_argument: TypeMask(0),
     };
 
     #[inline(always)]
@@ -152,9 +154,16 @@ impl MethodTable {
             let declaring = scope
                 .as_ref()
                 .map_or(ClassIndex::INVALID, |scope| scope.index);
+            let mut direct_argument = TypeMask(0);
             let (kind, payload) = match &method.body {
                 MethodBody::User(function) => (MethodKind::User, function.0),
-                MethodBody::Native(_) => {
+                MethodBody::Native(entry) => {
+                    if entry.direct.is_some()
+                        && let Some((_, masks)) =
+                            crate::calls::native_signature::direct_site(*entry, 1)
+                    {
+                        direct_argument = masks[0];
+                    }
                     let idx = extras.len() as u32;
                     extras.push(MethodExtra {
                         method: method.clone(),
@@ -201,7 +210,7 @@ impl MethodTable {
                 declaring,
                 payload,
                 flags,
-                _pad: 0,
+                direct_argument,
             };
         }
         Self {

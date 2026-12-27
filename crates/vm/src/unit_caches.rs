@@ -866,6 +866,8 @@ pub(crate) enum NamedTarget {
     /// A synchronous native function, and how many registers its
     /// arguments take.
     Native(phera_extension_api::NativeId, u32),
+    /// The class query itself fits the existing symbol cell.
+    Class(crate::class_function::ClassFunction),
     /// Anything else (a native function the loop does not prepare, an
     /// intrinsic): the loop reads the file's full record.
     Other,

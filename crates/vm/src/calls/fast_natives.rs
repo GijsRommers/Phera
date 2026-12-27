@@ -726,7 +726,9 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
         PureNative::IsNumeric => {
             let numeric = match value {
                 Value::Int(_) | Value::Double(_) => true,
-                Value::InternedStr(string) => phera_value::is_numeric(string.as_bytes()),
+                Value::InternedStr(string) => {
+                    string.numeric_key().is_some() || phera_value::is_numeric(string.as_bytes())
+                }
                 Value::String(string) => phera_value::is_numeric(string.as_bytes()),
                 Value::Reference(_) => return None,
                 _ => false,
@@ -988,6 +990,7 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
         return Some(Value::Bool(key.is_some()));
     }
     let needle_bytes = needle.as_str_bytes();
+    let mut numeric = None;
     for candidate in haystack.values() {
         let candidate = candidate.try_deref().ok()?;
         let equal = if let (Some(left), Some(right)) = (needle_bytes, candidate.as_str_bytes()) {
@@ -996,6 +999,17 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
                     && left.first().is_some_and(|byte| *byte <= b'9')
                     && right.first().is_some_and(|byte| *byte <= b'9')
                     && phera_value::smart_strcmp(left, right) == 0)
+        } else if let (Value::Int(left), Value::Int(right)) = (needle, &*candidate) {
+            left == right
+        } else if let (Some(bytes), Value::Int(right)) = (needle_bytes, &*candidate) {
+            // An integer's decimal spelling is itself numeric. A non-numeric
+            // string can therefore never match, even on PHP's string fallback.
+            !strict
+                && match *numeric.get_or_insert_with(|| numeric_string(needle, bytes)) {
+                    Some(phera_value::NumVal::Int(i)) => i == *right,
+                    Some(phera_value::NumVal::Float(f)) => f == *right as f64,
+                    None => false,
+                }
         } else if strict {
             matches!(
                 phera_value::strict_equals(needle, &candidate, &mut NoDiagnostics).ok()?,
@@ -1017,6 +1031,21 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
         }
     }
     Some(Value::Bool(false))
+}
+
+/// Classify a search needle only when the first integer is reached.
+/// Noncanonical numeric strings such as "01" still need the full parser.
+fn numeric_string(needle: &Value, bytes: &[u8]) -> Option<phera_value::NumVal> {
+    if let Value::InternedStr(name) = needle
+        && let Some(number) = name.numeric_key()
+    {
+        return Some(phera_value::NumVal::Int(number));
+    }
+    if bytes.first().is_none_or(|b| *b > b'9') {
+        return None;
+    }
+    let parsed = phera_value::parse_numeric(bytes);
+    parsed.value.filter(|_| parsed.exact)
 }
 
 /// The longest `str_repeat` result answered in the loop.

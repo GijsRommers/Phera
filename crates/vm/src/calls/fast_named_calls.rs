@@ -83,8 +83,13 @@ impl Machine<'_> {
         let call = match self.named_target(position, symbol) {
             NamedTarget::Php(function) => NamedCall::Php(function),
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
+            NamedTarget::Class(query)
+                if let Some(call) = self.class_query_at_site::<GUARDED>(position, query) =>
+            {
+                call
+            }
             // The full record: a general callee, or what this site bound.
-            NamedTarget::Other | NamedTarget::Diverged => {
+            target @ (NamedTarget::Class(_) | NamedTarget::Other | NamedTarget::Diverged) => {
                 let decide = |linked: &LinkedFunction| {
                     if let LinkedFunction::Other(Callee {
                         target: CallTarget::Intrinsic(intrinsic),
@@ -94,10 +99,11 @@ impl Machine<'_> {
                     {
                         return Some(answered);
                     }
-                    if let LinkedFunction::Other(Callee {
-                        target: CallTarget::Intrinsic(Intrinsic::Class(function)),
-                        ..
-                    }) = linked
+                    if !matches!(target, NamedTarget::Class(_))
+                        && let LinkedFunction::Other(Callee {
+                            target: CallTarget::Intrinsic(Intrinsic::Class(function)),
+                            ..
+                        }) = linked
                         && let Some(answered) =
                             self.class_query_at_site::<GUARDED>(position, *function)
                     {
@@ -171,6 +177,35 @@ impl Machine<'_> {
     ) -> Option<NamedCall> {
         let code = self.code.instructions(position.frame.function);
         let base = position.frame.base();
+        // A single literal and the common object/name pair are already in
+        // their final locations. Borrow them without building an owned window.
+        match *code.get(position.ip..)? {
+            [
+                Instruction::SendConst { constant },
+                Instruction::Call { dst, .. },
+                ..,
+            ] if function == crate::class_function::ClassFunction::ClassUses => {
+                let constants = &self.code.cache(position.frame.function).constants;
+                let name = constants.get(constant.index())?;
+                let answer = crate::class_listings::class_uses(self.classes.loaded_class(name)?);
+                return Some(NamedCall::Answered(position.ip + 1, dst, answer));
+            }
+            [
+                Instruction::SendPath { path },
+                Instruction::SendLocal { local },
+                Instruction::Call { dst, .. },
+                ..,
+            ] if function == crate::class_function::ClassFunction::MethodExists => {
+                let Some(Value::Object(object)) = self.this_argument(position, path)? else {
+                    return None;
+                };
+                let name = self.registers.stored_at(base + local.index())?.as_ref()?;
+                let name = name.try_deref().ok()?;
+                let answer = self.classes.object_method_exists(object, &name)?;
+                return Some(NamedCall::Answered(position.ip + 2, dst, answer));
+            }
+            _ => {}
+        }
         let mut arguments = [const { None }; 3];
         for (sent, ip) in (position.ip..).enumerate() {
             let value = match *code.get(ip)? {
