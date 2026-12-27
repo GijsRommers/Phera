@@ -1,7 +1,7 @@
 //! Ordered membership and search. `array_search("b", ["x" => "b"])` returns `"x"`.
 
 use phera_extension_api::Flag;
-use phera_extension_api::value::{loose_equals, strict_equals};
+use phera_extension_api::value::{NumVal, loose_equals, parse_numeric, strict_equals};
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Registry,
     Value, args,
@@ -65,9 +65,9 @@ pub fn contains(
     if strict && let Some(key) = array.strict_scalar_search(needle) {
         return Ok(key.is_some());
     }
-    let equality = Equality::from_strict(strict);
+    let equality = Equality::new(needle, strict);
     for value in array.values() {
-        if equality.equal_sync(diagnostics, needle, value)? {
+        if equality.equal_sync(diagnostics, value)? {
             return Ok(true);
         }
     }
@@ -94,61 +94,79 @@ pub fn search(
     if strict && let Some(key) = array.strict_scalar_search(needle) {
         return Ok(key);
     }
-    let equality = Equality::from_strict(strict);
-    for (key, value) in array.iter() {
-        if equality.equal_sync(diagnostics, needle, value)? {
-            return Ok(Some(key));
+    let equality = Equality::new(needle, strict);
+    let mut start = 0;
+    while let Some((slot, value)) = array.live_value(start) {
+        if equality.equal_sync(diagnostics, value)? {
+            return Ok(array.entry_at(slot).map(|(key, _)| key));
         }
+        start = slot + 1;
     }
     Ok(None)
 }
 
-/// How `in_array`, `array_search` and `array_keys` compare.
-#[derive(Clone, Copy)]
-pub(super) enum Equality {
-    /// `==`, with PHP's type juggling.
-    Loose,
-    /// `===`.
-    Strict,
+/// Keep the filter on the left, including recursive comparisons. Parse a
+/// numeric string once for all comparisons against integer elements. String
+/// pairs still need PHP's overflow and byte comparison rules.
+pub(super) struct Equality<'a> {
+    needle: &'a Value,
+    strict: bool,
+    number: Option<NumVal>,
 }
 
-impl Equality {
-    /// From the `$strict` argument, which is the third in all three.
-    pub(super) fn from_strict_argument(arguments: &[Value]) -> Self {
-        Self::from_strict(args::bool(arguments, 2).unwrap_or(false))
-    }
-    fn from_strict(strict: bool) -> Self {
-        if strict { Self::Strict } else { Self::Loose }
+impl<'a> Equality<'a> {
+    pub(super) fn new(needle: &'a Value, strict: bool) -> Self {
+        let number = match needle {
+            Value::Int(i) => Some(NumVal::Int(*i)),
+            _ if !strict => needle
+                .as_str_bytes()
+                .filter(|s| !plainly_non_numeric(s))
+                .map(parse_numeric)
+                .filter(|parsed| parsed.exact)
+                .and_then(|parsed| parsed.value),
+            _ => None,
+        };
+        Self {
+            needle,
+            strict,
+            number,
+        }
     }
 
     pub(super) async fn equal(
-        self,
+        &self,
         context: &mut dyn Context,
-        left: &Value,
         right: &Value,
     ) -> Result<bool, NativeError> {
-        if matches!(self, Self::Loose) && super::ordering::needs_context_comparison(left, right) {
-            return Ok(context.compare(left, right).await? == 0);
+        if !self.strict && super::ordering::needs_context_comparison(self.needle, right) {
+            return Ok(context.compare(self.needle, right).await? == 0);
         }
-        self.equal_sync(context.diagnostics(), left, right)
+        self.equal_sync(context.diagnostics(), right)
     }
 
     fn equal_sync(
-        self,
+        &self,
         diagnostics: &mut dyn phera_extension_api::Diagnostics,
-        left: &Value,
         right: &Value,
     ) -> Result<bool, NativeError> {
+        if let (Some(number), Value::Int(value)) = (self.number, right) {
+            return Ok(match number {
+                NumVal::Int(i) => i == *value,
+                NumVal::Float(f) => f == *value as f64,
+            });
+        }
+        let left = self.needle;
         if let (Some(left), Some(right)) = (left.str_ref(), right.str_ref())
-            && (matches!(self, Self::Strict)
+            && (self.strict
                 || plainly_non_numeric(left.as_bytes())
                 || plainly_non_numeric(right.as_bytes()))
         {
             return Ok(left == right);
         }
-        let compare = match self {
-            Self::Strict => strict_equals,
-            Self::Loose => loose_equals,
+        let compare = if self.strict {
+            strict_equals
+        } else {
+            loose_equals
         };
         Ok(matches!(
             compare(left, right, diagnostics)?,
@@ -175,10 +193,9 @@ pub(super) const IN_ARRAY: FunctionEntry = FunctionEntry::asynchronous(
 
 fn in_array(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        let equality = Equality::from_strict_argument(&arguments);
-        let needle = &arguments[0];
+        let equality = Equality::new(&arguments[0], args::bool(&arguments, 2).unwrap_or(false));
         for value in required_array(&arguments, 1).values() {
-            if equality.equal(context, needle, value).await? {
+            if equality.equal(context, value).await? {
                 return Ok(Value::Bool(true));
             }
         }
@@ -205,12 +222,14 @@ pub(super) const ARRAY_SEARCH: FunctionEntry = FunctionEntry::asynchronous(
 
 fn array_search(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
-        let equality = Equality::from_strict_argument(&arguments);
-        let needle = &arguments[0];
-        for (key, value) in required_array(&arguments, 1).iter() {
-            if equality.equal(context, needle, value).await? {
-                return Ok(Value::from(key));
+        let equality = Equality::new(&arguments[0], args::bool(&arguments, 2).unwrap_or(false));
+        let array = required_array(&arguments, 1);
+        let mut start = 0;
+        while let Some((slot, value)) = array.live_value(start) {
+            if equality.equal(context, value).await? {
+                return Ok(Value::from(array.entry_at(slot).expect("live slot").0));
             }
+            start = slot + 1;
         }
         Ok(Value::Bool(false))
     })

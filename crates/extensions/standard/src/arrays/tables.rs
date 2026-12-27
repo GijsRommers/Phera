@@ -132,7 +132,7 @@ fn array_column(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture
                 Some(index) => row_value(context, row, Some(index)).await?,
                 None => None,
             };
-            add_row(context, &mut result, key, value)?;
+            add_row(context, &mut result, key.as_ref(), value)?;
         }
         Ok(Value::from(result))
     })
@@ -161,18 +161,24 @@ async fn row_value(
 fn add_row(
     context: &mut dyn Context,
     result: &mut PhpArray,
-    key: Option<Value>,
+    key: Option<&Value>,
     value: Value,
 ) -> Result<(), NativeError> {
     match key {
+        Some(Value::Int(index)) => {
+            result.insert_int(*index, value);
+        }
         Some(key) => {
             result.insert(
-                ArrayKey::from_value_diag(&key, context.diagnostics())?,
+                ArrayKey::from_value_diag(key, context.diagnostics())?,
                 value,
             );
         }
         None => {
-            result.push(value)?;
+            // PHP ignores a failed next-index insertion after PHP_INT_MAX.
+            if result.next_free_index() != Some(i64::MAX) || result.get_int(i64::MAX).is_none() {
+                result.push(value)?;
+            }
         }
     }
     Ok(())
@@ -190,10 +196,36 @@ fn array_column_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeRe
         let Some(value) = column_value(row, column.as_ref()) else {
             continue;
         };
-        let key = column_value(row, Some(&index));
+        // Borrow ordinary index cells. Release any reference borrow before
+        // converting a key that can dispatch an error handler.
+        let owned;
+        let key = if let Value::Array(array) = row {
+            match cell(array, &index) {
+                Some(key @ Value::Reference(_)) => {
+                    owned = Some(key.deref().duplicate());
+                    owned.as_ref()
+                }
+                key => key,
+            }
+        } else {
+            owned = column_value(row, Some(&index));
+            owned.as_ref()
+        };
+        if result.is_empty() {
+            result = PhpArray::with_capacity_for_key(rows.len(), key);
+        }
         add_row(context, &mut result, key, value)?;
     }
     Ok(Value::from(result))
+}
+
+#[inline]
+fn cell<'a>(array: &'a PhpArray, key: &ArrayKey) -> Option<&'a Value> {
+    match key {
+        ArrayKey::Interned(name) => array.get_interned(name),
+        ArrayKey::Int(index) => array.get_int(*index),
+        ArrayKey::String(_) => array.get(key),
+    }
 }
 
 /// A null column selects the row itself. Borrow ordinary cells until the
@@ -207,20 +239,12 @@ fn column_value(row: &Value, key: Option<&ArrayKey>) -> Option<Value> {
         row
     };
     let Some(key) = key else {
-        return Some(row.clone());
+        return Some(row.duplicate());
     };
-    let value = match row {
-        Value::Array(array) => match key {
-            ArrayKey::Interned(name) => array.get_interned(name),
-            ArrayKey::Int(index) => array.get_int(*index),
-            ArrayKey::String(name) => array.get_str(name),
-        }?,
-        _ => return None,
+    let Value::Array(array) = row else {
+        return None;
     };
-    Some(match value {
-        Value::Reference(_) => value.deref().clone(),
-        _ => value.clone(),
-    })
+    Some(cell(array, key)?.deref().duplicate())
 }
 
 /// `array_chunk(array $array, int $length, bool $preserve_keys = false):
