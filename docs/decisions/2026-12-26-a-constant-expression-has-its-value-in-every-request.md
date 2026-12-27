@@ -15,6 +15,12 @@ request uses the value only if all of that is the same there. If not, it
 evaluates the expression as before, with the autoloading and the reports that go
 with it.
 
+PHP keeps the value of a class constant from its first use until the request ends,
+also when the script defines `App\E_ALL` after that. So a value that depends on a
+missing name is copied to the request's own state at its first read, and later reads
+take it from there. Other kept values cannot change during a request, because a
+declared class stays declared, and need no copy.
+
 A value stays with its request if the expression used an enum case, a closure, a
 constant defined by a script, a deprecated constant or an alias, or if it read
 more than four other classes.
