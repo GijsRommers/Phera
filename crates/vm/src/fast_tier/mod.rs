@@ -17,6 +17,7 @@ pub(crate) mod lower;
 pub(crate) mod oop;
 pub(crate) mod scalar_loop;
 pub(crate) mod stack;
+pub(crate) mod values;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -220,6 +221,12 @@ pub(crate) enum Op {
     IncDecProp,
     PropArrPush,
     ArrPropGet,
+    /// Reads the element or property at path `imm` into `a`, and writes `b`
+    /// there (see `values.rs`).
+    FetchPath,
+    AssignPath,
+    /// Runs the bytecode instruction `imm`, whose result goes to `a`.
+    Value,
     FetchThis,
     CallMethod,
     CallStatic,
@@ -406,7 +413,7 @@ pub fn kernel_functions(unit: &Arc<phera_bytecode::CompiledUnit>) -> Vec<(usize,
         loops.then_some(Kernel::Loop)
     };
     let kernel = |(index, function): (usize, &phera_bytecode::Function)| {
-        let candidate = lower::classify_fast_candidate(function, Some(index as u32));
+        let candidate = lower::classify_fast_candidate(unit, function, Some(index as u32));
         let found = match candidate {
             FastCandidate::None | FastCandidate::Late => None,
             _ => tier_two(index),

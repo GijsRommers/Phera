@@ -54,12 +54,12 @@ impl FastCandidates {
         };
         mark(
             0,
-            crate::fast_tier::lower::classify_fast_candidate(&unit.main, None),
+            crate::fast_tier::lower::classify_fast_candidate(unit, &unit.main, None),
         );
         for (idx, func) in unit.functions.iter().enumerate() {
             mark(
                 idx + 1,
-                crate::fast_tier::lower::classify_fast_candidate(func, Some(idx as u32)),
+                crate::fast_tier::lower::classify_fast_candidate(unit, func, Some(idx as u32)),
             );
         }
         match words.as_slice() {

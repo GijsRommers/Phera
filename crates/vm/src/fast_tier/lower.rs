@@ -11,13 +11,15 @@ use std::sync::atomic::{AtomicU8, AtomicU32};
 
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function, IncDec,
-    Instruction as I, IterId, PathBase, Reg, Step, Target, TypeMask, UnaryOp,
+    Instruction as I, IterId, PathBase, Reg, Step, SymbolId, Target, TypeMask, UnaryOp,
 };
 use smallvec::SmallVec;
 
 use crate::calls::execution_loop::match_keyed_add_loop_fn;
+use crate::calls::sync_native::PureNative;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast_tier::foreach;
+use crate::fast_tier::values;
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
     CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, StaticCall, TAG_BOOL, TAG_CONST,
@@ -39,15 +41,16 @@ const MAX_FAST_OPS: usize = 4096;
 ///   re-probed on `Step::Switched` returns inside dirty loops.
 /// - `None`: no Tier-2-clean loop or clean self-recursion.
 pub(crate) fn classify_fast_candidate(
+    unit: &CompiledUnit,
     function: &Function,
     self_local: Option<u32>,
 ) -> crate::function_facts::FastCandidate {
     use crate::function_facts::FastCandidate;
 
-    match classify(function, self_local, false) {
+    match classify(unit, function, self_local, false) {
         FastCandidate::None
             if foreach_registers(function) > 0
-                && classify(function, self_local, true) != FastCandidate::None =>
+                && classify(unit, function, self_local, true) != FastCandidate::None =>
         {
             FastCandidate::Late
         }
@@ -67,6 +70,7 @@ fn foreach_registers(function: &Function) -> usize {
 
 /// [`classify_fast_candidate`], with or without what Tier 2 runs of `foreach`.
 fn classify(
+    unit: &CompiledUnit,
     function: &Function,
     self_local: Option<u32>,
     foreach: bool,
@@ -85,6 +89,11 @@ fn classify(
 
     let insts = &function.instructions;
     let n = insts.len();
+    let scanned = Scanned {
+        unit,
+        function,
+        foreach,
+    };
 
     // 1. Check for any Tier-2-clean loop body `target..=ip`.
     let mut has_clean_loop = false;
@@ -92,7 +101,7 @@ fn classify(
     for (ip, &inst) in insts.iter().enumerate() {
         if let Some(target) = jump_target(inst) {
             let start = target.index();
-            if start <= ip && range_is_supported((function, foreach), insts, start, ip + 1) {
+            if start <= ip && range_is_supported(scanned, insts, start, ip + 1) {
                 has_clean_loop = true;
                 for slot in &mut clean_loop_ip[start..=ip] {
                     *slot = true;
@@ -102,7 +111,7 @@ fn classify(
     }
 
     if has_clean_loop {
-        if range_is_supported((function, foreach), insts, 0, n) {
+        if range_is_supported(scanned, insts, 0, n) {
             return FastCandidate::All;
         }
         // Mark loops that contain an unsupported op and NO inner clean loop
@@ -113,7 +122,7 @@ fn classify(
             if let Some(target) = jump_target(inst) {
                 let start = target.index();
                 if start <= ip
-                    && !range_is_supported((function, foreach), insts, start, ip + 1)
+                    && !range_is_supported(scanned, insts, start, ip + 1)
                     && !clean_loop_ip[start..=ip].iter().any(|&c| c)
                 {
                     for slot in &mut in_dirty_only_loop[start..=ip] {
@@ -131,7 +140,7 @@ fn classify(
                 if safe[i] || in_dirty_only_loop[i] {
                     continue;
                 }
-                let Some(next_i) = supported_span((function, foreach), insts, i, n) else {
+                let Some(next_i) = supported_span(scanned, insts, i, n) else {
                     continue;
                 };
                 let can_enter = if next_i > i + 1 {
@@ -181,7 +190,7 @@ fn classify(
                 break;
             }
         }
-        if calls_self && range_is_supported((function, foreach), insts, 0, n) {
+        if calls_self && range_is_supported(scanned, insts, 0, n) {
             return FastCandidate::All;
         }
     }
@@ -354,17 +363,41 @@ fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
     is_supported_in_loop(function, inst).then_some(dst)
 }
 
+/// A function that is looked through for what Tier 2 runs.
+#[derive(Clone, Copy)]
+struct Scanned<'a> {
+    unit: &'a CompiledUnit,
+    function: &'a Function,
+    /// Whether its `foreach` loops count.
+    foreach: bool,
+}
+
+impl Scanned<'_> {
+    /// Whether a call of the built-in `symbol` runs in Tier 2: it only looks at
+    /// its arguments.
+    fn answers(&self, symbol: SymbolId, count: u16) -> bool {
+        usize::from(count) <= values::ARGUMENTS
+            && self.unit.symbols.get(symbol.index()).is_some_and(|symbol| {
+                let name = symbol.fallback.as_ref().unwrap_or(&symbol.name);
+                PureNative::for_name(name).is_some()
+            })
+    }
+}
+
 /// If `insts[i..next]` is natively supported in Tier 2 (including multi-instruction
 /// OOP spans such as `CallMethod..site.after`, `InitStaticCall..Call`, and
 /// `New..Send*..Call`), return `Some(next)`.
-fn supported_span(
-    (function, foreach): (&Function, bool),
-    insts: &[I],
-    i: usize,
-    limit: usize,
-) -> Option<usize> {
+fn supported_span(scanned: Scanned<'_>, insts: &[I], i: usize, limit: usize) -> Option<usize> {
+    let Scanned {
+        function, foreach, ..
+    } = scanned;
     let inst = *insts.get(i)?;
     match inst {
+        I::CallNativeDirect {
+            function: symbol,
+            count,
+            ..
+        } => scanned.answers(symbol, count).then_some(i + 1),
         I::IterStart { .. } | I::IterNext { .. } | I::IterNextKeyed { .. } | I::IterEnd { .. } => {
             (foreach && foreach_registers(function) > 0 && walks_value(function, insts, i))
                 .then_some(i + 1)
@@ -407,10 +440,10 @@ fn walks_value(function: &Function, insts: &[I], i: usize) -> bool {
         .any(|inst| matches!(inst, I::IterStartReference { iter, .. } if *iter == own))
 }
 
-fn range_is_supported(function: (&Function, bool), insts: &[I], start: usize, end: usize) -> bool {
+fn range_is_supported(scanned: Scanned<'_>, insts: &[I], start: usize, end: usize) -> bool {
     let mut k = start;
     while k < end {
-        let Some(next_k) = supported_span(function, insts, k, end) else {
+        let Some(next_k) = supported_span(scanned, insts, k, end) else {
             return false;
         };
         k = next_k;
@@ -446,21 +479,24 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::AssignProp { .. }
         | I::IncDecProp { .. }
         | I::FetchThis { .. }
+        | I::Binary { .. }
+        | I::BinaryInt { .. }
+        | I::Unary { .. }
+        | I::BuiltinUnary { .. }
+        | I::NamespacedBuiltin { .. }
+        | I::GuardBuiltin { .. }
+        | I::ArrayKeyExists { .. }
+        | I::InLiteralArray { .. }
+        | I::ArraySet { .. }
+        | I::ArrayPush { .. }
         | I::Return { .. }
         | I::ReturnNull => true,
         I::FetchProp { mode, .. } => mode != FetchMode::Destructure,
-        I::Binary { op, .. } => lower_binary(op, 0, 0, 0, false).is_some(),
-        I::BinaryInt { op, .. } => lower_binary_int(op, 0, 0, 0, false).is_some(),
         I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
             matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
                 || (op == BinaryOp::Concat && local != src)
         }
-        I::Unary { op, .. } => matches!(op, UnaryOp::Negate | UnaryOp::Not | UnaryOp::BitwiseNot),
-        I::Cast { to, .. } => matches!(to, CastKind::Int | CastKind::Float | CastKind::Bool),
-        I::BuiltinUnary {
-            op: BuiltinUnary::Strlen,
-            ..
-        } => true,
+        I::Cast { to, .. } => !matches!(to, CastKind::Object | CastKind::Void),
         I::BinaryBranch { op, .. } | I::BinaryBranchIf { op, .. } => cmp_code(op).is_some(),
         I::BinaryIntBranch { op, .. } | I::BinaryIntBranchIf { op, .. } => {
             branch_imm_op(op).is_some()
@@ -475,6 +511,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
                 ))
                 || (matches!(def.base, PathBase::Register(_) | PathBase::This { .. })
                     && matches!(def.steps.as_slice(), [Step::Property(_), Step::Append]))
+                || writes_property_element(function, path)
         }),
         I::UnsetPath { path } => function.paths.get(path.index()).is_some_and(|def| {
             matches!(def.base, PathBase::Register(_))
@@ -914,20 +951,18 @@ fn lower_body(
             }
             I::Binary { op, dst, lhs, rhs } => {
                 let flt = inst_float[i];
-                if let Some(fast) = lower_binary(op, dst.0 as u8, lhs.0 as u8, rhs.0 as u8, flt) {
-                    ops.push(fast);
-                } else {
-                    ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
-                }
+                ops.push(
+                    lower_binary(op, dst.0 as u8, lhs.0 as u8, rhs.0 as u8, flt)
+                        .unwrap_or(value_op(dst, i)),
+                );
                 bc_ip.push(i as u32);
             }
             I::BinaryInt { op, dst, lhs, rhs } => {
                 let flt = inst_float[i];
-                if let Some(fast) = lower_binary_int(op, dst.0 as u8, lhs.0 as u8, rhs, flt) {
-                    ops.push(fast);
-                } else {
-                    ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
-                }
+                ops.push(
+                    lower_binary_int(op, dst.0 as u8, lhs.0 as u8, rhs, flt)
+                        .unwrap_or(value_op(dst, i)),
+                );
                 bc_ip.push(i as u32);
             }
             I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
@@ -961,7 +996,7 @@ fn lower_body(
                     UnaryOp::BitwiseNot => {
                         FastOp::new(Op::BitNotInt, dst.0 as u8, src.0 as u8, 0, 0)
                     }
-                    UnaryOp::Plus => FastOp::new(Op::Deopt, 0, 0, 0, 0),
+                    UnaryOp::Plus => value_op(dst, i),
                 };
                 ops.push(fast);
                 bc_ip.push(i as u32);
@@ -971,6 +1006,7 @@ fn lower_body(
                     CastKind::Int => FastOp::new(Op::CastInt, dst.0 as u8, src.0 as u8, 0, 0),
                     CastKind::Float => FastOp::new(Op::CastFloat, dst.0 as u8, src.0 as u8, 0, 0),
                     CastKind::Bool => FastOp::new(Op::CastBool, dst.0 as u8, src.0 as u8, 0, 0),
+                    CastKind::String | CastKind::Array => value_op(dst, i),
                     _ => FastOp::new(Op::Deopt, 0, 0, 0, 0),
                 };
                 ops.push(fast);
@@ -982,6 +1018,20 @@ fn lower_body(
                 src,
             } => {
                 ops.push(FastOp::new(Op::StrLen, dst.0 as u8, src.0 as u8, 0, 0));
+                bc_ip.push(i as u32);
+            }
+            I::GuardBuiltin { .. } => {
+                ops.push(value_op(Reg(0), i));
+                bc_ip.push(i as u32);
+            }
+            I::BuiltinUnary { dst, .. }
+            | I::NamespacedBuiltin { dst, .. }
+            | I::ArrayKeyExists { dst, .. }
+            | I::InLiteralArray { dst, .. }
+            | I::CallNativeDirect { dst, .. }
+            | I::ArraySet { array: dst, .. }
+            | I::ArrayPush { array: dst, .. } => {
+                ops.push(value_op(dst, i));
                 bc_ip.push(i as u32);
             }
             I::IncDecLocal { mode, dst, local } => {
@@ -1212,6 +1262,13 @@ fn lower_body(
                                 path.0 as i32,
                             ))
                         }
+                        _ if writes_property_element(function, path) => ops.push(FastOp::new(
+                            Op::AssignPath,
+                            0,
+                            src.0 as u8,
+                            0,
+                            path.0 as i32,
+                        )),
                         _ => ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0)),
                     }
                 } else {
@@ -3270,10 +3327,10 @@ fn lower_fetch_2d(
         return None;
     }
     let def = function.paths.get(path.index())?;
-    let PathBase::Register(base) = def.base else {
-        return None;
-    };
     let quiet = matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty);
+    let PathBase::Register(base) = def.base else {
+        return lower_fetch_path(function, dst, path, quiet);
+    };
     match def.steps.as_slice() {
         [Step::Index(i1), Step::Index(i2)] => {
             let imm = i32::from(i2.0 as u8) | (i32::from(quiet) << 8);
@@ -3295,8 +3352,56 @@ fn lower_fetch_2d(
                 imm,
             ))
         }
-        _ => None,
+        _ => lower_fetch_path(function, dst, path, quiet),
     }
+}
+
+/// `Value`: the instruction at `at`, whose result goes to `dst`.
+fn value_op(dst: Reg, at: usize) -> FastOp {
+    FastOp::new(Op::Value, dst.0 as u8, 0, 0, at as i32)
+}
+
+/// Whether `path` is an element of an array in a property: `$this->a[$k]`.
+fn writes_property_element(function: &Function, path: phera_bytecode::PathId) -> bool {
+    path.0 as i32 <= values::PATH
+        && function.paths.get(path.index()).is_some_and(|def| {
+            matches!(def.base, PathBase::This { .. } | PathBase::Register(_))
+                && matches!(def.steps.as_slice(), [Step::Property(_), Step::Index(_), rest @ ..]
+                    if rest.iter().all(|step| matches!(step, Step::Index(_))))
+        })
+}
+
+/// A read below a register or `$this` whose steps are elements and at most one
+/// property: `$this->items[$group][$key]`, `$rows[$i]['user']->name`.
+fn lower_fetch_path(
+    function: &Function,
+    dst: u8,
+    path: phera_bytecode::PathId,
+    quiet: bool,
+) -> Option<FastOp> {
+    let def = function.paths.get(path.index())?;
+    let elements = |step: &Step| matches!(step, Step::Index(_));
+    let names = def
+        .steps
+        .iter()
+        .filter(|step| matches!(step, Step::Property(_)))
+        .count();
+    let reads = match def.base {
+        PathBase::Register(_) => names <= 1,
+        PathBase::This { .. } => names == 1 && matches!(def.steps[0], Step::Property(_)),
+        _ => false,
+    } && names < def.steps.len()
+        && def.steps.iter().filter(|step| elements(step)).count() == def.steps.len() - names;
+    let imm = i32::try_from(path.0)
+        .ok()
+        .filter(|&path| path <= values::PATH)?;
+    reads.then_some(FastOp::new(
+        Op::FetchPath,
+        dst,
+        0,
+        0,
+        imm | if quiet { values::QUIET } else { 0 },
+    ))
 }
 
 fn lower_binary(op: BinaryOp, dst: u8, lhs: u8, rhs: u8, float_hint: bool) -> Option<FastOp> {

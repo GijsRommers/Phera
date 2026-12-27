@@ -1229,7 +1229,7 @@ impl Aot2Runtime for Vm {
             Some(Value::Object(object)) if kind == CastKind::Array => {
                 self.plain_array_of(object).map(Value::from)
             }
-            _ => crate::fast_values::cast_operand(kind, Some(operand)),
+            _ => crate::fast_values::cast_operand(kind, operand.as_ref()),
         };
         self.found(answer)
     }

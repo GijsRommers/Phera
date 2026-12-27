@@ -116,8 +116,8 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
 /// elements. No answer when PHP code could notice the read, or when a level
 /// is no array.
 #[inline(always)]
-fn walk<T, const FIXED: bool>(
-    slots: &Tail<'_, FIXED>,
+pub(crate) fn walk<T>(
+    slots: &impl Keys,
     steps: &[Step],
     root: Option<&Value>,
     quiet: bool,
@@ -127,12 +127,12 @@ fn walk<T, const FIXED: bool>(
     let mut left = steps;
     while let [step, below @ ..] = left {
         current = match current {
-            Some(Value::Array(array)) => key_of(slots, step)?.get(array),
+            Some(Value::Array(array)) => slots.key_of(step)?.get(array),
             // The keys further on can still be ones that PHP converts.
             None | Some(Value::Null) if quiet => {
                 return left
                     .iter()
-                    .all(|step| key_of(slots, step).is_some())
+                    .all(|step| slots.key_of(step).is_some())
                     .then(|| read(None));
             }
             Some(Value::Reference(cell)) => return walk_below(slots, left, cell, quiet, read),
@@ -149,8 +149,8 @@ fn walk<T, const FIXED: bool>(
 
 /// [`walk`] of the steps that are left below a PHP reference.
 #[inline(never)]
-fn walk_below<T, const FIXED: bool>(
-    slots: &Tail<'_, FIXED>,
+fn walk_below<T>(
+    slots: &impl Keys,
     steps: &[Step],
     cell: &RefCell<Value>,
     quiet: bool,
@@ -163,11 +163,18 @@ fn walk_below<T, const FIXED: bool>(
     }
 }
 
-/// The key of a `[$key]` step.
-#[inline(always)]
-fn key_of<'s, const FIXED: bool>(slots: &'s Tail<'_, FIXED>, step: &Step) -> Option<KeyRef<'s>> {
-    match step {
-        Step::Index(register) => KeyRef::of(slots.stored(*register)?),
-        _ => None,
+/// The registers that the keys of a path are in.
+pub(crate) trait Keys {
+    /// The key of a `[$key]` step.
+    fn key_of(&self, step: &Step) -> Option<KeyRef<'_>>;
+}
+
+impl<const FIXED: bool> Keys for Tail<'_, FIXED> {
+    #[inline(always)]
+    fn key_of(&self, step: &Step) -> Option<KeyRef<'_>> {
+        match step {
+            Step::Index(register) => KeyRef::of(self.stored(*register)?),
+            _ => None,
+        }
     }
 }

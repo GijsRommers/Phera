@@ -43,31 +43,29 @@ use crate::fast::{ScalarStep, store};
 /// digits as PHP writes them, the string itself, `"1"` or `""`. Any other
 /// operand (a float follows the precision setting, an array warns, an
 /// object may run `__toString`) converts in the general handler.
-fn cast_to_string(operand: Option<&Option<Value>>) -> Option<Value> {
+fn cast_to_string(operand: Option<&Value>) -> Option<Value> {
     match operand? {
-        Some(value @ (Value::Int(_) | Value::Boolean(_) | Value::Null)) => {
+        value @ (Value::Int(_) | Value::Boolean(_) | Value::Null) => {
             phera_value::to_string_value(value, &mut phera_value::NoDiagnostics).ok()
         }
-        Some(Value::String(text)) => Some(Value::String(text.clone())),
-        Some(Value::InternedStr(text)) => Some(Value::InternedStr(text)),
+        Value::String(text) => Some(Value::String(text.clone())),
+        Value::InternedStr(text) => Some(Value::InternedStr(text)),
         _ => None,
     }
 }
 
 /// `(bool) $value` for anything but an object (which may convert itself),
 /// a resource and a NaN (which warns).
-fn cast_to_bool(operand: Option<&Option<Value>>) -> Option<Value> {
+fn cast_to_bool(operand: Option<&Value>) -> Option<Value> {
     match operand? {
-        Some(Value::Double(float)) if float.get().is_nan() => None,
-        Some(
-            value @ (Value::Null
-            | Value::Boolean(_)
-            | Value::Int(_)
-            | Value::Double(_)
-            | Value::InternedStr(_)
-            | Value::String(_)
-            | Value::Array(_)),
-        ) => Some(Value::Bool(to_bool(value))),
+        Value::Double(float) if float.get().is_nan() => None,
+        value @ (Value::Null
+        | Value::Boolean(_)
+        | Value::Int(_)
+        | Value::Double(_)
+        | Value::InternedStr(_)
+        | Value::String(_)
+        | Value::Array(_)) => Some(Value::Bool(to_bool(value))),
         _ => None,
     }
 }
@@ -75,15 +73,13 @@ fn cast_to_bool(operand: Option<&Option<Value>>) -> Option<Value> {
 /// `(int) $value` for null, a boolean, a string or an array, which convert
 /// without a diagnostic (a string clamps silently). A float, an object or a
 /// resource converts elsewhere.
-fn cast_to_int(operand: Option<&Option<Value>>) -> Option<Value> {
+fn cast_to_int(operand: Option<&Value>) -> Option<Value> {
     match operand? {
-        Some(
-            value @ (Value::Null
-            | Value::Boolean(_)
-            | Value::InternedStr(_)
-            | Value::String(_)
-            | Value::Array(_)),
-        ) => phera_value::to_int(value, &mut phera_value::NoDiagnostics)
+        value @ (Value::Null
+        | Value::Boolean(_)
+        | Value::InternedStr(_)
+        | Value::String(_)
+        | Value::Array(_)) => phera_value::to_int(value, &mut phera_value::NoDiagnostics)
             .ok()
             .map(Value::Int),
         _ => None,
@@ -380,19 +376,22 @@ pub(crate) fn cast_value<const GUARDED: bool>(
     {
         return ScalarStep::Complete;
     }
-    let value = cast_operand(to, slots.get(src.index()).as_deref());
+    let value = cast_operand(
+        to,
+        slots.get(src.index()).as_deref().and_then(Option::as_ref),
+    );
     match value {
         Some(value) => store::<GUARDED, _>(slots, dst, value),
         None => ScalarStep::Fallback,
     }
 }
 
-pub(crate) fn cast_operand(to: CastKind, operand: Option<&Option<Value>>) -> Option<Value> {
+pub(crate) fn cast_operand(to: CastKind, operand: Option<&Value>) -> Option<Value> {
     match to {
         CastKind::String => cast_to_string(operand),
         CastKind::Int => match operand {
-            Some(Some(Value::Int(value))) => Some(Value::Int(*value)),
-            Some(Some(Value::Double(value)))
+            Some(Value::Int(value)) => Some(Value::Int(*value)),
+            Some(Value::Double(value))
                 if value.get().is_finite()
                     && value.get() >= -9223372036854775808.0
                     && value.get() < 9223372036854775808.0 =>
@@ -403,20 +402,20 @@ pub(crate) fn cast_operand(to: CastKind, operand: Option<&Option<Value>>) -> Opt
         },
         CastKind::Bool => cast_to_bool(operand),
         CastKind::Float => match operand {
-            Some(Some(Value::Double(value))) => Some(Value::Float(value.get())),
-            Some(Some(Value::Int(value))) => Some(Value::Float(*value as f64)),
+            Some(Value::Double(value)) => Some(Value::Float(value.get())),
+            Some(Value::Int(value)) => Some(Value::Float(*value as f64)),
             _ => None,
         },
         CastKind::Array => match operand {
-            Some(Some(Value::Array(value))) => Some(Value::Array(value.clone())),
-            Some(Some(Value::Null)) => Some(crate::arrays::new_array(0)),
-            Some(Some(
+            Some(Value::Array(value)) => Some(Value::Array(value.clone())),
+            Some(Value::Null) => Some(crate::arrays::new_array(0)),
+            Some(
                 value @ (Value::Int(_)
                 | Value::Double(_)
                 | Value::Boolean(_)
                 | Value::InternedStr(_)
                 | Value::String(_)),
-            )) => Some(Value::from(phera_value::PhpArray::from_values(
+            ) => Some(Value::from(phera_value::PhpArray::from_values(
                 [value.clone()],
                 1,
             ))),

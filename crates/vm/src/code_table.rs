@@ -1753,7 +1753,7 @@ impl LoadParts {
                     ),
                 );
                 entry.0.fast_candidate =
-                    crate::fast_tier::lower::classify_fast_candidate(body, local);
+                    crate::fast_tier::lower::classify_fast_candidate(unit, body, local);
                 entry
             }));
             let names: Vec<String> = unit

@@ -186,7 +186,7 @@ impl<const DUE: bool> Window<'_, DUE> {
 
     /// Writes a heap value into register `dst`, reusing the heap slot it held.
     #[inline(always)]
-    fn write_heap(&mut self, dst: usize, value: Value) -> bool {
+    pub(crate) fn write_heap(&mut self, dst: usize, value: Value) -> bool {
         if self.is_kept(dst) {
             return false;
         }
@@ -242,8 +242,17 @@ pub(crate) fn fill_prop_site_fast(
     let path_body = body.paths.get(path_idx)?;
     let prop_name = match path_body.steps.as_slice() {
         [PathStep::Property(name)] => *name,
-        [PathStep::Property(name), PathStep::Append] if allow_chain => *name,
-        [PathStep::Index(_), PathStep::Property(name)] if allow_chain => *name,
+        steps if allow_chain => {
+            let mut names = steps.iter().filter_map(|step| match step {
+                PathStep::Property(name) => Some(Some(*name)),
+                PathStep::Index(_) | PathStep::Append => None,
+                PathStep::DynamicProperty(_) => Some(None),
+            });
+            match (names.next(), names.next()) {
+                (Some(Some(name)), None) => name,
+                _ => return None,
+            }
+        }
         _ => return None,
     };
     let class_num = object.class.class_index();
@@ -294,6 +303,30 @@ pub(crate) fn fill_prop_site_fast(
     oop.cache
         .note_classes(classes, std::iter::once(class.index).chain(scope));
     Some(site)
+}
+
+/// The site of the only property on path `path_idx`, for an object that the
+/// path leads to: `None` when the running function may not have `access` to it
+/// directly.
+#[inline(always)]
+pub(crate) fn prop_site(
+    at: PropScope<'_, '_>,
+    path_idx: usize,
+    object: &Object,
+    access: u32,
+) -> Option<PropSite> {
+    if at.classes.has_lazy_objects && object.lazy().is_some() {
+        return None;
+    }
+    let site_cell = at.oop.prop_sites.get(path_idx)?;
+    let cached = site_cell.get();
+    if cached.class == SiteRecord::address(&object.class)
+        && cached.scope_flags & (PropSite::SCOPE_MASK | access) == at.oop.scope_bits | access
+    {
+        return Some(cached);
+    }
+    fill_prop_site_fast(at, path_idx, object, site_cell, true)
+        .filter(|filled| filled.scope_flags & access != 0)
 }
 
 /// Cold fallback for `Op::PropAddAssign` when `site_cell` misses, the target
@@ -439,7 +472,7 @@ pub(crate) fn arr_prop_get_fast<const DUE: bool>(
     let (path_idx, quiet) = ((op.imm & 0x00FF_FFFF) as usize, (op.imm >> 24) != 0);
     let (t, v) = (&*window.t, &*window.v);
     if t[arr_r] != TAG_HEAP || t[idx_r] != TAG_INT {
-        return false;
+        return crate::fast_tier::values::fetch_path(at, window, op, u32::MAX);
     }
     let key = v[idx_r] as i64;
     let arr_idx = v[arr_r] as usize;

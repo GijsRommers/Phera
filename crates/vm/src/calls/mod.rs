@@ -93,7 +93,7 @@ pub(crate) mod native_signature;
 pub(crate) mod native_sites;
 mod native_sorts;
 pub(crate) mod parameter_binding;
-mod path_reads;
+pub(crate) mod path_reads;
 pub(crate) mod pending;
 pub(crate) mod php_windows;
 pub(crate) mod prepared_call;

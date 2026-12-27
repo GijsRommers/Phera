@@ -2118,6 +2118,8 @@ fn fast_op_reads_reg(op: FastOp, reg: u8) -> bool {
         | Op::BranchNotIdentImm
         | Op::IterStart
         | Op::ReturnReg => op.a == reg,
+        // The registers they read are not in the op itself.
+        Op::FetchPath | Op::AssignPath | Op::Value => true,
         _ => false,
     }
 }
@@ -2150,6 +2152,7 @@ fn fast_op_writes_reg(op: FastOp, reg: u8) -> bool {
         | Op::DecLoopGeReg
         | Op::DecLoopGtReg => op.a == reg,
         Op::IncDecLocal => op.a == reg || op.b == reg,
+        Op::FetchPath | Op::Value => op.a == reg,
         Op::ArrSetRegStepLoop => op.b == reg,
         _ => false,
     }
