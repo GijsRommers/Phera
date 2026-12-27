@@ -60,7 +60,7 @@ pub(crate) fn merge(function: &mut Function) {
         index = next;
     }
     if merged {
-        crate::passes::takes::remove_nops(function);
+        crate::passes::optimize::compact_nops(function);
     }
 }
 

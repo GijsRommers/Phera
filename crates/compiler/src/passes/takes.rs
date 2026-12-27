@@ -34,23 +34,19 @@
 //! The general sequence of a method site is left alone: the site reads its
 //! literal temporaries itself, before that sequence runs.
 
-use std::collections::HashSet;
-
 use phera_bytecode::{ConstId, Function, Instruction, Reg, Target};
 
-use crate::passes::integer_operands::{dead_after, string_dead_after};
+use super::integer_operands::{dead_after, string_dead_after};
+use super::optimize::{BlockBoundaries, compact_nops};
 
 /// Rewrite the takes of one function, after its other passes (and the
 /// method-call pass) have run.
 pub(crate) fn rewrite(function: &mut Function) {
-    let targets = entries(function);
+    let targets = BlockBoundaries::entries(function);
     let locals = function.locals.len();
-    let sites = site_sequences(function);
     let mut changed = false;
-    for index in 0..function.instructions.len() {
-        if sites.contains(&index) {
-            continue;
-        }
+    let mut cursor = 0;
+    while let Some(index) = next_outside_site(function, &mut cursor) {
         let (taking, temporary) = match function.instructions[index] {
             Instruction::Assign { local, src } if src.index() >= locals => {
                 (Instruction::AssignTake { local, src }, src)
@@ -71,7 +67,7 @@ pub(crate) fn rewrite(function: &mut Function) {
             && !function.is_generator
             && function.handlers.is_empty()
             && let Some(previous) = index.checked_sub(1)
-            && !targets.contains(&index)
+            && !targets.contains(index)
             && string_result(function.instructions[previous]) == Some(temporary)
             && string_dead_after(function, index, temporary)
         {
@@ -81,10 +77,8 @@ pub(crate) fn rewrite(function: &mut Function) {
             function.instructions[index] = taking;
         }
     }
-    for index in 0..function.instructions.len() {
-        if sites.contains(&index) {
-            continue;
-        }
+    let mut cursor = 0;
+    while let Some(index) = next_outside_site(function, &mut cursor) {
         let (local, temporary) = match function.instructions[index] {
             Instruction::AssignTake { local, src } => (Some(local), src),
             // A call's result stays a send of a register: only that form
@@ -117,9 +111,16 @@ pub(crate) fn rewrite(function: &mut Function) {
         changed = true;
     }
     if changed {
-        remove_nops(function);
+        compact_nops(function);
     }
-    mark_taken_receivers(function);
+    if !function.method_sites.is_empty() {
+        let targets = if changed {
+            BlockBoundaries::entries(function)
+        } else {
+            targets
+        };
+        mark_taken_receivers(function, &targets);
+    }
 }
 
 /// A fresh string can change owners without scheduling any PHP cleanup.
@@ -152,9 +153,8 @@ pub(super) fn string_result(instruction: Instruction) -> Option<Reg> {
 /// so a quick entry that moves the receiver goes on at `after` as before.
 /// Nothing may jump to the `Clear`, and no `try` range may start or end
 /// between the two.
-fn mark_taken_receivers(function: &mut Function) {
+fn mark_taken_receivers(function: &mut Function, targets: &BlockBoundaries) {
     let locals = function.locals.len();
-    let targets = entries(function);
     for index in 0..function.method_sites.len() {
         let site = function.method_sites[index];
         let clear = site.after.index();
@@ -168,7 +168,7 @@ fn mark_taken_receivers(function: &mut Function) {
         });
         let takes = site.receiver.index() >= locals
             && clear < function.lines.len()
-            && !targets.contains(&clear)
+            && !targets.contains(clear)
             && !bounds
             && matches!(
                 function.instructions.get(call),
@@ -189,20 +189,6 @@ fn mark_taken_receivers(function: &mut Function) {
     }
 }
 
-/// Every position a jump, a `catch` or a `finally` can enter.
-fn entries(function: &Function) -> HashSet<usize> {
-    let jumps = function
-        .instructions
-        .iter()
-        .filter_map(crate::passes::optimize::target);
-    let handlers = function
-        .handlers
-        .iter()
-        .flat_map(|handler| [handler.catch, handler.finally])
-        .flatten();
-    jumps.chain(handlers).map(|target| target.index()).collect()
-}
-
 /// The `LoadConst` that filled `register` before its reader at `index`,
 /// and its constant, if only other literal loads, sends and `Clear`s come
 /// between and no jump lands there or on the reader.
@@ -210,11 +196,11 @@ fn load_before(
     function: &Function,
     index: usize,
     register: Reg,
-    targets: &HashSet<usize>,
+    targets: &BlockBoundaries,
 ) -> Option<(usize, ConstId)> {
     use Instruction as I;
     for previous in (0..index).rev() {
-        if targets.contains(&(previous + 1)) {
+        if targets.contains(previous + 1) {
             return None;
         }
         match function.instructions[previous] {
@@ -241,10 +227,10 @@ fn clear_after(
     function: &Function,
     index: usize,
     register: Reg,
-    targets: &HashSet<usize>,
+    targets: &BlockBoundaries,
 ) -> Option<usize> {
     for next in index + 1..function.instructions.len() {
-        if targets.contains(&next) {
+        if targets.contains(next) {
             return None;
         }
         match function.instructions[next] {
@@ -276,41 +262,15 @@ fn untouched(instruction: Instruction, register: Reg) -> bool {
     }
 }
 
-/// The instructions of every method site's general sequence (after its
-/// `CallMethod`, up to its `after`).
-fn site_sequences(function: &Function) -> HashSet<usize> {
-    let mut inside = HashSet::new();
-    for (index, instruction) in function.instructions.iter().enumerate() {
-        if let Instruction::CallMethod { site, .. } = instruction
-            && let Some(site) = function.method_sites.get(site.index())
-        {
-            inside.extend(index + 1..site.after.index());
-        }
-    }
-    inside
-}
-
-/// Removes the `Nop`s, renumbering the jump targets, the `try` ranges, the
-/// `finally` entries and the method sites' `after`.
-pub(crate) fn remove_nops(function: &mut Function) {
-    let mut moved = Vec::with_capacity(function.instructions.len() + 1);
-    let mut kept = 0u32;
-    for instruction in function.instructions.iter() {
-        moved.push(kept);
-        if !matches!(instruction, Instruction::Nop) {
-            kept += 1;
-        }
-    }
-    moved.push(kept);
-    let renumber = |target: &mut Target| {
-        target.0 = moved.get(target.index()).copied().unwrap_or(target.0);
+/// Method sites are emitted in order. Skip each general sequence without
+/// building a set of its offsets. Neither rewrite changes a CallMethod.
+fn next_outside_site(function: &Function, cursor: &mut usize) -> Option<usize> {
+    let index = *cursor;
+    *cursor = match function.instructions.get(index)? {
+        Instruction::CallMethod { site, .. } => function.method_sites[site.index()].after.index(),
+        _ => index + 1,
     };
-    for site in &mut function.method_sites {
-        renumber(&mut site.after);
-    }
-    // `compact_nops` renumbers the instructions' own targets, the `try`
-    // ranges, the `catch` and `finally` entries, and the lines.
-    crate::passes::optimize::compact_nops(function);
+    Some(index)
 }
 
 #[cfg(test)]

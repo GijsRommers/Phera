@@ -21,7 +21,8 @@ pub(super) struct BlockBoundaries {
 }
 
 impl BlockBoundaries {
-    pub(super) fn new(function: &Function) -> Self {
+    /// Only explicit instruction targets, before introducing method sites.
+    pub(super) fn jumps(function: &Function) -> Self {
         let mut boundaries = Self {
             first: 0,
             rest: vec![0; function.instructions.len() / 64],
@@ -29,12 +30,26 @@ impl BlockBoundaries {
         for edge in function.instructions.iter().filter_map(target) {
             boundaries.insert(edge);
         }
+        boundaries
+    }
+
+    /// The takes pass considers jumps and exception entries. A method
+    /// return is allowed to land on the receiver cleanup it absorbs.
+    pub(super) fn entries(function: &Function) -> Self {
+        let mut boundaries = Self::jumps(function);
         for handler in &function.handlers {
-            boundaries.insert(handler.start);
-            boundaries.insert(handler.end);
             for edge in [handler.catch, handler.finally].into_iter().flatten() {
                 boundaries.insert(edge);
             }
+        }
+        boundaries
+    }
+
+    pub(super) fn new(function: &Function) -> Self {
+        let mut boundaries = Self::entries(function);
+        for handler in &function.handlers {
+            boundaries.insert(handler.start);
+            boundaries.insert(handler.end);
         }
         for site in &function.method_sites {
             boundaries.insert(site.after);
@@ -67,11 +82,9 @@ pub(crate) fn optimize(function: &mut Function) {
     let has_handlers = !function.handlers.is_empty();
     let mut boundaries = BlockBoundaries::new(function);
     let mut facts = vec![Fact::Unknown; function.registers as usize];
-    let mut offsets = Vec::new();
-    let mut instructions = Vec::new();
-    let mut lines = Vec::new();
-    for (index, instruction) in function.instructions.iter().copied().enumerate() {
-        offsets.push(instructions.len() as u32);
+    let mut removed = false;
+    for index in 0..function.instructions.len() {
+        let instruction = function.instructions[index];
         if boundaries.contains(index) {
             facts.fill(Fact::Unknown);
         }
@@ -104,33 +117,15 @@ pub(crate) fn optimize(function: &mut Function) {
             _ => false,
         };
         update_facts(function, &mut facts, instruction);
-        if !remove {
-            instructions.push(instruction);
-            lines.push(function.lines.get(index).copied().unwrap_or(1));
+        if remove {
+            function.instructions[index] = Instruction::Nop;
+            removed = true;
         }
     }
-    offsets.push(instructions.len() as u32);
-    for handler in &mut function.handlers {
-        handler.start.0 = offsets[handler.start.index()];
-        handler.end.0 = offsets[handler.end.index()];
-        for target in [&mut handler.catch, &mut handler.finally]
-            .into_iter()
-            .flatten()
-        {
-            target.0 = offsets[target.index()];
-        }
-    }
-    for instruction in &mut instructions {
-        if let Some(target) = target_mut(instruction) {
-            target.0 = offsets.get(target.index()).copied().unwrap_or(target.0);
-        }
-    }
-    let removed = instructions.len() != function.instructions.len();
-    function.instructions = instructions.into();
-    function.lines = lines;
     // Only compaction moves targets. The operand passes leave Nops and
     // preserve the destination of every branch they fuse.
     if removed {
+        compact_nops(function);
         boundaries = BlockBoundaries::new(function);
     }
     fuse_integer_operands(function, &boundaries);
@@ -176,38 +171,46 @@ pub(crate) fn target_mut(instruction: &mut Instruction) -> Option<&mut Target> {
     }
 }
 
-/// Preserve source locations and targets after integer fusion removes loads.
+/// Remap jumps, handlers and method returns together, using the same map
+/// from original instruction offsets to their positions after compaction.
 pub(crate) fn compact_nops(function: &mut Function) {
-    let mut offsets = Vec::with_capacity(function.instructions.len() + 1);
-    let mut count = 0;
-    for instruction in &function.instructions {
-        offsets.push(count);
-        if !matches!(instruction, Instruction::Nop) {
-            count += 1
-        }
-    }
-    offsets.push(count);
-    if count as usize == function.instructions.len() {
+    let code = &function.instructions;
+    let Some(first) = code.iter().position(|op| matches!(op, Instruction::Nop)) else {
         return;
+    };
+    // Targets up to and including the first Nop retain their offset.
+    let mut offsets = Vec::with_capacity(code.len() - first);
+    let mut count = first as u32;
+    for instruction in &code[first..] {
+        count += u32::from(!matches!(instruction, Instruction::Nop));
+        offsets.push(count);
+    }
+    let remap = |edge: &mut Target| {
+        if edge.index() > first && edge.index() <= code.len() {
+            edge.0 = offsets[edge.index() - first - 1];
+        }
+    };
+    for site in &mut function.method_sites {
+        remap(&mut site.after);
     }
     for handler in &mut function.handlers {
-        handler.start.0 = offsets[handler.start.index()];
-        handler.end.0 = offsets[handler.end.index()];
-        for target in [&mut handler.catch, &mut handler.finally]
-            .into_iter()
-            .flatten()
-        {
-            target.0 = offsets[target.index()];
+        remap(&mut handler.start);
+        remap(&mut handler.end);
+        if let Some(edge) = &mut handler.catch {
+            remap(edge);
+        }
+        if let Some(edge) = &mut handler.finally {
+            remap(edge);
         }
     }
-    let mut lines = Vec::new();
-    let mut instructions = Vec::new();
-    for (index, mut instruction) in function.instructions.iter().copied().enumerate() {
+    let mut instructions = Vec::with_capacity(count as usize);
+    let mut lines = Vec::with_capacity(count as usize);
+    for (index, mut instruction) in code.iter().copied().enumerate() {
         if matches!(instruction, Instruction::Nop) {
             continue;
         }
-        if let Some(target) = target_mut(&mut instruction) {
-            target.0 = offsets.get(target.index()).copied().unwrap_or(target.0);
+        if let Some(edge) = target_mut(&mut instruction) {
+            remap(edge);
         }
         instructions.push(instruction);
         lines.push(function.lines.get(index).copied().unwrap_or(1));
@@ -427,6 +430,58 @@ mod tests {
     }
 
     #[test]
+    fn one_map_preserves_branches_handler_ranges_and_method_returns() {
+        let mut function = Function {
+            instructions: vec![
+                Instruction::Jump { target: Target(2) },
+                Instruction::Jump { target: Target(5) },
+                Instruction::Nop,
+                Instruction::Nop,
+                Instruction::Jump { target: Target(1) },
+                Instruction::ReturnNull,
+                Instruction::Nop,
+            ]
+            .into(),
+            lines: vec![10, 11, 12, 13, 14, 15, 16],
+            handlers: vec![Handler {
+                start: Target(1),
+                end: Target(7),
+                catch: Some(Target(3)),
+                finally: Some(Target(5)),
+                exception: Reg(0),
+                cleanup: Vec::new(),
+            }],
+            method_sites: vec![MethodSite {
+                receiver: Reg(0),
+                method: NameId(0),
+                first_argument: 0,
+                arguments: 0,
+                after: Target(4),
+                receiver_taken: false,
+                this: false,
+            }],
+            ..Function::default()
+        };
+        compact_nops(&mut function);
+        assert_eq!(function.lines, [10, 11, 14, 15]);
+        assert_eq!(
+            function
+                .instructions
+                .iter()
+                .filter_map(target)
+                .collect::<Vec<_>>(),
+            [Target(2), Target(3), Target(1)]
+        );
+        assert_eq!(function.method_sites[0].after, Target(2));
+        let handler = &function.handlers[0];
+        assert_eq!((handler.start, handler.end), (Target(1), Target(4)));
+        assert_eq!(
+            (handler.catch, handler.finally),
+            (Some(Target(2)), Some(Target(3)))
+        );
+    }
+
+    #[test]
     fn boundaries_span_words_and_include_the_exclusive_end() {
         let mut instructions = vec![Instruction::Nop; 192];
         instructions[0] = Instruction::Jump { target: Target(63) };
@@ -451,8 +506,12 @@ mod tests {
             }],
             ..Function::default()
         };
+        let jumps = BlockBoundaries::jumps(&function);
+        let entries = BlockBoundaries::entries(&function);
         let boundaries = BlockBoundaries::new(&function);
         for index in 0..=192 {
+            assert_eq!(jumps.contains(index), index == 63);
+            assert_eq!(entries.contains(index), matches!(index, 63 | 127 | 128));
             assert_eq!(
                 boundaries.contains(index),
                 matches!(index, 63 | 64 | 127 | 128 | 130 | 192)
