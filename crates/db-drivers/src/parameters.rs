@@ -1,6 +1,8 @@
 //! SQL parameters such as the values passed to mysqli_stmt::execute().
 
-use std::fmt::Write as _;
+use std::io::Write as _;
+
+use crate::drivers::mysql::Quoting;
 
 #[derive(Clone, Debug)]
 pub enum BoundValue {
@@ -11,69 +13,48 @@ pub enum BoundValue {
     Bool(bool),
 }
 
-pub fn literal(value: &BoundValue, mysql: bool) -> String {
-    let mut output = String::new();
+/// A value as SQL text, for MySQL with the way its session reads strings.
+pub fn literal(value: &BoundValue, mysql: Option<Quoting>) -> Vec<u8> {
+    let mut output = Vec::new();
     push_literal(&mut output, value, mysql);
     output
 }
 
-pub fn push_literal(output: &mut String, value: &BoundValue, mysql: bool) {
-    match value {
-        BoundValue::Null => output.push_str("NULL"),
-        BoundValue::Int(value) => {
+pub fn push_literal(output: &mut Vec<u8>, value: &BoundValue, mysql: Option<Quoting>) {
+    match (value, mysql) {
+        (BoundValue::Null, _) => output.extend_from_slice(b"NULL"),
+        (BoundValue::Int(value), _) => {
             let _ = write!(output, "{value}");
         }
-        BoundValue::Bool(value) => output.push_str(match (mysql, value) {
-            (true, true) => "1",
-            (true, false) => "0",
-            (false, true) => "'t'",
-            (false, false) => "'f'",
-        }),
+        (BoundValue::Bool(value), Some(_)) => output.push(if *value { b'1' } else { b'0' }),
+        (BoundValue::Bool(value), None) => {
+            output.extend_from_slice(if *value { b"'t'" } else { b"'f'" });
+        }
+        (BoundValue::String(bytes), Some(quoting)) => quoting.push_quoted(output, bytes),
+        (BoundValue::Blob(bytes), Some(quoting)) => {
+            output.extend_from_slice(b"_binary");
+            quoting.push_quoted(output, bytes);
+        }
+        (BoundValue::String(bytes), None) => push_quoted(output, bytes),
         // PostgreSQL's text form of bytea: `'\x76'`.
-        BoundValue::Blob(bytes) if !mysql => {
-            output.push_str("'\\x");
+        (BoundValue::Blob(bytes), None) => {
+            output.extend_from_slice(b"'\\x");
             for byte in bytes {
                 let _ = write!(output, "{byte:02x}");
             }
-            output.push('\'');
+            output.push(b'\'');
         }
-        BoundValue::String(bytes) | BoundValue::Blob(bytes) => push_quote(output, bytes, mysql),
     }
 }
 
-pub fn quote(bytes: &[u8], mysql: bool) -> String {
-    let mut quoted = String::with_capacity(bytes.len() + 2);
-    push_quote(&mut quoted, bytes, mysql);
-    quoted
-}
-
-pub fn push_quote(quoted: &mut String, bytes: &[u8], mysql: bool) {
-    quoted.push('\'');
-    // Fast path for valid UTF-8 strings containing no bytes that require escaping.
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        let needs_escape = if mysql {
-            bytes
-                .iter()
-                .any(|&b| matches!(b, b'\'' | b'\\' | b'\0' | b'\n' | b'\r' | 0x1a))
-        } else {
-            bytes.contains(&b'\'')
-        };
-        if !needs_escape {
-            quoted.push_str(text);
-            quoted.push('\'');
-            return;
+/// `'O''Reilly'` for PostgreSQL.
+pub fn push_quoted(output: &mut Vec<u8>, text: &[u8]) {
+    output.push(b'\'');
+    for (index, part) in text.split(|&byte| byte == b'\'').enumerate() {
+        if index > 0 {
+            output.extend_from_slice(b"''");
         }
+        output.extend_from_slice(part);
     }
-    for character in String::from_utf8_lossy(bytes).chars() {
-        match character {
-            '\'' => quoted.push_str(if mysql { "\\'" } else { "''" }),
-            '\\' if mysql => quoted.push_str("\\\\"),
-            '\0' if mysql => quoted.push_str("\\0"),
-            '\n' if mysql => quoted.push_str("\\n"),
-            '\r' if mysql => quoted.push_str("\\r"),
-            '\u{1a}' if mysql => quoted.push_str("\\Z"),
-            _ => quoted.push(character),
-        }
-    }
-    quoted.push('\'');
+    output.push(b'\'');
 }

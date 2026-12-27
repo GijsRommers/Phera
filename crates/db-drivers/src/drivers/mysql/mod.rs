@@ -6,6 +6,8 @@ use mysql_async::prelude::{Protocol, Queryable};
 use mysql_async::{Conn, Params, QueryResult};
 
 mod connect;
+mod escape;
+pub use escape::{Encoding, Quoting};
 mod information;
 mod native;
 pub use native::{Outcome, Reply, identifier};
@@ -23,7 +25,7 @@ mod auth_tests;
 use super::{Execution, Prepared, RowBuffer, Rows};
 use crate::connect_options::MysqlOptions;
 use crate::errors::DbError;
-use crate::parameters::{BoundValue, push_literal, push_quote, quote};
+use crate::parameters::{BoundValue, literal, push_literal};
 use crate::placeholders::{Sql, Syntax};
 use values::parameter;
 
@@ -47,6 +49,7 @@ pub struct Mysql {
     /// Pre-built multi-statement post-reset SQL when the current database did not change.
     reset_sql_keep_db: String,
     charset: Option<String>,
+    encoding: Encoding,
     database: String,
     options: MysqlOptions,
     host: String,
@@ -115,7 +118,7 @@ impl Mysql {
         }
         if let Some(init) = &self.options.init {
             if !self.options.multiple {
-                require_single_statement(connection, init).await?;
+                require_single_statement(connection, init.as_bytes()).await?;
             }
             connection.query_drop(init).await.map_err(error)?;
         }
@@ -151,10 +154,10 @@ impl Mysql {
         self.check_pending().await?;
         self.session_dirty |= !sql.facts().clean;
         if sql.has_names() {
-            let positional = sql.render(|_| "?".into());
-            return self.prepare_statement(positional.as_bytes()).await;
+            let positional = sql.render(|_, output| output.push(b'?'));
+            return self.prepare_statement(&positional).await;
         }
-        self.prepare_statement(sql.source.as_bytes()).await
+        self.prepare_statement(&sql.source).await
     }
 
     pub async fn execute(
@@ -206,21 +209,19 @@ impl Mysql {
                     return self.text(&sql.source, sql.facts(), owner).await;
                 }
                 sql.check_emulation()?;
-                let mode = if sql.has_sensitive_quotes() {
+                let backslashes = if sql.has_sensitive_quotes() {
                     let syntax = self.placeholder_syntax().await?;
                     sql.check_string_mode(syntax)?;
                     syntax.backslash_strings()
                 } else {
                     self.backslash_escapes().await?
                 };
-                let query = sql.render_into(|i, output| match &values[i] {
-                    BoundValue::String(bytes) => {
-                        if options.national_strings {
-                            output.push('N');
-                        }
-                        push_quote(output, bytes, mode);
+                let quoting = self.quoting(backslashes);
+                let query = sql.render(|i, output| {
+                    if options.national_strings && matches!(values[i], BoundValue::String(_)) {
+                        output.push(b'N');
                     }
-                    value => push_literal(output, value, true),
+                    push_literal(output, &values[i], Some(quoting));
                 });
                 // The values are literals: they add no statement or variable.
                 self.text(&query, sql.facts(), owner).await
@@ -233,13 +234,13 @@ impl Mysql {
         }
     }
 
-    pub async fn run_unprepared(&mut self, sql: &str) -> Result<Rows, DbError> {
-        self.text(sql, TextFacts::of(sql.as_bytes()), None).await
+    pub async fn run_unprepared(&mut self, sql: &[u8]) -> Result<Rows, DbError> {
+        self.text(sql, TextFacts::of(sql), None).await
     }
 
     async fn text(
         &mut self,
-        sql: &str,
+        sql: &[u8],
         facts: TextFacts,
         owner: Option<&Arc<()>>,
     ) -> Result<Rows, DbError> {
@@ -252,7 +253,7 @@ impl Mysql {
         if let Some(owner) = owner {
             self.session_dirty = true;
             return self
-                .stream(stream::Query::Text(sql.as_bytes().to_vec()), owner)
+                .stream(stream::Query::Text(sql.to_vec()), owner)
                 .await?
                 .rows
                 .into_php();
@@ -278,7 +279,7 @@ impl Mysql {
         Ok(rows)
     }
 
-    pub async fn exec(&mut self, sql: &str) -> Result<Rows, DbError> {
+    pub async fn exec(&mut self, sql: &[u8]) -> Result<Rows, DbError> {
         let rows = self.run_unprepared(sql).await?;
         // PHP exec() has no statement on which to consume a SELECT's result.
         self.pending_exec_rows = !rows.columns.is_empty();
@@ -335,9 +336,22 @@ impl Mysql {
         })
     }
 
-    pub async fn quote(&mut self, bytes: &[u8]) -> Result<String, DbError> {
+    pub async fn quote(&mut self, bytes: &[u8]) -> Result<Vec<u8>, DbError> {
         let backslashes = self.backslash_escapes().await?;
-        Ok(quote(bytes, backslashes))
+        Ok(self.quoting(backslashes).quote(bytes))
+    }
+
+    pub(super) async fn literal(&mut self, value: &BoundValue) -> Result<Vec<u8>, DbError> {
+        let backslashes = self.backslash_escapes().await?;
+        Ok(literal(value, Some(self.quoting(backslashes))))
+    }
+
+    /// Like PHP, this knows the `charset=` of the connection, not a `SET NAMES`.
+    pub fn quoting(&self, backslashes: bool) -> Quoting {
+        Quoting {
+            encoding: self.encoding,
+            backslashes,
+        }
     }
 
     pub fn transaction_state(&self) -> Option<bool> {
@@ -437,7 +451,7 @@ async fn configure(connection: &mut Conn, settings: &MysqlOptions) -> Result<(),
     }
     if let Some(init) = &settings.init {
         if !settings.multiple {
-            require_single_statement(connection, init).await?;
+            require_single_statement(connection, init.as_bytes()).await?;
         }
         connection.query_drop(init).await.map_err(error)?;
     }
@@ -453,8 +467,8 @@ async fn configure(connection: &mut Conn, settings: &MysqlOptions) -> Result<(),
 /// The client library always advertises multi-statements. Only SQL containing a
 /// statement separator needs a server-side single-statement parse check before
 /// running as a text query.
-async fn require_single_statement(connection: &mut Conn, sql: &str) -> Result<(), DbError> {
-    if !sql.as_bytes().contains(&b';') {
+async fn require_single_statement(connection: &mut Conn, sql: &[u8]) -> Result<(), DbError> {
+    if !sql.contains(&b';') {
         return Ok(());
     }
     let statement = connection.prep(sql).await.map_err(error)?;

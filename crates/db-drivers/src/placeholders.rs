@@ -100,7 +100,8 @@ const SPECIAL: [u8; 256] = {
 
 #[derive(Clone, Debug)]
 pub struct Sql {
-    pub source: String,
+    /// PHP strings are bytes, and with `charset=gbk` this is not UTF-8.
+    pub source: Vec<u8>,
     pub parameters: Vec<Parameter>,
     edits: Vec<Edit>,
     binding_count: usize,
@@ -121,7 +122,7 @@ struct Edit {
 
 impl Sql {
     /// SQLite binds by the native prepared statement's parameter metadata.
-    pub fn sqlite(source: String) -> Self {
+    pub fn sqlite(source: Vec<u8>) -> Self {
         Self {
             source,
             parameters: Vec::new(),
@@ -135,10 +136,10 @@ impl Sql {
         }
     }
 
-    pub fn parse(source: String, syntax: Syntax) -> Result<Self, DbError> {
+    pub fn parse(source: Vec<u8>, syntax: Syntax) -> Result<Self, DbError> {
         let mut sql = Self::sqlite(source);
         sql.string_mode = Self::needs_string_mode(&sql.source).then_some(syntax);
-        let bytes = sql.source.as_bytes();
+        let bytes = sql.source.as_slice();
         let mut at = 0;
         let special = syntax.special();
         while let Some(plain) = bytes[at..]
@@ -170,7 +171,7 @@ impl Sql {
                     while bytes.get(at).is_some_and(|&byte| name_part(byte)) {
                         at += 1;
                     }
-                    Parameter::Name(sql.source[start + 1..at].to_owned())
+                    Parameter::Name(String::from_utf8_lossy(&bytes[start + 1..at]).into_owned())
                 }
                 b'?' if matches!(syntax, Syntax::Postgres { .. })
                     && bytes.get(at + 1) == Some(&b'?') =>
@@ -238,9 +239,7 @@ impl Sql {
 
     /// What a MySQL session has to know about the text.
     pub fn facts(&self) -> TextFacts {
-        *self
-            .facts
-            .get_or_init(|| TextFacts::of(self.source.as_bytes()))
+        *self.facts.get_or_init(|| TextFacts::of(&self.source))
     }
 
     /// Whether the placeholders have names; they cannot be mixed.
@@ -255,12 +254,12 @@ impl Sql {
 
     /// Backslashes immediately before a quote can change placeholder visibility
     /// when a connection uses different string rules.
-    pub fn needs_string_mode(source: &str) -> bool {
-        let Some(first) = source.find('\\') else {
+    pub fn needs_string_mode(source: &[u8]) -> bool {
+        if !source.contains(&b'\\') {
             return false;
-        };
+        }
         let mut odd_backslashes = false;
-        for byte in source.as_bytes()[first..].iter().copied() {
+        for byte in source.iter().copied() {
             if byte == b'\\' {
                 odd_backslashes = !odd_backslashes;
             } else {
@@ -306,37 +305,32 @@ impl Sql {
         current.check_emulation()
     }
 
-    pub fn render(&self, mut placeholder: impl FnMut(usize) -> String) -> String {
-        self.rewrite(|index, _, output| output.push_str(&placeholder(index)))
-    }
-
-    /// Rewrites placeholders directly into the destination buffer without
-    /// allocating an intermediate `String` per parameter.
-    pub fn render_into(&self, mut placeholder: impl FnMut(usize, &mut String)) -> String {
+    /// The text with what `placeholder` writes for each of its placeholders.
+    pub fn render(&self, mut placeholder: impl FnMut(usize, &mut Vec<u8>)) -> Vec<u8> {
         self.rewrite(|index, _, output| placeholder(index, output))
     }
 
-    pub fn unbound_sql(&self) -> Cow<'_, str> {
+    pub fn unbound_sql(&self) -> Cow<'_, [u8]> {
         if self.escaped_questions {
-            Cow::Owned(self.rewrite(|_, token, output| output.push_str(token)))
+            Cow::Owned(self.rewrite(|_, token, output| output.extend_from_slice(token)))
         } else {
             Cow::Borrowed(&self.source)
         }
     }
 
-    fn rewrite(&self, mut replacement: impl FnMut(usize, &str, &mut String)) -> String {
-        let mut result = String::with_capacity(self.source.len());
+    fn rewrite(&self, mut replacement: impl FnMut(usize, &[u8], &mut Vec<u8>)) -> Vec<u8> {
+        let mut result = Vec::with_capacity(self.source.len());
         let mut previous = 0;
         for edit in &self.edits {
-            result.push_str(&self.source[previous..edit.start]);
+            result.extend_from_slice(&self.source[previous..edit.start]);
             if let Some(index) = edit.parameter {
                 replacement(index, &self.source[edit.start..edit.end], &mut result);
             } else {
-                result.push('?');
+                result.push(b'?');
             }
             previous = edit.end;
         }
-        result.push_str(&self.source[previous..]);
+        result.extend_from_slice(&self.source[previous..]);
         result
     }
 }
@@ -510,10 +504,10 @@ mod tests {
         );
         assert!(!sql.has_dollar_parameters);
         assert!(
-            sql.render(|index| format!("{}{}", '$', index + 1))
-                .ends_with(", $2")
+            sql.render(|index, output| output.extend([b'$', b'1' + index as u8]))
+                .ends_with(b", $2")
         );
-        assert!(sql.unbound_sql().contains("a ? 'b'"));
+        assert!(String::from_utf8_lossy(&sql.unbound_sql()).contains("a ? 'b'"));
     }
 
     #[test]
@@ -531,7 +525,7 @@ mod tests {
 
     #[test]
     fn emulation_requires_the_same_placeholders_after_a_mode_change() {
-        assert!(!Sql::needs_string_mode("SELECT 'a\\\\' AS x, ? AS y"));
+        assert!(!Sql::needs_string_mode(b"SELECT 'a\\\\' AS x, ? AS y"));
         let sql = Sql::parse("SELECT 'a\\' AS x, ? AS y".into(), Syntax::POSTGRES).unwrap();
         assert!(sql.check_string_mode(Syntax::POSTGRES).is_ok());
         assert!(
