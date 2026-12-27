@@ -215,6 +215,7 @@ pub(super) enum CaseSensitivity {
 impl CaseSensitivity {
     /// The first position of `needle` in `haystack`; an empty needle is
     /// found at 0.
+    #[inline]
     pub(super) fn find(self, haystack: &[u8], needle: &[u8]) -> Option<usize> {
         match (self, needle) {
             (_, []) => Some(0),
@@ -224,13 +225,12 @@ impl CaseSensitivity {
                 find_short(haystack, needle)
             }
             (Self::Sensitive, _) => memchr::memmem::find(haystack, needle),
-            (Self::Insensitive, _) => haystack
-                .windows(needle.len())
-                .position(|candidate| candidate.eq_ignore_ascii_case(needle)),
+            (Self::Insensitive, _) => find_insensitive::<false>(haystack, needle),
         }
     }
 
     /// The last position of the needle, including the end for an empty needle.
+    #[inline]
     pub(super) fn rfind(self, haystack: &[u8], needle: &[u8]) -> Option<usize> {
         match (self, needle) {
             (_, []) => Some(haystack.len()),
@@ -239,9 +239,72 @@ impl CaseSensitivity {
                 Some(haystack.len() - needle.len())
             }
             (Self::Sensitive, _) => memchr::memmem::rfind(haystack, needle),
-            (Self::Insensitive, _) => haystack
+            // PHP 8.5 strripos stores a single folded needle in a C char
+            // and compares it to an unsigned byte. On signed-char targets
+            // a high byte cannot match. Longer needles use byte strings.
+            (Self::Insensitive, [byte]) if std::ffi::c_char::MIN != 0 && !byte.is_ascii() => None,
+            (Self::Insensitive, _) => find_insensitive::<true>(haystack, needle),
+        }
+    }
+}
+
+/// Check the first window in search order before preparing a byte search.
+/// Short inputs can check every window directly.
+#[inline]
+fn find_insensitive<const REVERSE: bool>(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let last = haystack.len().checked_sub(needle.len())?;
+    let edge = if REVERSE { last } else { 0 };
+    if haystack[edge..][..needle.len()].eq_ignore_ascii_case(needle) {
+        return Some(edge);
+    }
+    if last < 16 {
+        let matches = |s: &[u8]| s.eq_ignore_ascii_case(needle);
+        return if REVERSE {
+            haystack[..haystack.len() - 1]
                 .windows(needle.len())
-                .rposition(|candidate| candidate.eq_ignore_ascii_case(needle)),
+                .rposition(matches)
+        } else {
+            haystack[1..]
+                .windows(needle.len())
+                .position(matches)
+                .map(|i| i + 1)
+        };
+    }
+    search_candidates::<REVERSE>(haystack, needle, last, edge)
+}
+
+/// Filter on a differing byte, so even a common prefix like "aaab" in
+/// a run of 'a' bytes lets us skip impossible starts.
+fn search_candidates<const REVERSE: bool>(
+    haystack: &[u8],
+    needle: &[u8],
+    last: usize,
+    edge: usize,
+) -> Option<usize> {
+    let at = needle
+        .iter()
+        .zip(&haystack[edge..])
+        .position(|(a, b)| !a.eq_ignore_ascii_case(b))?;
+    // Index i in this slice corresponds to a match starting at i. Both
+    // endpoints leave room for the rest of the needle.
+    let candidates = &haystack[at..=at + last];
+    let byte = needle[at];
+    let matches = |&i: &usize| {
+        needle.len() == 1 || haystack[i..][..needle.len()].eq_ignore_ascii_case(needle)
+    };
+    if byte.is_ascii_alphabetic() {
+        let mut positions = memchr::memchr2_iter(byte, byte ^ 0x20, candidates);
+        if REVERSE {
+            positions.rfind(matches)
+        } else {
+            positions.find(matches)
+        }
+    } else {
+        let mut positions = memchr::memchr_iter(byte, candidates);
+        if REVERSE {
+            positions.rfind(matches)
+        } else {
+            positions.find(matches)
         }
     }
 }
