@@ -1,7 +1,9 @@
 //! PDO rewrites placeholders in SQL code and leaves each driver's quoted regions alone.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
+use crate::drivers::mysql::TextFacts;
 use crate::errors::DbError;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +62,14 @@ impl Syntax {
         })
     }
 
+    /// The bit of [`SPECIAL`] for this syntax.
+    fn special(self) -> u8 {
+        match self {
+            Self::Postgres { .. } => 1,
+            Self::Mysql { .. } => 2,
+        }
+    }
+
     fn region(self, bytes: &[u8], at: usize) -> Option<Region> {
         match self {
             Self::Postgres { backslash_strings } => postgres(bytes, at, backslash_strings),
@@ -71,6 +81,23 @@ impl Syntax {
     }
 }
 
+/// The bytes that can start a placeholder or a [`Region`]: all others are
+/// passed over without a look at what follows them.
+const SPECIAL: [u8; 256] = {
+    let mut special = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        special[byte] = match byte as u8 {
+            b'\'' | b'"' | b'-' | b'/' | b':' | b'?' => 3,
+            b'E' | b'e' | b'$' => 1,
+            b'`' | b'#' => 2,
+            _ => 0,
+        };
+        byte += 1;
+    }
+    special
+};
+
 #[derive(Clone, Debug)]
 pub struct Sql {
     pub source: String,
@@ -80,6 +107,7 @@ pub struct Sql {
     string_mode: Option<Syntax>,
     escaped_questions: bool,
     unterminated_with_marker: bool,
+    facts: OnceCell<TextFacts>,
     /// Native PostgreSQL tokens are not PDO placeholders and must not be rewritten.
     pub has_dollar_parameters: bool,
 }
@@ -102,6 +130,7 @@ impl Sql {
             string_mode: None,
             escaped_questions: false,
             unterminated_with_marker: false,
+            facts: OnceCell::new(),
             has_dollar_parameters: false,
         }
     }
@@ -111,7 +140,12 @@ impl Sql {
         sql.string_mode = Self::needs_string_mode(&sql.source).then_some(syntax);
         let bytes = sql.source.as_bytes();
         let mut at = 0;
-        while at < bytes.len() {
+        let special = syntax.special();
+        while let Some(plain) = bytes[at..]
+            .iter()
+            .position(|&byte| SPECIAL[usize::from(byte)] & special != 0)
+        {
+            at += plain;
             if let Some(region) = syntax.region(bytes, at) {
                 if region.unterminated_quote {
                     sql.unterminated_with_marker = bytes[at..].contains(&b'?')
@@ -200,6 +234,18 @@ impl Sql {
                 .len()
         };
         Ok(sql)
+    }
+
+    /// What a MySQL session has to know about the text.
+    pub fn facts(&self) -> TextFacts {
+        *self
+            .facts
+            .get_or_init(|| TextFacts::of(self.source.as_bytes()))
+    }
+
+    /// Whether the placeholders have names; they cannot be mixed.
+    pub fn has_names(&self) -> bool {
+        matches!(self.parameters.first(), Some(Parameter::Name(_)))
     }
 
     /// Repeated named placeholders share a binding in emulated statements.

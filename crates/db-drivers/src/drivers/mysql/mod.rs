@@ -12,7 +12,9 @@ pub use native::{Outcome, Reply, identifier};
 mod statements;
 pub use statements::Statement;
 mod stream;
+mod text;
 mod tls;
+pub use text::TextFacts;
 pub mod values;
 
 #[cfg(test)]
@@ -147,11 +149,12 @@ impl Mysql {
 
     pub async fn prepare(&mut self, sql: &Sql) -> Result<Statement, DbError> {
         self.check_pending().await?;
-        if !self.session_dirty && !is_clean_dml_sql(sql.source.as_bytes()) {
-            self.session_dirty = true;
+        self.session_dirty |= !sql.facts().clean;
+        if sql.has_names() {
+            let positional = sql.render(|_| "?".into());
+            return self.prepare_statement(positional.as_bytes()).await;
         }
-        let rendered = sql.render(|_| "?".into());
-        self.prepare_statement(rendered.as_bytes()).await
+        self.prepare_statement(sql.source.as_bytes()).await
     }
 
     pub async fn execute(
@@ -164,9 +167,7 @@ impl Mysql {
         self.check_pending().await?;
         match prepared {
             Prepared::Mysql(statement) => {
-                if !self.session_dirty && !is_clean_dml_sql(sql.source.as_bytes()) {
-                    self.session_dirty = true;
-                }
+                self.session_dirty |= !sql.facts().clean;
                 let values: Vec<_> = values.iter().map(parameter).collect();
                 let statement = self.statement_for(statement, &values).await?;
                 let params = Params::Positional(values);
@@ -200,8 +201,9 @@ impl Mysql {
                 Ok(rows)
             }
             Prepared::Emulated => {
+                let owner = options.mysql_stream.as_ref();
                 if values.is_empty() {
-                    return self.text(&sql.source, options.mysql_stream.as_ref()).await;
+                    return self.text(&sql.source, sql.facts(), owner).await;
                 }
                 sql.check_emulation()?;
                 let mode = if sql.has_sensitive_quotes() {
@@ -220,7 +222,8 @@ impl Mysql {
                     }
                     value => push_literal(output, value, true),
                 });
-                self.text(&query, options.mysql_stream.as_ref()).await
+                // The values are literals: they add no statement or variable.
+                self.text(&query, sql.facts(), owner).await
             }
             _ => Err(DbError {
                 state: "HY000".into(),
@@ -231,18 +234,18 @@ impl Mysql {
     }
 
     pub async fn run_unprepared(&mut self, sql: &str) -> Result<Rows, DbError> {
-        self.text(sql, None).await
+        self.text(sql, TextFacts::of(sql.as_bytes()), None).await
     }
 
-    async fn text(&mut self, sql: &str, owner: Option<&Arc<()>>) -> Result<Rows, DbError> {
+    async fn text(
+        &mut self,
+        sql: &str,
+        facts: TextFacts,
+        owner: Option<&Arc<()>>,
+    ) -> Result<Rows, DbError> {
         self.check_pending().await?;
-        if !self.db_changed && contains_use_keyword(sql.as_bytes()) {
-            self.db_changed = true;
-        }
-        self.note_text(sql.as_bytes()).await;
-        if !self.session_dirty && !is_clean_dml_sql(sql.as_bytes()) {
-            self.session_dirty = true;
-        }
+        self.note_text(facts).await;
+        self.session_dirty |= !facts.clean;
         if !self.options.multiple {
             require_single_statement(self.connection()?, sql).await?;
         }
@@ -387,73 +390,6 @@ async fn buffered<P: Protocol>(mut result: QueryResult<'_, '_, P>) -> Result<(Ro
     Ok((values::finish(columns, values, affected), insert_id))
 }
 
-/// Strictly conservative allowlist for single-statement DML (`SELECT`, `INSERT`,
-/// `UPDATE`, `DELETE`, `REPLACE`) that cannot mutate MySQL session state.
-/// Any multi-statement, comment, user variable (`@`), locking/session function,
-/// or non-DML statement returns `false`, forcing full `COM_RESET_CONNECTION`.
-pub(super) fn is_clean_dml_sql(sql: &[u8]) -> bool {
-    let mut rest = sql;
-    while let Some(&b) = rest.first() {
-        if b.is_ascii_whitespace() {
-            rest = &rest[1..];
-        } else {
-            break;
-        }
-    }
-    let first_len = rest.iter().take_while(|b| b.is_ascii_alphabetic()).count();
-    let first = &rest[..first_len];
-    let after_first = rest.get(first_len).copied();
-    let starts_dml = after_first.is_some_and(|b| b.is_ascii_whitespace())
-        && (first.eq_ignore_ascii_case(b"SELECT")
-            || first.eq_ignore_ascii_case(b"INSERT")
-            || first.eq_ignore_ascii_case(b"UPDATE")
-            || first.eq_ignore_ascii_case(b"DELETE")
-            || first.eq_ignore_ascii_case(b"REPLACE"));
-    if !starts_dml {
-        return false;
-    }
-    // Reject multi-statements, user/system variables, and SQL comments.
-    for (i, &b) in rest.iter().enumerate() {
-        match b {
-            b';' | b'@' | b'#' => return false,
-            b'/' if rest.get(i + 1) == Some(&b'*') => return false,
-            b'-' if rest.get(i + 1) == Some(&b'-') => return false,
-            _ => {}
-        }
-    }
-    // Scan identifier tokens for session-mutating clauses or functions.
-    let mut i = first_len;
-    while i < rest.len() {
-        if is_ident_byte(rest[i]) {
-            let start = i;
-            while i < rest.len() && is_ident_byte(rest[i]) {
-                i += 1;
-            }
-            let word = &rest[start..i];
-            if word.eq_ignore_ascii_case(b"OUTFILE")
-                || word.eq_ignore_ascii_case(b"DUMPFILE")
-                || word.eq_ignore_ascii_case(b"GET_LOCK")
-                || word.eq_ignore_ascii_case(b"RELEASE_LOCK")
-                || word.eq_ignore_ascii_case(b"RELEASE_ALL_LOCKS")
-                || word.eq_ignore_ascii_case(b"SQL_CALC_FOUND_ROWS")
-                || word.eq_ignore_ascii_case(b"FOUND_ROWS")
-                || word.eq_ignore_ascii_case(b"ROW_COUNT")
-                || word.eq_ignore_ascii_case(b"LAST_INSERT_ID")
-                || word.eq_ignore_ascii_case(b"TEMPORARY")
-                || word.eq_ignore_ascii_case(b"PREPARE")
-                || word.eq_ignore_ascii_case(b"DEALLOCATE")
-                || word.eq_ignore_ascii_case(b"LOCK")
-                || word.eq_ignore_ascii_case(b"UNLOCK")
-            {
-                return false;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    true
-}
-
 pub(super) fn build_reset_sql(
     database: &str,
     charset: Option<&str>,
@@ -490,20 +426,6 @@ pub(super) fn build_reset_sql(
         buf
     };
     (with_db, keep_db)
-}
-
-/// Conservative check for whether SQL text might contain a top-level `USE`
-/// statement that changes the connection's selected database.
-pub(super) fn contains_use_keyword(sql: &[u8]) -> bool {
-    sql.windows(3).enumerate().any(|(i, window)| {
-        window.eq_ignore_ascii_case(b"use")
-            && (i == 0 || !is_ident_byte(sql[i - 1]))
-            && sql.get(i + 3).is_none_or(|&b| !is_ident_byte(b))
-    })
-}
-
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
 }
 
 async fn configure(connection: &mut Conn, settings: &MysqlOptions) -> Result<(), DbError> {
@@ -557,47 +479,5 @@ pub fn error(error: mysql_async::Error) -> DbError {
             code: Some(2002),
             detail: error.to_string(),
         },
-    }
-}
-
-#[cfg(test)]
-mod clean_sql_tests {
-    use super::is_clean_dml_sql;
-
-    #[test]
-    fn allows_plain_single_statement_dml() {
-        assert!(is_clean_dml_sql(
-            b"SELECT id, randomNumber FROM World WHERE id = ?"
-        ));
-        assert!(is_clean_dml_sql(b"  select id, message from Fortune"));
-        assert!(is_clean_dml_sql(
-            b"UPDATE World SET randomNumber = ? WHERE id = ?"
-        ));
-        assert!(is_clean_dml_sql(
-            b"DELETE FROM sessions WHERE expires_at < ?"
-        ));
-        assert!(is_clean_dml_sql(b"INSERT INTO logs (msg) VALUES (?)"));
-        assert!(is_clean_dml_sql(b"REPLACE INTO cache (k, v) VALUES (?, ?)"));
-    }
-
-    #[test]
-    fn rejects_session_mutating_and_ambiguous_sql() {
-        assert!(!is_clean_dml_sql(b"SET @x = 1"));
-        assert!(!is_clean_dml_sql(b"SET NAMES utf8mb4"));
-        assert!(!is_clean_dml_sql(b"USE other_db"));
-        assert!(!is_clean_dml_sql(b"BEGIN"));
-        assert!(!is_clean_dml_sql(b"START TRANSACTION"));
-        assert!(!is_clean_dml_sql(b"CREATE TEMPORARY TABLE t (id INT)"));
-        assert!(!is_clean_dml_sql(b"SELECT 1; SET @x = 2"));
-        assert!(!is_clean_dml_sql(b"SELECT @x := 1"));
-        assert!(!is_clean_dml_sql(b"SELECT @@session.sql_mode"));
-        assert!(!is_clean_dml_sql(b"SELECT GET_LOCK('k', 1)"));
-        assert!(!is_clean_dml_sql(b"SELECT SQL_CALC_FOUND_ROWS id FROM t"));
-        assert!(!is_clean_dml_sql(b"SELECT LAST_INSERT_ID()"));
-        assert!(!is_clean_dml_sql(b"SELECT * FROM t INTO OUTFILE '/tmp/x'"));
-        assert!(!is_clean_dml_sql(b"SELECT 1 /* comment */"));
-        assert!(!is_clean_dml_sql(b"SELECT 1 -- comment"));
-        assert!(!is_clean_dml_sql(b"SELECT 1 # comment"));
-        assert!(!is_clean_dml_sql(b"SELECT 1 FROM t LOCK IN SHARE MODE"));
     }
 }

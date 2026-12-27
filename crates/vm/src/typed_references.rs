@@ -222,8 +222,13 @@ impl Vm {
         &self,
         object: &Rc<phera_value::Object>,
     ) -> Result<(), phera_extension_api::NativeError> {
-        // Only the PHP references: most objects have none, and then nothing
-        // is copied.
+        // Most objects have no PHP reference: their keys are not looked at.
+        if !object
+            .with_properties(phera_value::Properties::holds_reference)
+            .unwrap_or_default()
+        {
+            return Ok(());
+        }
         let references: Vec<_> = object
             .with_properties(|properties| {
                 properties

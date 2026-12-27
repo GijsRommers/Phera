@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use phera_extension_api::value::to_php_string;
 use phera_extension_api::{
-    ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value, args,
+    ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, RowShape, Value, args,
 };
 
 use crate::attributes::{Attributes, NullHandling};
@@ -92,50 +92,36 @@ impl FetchMode {
     }
 }
 
-impl FetchMode {
-    /// Whether [`plain_row`] makes the rows of this mode.
-    fn is_plain(self, layout: Layout<'_>) -> bool {
-        match self {
-            Self::Num => true,
-            Self::Assoc => layout.distinct,
-            Self::Both => layout.distinct && !layout.has_number,
-            _ => false,
+/// How a row becomes an array when nobody has to look at its values.
+#[derive(Clone, Copy)]
+enum Plain<'a> {
+    List,
+    Named(&'a RowShape),
+    /// Each value under its name and under its number.
+    Both(&'a RowShape),
+}
+
+impl<'a> Plain<'a> {
+    #[inline]
+    fn new(mode: FetchMode, layout: Layout<'a>) -> Option<Self> {
+        match mode {
+            FetchMode::Num => Some(Self::List),
+            FetchMode::Both => layout.shape(mode).map(Self::Both),
+            _ => layout.shape(mode).map(Self::Named),
         }
     }
-}
 
-/// A row of a mode that [is plain](FetchMode::is_plain), whose values nobody
-/// has to look at.
-#[inline]
-fn plain_row(
-    row: impl ExactSizeIterator<Item = Value>,
-    layout: Layout<'_>,
-    mode: FetchMode,
-) -> Value {
-    let width = row.len();
-    Value::from(match mode {
-        FetchMode::Assoc => distinct(
-            row.zip(layout.keys)
-                .map(|(value, key)| (key.array.clone(), value)),
-            width,
-        ),
-        FetchMode::Both => distinct(
-            row.zip(layout.keys)
-                .enumerate()
-                .flat_map(|(index, (value, key))| {
-                    let named = (key.array.clone(), value.clone());
-                    [named, (ArrayKey::Int(index as i64), value)]
-                }),
-            2 * width,
-        ),
-        _ => PhpArray::from_values(row, width),
-    })
-}
-
-fn distinct(entries: impl Iterator<Item = (ArrayKey, Value)>, capacity: usize) -> PhpArray {
-    let entries = entries.map(Ok::<_, std::convert::Infallible>);
-    let Ok(array) = PhpArray::try_from_distinct_with_capacity(entries, capacity);
-    array
+    #[inline]
+    fn row(self, row: impl ExactSizeIterator<Item = Value>) -> PhpArray {
+        match self {
+            Self::List => {
+                let width = row.len();
+                PhpArray::from_values(row, width)
+            }
+            Self::Named(shape) => shape.row(row),
+            Self::Both(shape) => shape.row(row.flat_map(|value| [value.clone(), value])),
+        }
+    }
 }
 
 pub fn convert(
@@ -146,8 +132,15 @@ pub fn convert(
     column: usize,
     attributes: ValueOptions,
 ) -> NativeResult {
-    if attributes.keep_values() && mode.is_plain(layout) {
-        return Ok(plain_row(row, layout, mode));
+    if attributes.keep_values()
+        && let Some(plain) = Plain::new(mode, layout)
+    {
+        let array = plain.row(row);
+        return if matches!(mode, FetchMode::Object) {
+            context.create_object("stdClass", array)
+        } else {
+            Ok(Value::from(array))
+        };
     }
     if matches!(mode, FetchMode::Other(_)) {
         return Err(unsupported("This PDO fetch mode"));
@@ -194,7 +187,7 @@ pub fn convert(
     if matches!(mode, FetchMode::Both) && layout.distinct && !layout.has_number {
         let capacity = 2 * row.len().min(keys.len());
         let mut entries = Vec::with_capacity(capacity);
-        for (index, (value, key)) in row.zip(keys).enumerate() {
+        for (index, (value, key)) in (layout.first..).zip(row.zip(keys)) {
             let value = stringify(context, value, attributes)?;
             entries.push((key.array.clone(), value.clone()));
             entries.push((ArrayKey::Int(index as i64), value));
@@ -229,13 +222,16 @@ pub fn convert(
             }
         }
     } else {
-        for (index, (value, key)) in row.zip(keys).enumerate() {
+        for (index, (value, key)) in (layout.first..).zip(row.zip(keys)) {
             let value = stringify(context, value, attributes)?;
             match mode {
                 FetchMode::Object => values.insert(key.property.clone(), value),
                 FetchMode::Both => {
                     values.insert(key.array.clone(), value.clone());
-                    values.insert(ArrayKey::Int(index as i64), value)
+                    // `SELECT 1 AS "1", 2 AS b`: a number does not replace
+                    // the name of an earlier column.
+                    values.insert_if_absent(&ArrayKey::Int(index as i64), &value);
+                    continue;
                 }
                 _ => values.insert(key.array.clone(), value),
             };
@@ -358,16 +354,17 @@ pub fn next_plain(statement: &mut Statement) -> Option<Value> {
         FetchMode::Num => Layout::default(),
         _ => statement.keys.get(&statement.rows.columns),
     };
-    if !attributes.keep_values() || !mode.is_plain(layout) {
+    if !attributes.keep_values() || matches!(mode, FetchMode::Object) {
         return None;
     }
+    let plain = Plain::new(mode, layout)?;
     let row = NextRow::take(
         &mut statement.rows.values,
         &mut statement.cursor,
         &mut statement.sqlite_batch,
         &mut statement.sqlite_row,
     )?;
-    Some(plain_row(row, layout, mode))
+    Some(Value::from(plain.row(row)))
 }
 
 fn next(

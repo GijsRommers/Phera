@@ -8,6 +8,7 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry as HashEntry;
 use std::hash::BuildHasher;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use super::{ArrayKey, KeyRef};
@@ -99,12 +100,14 @@ impl Default for Storage {
     }
 }
 
-/// Entries in insertion order. The index is boxed so that a small map,
-/// which has none, pays one pointer for it.
+/// Entries in insertion order. The index is behind a pointer so that a
+/// small map, which has none, pays one pointer for it. Maps with the same
+/// keys at the same positions, such as the rows of a query and the copies of
+/// an array, share it until one of them gets or loses a key.
 #[derive(Clone)]
 pub(super) struct OrderedMap {
     pub entries: Vec<Entry>,
-    pub index: Option<Box<Index>>,
+    pub index: Option<Rc<Index>>,
 }
 
 /// A hash table of entry positions. It stores no keys: comparing goes
@@ -272,7 +275,7 @@ impl OrderedMap {
         Self {
             entries: Vec::with_capacity(capacity),
             index: (capacity > SCAN_LIMIT).then(|| {
-                Box::new(Index {
+                Rc::new(Index {
                     positions: HashTable::with_capacity(capacity),
                 })
             }),
@@ -416,6 +419,16 @@ impl OrderedMap {
                 Ok(None)
             }
             Some(table) => {
+                let Some(table) = Rc::get_mut(table) else {
+                    return match self.shared_entry(&key) {
+                        Some(slot) if slot.as_ref().is_some_and(Value::is_reference) => Err(value),
+                        Some(slot) => Ok(slot.replace(value)),
+                        None => {
+                            self.append(key, value);
+                            Ok(None)
+                        }
+                    };
+                };
                 let short = hash_array_key(&key);
                 let entries = &mut self.entries;
                 match table.positions.entry(
@@ -469,6 +482,13 @@ impl OrderedMap {
                 None
             }
             Some(index) => {
+                let Some(index) = Rc::get_mut(index) else {
+                    if let Some(slot) = self.shared_entry(&key) {
+                        return slot.replace(value);
+                    }
+                    self.append(key, value);
+                    return None;
+                };
                 let short = hash_array_key(&key);
                 let entries = &mut self.entries;
                 match index.positions.entry(
@@ -508,6 +528,14 @@ impl OrderedMap {
                 return (position, false);
             }
             self.append(key.to_key(), Value::Null);
+            return (self.entries.len() - 1, true);
+        };
+        let Some(index) = Rc::get_mut(index) else {
+            let key = key.to_key();
+            if let Some(position) = self.find(&key) {
+                return (position, false);
+            }
+            self.append(key, Value::Null);
             return (self.entries.len() - 1, true);
         };
         let short = match key {
@@ -558,6 +586,13 @@ impl OrderedMap {
                 true
             }
             Some(table) => {
+                let Some(table) = Rc::get_mut(table) else {
+                    let absent = self.shared_entry(key).is_none();
+                    if absent {
+                        self.append(key.clone(), value.clone());
+                    }
+                    return absent;
+                };
                 let short = hash_array_key(key);
                 let entries = &mut self.entries;
                 match table.positions.entry(
@@ -579,6 +614,15 @@ impl OrderedMap {
         }
     }
 
+    /// The value of the live entry with this key, in a map that shares its
+    /// index: a value can be written without a copy of the index.
+    #[cold]
+    #[inline(never)]
+    fn shared_entry(&mut self, key: &ArrayKey) -> Option<&mut Option<Value>> {
+        let position = self.find(key)?;
+        Some(&mut self.entries[position].value)
+    }
+
     /// Appends an entry whose key is not in the map yet. The entry is pushed
     /// before it is indexed, so that a growing table can rehash through it.
     pub fn append(&mut self, key: ArrayKey, value: Value) {
@@ -587,7 +631,7 @@ impl OrderedMap {
             value: Some(value),
         });
         match &mut self.index {
-            Some(index) => index.insert(&self.entries, self.entries.len() - 1),
+            Some(index) => Rc::make_mut(index).insert(&self.entries, self.entries.len() - 1),
             None if self.entries.len() > SCAN_LIMIT => self.index = Index::build(&self.entries),
             None => {}
         }
@@ -597,7 +641,13 @@ impl OrderedMap {
     pub fn remove(&mut self, key: &ArrayKey) -> Option<Value> {
         let position = match &mut self.index {
             None => self.find(key)?,
-            Some(index) => index.remove(&self.entries, key)?,
+            Some(index) => {
+                // Without the key, a shared index stays shared.
+                if Rc::get_mut(index).is_none() {
+                    index.find(&self.entries, key)?;
+                }
+                Rc::make_mut(index).remove(&self.entries, key)?
+            }
         };
         let (_, value) = self.make_hole(position);
         value
@@ -627,7 +677,7 @@ impl OrderedMap {
     /// Unsets the entry at a live `position` and returns its key and value.
     pub fn remove_at(&mut self, position: usize) -> (ArrayKey, Option<Value>) {
         if let Some(index) = &mut self.index {
-            index.remove_position(&self.entries, position);
+            Rc::make_mut(index).remove_position(&self.entries, position);
         }
         self.make_hole(position)
     }
@@ -659,11 +709,11 @@ fn names(stored: &ArrayKey, key: KeyRef<'_>) -> bool {
 
 impl Index {
     /// The index for `entries`, or `None` when they are few enough to scan.
-    fn build(entries: &[Entry]) -> Option<Box<Self>> {
+    fn build(entries: &[Entry]) -> Option<Rc<Self>> {
         Self::build_with_capacity(entries, entries.len())
     }
 
-    fn build_with_capacity(entries: &[Entry], capacity: usize) -> Option<Box<Self>> {
+    fn build_with_capacity(entries: &[Entry], capacity: usize) -> Option<Rc<Self>> {
         if capacity <= SCAN_LIMIT {
             return None;
         }
@@ -675,7 +725,7 @@ impl Index {
                 index.insert(entries, position);
             }
         }
-        Some(Box::new(index))
+        Some(Rc::new(index))
     }
 
     #[inline]
