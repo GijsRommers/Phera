@@ -25,6 +25,7 @@ use phera_bytecode::{
     PathId, Reg, SiteArgument,
 };
 use phera_vm::aot2::CHANGES_ARRAYS;
+use phera_vm::aot2::abi::MAX_ARGUMENTS;
 
 use super::super::flow::{
     Arg, Kind, Plan, Reference, Step, is_bridged, may_convert, operands, writes,
@@ -74,7 +75,11 @@ pub(super) fn is_foreign(
         _ => true,
     };
     let unit = &world.program.units[home].unit;
-    if !plan.plain || !plan.args.iter().all(reachable) || reads_scope(unit, init) {
+    if !plan.plain
+        || plan.args.len() > MAX_ARGUMENTS
+        || !plan.args.iter().all(reachable)
+        || reads_scope(unit, init)
+    {
         return true;
     }
     let between = &steps[plan.init + 1..plan.call];
