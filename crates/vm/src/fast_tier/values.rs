@@ -230,6 +230,29 @@ pub(crate) fn go_on<'a, const DUE: bool>(
     (ip, false)
 }
 
+/// Whether [`go_on`] runs ops like `op`.
+pub(crate) fn takes(op: Op) -> bool {
+    matches!(
+        op,
+        Op::BranchCmp
+            | Op::JumpIf
+            | Op::JumpIfNot
+            | Op::Value
+            | Op::AssignPath
+            | Op::ArrSetInt
+            | Op::Arr2DSetInt
+            | Op::ArrAddAssignInt
+            | Op::ArrUnsetInt
+            | Op::FetchPath
+            | Op::ArrPropGet
+            | Op::ArrGetInt
+            | Op::Arr2DGetInt
+            | Op::CmpNum
+            | Op::CastBool
+            | Op::NotBool
+    )
+}
+
 /// What came of one op.
 enum Done {
     Next,

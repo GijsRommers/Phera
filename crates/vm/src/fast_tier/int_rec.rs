@@ -1639,5 +1639,6 @@ fn materialize_int_rec(
         yield_now,
         left_again: None,
         compile_callee: None,
+        other_loop: false,
     }
 }

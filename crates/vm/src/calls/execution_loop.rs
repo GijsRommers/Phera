@@ -1668,8 +1668,12 @@ impl<'a> Machine<'a> {
                     yield_now,
                     left_again,
                     compile_callee,
+                    other_loop,
                 } => {
                     position = next;
+                    if other_loop {
+                        continue;
+                    }
                     if let Some(callee_idx) = compile_callee {
                         self.code.compile_fast_callee(callee_idx);
                         continue;
@@ -1771,8 +1775,8 @@ impl<'a> Machine<'a> {
                 crate::fast_tier::foreach::take_loops(loops, self.stack, entry_fast, frame);
         }
         macro_rules! run_fast {
-            ($stack:expr) => {
-                crate::fast_tier::exec::run_fast(
+            ($stack:expr, $due:literal, $keys:literal) => {
+                crate::fast_tier::exec::run_fast::<$due, $keys>(
                     self.code,
                     self.classes,
                     &table,
@@ -1789,14 +1793,21 @@ impl<'a> Machine<'a> {
                 )
             };
         }
+        let keys = entry_fast.keys.load(std::sync::atomic::Ordering::Relaxed);
         let exit = if self.ids.has_due() {
             let plain = std::mem::replace(&mut **fast_stack, crate::fast_tier::FastStack::new());
             let mut guarded = plain.with_due::<true>();
-            let exit = run_fast!(&mut guarded);
+            let exit = if keys {
+                run_fast!(&mut guarded, true, true)
+            } else {
+                run_fast!(&mut guarded, true, false)
+            };
             **fast_stack = guarded.with_due();
             exit
+        } else if keys {
+            run_fast!(&mut **fast_stack, false, true)
         } else {
-            run_fast!(&mut **fast_stack)
+            run_fast!(&mut **fast_stack, false, false)
         };
         debug_assert!(
             waiting || !self.ids.holds_released(),

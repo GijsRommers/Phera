@@ -7,7 +7,7 @@
 //!   `ArrAddFromArr`, `CallSelf1`, `CallSelf2`, `CallNoop`, producer+`Assign`)
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32};
 
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function, IncDec,
@@ -1832,6 +1832,7 @@ fn lower_body(
             int_rec,
             leaf_body,
             type_deopts: AtomicU8::new(0),
+            keys: AtomicBool::new(false),
             closure_scope: AtomicU32::new(u32::MAX),
             reg_count: frame_registers as u8,
             loops: (foreach_registers / foreach::REGISTERS) as u8,

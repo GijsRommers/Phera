@@ -20,7 +20,7 @@ pub(crate) mod stack;
 pub(crate) mod values;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use phera_bytecode::TypeMask;
 
@@ -303,6 +303,10 @@ pub(crate) struct FastFunction {
     /// How often Tier 2 left this function for a value of a type it does not
     /// take. Only whether that is the first time counts.
     pub(crate) type_deopts: AtomicU8,
+    /// Whether it runs in the copy of Tier 2's loop that also does strings and
+    /// elements by key (`values.rs`): it, or a function it calls, has left the
+    /// other copy for one of those.
+    pub(crate) keys: AtomicBool,
     /// For the body of a closure, the class scope it runs in here: another
     /// closure of the same body can be bound to another class
     /// (`oop::adopt_scope`).
@@ -463,5 +467,7 @@ pub(crate) enum FastExit {
         /// When `Some`, compile this newly reached Tier-2 callee method/ctor
         /// and immediately resume Tier 2 without bouncing through Tier 1.
         compile_callee: Option<FunctionIndex>,
+        /// Tier 2 goes on right here, in the other copy of its loop.
+        other_loop: bool,
     },
 }

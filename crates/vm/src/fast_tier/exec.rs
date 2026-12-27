@@ -1565,6 +1565,23 @@ struct Call<'a> {
     has_heap: bool,
 }
 
+impl<'a> Call<'a> {
+    /// Not a call. `callee` is any function.
+    fn none(callee: &'a FastFunction) -> Self {
+        Self {
+            callee,
+            arguments: &[],
+            taken: 0,
+            receiver: 0,
+            this_slot: u32::MAX,
+            entered: Entered::FUNCTION,
+            dst: 0,
+            filled: 0,
+            has_heap: false,
+        }
+    }
+}
+
 /// The [`Call::receiver`] of a call whose `$this` is in no register: one that
 /// no frame reaches.
 const NO_RECEIVER: u16 = WINDOW as u16 - 1;
@@ -1799,7 +1816,7 @@ fn exec_fast_echo(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_fast<'a, const DUE: bool>(
+pub(crate) fn run_fast<'a, const DUE: bool, const KEYS: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     fast_table: &'a [FastEntry],
@@ -2003,8 +2020,18 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         }
 
         // Every op but a call goes on with the next one from inside this loop.
-        // It ends with a call, which the code below it makes, or with none for an
-        // op that goes on out of line.
+        // It ends with a call, which the code below it makes, or, with `KEYS`,
+        // with an op that goes on out of line.
+        let mut aside = false;
+        macro_rules! go_on_aside {
+            () => {{
+                if !KEYS {
+                    break 'frame_loop;
+                }
+                aside = true;
+                break 'ops Call::none(cur_fn);
+            }};
+        }
         let call = 'ops: loop {
             let Some(op) = cur_ops.get(ip) else {
                 break 'frame_loop;
@@ -3302,7 +3329,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::NotBool => {
                     let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize]) else {
-                        break 'ops None;
+                        go_on_aside!();
                     };
                     if !write_scalar(
                         t,
@@ -3314,7 +3341,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         heap,
                         free_heap,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3395,7 +3422,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::CastBool => {
                     let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize]) else {
-                        break 'ops None;
+                        go_on_aside!();
                     };
                     if !write_scalar(
                         t,
@@ -3407,7 +3434,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         heap,
                         free_heap,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3545,7 +3572,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         t[op.c as usize],
                         v[op.c as usize],
                     ) else {
-                        break 'ops None;
+                        go_on_aside!();
                     };
                     if !write_scalar(
                         t,
@@ -3557,7 +3584,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         heap,
                         free_heap,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3576,7 +3603,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::JumpIf | Op::JumpIfNot => {
                     let Some(truthy) = scalar_truthy(t[op.a as usize], v[op.a as usize]) else {
-                        break 'ops None;
+                        go_on_aside!();
                     };
                     let take = if op.op == Op::JumpIf { truthy } else { !truthy };
                     if take {
@@ -3638,7 +3665,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         t[op.c as usize],
                         v[op.c as usize],
                     ) else {
-                        break 'ops None;
+                        go_on_aside!();
                     };
                     if res == when {
                         let target = op.imm as usize;
@@ -3734,7 +3761,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         free_heap,
                         cur_oop!().consts,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3752,7 +3779,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         heap,
                         free_heap,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3768,7 +3795,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         free_heap,
                         cur_oop!().consts,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3785,7 +3812,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         free_heap,
                         cur_oop!().consts,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3798,7 +3825,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         op.c as usize,
                         heap,
                     ) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -3946,7 +3973,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::ArrUnsetInt => {
                     if !arr_unset_int_helper::<DUE>(t, v, op.a as usize, op.b as usize, heap) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -4010,7 +4037,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         ip += 1;
                         continue;
                     }
-                    break 'ops Some(Call {
+                    break 'ops Call {
                         callee: cur_fn,
                         arguments: &REGISTERS[arg_r..arg_r + 1],
                         taken: u16::from(!by_copy),
@@ -4020,7 +4047,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    });
+                    };
                 }
                 Op::CallSelf2 => {
                     let a0 = op.b as usize;
@@ -4047,7 +4074,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         ip += 1;
                         continue;
                     }
-                    break 'ops Some(Call {
+                    break 'ops Call {
                         callee: cur_fn,
                         arguments: &REGISTERS[a0..a0 + 2],
                         taken: 0b11,
@@ -4057,13 +4084,13 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    });
+                    };
                 }
                 Op::CallFast => {
                     let function = FunctionIndex(op.imm as u32);
                     let first = op.b as usize;
                     let count = (op.c & !(CALL_COPIES | CALL_ASSIGNS)) as usize;
-                    break 'ops Some(Call {
+                    break 'ops Call {
                         callee: callee!(function),
                         arguments: &REGISTERS[first..first + count],
                         taken: if op.c & CALL_COPIES == 0 { u16::MAX } else { 0 },
@@ -4073,7 +4100,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    });
+                    };
                 }
                 Op::RetIntImm | Op::ReturnReg | Op::ReturnNull => {
                     let (ret_t, ret_b) = match op.op {
@@ -4540,7 +4567,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::ArrPropGet => {
                     if !oop::arr_prop_get_fast(prop_scope!(cur_oop!()), &mut window!(), *op) {
-                        break 'ops None;
+                        go_on_aside!();
                     }
                     ip += 1;
                 }
@@ -4996,7 +5023,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                             } else {
                                 Entered::METHOD
                             };
-                            break 'ops Some(Call {
+                            break 'ops Call {
                                 callee: callee!(function),
                                 arguments: cur_fn
                                     .arguments(site.first_argument, site.arguments as usize),
@@ -5007,7 +5034,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                 dst: op.a,
                                 filled: 0,
                                 has_heap: false,
-                            });
+                            };
                         }
                         _ => break 'frame_loop,
                     }
@@ -5071,7 +5098,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                             continue;
                         }
                     };
-                    break 'ops Some(Call {
+                    break 'ops Call {
                         callee: callee!(function),
                         arguments: cur_fn.arguments(call.first_argument, call.arguments as usize),
                         taken: call.taken,
@@ -5081,7 +5108,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    });
+                    };
                 }
                 Op::CallDynamic => {
                     let Some(call) = cur_fn.static_calls.get(op.imm as usize) else {
@@ -5103,7 +5130,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ) else {
                         break 'frame_loop;
                     };
-                    break 'ops Some(Call {
+                    break 'ops Call {
                         callee: callee!(found.function),
                         arguments: cur_fn.arguments(call.first_argument, call.arguments as usize),
                         taken: call.taken,
@@ -5113,7 +5140,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: found.filled,
                         has_heap: found.has_heap,
-                    });
+                    };
                 }
                 Op::NewObj0 => {
                     let tables = cur_oop!();
@@ -5334,7 +5361,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     }
                 }
 
-                Op::FetchPath | Op::AssignPath | Op::Value => break 'ops None,
+                Op::FetchPath | Op::AssignPath | Op::Value => go_on_aside!(),
 
                 // =============================================================
                 // STRUCTURAL DEOPT (e.g. `echo` in `mandel2` — NOT a type deopt!)
@@ -5347,7 +5374,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
             }
         };
 
-        let Some(call) = call else {
+        if KEYS && aside {
             // Strings, elements by key and other values that are no numbers.
             // They are worked on here and not in the loop above: each line there
             // costs its ops registers.
@@ -5373,7 +5400,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 break 'frame_loop;
             }
             continue 'frame_loop;
-        };
+        }
 
         let count = call.arguments.len();
         let dst = call.dst as usize;
@@ -5598,6 +5625,18 @@ fn materialize_deopt<const DUE: bool>(
     let cur_this_borrowed = !running.entered.owns_this();
     let cur_kind = running.entered.kind();
     let cur_base = running.base;
+    // The loop without `KEYS` left for an op that the one with it goes on with.
+    let other_loop = !yield_now
+        && !entry_fast.keys.load(Ordering::Relaxed)
+        && cur_fn
+            .ops
+            .get(cur_fast_ip)
+            .is_some_and(|op| values::takes(op.op));
+    if other_loop {
+        entry_fast.keys.store(true, Ordering::Relaxed);
+        cur_fn.keys.store(true, Ordering::Relaxed);
+        cur_fn.type_deopts.fetch_sub(1, Ordering::Relaxed);
+    }
     classes.flush_recycled();
     let cur_bc_ip = cur_fn
         .bc_ip
@@ -5762,7 +5801,8 @@ fn materialize_deopt<const DUE: bool>(
             ip: cur_bc_ip,
         },
         yield_now,
-        left_again,
+        left_again: left_again.filter(|_| !other_loop),
         compile_callee,
+        other_loop,
     }
 }
