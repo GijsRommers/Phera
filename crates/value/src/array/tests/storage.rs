@@ -263,3 +263,32 @@ fn small_map_union_retains_aliases_and_unwraps_lone_references() {
     assert!(matches!(left.get(&ks("alias")), Some(Value::Reference(r)) if Rc::ptr_eq(r, &shared)));
     assert!(matches!(left.get(&ks("lone")), Some(Value::Int(3))));
 }
+
+#[test]
+fn fresh_arrays_distinguish_no_integer_key_from_next_key_zero() {
+    use crate::memory::{ActiveGuard, BudgetSnapshot, active_used};
+    use std::{cell::Cell, rc::Rc};
+
+    let _guard = ActiveGuard::enter(Rc::new(Cell::new(BudgetSnapshot::new(65536))));
+    let mut names = PhpArray::with_map_capacity(2);
+    names.insert(ks("name"), vi(1));
+    assert_eq!(names.next_free_index(), None);
+    names.insert(k(-3), vi(2));
+    assert_eq!(names.push(vi(3)), Ok(k(-2)));
+    drop(names);
+    assert_eq!(active_used(), 0);
+
+    let list = PhpArray::from_indexed_values(-2, [vi(1), vi(2)].into_iter()).unwrap();
+    assert_eq!(list.next_free_index(), Some(0));
+    let mut reordered = list.reordered([1, 0].into_iter());
+    assert_eq!(reordered.key(), Some(k(-1)));
+    assert_eq!(reordered.next_free_index(), Some(0));
+    reordered.insert(k(-4), vi(3));
+    assert_eq!(reordered.push(vi(4)), Ok(k(0)));
+    assert_eq!(
+        active_used(),
+        (list.heap_bytes() + reordered.heap_bytes()) as u64
+    );
+    drop((list, reordered));
+    assert_eq!(active_used(), 0);
+}

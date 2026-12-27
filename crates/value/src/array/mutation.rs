@@ -122,10 +122,13 @@ impl PhpArray {
                             largest = largest.max(Some(key));
                         }
                         map_insert_tracked(&mut self.meta, dst, |dst| {
-                            dst.entries.push(Entry {
-                                key: entry.key.clone(),
-                                value: Some(source.copy_element(value)),
-                            });
+                            super::recycle::push(
+                                &mut dst.entries,
+                                Entry {
+                                    key: entry.key.clone(),
+                                    value: Some(source.copy_element(value)),
+                                },
+                            );
                         });
                     }
                     if let Some(key) = largest {
@@ -375,15 +378,7 @@ impl PhpArray {
         };
         fill(&mut entries);
         let (list_start, storage) = Storage::from_entries(entries.storage);
-        let mut array = Self {
-            storage,
-            next_free: entries.next_free.unwrap_or(0),
-            list_start,
-            meta: Self::meta_with(entries.next_free.is_some(), 0),
-            ..Self::default()
-        };
-        array.charge_initial();
-        array
+        Self::from_storage(storage, list_start, entries.next_free)
     }
 
     /// Replaces the value of an existing key in place, or appends the entry

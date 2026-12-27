@@ -236,12 +236,12 @@ impl super::PhpArray {
         let old_bytes = values.capacity() * std::mem::size_of::<Option<Value>>();
         let start = std::mem::take(&mut self.list_start);
         let mut entries = if values.is_empty() {
-            Vec::with_capacity(SCAN_LIMIT)
+            super::recycle::entries(SCAN_LIMIT)
         } else {
             // from_entries can reuse a map allocation for smaller list slots.
             // Size by length so repeated round trips don't double the capacity.
             let capacity = (values.len() + 1).next_power_of_two().max(SCAN_LIMIT);
-            let mut entries = Vec::with_capacity(capacity);
+            let mut entries = super::recycle::entries(capacity);
             entries.extend(std::mem::take(values).into_iter().enumerate().map(
                 |(position, value)| Entry {
                     key: ArrayKey::Int(list_key(start, position)),
@@ -270,7 +270,7 @@ impl OrderedMap {
 
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            entries: Vec::with_capacity(capacity),
+            entries: super::recycle::entries(capacity),
             index: (capacity > SCAN_LIMIT).then(|| {
                 Box::new(Index {
                     positions: HashTable::with_capacity(capacity),

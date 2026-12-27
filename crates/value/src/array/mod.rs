@@ -32,6 +32,7 @@ mod key;
 mod lookup;
 mod mutation;
 mod pointer;
+mod recycle;
 mod separation;
 mod storage;
 #[cfg(test)]
@@ -221,9 +222,25 @@ impl PhpArray {
                 return Self::new();
             }
         }
+        Self::from_storage(
+            Storage::Map(storage::OrderedMap::with_capacity(capacity)),
+            0,
+            None,
+        )
+    }
+
+    /// Initialize a fresh header in place. Struct update from Self::default()
+    /// would construct and drop a second, empty PhpArray on every allocation.
+    #[inline]
+    fn from_storage(storage: Storage, list_start: i32, next: Option<i64>) -> Self {
         let mut array = Self {
-            storage: Storage::Map(storage::OrderedMap::with_capacity(capacity)),
-            ..Self::default()
+            storage,
+            next_free: next.unwrap_or(0),
+            dead: 0,
+            pos: 0,
+            list_start,
+            meta: Self::meta_with(next.is_some(), 0),
+            mark: Default::default(),
         };
         array.charge_initial();
         array
@@ -276,16 +293,8 @@ impl PhpArray {
     /// contains a value.
     pub fn from_list_slots(slots: Vec<Option<Value>>) -> Self {
         debug_assert!(slots.iter().all(Option::is_some));
-        let has_next_free = !slots.is_empty();
-        let next_free = slots.len() as i64;
-        let mut array = Self {
-            storage: Storage::List(slots),
-            next_free,
-            meta: Self::meta_with(has_next_free, 0),
-            ..Self::default()
-        };
-        array.charge_initial();
-        array
+        let next = (!slots.is_empty()).then_some(slots.len() as i64);
+        Self::from_storage(Storage::List(slots), 0, next)
     }
 
     /// Builds a fresh array with consecutive integer keys, starting at `start`.
@@ -320,15 +329,11 @@ impl PhpArray {
             }));
             (0, Storage::Map(OrderedMap::new(entries)))
         };
-        let mut array = Self {
+        Ok(Self::from_storage(
             storage,
-            next_free: last.saturating_add(1),
             list_start,
-            meta: NEXT_FREE_BIT,
-            ..Self::default()
-        };
-        array.charge_initial();
-        Ok(array)
+            Some(last.saturating_add(1)),
+        ))
     }
 
     pub fn len(&self) -> usize {

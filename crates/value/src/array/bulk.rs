@@ -50,14 +50,11 @@ impl PhpArray {
                 }
             })
             .collect();
-        let mut result = Self {
-            storage: Storage::Map(OrderedMap::new(entries)),
-            next_free: self.next_free,
-            meta: self.meta & 1,
-            ..Self::default()
-        };
-        result.charge_initial();
-        result
+        Self::from_storage(
+            Storage::Map(OrderedMap::new(entries)),
+            0,
+            self.next_free_index(),
+        )
     }
 
     /// Puts the live entries in the order of `positions`, a permutation of
@@ -88,20 +85,17 @@ impl PhpArray {
             self.mark = mark;
             return;
         }
-        let mut entries = Vec::with_capacity(count);
+        let mut entries = super::recycle::entries(count);
         entries.extend(positions.map(|position| {
             let (key, value) = take(position);
             Entry { key, value }
         }));
-        let mut result = Self {
-            storage: Storage::Map(OrderedMap::new(entries)),
-            next_free: self.next_free,
-            meta: self.meta & 1,
-            mark,
-            ..Self::default()
-        };
-        result.charge_initial();
-        *self = result;
+        *self = Self::from_storage(
+            Storage::Map(OrderedMap::new(entries)),
+            0,
+            self.next_free_index(),
+        );
+        self.mark = mark;
     }
 
     /// Copy a dense run with consecutive output keys. The first key must
@@ -116,15 +110,11 @@ impl PhpArray {
         }
         let list_start = i32::try_from(first).ok()?;
         let slots = source.iter().map(|slot| self.copy_slot(slot)).collect();
-        let mut copy = Self {
-            storage: Storage::List(slots),
+        Some(Self::from_storage(
+            Storage::List(slots),
             list_start,
-            next_free: first + source.len() as i64,
-            meta: Self::meta_with(true, 0),
-            ..Self::default()
-        };
-        copy.charge_initial();
-        Some(copy)
+            Some(first + source.len() as i64),
+        ))
     }
 
     /// Array `+`. The left keys win. Both operands copy elements as on
@@ -179,12 +169,16 @@ impl PhpArray {
                 if other.len() <= left.len() {
                     return self.clone();
                 }
-                let mut slots = Vec::with_capacity(other.len());
-                slots.extend(left.iter().map(|slot| self.copy_slot(slot)));
-                slots.extend(other[left.len()..].iter().map(|slot| right.copy_slot(slot)));
-                let mut result = Self::from_list_slots(slots);
-                result.list_start = self.list_start;
-                result.next_free += start;
+                let slots = left
+                    .iter()
+                    .map(|slot| self.copy_slot(slot))
+                    .chain(other[left.len()..].iter().map(|slot| right.copy_slot(slot)))
+                    .collect();
+                let mut result = Self::from_storage(
+                    Storage::List(slots),
+                    self.list_start,
+                    Some(start + other.len() as i64),
+                );
                 result.preserve_append_index(self);
                 result.pos = self.copied_pointer();
                 self.continued_by(result)
@@ -197,15 +191,13 @@ impl PhpArray {
             {
                 // A string key requires a map. Copy the packed slots into
                 // their final entries instead of allocating a temporary list.
-                let mut result = Self {
-                    storage: Storage::default(),
-                    next_free: self.next_free,
-                    meta: self.meta & 1,
-                    pos: self.copied_pointer(),
-                    ..Self::default()
-                };
+                let mut result = Self::new();
+                if let Some(next) = self.next_free_index() {
+                    result.set_next_free(next);
+                }
+                result.pos = self.copied_pointer();
                 let keys = start..start + left.len() as i64;
-                let mut entries = Vec::with_capacity(left.len() + right.len());
+                let mut entries = super::recycle::entries(left.len() + right.len());
                 entries.extend(left.iter().enumerate().map(|(i, slot)| Entry {
                     key: ArrayKey::Int(start + i as i64),
                     value: self.copy_slot(slot),
@@ -354,14 +346,7 @@ impl PhpArray {
                 }
             });
         }
-        let mut merged = Self {
-            storage: Storage::Map(result),
-            next_free: next,
-            meta: Self::meta_with(next > 0, 0),
-            ..Self::default()
-        };
-        merged.charge_initial();
-        merged
+        Self::from_storage(Storage::Map(result), 0, (next > 0).then_some(next))
     }
 
     /// Copy the live entries in order, renumbering only integer keys.
