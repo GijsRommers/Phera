@@ -1907,26 +1907,10 @@ impl Machine<'_> {
             let (receiver, called) = match cached.mode {
                 StaticCallMode::Static => (None, Some(cached.called)),
                 StaticCallMode::Forward => {
-                    let called = if !position.frame.has_extras()
-                        && matches!(
-                            position.frame.kind(),
-                            CallKind::Method | CallKind::Constructor
-                        )
-                        && let Some(Some(Value::Object(this))) =
-                            self.registers.stored_at(position.frame.base() - 1)
-                        && SiteRecord::address(&this.class)
-                            == Rc::as_ptr(self.classes.class(cached.called)).cast::<()>() as usize
-                    {
-                        Some(cached.called)
-                    } else {
-                        match self.current_context() {
-                            Some(context) => context
-                                .called_index()
-                                .or_else(|| context.called().map(|called| called.index)),
-                            None => Some(cached.called),
-                        }
+                    let Some(called) = self.method_called_index(position.frame) else {
+                        return self.resolve_static_call::<GUARDED>(position, symbols, binding);
                     };
-                    (None, called)
+                    (None, Some(called))
                 }
                 StaticCallMode::Instance => {
                     // Check `$this` exists; if this is a 0-arg leaf constant call,
@@ -1997,16 +1981,46 @@ impl Machine<'_> {
     /// called class (see [`StaticSite`]).
     #[inline(always)]
     fn known_static_call(&self, position: Position) -> Option<StaticCallCache> {
-        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        let facts = self.code.facts(position.frame.function);
+        let cache = self.code.unit_cache(facts);
         let at = cache.site_position(facts, position.ip)?;
-        let scope = PropSite::scope_bits(self.caller_scope_index(position));
+        let scope = self.static_site_scope(position.frame, facts);
         let (last, before) = cache.static_sites_at(at)?;
-        if self.static_site_holds(&last, scope) {
+        if last.scope == scope {
             return Some(last.call);
         }
-        let before = before?.get();
-        self.static_site_holds(&before, scope)
-            .then_some(before.call)
+        // Both records describe the same instruction. Only a late-bound
+        // call depends on the receiver, even when two classes alternate.
+        let late = last.scope & StaticSite::LATE;
+        let called = if late != 0 {
+            Some(self.method_called_index(position.frame)?)
+        } else {
+            None
+        };
+        let holds = |site: StaticSite| {
+            site.scope == (scope | late) && called.is_none_or(|class| class == site.call.called)
+        };
+        if holds(last) {
+            return Some(last.call);
+        }
+        let other = before?.get();
+        holds(other).then_some(other.call)
+    }
+
+    /// The called class of a non-closure method, without assembling a
+    /// context or looking up the class by name. A foreign object leaves
+    /// resolution to the ordinary path.
+    #[inline(always)]
+    fn method_called_index(&self, frame: Frame) -> Option<ClassIndex> {
+        if !matches!(frame.kind(), CallKind::Method | CallKind::Constructor) {
+            return None;
+        }
+        if let Some(Some(Value::Object(this))) = self.registers.stored_at(frame.base() - 1) {
+            return Some(this.class.as_any().downcast_ref::<Class>()?.index);
+        }
+        self.stack
+            .called(self.stack.depth() - 1)
+            .or_else(|| self.code.facts(frame.function).class())
     }
 
     /// The class scope of `frame`, the running one, as a [`StaticSite`] has
@@ -2111,7 +2125,7 @@ impl Machine<'_> {
             else {
                 return Step::Slow;
             };
-            return self.prepare_native_method(position, context, extra.method.clone());
+            return self.prepare_static_native::<GUARDED>(position, context, extra.method.clone());
         }
         if packed.kind() == MethodKind::Enum
             && let Some(extra) = table.extra(packed)
@@ -2137,9 +2151,6 @@ impl Machine<'_> {
             let Some(extra) = table.extra(packed) else {
                 return Step::Slow;
             };
-            let MethodBody::Native(entry) = &extra.method.body else {
-                return Step::Slow;
-            };
             // The general native window needs the same visibility, receiver
             // and forwarding checks as a direct parent call.
             if Self::shadowed_by_private(self.classes, scope, key, packed) {
@@ -2150,7 +2161,7 @@ impl Machine<'_> {
             else {
                 return Step::Slow;
             };
-            return self.prepare_direct_method(position, context, extra.method.clone(), *entry);
+            return self.prepare_static_native::<GUARDED>(position, context, extra.method.clone());
         }
         let Some(target_function) = packed.user_function() else {
             return Step::Slow;
