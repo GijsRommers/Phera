@@ -187,7 +187,7 @@ pub(crate) fn value_step<const GUARDED: bool>(
         Instruction::ArraySet { array, key, src } => array_set(slots, array, key, src),
         Instruction::ArrayPush { array, src } => array_push(slots, array, src),
         Instruction::ArrayKeyExists { dst, key, array } => {
-            array_key_exists::<GUARDED>(slots, dst, key, array)
+            array_key_exists::<GUARDED, _>(slots, dst, key, array)
         }
         Instruction::FetchIndex {
             dst,
@@ -596,17 +596,28 @@ pub(crate) fn key_exists(key: &Value, array: &Value) -> Option<bool> {
     })
 }
 
+/// [`array_key_exists`] for the interpreter's loop.
+#[inline(never)]
+pub(crate) fn key_exists_step<const GUARDED: bool, const FIXED: bool>(
+    slots: &mut crate::calls::registers::Tail<'_, FIXED>,
+    dst: Reg,
+    key: Reg,
+    array: Reg,
+) -> ScalarStep {
+    array_key_exists::<GUARDED, _>(slots, dst, key, array)
+}
+
 /// `ArrayKeyExists`: `array_key_exists($key, $array)` for an array and plain key.
 #[inline(always)]
-pub(crate) fn array_key_exists<const GUARDED: bool>(
-    slots: &mut crate::calls::registers::Tail<'_>,
+pub(crate) fn array_key_exists<const GUARDED: bool, const FIXED: bool>(
+    slots: &mut crate::calls::registers::Tail<'_, FIXED>,
     dst: Reg,
     key: Reg,
     array: Reg,
 ) -> ScalarStep {
     let found = {
-        let other_operand = slots.get(key.index());
-        let operand = slots.get(array.index());
+        let other_operand = slots.slot(key);
+        let operand = slots.slot(array);
         let (Some(Some(key_val)), Some(Some(array_val))) =
             (other_operand.as_deref(), operand.as_deref())
         else {
@@ -720,7 +731,7 @@ pub(crate) fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> O
         .ok()
         .and_then(|pos| bytes.get(pos))
     {
-        Some(&byte) => Some(Value::from(vec![byte])),
+        Some(&byte) => Some(Value::InternedStr(phera_value::InternedStr::byte(byte))),
         None if quiet => Some(Value::Null),
         None => None,
     }

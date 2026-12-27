@@ -973,7 +973,7 @@ impl<'a> Machine<'a> {
                                         mode: phera_bytecode::FetchMode::Read,
                                         ..
                                     } => array_index_step::<GUARDED, _>(
-                                        dst,
+                                        (dst, phera_bytecode::FetchMode::Read),
                                         base,
                                         index,
                                         slots.lent(),
@@ -1019,13 +1019,25 @@ impl<'a> Machine<'a> {
                                         step
                                     }
                                     Instruction::FetchIndex {
-                                        dst, base, index, ..
-                                    } => array_index_step::<GUARDED, _>(
                                         dst,
+                                        base,
+                                        index,
+                                        mode,
+                                        ..
+                                    } => array_index_step::<GUARDED, _>(
+                                        (dst, mode),
                                         base,
                                         index,
                                         slots.lent(),
                                     ),
+                                    Instruction::ArrayKeyExists { dst, key, array } => {
+                                        crate::fast_values::key_exists_step::<GUARDED, _>(
+                                            &mut slots.lent(),
+                                            dst,
+                                            key,
+                                            array,
+                                        )
+                                    }
                                     Instruction::CallNativeDirect { .. } => {
                                         super::window_natives::call_in_window::<GUARDED, _>(
                                             &mut self.natives,

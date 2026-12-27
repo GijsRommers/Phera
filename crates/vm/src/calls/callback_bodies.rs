@@ -187,8 +187,17 @@ impl<'a> Machine<'a> {
                                 step
                             }
                             Instruction::FetchIndex {
-                                dst, base, index, ..
-                            } => array_index_step::<GUARDED, _>(dst, base, index, slots.lent()),
+                                dst,
+                                base,
+                                index,
+                                mode,
+                                ..
+                            } => array_index_step::<GUARDED, _>(
+                                (dst, mode),
+                                base,
+                                index,
+                                slots.lent(),
+                            ),
                             Instruction::Binary {
                                 op: BinaryOp::Spaceship,
                                 dst,
