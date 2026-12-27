@@ -734,6 +734,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
                 }
                 crate::calls::fast_natives::eval_pure_native(pure, args)
             }
+            NamedTarget::Class(query) => self.machine.classes.plain_class_answer(query, args),
             NamedTarget::Other | NamedTarget::Diverged => {
                 let function = self
                     .machine
