@@ -55,6 +55,8 @@ pub(crate) struct ConstantTable {
     values: Rc<HashMap<String, GlobalConstant>>,
     user_order: Rc<Vec<String>>,
     origins: Rc<HashMap<String, ConstantOrigin>>,
+    /// Whether any of `values` is in a namespace, which few requests have.
+    has_namespaced: bool,
     resolved: HashMap<ConstantSite, ResolvedConstant>,
     /// Names this table's contents: a new number at every definition, never
     /// used by another table, so a value read at one epoch is still the
@@ -141,6 +143,7 @@ impl ConstantTable {
             values: Rc::new(HashMap::new()),
             user_order: Rc::new(Vec::new()),
             origins: Rc::new(HashMap::new()),
+            has_namespaced: false,
             resolved: HashMap::new(),
             epoch: next_epoch(),
         }
@@ -155,6 +158,41 @@ impl ConstantTable {
     pub(crate) fn get(&self, name: &str) -> Option<&GlobalConstant> {
         let name = &*stored_name(name);
         self.values.get(name).or_else(|| self.native.get(name))
+    }
+
+    /// Whether this request defines any of these names, as `stored_name`
+    /// spells them.
+    #[inline]
+    pub(crate) fn defines_any(&self, names: &[Rc<str>]) -> bool {
+        self.has_namespaced && names.iter().any(|name| self.values.contains_key(&**name))
+    }
+
+    /// Adds to `sources` what makes `definition` one of PHP's own constants.
+    /// `false` for a constant of this request, or one that is reported.
+    pub(crate) fn read_native(
+        &self,
+        definition: &phera_bytecode::Symbol,
+        sources: &mut crate::classes::shared_values::Sources,
+    ) -> bool {
+        let is_native = |name: &str| {
+            let name = &*stored_name(name);
+            !self.values.contains_key(name)
+                && self
+                    .native
+                    .get(name)
+                    .is_some_and(|constant| constant.deprecated.is_none())
+        };
+        if is_native(&definition.name) {
+            return true;
+        }
+        // `E_ALL` in a namespace that has no such constant.
+        if self.contains_key(&definition.name)
+            || !definition.fallback.as_deref().is_some_and(is_native)
+        {
+            return false;
+        }
+        sources.add_undefined(&stored_name(&definition.name));
+        true
     }
 
     pub(crate) fn user_names(&self) -> impl Iterator<Item = &str> {
@@ -176,6 +214,7 @@ impl ConstantTable {
         self.resolved.clear();
         self.epoch = next_epoch();
         let stored = stored_name(&name).into_owned();
+        self.has_namespaced |= stored.contains('\\');
         Rc::make_mut(&mut self.user_order).push(name);
         if let Some(origin) = origin {
             Rc::make_mut(&mut self.origins).insert(stored.clone(), origin);
@@ -275,6 +314,7 @@ impl crate::snapshot::ForkCopy for ConstantTable {
             values,
             user_order: self.user_order.clone(),
             origins: self.origins.clone(),
+            has_namespaced: self.has_namespaced,
             resolved: Default::default(),
             epoch: self.epoch,
         }

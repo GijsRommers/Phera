@@ -80,6 +80,7 @@ impl Vm {
                         ConstantInitializer::Compiled {
                             function: *function,
                             slot: self.class_states.new_constant(),
+                            shared: Default::default(),
                         }
                     }
                 };
@@ -207,6 +208,10 @@ impl Vm {
                     let mut linked = property.clone();
                     linked.key = key.clone();
                     linked.declaring = class.clone();
+                    // `self` in the expression is the class that uses the trait.
+                    linked.initializer = property.initializer.as_ref().map(|initializer| {
+                        super::class::PropertyInitializer::new(initializer.function)
+                    });
                     if let Some(hooks) = &mut linked.hooks {
                         let hooks = Rc::make_mut(hooks);
                         hooks.prototype = Rc::from(class.as_str());

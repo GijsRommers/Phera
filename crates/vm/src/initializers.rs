@@ -1,6 +1,10 @@
 //! Pure default-value functions reuse scalar bytecode semantics without invoking PHP callbacks.
 
-use crate::{Vm, code_table::FunctionIndex};
+use crate::{
+    Vm,
+    classes::shared_values::{Sources, read_into},
+    code_table::FunctionIndex,
+};
 use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::{ArrayKey, Value};
@@ -20,6 +24,9 @@ pub(crate) struct InitializerFrame {
     prepared: Option<crate::calls::call_state::Callee>,
     diagnostics: phera_value::CollectDiagnostics,
     relative_names: std::collections::HashMap<Reg, phera_bytecode::SymbolId>,
+    /// What the expression read so far, or `None` once that included
+    /// something of this request alone.
+    pub(crate) sources: Option<Sources>,
 }
 
 pub(crate) enum InitializerStep {
@@ -46,6 +53,7 @@ impl InitializerFrame {
             prepared: None,
             diagnostics: phera_value::CollectDiagnostics::default(),
             relative_names: std::collections::HashMap::new(),
+            sources: Some(Sources::default()),
         }
     }
 
@@ -63,10 +71,10 @@ impl Vm {
         reference: &FunctionIndex,
         scope: &str,
     ) -> NativeResult {
-        self.run_initializer(crate::initializer_tasks::InitializerTask::Expression(
-            *reference,
-            scope.to_owned(),
-        ))
+        let evaluated = self.run_initializer(
+            crate::initializer_tasks::InitializerTask::Expression(*reference, scope.to_owned()),
+        )?;
+        Ok(evaluated.value)
     }
 
     /// Evaluate until the expression returns or needs another class constant.
@@ -82,6 +90,7 @@ impl Vm {
             prepared,
             diagnostics,
             relative_names,
+            sources,
         } = frame;
         let unit = self.code.unit(*reference).clone();
         let function = crate::code_table::body(&unit, self.code.local(*reference));
@@ -93,8 +102,12 @@ impl Vm {
                 continue;
             }
             match self.initializer_callable(instruction, reference, scope, prepared, slots)? {
-                crate::closure_initializers::InitializerCallable::Prepared => continue,
+                crate::closure_initializers::InitializerCallable::Prepared => {
+                    *sources = None;
+                    continue;
+                }
                 crate::closure_initializers::InitializerCallable::Value(destination, value) => {
+                    *sources = None;
                     if let Some(slot) = slots.slot_mut_at(destination.index()) {
                         *slot = Some(value);
                     }
@@ -127,7 +140,16 @@ impl Vm {
                     (dst, Value::from(name))
                 }
                 Instruction::FetchNamedClassConstant { dst, class, name } => {
-                    if let Some(value) = self.ready_named_class_constant(*reference, class, name) {
+                    let linked = self
+                        .code
+                        .unit_symbol_class(*reference, class, &self.classes);
+                    let key = self.code.unit_prop_key(*reference, name);
+                    if let Some(linked) = linked
+                        && let Some(value) = self.ready_linked_constant(linked, key)
+                    {
+                        let written = &unit.symbols[class.index()].written;
+                        let read = self.ready_sources(linked, written, key);
+                        read_into(sources, read.as_ref(), scope);
                         slots.put(dst.index(), value);
                         continue;
                     }
@@ -146,7 +168,10 @@ impl Vm {
                         && let Value::Object(object) = slot(slots, class)
                     {
                         (dst, Value::from(object.class.name()))
-                    } else if let Some(value) = self.ready_constant_of(&slot(slots, class), key) {
+                    } else if let Some((value, read)) =
+                        self.ready_constant_of(&slot(slots, class), key)
+                    {
+                        read_into(sources, read.as_ref(), scope);
                         relative_names.remove(&class);
                         (dst, value)
                     } else {
@@ -167,14 +192,23 @@ impl Vm {
                     return Ok(InitializerStep::Read(lookup, dst));
                 }
                 Instruction::FetchConstant { dst, constant } => {
+                    if let Some(read) = sources
+                        && !self
+                            .constants
+                            .read_native(&unit.symbols[constant.index()], read)
+                    {
+                        *sources = None;
+                    }
                     (dst, self.fetch_global_constant(unit.clone(), constant)?)
                 }
                 Instruction::Fetch { dst, path, .. }
                 | Instruction::FetchIndex { dst, path, .. }
-                | Instruction::FetchProp { dst, path, .. } => (
-                    dst,
-                    self.initializer_path(&unit, &function.paths[path.index()], slots)?,
-                ),
+                | Instruction::FetchProp { dst, path, .. } => {
+                    // It may report a missing offset or property.
+                    *sources = None;
+                    let path = &function.paths[path.index()];
+                    (dst, self.initializer_path(&unit, path, slots)?)
+                }
                 Instruction::Binary {
                     dst,
                     op: operator,
@@ -270,7 +304,12 @@ impl Vm {
                     }
                     continue;
                 }
-                Instruction::Return { src } => return Ok(InitializerStep::Done(slot(slots, src))),
+                Instruction::Return { src } => {
+                    if !diagnostics.entries.is_empty() {
+                        *sources = None;
+                    }
+                    return Ok(InitializerStep::Done(slot(slots, src)));
+                }
                 Instruction::ReturnNull => return Ok(InitializerStep::Done(Value::Null)),
                 _ => {
                     return Err(NativeError::error(
@@ -285,9 +324,15 @@ impl Vm {
 
     /// `self::LIMIT` in a constant expression, with the class already a
     /// value, when the constant needs no evaluation.
-    fn ready_constant_of(&self, class: &Value, name: phera_bytecode::PropKey) -> Option<Value> {
-        let class = std::str::from_utf8(class.as_str_bytes()?).ok()?;
-        self.ready_linked_constant(self.classes.get_ref(class)?, name)
+    fn ready_constant_of(
+        &self,
+        class: &Value,
+        key: phera_bytecode::PropKey,
+    ) -> Option<(Value, Option<Sources>)> {
+        let name = std::str::from_utf8(class.as_str_bytes()?).ok()?;
+        let class = self.classes.get_ref(name)?;
+        let value = self.ready_linked_constant(class, key)?;
+        Some((value, self.ready_sources(class, name, key)))
     }
 
     fn initializer_path(

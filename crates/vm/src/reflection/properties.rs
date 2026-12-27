@@ -333,7 +333,7 @@ impl Vm {
 
     fn reflection_property_default(&mut self, property: &PropertyDefault) -> NativeResult {
         if let Some(initializer) = &property.initializer {
-            return self.evaluate_initializer(initializer, &property.declaring);
+            return self.evaluate_initializer(&initializer.function, &property.declaring);
         }
         Ok(property.value.deref().clone())
     }

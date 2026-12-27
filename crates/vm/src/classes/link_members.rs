@@ -109,6 +109,7 @@ impl Vm {
                 None => super::class::ConstantInitializer::Compiled {
                     function,
                     slot: self.class_states.new_constant(),
+                    shared: Default::default(),
                 },
             };
             constants.insert(
@@ -176,7 +177,8 @@ impl Vm {
                 initialized,
                 initializer: match property.default {
                     Some(phera_bytecode::Initializer::Function(index)) => {
-                        Some(self.code.declared(unit_first, index.index()))
+                        let function = self.code.declared(unit_first, index.index());
+                        Some(super::class::PropertyInitializer::new(function))
                     }
                     _ => None,
                 },
@@ -184,11 +186,9 @@ impl Vm {
                 is_readonly: property.is_readonly,
             };
             self.verify_set_hook_type(&linked, unit, declaration.line as usize)?;
-            if let Some(value) = linked
-                .initializer
-                .as_ref()
-                .and_then(|reference| super::class::literal_initializer(&self.code, reference))
-            {
+            if let Some(value) = linked.initializer.as_ref().and_then(|initializer| {
+                super::class::literal_initializer(&self.code, &initializer.function)
+            }) {
                 // A static property's storage is made from this value on
                 // first use (see `class_state`).
                 linked.value = super::class::widen_property_value(value, linked.ty.as_ref());

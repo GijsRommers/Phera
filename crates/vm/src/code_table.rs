@@ -595,6 +595,7 @@ impl CodeTable {
         &mut self,
         classes: &crate::classes::ClassTable,
         states: &crate::classes::class_state::ClassStates,
+        constants_table: &crate::constant_table::ConstantTable,
         cases: &crate::classes::enums::EnumCases,
     ) {
         use phera_bytecode::{ConstId, PathBase};
@@ -627,6 +628,7 @@ impl CodeTable {
                     let reader = crate::calls::fast_class_constants::ConstantReader {
                         classes,
                         states,
+                        constants: constants_table,
                         cases,
                     };
                     let value = reader.read(None, linked, property)?;

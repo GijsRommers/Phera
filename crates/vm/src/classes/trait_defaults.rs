@@ -92,8 +92,8 @@ impl Vm {
         property: &PropertyDefault,
         class: &str,
     ) -> Result<Option<Value>, NativeError> {
-        let value = match property.initializer {
-            Some(initializer) => self.evaluate_initializer(&initializer, class),
+        let value = match &property.initializer {
+            Some(initializer) => self.evaluate_initializer(&initializer.function, class),
             None => Ok(property.value.clone()),
         };
         comparison_default(

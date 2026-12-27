@@ -1,6 +1,6 @@
 //! Instance property lookup applies lexical visibility before touching object storage.
 
-use crate::{Vm, access_mode::Missing};
+use crate::{Vm, access_mode::Missing, initializer_tasks::InitializerTask};
 use phera_bytecode::Visibility;
 use phera_extension_api::{NativeError, NativePropertyRead, NativeResult};
 use phera_value::{ArrayKey, Value};
@@ -9,10 +9,29 @@ impl Vm {
     /// A property default must match its declared type even in a weak calling file.
     pub(crate) fn evaluate_property_initializer(
         &mut self,
-        initializer: &crate::code_table::FunctionIndex,
+        initializer: &crate::classes::class::PropertyInitializer,
         property: &crate::classes::class::PropertyDefault,
     ) -> NativeResult {
-        let value = self.evaluate_initializer(initializer, &property.declaring)?;
+        if let Some(value) = initializer.shared.get(&self.classes, &self.constants) {
+            return Ok(value.clone());
+        }
+        let evaluated = self.run_initializer(InitializerTask::Expression(
+            initializer.function,
+            property.declaring.clone(),
+        ))?;
+        let value = self.accept_property_default(evaluated.value, property)?;
+        let sources = evaluated
+            .sources
+            .filter(|_| self.initializer_class.is_none());
+        initializer.shared.keep(&value, sources.as_ref());
+        Ok(value)
+    }
+
+    fn accept_property_default(
+        &mut self,
+        value: Value,
+        property: &crate::classes::class::PropertyDefault,
+    ) -> NativeResult {
         let Some(ty) = &property.ty else {
             return Ok(value);
         };

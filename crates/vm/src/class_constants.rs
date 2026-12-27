@@ -5,6 +5,7 @@ use crate::{
     classes::{
         ConstantState, LinkedConstant,
         class::{ClassOrigin, ConstantInitializer},
+        shared_values::{Evaluated, Sources, read_into},
     },
     initializer_tasks::{CaseLookup, ConstantLookup, Continuation, InitializerTask, Progress},
 };
@@ -103,12 +104,13 @@ impl Vm {
         name: &str,
         access: ConstantAccess,
     ) -> NativeResult {
-        self.run_initializer(InitializerTask::Constant(ConstantLookup {
+        let evaluated = self.run_initializer(InitializerTask::Constant(ConstantLookup {
             class: class.to_owned(),
             name: name.to_owned(),
             spelling: None,
             access,
-        }))
+        }))?;
+        Ok(evaluated.value)
     }
 
     pub(crate) fn start_class_constant(
@@ -132,6 +134,14 @@ impl Vm {
         }
         let accessed = linked.as_ref().map(|class| class.name.as_str());
         self.check_constant_access((accessed, &constant), name, *access)?;
+        // An expression that reads the constant depends on its class too.
+        let class_sources = linked
+            .as_deref()
+            .and_then(|linked| Self::class_sources(linked, class, &constant));
+        let read = |value: &Value, sources: Option<&Sources>| Evaluated {
+            value: value.clone(),
+            sources: joined(class_sources.clone(), sources),
+        };
         match &constant.initializer {
             ConstantInitializer::EnumCase { name, backing, .. } => {
                 let class = linked.ok_or_else(|| internal_error!("unlinked enum"))?;
@@ -142,10 +152,20 @@ impl Vm {
                     spelling: spelling.clone(),
                 })))
             }
-            ConstantInitializer::Value(value) => Ok(Progress::Done(value.clone())),
-            ConstantInitializer::Compiled { function, slot } => {
+            ConstantInitializer::Value(value) => {
+                Ok(Progress::Done(read(value, Some(&Sources::default()))))
+            }
+            ConstantInitializer::Compiled {
+                function,
+                slot,
+                shared,
+            } => {
+                if let Some(value) = shared.get(&self.classes, &self.constants) {
+                    let sources = shared.sources(&self.classes, &self.constants);
+                    return Ok(Progress::Done(read(value, sources)));
+                }
                 match self.class_states.constant(*slot) {
-                    ConstantState::Ready(value) => return Ok(Progress::Done(value.clone())),
+                    ConstantState::Ready(value) => return Ok(Progress::Done(read(value, None))),
                     ConstantState::Evaluating => {
                         let receiver = spelling.as_deref().unwrap_or(&constant.declaring);
                         return Err(NativeError::error(format!(
@@ -160,10 +180,49 @@ impl Vm {
                     InitializerTask::Expression(*function, constant.declaring.clone());
                 Ok(Progress::Await(
                     initializer,
-                    Continuation::Constant(constant, name.to_owned()),
+                    Continuation::Constant(constant, name.to_owned(), class_sources),
                 ))
             }
         }
+    }
+
+    /// What an expression that reads `constant` of `class` by `name` has as
+    /// its sources for that, or `None` if it stays with this request.
+    pub(crate) fn class_sources(
+        class: &crate::classes::Class,
+        name: &str,
+        constant: &LinkedConstant,
+    ) -> Option<Sources> {
+        // A deprecation is reported by every request that evaluates it, the
+        // cases of an enum are checked by each, and an alias is its own.
+        if constant.deprecated.is_some()
+            || class.kind == ClassKind::Enum
+            || !class.name.eq_ignore_ascii_case(name)
+        {
+            return None;
+        }
+        let mut sources = Sources::default();
+        sources.add_class(class);
+        Some(sources)
+    }
+
+    /// The sources of a constant that [`Vm::ready_linked_constant`] gives
+    /// the value of.
+    pub(crate) fn ready_sources(
+        &self,
+        class: &crate::classes::Class,
+        name: &str,
+        key: phera_bytecode::PropKey,
+    ) -> Option<Sources> {
+        let constant = &class.constant_table().get(key)?.constant;
+        let of_value = match &constant.initializer {
+            ConstantInitializer::Value(_) => &Sources::default(),
+            ConstantInitializer::Compiled { shared, .. } => {
+                shared.sources(&self.classes, &self.constants)?
+            }
+            ConstantInitializer::EnumCase { .. } => return None,
+        };
+        joined(Self::class_sources(class, name, constant), Some(of_value))
     }
 
     fn resolve_class_constant(
@@ -280,9 +339,10 @@ impl Vm {
         &mut self,
         constant: &LinkedConstant,
         name: &str,
-        value: Value,
-    ) -> NativeResult {
-        let ConstantInitializer::Compiled { slot, .. } = &constant.initializer else {
+        class_sources: Option<Sources>,
+        Evaluated { value, sources }: Evaluated,
+    ) -> Result<Evaluated, NativeError> {
+        let ConstantInitializer::Compiled { slot, shared, .. } = &constant.initializer else {
             return Err(internal_error!("class constant completion"));
         };
         let result = if let Some(declaration_type) = &constant.ty {
@@ -303,12 +363,19 @@ impl Vm {
         } else {
             Ok(value)
         };
+        // A class that is still being linked may yet fail to be.
+        let sources = sources.filter(|_| self.initializer_class.is_none());
         let state = match &result {
-            Ok(value) => ConstantState::Ready(value.clone()),
-            Err(_) => ConstantState::Uninitialized,
+            Ok(value) if !shared.keep(value, sources.as_ref()) => {
+                ConstantState::Ready(value.clone())
+            }
+            _ => ConstantState::Uninitialized,
         };
         self.class_states.set_constant(*slot, state);
-        result
+        Ok(Evaluated {
+            value: result?,
+            sources: joined(class_sources, sources.as_ref()),
+        })
     }
 
     pub(crate) fn cancel_class_constant(&mut self, constant: &LinkedConstant) {
@@ -326,6 +393,11 @@ impl Vm {
     }
 
     fn ready_value(&self, initializer: &ConstantInitializer) -> Option<Value> {
+        if let ConstantInitializer::Compiled { shared, .. } = initializer
+            && let Some(value) = shared.get(&self.classes, &self.constants)
+        {
+            return Some(value.clone());
+        }
         match initializer {
             ConstantInitializer::Value(value) => Some(value.clone()),
             ConstantInitializer::Compiled { slot, .. }
@@ -349,4 +421,9 @@ pub(crate) fn constant_name(name: Value) -> Result<String, NativeError> {
             value.type_name(),
         ))),
     }
+}
+
+fn joined(mut sources: Option<Sources>, other: Option<&Sources>) -> Option<Sources> {
+    read_into(&mut sources, other, "");
+    sources
 }
