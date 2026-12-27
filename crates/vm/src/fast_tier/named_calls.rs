@@ -119,7 +119,7 @@ fn bind_call(
     (callee, bound): (FunctionIndex, BoundNames),
 ) -> Option<NamedCall> {
     let facts = code.facts(callee);
-    if facts.shape != FunctionShape::Plain || !facts.takes_values_only() {
+    if facts.shape() != FunctionShape::Plain || !facts.takes_values_only() {
         return None;
     }
     let body = code.function(callee);

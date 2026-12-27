@@ -318,8 +318,8 @@ impl LeafMethod {
         }
         Some(Self {
             function,
-            returns: facts.return_mask,
-            short: Short::of(&steps, facts.return_mask),
+            returns: facts.return_mask(),
+            short: Short::of(&steps, facts.return_mask()),
             steps: steps.into_boxed_slice(),
         })
     }
@@ -366,7 +366,7 @@ impl Resolver<'_> {
         let end = rest
             .iter()
             .position(|op| !matches!(op, I::Clear { .. } | I::ClearSet { .. }))?;
-        let returns_nothing = accepts_fallthrough(self.code.facts(self.function).return_mask);
+        let returns_nothing = accepts_fallthrough(self.code.facts(self.function).return_mask());
         (matches!(rest.get(end), Some(I::ReturnNull)) && returns_nothing).then_some(())
     }
 

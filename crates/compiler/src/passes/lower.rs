@@ -397,6 +397,7 @@ impl Tables<'_> {
         if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
             crate::passes::guard_layout::split(&mut function);
         }
+        function.instructions.finish();
         function
     }
 }

@@ -910,7 +910,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
     /// is (or as the float an `int` becomes).
     #[inline(always)]
     pub fn direct_return(&self, function: DirectFn, value: &mut Value) -> bool {
-        let Some(mask) = self.machine.code.facts(function.0).return_mask else {
+        let Some(mask) = self.machine.code.facts(function.0).return_mask() else {
             return true;
         };
         if return_fits(mask, value) {

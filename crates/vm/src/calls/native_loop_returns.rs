@@ -69,7 +69,7 @@ impl Machine<'_> {
             },
             None => &Value::Null,
         };
-        if let Some(mask) = facts.return_mask
+        if let Some(mask) = facts.return_mask()
             && !return_fits(mask, value)
             && !function
                 .return_type
@@ -313,7 +313,7 @@ impl Machine<'_> {
             short: facts.has_short_body(),
             window: super::pending::php_window(self.code, frame.function),
             surplus: arguments.saturating_sub(parameters),
-            returns: facts.return_mask,
+            returns: facts.return_mask(),
             captures,
         };
         if let Some(state) = self.stack.native_loops.last_mut() {

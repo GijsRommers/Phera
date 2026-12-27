@@ -1212,10 +1212,12 @@ fn decode_function(cur: &mut Cursor<'_>, pool: &StringPool) -> Result<Function, 
         }
     }
 
+    let mut instructions = phera_bytecode::Code::from(instructions);
+    instructions.finish();
     Ok(Function {
         name,
         definition_line,
-        instructions: instructions.into(),
+        instructions,
         lines,
         registers,
         locals,

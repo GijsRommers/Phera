@@ -153,7 +153,7 @@ impl Machine<'_> {
         let facts = self.code.facts(function);
         if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF == 0
             || facts.parameters != 1
-            || facts.shape != FunctionShape::Plain
+            || facts.shape() != FunctionShape::Plain
             || self.stack.depth() >= self.frame_limit
         {
             return None;
@@ -1016,7 +1016,7 @@ impl Machine<'_> {
             || body.returns_reference
             || body.is_generator
             || class.property_table().has_native_props()
-            || facts.return_mask.is_some_and(|mask| {
+            || facts.return_mask().is_some_and(|mask| {
                 !mask.intersects(TypeMask::TRUE) || !mask.intersects(TypeMask::FALSE)
             })
         {
@@ -1595,12 +1595,12 @@ impl Machine<'_> {
                     && !Self::shadowed_by_private(self.classes, scope, key, packed)
                 {
                     let callee_facts = self.code.facts(function);
-                    if callee_facts.shape == FunctionShape::Plain
+                    if callee_facts.shape() == FunctionShape::Plain
                         && callee_facts.parameters <= u16::from(u8::MAX)
                         && callee_facts.required <= u16::from(u8::MAX)
                     {
-                        let untyped_ret = callee_facts.return_mask.is_none();
-                        let return_mask = callee_facts.return_mask.unwrap_or(TypeMask(0));
+                        let untyped_ret = callee_facts.return_mask().is_none();
+                        let return_mask = callee_facts.return_mask().unwrap_or(TypeMask(0));
                         let leaf_ret_flag = if untyped_ret {
                             SiteOutcome::LEAF_UNTYPED_RETURN
                         } else {
@@ -1891,7 +1891,7 @@ impl Machine<'_> {
         } else {
             self.registers.move_slot(receiver, start);
         }
-        if facts.shape != FunctionShape::Plain
+        if facts.shape() != FunctionShape::Plain
             || count < facts.required as usize
             || count > facts.parameters as usize
             || self.stack.depth() >= self.frame_limit
@@ -1971,7 +1971,7 @@ impl Machine<'_> {
         if handler.visibility != Visibility::Public
             || handler.is_abstract
             || handler.is_static != receiver.is_none()
-            || facts.shape != FunctionShape::Plain
+            || facts.shape() != FunctionShape::Plain
             || facts.parameters != 2
             || !facts.takes_values_only()
             || self.stack.depth() >= self.frame_limit
@@ -2986,7 +2986,7 @@ impl Machine<'_> {
         function: FunctionIndex,
     ) -> Option<Step> {
         let facts = self.code.facts(function);
-        if facts.shape != FunctionShape::Plain
+        if facts.shape() != FunctionShape::Plain
             || facts.required != 0
             || self.stack.depth() >= self.frame_limit
             || !self.may_skip_frame::<GUARDED>()
@@ -2996,7 +2996,7 @@ impl Machine<'_> {
         let value = match facts.leaf {
             FunctionLeaf::ReturnInt(value)
                 if facts
-                    .return_mask
+                    .return_mask()
                     .is_none_or(|mask| mask.intersects(TypeMask::INT)) =>
             {
                 Value::Int(i64::from(value))
@@ -3056,7 +3056,7 @@ impl Machine<'_> {
         }
         let this = receiver.map(Value::Object);
         let has_this = this.is_some();
-        if facts.shape == FunctionShape::Plain
+        if facts.shape() == FunctionShape::Plain
             && facts.required == 0
             && self.stack.depth() < self.frame_limit
             && let Some(Instruction::Call { dst, .. }) = self

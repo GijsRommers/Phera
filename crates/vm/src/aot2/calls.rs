@@ -259,7 +259,7 @@ impl Vm {
         let facts = self.code.facts(call.function);
         let parameters = facts.parameters as usize;
         let count = args.len();
-        if facts.shape != FunctionShape::Plain
+        if facts.shape() != FunctionShape::Plain
             || count > parameters
             || count < facts.required as usize
             || parameters > MAX_ARGUMENTS
@@ -1145,7 +1145,7 @@ impl Vm {
         let (parameters, required) = (facts.parameters as usize, facts.required as usize);
         let captures = usize::from(self.code.function(function).captures);
         let arity = parameters + captures;
-        if facts.shape != FunctionShape::Plain
+        if facts.shape() != FunctionShape::Plain
             || args.len() > parameters
             || args.len() < required
             || arity > MAX_ARGUMENTS

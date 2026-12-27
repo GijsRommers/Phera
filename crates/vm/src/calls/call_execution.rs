@@ -52,7 +52,7 @@ impl Vm {
         let facts = self.code.facts(function);
         let count = usize::from(argument.is_some());
         if facts.parameters as usize != count
-            || facts.shape != crate::function_facts::FunctionShape::Plain
+            || facts.shape() != crate::function_facts::FunctionShape::Plain
             || argument.is_some_and(|value| {
                 !facts.takes_value(0)
                     || (facts.is_typed(0)

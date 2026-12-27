@@ -911,7 +911,7 @@ fn literal_values(
         if mask.is_some_and(|mask| !mask.intersects(crate::types::own_type(argument))) {
             return None;
         }
-        let value = super::fast_leaf::evaluate_binary(op, facts.return_mask, argument, &literal)?;
+        let value = super::fast_leaf::evaluate_binary(op, facts.return_mask(), argument, &literal)?;
         let result = result.get_or_insert_with(|| PhpArray::with_capacity(input.len()));
         if map {
             result.insert(key, value);
@@ -937,7 +937,7 @@ fn integer_comparison_sort(
     else {
         return None;
     };
-    if facts.typed_parameters() != 0 || facts.return_mask.is_some() {
+    if facts.typed_parameters() != 0 || facts.return_mask().is_some() {
         return None;
     }
     let reverse = match (left.index(), right.index()) {

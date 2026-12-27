@@ -672,7 +672,7 @@ fn detect_promoted_ctor(
         return None;
     };
     let (body, _, facts) = code.function_parts(function);
-    if facts.shape != crate::code_table::FunctionShape::Plain
+    if facts.shape() != crate::code_table::FunctionShape::Plain
         || !facts.takes_values_only()
         || facts.parameters == 0
         || usize::from(facts.parameters) > PromotedCtor::PARAMETERS

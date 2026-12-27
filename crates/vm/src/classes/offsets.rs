@@ -75,7 +75,7 @@ pub(crate) fn plain_engine_method(
     };
     let facts = code.facts(function);
     let body = code.function(function);
-    (facts.shape == FunctionShape::Plain
+    (facts.shape() == FunctionShape::Plain
         && facts.parameters == parameters
         && facts.takes_values_only()
         && !body.returns_reference

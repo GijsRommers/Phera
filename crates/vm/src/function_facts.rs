@@ -155,8 +155,10 @@ pub(crate) enum FunctionLeaf {
 #[derive(Clone)]
 #[repr(align(64))]
 pub(crate) struct FunctionFacts {
-    /// The function's instructions, which the interpreter loop runs.
-    pub(crate) instructions: Code,
+    /// The function's instructions, which the interpreter loop runs: their
+    /// address and length, so that a switch to the function reads only this
+    /// record.
+    pub(crate) instructions: Arc<[phera_bytecode::Instruction]>,
     pub(crate) unit: UnitIndex,
     /// The function's number within its file, [`Self::NO_LOCAL`] for the
     /// file's top-level code (see [`FunctionFacts::local`]).
@@ -176,17 +178,15 @@ pub(crate) struct FunctionFacts {
     /// ([`crate::unit_caches::UnitCache::method_sites`]).
     pub(crate) first_site: u32,
     /// The declared return type's built-in types, when there is a return type.
-    pub(crate) return_mask: Option<TypeMask>,
-    pub(crate) shape: FunctionShape,
+    returns: TypeMask,
     /// Packed call and return flags.
     pub(crate) call_flags: std::cell::Cell<u8>,
     /// Global first bindings grouped by post-instruction offset.
     pub(crate) bound_groups: std::cell::Cell<u16>,
     /// Tier-2 eligibility computed once at unit load time so non-candidate
     /// routes and dirty loops inside mixed functions pay zero Tier-2 overhead.
-    pub(crate) fast_candidate: FastCandidate,
-    /// Where Tier 2 may take this function over.
-    pub(crate) fast_state: std::cell::Cell<FastState>,
+    /// The [`FastCandidate`] and the [`FastState`] (see [`Self::STATE_SHIFT`]).
+    fast: std::cell::Cell<u8>,
     /// Leaf-body shape computed once at unit load time.
     pub(crate) leaf: FunctionLeaf,
     /// The class that declares this function as a method (a method frame's
@@ -196,6 +196,8 @@ pub(crate) struct FunctionFacts {
 }
 
 const _: () = assert!(std::mem::size_of::<FunctionFacts>() == 64);
+const _: () = assert!(FastState::Active as u8 == 0);
+const _: () = assert!(FastCandidate::All as u8 <= FunctionFacts::CANDIDATE);
 
 /// What a call reads about the function it enters only for some arguments:
 /// kept at the same number as the [`FunctionFacts`], in a table of its own.
@@ -205,6 +207,8 @@ pub(crate) struct ColdFacts {
     pub(crate) parameter_masks: Arc<[TypeMask]>,
     /// One bit per parameter that takes a reference (the first 64).
     pub(crate) by_reference: u64,
+    /// The same instructions with the compiled sequences.
+    pub(crate) code: Code,
 }
 
 impl ColdFacts {
@@ -217,6 +221,63 @@ impl ColdFacts {
 
 impl FunctionFacts {
     const NO_LOCAL: u32 = u32::MAX;
+
+    /// No declared return type: a mask that no type has.
+    const UNTYPED: TypeMask = TypeMask(u16::MAX);
+
+    /// The built-in types of the declared return type, when there is one.
+    #[inline(always)]
+    pub(crate) fn return_mask(&self) -> Option<TypeMask> {
+        (self.returns != Self::UNTYPED).then_some(self.returns)
+    }
+
+    /// Whether a call may bind the arguments by itself.
+    #[inline(always)]
+    pub(crate) fn shape(&self) -> FunctionShape {
+        if self.call_flags.get() & Self::CALL_PLAIN != 0 {
+            FunctionShape::Plain
+        } else {
+            FunctionShape::General
+        }
+    }
+
+    /// [`Self::fast`] is a [`FastCandidate`] below this bit and a
+    /// [`FastState`] from it. [`FastState::Active`] is zero, so an active
+    /// function's `fast` is its candidate and one comparison answers
+    /// [`Self::enters_fast`].
+    const STATE_SHIFT: u8 = 3;
+    const CANDIDATE: u8 = (1 << Self::STATE_SHIFT) - 1;
+
+    #[inline(always)]
+    pub(crate) fn fast_candidate(&self) -> FastCandidate {
+        FastCandidate::from_bits(self.fast.get() & Self::CANDIDATE)
+    }
+
+    #[inline(always)]
+    pub(crate) fn fast_state(&self) -> FastState {
+        match self.fast.get() >> Self::STATE_SHIFT {
+            0 => FastState::Active,
+            1 => FastState::Resting,
+            _ => FastState::Disabled,
+        }
+    }
+
+    pub(crate) fn set_fast_state(&self, state: FastState) {
+        let bits = self.fast.get() & Self::CANDIDATE;
+        self.fast.set(bits | (state as u8) << Self::STATE_SHIFT);
+    }
+
+    pub(crate) fn set_fast_candidate(&self, candidate: FastCandidate) {
+        let bits = self.fast.get() & !Self::CANDIDATE;
+        self.fast.set(bits | candidate as u8);
+    }
+
+    /// Whether Tier 2 may go on at `ip` of the function just switched to.
+    #[inline(always)]
+    pub(crate) fn enters_fast(&self, ip: usize) -> bool {
+        let fast = self.fast.get();
+        fast == FastCandidate::All as u8 || (fast == FastCandidate::EntryLoop as u8 && ip == 0)
+    }
 
     /// How many parameters [`Self::typed`] and [`Self::special`] have a bit
     /// for. A function with more is never [`FunctionShape::Plain`]: the
@@ -564,7 +625,7 @@ impl FunctionFacts {
             call_flags |= Self::CALL_DIRECT_LEAF;
         }
         let hot = Self {
-            instructions,
+            instructions: instructions.shared(),
             unit,
             local: local.unwrap_or(Self::NO_LOCAL),
             unit_first,
@@ -576,18 +637,17 @@ impl FunctionFacts {
             typed: signature.typed as u32,
             special: signature.special as u32,
             first_site: 0,
-            return_mask: signature.return_mask,
-            shape: signature.shape,
+            returns: signature.return_mask.unwrap_or(Self::UNTYPED),
             call_flags: std::cell::Cell::new(call_flags),
             bound_groups: std::cell::Cell::new(0),
-            fast_candidate: FastCandidate::None,
-            fast_state: std::cell::Cell::new(FastState::Active),
+            fast: std::cell::Cell::new(0),
             leaf,
             class: ClassIndex::INVALID,
         };
         let cold = ColdFacts {
             parameter_masks: signature.parameter_masks,
             by_reference: signature.by_reference,
+            code: instructions,
         };
         (hot, cold)
     }

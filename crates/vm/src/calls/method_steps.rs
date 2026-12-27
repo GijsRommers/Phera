@@ -384,7 +384,7 @@ impl MethodStep {
         };
         read == (1_u32 << facts.parameters) - 1
             && fits
-            && facts.return_mask.is_none_or(answers)
+            && facts.return_mask().is_none_or(answers)
             && self.operator.is_none_or(|operator| {
                 matches!(
                     operator,
@@ -499,13 +499,13 @@ impl MethodStep {
         };
         // Known before the write, after which nothing may fail.
         let answer = match self.answer {
-            Answer::Result => returned(facts.return_mask, result)?,
-            Answer::First => returned(facts.return_mask, first)?,
+            Answer::Result => returned(facts.return_mask(), result)?,
+            Answer::First => returned(facts.return_mask(), first)?,
             Answer::This => Operand::This,
-            Answer::Nothing => returned_nothing(facts.return_mask)?,
-            Answer::Null => returned(facts.return_mask, Operand::Null)?,
-            Answer::False => returned(facts.return_mask, Operand::Bool(false))?,
-            Answer::True => returned(facts.return_mask, Operand::Bool(true))?,
+            Answer::Nothing => returned_nothing(facts.return_mask())?,
+            Answer::Null => returned(facts.return_mask(), Operand::Null)?,
+            Answer::False => returned(facts.return_mask(), Operand::Bool(false))?,
+            Answer::True => returned(facts.return_mask(), Operand::Bool(true))?,
         };
         if self.target != Self::NO_TARGET {
             self.store(classes, object, result)?;

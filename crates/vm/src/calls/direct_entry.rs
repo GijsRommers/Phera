@@ -138,7 +138,7 @@ impl Machine<'_> {
         if !self.no_destructor_waits::<GUARDED>() {
             return self.stop_filling::<GUARDED>(position, call, recorded);
         }
-        if facts.shape != FunctionShape::Plain {
+        if facts.shape() != FunctionShape::Plain {
             return self.fill_variadic::<GUARDED>(position, function, call, recorded);
         }
         let base = call.base();
@@ -475,7 +475,7 @@ impl Machine<'_> {
             list.clone()
         };
         let facts = self.code.facts(function);
-        if facts.shape != FunctionShape::Plain
+        if facts.shape() != FunctionShape::Plain
             || !facts.takes_values_only()
             || call.flags != CallFlags::default()
             || self.stack.depth() >= self.frame_limit
@@ -643,7 +643,7 @@ impl Machine<'_> {
             return true;
         };
         let facts = self.code.facts(function);
-        facts.shape == FunctionShape::Plain && call.sent < u32::from(facts.parameters)
+        facts.shape() == FunctionShape::Plain && call.sent < u32::from(facts.parameters)
     }
 
     /// The result of a call that needs no frame. Its window starts at
@@ -702,7 +702,7 @@ impl Machine<'_> {
         }
         let value = handler(this, arguments)?;
         facts
-            .return_mask
+            .return_mask()
             .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
             .then_some(value)
     }

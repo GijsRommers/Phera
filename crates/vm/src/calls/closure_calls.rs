@@ -96,7 +96,7 @@ impl Machine<'_> {
         let base = start + CallKind::Closure.prefix();
         self.registers
             .grow_to(base + super::pending::window_of(facts));
-        let sent = match facts.shape {
+        let sent = match facts.shape() {
             FunctionShape::Plain if self.no_destructor_waits::<GUARDED>() => {
                 self.run_sends::<GUARDED>(position, function, facts, (base, 0))
             }

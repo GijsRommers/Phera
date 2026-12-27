@@ -55,7 +55,7 @@ pub(super) fn callback_arguments_fit_direct(
     let facts = env.code.facts(function);
     let count = arguments.len();
     let parameters = usize::from(facts.parameters);
-    facts.shape == FunctionShape::Plain
+    facts.shape() == FunctionShape::Plain
         && usize::from(facts.required) <= count
         && count <= parameters + Frame::MAX_SURPLUS
         && (parameters >= count
