@@ -109,6 +109,9 @@ async fn process_pool_live_contract() {
         if name == "pgsql" {
             limits::stopped_postgres_query_keeps_its_place().await;
         }
+        if name == "mysql" {
+            limits::running_query_keeps_its_place(name).await;
+        }
         limits::expiry_and_killed(name).await;
         let pool = TestPool::new(name, options(1));
         let mut first = pool.connect().await;
