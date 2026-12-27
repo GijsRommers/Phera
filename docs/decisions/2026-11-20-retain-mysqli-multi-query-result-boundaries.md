@@ -6,15 +6,13 @@
 
 ## Decision
 
-Buffer `mysqli_multi_query()` results until the MySQL client can report the
-next-result flag independently of draining the current result.
+Buffer `mysqli_multi_query()` results.
 
 ## Why
 
 `mysqli_more_results()` reads the flag even before PHP fetches the first row.
-`mysql_async` 0.37 keeps the flag inside the connection. Its public row stream
-crosses the boundary by parsing the next result header, which may be an
-error belonging to the next statement.
+The server sends that flag after the last row, so without a buffer the answer
+would have to read the rest of the current result first.
 
 ## Turned down
 

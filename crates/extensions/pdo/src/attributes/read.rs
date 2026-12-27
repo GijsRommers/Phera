@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value, args};
+use phera_extension_api::{Context, LocalFuture, NativeResult, Object, PHP_VERSION, Value, args};
 
 use super::ColumnCase;
 use crate::connection::session;
@@ -38,7 +38,9 @@ pub fn get<'a>(
             (_, ATTR_SERVER_VERSION) | (DriverName::Sqlite, ATTR_CLIENT_VERSION) => {
                 Value::from(connection.version.clone())
             }
-            (DriverName::Mysql, ATTR_CLIENT_VERSION) => Value::from("mysql_async 0.37.1"),
+            (DriverName::Mysql, ATTR_CLIENT_VERSION) => {
+                Value::from(format!("mysqlnd {PHP_VERSION}"))
+            }
             (DriverName::Postgres, ATTR_CLIENT_VERSION) => Value::from("phera-postgres 3.0"),
             (_, ATTR_CASE) => Value::Int(match attrs.case {
                 ColumnCase::Natural => CASE_NATURAL,

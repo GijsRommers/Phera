@@ -1,5 +1,6 @@
-//! PostgreSQL `sslmode=verify-ca` verifies the certificate chain alone.
-//! `sslmode=require` without a CA still verifies the TLS handshake signatures.
+//! PostgreSQL's `sslmode=verify-ca` verifies the certificate chain alone. Its
+//! `sslmode=require` without a CA, and MySQL without
+//! `ATTR_SSL_VERIFY_SERVER_CERT`, still verify the handshake signatures.
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use rustls::server::ParsedCertificate;
 use rustls::{DigitallySignedStruct, Error, RootCertStore, SignatureScheme};
 
 #[derive(Debug)]
-pub(super) struct VerifyChain {
+pub struct VerifyChain {
     pub roots: Option<Arc<RootCertStore>>,
     pub algorithms: WebPkiSupportedAlgorithms,
 }

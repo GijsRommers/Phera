@@ -2,7 +2,7 @@
 
 PHP's PDO with its PostgreSQL (`pgsql:`), MySQL (`mysql:`) and SQLite
 (`sqlite:`) drivers. PostgreSQL uses Phera's `postgres-protocol` client,
-MySQL uses `mysql_async` and SQLite uses `crates/sqlite`.
+MySQL uses Phera's own client and SQLite uses `crates/sqlite`.
 
 ```php
 $pdo = new PDO('pgsql:host=127.0.0.1;dbname=app', $user, $password);
@@ -97,8 +97,8 @@ verification is enabled by default. With TLS options present, setting
 negotiates from ring's default TLS 1.2 and 1.3 suites. The supplied list has
 no effect on negotiation.
 
-`PDO::ATTR_CLIENT_VERSION` identifies Phera's client as `mysql_async 0.37.1`
-or `phera-postgres 3.0`. The PostgreSQL client accepts messages up to 64 MiB,
+`PDO::ATTR_CLIENT_VERSION` is `mysqlnd 8.5.14` for MySQL, as in PHP, and
+`phera-postgres 3.0` for PostgreSQL. The PostgreSQL client accepts messages up to 64 MiB,
 including the four-byte length field, and closes the connection on invalid
 framing.
 

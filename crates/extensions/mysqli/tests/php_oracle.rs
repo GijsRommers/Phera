@@ -213,6 +213,17 @@ const CALLS: &[(&str, &str)] = &[
             return $all;
         })()"#,
     ),
+    (
+        "numbers-with-zeros-in-front",
+        r#"(function () use ($db) {
+            $db->query('CREATE TEMPORARY TABLE zeros (a INT(6) ZEROFILL, b TINYINT(2) ZEROFILL, c YEAR, d FLOAT(8,2) ZEROFILL)');
+            $db->query('INSERT INTO zeros VALUES (42, 255, 2024, 1.5), (NULL, 0, 0, 0)');
+            $statement = $db->prepare('SELECT * FROM zeros');
+            $statement->execute();
+            $prepared = $statement->get_result()->fetch_all();
+            return [$db->query('SELECT * FROM zeros')->fetch_all(), $prepared];
+        })()"#,
+    ),
     ("empty-query", "mysqli_query($db, '')"),
     (
         "close",

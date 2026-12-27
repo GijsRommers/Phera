@@ -5,10 +5,8 @@ mod information;
 mod lazy;
 mod metadata;
 mod native;
-mod stream;
 mod tls;
 mod values;
-mod verify;
 mod wire;
 
 pub use native::{NativeColumn, NativeResult, NativeSequence, TextRow, TextRows};

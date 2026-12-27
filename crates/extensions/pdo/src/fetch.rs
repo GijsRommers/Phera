@@ -162,11 +162,10 @@ pub fn convert(
         return Ok(Value::from(pair));
     }
     let keys = layout.keys;
-    if layout.distinct
-        && matches!(
-            mode,
-            FetchMode::Assoc | FetchMode::Named | FetchMode::Object
-        )
+    if matches!(
+        mode,
+        FetchMode::Assoc | FetchMode::Named | FetchMode::Object
+    ) && layout.distinct()
     {
         let capacity = row.len().min(keys.len());
         let entries = row.zip(keys).map(|(value, key)| {
@@ -184,7 +183,7 @@ pub fn convert(
             Ok(Value::from(array))
         };
     }
-    if matches!(mode, FetchMode::Both) && layout.distinct && !layout.has_number {
+    if matches!(mode, FetchMode::Both) && !layout.has_number && layout.distinct() {
         let capacity = 2 * row.len().min(keys.len());
         let mut entries = Vec::with_capacity(capacity);
         for (index, (value, key)) in (layout.first..).zip(row.zip(keys)) {

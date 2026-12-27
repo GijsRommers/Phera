@@ -1,4 +1,4 @@
-//! Small sends normally complete before PostgreSQL replies. On kqueue,
+//! Small sends normally complete before the server replies. On kqueue,
 //! keeping write interest registered can wake the worker for writable progress
 //! before the response arrives.
 
@@ -74,7 +74,7 @@ fn register_read(stream: StdTcpStream) -> io::Result<AsyncFd<StdTcpStream>> {
 }
 
 fn disconnected() -> io::Error {
-    io::Error::new(ErrorKind::NotConnected, "PostgreSQL TCP socket is closed")
+    io::Error::new(ErrorKind::NotConnected, "the TCP socket is closed")
 }
 
 impl AsyncRead for Tcp {

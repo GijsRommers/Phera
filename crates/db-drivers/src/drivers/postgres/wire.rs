@@ -8,7 +8,7 @@ use fallible_iterator::FallibleIterator;
 use postgres_protocol::message::backend::{ErrorFields, Header, Message};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::stream::Socket;
+use crate::drivers::socket::Socket;
 use crate::errors::DbError;
 
 mod client;

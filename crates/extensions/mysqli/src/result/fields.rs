@@ -1,6 +1,6 @@
 //! `mysqli_fetch_field($result)` returns the next column's protocol metadata.
 
-use mysql_async::consts::{ColumnFlags, ColumnType};
+use phera_db_drivers::drivers::mysql::columns::{MysqlColumn, flag, kind};
 use phera_db_drivers::metadata::Metadata;
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, PhpArray, Value};
 
@@ -64,32 +64,30 @@ pub fn execute<const OP: usize>(
     }
 }
 
-fn describe(context: &mut dyn Context, column: &mysql_async::Column) -> NativeResult {
-    let mut flags = column.flags();
-    let kind = column.column_type();
+fn describe(context: &mut dyn Context, column: &MysqlColumn) -> NativeResult {
+    let mut flags = column.flags;
     // mysqlnd supplies NUM_FLAG for the historical protocol types.
-    if kind == ColumnType::MYSQL_TYPE_YEAR
-        || (kind as u8 <= ColumnType::MYSQL_TYPE_INT24 as u8
-            && (kind != ColumnType::MYSQL_TYPE_TIMESTAMP
-                || matches!(column.column_length(), 8 | 14)))
+    if column.kind == kind::YEAR
+        || (column.kind <= kind::INT24
+            && (column.kind != kind::TIMESTAMP || matches!(column.length, 8 | 14)))
     {
-        flags.insert(ColumnFlags::NUM_FLAG);
+        flags |= flag::NUMBER;
     }
     let mut fields = PhpArray::new();
     for (name, value) in [
-        ("name", Value::from(column.name_ref().to_vec())),
-        ("orgname", Value::from(column.org_name_ref().to_vec())),
-        ("table", Value::from(column.table_ref().to_vec())),
-        ("orgtable", Value::from(column.org_table_ref().to_vec())),
+        ("name", Value::from(column.name())),
+        ("orgname", Value::from(column.original_name())),
+        ("table", Value::from(column.table())),
+        ("orgtable", Value::from(column.original_table())),
         ("def", Value::from("")),
-        ("db", Value::from(column.schema_ref().to_vec())),
+        ("db", Value::from(column.schema())),
         ("catalog", Value::from("def")),
         ("max_length", Value::Int(0)),
-        ("length", Value::Int(column.column_length().into())),
-        ("charsetnr", Value::Int(column.character_set().into())),
-        ("flags", Value::Int(flags.bits().into())),
-        ("type", Value::Int(i64::from(column.column_type() as u8))),
-        ("decimals", Value::Int(column.decimals().into())),
+        ("length", Value::Int(column.length.into())),
+        ("charsetnr", Value::Int(column.charset.into())),
+        ("flags", Value::Int(flags.into())),
+        ("type", Value::Int(column.kind.into())),
+        ("decimals", Value::Int(column.decimals.into())),
     ] {
         fields.insert(ArrayKey::str(name), value);
     }

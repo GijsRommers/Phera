@@ -12,7 +12,7 @@ use phera_db_drivers::drivers::mysql::{Reply, Statement};
 use phera_db_drivers::errors::DbError;
 use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value};
 
-use crate::{connection, errors, result};
+use crate::{connection, errors};
 
 pub type Handle = Rc<RefCell<State>>;
 type Reference = Rc<RefCell<Value>>;
@@ -148,7 +148,7 @@ pub async fn execute(
     let (statement, connection, sources) = {
         let mut state = handle.borrow_mut();
         let statement = state.statement()?.clone();
-        if list.is_none() && state.parameters.len() != usize::from(statement.num_params()) {
+        if list.is_none() && state.parameters.len() != statement.num_params() {
             let error = DbError {
                 state: "HY000".into(),
                 code: Some(2031),
@@ -173,17 +173,12 @@ pub async fn execute(
     }
     let noted = handle.borrow().noted.clone().map(|sql| {
         let quoting = connection.borrow().quoting();
-        let values: Vec<_> = params
-            .iter()
-            .map(|value| match value {
-                mysql_async::Value::Bytes(text) => quoting.quote(text),
-                value => value.as_sql(false).into_bytes(),
-            })
-            .collect();
+        let values = params.iter().map(|value| value.literal(quoting));
+        let values: Vec<_> = values.collect();
         (sql, values)
     });
     let outcome = connection::run(&lease, move |mysql| {
-        Box::pin(async move { mysql.execute_native(&statement, params).await })
+        Box::pin(async move { mysql.execute_native(&statement, &params).await })
     })
     .await;
     let mut state = handle.borrow_mut();
@@ -197,7 +192,7 @@ pub async fn execute(
             state.error = None;
             state.row = 0;
             state.stored = false;
-            state.rows = Some(result::decode(outcome.rows, true));
+            state.rows = Some(outcome.rows);
             Ok(Value::Bool(true))
         }
         Err(error) => {

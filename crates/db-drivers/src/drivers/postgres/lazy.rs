@@ -11,7 +11,7 @@ use crate::errors::DbError;
 
 pub(super) struct Active {
     owner: Weak<()>,
-    columns: Vec<Column>,
+    columns: Arc<[Column]>,
     query: String,
     rows: Pending,
 }
@@ -24,7 +24,7 @@ enum Pending {
 impl Active {
     pub(super) fn new(
         owner: &Arc<()>,
-        columns: Vec<Column>,
+        columns: Arc<[Column]>,
         query: String,
         first: DataRowBody,
     ) -> Self {
