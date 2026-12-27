@@ -37,6 +37,8 @@ use patience::Patience;
 
 const HEADER: usize = 4;
 const FULL: usize = 0xff_ffff;
+/// How much of a result may still come after the goodbye.
+const LEFT_OVER: u64 = 1024 * 1024;
 
 pub(super) struct Transport {
     /// `None` after an error: part of a packet may be left unread.
@@ -147,6 +149,12 @@ impl Transport {
         socket.flush().await?;
         self.socket = Some(socket);
         Ok(())
+    }
+
+    /// The first byte of the next packet, if that has arrived.
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.input.unread().get(HEADER).copied()
     }
 
     /// Where the next packet is in [`Transport::content`], if all of it is
@@ -279,21 +287,18 @@ impl Transport {
         }
     }
 
-    async fn shutdown(&mut self) {
-        if let Some(mut socket) = self.socket.take() {
-            let _ = socket.shutdown().await;
-        }
-    }
-
-    /// [`Transport::shutdown`] after `COM_QUIT`, once the server has left too.
-    /// Until then it counts the session, and a pool that is full would open
-    /// one more than `max_user_connections` allows.
+    /// Hangs up, and waits until the server has left too. Until then it counts
+    /// the session, and a pool that is full would open one more than
+    /// `max_user_connections` allows.
     async fn finish(&mut self) {
         let Some(mut socket) = self.socket.take() else {
             return;
         };
         if socket.shutdown().await.is_ok() {
-            let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+            // A server that is sending rows only sees that nobody reads them
+            // once the socket is closed.
+            let mut left_over = socket.take(LEFT_OVER);
+            let _ = tokio::io::copy(&mut left_over, &mut tokio::io::sink()).await;
         }
     }
 }

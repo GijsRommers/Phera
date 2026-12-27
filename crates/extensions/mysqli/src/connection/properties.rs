@@ -7,6 +7,7 @@ use phera_extension_api::{
 
 use super::initialize;
 use crate::errors;
+use crate::result::stream::UNKNOWN;
 
 pub const CLIENT_INFO: &str = "mysqlnd 8.5.14";
 pub const CLIENT_VERSION: i64 = 80514;
@@ -57,9 +58,12 @@ pub fn mutate(
     _: &mut dyn Context,
     _: &Object,
     name: &str,
-    _: NativePropertyMutation<'_>,
+    how: NativePropertyMutation<'_>,
 ) -> Result<bool, NativeError> {
     if NAMES.contains(&name) {
+        if matches!(how, NativePropertyMutation::Unset) {
+            return Ok(true);
+        }
         return Err(NativeError::error(format!(
             "Cannot write read-only property mysqli::${name}"
         )));
@@ -99,6 +103,7 @@ pub fn get(context: &mut dyn Context, object: &Object, name: &str) -> NativeResu
     Ok(match name {
         "affected_rows"
             if error.is_some()
+                || state.reply.affected == UNKNOWN
                 || state
                     .pending_stream
                     .as_ref()

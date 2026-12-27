@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use super::stored::StoredRows;
 use super::values::Parameter;
 use super::wire::{Account, Format};
 use super::{Charset, Mysql, Query, Statement, Text, TextFacts};
-use crate::drivers::Rows;
 use crate::errors::DbError;
 
 /// What the server says of a statement that it ran.
@@ -17,8 +17,8 @@ pub struct Reply {
     pub warnings: u16,
 }
 
-pub struct Outcome {
-    pub rows: Rows,
+pub struct Outcome<R = StoredRows> {
+    pub rows: R,
     pub reply: Reply,
 }
 
@@ -131,7 +131,7 @@ impl Mysql {
 
     /// `$mysqli->multi_query('SELECT 1; SELECT 2')`: an error of the first
     /// statement is the error of the call. The cells stay text, see
-    /// [`super::values::make_native`].
+    /// [`StoredRows::make_native`].
     pub async fn query_multiple(
         &mut self,
         sql: &[u8],

@@ -44,6 +44,9 @@ struct Slot {
     type_id: TypeId,
     value: Box<dyn Any>,
     name: &'static str,
+    /// The [`StateFork`] that made this value, for
+    /// [`RequestState::fork_frozen`].
+    fork: Option<StateFork>,
 }
 
 impl Slot {
@@ -52,6 +55,7 @@ impl Slot {
             type_id: TypeId::of::<T>(),
             value: Box::new(T::default()),
             name: std::any::type_name::<T>(),
+            fork: None,
         }
     }
 }
@@ -247,12 +251,35 @@ impl RequestState {
         forks: &HashMap<TypeId, StateFork>,
         fork: &mut phera_value::Fork<'_>,
     ) -> Result<RequestState, &'static str> {
+        self.fork_by(|slot| forks.get(&slot.type_id).copied(), fork)
+    }
+
+    /// The same for a state that [`RequestState::fork`] made with these very
+    /// `forks`, as each request gets from its snapshot: only state that came
+    /// after that is looked up.
+    pub fn fork_frozen(
+        &self,
+        forks: &HashMap<TypeId, StateFork>,
+        fork: &mut phera_value::Fork<'_>,
+    ) -> Result<RequestState, &'static str> {
+        self.fork_by(
+            |slot| slot.fork.or_else(|| forks.get(&slot.type_id).copied()),
+            fork,
+        )
+    }
+
+    fn fork_by(
+        &self,
+        registered: impl Fn(&Slot) -> Option<StateFork>,
+        fork: &mut phera_value::Fork<'_>,
+    ) -> Result<RequestState, &'static str> {
         let copy_slot = |slot: &Slot, fork: &mut phera_value::Fork<'_>| {
-            let make = forks.get(&slot.type_id).ok_or(slot.name)?;
+            let make = registered(slot).ok_or(slot.name)?;
             Ok(make(slot.value.as_ref(), fork).map(|value| Slot {
                 type_id: slot.type_id,
                 value,
                 name: slot.name,
+                fork: Some(make),
             }))
         };
         let mut copy = RequestState {
@@ -385,5 +412,45 @@ mod tests {
         let mut fork = phera_value::Fork::new(&ids, &NoNatives);
         let refused = state.fork(&forks, &mut fork).err().expect("refused");
         assert!(refused.ends_with("Hot"), "{refused}");
+    }
+
+    #[test]
+    fn a_fork_of_a_fork_follows_the_forks_it_is_given() {
+        let mut state = RequestState::default();
+        state.slot_or_default::<Hot>().0 = 7;
+        state.get_or_default::<Cold>().0 = 5;
+        let copies: HashMap<TypeId, StateFork> = HashMap::from([
+            (TypeId::of::<Hot>(), copy_state::<Hot> as StateFork),
+            (TypeId::of::<Cold>(), copy_state::<Cold>),
+        ]);
+        let ids = phera_value::ObjectIds::default();
+        let mut fork = phera_value::Fork::new(&ids, &NoNatives);
+        let mut copy = state.fork(&copies, &mut fork).expect("both are copied");
+
+        let fresh: HashMap<TypeId, StateFork> = HashMap::from([
+            (TypeId::of::<Hot>(), fresh_state as StateFork),
+            (TypeId::of::<Cold>(), fresh_state),
+        ]);
+        let second = copy.fork(&fresh, &mut fork).expect("both start over");
+        assert!(second.slot::<Hot>().is_none());
+        assert!(second.get::<Cold>().is_none());
+
+        let mut others = copies.clone();
+        others.remove(&TypeId::of::<Hot>());
+        let refused = copy.fork(&others, &mut fork).err().expect("refused");
+        assert!(refused.ends_with("Hot"), "{refused}");
+        let mut others = copies.clone();
+        others.remove(&TypeId::of::<Cold>());
+        let refused = copy.fork(&others, &mut fork).err().expect("refused");
+        assert!(refused.ends_with("Cold"), "{refused}");
+
+        // A snapshot's requests: what is new since is still looked up.
+        copy.slot_or_default::<AlsoHot>().0 = "new";
+        let refused = copy.fork_frozen(&copies, &mut fork).err();
+        assert!(refused.expect("refused").ends_with("AlsoHot"));
+        let _ = copy.take::<AlsoHot>();
+        let request = copy.fork_frozen(&copies, &mut fork).expect("as before");
+        assert_eq!(request.slot::<Hot>(), Some(&Hot(7)));
+        assert_eq!(request.get::<Cold>(), Some(&Cold(5)));
     }
 }

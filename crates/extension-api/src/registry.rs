@@ -720,11 +720,7 @@ impl Registry {
 
     /// Try a quiet operation in the interpreter, preserving the existing
     /// full-context selector for shapes it declines.
-    pub fn register_quiet(
-        &mut self,
-        name: &'static str,
-        handler: fn(&mut dyn crate::MethodEnv, &[Option<Value>]) -> Option<Value>,
-    ) {
+    pub fn register_quiet(&mut self, name: &'static str, handler: crate::QuietFunction) {
         let fallback = match self.sync_selector(name) {
             Some(crate::Selector::Full(selector)) => Some(selector),
             None => None,

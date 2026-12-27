@@ -63,12 +63,13 @@ pub async fn execute<const OP: usize>(
         return warnings(context, handle, count, call).await;
     }
     if handle.borrow().waiting_for_result() {
-        return failure(
-            context,
-            &mut handle.borrow_mut(),
-            crate::errors::out_of_sync(),
-            call,
-        );
+        let (mut state, error) = (handle.borrow_mut(), crate::errors::out_of_sync());
+        if OP == STAT {
+            // PHP does not report this one.
+            state.error = Some(error);
+            return Ok(Value::Bool(false));
+        }
+        return failure(context, &mut state, error, call);
     }
     let requested = name.clone();
     // A fork replays what the script changed about its session.
@@ -127,6 +128,10 @@ pub async fn execute<const OP: usize>(
             state.observe(&outcome);
             Ok(Value::Bool(true))
         }
+        Err(error) if OP == STAT => {
+            state.error = Some(error);
+            Ok(Value::Bool(false))
+        }
         Err(error) => failure(context, &mut state, error, call),
     }
 }
@@ -157,7 +162,7 @@ pub(crate) async fn warnings(
     })
     .await;
     match fetched {
-        Ok(outcome) => warning(context, outcome.rows.values),
+        Ok(outcome) => warning(context, outcome.rows.decoded()),
         Err(error) => failure(context, &mut handle.borrow_mut(), error, call),
     }
 }

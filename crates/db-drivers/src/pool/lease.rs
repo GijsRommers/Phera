@@ -62,6 +62,16 @@ impl Lease {
         result
     }
 
+    /// [`Lease::run`] for what does not have to wait, when the connection is
+    /// free.
+    pub fn try_run<T>(&self, operation: impl FnOnce(&mut Driver) -> T) -> Option<T> {
+        let mut checkout = self.0.try_checkout()?;
+        let driver = checkout.socket.as_mut().and_then(|s| s.driver_mut().ok());
+        let result = driver.map(operation);
+        checkout.restore();
+        result
+    }
+
     pub async fn run<T>(
         &self,
         operation: impl AsyncFnOnce(&mut Driver) -> Result<T, DbError>,

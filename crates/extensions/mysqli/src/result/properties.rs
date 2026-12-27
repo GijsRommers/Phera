@@ -10,10 +10,10 @@ use super::{closed, handle};
 pub static ACCESS: NativePropertyAccess = NativePropertyAccess::new(read, mutate);
 
 fn read(
-    context: &mut dyn Context,
+    _: &mut dyn Context,
     object: &Object,
     name: &str,
-    _: NativePropertyRead,
+    how: NativePropertyRead,
 ) -> Result<Option<Value>, NativeError> {
     if !matches!(
         name,
@@ -21,13 +21,24 @@ fn read(
     ) {
         return Ok(None);
     }
-    let handle = handle(object)?;
-    let state = handle.borrow();
-    let results = state.as_ref().ok_or_else(closed)?;
+    if matches!(how, NativePropertyRead::Exists) {
+        return Ok(Some(Value::Bool(true)));
+    }
+    let handle = handle(object).ok();
+    let state = handle.as_ref().map(|handle| handle.borrow());
+    let Some(results) = state.as_ref().and_then(|state| state.as_ref()) else {
+        return match how {
+            NativePropertyRead::Isset | NativePropertyRead::Quiet => Ok(Some(Value::Null)),
+            _ if matches!(name, "lengths" | "type") => {
+                Err(NativeError::error("Property access is not allowed yet"))
+            }
+            _ => Err(closed()),
+        };
+    };
     Ok(Some(match name {
         "current_field" => Value::Int(results.field as i64),
         "field_count" => Value::Int(results.rows.columns.len() as i64),
-        "lengths" => results.lengths(context)?,
+        "lengths" => results.lengths(),
         "num_rows" => results.num_rows(),
         _ => Value::Int(i64::from(results.unbuffered)),
     }))
@@ -37,12 +48,15 @@ fn mutate(
     _: &mut dyn Context,
     _: &Object,
     name: &str,
-    _: NativePropertyMutation<'_>,
+    how: NativePropertyMutation<'_>,
 ) -> Result<bool, NativeError> {
     if matches!(
         name,
         "current_field" | "field_count" | "lengths" | "num_rows" | "type"
     ) {
+        if matches!(how, NativePropertyMutation::Unset) {
+            return Ok(true);
+        }
         return Err(NativeError::error(format!(
             "Cannot write read-only property mysqli_result::${name}"
         )));

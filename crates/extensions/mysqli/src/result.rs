@@ -7,19 +7,18 @@ mod properties;
 pub(crate) mod stream;
 
 pub use iteration::{get_iterator, iterator};
-pub use object::{fetch_object, fetch_plain_object};
+pub use object::{fetch_object, fetch_plain_object, fetch_plain_object_quietly};
 pub use properties::ACCESS;
 
 use std::cell::{OnceCell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::connection::properties::uint;
-use phera_db_drivers::drivers::Rows;
-use phera_db_drivers::drivers::mysql::values::make_native;
+use phera_db_drivers::drivers::mysql::values::Cells;
+use phera_db_drivers::drivers::mysql::{Malformed, StoredRows};
 use phera_db_drivers::row_keys::{Numbers, RowKeys};
-use phera_extension_api::value::to_php_string;
 use phera_extension_api::{
-    ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
+    Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
 };
 
 pub const FREE: usize = 0;
@@ -41,7 +40,7 @@ pub const LENGTHS: usize = 14;
 type Handle = Rc<RefCell<Option<ResultSet>>>;
 
 pub struct ResultSet {
-    pub rows: Rows,
+    pub rows: StoredRows,
     keys: OnceCell<RowKeys>,
     properties: OnceCell<RowKeys>,
     position: usize,
@@ -49,6 +48,8 @@ pub struct ResultSet {
     field: usize,
     unbuffered: bool,
     stream: Option<stream::Stream>,
+    /// Of an unbuffered result, also after its last row.
+    connection: Weak<RefCell<crate::connection::Connection>>,
     stream_count: Option<usize>,
 }
 
@@ -73,7 +74,15 @@ impl Fetch {
     }
 }
 
-pub fn create_rows(context: &mut dyn Context, rows: Rows, unbuffered: bool) -> NativeResult {
+/// What a fetch finds.
+enum Fetched<T> {
+    Row(T),
+    End,
+    /// The cells do not fit in the row that the server sent.
+    Malformed,
+}
+
+pub fn create_rows(context: &mut dyn Context, rows: StoredRows, unbuffered: bool) -> NativeResult {
     let value = context.create_object("mysqli_result", PhpArray::new())?;
     if let Value::Object(object) = &value {
         attach(object, rows, unbuffered, None);
@@ -81,7 +90,7 @@ pub fn create_rows(context: &mut dyn Context, rows: Rows, unbuffered: bool) -> N
     Ok(value)
 }
 
-fn attach(object: &Object, rows: Rows, unbuffered: bool, stream: Option<stream::Stream>) {
+fn attach(object: &Object, rows: StoredRows, unbuffered: bool, stream: Option<stream::Stream>) {
     let set = ResultSet {
         rows,
         keys: OnceCell::new(),
@@ -91,6 +100,9 @@ fn attach(object: &Object, rows: Rows, unbuffered: bool, stream: Option<stream::
         field: 0,
         unbuffered,
         stream_count: stream.as_ref().map(|_| 0),
+        connection: stream
+            .as_ref()
+            .map_or_else(Weak::new, |stream| stream.connection.clone()),
         stream,
     };
     *object.native.borrow_mut() = Some(Box::new(Rc::new(RefCell::new(Some(set)))));
@@ -103,19 +115,12 @@ fn handle(object: &Object) -> Result<Handle, NativeError> {
         .as_ref()
         .and_then(|value| value.downcast_ref::<Handle>())
         .cloned()
-        .ok_or_else(|| NativeError::error("mysqli_result object is not fully initialized"))
+        .ok_or_else(closed)
 }
 
 /// Whether the result is open and the server has nothing more to send for it.
 pub fn is_received(object: &Object) -> bool {
-    let native = object.native.borrow();
-    let handle = native
-        .as_ref()
-        .and_then(|state| state.downcast_ref::<Handle>());
-    handle.is_some_and(|handle| {
-        let set = handle.borrow();
-        set.as_ref().is_some_and(|set| set.stream.is_none())
-    })
+    with_open(object, |set| set.stream.is_none().then_some(())).is_some()
 }
 
 /// The fork hook of `mysqli_result`: a stored result is rows in memory, and
@@ -149,6 +154,7 @@ pub fn fork_result(
             field: set.field,
             unbuffered: set.unbuffered,
             stream: None,
+            connection: Weak::new(),
             stream_count: set.stream_count,
         }),
     };
@@ -202,16 +208,13 @@ async fn attach_pending(
 ) -> Result<(), NativeError> {
     let mut rows = pending.rows;
     if native && pending.stream.is_none() {
-        make_native(&mut rows);
+        rows.make_native();
     }
     if !unbuffered && let Some(stream) = pending.stream.take() {
-        rows.values = stream
-            .read(true)
-            .await
-            .map_err(|e| NativeError::error(e.detail))?
-            .0
-            .values;
-        stream.complete(rows.values.len() as u64);
+        let end;
+        (rows, _, end) = stream.read(true, rows).await;
+        end.map_err(|e| NativeError::error(e.detail))?;
+        stream.complete(rows.len() as u64);
     }
     attach(object, rows, unbuffered, pending.stream);
     Ok(())
@@ -229,100 +232,256 @@ impl ResultSet {
         )))
     }
 
-    /// The next row, with what its columns are called as properties.
-    fn next_cells(&mut self) -> Option<(&RowKeys, impl Iterator<Item = Value> + '_)> {
-        let index = self.next_index()?;
-        let values = self.rows.values.get(index)?;
+    /// What its columns are called as properties of an object.
+    fn properties(&self) -> &RowKeys {
         let columns = &self.rows.columns;
-        let keys = self
-            .properties
-            .get_or_init(|| RowKeys::properties(columns.iter().map(|column| &*column.name)));
-        Some((keys, values.iter().cloned()))
+        self.properties
+            .get_or_init(|| RowKeys::properties(columns.iter().map(|column| &*column.name)))
     }
 
-    /// The next row as the properties of an object.
-    fn next_properties(&mut self) -> Option<impl Iterator<Item = (ArrayKey, Value)> + '_> {
-        let (keys, cells) = self.next_cells()?;
-        Some(keys.entries(cells))
-    }
-
-    fn next_property_array(&mut self) -> Option<PhpArray> {
-        let (keys, cells) = self.next_cells()?;
-        Some(keys.row(cells, Numbers::None))
-    }
-
-    fn next_index(&mut self) -> Option<usize> {
+    /// Goes to the next row, with what `make` makes of it.
+    #[inline]
+    fn fetch<T>(&mut self, make: impl FnOnce(&Self, &mut Cells<'_>) -> T) -> Fetched<T> {
+        if self.unbuffered {
+            self.forget_error();
+        }
         let index = self.position;
-        self.last = (index < self.rows.values.len()).then_some(index);
-        self.position = index.saturating_add(1);
-        self.last
+        match self.rows.row(index, |cells| make(self, cells)) {
+            Some(Ok(row)) => {
+                self.last = Some(index);
+                self.position = index + 1;
+                Fetched::Row(row)
+            }
+            Some(Err(Malformed)) => {
+                self.pass_malformed();
+                Fetched::Malformed
+            }
+            None => {
+                self.position = index.saturating_add(1);
+                Fetched::End
+            }
+        }
+    }
+
+    /// Each fetch of an unbuffered result can have an error of its own, so PHP
+    /// forgets the last one of the connection. A stored result has nothing to
+    /// do with that.
+    fn forget_error(&self) {
+        if let Some(connection) = self.connection.upgrade()
+            && let Ok(mut connection) = connection.try_borrow_mut()
+        {
+            connection.error = None;
+        }
+    }
+
+    /// [`ResultSet::fetch`] for a `make` that must not see half of a row.
+    fn fetch_whole<T>(&mut self, make: impl FnOnce(&Self, &mut Cells<'_>) -> T) -> Fetched<T> {
+        if let Some(Err(Malformed)) = self.rows.row(self.position, |_| ()) {
+            self.pass_malformed();
+            return Fetched::Malformed;
+        }
+        self.fetch(make)
+    }
+
+    /// [`ResultSet::fetch`] that leaves a malformed row for the usual way,
+    /// which warns of it.
+    #[inline]
+    fn fetch_quietly<T>(
+        &mut self,
+        make: impl FnOnce(&Self, &mut Cells<'_>) -> T,
+    ) -> Option<Option<T>> {
+        let before = (self.position, self.last, self.stream_count);
+        match self.fetch(make) {
+            Fetched::Row(row) => Some(Some(row)),
+            Fetched::End => Some(None),
+            Fetched::Malformed => {
+                (self.position, self.last, self.stream_count) = before;
+                None
+            }
+        }
+    }
+
+    /// A stored result stays at the row. An unbuffered one has read it, and
+    /// does not count it.
+    #[cold]
+    fn pass_malformed(&mut self) {
+        if self.unbuffered {
+            self.last = None;
+            self.position += 1;
+            self.stream_count = self.stream_count.map(|count| count.saturating_sub(1));
+        }
+    }
+
+    fn next_property_array(&mut self) -> Fetched<PhpArray> {
+        self.fetch(Self::property_row)
+    }
+
+    fn property_row(&self, cells: &mut Cells<'_>) -> PhpArray {
+        self.properties().row(cells, Numbers::None)
+    }
+
+    /// Goes on to the next row of an unbuffered result if the connection has
+    /// it already. False leaves the reading to [`stream::load`]: the row, the
+    /// end or an error still has to come.
+    #[inline]
+    fn has_arrived(&mut self) -> bool {
+        let Some(stream) = &self.stream else {
+            return true;
+        };
+        if self.has_next() {
+            return true;
+        }
+        if !stream.read_arrived(&mut self.rows) {
+            return false;
+        }
+        self.position = 0;
+        self.stream_count = self.stream_count.map(|count| count + 1);
+        true
     }
 
     /// Whether the next row is in memory.
     fn has_next(&self) -> bool {
-        self.stream.is_none() && self.position < self.rows.values.len()
+        self.position < self.rows.len()
     }
 
     /// Whether a fetch was told that there are no more rows.
     fn is_read_to_the_end(&self) -> bool {
-        self.stream.is_none() && self.position > self.rows.values.len()
+        self.stream.is_none() && self.position > self.rows.len()
     }
 
-    fn take(&mut self) -> Option<&[Value]> {
-        let index = self.next_index()?;
-        self.rows.values.get(index)
+    fn array(&mut self, mode: Fetch) -> Fetched<PhpArray> {
+        self.fetch(|set, cells| set.array_row(mode, cells))
     }
 
-    fn array(&mut self, mode: Fetch) -> Result<Option<PhpArray>, NativeError> {
-        let Some(values) = self
-            .next_index()
-            .and_then(|index| self.rows.values.get(index))
-        else {
-            return Ok(None);
-        };
-        let cells = values.iter().cloned();
+    #[inline]
+    fn array_row(&self, mode: Fetch, cells: &mut Cells<'_>) -> PhpArray {
+        let columns = &self.rows.columns;
         let numbers = match mode {
-            Fetch::Num => return Ok(Some(PhpArray::from_values(cells, values.len()))),
+            Fetch::Num => return PhpArray::from_values(cells, columns.len()),
             Fetch::Assoc => Numbers::None,
             Fetch::Both => Numbers::First,
         };
-        let columns = &self.rows.columns;
         let keys = self
             .keys
             .get_or_init(|| RowKeys::new(columns.iter().map(|column| &*column.name)));
-        Ok(Some(keys.row(cells, numbers)))
+        keys.row(cells, numbers)
     }
 
-    fn lengths(&self, context: &mut dyn Context) -> NativeResult {
-        let Some(row) = self.last.and_then(|index| self.rows.values.get(index)) else {
-            return Ok(Value::Null);
-        };
-        let mut lengths = PhpArray::new();
-        for value in row {
-            let length = to_php_string(value, context.diagnostics())?
-                .as_bytes()
-                .len();
-            lengths.push(Value::Int(length as i64))?;
+    /// The bytes of each text in the last row, and 0 for any other value. A
+    /// prepared statement's result does not keep them. A stored result keeps
+    /// them when it goes to another row, but does not tell before the first
+    /// row and after the end.
+    fn lengths(&self) -> Value {
+        let there = self.unbuffered || (1..=self.rows.len()).contains(&self.position);
+        if self.rows.is_prepared() || !there {
+            return Value::Null;
         }
-        Ok(Value::from(lengths))
+        let length = |value: Value| {
+            let text = value.str_ref();
+            Value::Int(text.map_or(0, |text| text.as_bytes().len() as i64))
+        };
+        let count = self.rows.columns.len();
+        let lengths = match self.last {
+            Some(last) => self.rows.row(last, |cells| {
+                PhpArray::from_values(cells.map(length), count)
+            }),
+            None if self.unbuffered => None,
+            None => {
+                let none = std::iter::repeat_n(Value::Int(0), count);
+                Some(Ok(PhpArray::from_values(none, count)))
+            }
+        };
+        lengths
+            .and_then(Result::ok)
+            .map_or(Value::Null, Value::from)
+    }
+
+    /// Whether `mysqli_num_rows()` answers; the property says 0 until then.
+    fn can_be_counted(&self) -> bool {
+        !self.unbuffered || self.is_read_to_the_end()
     }
 
     fn num_rows(&self) -> Value {
         if let Some(count) = self.stream_count {
-            return uint(if self.stream.is_some() {
+            return uint(if self.stream.is_some() || self.has_next() {
                 0
             } else {
                 count as u64
             });
         }
-        uint(
-            if self.unbuffered && self.position <= self.rows.values.len() {
-                0
-            } else {
-                self.rows.values.len() as u64
-            },
-        )
+        uint(if self.unbuffered && self.position <= self.rows.len() {
+            0
+        } else {
+            self.rows.len() as u64
+        })
     }
+}
+
+/// [`execute`] for a call that needs nothing but the result: no error, no
+/// warning and nothing to wait for. `None` has changed nothing.
+pub fn execute_quietly<const OP: usize>(
+    object: &Object,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    with_open(object, |results| {
+        let number = match arguments {
+            [] => None,
+            [Some(Value::Int(number))] => Some(*number),
+            _ => return None,
+        };
+        let index = number.and_then(|number| usize::try_from(number).ok());
+        Some(match OP {
+            SEEK => {
+                let index = index.filter(|_| !results.unbuffered)?;
+                let there = index < results.rows.len();
+                if there {
+                    results.position = index;
+                }
+                Value::Bool(there)
+            }
+            FIELD_SEEK => {
+                results.field = index.filter(|index| *index < results.rows.columns.len())?;
+                Value::Bool(true)
+            }
+            FIELD_TELL => Value::Int(results.field as i64),
+            NUM_FIELDS => Value::Int(results.rows.columns.len() as i64),
+            NUM_ROWS if results.can_be_counted() => results.num_rows(),
+            COLUMN => {
+                let index = match number {
+                    None => 0,
+                    Some(_) => index?,
+                };
+                if index >= results.rows.columns.len() || !results.has_arrived() {
+                    return None;
+                }
+                let cell = results.fetch_quietly(|_, cells| cells.nth(index))?;
+                cell.map_or(Value::Bool(false), Option::unwrap_or_default)
+            }
+            ROW | ASSOC | ARRAY => {
+                let mode = match (OP, number) {
+                    (ROW, _) | (_, Some(2)) => Fetch::Num,
+                    (ASSOC, _) | (_, Some(1)) => Fetch::Assoc,
+                    (_, None | Some(3)) => Fetch::Both,
+                    _ => return None,
+                };
+                if !results.has_arrived() {
+                    return None;
+                }
+                let row = results.fetch_quietly(|set, cells| set.array_row(mode, cells))?;
+                row.map_or(Value::Null, Value::from)
+            }
+            _ => return None,
+        })
+    })
+}
+
+/// Runs `with` on a result that is open and not in use.
+#[inline]
+fn with_open<T>(object: &Object, with: impl FnOnce(&mut ResultSet) -> Option<T>) -> Option<T> {
+    let native = object.native.borrow();
+    let handle = native.as_ref()?.downcast_ref::<Handle>()?;
+    let mut state = handle.try_borrow_mut().ok()?;
+    with(state.as_mut()?)
 }
 
 pub fn execute<const OP: usize>(
@@ -331,9 +490,6 @@ pub fn execute<const OP: usize>(
     arguments: &[Value],
     call: &str,
 ) -> NativeResult {
-    let handle = handle(object)?;
-    let mut state = handle.borrow_mut();
-    let results = state.as_mut().ok_or_else(closed)?;
     let raw_index = args::int(arguments, 0).unwrap_or_default();
     let index = usize::try_from(raw_index).ok();
     let arg = if call.starts_with("mysqli_result::") {
@@ -341,32 +497,39 @@ pub fn execute<const OP: usize>(
     } else {
         2
     };
+    if matches!(OP, SEEK | FIELD_SEEK | FIELD_DIRECT) && raw_index < 0 {
+        let name = if OP == SEEK { "offset" } else { "index" };
+        return Err(NativeError::value_error(format!(
+            "{call}(): Argument #{arg} (${name}) must be greater than or equal to 0"
+        )));
+    }
+    let handle = handle(object)?;
+    let mut state = handle.borrow_mut();
+    let results = state.as_mut().ok_or_else(closed)?;
     match OP {
         FREE => {
             *state = None;
             Ok(Value::Null)
         }
         FIELD_SEEK | FIELD_TELL | FIELD | FIELD_DIRECT | FIELDS => {
-            fields::execute::<OP>(context, results, raw_index, call, arg)
+            fields::execute::<OP>(context, results, index.unwrap_or_default(), call, arg)
         }
         NUM_FIELDS => Ok(Value::Int(results.rows.columns.len() as i64)),
+        NUM_ROWS if !results.can_be_counted() => Err(NativeError::error(format!(
+            "{call}() cannot be used in MYSQLI_USE_RESULT mode"
+        ))),
         NUM_ROWS => Ok(results.num_rows()),
-        LENGTHS => Ok(match results.lengths(context)? {
+        LENGTHS => Ok(match results.lengths() {
             Value::Null => Value::Bool(false),
             value => value,
         }),
         SEEK => {
-            if raw_index < 0 {
-                return Err(NativeError::value_error(format!(
-                    "{call}(): Argument #{arg} ($offset) must be greater than or equal to 0"
-                )));
-            }
             if results.unbuffered {
                 return Err(NativeError::error(format!(
                     "{call}() cannot be used in MYSQLI_USE_RESULT mode"
                 )));
             }
-            let Some(index) = index.filter(|index| *index < results.rows.values.len()) else {
+            let Some(index) = index.filter(|index| *index < results.rows.len()) else {
                 return Ok(Value::Bool(false));
             };
             results.position = index;
@@ -374,11 +537,13 @@ pub fn execute<const OP: usize>(
         }
         COLUMN => {
             let index = results.column(raw_index, call, arg)?;
-            Ok(results
-                .take()
-                .and_then(|row| row.get(index))
-                .cloned()
-                .unwrap_or(Value::Bool(false)))
+            let cell = results.fetch(|_, cells| cells.nth(index));
+            drop(state);
+            Ok(match cell {
+                Fetched::Row(value) => value.unwrap_or(Value::Null),
+                Fetched::End => Value::Bool(false),
+                Fetched::Malformed => malformed(context, call),
+            })
         }
         _ => {
             let mode = match OP {
@@ -391,14 +556,39 @@ pub fn execute<const OP: usize>(
                 )?,
             };
             if OP == ALL {
-                let remaining = results.rows.values.len().saturating_sub(results.position);
+                let remaining = results.rows.len().saturating_sub(results.position);
                 let mut all = PhpArray::with_capacity(remaining);
-                while let Some(row) = results.array(mode)? {
-                    all.push(Value::from(row))?;
+                loop {
+                    match results.array(mode) {
+                        Fetched::Row(row) => {
+                            all.push(Value::from(row))?;
+                        }
+                        Fetched::End => break,
+                        Fetched::Malformed => {
+                            drop(state);
+                            malformed(context, call);
+                            break;
+                        }
+                    }
                 }
                 return Ok(Value::from(all));
             }
-            Ok(results.array(mode)?.map_or(Value::Null, Value::from))
+            let row = results.array(mode);
+            drop(state);
+            Ok(match row {
+                Fetched::Row(row) => Value::from(row),
+                Fetched::End => Value::Null,
+                Fetched::Malformed => malformed(context, call),
+            })
         }
     }
+}
+
+/// The error handler that this runs may use the result, so nobody borrows it.
+#[cold]
+fn malformed(context: &mut dyn Context, call: &str) -> Value {
+    context.warning(format!(
+        "{call}(): Malformed server packet. Field length pointing after end of packet"
+    ));
+    Value::Bool(false)
 }

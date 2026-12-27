@@ -6,7 +6,7 @@ use phera_extension_api::{
 };
 use std::rc::Rc;
 
-use super::{Fetch, Handle, closed, handle};
+use super::{Fetch, Fetched, Handle, closed, handle, malformed};
 
 pub fn iterator(
     _: &mut dyn Context,
@@ -17,6 +17,7 @@ pub fn iterator(
         object,
         current: None,
         given: false,
+        failed: false,
         index: 0,
     }))
 }
@@ -27,19 +28,32 @@ struct Cursor {
     current: Option<Value>,
     /// The loop has the current row, and asks for the one after it next.
     given: bool,
+    /// The server sent an error in the place of the next row.
+    failed: bool,
     index: i64,
 }
 
 impl Cursor {
-    fn next(&mut self) -> Result<(), NativeError> {
+    fn next(&mut self, context: &mut dyn Context) -> Result<(), NativeError> {
         self.given = false;
-        self.current = self
+        self.current = None;
+        if std::mem::take(&mut self.failed) {
+            return Ok(());
+        }
+        let row = self
             .handle
             .borrow_mut()
             .as_mut()
             .ok_or_else(closed)?
-            .array(Fetch::Assoc)?
-            .map(Value::from);
+            .array(Fetch::Assoc);
+        match row {
+            Fetched::Row(row) => self.current = Some(Value::from(row)),
+            Fetched::End => {}
+            Fetched::Malformed => {
+                let function = context.diagnostic_function().unwrap_or("main").to_owned();
+                malformed(context, &function);
+            }
+        }
         Ok(())
     }
 }
@@ -49,9 +63,9 @@ impl NativeIterator for Cursor {
         matches!(operation, IteratorStep::Rewind | IteratorStep::Advance)
             && self
                 .handle
-                .borrow()
-                .as_ref()
-                .is_some_and(|result| result.stream.is_some())
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|result| !result.has_arrived())
     }
 
     fn read_input<'a>(
@@ -60,11 +74,9 @@ impl NativeIterator for Cursor {
         _: IteratorStep,
     ) -> LocalFuture<'a, Result<(), NativeError>> {
         Box::pin(async move {
-            if !super::stream::load(context, &self.object, false, "mysqli_result::fetch_assoc")
-                .await?
-            {
-                self.current = None;
-            }
+            let call = "mysqli_result::fetch_assoc";
+            let failed = super::stream::load(context, &self.object, false, call).await?;
+            self.failed = failed.is_some();
             Ok(())
         })
     }
@@ -81,12 +93,12 @@ impl NativeIterator for Cursor {
             }
         }
         self.index = 0;
-        self.next()
+        self.next(context)
     }
 
-    fn advance(&mut self, _: &mut dyn Context) -> Result<(), NativeError> {
+    fn advance(&mut self, context: &mut dyn Context) -> Result<(), NativeError> {
         self.index = self.index.saturating_add(1);
-        self.next()
+        self.next(context)
     }
 
     fn valid(&mut self, _: &mut dyn Context) -> Result<bool, NativeError> {
@@ -106,8 +118,11 @@ impl NativeIterator for Cursor {
     fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
         let row = if self.given {
             let mut state = self.handle.borrow_mut();
-            let result = state.as_mut().filter(|result| result.has_next())?;
-            let row = result.array(Fetch::Assoc).ok()??;
+            let result = state.as_mut()?;
+            if !result.has_arrived() || !result.has_next() {
+                return None;
+            }
+            let row = result.fetch_quietly(|set, cells| set.array_row(Fetch::Assoc, cells))??;
             self.index = self.index.saturating_add(1);
             Value::from(row)
         } else {

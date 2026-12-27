@@ -169,7 +169,7 @@ impl Vm {
         self.registers.truncate(frame.start());
         for ScopeEntry { name, value } in entries {
             if global {
-                self.store_request_global(name, value);
+                self.store_request_global(&name, value);
                 continue;
             }
             let register = self.named_slot(&name)?;

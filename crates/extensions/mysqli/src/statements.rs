@@ -7,8 +7,7 @@ pub mod properties;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use phera_db_drivers::drivers::Rows;
-use phera_db_drivers::drivers::mysql::{Reply, Statement};
+use phera_db_drivers::drivers::mysql::{Reply, Statement, StoredRows};
 use phera_db_drivers::errors::DbError;
 use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value};
 
@@ -24,7 +23,7 @@ pub struct State {
     pub output: Vec<Reference>,
     pub long_data: std::collections::HashMap<usize, Vec<u8>>,
     pub row: usize,
-    pub rows: Option<Rows>,
+    pub rows: Option<StoredRows>,
     pub stored: bool,
     pub reply: Reply,
     pub error: Option<DbError>,

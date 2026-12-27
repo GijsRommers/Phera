@@ -15,16 +15,76 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::{path::Path, rc::Rc};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempPath;
 
-use phera_value::{ArrayKey, PhpArray, Value};
+use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
 use phera_vm::Vm;
 
 use super::query::{Duplicates, parse_pairs};
 use super::{Form, HttpRequest, is_urlencoded};
+
+/// The names in `$_SERVER` that do not come from the client, and the two
+/// constant values.
+#[derive(Clone, Copy)]
+enum Text {
+    ServerSoftware,
+    ServerProtocol,
+    ServerAddr,
+    ServerPort,
+    RemoteAddr,
+    RemotePort,
+    Https,
+    RequestMethod,
+    RequestUri,
+    QueryString,
+    DocumentRoot,
+    ScriptFilename,
+    ScriptName,
+    PhpSelf,
+    RequestTime,
+    RequestTimeFloat,
+    ServerName,
+    Phera,
+    On,
+}
+
+impl Text {
+    const TEXTS: [&str; 19] = [
+        "SERVER_SOFTWARE",
+        "SERVER_PROTOCOL",
+        "SERVER_ADDR",
+        "SERVER_PORT",
+        "REMOTE_ADDR",
+        "REMOTE_PORT",
+        "HTTPS",
+        "REQUEST_METHOD",
+        "REQUEST_URI",
+        "QUERY_STRING",
+        "DOCUMENT_ROOT",
+        "SCRIPT_FILENAME",
+        "SCRIPT_NAME",
+        "PHP_SELF",
+        "REQUEST_TIME",
+        "REQUEST_TIME_FLOAT",
+        "SERVER_NAME",
+        "Phera",
+        "on",
+    ];
+
+    /// The key, interned once for the process.
+    fn key(self) -> ArrayKey {
+        static KEYS: LazyLock<[Option<&'static InternedStr>; Text::TEXTS.len()]> =
+            LazyLock::new(|| Text::TEXTS.map(|text| InternedStr::try_intern(text.as_bytes())));
+        match KEYS[self as usize] {
+            Some(text) => ArrayKey::Interned(text),
+            None => ArrayKey::str(Text::TEXTS[self as usize]),
+        }
+    }
+}
 
 /// Per-thread cache of `$_SERVER` entries that are constant for a
 /// `(script, document_root)` pair. Building the path strings and script name
@@ -210,8 +270,31 @@ fn header<'a>(headers: &'a [JoinedHeader<'_>], name: &str) -> Option<&'a [u8]> {
 pub(crate) struct ServerStorage {
     server: Option<Rc<PhpArray>>,
     active: std::rc::Weak<PhpArray>,
-    headers: Vec<String>,
+    headers: Vec<HeaderName>,
     https: bool,
+}
+
+/// A header's name, with its keys in `$_SERVER`: clients send the same
+/// headers again and again.
+struct HeaderName {
+    sent: String,
+    /// `Accept-Language` is `HTTP_ACCEPT_LANGUAGE`, CGI's convention.
+    key: ArrayKey,
+    /// The two headers that describe the body are also there without the
+    /// prefix, as with PHP's own server.
+    unprefixed: Option<ArrayKey>,
+}
+
+impl HeaderName {
+    fn new(sent: &str) -> Self {
+        let upper = sent.to_ascii_uppercase().replace('-', "_");
+        Self {
+            sent: sent.to_owned(),
+            key: ArrayKey::str(format!("HTTP_{upper}").as_str()),
+            unprefixed: matches!(upper.as_str(), "CONTENT_TYPE" | "CONTENT_LENGTH")
+                .then(|| ArrayKey::str(upper.as_str())),
+        }
+    }
 }
 
 impl ServerStorage {
@@ -237,7 +320,7 @@ impl ServerStorage {
                         .headers
                         .iter()
                         .zip(headers)
-                        .all(|(name, h)| name.eq_ignore_ascii_case(h.name))
+                        .all(|(name, h)| name.sent.eq_ignore_ascii_case(h.name))
                     && Rc::get_mut(&mut server).is_some())
                 .then_some(server)
             })
@@ -245,7 +328,7 @@ impl ServerStorage {
                 self.https = request.https;
                 self.headers.clear();
                 self.headers
-                    .extend(headers.iter().map(|h| h.name.to_owned()));
+                    .extend(headers.iter().map(|h| HeaderName::new(h.name)));
                 Rc::new(environment.clone())
             });
         // Every field outside the immutable environment is overwritten,
@@ -253,7 +336,7 @@ impl ServerStorage {
         fill_server(
             Rc::make_mut(&mut server),
             request,
-            headers,
+            self.headers.iter().zip(headers),
             script,
             document_root,
         );
@@ -262,10 +345,10 @@ impl ServerStorage {
     }
 }
 
-fn fill_server(
+fn fill_server<'a>(
     server: &mut PhpArray,
     request: &HttpRequest,
-    headers: &[JoinedHeader<'_>],
+    headers: impl Iterator<Item = (&'a HeaderName, &'a JoinedHeader<'a>)>,
     script: &Path,
     document_root: &Path,
 ) {
@@ -276,45 +359,39 @@ fn fill_server(
     // Constant entries use pre-interned keys and values: no per-request
     // heap allocation or hashing for the key strings.
     server.insert(
-        ArrayKey::interned_str(b"SERVER_SOFTWARE"),
-        Value::interned(b"Phera"),
+        Text::ServerSoftware.key(),
+        Text::Phera.key().to_name_value(),
     );
     server.insert(
-        ArrayKey::interned_str(b"SERVER_PROTOCOL"),
+        Text::ServerProtocol.key(),
         Value::from(request.protocol.as_str()),
     );
     server.insert(
-        ArrayKey::interned_str(b"SERVER_ADDR"),
+        Text::ServerAddr.key(),
         Value::from(request.local_addr.ip().to_string()),
     );
     server.insert(
-        ArrayKey::interned_str(b"SERVER_PORT"),
+        Text::ServerPort.key(),
         Value::from(request.local_addr.port().to_string()),
     );
     server.insert(
-        ArrayKey::interned_str(b"REMOTE_ADDR"),
+        Text::RemoteAddr.key(),
         Value::from(request.remote_addr.ip().to_string()),
     );
     server.insert(
-        ArrayKey::interned_str(b"REMOTE_PORT"),
+        Text::RemotePort.key(),
         Value::from(request.remote_addr.port().to_string()),
     );
     if request.https {
         // The key is absent for plain HTTP, which is what scripts test.
-        server.insert(ArrayKey::interned_str(b"HTTPS"), Value::interned(b"on"));
+        server.insert(Text::Https.key(), Text::On.key().to_name_value());
     }
     server.insert(
-        ArrayKey::interned_str(b"REQUEST_METHOD"),
+        Text::RequestMethod.key(),
         Value::from(request.method.as_str()),
     );
-    server.insert(
-        ArrayKey::interned_str(b"REQUEST_URI"),
-        Value::from(request.target.as_str()),
-    );
-    server.insert(
-        ArrayKey::interned_str(b"QUERY_STRING"),
-        Value::from(request.query.as_str()),
-    );
+    server.insert(Text::RequestUri.key(), Value::from(request.target.as_str()));
+    server.insert(Text::QueryString.key(), Value::from(request.query.as_str()));
 
     // Paths and the script name are constant per (script, document_root):
     // reuse the cached values when the script is under the document root.
@@ -330,72 +407,26 @@ fn fill_server(
                 )
             }
         };
+    server.insert(Text::DocumentRoot.key(), document_root_value);
+    server.insert(Text::ScriptFilename.key(), script_filename_value);
+    server.insert(Text::ScriptName.key(), script_name_value.clone());
+    server.insert(Text::PhpSelf.key(), script_name_value);
+    server.insert(Text::RequestTime.key(), Value::Int(now.as_secs() as i64));
     server.insert(
-        ArrayKey::interned_str(b"DOCUMENT_ROOT"),
-        document_root_value,
-    );
-    server.insert(
-        ArrayKey::interned_str(b"SCRIPT_FILENAME"),
-        script_filename_value,
-    );
-    server.insert(
-        ArrayKey::interned_str(b"SCRIPT_NAME"),
-        script_name_value.clone(),
-    );
-    server.insert(ArrayKey::interned_str(b"PHP_SELF"), script_name_value);
-    server.insert(
-        ArrayKey::interned_str(b"REQUEST_TIME"),
-        Value::Int(now.as_secs() as i64),
-    );
-    server.insert(
-        ArrayKey::interned_str(b"REQUEST_TIME_FLOAT"),
+        Text::RequestTimeFloat.key(),
         Value::Float(now.as_secs_f64()),
     );
 
     // The host without its port, as the client named it.
     let host = request.header("Host").unwrap_or_default();
     let name = host.split(|&byte| byte == b':').next().unwrap_or_default();
-    server.insert(ArrayKey::interned_str(b"SERVER_NAME"), Value::from(name));
+    server.insert(Text::ServerName.key(), Value::from(name));
 
-    // CGI's convention: `Accept-Language` becomes `HTTP_ACCEPT_LANGUAGE`.
-    // The two headers that describe the body are also set without the
-    // prefix, as PHP's own server does. The uppercased name and the
-    // `HTTP_`-prefixed key are built in a stack buffer, avoiding the heap
-    // `String` allocations of `to_ascii_uppercase().replace()` + `format!`.
-    let mut buf = [0u8; 128];
-    for header in headers {
-        let name_bytes = header.name.as_bytes();
-        if name_bytes.len() > buf.len() - 5 {
-            // Very long header name: fall back to the heap path.
-            let upper = header.name.to_ascii_uppercase().replace('-', "_");
-            if matches!(upper.as_str(), "CONTENT_TYPE" | "CONTENT_LENGTH") {
-                server.insert(
-                    ArrayKey::str(upper.as_str()),
-                    Value::from(header.value.as_ref()),
-                );
-            }
-            server.insert(
-                ArrayKey::str(format!("HTTP_{upper}").as_str()),
-                Value::from(header.value.as_ref()),
-            );
-            continue;
+    for (name, header) in headers {
+        if let Some(key) = &name.unprefixed {
+            server.insert(key.clone(), Value::from(header.value.as_ref()));
         }
-        buf[..5].copy_from_slice(b"HTTP_");
-        for (index, &byte) in name_bytes.iter().enumerate() {
-            buf[5 + index] = if byte == b'-' {
-                b'_'
-            } else {
-                byte.to_ascii_uppercase()
-            };
-        }
-        let upper = &buf[5..5 + name_bytes.len()];
-        if upper == b"CONTENT_TYPE" || upper == b"CONTENT_LENGTH" {
-            server.insert(ArrayKey::str(upper), Value::from(header.value.as_ref()));
-        }
-        server.insert(
-            ArrayKey::str(&buf[..5 + name_bytes.len()]),
-            Value::from(header.value.as_ref()),
-        );
+        server.insert(name.key.clone(), Value::from(header.value.as_ref()));
     }
 }
 
@@ -419,31 +450,22 @@ pub(crate) fn define_boot_superglobals(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     server.insert(
-        ArrayKey::interned_str(b"SERVER_SOFTWARE"),
-        Value::interned(b"Phera"),
+        Text::ServerSoftware.key(),
+        Text::Phera.key().to_name_value(),
     );
     server.insert(
-        ArrayKey::interned_str(b"DOCUMENT_ROOT"),
+        Text::DocumentRoot.key(),
         Value::from(document_root.to_string_lossy().into_owned()),
     );
     server.insert(
-        ArrayKey::interned_str(b"SCRIPT_FILENAME"),
+        Text::ScriptFilename.key(),
         Value::from(script.to_string_lossy().into_owned()),
     );
+    server.insert(Text::ScriptName.key(), Value::from(script_name.as_str()));
+    server.insert(Text::PhpSelf.key(), Value::from(script_name.as_str()));
+    server.insert(Text::RequestTime.key(), Value::Int(now.as_secs() as i64));
     server.insert(
-        ArrayKey::interned_str(b"SCRIPT_NAME"),
-        Value::from(script_name.as_str()),
-    );
-    server.insert(
-        ArrayKey::interned_str(b"PHP_SELF"),
-        Value::from(script_name.as_str()),
-    );
-    server.insert(
-        ArrayKey::interned_str(b"REQUEST_TIME"),
-        Value::Int(now.as_secs() as i64),
-    );
-    server.insert(
-        ArrayKey::interned_str(b"REQUEST_TIME_FLOAT"),
+        Text::RequestTimeFloat.key(),
         Value::Float(now.as_secs_f64()),
     );
     vm.set_global("_SERVER", Value::from(server));

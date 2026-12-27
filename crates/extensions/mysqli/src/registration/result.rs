@@ -5,7 +5,7 @@ mod methods0;
 
 use super::dispatch;
 use crate::result;
-use phera_extension_api::{ClassEntry, MethodEntry, Registry, SyncSelector};
+use phera_extension_api::{ClassEntry, MethodEntry, QuietFunction, Registry, SyncSelector};
 use phera_extension_api::{ClassHooks, NativeClone};
 
 const HOOKS: ClassHooks = ClassHooks {
@@ -55,6 +55,48 @@ pub fn register(registry: &mut Registry) {
         ("mysqli_fetch_object", dispatch::select_fetch_object),
     ] {
         registry.register_sync_selector(name, selector);
+    }
+    // The same in the interpreter loop, and what only reads the result.
+    for (name, handler) in [
+        (
+            "mysqli_fetch_row",
+            dispatch::result_quietly::<{ result::ROW }> as QuietFunction,
+        ),
+        (
+            "mysqli_fetch_assoc",
+            dispatch::result_quietly::<{ result::ASSOC }>,
+        ),
+        (
+            "mysqli_fetch_array",
+            dispatch::result_quietly::<{ result::ARRAY }>,
+        ),
+        (
+            "mysqli_fetch_column",
+            dispatch::result_quietly::<{ result::COLUMN }>,
+        ),
+        ("mysqli_fetch_object", dispatch::fetch_object_proc_quietly),
+        (
+            "mysqli_data_seek",
+            dispatch::result_quietly::<{ result::SEEK }>,
+        ),
+        (
+            "mysqli_field_seek",
+            dispatch::result_quietly::<{ result::FIELD_SEEK }>,
+        ),
+        (
+            "mysqli_field_tell",
+            dispatch::result_quietly::<{ result::FIELD_TELL }>,
+        ),
+        (
+            "mysqli_num_fields",
+            dispatch::result_quietly::<{ result::NUM_FIELDS }>,
+        ),
+        (
+            "mysqli_num_rows",
+            dispatch::result_quietly::<{ result::NUM_ROWS }>,
+        ),
+    ] {
+        registry.register_quiet(name, handler);
     }
 }
 
