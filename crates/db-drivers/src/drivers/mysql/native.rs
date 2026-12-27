@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::values::Parameter;
 use super::wire::{Account, Format};
-use super::{Mysql, Query, Statement, Text, TextFacts, charsets};
+use super::{Charset, Mysql, Query, Statement, Text, TextFacts};
 use crate::drivers::Rows;
 use crate::errors::DbError;
 
@@ -31,9 +31,10 @@ impl Mysql {
         self.client.id()
     }
 
-    pub fn default_charset(&self) -> &str {
-        let greeted = || charsets::name(self.client.charset()).unwrap_or("utf8mb4");
-        self.charset.as_deref().unwrap_or_else(greeted)
+    /// What the connection started with: `charset=`, or else what the server
+    /// greeted with, if PHP knows that.
+    pub fn charset(&self) -> Option<Charset> {
+        self.charset
     }
 
     pub async fn select_db(&mut self, name: &str) -> Result<(), DbError> {
@@ -48,11 +49,11 @@ impl Mysql {
     pub async fn set_charset(&mut self, name: &str) -> Result<(), DbError> {
         self.check_pending().await?;
         self.session_dirty = true;
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        if Charset::named(name).is_none() {
             return Err(DbError {
                 state: "HY000".into(),
                 code: Some(2019),
-                detail: format!("Invalid character set was provided ({name})"),
+                detail: "Invalid character set was provided".into(),
             });
         }
         self.change_reading().await;

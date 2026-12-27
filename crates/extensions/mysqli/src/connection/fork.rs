@@ -112,6 +112,7 @@ impl Connection {
             status,
             options: self.options.clone(),
             charset: self.charset.clone(),
+            character_set: self.character_set,
             native_numbers: self.native_numbers,
             error: self.error.clone(),
             reply: self.reply.clone(),
