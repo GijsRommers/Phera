@@ -29,6 +29,14 @@ const FILTER: &[Param] = const {
 pub(crate) const METHODS: [MethodEntry; 17] = [
     MethodEntry::public("hasMethod", NAME, |c, o, a| {
         has(c, o, a, MemberKind::Method)
+    })
+    .with_quiet(|env, this, _, args| {
+        let [Some(name)] = args else {
+            return None;
+        };
+        let class = crate::quiet_state::<ReflectedClass>(this)?.info.id;
+        env.reflected_method(class, std::str::from_utf8(name.as_str_bytes()?).ok()?)?;
+        Some(Value::Bool(true))
     }),
     MethodEntry::public("hasProperty", NAME, |c, o, a| {
         has(c, o, a, MemberKind::Property)
@@ -49,8 +57,8 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
             return None;
         };
         let class = inspect(this, |class: &ReflectedClass| class.info.id).ok()?;
-        let name = String::from_utf8_lossy(name.as_str_bytes()?).into_owned();
-        crate::function::quiet_make(env, &FunctionTarget::LinkedMethod { class, name })
+        let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+        crate::function::quiet_method(env, class, name)
     }),
     MethodEntry::public("getProperty", NAME, |c, o, a| {
         one(c, o, a, MemberKind::Property)
@@ -77,7 +85,7 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
             crate::frameless::get_constructor(&class.info)
         });
         match class.ok()? {
-            Some(class) => crate::function::quiet_make(env, &constructor_of(class)),
+            Some(class) => crate::function::quiet_method(env, class, "__construct"),
             None => Some(Value::Null),
         }
     }),
@@ -442,16 +450,16 @@ fn quiet_properties(
         return None;
     }
     let declared = env.properties(class.info.id)?;
-    let mut result = PhpArray::with_capacity(declared.len());
+    let mut result = Vec::with_capacity(declared.len());
     for member in declared.iter() {
         if filter.is_none_or(|filter| member.modifiers & filter != 0) {
             let names = member.property_names.as_ref()?;
             let property =
                 crate::quiet_reflector(env, ReflectorKind::Property, names, member.clone())?;
-            result.push(property).ok()?;
+            result.push(Some(property));
         }
     }
-    Some(result.into())
+    Some(PhpArray::from_list_slots(result).into())
 }
 
 fn argument_name(args: &[Value]) -> String {

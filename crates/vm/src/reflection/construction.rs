@@ -3,10 +3,13 @@ use std::rc::Rc;
 
 use phera_bytecode::{ClassKind, CompiledUnit, Parameter};
 use phera_extension_api::reflection::ConstructionArguments;
-use phera_value::Value;
+use phera_value::{Properties, Value};
 
 use crate::Vm;
-use crate::classes::{ClassTable, MethodBody, class::ClassOrigin};
+use crate::classes::{
+    Class, ClassTable,
+    class::{ClassOrigin, PromotedField},
+};
 use crate::code_table::CodeTable;
 
 impl Vm {
@@ -63,24 +66,45 @@ pub(crate) fn construct_plain(
     if constructor.is_static {
         return None;
     }
-    let MethodBody::User(function) = constructor.body else {
-        return None;
-    };
     let promoted = class.promoted_ctor(code, classes)?;
-    let body = code.function(function);
-    let unit = code.unit(function);
+    let body = code.function(promoted.function);
+    let unit = code.unit(promoted.function);
     let values = bind_arguments(arguments, &body.parameters, unit)?;
 
-    // Prepare the slots locally. The class template has literal defaults,
-    // and the binder leaves references and coercing writes to the VM.
-    let mut properties = template.clone();
-    for field in &promoted.fields {
+    // The descriptor covers every typed parameter, even when a value
+    // feeds several fields. It also proves that class-typed fields have
+    // exactly their parameter's type and declaring scope.
+    let field_value = |field: &PromotedField| {
         let value = values[field.param as usize]?;
-        if !field.prop_mask.intersects(crate::types::own_type(value)) {
-            return None;
+        let own = crate::types::own_type(value);
+        if field.param_mask.intersects(own) && field.prop_mask.intersects(own) {
+            return Some(value.clone());
         }
-        properties.set_slot(field.slot as usize, value.clone())?;
-    }
+        if field.flags & PromotedField::CLASS_TYPED != 0
+            && let Value::Object(object) = value
+            && class.property_table().allows_object_class(
+                field.slot as usize,
+                object.class.as_any().downcast_ref::<Class>()?,
+                classes,
+            )
+        {
+            return Some(value.clone());
+        }
+        None
+    };
+    let properties = if promoted.covers_inline != 0 {
+        let mut slots = [const { None }; 4];
+        for field in &promoted.fields {
+            slots[field.slot as usize] = Some(field_value(field)?);
+        }
+        Properties::from_inline_slots(class.layout.clone(), promoted.covers_inline, slots)
+    } else {
+        let mut properties = template.clone();
+        for field in &promoted.fields {
+            properties.set_slot(field.slot as usize, field_value(field)?)?;
+        }
+        properties
+    };
     let class = Rc::clone(class);
     Some(Value::Object(
         classes.allocate_with_properties(class, properties),
@@ -113,13 +137,7 @@ fn bind_arguments<'a>(
             None => position,
         };
         let slot = values.get_mut(index)?;
-        let parameter = parameters.get(index)?;
-        if slot.is_some()
-            || matches!(value, Value::Reference(_) | Value::Resource(_))
-            || parameter
-                .ty
-                .is_some_and(|ty| !crate::types::accepts_as_is(value, &unit.types[ty.index()]))
-        {
+        if slot.is_some() || matches!(value, Value::Reference(_) | Value::Resource(_)) {
             return None;
         }
         *slot = Some(value);
@@ -127,8 +145,11 @@ fn bind_arguments<'a>(
     };
     match arguments {
         ConstructionArguments::Array(args) => {
-            for (position, (key, value)) in args.iter().enumerate() {
-                bind(position, key.as_str_bytes(), value)?;
+            let mut start = 0;
+            for position in 0..count {
+                let (slot, value) = args.live_value(start)?;
+                bind(position, args.key_bytes_at(slot), value)?;
+                start = slot + 1;
             }
         }
         ConstructionArguments::Attribute(attribute, args) => {
