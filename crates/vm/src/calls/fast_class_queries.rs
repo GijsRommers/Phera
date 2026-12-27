@@ -112,13 +112,14 @@ impl ClassTable {
                 class_relations(function, &class)
             }
             (ClassFunction::MethodExists, [Some(Value::Object(object)), Some(name)]) => {
-                // Only a valid UTF-8 name, as in `Vm::member_answer`.
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-                let class = self.for_object(object)?;
+                let class = self.borrow_for_object(object)?;
                 let mut buffer = [0; 64];
-                let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+                let lower = crate::class_member_queries::lowercase_method_bytes(
+                    name.as_str_bytes()?,
+                    &mut buffer,
+                )?;
                 Value::Bool(crate::class_member_queries::method_exists(
-                    &class, true, lower,
+                    class, true, lower,
                 ))
             }
             (
@@ -219,9 +220,11 @@ impl ClassTable {
                 ],
             ) => {
                 let class = self.loaded_class(class)?;
-                let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
                 let mut buffer = [0; 64];
-                let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+                let lower = crate::class_member_queries::lowercase_method_bytes(
+                    name.as_str_bytes()?,
+                    &mut buffer,
+                )?;
                 Some(Value::Bool(crate::class_member_queries::method_exists(
                     class, false, lower,
                 )))

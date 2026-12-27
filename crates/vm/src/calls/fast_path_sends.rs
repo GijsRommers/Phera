@@ -73,6 +73,25 @@ impl Machine<'_> {
         Step::Done(position.ip)
     }
 
+    /// A bare `$this` is already in the frame prefix. Borrow its argument
+    /// slot for calls that can finish before the next instruction.
+    #[inline]
+    pub(super) fn this_argument(&self, position: Position, path: PathId) -> Option<&Option<Value>> {
+        let path = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())?;
+        if !matches!(path.base, PathBase::This { .. })
+            || !path.steps.is_empty()
+            || position.frame.kind() == super::prepared_call::CallKind::Function
+        {
+            return None;
+        }
+        let slot = self.registers.stored_at(position.frame.base() - 1)?;
+        matches!(slot, Some(Value::Object(_))).then_some(slot)
+    }
+
     /// The value `path` holds, when a plain read of it gives one.
     pub(super) fn path_value(&self, position: Position, path: PathId) -> Option<Value> {
         let body = self

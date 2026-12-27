@@ -106,10 +106,25 @@ pub(crate) fn method_exists(class: &crate::classes::Class, object: bool, lower: 
 /// Borrow an already lowercase method name, or lowercase it into the
 /// caller's stack buffer when it fits.
 pub(crate) fn lowercase_method<'a>(name: &'a str, buffer: &'a mut [u8; 64]) -> Option<&'a str> {
-    let bytes = name.as_bytes();
-    if !bytes.iter().any(u8::is_ascii_uppercase) {
+    if !name.as_bytes().iter().any(u8::is_ascii_uppercase) {
         return Some(name);
     }
+    folded(name.as_bytes(), buffer)
+}
+
+/// Fold a PHP string before validating it. ASCII case conversion preserves
+/// UTF-8 validity, so a mixed-case name only needs one validation.
+pub(crate) fn lowercase_method_bytes<'a>(
+    bytes: &'a [u8],
+    buffer: &'a mut [u8; 64],
+) -> Option<&'a str> {
+    if !bytes.iter().any(u8::is_ascii_uppercase) {
+        return std::str::from_utf8(bytes).ok();
+    }
+    folded(bytes, buffer)
+}
+
+fn folded<'a>(bytes: &[u8], buffer: &'a mut [u8; 64]) -> Option<&'a str> {
     let slot = buffer.get_mut(..bytes.len())?;
     slot.copy_from_slice(bytes);
     slot.make_ascii_lowercase();
