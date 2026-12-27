@@ -149,9 +149,15 @@ impl<'ast> Compiler<'ast> {
             .return_type
             .map(|declared_type| self.declaration_type(declared_type));
         builder.validate_generator_type()?;
+        let never_returns = builder.function.return_type.as_deref() == Some("never");
         match declaration.body {
             FunctionBody::Statements(body) => {
                 builder.block(body, DeclarationTiming::AtExecution)?
+            }
+            // `fn(): never => throw $error` has nothing to return: PHP runs
+            // the body as a statement and complains if it ends.
+            FunctionBody::Arrow(body) if never_returns => {
+                builder.compile_expression_statement(body, line)?
             }
             FunctionBody::Arrow(body) => builder.compile_return(Some(body), line)?,
         }
@@ -163,8 +169,13 @@ impl<'ast> Compiler<'ast> {
             .return_type
             .as_deref()
             .is_some_and(|ty| ty != "void")
-            && matches!(declaration.body, FunctionBody::Statements(body)
-                if !matches!(body.last().map(|s| &s.kind), Some(ast::StatementKind::Return(_))));
+            && match declaration.body {
+                FunctionBody::Statements(body) => !matches!(
+                    body.last().map(|s| &s.kind),
+                    Some(ast::StatementKind::Return(_))
+                ),
+                FunctionBody::Arrow(_) => never_returns,
+            };
         let string_method = declaration
             .name
             .rsplit_once("::")
