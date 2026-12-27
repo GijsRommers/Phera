@@ -53,7 +53,7 @@ impl Transport {
     /// Says goodbye, and waits until the server has left too. Until then it
     /// counts the session, and a pool that is full would open one more than
     /// the server allows.
-    async fn finish(&mut self) {
+    async fn finish(&mut self, limit: Duration) {
         let goodbye = async {
             self.send(|out| {
                 frontend::terminate(out);
@@ -65,8 +65,8 @@ impl Transport {
             let mut left_over = socket.take(LEFT_OVER);
             tokio::io::copy(&mut left_over, &mut tokio::io::sink()).await
         };
-        // A server that hangs does not keep the place in the pool.
-        let _ = tokio::time::timeout(Duration::from_secs(1), goodbye).await;
+        // After that a server that hangs no longer keeps the place in the pool.
+        let _ = tokio::time::timeout(limit, goodbye).await;
         self.retire();
     }
 
@@ -288,7 +288,7 @@ mod tests {
             drop(peer);
         };
         let client = async {
-            transport.finish().await;
+            transport.finish(Duration::from_secs(5)).await;
             assert!(left.get());
             assert!(transport.is_broken());
         };
@@ -309,7 +309,7 @@ mod tests {
                 sent
             };
             let start = std::time::Instant::now();
-            let (sent, ()) = tokio::join!(server, transport.finish());
+            let (sent, ()) = tokio::join!(server, transport.finish(Duration::from_secs(1)));
             assert!(sent <= 2 * LEFT_OVER, "{sent}");
             assert!(start.elapsed() < Duration::from_secs(5));
             assert!(transport.is_broken());
