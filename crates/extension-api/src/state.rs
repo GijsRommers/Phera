@@ -44,6 +44,9 @@ struct Slot {
     type_id: TypeId,
     value: Box<dyn Any>,
     name: &'static str,
+    /// How a fork gets this state, once a fork has looked it up: the slots
+    /// of a snapshot come from one, so its requests find it here.
+    fork: Option<StateFork>,
 }
 
 impl Slot {
@@ -52,6 +55,7 @@ impl Slot {
             type_id: TypeId::of::<T>(),
             value: Box::new(T::default()),
             name: std::any::type_name::<T>(),
+            fork: None,
         }
     }
 }
@@ -248,11 +252,15 @@ impl RequestState {
         fork: &mut phera_value::Fork<'_>,
     ) -> Result<RequestState, &'static str> {
         let copy_slot = |slot: &Slot, fork: &mut phera_value::Fork<'_>| {
-            let make = forks.get(&slot.type_id).ok_or(slot.name)?;
+            let make = match slot.fork {
+                Some(make) => make,
+                None => *forks.get(&slot.type_id).ok_or(slot.name)?,
+            };
             Ok(make(slot.value.as_ref(), fork).map(|value| Slot {
                 type_id: slot.type_id,
                 value,
                 name: slot.name,
+                fork: Some(make),
             }))
         };
         let mut copy = RequestState {
