@@ -1,15 +1,18 @@
-//! Request-local function table state kept separate from register execution.
+//! The functions a request has declared, by name (`CodeTable::names`): what
+//! has the code at hand can also find the function that a name means.
 
 use std::{cell::RefCell, rc::Rc};
 
 use foldhash::{HashMap, HashMapExt};
+
+use phera_value::names::{NameHash, NameTable};
 
 use crate::code_table::FunctionIndex;
 
 /// Owns the request state for function table.
 pub(crate) struct FunctionTable {
     /// Request-owned functions, shared copy-on-write across snapshot forks.
-    functions: Rc<HashMap<String, FunctionIndex>>,
+    functions: Rc<NameTable<FunctionIndex>>,
     order: Rc<Vec<FunctionIndex>>,
     /// Raw callable names retain resolved signatures until the declaration table changes.
     resolved: RefCell<HashMap<phera_value::PhpString, crate::calls::call_state::Callee>>,
@@ -18,7 +21,7 @@ pub(crate) struct FunctionTable {
 impl FunctionTable {
     pub(crate) fn new() -> Self {
         Self {
-            functions: Rc::new(HashMap::new()),
+            functions: Rc::default(),
             order: Rc::new(Vec::new()),
             resolved: RefCell::new(HashMap::new()),
         }
@@ -26,13 +29,19 @@ impl FunctionTable {
 }
 
 impl FunctionTable {
-    /// Callers normalize names once; PHP function names are case-insensitive.
-    pub(crate) fn get(&self, lowercase_name: &str) -> Option<FunctionIndex> {
-        self.functions.get(lowercase_name).copied()
+    /// The function that a program declared as `name`, in any case.
+    pub(crate) fn get(&self, name: &[u8]) -> Option<FunctionIndex> {
+        self.get_hashed(NameHash::of(name), name)
     }
 
-    pub(crate) fn contains(&self, lowercase_name: &str) -> bool {
-        self.functions.contains_key(lowercase_name)
+    /// [`Self::get`] of a name whose hash is `hash`.
+    #[inline]
+    pub(crate) fn get_hashed(&self, hash: NameHash, name: &[u8]) -> Option<FunctionIndex> {
+        self.functions.get(hash, name)
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.get(name.as_bytes()).is_some()
     }
 
     pub(crate) fn exists(&self, registry: &phera_extension_api::Registry, name: &str) -> bool {
@@ -51,9 +60,9 @@ impl FunctionTable {
     }
 
     /// Redeclaration checks stay at the caller because main and include differ.
-    pub(crate) fn insert(&mut self, lowercase_name: String, function: FunctionIndex) {
+    pub(crate) fn insert(&mut self, name: &str, function: FunctionIndex) {
         self.resolved.get_mut().clear();
-        Rc::make_mut(&mut self.functions).insert(lowercase_name, function);
+        Rc::make_mut(&mut self.functions).insert(name, function);
         Rc::make_mut(&mut self.order).push(function);
     }
 
@@ -79,14 +88,6 @@ impl FunctionTable {
         read: impl FnOnce(&crate::calls::call_state::Callee) -> R,
     ) -> Option<R> {
         self.resolved.try_borrow().ok()?.get(name).map(read)
-    }
-
-    /// A callback loop can use the native id without owning the signature.
-    pub(crate) fn resolved_native(&self, name: &[u8]) -> Option<phera_extension_api::NativeId> {
-        match self.resolved.borrow().get(name)?.target {
-            crate::calls::call_state::CallTarget::Native(id) => Some(id),
-            _ => None,
-        }
     }
 
     /// Insertion invalidates this request-local cache, so later declarations cannot be hidden.

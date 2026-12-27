@@ -2087,7 +2087,10 @@ cost 2,000 to 10,000 machine instructions. The loop now enters them itself:
 - **Callable values** (`calls/fast_callables.rs`): `[$object, 'method']`,
   `'Class::method'`, function names, `strlen(...)` and `call_user_func`. The
   loop finds what a value calls in the class table, without a `Callee`, and
-  prepares the same call as if it were written out.
+  prepares the same call as if it were written out. Function names are found
+  in any case with one hash (`phera_value::names`). An array that is written
+  where it is called (`call_user_func([$this, 'm'])`) is not made, and
+  `new $class(...)` goes the way of `new` with a written name.
 - **`Closure::bind`, `bindTo`, `fromCallable`** and `f(...)`
   (`calls/fast_closures.rs`).
 - **Callbacks of built-ins** (`calls/native_loops.rs`). `array_map`,

@@ -16,6 +16,7 @@
 use phera_value::Flag;
 
 use phera_bytecode::{ConstId, Instruction, Reg, SymbolId};
+use phera_value::names::NameHash;
 use phera_value::{NoDiagnostics, PhpArray, Value, power_of_two_digits};
 
 use phera_extension_api::NativeFn;
@@ -149,10 +150,8 @@ impl Machine<'_> {
         if input.len() > super::execution_loop::YIELD_AFTER_STEPS {
             return None;
         }
-        let id = self
-            .natives
-            .functions
-            .resolved_native(callback.as_str_bytes()?)?;
+        let name = callback.as_str_bytes()?;
+        let id = self.registry.function_named(NameHash::of(name), name)?;
         map_native_scalars(self.registry.function_at(id)?, input)
     }
 

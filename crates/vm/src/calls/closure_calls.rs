@@ -40,8 +40,8 @@ use crate::function_facts::FunctionFacts;
 
 impl Machine<'_> {
     /// `InitDynamicCall`, and `InitUserCallback` of `call_user_func()`: a
-    /// closure or an invokable object, most often, else any other callable
-    /// value.
+    /// closure or an invokable object, most often, or a function by its name,
+    /// else any other callable value.
     #[inline(always)]
     pub(super) fn init_dynamic_call<const GUARDED: bool>(
         &mut self,
@@ -51,6 +51,9 @@ impl Machine<'_> {
         let slot = position.frame.base() + callee.index();
         let object = match self.registers.value_at(slot) {
             Some(Value::Object(object)) => Some(object.clone()),
+            Some(Value::InternedStr(_) | Value::String(_)) => {
+                return self.call_named::<GUARDED>(position, callee);
+            }
             Some(Value::Reference(cell)) => match cell.try_borrow().as_deref() {
                 Ok(Value::Object(object)) => Some(object.clone()),
                 _ => None,

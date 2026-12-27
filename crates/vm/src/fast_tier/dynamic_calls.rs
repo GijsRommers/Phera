@@ -1,4 +1,4 @@
-//! Calls of a value in Tier 2: `$scale($x)`.
+//! Calls of a value in Tier 2: `$scale($x)`, `call_user_func($scale, $x)`.
 //!
 //! ```php
 //! $scale = fn (int $x) => $x * $factor;
@@ -11,6 +11,9 @@
 //! the variable may hold another one by then, and puts what the closure
 //! captured into the callee's registers, above the arguments. The call itself
 //! is the one every op shares (`run_fast`).
+//!
+//! The name of a function and `[$object, 'method']` are called the same way.
+//! They keep nothing beside the frame but the `$this` of the method.
 //!
 //! The interpreter's window of a closure starts with the closure object. A
 //! frame here has no place for it: while a closure runs, the register it was
@@ -28,6 +31,7 @@ use std::sync::atomic::Ordering;
 use phera_value::{Object, Value};
 
 use crate::calls::closure_calls::{invoke_method, method_context};
+use crate::calls::fast_callables::{Found, find_object_method};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::{ClassIndex, ClassTable};
 use crate::closures::{ClosureEntry, ClosureState};
@@ -94,16 +98,23 @@ pub(crate) fn resolve<'a, const DUE: bool>(
         return None;
     }
     let register = v[callee as usize] as u32;
-    let (object, by_reference) = match heap.get(register as usize)?.as_ref()? {
-        Value::Object(object) => (Rc::clone(object), false),
+    let called = match heap.get(register as usize)?.as_ref()? {
+        Value::Object(object) => Ok((Rc::clone(object), false)),
         // The closure may be gone from the variable when the call returns,
         // which then releases it.
         Value::Reference(_) if DUE => return None,
         Value::Reference(cell) => match &*cell.try_borrow().ok()? {
-            Value::Object(object) => (Rc::clone(object), true),
-            _ => return None,
+            Value::Object(object) => Ok((Rc::clone(object), true)),
+            other => Err(crate::fast::duplicate(other)),
         },
-        _ => return None,
+        other => Err(crate::fast::duplicate(other)),
+    };
+    let (object, by_reference) = match called {
+        Ok(object) => object,
+        Err(other) => {
+            let caller = (table, callers.running);
+            return enter_named((code, classes), caller, &other, window);
+        }
     };
     let Callers {
         running,
@@ -125,6 +136,43 @@ pub(crate) fn resolve<'a, const DUE: bool>(
         closures.push(object);
     }
     Some(call)
+}
+
+/// [`resolve`] for `'name'` of a function, or `[$object, 'name']` of a method
+/// that any caller may call.
+#[inline(never)]
+fn enter_named<const DUE: bool>(
+    (code, classes): (&CodeTable, &ClassTable),
+    (table, running): (&[FastEntry], FunctionIndex),
+    callable: &Value,
+    window: Window<'_, DUE>,
+) -> Option<DynamicCall> {
+    let Value::Array(pair) = callable else {
+        let function = code.names.get(callable.as_str_bytes()?)?;
+        return Some(DynamicCall::plain(function, u32::MAX, Entered::FUNCTION));
+    };
+    let scope = code.facts(running).class().or_else(|| {
+        // The body of a closure.
+        match table.get(running.index()) {
+            Some(FastEntry::Compiled(fast)) => fast.closure_scope(),
+            _ => None,
+        }
+    });
+    let caller = scope.map(|class| classes.class(class).as_ref());
+    let Found::Method {
+        function,
+        this: Some(this),
+        ..
+    } = find_object_method(classes, pair, caller)?
+    else {
+        return None;
+    };
+    let Window {
+        heap, free_heap, ..
+    } = window;
+    let slot = put(heap, free_heap, Value::Object(this));
+    let entered = Entered::owning_this(CallKind::Method);
+    Some(DynamicCall::plain(function, slot, entered))
 }
 
 /// [`resolve`] for the callable `object`, in heap slot `register` if that is

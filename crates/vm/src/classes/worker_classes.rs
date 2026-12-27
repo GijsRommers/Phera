@@ -22,8 +22,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
+use phera_value::names::{NameHash, NameTable};
+
 use super::Class;
-use super::class_names::{ClassNames, NameHash};
 
 /// A class name looked up while an entry was linked, by its key, and what
 /// it was then: the class's number, or `None` when no class had the name.
@@ -75,7 +76,7 @@ struct Inner {
     entry_keys: Vec<u32>,
     /// Class names to their process keys, for names a script builds at run
     /// time (`new $class`, `class_exists($name)`).
-    keys: ClassNames<phera_bytecode::NameKey>,
+    keys: NameTable<phera_bytecode::NameKey>,
 }
 
 /// Positions one request (or boot) took for classes it linked for itself

@@ -38,6 +38,6 @@ impl Vm {
 
     /// Namespace fallbacks test user declarations, natives and VM intrinsics.
     pub(crate) fn exists(&self, name: &str) -> bool {
-        self.function_table.exists(&self.registry, name)
+        self.code.names.exists(&self.registry, name)
     }
 }

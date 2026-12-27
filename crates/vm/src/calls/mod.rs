@@ -50,7 +50,7 @@ mod fast_local_elements;
 pub(crate) mod fast_magic;
 pub(crate) use fast_magic::plain_magic_get;
 mod element_write_steps;
-mod fast_callables;
+pub(crate) mod fast_callables;
 mod fast_closures;
 mod fast_methods;
 mod fast_named_calls;

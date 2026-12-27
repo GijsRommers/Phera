@@ -136,6 +136,25 @@ impl Machine<'_> {
                     name = Some(next);
                     continue;
                 }
+                // `new $class(...$dependencies)`: a list, without a name before
+                // it, and no longer than the parameters that are left.
+                I::SendSpread { src } => {
+                    let operand = self.registers.slot_at(base + src.index());
+                    let list = operand.as_deref()?.as_ref()?.try_deref().ok()?;
+                    let Value::Array(list) = &*list else {
+                        return None;
+                    };
+                    let (_, elements) = list.list_slots()?;
+                    let places = arguments.get_mut(positional..positional + elements.len())?;
+                    for (place, element) in places.iter_mut().zip(elements) {
+                        *place = match element {
+                            None | Some(Value::Reference(_)) => return None,
+                            Some(value) => Some(duplicate(value)),
+                        };
+                    }
+                    positional += elements.len();
+                    continue;
+                }
                 I::Call { dst, .. } => break dst,
                 ref load => {
                     loaded = Some(match *load {

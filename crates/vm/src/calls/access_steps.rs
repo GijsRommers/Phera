@@ -263,6 +263,12 @@ impl Machine<'_> {
         position: &Position,
         facts: &FunctionFacts,
     ) -> Step {
+        if let Instruction::NewArray { dst, capacity: 2 } = *instruction
+            && let Some(step) =
+                self.call_written_pair::<GUARDED>(*position, (&facts.instructions[..], dst))
+        {
+            return step;
+        }
         let constants = &self.code.unit_cache(facts).constants[..];
         let slots = self.registers.frame_mut(position.frame.base());
         let code = &facts.instructions[..];
