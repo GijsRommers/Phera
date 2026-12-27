@@ -171,7 +171,7 @@ pub(super) fn resume<const DUE: bool>(
 /// frame on the stack, and has its input already. `DUE`: a destructor is due
 /// somewhere, so it also stops before an instruction whose release would run
 /// one.
-fn run<const DUE: bool>(
+pub(super) fn run<const DUE: bool>(
     code: &CodeTable,
     generator: &mut Generator,
     sent: &Value,
@@ -409,7 +409,7 @@ fn nested_element(
 }
 
 #[inline]
-fn nested_generator(object: &Object) -> Option<std::cell::RefMut<'_, Generator>> {
+pub(super) fn nested_generator(object: &Object) -> Option<std::cell::RefMut<'_, Generator>> {
     std::cell::RefMut::filter_map(object.native.try_borrow_mut().ok()?, |storage| {
         let generator = storage.as_mut()?.downcast_mut::<Generator>()?;
         if generator.reference || generator.needs_frame || generator.activation.is_silenced() {
