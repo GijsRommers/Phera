@@ -194,9 +194,7 @@ async fn create(
     query: bool,
 ) -> NativeResult {
     let connection = session(this)?;
-    let source = args::string(arguments, 0)
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
+    let source = args::bytes(arguments, 0);
     let method = if query { "PDO::query" } else { "PDO::prepare" };
     if source.is_empty() {
         return Err(NativeError::value_error(format!(
@@ -229,17 +227,14 @@ async fn create(
     };
     let parsed = connection
         .driver
-        .parse_sql(source.clone(), connection.name)
+        .parse_sql(source.to_vec(), connection.name)
         .await;
     let sql = match parsed {
         Ok(sql) => sql,
         Err(error) => return connection.fail(context, error, method),
     };
     if connection.name == DriverName::Sqlite
-        && let Err(error) = connection
-            .driver
-            .locate_sqlite_files(context, &source)
-            .await
+        && let Err(error) = connection.driver.locate_sqlite_files(context, source).await
     {
         return connection.fail(context, error, method);
     }
@@ -263,7 +258,12 @@ async fn create(
     }
     let statement = new_statement(connection, sql, prepared, configuration, row_class);
     let class = attributes.statement_class.name;
-    let result = publish(context, &class, Value::from(source), statement)?;
+    let result = publish(
+        context,
+        &class,
+        args::value(arguments, 0).clone(),
+        statement,
+    )?;
     let Value::Object(object) = &result else {
         return Ok(result);
     };
@@ -393,7 +393,7 @@ fn create_now(
             return Some(connection.fail(context, error, method));
         }
     };
-    let sql = Sql::sqlite(sql.to_owned());
+    let sql = Sql::sqlite(sql.into());
     let statement = new_statement(connection.clone(), sql, prepared, configuration, None);
     if query {
         let executed = crate::drivers::sqlite::now::run(context, &statement, None, method)?;

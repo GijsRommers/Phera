@@ -115,8 +115,8 @@ These throw a PDOException that says "... is not supported yet":
   `bindColumn`, `nextRowset`, `debugDumpParams` and the statement attributes.
 - LOB parameters and streams: `PARAM_LOB`, PostgreSQL `bytea`, output
   parameters, the `pgsqlCopy*` methods, statement driver options.
-- Quoting a string that is not UTF-8, or one with a NUL byte for
-  PostgreSQL; non-UTF-8 values with emulated prepares.
+- For PostgreSQL, quoting a string that is not UTF-8 or has a NUL byte, and
+  such values with emulated prepares.
 - PostgreSQL types other than the numeric, text, JSON, date and time,
   network, UUID, enum and array types.
 - MySQL's pinned authentication public key option. The driver can request

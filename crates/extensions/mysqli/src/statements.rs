@@ -172,8 +172,14 @@ pub async fn execute(
         return connection::query::failure(context, &mut connection.borrow_mut(), error, call);
     }
     let noted = handle.borrow().noted.clone().map(|sql| {
-        let plain = !connection.borrow().backslashes;
-        let values: Vec<_> = params.iter().map(|value| value.as_sql(plain)).collect();
+        let quoting = connection.borrow().quoting();
+        let values: Vec<_> = params
+            .iter()
+            .map(|value| match value {
+                mysql_async::Value::Bytes(text) => quoting.quote(text),
+                value => value.as_sql(false).into_bytes(),
+            })
+            .collect();
         (sql, values)
     });
     let outcome = connection::run(&lease, move |mysql| {

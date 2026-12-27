@@ -19,7 +19,7 @@ mod tls_tests;
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::fmt::Write as _;
+use std::io::Write as _;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -28,7 +28,7 @@ use postgres_protocol::message::backend::Message;
 
 use super::{Execution, Prepared, RowBuffer, Rows, connection_error};
 use crate::errors::DbError;
-use crate::parameters::{BoundValue, push_literal, quote};
+use crate::parameters::{BoundValue, push_literal, push_quoted};
 use crate::placeholders::{Sql, Syntax};
 
 pub struct Postgres {
@@ -56,9 +56,15 @@ struct OpenStatement {
 }
 
 fn native_query_text(sql: &Sql) -> String {
-    sql.render_into(|i, output| {
+    text(sql.render(|i, output| {
         let _ = write!(output, "${}", i + 1);
-    })
+    }))
+}
+
+/// The server is asked for `client_encoding = UTF8` only.
+fn text(sql: Vec<u8>) -> String {
+    String::from_utf8(sql)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 impl Statement {
@@ -135,17 +141,20 @@ impl Postgres {
         let owner = options.postgres_stream.as_ref();
         if matches!(prepared, Prepared::Emulated) {
             let query = if parameters.is_empty() {
-                sql.unbound_sql()
+                match sql.unbound_sql() {
+                    Cow::Borrowed(sql) => String::from_utf8_lossy(sql),
+                    Cow::Owned(sql) => Cow::Owned(text(sql)),
+                }
             } else {
                 sql.check_emulation()?;
                 let backslash_strings = self.backslash_strings();
                 sql.check_string_mode(Syntax::Postgres { backslash_strings })?;
-                Cow::Owned(sql.render_into(|index, output| match &parameters[index] {
-                    BoundValue::String(bytes) if backslash_strings && bytes.contains(&b'\\') => {
-                        output.push_str(&quote_string(bytes, true));
+                Cow::Owned(text(sql.render(|index, output| match &parameters[index] {
+                    BoundValue::String(bytes) => {
+                        push_string(output, bytes, backslash_strings);
                     }
-                    value => push_literal(output, value, false),
-                }))
+                    value => push_literal(output, value, None),
+                })))
             };
             self.client.simple(&query).await?;
             return self.read_pdo(query, owner, None).await;
@@ -302,8 +311,10 @@ impl Postgres {
         }
     }
 
-    pub fn quote(&self, bytes: &[u8]) -> String {
-        quote_string(bytes, self.backslash_strings())
+    pub fn quote(&self, bytes: &[u8]) -> Vec<u8> {
+        let mut quoted = Vec::with_capacity(bytes.len() + 2);
+        push_string(&mut quoted, bytes, self.backslash_strings());
+        quoted
     }
 
     pub fn backslash_strings(&self) -> bool {
@@ -336,11 +347,14 @@ fn affected(tag: &str) -> u64 {
         .unwrap_or_default()
 }
 
-fn quote_string(bytes: &[u8], backslash_strings: bool) -> String {
-    let quoted = quote(bytes, false);
-    if backslash_strings {
-        quoted.replace('\\', "\\\\")
+fn push_string(output: &mut Vec<u8>, bytes: &[u8], backslash_strings: bool) {
+    if backslash_strings && bytes.contains(&b'\\') {
+        let doubled: Vec<_> = bytes
+            .split_inclusive(|&byte| byte == b'\\')
+            .flat_map(|part| [part, &b"\\"[..usize::from(part.ends_with(b"\\"))]])
+            .collect();
+        push_quoted(output, &doubled.concat());
     } else {
-        quoted
+        push_quoted(output, bytes);
     }
 }

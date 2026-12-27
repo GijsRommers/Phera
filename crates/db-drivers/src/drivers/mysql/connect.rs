@@ -5,7 +5,7 @@ use std::time::Duration;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, OptsBuilder, Row};
 
-use super::{Mysql, configure, error, tls};
+use super::{Encoding, Mysql, configure, error, tls};
 use crate::dsn::Dsn;
 use crate::errors::DbError;
 
@@ -123,6 +123,7 @@ impl Mysql {
             session_dirty: false,
             reset_sql_with_db,
             reset_sql_keep_db,
+            encoding: Encoding::of(charset.as_deref().unwrap_or("utf8mb4")),
             charset,
             database,
             options: settings.clone(),
