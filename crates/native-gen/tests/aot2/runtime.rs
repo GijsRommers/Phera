@@ -1346,6 +1346,12 @@ impl Aot2Runtime for Machine<'_> {
     fn array_set(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res {
         self.write_dims(array, &[key], value)
     }
+    fn array_fill(&mut self, array: Aot2Val, position: usize, value: Aot2Val) -> Aot2Res {
+        let value = self.own(value);
+        let array = self.heap.separate(array);
+        self.heap.table_mut(array).entries[position].1 = value;
+        Aot2Res::new(array)
+    }
     fn write_dims(&mut self, base: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> Aot2Res {
         if self.refuses() || !self.storable(base, keys) {
             return Aot2Res::DECLINED;

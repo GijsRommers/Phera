@@ -230,6 +230,13 @@ impl Tables<'_> {
                 },
                 None => Instruction::LoadNull { dst },
             },
+            Old::PreparedArray(dst, constant) => match constants.get(constant) {
+                Some(value) => Instruction::LoadConst {
+                    dst,
+                    constant: self.constant(value),
+                },
+                None => Instruction::LoadNull { dst },
+            },
             Old::Move {
                 destination: dst,
                 source: src,
@@ -501,6 +508,15 @@ impl Tables<'_> {
             Old::ReturnReference(src) => Instruction::ReturnReference { src },
             Old::Return(src) => Instruction::Return { src },
             Old::Exit(src) => Instruction::Exit { src },
+            Old::ArrayFill {
+                array,
+                position,
+                value: src,
+            } => Instruction::ArrayFill {
+                array,
+                src,
+                position,
+            },
             Old::Array(dst, capacity) => Instruction::NewArray { dst, capacity },
             Old::ArrayPush {
                 array,

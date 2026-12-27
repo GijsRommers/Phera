@@ -24,6 +24,7 @@ use phera_extension_api::NativeError;
 use phera_value::Value;
 
 use crate::Vm;
+use crate::calls::array_literals::fill_step;
 use crate::calls::call_stack::CallStack;
 use crate::calls::frame::{Frame, Walked};
 use crate::calls::prepared_call::CallKind;
@@ -1036,6 +1037,15 @@ impl<'a> Machine<'a> {
                                             &mut slots.lent(),
                                         )
                                     }
+                                    Instruction::ArrayFill { array, .. } => {
+                                        match fill_step(array, stream, slots.lent(), ip) {
+                                            Some(next) => {
+                                                ip = next;
+                                                ScalarStep::Complete
+                                            }
+                                            None => ScalarStep::Fallback,
+                                        }
+                                    }
                                     _ => ScalarStep::Fallback,
                                 },
                                 complete => complete,
@@ -2004,6 +2014,7 @@ impl<'a> Machine<'a> {
             }
             Instruction::NewArray { .. }
             | Instruction::ArraySet { .. }
+            | Instruction::ArrayFill { .. }
             | Instruction::ArrayPush { .. } => {
                 self.work = *work;
                 let step = self.build_array::<GUARDED>(instruction, position, facts);

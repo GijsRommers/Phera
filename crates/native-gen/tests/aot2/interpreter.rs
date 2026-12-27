@@ -852,6 +852,16 @@ impl Machine<'_> {
                 let step = [Step::Index(key)];
                 self.write(frame, PathBase::Register(array), &step, Some(value))?;
             }
+            I::ArrayFill {
+                array,
+                src,
+                position,
+            } => {
+                let value = self.copy(frame, src);
+                let literal = self.heap.separate(frame.regs[array.index()]);
+                self.heap.table_mut(literal).entries[usize::from(position)].1 = value;
+                frame.regs[array.index()] = literal;
+            }
             I::IterStart { iter, src, .. } => {
                 let array = self.copy(frame, src);
                 assert!(array.is_array(), "the fixtures iterate over arrays");

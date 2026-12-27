@@ -51,6 +51,7 @@ const GENERICS: &[&str] = &[
     "peek_dim",
     "array_push",
     "array_set",
+    "array_fill",
     "write_dims",
 ];
 /// A call that stays in compiled code, against a frame of the interpreter.

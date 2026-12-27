@@ -139,6 +139,14 @@ impl Vm {
                     self.jump(target)?;
                 }
             }
+            Instruction::ArrayFill {
+                array,
+                src,
+                position,
+            } => {
+                let missing = self.warn_missing_operand(src).await?;
+                self.array_fill(array, position, (!missing).then_some(src))?;
+            }
             Instruction::ArraySet { array, key, src }
             | Instruction::ArraySetReference { array, key, src } => {
                 let mode = if matches!(instruction, Instruction::ArraySetReference { .. }) {

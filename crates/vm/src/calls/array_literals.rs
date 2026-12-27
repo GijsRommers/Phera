@@ -51,7 +51,7 @@ impl Source<'_> {
 /// The loads that no register shows yet: of the key and of the value.
 type Loads<'a> = [Option<(Reg, Source<'a>)>; 2];
 
-/// Runs `instruction`, a `NewArray`, `ArraySet` or `ArrayPush`, and what
+/// Runs `instruction`, a `NewArray`, `ArraySet`, `ArrayPush` or `ArrayFill`, and what
 /// follows it while that builds the same array, with the code of the running
 /// function and the constants of its file. Says where the loop goes on, `None`
 /// when nothing is done; `ip` is the next instruction.
@@ -90,8 +90,58 @@ pub(super) fn array_literal_step<const GUARDED: bool, const FIXED: bool>(
             let next = extend(array, held, (code, constants), slots, ip - 1);
             (next >= ip).then_some(next)
         }
+        Instruction::ArrayFill { array, .. } => fill_step(array, code, slots, ip),
         _ => None,
     }
+}
+
+/// Runs the `ArrayFill` before `ip` and those for the same array that follow
+/// it, and says where the loop goes on. `None`, with nothing done, for a
+/// variable that has no value or is a PHP reference.
+///
+/// ```php
+/// ['id' => $id, 'name' => trim($name), 'type' => 'text']
+/// // the constant ['id' => null, 'name' => null, 'type' => 'text'], and two
+/// // elements to fill in
+/// ```
+#[inline(never)]
+pub(super) fn fill_step<const FIXED: bool>(
+    register: Reg,
+    code: &[Instruction],
+    mut slots: Tail<'_, FIXED>,
+    ip: usize,
+) -> Option<usize> {
+    let mut held = slots
+        .slot_mut(register)?
+        .take_if(|value| value.is_array())?;
+    let mut at = ip - 1;
+    if let Value::Array(array) = &mut held {
+        let array = array.for_filling();
+        while let Some(&Instruction::ArrayFill {
+            array: target,
+            src,
+            position,
+        }) = code.get(at)
+        {
+            let Some(slot) = slots.slot_mut(src).filter(|_| target == register) else {
+                break;
+            };
+            // A temporary that is released right after gives its value away.
+            let moves = matches!(code.get(at + 1), Some(Instruction::Clear { reg }) if *reg == src);
+            let value = match slot {
+                None | Some(Value::Reference(_)) => break,
+                Some(_) if moves => slot.take(),
+                Some(value) => Some(duplicate(value)),
+            };
+            let Some(value) = value else { break };
+            array.fill(position.into(), value);
+            at += 1 + usize::from(moves);
+        }
+    }
+    if let Some(slot) = slots.slot_mut(register) {
+        std::mem::forget(slot.replace(held));
+    }
+    (at >= ip).then_some(at)
 }
 
 /// Runs the instructions from `at` on that add elements to `held`, an array

@@ -56,6 +56,7 @@ const HELPERS: &[Helper] = &[
     ("new_array", 80, &[]),
     ("array_push", 160, &["inc_ref"]),
     ("array_set", 240, &["inc_ref"]),
+    ("array_fill", 120, &["inc_ref"]),
     ("write_dims", 560, &["array_push", "array_set"]),
     ("unset_dims", 320, &[]),
     ("iter_start", 120, &["inc_ref"]),

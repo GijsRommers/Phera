@@ -488,6 +488,14 @@ pub enum Instruction {
         key: Reg,
         src: Reg,
     },
+    /// The element at this position gets the value of `src`, in an array that
+    /// a `LoadConst` just before gave its keys: `['id' => $id, 'type' => 1]`
+    /// is `['id' => null, 'type' => 1]` with one element filled in.
+    ArrayFill {
+        array: Reg,
+        src: Reg,
+        position: u16,
+    },
     /// `array[] = src`.
     ArrayPush {
         array: Reg,

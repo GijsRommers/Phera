@@ -134,7 +134,9 @@ pub fn visit(
         I::BinaryInt { dst, lhs, .. } => ops!(w [dst]; r [lhs]),
         I::Binary { dst, lhs, rhs, .. } => ops!(w [dst]; r [lhs, rhs]),
         I::Unary { dst, src, .. } | I::Cast { dst, src, .. } => ops!(w [dst]; r [src]),
-        I::ArrayPush { array, src } | I::ArraySpread { array, src } => {
+        I::ArrayPush { array, src }
+        | I::ArrayFill { array, src, .. }
+        | I::ArraySpread { array, src } => {
             ops!(w [array]; r [array, src])
         }
         I::ArrayPushReference { array, src } => ops!(w [array, src]; r [array, src]),

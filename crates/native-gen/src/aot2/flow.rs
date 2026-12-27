@@ -995,6 +995,7 @@ fn is_call_part(kind: Kind) -> bool {
                     | I::NewArray { .. }
                     | I::ArrayPush { .. }
                     | I::ArraySet { .. }
+                    | I::ArrayFill { .. }
                     | I::IssetLocal { .. }
                     | I::ArrayKeyExists { .. }
                     | I::InLiteralArray { .. }

@@ -191,6 +191,7 @@ fn starts_successor_block(inst: Instruction) -> bool {
         | Instruction::NewArray { .. }
         | Instruction::ArrayPush { .. }
         | Instruction::ArraySet { .. }
+        | Instruction::ArrayFill { .. }
         | Instruction::AppendLocal { .. }
         | Instruction::ArrayKeyExists { .. }
         | Instruction::BuiltinUnary { .. }

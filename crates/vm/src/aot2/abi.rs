@@ -668,6 +668,8 @@ pub trait Aot2Runtime: Aot2Finish {
     fn new_map(&mut self, entries: u32) -> Aot2Val;
     fn array_push(&mut self, array: Aot2Val, value: Aot2Val) -> Aot2Res;
     fn array_set(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res;
+    /// Gives the element at `position` of an array literal its value.
+    fn array_fill(&mut self, array: Aot2Val, position: usize, value: Aot2Val) -> Aot2Res;
     /// `$local[k1][k2] = $value`; an `UNDEF` key appends, an `UNDEF` or null
     /// base becomes an array. `value` may be `base` itself.
     fn write_dims(&mut self, base: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> Aot2Res;

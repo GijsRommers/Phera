@@ -171,6 +171,7 @@ schema! {
     Clone { dst: Reg @ 0/8, src: Reg @ 8/8, with: OptionalReg @ 16/9 }
     NewArray { dst: Reg @ 0/8, capacity: u16 @ 8/16 }
     ArraySet { src: Reg @ 0/8, array: Reg @ 8/8, key: Reg @ 16/8 }
+    ArrayFill { src: Reg @ 0/8, array: Reg @ 8/8, position: u16 @ 24/16 }
     ArrayPush { src: Reg @ 0/8, array: Reg @ 8/8 }
     ArrayKeyExists { dst: Reg @ 0/8, key: Reg @ 8/8, array: Reg @ 16/8 }
     InLiteralArray { dst: Reg @ 0/8, needle: Reg @ 8/8, strict: bool @ 16/1, haystack: ConstId @ 24/32 }

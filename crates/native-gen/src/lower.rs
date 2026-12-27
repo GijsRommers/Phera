@@ -1195,6 +1195,14 @@ impl<'a> Emitter<'a> {
                 "ctx.array_set({ip}, Reg({}), Reg({}), Reg({}))",
                 array.0, key.0, src.0
             )),
+            I::ArrayFill {
+                array,
+                src,
+                position,
+            } => self.plain(&format!(
+                "ctx.array_fill({ip}, Reg({}), Reg({}), {position})",
+                array.0, src.0
+            )),
             I::AppendLocal { local, src } => self.plain(&format!(
                 "ctx.append_local({ip}, Reg({}), Reg({}))",
                 local.0, src.0

@@ -426,6 +426,22 @@ impl Heap {
         self.write_dims(array, &[key], value)
     }
 
+    /// The element at `position` of an array literal gets its value.
+    pub(super) fn fill_element(
+        &mut self,
+        array: Aot2Val,
+        position: usize,
+        value: Aot2Val,
+    ) -> Aot2Res {
+        let value = self.export(value);
+        let Some(mut held) = self.detach_array(array) else {
+            return Aot2Res::DECLINED;
+        };
+        let filled = held.for_filling().fill(position, value);
+        debug_assert!(filled, "a literal has the elements that are filled in");
+        Aot2Res::new(self.attach_array(array, held))
+    }
+
     /// `$array[$key] = $value` with a string key, where nobody else has the
     /// array; `None` for anything else.
     #[inline]

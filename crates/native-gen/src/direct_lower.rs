@@ -518,6 +518,7 @@ pub(crate) fn analyze(
             // Arrays the form builds and writes in its own locals.
             I::NewArray { .. }
             | I::ArraySet { .. }
+            | I::ArrayFill { .. }
             | I::ArrayPush { .. }
             | I::AppendLocal { .. } => Edges::Next(vec![next]),
             I::AssignPath { path, .. } if local_index_path(function, path.index()).is_some() => {
@@ -2873,6 +2874,17 @@ impl Direct<'_> {
                 self.array_write(array, "array_set", &[key, src]);
             }
             I::ArrayPush { array, src } => self.array_write(array, "array_push", &[src]),
+            I::ArrayFill {
+                array,
+                src,
+                position,
+            } => {
+                let value = self.read(src);
+                let array = self.reg_mut(array);
+                self.line(&format!(
+                    "{{ direct::array_fill(&mut {array}, {value}, {position})?; }}"
+                ));
+            }
             I::AppendLocal { local, src } => self.array_write(local, "append", &[src]),
             I::AssignPath { path, src } => match local_index_path(self.function, path.index()) {
                 Some((local, key)) => self.array_write(local, "assign_index", &[key, src]),

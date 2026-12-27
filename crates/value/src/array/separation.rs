@@ -23,14 +23,22 @@ fn copied_capacity(length: usize) -> usize {
 
 impl Clone for PhpArray {
     fn clone(&self) -> Self {
+        self.copy_with_room(copied_capacity)
+    }
+}
+
+impl PhpArray {
+    /// A copy with room for as many entries as `room` makes of their number.
+    #[inline(always)]
+    fn copy_with_room(&self, room: impl Fn(usize) -> usize) -> Self {
         let storage = match &self.storage {
             Storage::List(values) => {
-                let mut copy = Vec::with_capacity(copied_capacity(values.len()));
+                let mut copy = Vec::with_capacity(room(values.len()));
                 copy.extend(values.iter().map(|value| self.copy_slot(value)));
                 Storage::List(copy)
             }
             Storage::Map(map) => {
-                let mut entries = super::recycle::entries(copied_capacity(map.entries.len()));
+                let mut entries = super::recycle::entries(room(map.entries.len()));
                 entries.extend(map.entries.iter().map(|entry| Entry {
                     key: entry.key.clone(),
                     value: self.copy_slot(&entry.value),
@@ -53,9 +61,36 @@ impl Clone for PhpArray {
         copy.charge_initial();
         copy
     }
-}
 
-impl PhpArray {
+    /// The array to fill in the elements of a literal in, with
+    /// [`PhpArray::fill`]. The first time that is a copy of the constant with
+    /// its keys, without room for more: few literals grow.
+    #[inline(always)]
+    pub fn for_filling(self: &mut Rc<Self>) -> &mut Self {
+        if Rc::get_mut(self).is_none() {
+            Self::copy_to_fill(self);
+        }
+        Rc::get_mut(self).expect("nothing else holds an array that was copied")
+    }
+
+    #[inline(never)]
+    fn copy_to_fill(array: &mut Rc<Self>) {
+        *array = Rc::new(array.copy_with_room(|length| length));
+    }
+
+    /// Gives the entry at `position`, which exists, another value. `false`
+    /// when there is no such entry.
+    #[inline(always)]
+    pub fn fill(&mut self, position: usize, value: Value) -> bool {
+        let slot = match &mut self.storage {
+            Storage::List(values) => values.get_mut(position),
+            Storage::Map(map) => map.entries.get_mut(position).map(|entry| &mut entry.value),
+        };
+        let Some(slot) = slot else { return false };
+        *slot = Some(value);
+        true
+    }
+
     /// `Rc::make_mut`, whose check that nothing else holds the array, true for
     /// nearly every one, is made inline.
     #[inline(always)]

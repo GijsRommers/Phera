@@ -736,6 +736,30 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         self.after_value_step(ip, step)
     }
 
+    /// `ArrayFill`: the element at `position` of the array literal gets the
+    /// value of `src`.
+    #[inline(never)]
+    pub fn array_fill(
+        &mut self,
+        ip: u32,
+        array: Reg,
+        src: Reg,
+        position: usize,
+    ) -> Result<(), CompiledExit> {
+        let value = match self.slot(src).as_deref() {
+            Some(Some(value)) => duplicate(&value.deref()),
+            _ => return self.general(ip),
+        };
+        let slot = self
+            .machine
+            .registers
+            .slot_mut_at(self.base + array.index());
+        match slot {
+            Some(Some(Value::Array(array))) if array.for_filling().fill(position, value) => Ok(()),
+            _ => self.general(ip),
+        }
+    }
+
     /// `AppendLocal`: `$list[] = $src` on a local array.
     #[inline(never)]
     pub fn append_local(&mut self, ip: u32, local: Reg, src: Reg) -> Result<(), CompiledExit> {

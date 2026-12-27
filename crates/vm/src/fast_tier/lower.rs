@@ -3858,6 +3858,7 @@ fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Reg)) {
         I::JumpIf { condition, .. } | I::JumpIfNot { condition, .. } => read(condition),
         I::JumpIfNull { value, .. } | I::JumpIfNotNull { value, .. } => read(value),
         I::ArrayPush { array, src }
+        | I::ArrayFill { array, src, .. }
         | I::ArrayPushReference { array, src }
         | I::ArraySpread { array, src } => {
             read(array);

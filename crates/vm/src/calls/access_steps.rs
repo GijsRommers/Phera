@@ -255,7 +255,7 @@ impl Machine<'_> {
         .unwrap_or_else(|| self.further_step::<GUARDED>(instruction, position))
     }
 
-    /// `NewArray`, and an `ArraySet` or `ArrayPush` on its own.
+    /// `NewArray`, `ArrayFill`, and an `ArraySet` or `ArrayPush` on its own.
     #[inline(never)]
     pub(super) fn build_array<const GUARDED: bool>(
         &mut self,

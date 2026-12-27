@@ -267,7 +267,9 @@ fn reads_only(instruction: &Instruction, register: Reg) -> bool {
             *source == register || *class == register
         }
         Instruction::Echo(value) => *value == register,
-        Instruction::ArrayPush { array, .. } => *array != register,
+        Instruction::ArrayPush { array, .. } | Instruction::ArrayFill { array, .. } => {
+            *array != register
+        }
         Instruction::Move {
             destination,
             source,

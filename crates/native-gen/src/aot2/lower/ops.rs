@@ -556,6 +556,16 @@ impl Body<'_> {
                 let call = format!("rt.array_set(r{}, {key}, {value})", array.index());
                 self.consume(state, array.index(), Slot::ARRAY, &call, &[a, b]);
             }
+            I::ArrayFill {
+                array,
+                src,
+                position,
+            } => {
+                self.defined(state, src.index());
+                let (value, boxes) = self.boxed(state, Operand::Reg(src.index()));
+                let call = format!("rt.array_fill(r{}, {position}, {value})", array.index());
+                self.consume(state, array.index(), Slot::ARRAY, &call, &[boxes]);
+            }
             I::IterStart { iter, src, .. } => {
                 self.defined(state, src.index());
                 if !state[src.index()].may_be(SoundMask::ARRAY) {

@@ -1108,6 +1108,10 @@ impl Aot2Runtime for Vm {
     fn array_set(&mut self, array: Aot2Val, key: Aot2Val, value: Aot2Val) -> Aot2Res {
         self.request_heap_mut().set_element(array, key, value)
     }
+    #[inline]
+    fn array_fill(&mut self, array: Aot2Val, position: usize, value: Aot2Val) -> Aot2Res {
+        self.request_heap_mut().fill_element(array, position, value)
+    }
     fn write_dims(&mut self, base: Aot2Val, keys: &[Aot2Val], value: Aot2Val) -> Aot2Res {
         self.request_heap_mut().write_dims(base, keys, value)
     }

@@ -1541,6 +1541,22 @@ pub fn array_set(array: &mut Option<Value>, key: &Value, value: &Value) -> Optio
     Some(())
 }
 
+/// `ArrayFill` of an array literal under construction: `['id' => $value]`,
+/// where the key stands at `position`.
+#[inline(never)]
+pub fn array_fill(array: &mut Option<Value>, value: &Value, position: usize) -> Option<()> {
+    if value.is_reference() {
+        return None;
+    }
+    let Some(Value::Array(target)) = array else {
+        return None;
+    };
+    target
+        .for_filling()
+        .fill(position, value.clone())
+        .then_some(())
+}
+
 /// `ArrayPush` of an array literal under construction: `[$value]`.
 #[inline(never)]
 pub fn array_push(array: &mut Option<Value>, value: &Value) -> Option<()> {

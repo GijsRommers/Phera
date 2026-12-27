@@ -88,6 +88,24 @@ impl Vm {
         self.store_array_element(register, Some(key), value, mode)
     }
 
+    /// `ArrayFill`: the element at `position` of the literal in `register`
+    /// gets the value of `source`, or stays null without one.
+    pub(crate) fn array_fill(
+        &mut self,
+        register: Reg,
+        position: u16,
+        source: Option<Reg>,
+    ) -> Result<(), NativeError> {
+        let value = source.map_or(Value::Null, |source| self.get(source));
+        let Some(Some(Value::Array(array))) = self.current_slot_mut(register) else {
+            return Err(internal_error!("array"));
+        };
+        if !array.for_filling().fill(position.into(), value) {
+            return Err(internal_error!("array element"));
+        }
+        Ok(())
+    }
+
     /// Detach the array register before mutation so a temporary owner does not force COW.
     fn store_array_element(
         &mut self,

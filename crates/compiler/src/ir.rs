@@ -389,6 +389,15 @@ pub enum Instruction {
     Suppress(bool),
     /// Begin an array literal with a capacity hint; emits NewArray.
     Array(Reg, u16),
+    /// Begin an array literal from a constant that has all its keys, and null
+    /// for each element that `ArrayFill` gives a value; emits LoadConst.
+    PreparedArray(Reg, usize),
+    /// Fill in the element at a position; emits ArrayFill.
+    ArrayFill {
+        array: Reg,
+        position: u16,
+        value: Reg,
+    },
     /// Insert, append, reference-bind, or unpack an array entry.
     ArrayPush {
         array: Reg,
