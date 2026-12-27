@@ -308,7 +308,9 @@ impl Lease {
     pub async fn close_stream(&self, owner: Arc<()>) -> Result<(), DbError> {
         self.run(async |driver| {
             match driver {
-                Driver::Mysql(mysql) => mysql.close_stream(&owner).await,
+                Driver::Mysql(mysql) => {
+                    let _ = mysql.close_stream(&owner).await;
+                }
                 Driver::Postgres(postgres) => postgres.close_lazy(&owner).await?,
                 Driver::Sqlite(_) => {}
             }

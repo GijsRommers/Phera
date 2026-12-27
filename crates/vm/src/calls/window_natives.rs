@@ -169,7 +169,7 @@ impl Natives<'_> {
         {
             return Called::Answer(value);
         }
-        if !link.accepts(values) {
+        if !link.accepts(values) && !link.accepts_objects(self.registry, values) {
             return Called::Declined;
         }
         let body = match link.lean {

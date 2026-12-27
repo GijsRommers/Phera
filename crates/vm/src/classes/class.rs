@@ -263,7 +263,8 @@ impl Class {
 
     /// Name-based fallback for class handles that have no request class table.
     pub(crate) fn is_a(&self, name: &str) -> bool {
-        if self.name.eq_ignore_ascii_case(name) {
+        // Native code names a class as it is declared.
+        if self.name == name || self.name.eq_ignore_ascii_case(name) {
             return true;
         }
         if name.bytes().any(|byte| byte.is_ascii_uppercase()) {

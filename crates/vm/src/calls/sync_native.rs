@@ -16,7 +16,7 @@ use super::call_state::CallTarget;
 use super::callback_binding::ArgumentBinding;
 use super::execution_loop::BatchExit;
 use super::native_loop_starts::LoopBuiltin;
-use super::native_signature::{exact_types, native_type, takes_as_it_is};
+use super::native_signature::{exact_types, native_type, takes_as_it_is, takes_object};
 use super::pending::LinkedFunction;
 use super::prepared_call::PreparedCall;
 use crate::Vm;
@@ -180,9 +180,8 @@ pub(crate) struct NativeLink {
     masks: [TypeMask; 4],
     /// Bit `n` for a call with `n` arguments, at most four.
     counts: u8,
-    /// Whether the interpreter loops can run the function without the VM,
-    /// at least for some arguments: any other call goes to the VM untried.
-    in_place: bool,
+    /// [`Self::IN_PLACE`] and [`Self::CLASSES`].
+    traits: u8,
     /// The low four bits mark parameters passed by reference. Higher bits
     /// describe dispatch so the link including its handler fits in 32 bytes.
     flags: u8,
@@ -216,6 +215,12 @@ impl LeanBody {
 }
 
 impl NativeLink {
+    /// The interpreter loops can run the function without the VM, at least
+    /// for some arguments: any other call goes to the VM untried.
+    const IN_PLACE: u8 = 1;
+    /// A parameter takes objects of a class, which `masks` does not tell.
+    const CLASSES: u8 = 1 << 1;
+
     const SELECT: u8 = 1 << 4;
     const OBJECT_HANDLER: u8 = 1 << 5;
     // Two spare bits hold the longest exact (string, int, int) prefix.
@@ -246,7 +251,7 @@ impl NativeLink {
             id,
             masks: [TypeMask(0); 4],
             counts: (2 << max) - (1 << min),
-            in_place: false,
+            traits: 0,
             flags: 0,
             lean: None,
             pure: None,
@@ -286,7 +291,13 @@ impl NativeLink {
         let pure = PureNative::for_name(entry.name);
         let mut in_place = pure.is_some();
         let lean = match entry.handler {
-            NativeFn::Sync(_) => None,
+            NativeFn::Sync(_) => {
+                in_place |= matches!(
+                    registry.sync_selector(entry.name),
+                    Some(Selector::Quiet(..))
+                );
+                None
+            }
             NativeFn::Lean(body) => {
                 in_place = true;
                 Some(LeanBody::of(registry, entry.id, body))
@@ -299,6 +310,8 @@ impl NativeLink {
                 None
             }
         };
+        let classes =
+            (entry.params.iter()).any(|parameter| matches!(parameter.ty, ParamType::Class(_)));
         if registry.object_handler(entry.name).is_some() {
             flags |= Self::OBJECT_HANDLER;
         }
@@ -343,7 +356,7 @@ impl NativeLink {
             id: entry.id,
             masks,
             counts,
-            in_place,
+            traits: (in_place as u8 * Self::IN_PLACE) | (classes as u8 * Self::CLASSES),
             flags,
             lean,
             pure,
@@ -353,7 +366,7 @@ impl NativeLink {
     /// Whether the interpreter loops may try a call with `count` arguments.
     #[inline(always)]
     pub(crate) fn runs_in_place(&self, count: usize) -> bool {
-        self.in_place && self.takes(count)
+        self.traits & Self::IN_PLACE != 0 && self.takes(count)
     }
 
     /// Whether `count` arguments are in the range this link takes.
@@ -406,20 +419,30 @@ impl NativeLink {
     }
 
     /// [`NativeLink::accepts`] with an object of the class that a parameter
-    /// names, `mysqli_num_rows($result)`. The masks have no classes, so the
-    /// interpreter loops leave these calls to the VM.
+    /// names, `mysqli_num_rows($result)`.
     #[inline(never)]
-    fn accepts_objects(
+    pub(crate) fn accepts_objects(
         &self,
         registry: &phera_extension_api::Registry,
         values: &[Option<Value>],
     ) -> bool {
-        values
-            .iter()
-            .any(|value| matches!(value, Some(Value::Object(_))))
-            && registry
-                .function_at(self.id)
-                .is_some_and(|entry| accepts_lean_window(registry, *entry, values))
+        if self.traits & Self::CLASSES == 0 || self.flags & Self::OBJECT_HANDLER != 0 {
+            return false;
+        }
+        let Some(entry) = registry.function_at(self.id) else {
+            return false;
+        };
+        // An array in a variable, or one of several classes in a row, needs
+        // the declared parameters.
+        values.iter().enumerate().all(|(index, slot)| {
+            slot.as_ref().is_some_and(|value| {
+                self.masks[index].intersects(native_type(value))
+                    || entry
+                        .params
+                        .get(index)
+                        .is_some_and(|parameter| takes_object(parameter, value))
+            })
+        }) || accepts_lean_window(registry, *entry, values)
     }
 
     /// The synchronous body for these arguments, and the function's name.

@@ -319,6 +319,28 @@ impl Client {
         Ok(None)
     }
 
+    /// Gives the next row to `each` if all of it is here. Anything else stays
+    /// for [`Client::rows`]: the end, an error, or half of a row.
+    #[inline]
+    pub(in super::super) fn row_that_arrived(
+        &mut self,
+        each: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> bool {
+        if matches!(self.transport.peek(), None | Some(END | ERROR)) {
+            return false;
+        }
+        let Ok(Some(packet)) = self.transport.ready() else {
+            return false;
+        };
+        match each(self.transport.content(packet)) {
+            Ok(()) => true,
+            Err(cause) => {
+                self.broken(cause);
+                false
+            }
+        }
+    }
+
     /// Reads all that is left of the command. An error of a later statement
     /// is the error of the command.
     pub(in super::super) async fn finish(&mut self) -> Result<(), DbError> {

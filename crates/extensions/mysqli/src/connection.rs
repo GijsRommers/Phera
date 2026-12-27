@@ -167,6 +167,13 @@ pub async fn lease(
     }
 }
 
+/// Makes this the last error of a connection that is still there.
+pub fn remember(connection: &std::rc::Weak<RefCell<Connection>>, error: DbError) {
+    if let Some(connection) = connection.upgrade() {
+        connection.borrow_mut().error = Some(error);
+    }
+}
+
 pub async fn run<T, F>(lease: &Lease, operation: F) -> Result<T, DbError>
 where
     F: for<'a> FnOnce(&'a mut Mysql) -> Operation<'a, Result<T, DbError>>,
