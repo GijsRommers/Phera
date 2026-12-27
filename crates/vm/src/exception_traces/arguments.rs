@@ -31,18 +31,25 @@ impl Vm {
             && !frame.frame.keeps_arguments()
             && frame.function().argument_layout != phera_bytecode::ArgumentLayout::Variadic
         {
-            // The parameters that were passed are all there is.
-            let count = frame.supplied_arguments();
-            return self
-                .registers
-                .window(frame.base(), count.min(frame.function().parameters.len()))
-                .iter()
-                .map(|slot| {
-                    let value =
-                        Option::as_ref(&slot).map_or(Value::Null, |value| value.deref().clone());
-                    (None, value, false)
-                })
-                .collect();
+            // The ordinary positional window already has its final size.
+            // Fill the inline case without a growable iterator or a heap buffer.
+            let count = frame
+                .supplied_arguments()
+                .min(frame.function().parameters.len());
+            let slots = self.registers.values(frame.base(), count);
+            let capture = |slot: &Option<Value>| {
+                let value = match slot {
+                    None => Value::Null,
+                    Some(value @ Value::Reference(_)) => value.deref().clone(),
+                    Some(value) => value.duplicate(),
+                };
+                (None, value, false)
+            };
+            return match slots.as_slice() {
+                [] => TraceArguments::new(),
+                [one] => TraceArguments::from_buf([capture(one)]),
+                many => many.iter().map(capture).collect(),
+            };
         }
         let parameter_count =
             if frame.function().argument_layout == phera_bytecode::ArgumentLayout::Variadic {
