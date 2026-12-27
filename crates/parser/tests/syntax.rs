@@ -840,6 +840,8 @@ fn literals() {
         "(float 295147905179352830000)"
     );
     assert_eq!(sexp_expr(&expr("1.5")), "(float 1.5)");
+    assert_eq!(expr("1_2.3_4e1_0").kind, expr("12.34e10").kind);
+    assert_eq!(expr("0_7_7").kind, expr("077").kind);
     assert_eq!(sexp_expr(&expr(".5")), "(float 0.5)");
     assert_eq!(sexp_expr(&expr("5.")), "(float 5)");
     assert_eq!(sexp_expr(&expr("1e3")), "(float 1000)");

@@ -24,7 +24,9 @@ impl Parser<'_> {
         let text = self.bytes_of(&token);
 
         let (quote, body) = split_quoted(text);
-        let bytes = if quote == b'\'' {
+        let bytes = if !body.contains(&b'\\') {
+            body.to_vec()
+        } else if quote == b'\'' {
             decode_single_quoted(body)
         } else {
             decode_double_quoted(body, Some(b'"'), token.span)?

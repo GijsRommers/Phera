@@ -7,6 +7,8 @@
 
 mod assignment;
 
+use std::borrow::Cow;
+
 use phera_ast::{
     Argument, Arguments, ArrayItem, ArrowFunction, Attribute, BinaryOperator, CastKind, Closure,
     ClosureUse, Expression, ExpressionKind, IncludeKind, ListSyntax, ListTarget, Literal,
@@ -631,15 +633,18 @@ impl Parser<'_> {
         let expression = match kind {
             TokenKind::Integer => {
                 let token = self.bump()?;
-                let text = self.text_of(&token).to_string();
                 Expression {
-                    kind: ExpressionKind::Literal(parse_int_literal(&text, token.span)?),
+                    kind: ExpressionKind::Literal(parse_int_literal(
+                        &self.text_of(&token),
+                        token.span,
+                    )?),
                     span: token.span,
                 }
             }
             TokenKind::Float => {
                 let token = self.bump()?;
-                let text: String = self.text_of(&token).chars().filter(|&c| c != '_').collect();
+                let raw = self.text_of(&token);
+                let text = without_separators(&raw);
                 let value = text.parse::<f64>().map_err(|_| {
                     ParseError::new(format!("invalid numeric literal \"{text}\""), token.span)
                 })?;
@@ -1668,11 +1673,20 @@ fn hex_digit_value(byte: u8) -> u8 {
     }
 }
 
+/// Most numeric tokens can be parsed straight from the source.
+fn without_separators(text: &str) -> Cow<'_, str> {
+    if text.contains('_') {
+        Cow::Owned(text.replace('_', ""))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// Parses an integer literal token's text: decimal, hex, octal (`0o` or
 /// leading zero) or binary, with `_` separators. Values that do not fit in
 /// `i64` become floats, as in PHP.
 fn parse_int_literal(text: &str, span: Span) -> Result<Literal, ParseError> {
-    let cleaned: String = text.chars().filter(|&c| c != '_').collect();
+    let cleaned = without_separators(text);
     let bytes = cleaned.as_bytes();
 
     let (radix, digits): (u32, &str) = if bytes.len() >= 2 && bytes[0] == b'0' {
@@ -1680,11 +1694,11 @@ fn parse_int_literal(text: &str, span: Span) -> Result<Literal, ParseError> {
             b'x' | b'X' => (16, &cleaned[2..]),
             b'o' | b'O' => (8, &cleaned[2..]),
             b'b' | b'B' => (2, &cleaned[2..]),
-            b'0'..=b'9' => (8, cleaned.as_str()),
-            _ => (10, cleaned.as_str()),
+            b'0'..=b'9' => (8, cleaned.as_ref()),
+            _ => (10, cleaned.as_ref()),
         }
     } else {
-        (10, cleaned.as_str())
+        (10, cleaned.as_ref())
     };
 
     match u128::from_str_radix(digits, radix) {
