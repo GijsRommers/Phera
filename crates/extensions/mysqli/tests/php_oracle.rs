@@ -191,6 +191,41 @@ const CALLS: &[(&str, &str)] = &[
     ("default-report", "(new mysqli_driver())->report_mode"),
     ("host-info", "mysqli_get_host_info($db)"),
     ("charset", "$db->character_set_name()"),
+    ("charset-object", "(array) $db->get_charset()"),
+    (
+        "charset-of-the-greeting",
+        "(function () {
+            $db = new mysqli('127.0.0.1', 'phera', 'phera', 'mysqli_ext', 33069);
+            return [$db->character_set_name(), (array) $db->get_charset()];
+        })()",
+    ),
+    (
+        "every-charset",
+        "(function () use ($db) {
+            $all = [];
+            foreach (['big5', 'dec8', 'cp850', 'hp8', 'koi8r', 'latin1', 'latin2', 'swe7', 'ascii', 'ujis', 'sjis', 'hebrew',
+                'filename', 'tis620', 'euckr', 'koi8u', 'gb2312', 'greek', 'cp1250', 'gbk', 'latin5', 'armscii8', 'utf8', 'UTF8',
+                'utf8mb3', 'ucs2', 'cp866', 'keybcs2', 'macce', 'macroman', 'cp852', 'latin7', 'cp1256', 'cp1257', 'binary',
+                'eucjpms', 'cp1251', 'utf16', 'utf16le', 'geostd8', 'cp932', 'gb18030', 'utf32', 'none', '', 'a b', 'utf8mb4'] as $name) {
+                try {
+                    $set = $db->set_charset($name);
+                } catch (mysqli_sql_exception $e) {
+                    $set = [$e->getCode(), $e->getSqlState(), $e->getMessage()];
+                }
+                $all[$name] = [$set, $db->errno, $db->error, $db->character_set_name(), (array) mysqli_get_charset($db)];
+            }
+            return $all;
+        })()",
+    ),
+    (
+        "charset-after-set-names",
+        "(function () use ($db) {
+            $db->query('SET NAMES latin1');
+            $charset = $db->get_charset();
+            $db->query('SET NAMES utf8mb4');
+            return [$charset->charset, $db->character_set_name()];
+        })()",
+    ),
     ("sqlstate", "mysqli_sqlstate($db)"),
     ("error-list", "$db->error_list"),
     ("procedural-column", "mysqli_fetch_column(rows($db), 1)"),

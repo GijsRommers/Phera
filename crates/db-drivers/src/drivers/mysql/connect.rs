@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::net::{TcpStream, UnixStream};
 
 use super::wire::{Account, Client, Login, log_in};
-use super::{Encoding, Mysql, charsets};
+use super::{Charset, Encoding, Mysql};
 use crate::connect_options::MysqlOptions;
 use crate::drivers::socket::{self, Socket};
 use crate::dsn::Dsn;
@@ -59,9 +59,9 @@ async fn open(dsn: &Dsn) -> Result<Box<dyn Socket>, DbError> {
 
 /// The statements that give a session after `COM_RESET_CONNECTION` what a new
 /// one has.
-fn after_reset(charset: Option<&str>, options: &MysqlOptions) -> Vec<String> {
+fn after_reset(charset: Option<Charset>, options: &MysqlOptions) -> Vec<String> {
     let mut statements = Vec::new();
-    statements.extend(charset.and_then(charsets::set_names));
+    statements.extend(charset.map(|charset| charset.set_names()));
     if options.ignore_space {
         statements.push(
             "SET sql_mode = CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'IGNORE_SPACE')".to_owned(),
@@ -87,12 +87,11 @@ async fn configure(client: &mut Client, options: &MysqlOptions) -> Result<(), Db
 impl Mysql {
     pub async fn connect(dsn: &Dsn, user: &str, password: &str) -> Result<Self, DbError> {
         let options = &dsn.options.mysql;
-        let charset = dsn.fields.get("charset").cloned();
         // PHP knows the names of the character sets itself.
-        let number = match &charset {
+        let asked = match dsn.fields.get("charset") {
             Some(name) => {
-                let number = charsets::number(name);
-                Some(number.ok_or_else(|| failure(2019, "Unknown character set"))?)
+                let charset = Charset::named(name);
+                Some(charset.ok_or_else(|| failure(2019, "Unknown character set"))?)
             }
             None => None,
         };
@@ -105,7 +104,7 @@ impl Mysql {
                 },
                 host: dsn.get("host", "localhost"),
                 options,
-                charset: number,
+                charset: asked.map(|charset| charset.number.into()),
                 private: dsn.fields.contains_key("unix_socket"),
             };
             log_in(open(dsn).await?, login).await.map_err(|error| {
@@ -122,9 +121,12 @@ impl Mysql {
                 .map_err(|_| failure(2002, "Connection timed out"))??
         };
         configure(&mut client, options).await?;
-        let name = charset.as_deref().or(charsets::name(client.charset()));
+        let greeted = || Charset::numbered(u8::try_from(client.charset()).ok()?);
+        let charset = asked.or_else(greeted);
         Ok(Self {
-            encoding: name.map(Encoding::of).unwrap_or_default(),
+            encoding: charset
+                .map(|charset| Encoding::of(charset.name()))
+                .unwrap_or_default(),
             version: client.version().to_owned(),
             client: Box::new(client),
             active: None,
@@ -133,7 +135,7 @@ impl Mysql {
             pending_exec_rows: false,
             db_changed: false,
             session_dirty: false,
-            after_reset: after_reset(charset.as_deref(), options),
+            after_reset: after_reset(asked, options),
             charset,
             database: dsn.get("dbname", "").to_owned(),
             options: options.clone(),

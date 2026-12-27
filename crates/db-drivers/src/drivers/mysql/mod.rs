@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 mod charsets;
+pub use charsets::Charset;
 pub mod columns;
 mod connect;
 mod escape;
@@ -58,7 +59,7 @@ pub struct Mysql {
     session_dirty: bool,
     /// What gives a session that was reset its options again.
     after_reset: Vec<String>,
-    charset: Option<String>,
+    charset: Option<Charset>,
     encoding: Encoding,
     database: String,
     options: MysqlOptions,
