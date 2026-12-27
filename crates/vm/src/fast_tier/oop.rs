@@ -14,13 +14,17 @@ use phera_bytecode::{
 use phera_value::{Object, Properties, SlotRead, Value};
 
 use crate::calls::call_stack::CallStack;
+use crate::calls::method_steps::{self, MethodStep};
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
 use crate::calls::registers::Registers;
+use crate::calls::step_operands::{self, Operand};
 use crate::classes::class::ClassOrigin;
 use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
-use crate::fast_tier::stack::{Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags};
+use crate::fast_tier::stack::{
+    Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags, WINDOW,
+};
 use crate::fast_tier::{
     FastEntry, FastFunction, FastOp, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL,
     TAG_UNINIT,
@@ -533,7 +537,7 @@ pub(crate) fn assign_prop_other_fast<const DUE: bool>(
     heap: &[Option<Value>],
     consts: &[Value],
 ) -> bool {
-    let mut value = match tag {
+    let value = match tag {
         TAG_INT => Value::Int(bit as i64),
         TAG_FLOAT => Value::Float(f64::from_bits(bit)),
         TAG_NULL => Value::Null,
@@ -548,6 +552,19 @@ pub(crate) fn assign_prop_other_fast<const DUE: bool>(
         },
         _ => return false,
     };
+    assign_value_fast::<DUE>(classes, object, cached, value)
+}
+
+/// Writes `value` into the declared property of `object` that `cached`, a
+/// writable site, stands for. Answers `false`, with nothing changed, when that
+/// takes a conversion, an error or (with `DUE`) PHP code for the old value.
+#[inline(always)]
+pub(crate) fn assign_value_fast<const DUE: bool>(
+    classes: &ClassTable,
+    object: &Object,
+    cached: PropSite,
+    mut value: Value,
+) -> bool {
     if (cached.scope_flags & PropSite::PROP_UNTYPED) == 0 {
         let own = crate::types::own_type(&value);
         if !cached.type_mask.intersects(own) {
@@ -848,7 +865,9 @@ pub(crate) fn resolve_method_site_fast(
                                 plan: crate::unit_caches::ForwardedMethod::Integers(_),
                                 ..
                             }
-                            | MethodExpression::IntegerProperty { .. }),
+                            | MethodExpression::Step(_)
+                            | MethodExpression::IntegerStep(_)
+                            | MethodExpression::PropertyStep(_)),
                         ) = MethodExpression::resolve(code, classes, callee_fn, site, class)
                         {
                             SiteOutcome::Expression {
@@ -1188,57 +1207,258 @@ pub(crate) fn integer_method<const DUE: bool>(
     function: FunctionIndex,
     expression: MethodExpression,
 ) -> bool {
-    let dst = op.a as usize;
-    let receiver = op.b as usize;
-    let index = window.v[receiver] as usize;
+    let index = window.v[op.b as usize] as usize;
     if classes.has_lazy_objects
         && matches!(window.heap.get(index), Some(Some(Value::Object(obj))) if obj.lazy().is_some())
     {
         return false;
     }
-    let value = match expression {
-        MethodExpression::Integers(plan)
-        | MethodExpression::Forward {
+    if let MethodExpression::PropertyStep(step) = expression
+        && let Some(Some(Value::Object(object))) = window.heap.get(index)
+        && let Some(value) = step.of_property(object)
+    {
+        let written = window.write_scalar(op.a as usize, TAG_INT, value as u64);
+        if written {
+            give_up_receiver(classes, &mut window, op);
+        }
+        return written;
+    }
+    // `function`, or the one it only calls, computes with the arguments.
+    let plan = match expression {
+        MethodExpression::Integers(plan) => Some((function, plan)),
+        MethodExpression::Forward {
+            target,
             plan: crate::unit_caches::ForwardedMethod::Integers(plan),
-            ..
-        } => {
-            let function = match expression {
-                MethodExpression::Forward { target, .. } => target,
-                _ => function,
-            };
-            let site = &caller.method_sites[op.imm as usize];
-            let Some(args) = caller.site_args.get(site.argument_range()) else {
-                return false;
-            };
-            plan.evaluate(code.facts(function).instructions.as_ref(), args, |r| {
-                (window.t[r] == TAG_INT).then_some(window.v[r] as i64)
-            })
-        }
-        MethodExpression::IntegerProperty { slot, op, rhs } => {
-            let Some(Value::Object(obj)) = window.heap[index].as_ref() else {
-                return false;
-            };
-            let SlotRead::Int(n) = obj.read_slot_fast(usize::from(slot)) else {
-                return false;
-            };
-            crate::fast::integer_arithmetic(op, n, i64::from(rhs))
-        }
+        } => Some((target, plan)),
         _ => None,
     };
-    let Some(value) = value else {
+    if let Some((function, plan)) = plan {
+        let site = &caller.method_sites[op.imm as usize];
+        let Some(args) = caller.site_args.get(site.argument_range()) else {
+            return false;
+        };
+        let value = plan.evaluate(code.facts(function).instructions.as_ref(), args, |r| {
+            (window.t[r] == TAG_INT).then_some(window.v[r] as i64)
+        });
+        let Some(value) = value else {
+            return false;
+        };
+        let written = window.write_scalar(op.a as usize, TAG_INT, value as u64);
+        if written {
+            give_up_receiver(classes, &mut window, op);
+        }
+        return written;
+    }
+    let known = (code, classes);
+    match expression {
+        MethodExpression::IntegerStep(step) | MethodExpression::PropertyStep(step) => {
+            integer_step(known, caller, op, window, function, step)
+        }
+        MethodExpression::Step(step) => any_step(known, caller, op, window, function, step),
+        _ => false,
+    }
+}
+
+/// A step that most often meets nothing but integers.
+#[inline(never)]
+fn integer_step<const DUE: bool>(
+    (code, classes): (&CodeTable, &mut ClassTable),
+    caller: &FrameOop<'_>,
+    op: FastOp,
+    mut window: Window<'_, DUE>,
+    function: FunctionIndex,
+    step: MethodStep,
+) -> bool {
+    let integers = IntegersOnly(step);
+    if call_in_place((code, classes), caller, op, &mut window, function, integers) {
+        return true;
+    }
+    let called = any_step((code, classes), caller, op, window, function, step);
+    if called && let Some(record) = caller.site_records.get(op.imm as usize) {
+        method_steps::takes_more_than_integers(record, function);
+    }
+    called
+}
+
+#[inline(never)]
+fn any_step<const DUE: bool>(
+    (code, classes): (&CodeTable, &mut ClassTable),
+    caller: &FrameOop<'_>,
+    op: FastOp,
+    mut window: Window<'_, DUE>,
+    function: FunctionIndex,
+    step: MethodStep,
+) -> bool {
+    call_in_place((code, classes), caller, op, &mut window, function, step)
+}
+
+/// The arguments of a call without a frame, in the caller's registers.
+struct Lent<'v> {
+    sites: &'v [SiteArgument],
+    tags: &'v Tags,
+    bits: &'v Bits,
+    heap: &'v [Option<Value>],
+    consts: &'v [Value],
+}
+
+impl<'v> Lent<'v> {
+    #[inline(always)]
+    fn get(&self, index: usize) -> Operand<'v> {
+        let Some(site) = self.sites.get(index) else {
+            return Operand::Unset;
+        };
+        let register = site.register().index() & (WINDOW - 1);
+        let bits = self.bits[register];
+        let held = match self.tags[register] {
+            TAG_INT => return Operand::Int(bits as i64),
+            TAG_FLOAT => return Operand::Float(f64::from_bits(bits)),
+            TAG_BOOL => return Operand::Bool(bits != 0),
+            TAG_NULL => return Operand::Null,
+            TAG_CONST => self.consts.get(bits as usize),
+            TAG_HEAP => self.heap.get(bits as usize).and_then(Option::as_ref),
+            _ => None,
+        };
+        held.map_or(Operand::Unset, Operand::of)
+    }
+}
+
+/// A way to run a method without a frame.
+trait InPlace {
+    /// Calls `function` on `object`. `None`, with nothing changed, when that
+    /// needs a frame.
+    fn run<'v>(
+        self,
+        known: (&'v CodeTable, &'v ClassTable),
+        function: FunctionIndex,
+        object: &Object,
+        arguments: &Lent<'v>,
+    ) -> Option<Operand<'v>>;
+}
+
+impl InPlace for MethodStep {
+    #[inline(always)]
+    fn run<'v>(
+        self,
+        known: (&'v CodeTable, &'v ClassTable),
+        function: FunctionIndex,
+        object: &Object,
+        arguments: &Lent<'v>,
+    ) -> Option<Operand<'v>> {
+        self.run(known, function, object, |index| arguments.get(index))
+    }
+}
+
+/// A step on nothing but integers.
+struct IntegersOnly(MethodStep);
+
+impl InPlace for IntegersOnly {
+    #[inline(always)]
+    fn run<'v>(
+        self,
+        _: (&'v CodeTable, &'v ClassTable),
+        _: FunctionIndex,
+        object: &Object,
+        arguments: &Lent<'v>,
+    ) -> Option<Operand<'v>> {
+        self.0.integers(object, |index| arguments.get(index))
+    }
+}
+
+/// Does the call `op` of `function` in the way of `body`. Answers `false`,
+/// with nothing changed, when that way needs a frame.
+#[inline(always)]
+fn call_in_place<const DUE: bool>(
+    (code, classes): (&CodeTable, &mut ClassTable),
+    caller: &FrameOop<'_>,
+    op: FastOp,
+    window: &mut Window<'_, DUE>,
+    function: FunctionIndex,
+    body: impl InPlace,
+) -> bool {
+    let dst = op.a as usize;
+    let receiver = op.b as usize;
+    let index = window.v[receiver] as usize;
+    // The method may have written its property when the answer comes.
+    if window.is_kept(dst) {
+        return false;
+    }
+    let Some(Some(Value::Object(object))) = window.heap.get(index) else {
         return false;
     };
-    if !window.write_scalar(dst, TAG_INT, value as u64) {
+    let site = &caller.method_sites[op.imm as usize];
+    let Some(sites) = caller.site_args.get(site.argument_range()) else {
+        return false;
+    };
+    let arguments = Lent {
+        sites,
+        tags: &*window.t,
+        bits: &*window.v,
+        heap: window.heap,
+        consts: caller.consts,
+    };
+    let taken = op.c & 1 != 0;
+    let (tag, bits) = match InPlace::run(body, (code, &*classes), function, object, &arguments) {
+        Some(Operand::Int(integer)) => (TAG_INT, integer as u64),
+        Some(Operand::Null) => (TAG_NULL, 0),
+        Some(Operand::Bool(flag)) => (TAG_BOOL, u64::from(flag)),
+        Some(Operand::Float(float)) => (TAG_FLOAT, float.to_bits()),
+        Some(Operand::Value(value)) => {
+            let value = crate::fast::duplicate(value);
+            return window.write_heap(dst, value) && {
+                give_up_receiver(classes, window, op);
+                true
+            };
+        }
+        Some(Operand::Property(slot)) => {
+            let Some(value) = step_operands::property(code, function, object, slot) else {
+                return false;
+            };
+            return window.write_heap(dst, value) && {
+                give_up_receiver(classes, window, op);
+                true
+            };
+        }
+        // The receiver itself goes to where the answer has to be.
+        Some(Operand::This) if taken => {
+            if receiver != dst {
+                window.write_scalar(dst, TAG_NULL, 0);
+                window.t[dst] = TAG_HEAP;
+                window.v[dst] = index as u64;
+                window.t[receiver] = TAG_UNINIT;
+                *window.has_heap = true;
+            }
+            return true;
+        }
+        Some(Operand::This) => {
+            let object = Value::Object(Rc::clone(object));
+            return window.write_heap(dst, object);
+        }
+        Some(Operand::Unset) | None => return false,
+    };
+    if !window.write_scalar(dst, tag, bits) {
         return false;
     }
-    if op.c & 1 != 0 && receiver != dst {
-        if let Some(old) = window.heap[index].take() {
-            classes.recycle_object(old);
-        }
-        window.free_heap.push(index as u32);
-        window.t[receiver] = TAG_UNINIT;
-    }
+    give_up_receiver(classes, window, op);
     true
+}
+
+/// Releases the receiver of the call `op` if the call takes it.
+#[inline(always)]
+fn give_up_receiver<const DUE: bool>(
+    classes: &mut ClassTable,
+    window: &mut Window<'_, DUE>,
+    op: FastOp,
+) {
+    let receiver = op.b as usize;
+    if op.c & 1 == 0 || receiver == op.a as usize {
+        return;
+    }
+    let index = window.v[receiver] as usize;
+    if let Some(old) = window.heap[index].take() {
+        classes.recycle_object(old);
+    }
+    window.free_heap.push(index as u32);
+    window.t[receiver] = TAG_UNINIT;
 }
 
 /// How a static call enters its callee.

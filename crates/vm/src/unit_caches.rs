@@ -491,15 +491,16 @@ impl PropSite {
 /// at resolution. Each call checks its current values before commit.
 #[derive(Clone, Copy)]
 pub(crate) enum MethodExpression {
-    Properties {
-        left: u16,
-        right: u16,
-        op: phera_bytecode::BinaryOp,
-    },
     Constant(phera_bytecode::PropKey),
     EmptyIteration(u16),
     Integers(IntegerMethod),
-    Write(IntegerWrite),
+    /// One operator on properties and arguments, and one write.
+    Step(crate::calls::method_steps::MethodStep),
+    /// One whose types all take integers, which are tried first.
+    IntegerStep(crate::calls::method_steps::MethodStep),
+    /// The same for `return $this->count + 1;`, which
+    /// [`crate::calls::method_steps::MethodStep::of_property`] computes.
+    PropertyStep(crate::calls::method_steps::MethodStep),
     Unary {
         op: phera_bytecode::BuiltinUnary,
         input: phera_bytecode::TypeMask,
@@ -509,11 +510,6 @@ pub(crate) enum MethodExpression {
     Forward {
         target: crate::code_table::FunctionIndex,
         plan: ForwardedMethod,
-    },
-    IntegerProperty {
-        slot: u16,
-        op: phera_bytecode::BinaryOp,
-        rhs: i32,
     },
 }
 
