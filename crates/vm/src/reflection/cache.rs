@@ -77,6 +77,9 @@ impl ReflectionCache {
     /// The method reflected before under this name, in any case.
     pub(crate) fn named_method(&self, class: ClassIndex, name: &str) -> Option<&Rc<FunctionInfo>> {
         let methods = &self.class(class)?.named_methods;
+        if name.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+            return methods.get(name);
+        }
         let mut buffer = [0; 64];
         if let Some(bytes) = buffer.get_mut(..name.len()) {
             bytes.copy_from_slice(name.as_bytes());

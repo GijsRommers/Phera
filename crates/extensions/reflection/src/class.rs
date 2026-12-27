@@ -262,7 +262,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             const { &[Param::new("args", ParamType::Mixed).variadic()] },
             |c, o, a, names| {
                 Box::pin(async move {
-                    let arguments = crate::function::forwarded_arguments(a.clone(), 0, names)?;
+                    let arguments = crate::function::forwarded_arguments(&a, 0, names)?;
                     if let Some(value) = construct_plain(c, o.as_ref(), &arguments) {
                         return Ok(value);
                     }
