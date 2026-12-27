@@ -185,9 +185,14 @@ train_generic() {
             bench-phera-http.php) continue ;;
         esac
         "$binary" "$script" >/dev/null
+        "$binary" "$repo_root/.github/training/held.php" "$script" >/dev/null
     done
 
     "$binary" "$repo_root/.github/training/general.php" >/dev/null
+
+    # The pages of a web application.
+    LLVM_PROFILE_FILE="$prof_dir/web-%p-%m.profraw" \
+        python3 "$repo_root/.github/scripts/train-web.py" "$binary"
 
     python3 - "$binary" "$repo_root/benchmarks/bench-phera-http.php" "$web_dir" <<'PY'
 import http.client
@@ -246,28 +251,38 @@ else
 fi
 unset LLVM_PROFILE_FILE
 
+# The loops of the benchmark scripts count so much more than the pages of the
+# web application that the compiler would take the code of the pages for cold.
+web_weight=4
 shopt -s nullglob
-profraw_files=("$prof_dir"/*.profraw)
+profraw_files=("$prof_dir"/phera-*.profraw)
+web_files=("$prof_dir"/web-*.profraw)
 shopt -u nullglob
 if [[ ${#profraw_files[@]} -eq 0 ]]; then
     echo "No .profraw files produced during training." >&2
     exit 1
 fi
 
-echo "==> [3/4] Merging ${#profraw_files[@]} profile files with $llvm_profdata"
-"$llvm_profdata" merge -o "$prof_data" "${profraw_files[@]}"
+echo "==> [3/4] Merging $((${#profraw_files[@]} + ${#web_files[@]})) profile files with $llvm_profdata"
+"$llvm_profdata" merge -o "$prof_data" "${profraw_files[@]}" \
+    ${web_files[@]+"${web_files[@]/#/-weighted-input=$web_weight,}"}
 "$llvm_profdata" show --topn=5 "$prof_data"
+
+# With the pages, more code counts as hot than LLVM expects of a program that
+# fits the instruction cache. It would then also make hot code smaller instead
+# of faster, down to the integer arithmetic. Only cold code should shrink.
+profile_flags="-Cprofile-use=$prof_data -Cllvm-args=-pgso-cold-code-only-for-instr-pgo"
 
 echo "==> [4/4] Building final fat-LTO PGO release binary"
 if [[ -n "$bolt_output" ]]; then
     # Cargo appends RUSTFLAGS after the cargo rustc arguments. Disable
     # pre-splitting here so BOLT gets the complete control-flow graph.
-    RUSTFLAGS="${base_rustflags:+$base_rustflags }-Cllvm-args=-split-machine-functions=false -Cllvm-args=-align-all-functions=4 -Cprofile-use=$prof_data" \
+    RUSTFLAGS="${base_rustflags:+$base_rustflags }-Cllvm-args=-split-machine-functions=false -Cllvm-args=-align-all-functions=4 $profile_flags" \
         cargo rustc "${build_args[@]}" -- -C link-arg=-Wl,--emit-relocs
     python3 tools/bolt.py "$binary" --train-with "$trainer" --output "$bolt_output"
     echo "==> Built BOLT release binary: $bolt_output"
 else
-    RUSTFLAGS="${base_rustflags:+$base_rustflags }${layout_flags:+$layout_flags }-Cprofile-use=$prof_data" \
+    RUSTFLAGS="${base_rustflags:+$base_rustflags }${layout_flags:+$layout_flags }$profile_flags" \
         cargo build "${build_args[@]}"
 fi
 
