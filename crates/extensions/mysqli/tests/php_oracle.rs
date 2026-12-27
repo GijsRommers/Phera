@@ -667,3 +667,39 @@ const ROWS: &[(&str, &str)] = &[
         "$out = [mysqli_ping($db), mysqli_real_escape_string($db, \"a'b\"), mysqli_character_set_name($db)]; mysqli_query($db, 'SET @v = 5'); $r = mysqli_query($db, 'SELECT @v AS v'); $out[] = mysqli_fetch_all($r, MYSQLI_ASSOC); return $out;",
     ),
 ];
+
+/// Classes with `__set()` or property hooks, which run while a row becomes
+/// an object. The same classes as `sqlite_78_columns_through_set.php`.
+#[test]
+fn columns_through_set_match_php() {
+    let Some(comparison) = Comparison::from_environment("mysqli-columns-through-set") else {
+        return;
+    };
+    let shared = include_str!("../../pdo/tests/scripts/sqlite_78_columns_through_set.php");
+    let classes = shared
+        .lines()
+        .filter(|line| line.contains("class ") && line.ends_with('}'));
+    let classes: Vec<_> = classes.filter(|line| !line.contains("PDO::")).collect();
+    let mut script = format!(
+        "<?php\n{}{SETUP}{ROWS_SETUP}\nfunction say($text) {{ echo $text, ';'; }}\n{}\n",
+        oracle::PHP_PREAMBLE,
+        classes.join("\n"),
+    );
+    script.push_str(
+        "function filled($r, $class) { ob_start(); try { print_r($r->fetch_object($class)); print_r($r->fetch_object($class)); }
+            catch (Throwable $e) { echo get_class($e), preg_replace('/, called in .*/', '', $e->getMessage()); }
+            return [ob_get_clean(), $r->fetch_row()]; }\n",
+    );
+    let mut labels = Vec::new();
+    for class in classes.iter().filter(|line| line.starts_with("class ")) {
+        let name = class.split(' ').nth(1).expect("class name");
+        add(
+            &mut script,
+            &mut labels,
+            name,
+            &format!("filled(some($db), '{name}')"),
+        );
+    }
+    assert!(labels.len() > 20);
+    compare(&comparison, &script, &labels);
+}

@@ -375,3 +375,39 @@ const ROWS: &[(&str, &str)] = &[
         "$r = some($db); $out = []; while ($row = pg_fetch_assoc($r)) { $out[] = $row; } $out[] = pg_fetch_array($r, 0); $out[] = pg_fetch_row($r, 1); $out[] = pg_fetch_all($r); $out[] = pg_fetch_result($r, 2, 'name'); return $out;",
     ),
 ];
+
+/// Classes with `__set()` or property hooks, which run while a row becomes
+/// an object. The same classes as `sqlite_78_columns_through_set.php`.
+#[test]
+fn columns_through_set_match_php() {
+    let Some(comparison) = Comparison::from_environment("pgsql-columns-through-set") else {
+        return;
+    };
+    let shared = include_str!("../../pdo/tests/scripts/sqlite_78_columns_through_set.php");
+    let classes = shared
+        .lines()
+        .filter(|line| line.contains("class ") && line.ends_with('}'));
+    let classes: Vec<_> = classes.filter(|line| !line.contains("PDO::")).collect();
+    let mut script = format!(
+        "<?php\n{}{SETUP}{ROWS_SETUP}\nfunction say($text) {{ echo $text, ';'; }}\n{}\n",
+        oracle::PHP_PREAMBLE,
+        classes.join("\n"),
+    );
+    script.push_str(
+        "function filled($r, $class) { ob_start(); try { print_r(pg_fetch_object($r, null, $class)); print_r(pg_fetch_object($r, null, $class)); }
+            catch (Throwable $e) { echo get_class($e), preg_replace('/, called in .*/', '', $e->getMessage()); }
+            return [ob_get_clean(), pg_fetch_row($r)]; }\n",
+    );
+    let mut labels = Vec::new();
+    for class in classes.iter().filter(|line| line.starts_with("class ")) {
+        let name = class.split(' ').nth(1).expect("class name");
+        add(
+            &mut script,
+            &mut labels,
+            name,
+            &format!("filled(some($db), '{name}')"),
+        );
+    }
+    assert!(labels.len() > 20);
+    compare(&comparison, &script, &labels);
+}

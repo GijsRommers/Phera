@@ -31,17 +31,23 @@ pub fn fetch_object(c: &mut dyn Context, a: Vec<Value>) -> LocalFuture<'_, Nativ
             )));
         };
         let handle = of(&a)?;
-        let value = {
+        let (value, rest) = {
             let mut result = handle.borrow_mut();
             let state = result.as_mut().ok_or_else(closed)?;
             let index = state.row(c, args::int(&a, 1), "pg_fetch_object")?;
             let Some(row) = index.and_then(|index| state.rows.values.get(index)) else {
                 return Ok(Value::Bool(false));
             };
-            c.create_row_object(&name, &mut state.entries(row), true)?
+            let mut row = state.entries(row);
+            let value = c.create_row_object(&name, &mut row, true)?;
+            // `__set()` may fetch from this result, so it is free by then.
+            (value, row.collect::<Vec<_>>())
         };
         let arguments = args::array(&a, 3);
         if let Value::Object(object) = &value {
+            for (name, value) in rest {
+                c.set_row_column(object, name, value).await?;
+            }
             if c.has_method(object, "__construct") {
                 let arguments = arguments.map_or_else(Vec::new, |arguments| {
                     arguments.iter().map(|(_, arg)| arg.clone()).collect()

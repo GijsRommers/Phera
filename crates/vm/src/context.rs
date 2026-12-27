@@ -632,6 +632,15 @@ impl Context for Vm {
         self.fill_row(&class, object, row, false)
     }
 
+    fn set_row_column<'a>(
+        &'a mut self,
+        object: &'a std::rc::Rc<phera_value::Object>,
+        name: phera_value::ArrayKey,
+        value: Value,
+    ) -> LocalFuture<'a, Result<(), NativeError>> {
+        Box::pin(self.set_column(object, name, value))
+    }
+
     fn has_constructor(&self, object: &phera_value::Object) -> bool {
         object
             .class
