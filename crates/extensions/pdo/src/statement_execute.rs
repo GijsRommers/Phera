@@ -171,6 +171,7 @@ pub fn execute_named<'a>(
                 .then(|| stream_owner.clone().unwrap_or_default());
             Execution {
                 national_strings: attrs.national_strings,
+                stringify: attrs.stringify,
                 mysql_stream,
                 postgres_stream,
             }

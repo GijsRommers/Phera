@@ -1,132 +1,142 @@
 //! MySQL connection options configured before returning a PDO connection.
 
+use std::io;
 use std::time::Duration;
 
-use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, OptsBuilder, Row};
+use tokio::net::{TcpStream, UnixStream};
 
-use super::{Encoding, Mysql, configure, error, tls};
+use super::wire::{Account, Client, Login, log_in};
+use super::{Encoding, Mysql, charsets};
+use crate::connect_options::MysqlOptions;
+use crate::drivers::socket::{self, Socket};
 use crate::dsn::Dsn;
 use crate::errors::DbError;
 
-/// The most that the protocol allows.
-const MAX_PACKET: usize = 1 << 30;
-
-/// The default of MySQL.
-const WAIT_TIMEOUT: usize = 28_800;
-
-/// `ER_UNKNOWN_CHARACTER_SET`
-const UNKNOWN_CHARSET: i64 = 1115;
-
-/// PHP knows the names of the character sets itself.
-fn unknown_charset() -> DbError {
+fn failure(code: i64, detail: impl Into<String>) -> DbError {
     DbError {
         state: "HY000".into(),
-        code: Some(2019),
-        detail: "Unknown character set".into(),
+        code: Some(code),
+        detail: detail.into(),
     }
 }
 
-/// The full version of the server, asked for together with `SET NAMES`: each
-/// question of its own would make every `new mysqli()` wait for the network.
-async fn version(
-    connection: &mut Conn,
-    charset: Option<&str>,
-) -> Result<String, mysql_async::Error> {
-    let names = charset.map_or_else(String::new, |charset| format!("SET NAMES {charset}; "));
-    let sql = format!("{names}SELECT VERSION()");
-    let mut result = connection.query_iter(sql).await?;
-    if charset.is_some() {
-        result.collect::<Row>().await?;
+/// `Connection refused`, without the number that Rust adds to it.
+fn refused(error: &io::Error) -> DbError {
+    let mut detail = error.to_string();
+    if let Some(end) = detail.find(" (os error") {
+        detail.truncate(end);
     }
-    let version = result.collect::<String>().await?.pop();
-    result.drop_result().await?;
-    Ok(version.unwrap_or_default())
+    failure(2002, detail)
+}
+
+async fn open(dsn: &Dsn) -> Result<Box<dyn Socket>, DbError> {
+    if let Some(path) = dsn.fields.get("unix_socket") {
+        let socket = UnixStream::connect(path).await;
+        return Ok(Box::new(socket.map_err(|error| refused(&error))?));
+    }
+    let host = dsn.get("host", "localhost");
+    let addresses = tokio::net::lookup_host((host, dsn.port()?)).await;
+    let addresses = addresses.map_err(|error| {
+        let cause = error.to_string();
+        let cause = cause.rsplit_once(": ").map_or(&*cause, |(_, cause)| cause);
+        failure(
+            2002,
+            format!("php_network_getaddresses: getaddrinfo for {host} failed: {cause}"),
+        )
+    })?;
+    let mut last = io::ErrorKind::AddrNotAvailable.into();
+    for address in addresses {
+        match TcpStream::connect(address).await {
+            Ok(socket) => {
+                let ready = socket.set_nodelay(true).and_then(|()| socket::tcp(socket));
+                return Ok(Box::new(ready.map_err(|error| refused(&error))?));
+            }
+            Err(error) => last = error,
+        }
+    }
+    Err(refused(&last))
+}
+
+/// The statements that give a session after `COM_RESET_CONNECTION` what a new
+/// one has.
+fn after_reset(charset: Option<&str>, options: &MysqlOptions) -> Vec<String> {
+    let mut statements = Vec::new();
+    statements.extend(charset.and_then(charsets::set_names));
+    if options.ignore_space {
+        statements.push(
+            "SET sql_mode = CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'IGNORE_SPACE')".to_owned(),
+        );
+    }
+    statements.extend(options.init.clone());
+    if !options.autocommit {
+        statements.push("SET autocommit=0".to_owned());
+    }
+    statements
+}
+
+async fn configure(client: &mut Client, options: &MysqlOptions) -> Result<(), DbError> {
+    if let Some(init) = &options.init {
+        client.run(init.as_bytes()).await?;
+    }
+    if !options.autocommit {
+        client.run(b"SET autocommit=0").await?;
+    }
+    Ok(())
 }
 
 impl Mysql {
     pub async fn connect(dsn: &Dsn, user: &str, password: &str) -> Result<Self, DbError> {
-        let port = dsn.port()?;
-        let settings = &dsn.options.mysql;
+        let options = &dsn.options.mysql;
+        let charset = dsn.fields.get("charset").cloned();
+        // PHP knows the names of the character sets itself.
+        let number = match &charset {
+            Some(name) => {
+                let number = charsets::number(name);
+                Some(number.ok_or_else(|| failure(2019, "Unknown character set"))?)
+            }
+            None => None,
+        };
         let connect = async {
-            let mut options = OptsBuilder::default()
-                .ip_or_hostname(dsn.get("host", "localhost"))
-                .tcp_port(port)
-                .tcp_nodelay(true)
-                .user(Some(user))
-                .pass(Some(password))
-                .db_name(Some(dsn.get("dbname", "")))
-                .prefer_socket(false)
-                .socket(dsn.fields.get("unix_socket").cloned())
-                .client_found_rows(settings.found_rows);
-            if settings.compress {
-                options = options.compression(mysql_async::Compression::default());
-            }
-            // See `statements`: the client would share one between PHP statements.
-            options = options.stmt_cache_size(0);
-            // The client asks the server for these if they are not given. Like
-            // PHP, it leaves a packet that is too large to the server to
-            // refuse. Only the pool of `mysql_async` reads the other one.
-            options = options
-                .max_allowed_packet(Some(MAX_PACKET))
-                .wait_timeout(Some(WAIT_TIMEOUT));
-            if let Some(tls) = &settings.ssl {
-                options = options.ssl_opts(tls::options(tls).await?);
-            }
-            Conn::new(options).await.map_err(|failure| {
-                if settings.ssl.is_some() && !matches!(failure, mysql_async::Error::Server(_)) {
-                    return tls::failure();
-                }
-                let mut failure = error(failure);
-                failure.state = "HY000".into();
-                failure
+            let login = Login {
+                account: Account {
+                    user: user.to_owned(),
+                    password: password.to_owned(),
+                    database: dsn.get("dbname", "").to_owned(),
+                },
+                host: dsn.get("host", "localhost"),
+                options,
+                charset: number,
+                private: dsn.fields.contains_key("unix_socket"),
+            };
+            log_in(open(dsn).await?, login).await.map_err(|error| {
+                let state = "HY000".into();
+                DbError { state, ..error }
             })
         };
         let seconds = dsn.options.timeout.unwrap_or(30) as u32;
-        let mut connection = if seconds == 0 {
+        let mut client = if seconds == 0 {
             connect.await?
         } else {
             tokio::time::timeout(Duration::from_secs(u64::from(seconds)), connect)
                 .await
-                .map_err(|_| DbError {
-                    state: "HY000".into(),
-                    code: Some(2002),
-                    detail: "Connection timed out".into(),
-                })??
+                .map_err(|_| failure(2002, "Connection timed out"))??
         };
-        let charset = dsn.fields.get("charset").cloned();
-        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-        if charset
-            .as_ref()
-            .is_some_and(|name| !name.bytes().all(plain))
-        {
-            return Err(unknown_charset());
-        }
-        let version = version(&mut connection, charset.as_deref())
-            .await
-            .map_err(|failure| match error(failure) {
-                failure if failure.code == Some(UNKNOWN_CHARSET) => unknown_charset(),
-                failure => failure,
-            })?;
-        configure(&mut connection, settings).await?;
-        let database = dsn.get("dbname", "").to_owned();
-        let (reset_sql_with_db, reset_sql_keep_db) =
-            super::build_reset_sql(&database, charset.as_deref(), settings);
+        configure(&mut client, options).await?;
+        let name = charset.as_deref().or(charsets::name(client.charset()));
         Ok(Self {
-            connection: Some(connection),
+            encoding: name.map(Encoding::of).unwrap_or_default(),
+            version: client.version().to_owned(),
+            client: Box::new(client),
             active: None,
             statements: Default::default(),
-            version,
             last_insert_id: 0,
             pending_exec_rows: false,
             db_changed: false,
             session_dirty: false,
-            reset_sql_with_db,
-            reset_sql_keep_db,
-            encoding: Encoding::of(charset.as_deref().unwrap_or("utf8mb4")),
+            after_reset: after_reset(charset.as_deref(), options),
             charset,
-            database,
-            options: settings.clone(),
+            database: dsn.get("dbname", "").to_owned(),
+            options: options.clone(),
             reusable: true,
             host: dsn.get("host", "localhost").to_owned(),
             unix_socket: dsn.fields.contains_key("unix_socket"),

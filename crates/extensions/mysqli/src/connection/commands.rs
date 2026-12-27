@@ -1,7 +1,7 @@
 //! Operations on the live MySQL session, such as `$db->set_charset('utf8mb4')`.
 
 use phera_db_drivers::drivers::RowBuffer;
-use phera_db_drivers::drivers::mysql::identifier;
+use phera_db_drivers::drivers::mysql::{Outcome, identifier};
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, args};
 
 use super::query::failure;
@@ -88,7 +88,7 @@ pub async fn execute<const OP: usize>(
                         cs.MAXLEN, c.ID FROM information_schema.CHARACTER_SETS cs \
                         JOIN information_schema.COLLATIONS c USING (CHARACTER_SET_NAME) \
                         WHERE c.COLLATION_NAME = @@collation_connection";
-                    return mysql.query_native(query, false).await.map(Answer::Results);
+                    return mysql.query_native(query, true).await.map(Answer::Result);
                 }
                 _ => {
                     let sql = match OP {
@@ -100,7 +100,7 @@ pub async fn execute<const OP: usize>(
                     return mysql
                         .query_native(sql.as_bytes(), false)
                         .await
-                        .map(Answer::Results);
+                        .map(Answer::Result);
                 }
             }
             Ok(Answer::Done)
@@ -120,16 +120,9 @@ pub async fn execute<const OP: usize>(
             Ok(Value::Bool(true))
         }
         Ok(Answer::Text(text)) => Ok(Value::from(text)),
-        Ok(Answer::Results(mut results)) => {
-            let Some(Ok(outcome)) = results.pop() else {
-                return Ok(Value::Bool(false));
-            };
+        Ok(Answer::Result(outcome)) => {
             if OP == GET_CHARSET {
-                let rows = outcome
-                    .rows
-                    .into_php()
-                    .map_err(|error| NativeError::error(error.detail))?;
-                return charset_object(context, &rows.values);
+                return charset_object(context, &outcome.rows.values);
             }
             state.observe(&outcome);
             Ok(Value::Bool(true))
@@ -160,20 +153,11 @@ pub(crate) async fn warnings(
         );
     }
     let fetched = run(&lease, |driver| {
-        Box::pin(async { driver.query_native(b"SHOW WARNINGS", false).await })
+        Box::pin(async { driver.query_native(b"SHOW WARNINGS", true).await })
     })
     .await;
     match fetched {
-        Ok(mut results) => {
-            let Some(Ok(outcome)) = results.pop() else {
-                return Ok(Value::Bool(false));
-            };
-            let rows = outcome
-                .rows
-                .into_php()
-                .map_err(|cause| NativeError::error(cause.detail))?;
-            warning(context, rows.values)
-        }
+        Ok(outcome) => warning(context, outcome.rows.values),
         Err(error) => failure(context, &mut handle.borrow_mut(), error, call),
     }
 }
@@ -197,9 +181,7 @@ pub(crate) fn deprecated_command(context: &mut dyn Context, call: &str, method: 
 enum Answer {
     Done,
     Text(String),
-    Results(
-        Vec<Result<phera_db_drivers::drivers::mysql::Outcome, phera_db_drivers::errors::DbError>>,
-    ),
+    Result(Outcome),
 }
 
 fn transaction(operation: usize, flags: i64, name: Option<&str>) -> String {

@@ -256,6 +256,8 @@ pub async fn connect(
         dsn.fields.insert("charset".into(), charset.clone());
     }
     dsn.options.mysql.restore_empty_database = true;
+    // Only `multi_query()` runs several statements.
+    dsn.options.mysql.multiple = false;
     options::flags(
         &mut dsn.options.mysql,
         args::int(args, 6).unwrap_or_default(),

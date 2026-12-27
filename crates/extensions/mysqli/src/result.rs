@@ -14,7 +14,8 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::connection::properties::uint;
-use phera_db_drivers::drivers::{RawRows, Rows, mysql::values};
+use phera_db_drivers::drivers::Rows;
+use phera_db_drivers::drivers::mysql::values::make_native;
 use phera_db_drivers::row_keys::{Numbers, RowKeys};
 use phera_extension_api::value::to_php_string;
 use phera_extension_api::{
@@ -70,21 +71,6 @@ impl Fetch {
             ))),
         }
     }
-}
-
-pub fn decode(raw: RawRows, native: bool) -> Rows {
-    match raw {
-        RawRows::Mysql {
-            rows,
-            columns,
-            affected,
-        } => values::convert_mysqlnd(columns, rows, affected, native),
-        _ => Rows::default(),
-    }
-}
-
-pub fn create(context: &mut dyn Context, raw: RawRows, native: bool, stream: bool) -> NativeResult {
-    create_rows(context, decode(raw, native), stream)
 }
 
 pub fn create_rows(context: &mut dyn Context, rows: Rows, unbuffered: bool) -> NativeResult {
@@ -212,7 +198,10 @@ async fn attach_pending(
     native: bool,
     unbuffered: bool,
 ) -> Result<(), NativeError> {
-    let mut rows = decode(pending.rows, native);
+    let mut rows = pending.rows;
+    if native && pending.stream.is_none() {
+        make_native(&mut rows);
+    }
     if !unbuffered && let Some(stream) = pending.stream.take() {
         rows.values = stream
             .read(true)
