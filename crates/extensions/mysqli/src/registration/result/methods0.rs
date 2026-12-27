@@ -23,6 +23,7 @@ pub const ENTRIES: &[MethodEntry] = &[
         ],
         dispatch::fetch_object,
     )
+    .with_ready(dispatch::fetch_object_now)
     .tentative_return("object|false|null"),
     MethodEntry::public_async("close", &[], dispatch::result_async::<{ result::FREE }>)
         .with_ready(dispatch::result_now::<{ result::FREE }>)

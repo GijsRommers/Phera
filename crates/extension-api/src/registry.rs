@@ -126,8 +126,9 @@ struct Registration {
     /// two plain arguments ([`Registry::two_argument_function`]): the
     /// ordinary function and the other one. A short list, scanned.
     two_arguments: Vec<(crate::NativeId, crate::NativeId)>,
-    /// Only calls already holding a first-argument object need to check this table.
-    object_handlers: HashMap<&'static str, crate::AsyncFn>,
+    /// Only calls already holding a first-argument object need to check this
+    /// table. Only `count()` and `sizeof()` are in it: a short list, scanned.
+    object_handlers: Vec<(&'static str, crate::AsyncFn)>,
     sync_selectors: HashMap<&'static str, crate::Selector>,
     /// The same selectors by function number, next to `functions`, so that
     /// a call finds its function's selector without hashing the name.
@@ -670,13 +671,16 @@ impl Registry {
         self.function(entry);
         self.entries_mut()
             .object_handlers
-            .insert(entry.name, callback);
+            .push((entry.name, callback));
     }
 
     /// The first argument is already bound and checked when the VM selects this handler.
     pub fn object_handler(&self, name: &str) -> Option<crate::AsyncFn> {
         let entries = self.entries();
-        entries.object_handlers.get(name).copied()
+        entries
+            .object_handlers
+            .iter()
+            .find_map(|&(function, handler)| (function == name).then_some(handler))
     }
 
     /// An async function that calls PHP back once per item, with the same

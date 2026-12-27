@@ -36,8 +36,14 @@ impl Vm {
             .property_facts
             .get_or_init(|| PropertyFacts::of(class));
         let quiet = PropertyFacts::DYNAMIC.with(PropertyFacts::MAGIC_SET);
-        let quiet = facts.has_any(quiet) || whole && class.defaults.is_empty();
+        let bare = whole && class.defaults.is_empty();
+        let adopts = bare && !facts.has_any(PropertyFacts::MAGIC_SET);
+        let quiet = facts.has_any(quiet) || bare;
         for (place, (key, value)) in row.enumerate() {
+            // Only `pg_fetch_object` gives such keys, for a column "1".
+            if !adopts && matches!(key, ArrayKey::Int(_)) {
+                continue;
+            }
             let Some((slot, property)) = declared(class, place, &key) else {
                 if !quiet
                     && object.get(&key).is_none()

@@ -83,3 +83,8 @@ fn objects_pass_the_types_php_lets_them_pass() {
 fn callables_pass_the_type_php_lets_them_pass() {
     check("callables");
 }
+
+#[test]
+fn built_ins_take_the_objects_php_lets_them_take() {
+    check("builtin_objects");
+}
