@@ -18,7 +18,7 @@ use std::rc::{Rc, Weak};
 
 use phera_extension_api::Object;
 use phera_extension_api::reflection::{
-    AttributeInfo, ConstantInfo, ExtensionInfo, FunctionInfo, FunctionTarget, MemberInfo,
+    AttributeInfo, ClassInfo, ConstantInfo, ExtensionInfo, FunctionInfo, FunctionTarget, MemberInfo,
 };
 use phera_extension_api::value::Fork;
 
@@ -34,6 +34,9 @@ pub(crate) fn fork_state(
 ) -> Result<Box<dyn Any>, String> {
     if let Some(member) = state.downcast_ref::<Rc<MemberInfo>>() {
         return Ok(Box::new(member.clone()));
+    }
+    if let Some(class) = state.downcast_ref::<Rc<ClassInfo>>() {
+        return Ok(Box::new(class.clone()));
     }
     if let Some(class) = state.downcast_ref::<ReflectedClass>() {
         return Ok(Box::new(ReflectedClass {

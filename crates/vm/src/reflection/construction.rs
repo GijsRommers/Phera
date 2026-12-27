@@ -27,7 +27,25 @@ impl Vm {
         {
             return None;
         }
-        construct_plain(&self.code, &mut self.classes, class, arguments)
+        construct_plain(
+            &self.code,
+            &mut self.classes,
+            class,
+            arguments.into(),
+            false,
+        )
+    }
+}
+
+/// A materialized call or a single element borrowed from an array literal.
+pub(crate) enum Inputs<'a> {
+    Bound(ConstructionArguments<'a>),
+    Single(Option<&'a [u8]>, &'a Value),
+}
+
+impl<'a> From<ConstructionArguments<'a>> for Inputs<'a> {
+    fn from(arguments: ConstructionArguments<'a>) -> Self {
+        Self::Bound(arguments)
     }
 }
 
@@ -38,7 +56,8 @@ pub(crate) fn construct_plain(
     code: &CodeTable,
     classes: &mut ClassTable,
     class: u32,
-    arguments: ConstructionArguments<'_>,
+    arguments: Inputs<'_>,
+    quiet: bool,
 ) -> Option<Value> {
     let class = classes.by_number(class)?;
     if class.origin != ClassOrigin::User
@@ -46,14 +65,18 @@ pub(crate) fn construct_plain(
         || class.is_abstract
         || class.is_throwable
         || class.hooks.is_some()
+        // The first object with a destructor must be made outside the loop
+        // so the next batch checks for due destructors.
+        || (quiet && class.magic.as_ref().is_some_and(|magic| magic.destruct.is_some()))
     {
         return None;
     }
     let template = class.property_template.as_ref()?;
     let Some(constructor) = &class.constructor else {
         let empty = match arguments {
-            ConstructionArguments::Array(args) => args.is_empty(),
-            ConstructionArguments::Attribute(_, args) => args.is_empty(),
+            Inputs::Bound(ConstructionArguments::Array(args)) => args.is_empty(),
+            Inputs::Bound(ConstructionArguments::Attribute(_, args)) => args.is_empty(),
+            Inputs::Single(..) => false,
         };
         if !empty {
             return None;
@@ -112,10 +135,22 @@ pub(crate) fn construct_plain(
 }
 
 fn bind_arguments<'a>(
-    arguments: ConstructionArguments<'a>,
+    arguments: Inputs<'a>,
     parameters: &[Parameter],
     unit: &CompiledUnit,
 ) -> Option<[Option<&'a Value>; 4]> {
+    let arguments = match arguments {
+        Inputs::Single(name, value) => {
+            let [param] = parameters else { return None };
+            if name.is_some_and(|name| unit.names[param.name.index()].as_bytes() != name)
+                || matches!(value, Value::Reference(_) | Value::Resource(_))
+            {
+                return None;
+            }
+            return Some([Some(value), None, None, None]);
+        }
+        Inputs::Bound(arguments) => arguments,
+    };
     let count = match &arguments {
         ConstructionArguments::Array(args) => args.len(),
         ConstructionArguments::Attribute(_, args) => args.len(),

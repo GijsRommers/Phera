@@ -208,11 +208,7 @@ pub(crate) fn quiet_list(
             Rc::clone(info),
         )?));
     }
-    Some(if result.is_empty() {
-        Value::empty_array()
-    } else {
-        PhpArray::from_list_slots(result).into()
-    })
+    Some(crate::reflector_list(result))
 }
 
 fn matches_class(info: &ClassInfo, target: &str) -> bool {
@@ -344,6 +340,16 @@ fn instantiate_quietly(
     let literal = |initializer: &Initializer| env.initializer_literal(initializer).cloned();
     let flags = literal_flags(&class, literal)?;
     check_target(&attr, flags).ok()?;
+    // A literal already has the representation the binder needs. Borrow it
+    // directly when there is no need to gather separate operands.
+    let values = match attr.arguments.as_slice() {
+        [] => Some(&[][..]),
+        [(_, AttributeValue::Literal(value))] => Some(std::slice::from_ref(value)),
+        _ => None,
+    };
+    if let Some(values) = values {
+        return env.construct_plain(class.id, ConstructionArguments::Attribute(&attr, values));
+    }
     // As many as such a constructor has at most.
     let mut values = [const { Value::Null }; 4];
     let values = values.get_mut(..attr.arguments.len())?;

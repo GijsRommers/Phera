@@ -39,13 +39,13 @@ pub(crate) fn register(registry: &mut Registry) {
                     .returning("ReflectionEnumUnitCase"),
                 MethodEntry::public("getCases", &[], get_cases).returning("array"),
                 MethodEntry::public("isBacked", &[], |_, o, _| {
-                    inspect(o, |class: &ReflectedClass| {
-                        Value::Bool(class.info.enum_backing.is_some())
+                    inspect(o, |class: &Rc<ClassInfo>| {
+                        Value::Bool(class.enum_backing.is_some())
                     })
                 })
                 .returning("bool"),
                 MethodEntry::public("getBackingType", &[], |c, o, _| {
-                    let backing = inspect(o, |class: &ReflectedClass| class.info.enum_backing)?;
+                    let backing = inspect(o, |class: &Rc<ClassInfo>| class.enum_backing)?;
                     crate::types::make(c, backing)
                 })
                 .returning("?ReflectionNamedType"),
@@ -111,11 +111,7 @@ fn bind_enum(this: &Object, info: Rc<ClassInfo>) -> NativeResult {
     if info.kind != ReflectedClassKind::Enum {
         return Err(exception(format!("Class \"{}\" is not an enum", info.name)));
     }
-    bind_value(
-        this,
-        Some(info.name_value.clone()),
-        ReflectedClass { info, object: None },
-    )
+    bind_value(this, Some(info.name_value.clone()), info)
 }
 
 fn construct_case(
@@ -233,15 +229,7 @@ fn get_enum(
     Box::pin(async move {
         let case = member::reflected(this.as_ref())?;
         let info = engine(context)?.reflect_class(&case.class).await?;
-        allocate(
-            context,
-            "ReflectionEnum",
-            Some(&info.name),
-            ReflectedClass {
-                info: info.clone(),
-                object: None,
-            },
-        )
+        allocate(context, "ReflectionEnum", Some(&info.name), info.clone())
     })
 }
 

@@ -18,12 +18,12 @@ pub(super) fn properties(
     let class = reflected_class(this)?;
     let kind = MemberKind::Property;
     let declared = engine(context)?.reflect_members(ClassSelector::Linked(class.info.id), kind);
-    let mut result = PhpArray::with_capacity(declared.len());
+    let mut result = Vec::with_capacity(declared.len());
     for member in declared
         .iter()
         .filter(|member| matches_filter(member, arguments))
     {
-        result.push(super::property_object(context, member.clone())?)?;
+        result.push(Some(super::property_object(context, member.clone())?));
     }
     if args::int(arguments, 0).is_none_or(|filter| filter & 1 != 0)
         && let Some(object) = class.object.and_then(|object| object.upgrade())
@@ -31,12 +31,12 @@ pub(super) fn properties(
         return with_instance(context, object, move |context, object| {
             let slots = object.to_array();
             for member in instance_members(&declared, &class.info.name, &slots) {
-                result.push(super::property_object(context, member)?)?;
+                result.push(Some(super::property_object(context, member)?));
             }
-            Ok(result.into())
+            Ok(crate::reflector_list(result))
         });
     }
-    Ok(result.into())
+    Ok(crate::reflector_list(result))
 }
 
 pub(crate) fn with_instance(
