@@ -184,58 +184,33 @@ impl Machine<'_> {
                 self.prepare_php_method::<GUARDED>(position, function, Some(object), None)
             }
             // The methods of a generator have their own preparation in the VM.
-            MethodKind::Native => self.prepare_method_native(position, slot, packed, key),
+            MethodKind::Native => {
+                if class.name == "Closure" || class.name == "Generator" {
+                    return Step::Slow;
+                }
+                let Some(extra) = table.extra(packed) else {
+                    return Step::Slow;
+                };
+                if let Some((after, destination, value)) =
+                    self.run_direct_method(position, object, (packed, extra, key))
+                {
+                    self.registers
+                        .put(position.frame.base() + destination.index(), value);
+                    return Step::Done(after);
+                }
+                let Some((context, method)) =
+                    self.native_class_method((object, class), (packed, extra), key)
+                else {
+                    return Step::Slow;
+                };
+                self.prepare_resolved_native(position, context, method)
+            }
             MethodKind::Closure => {
                 let object = object.clone();
                 let extra = table.extra(packed).cloned();
                 self.prepare_closure_method(position, object, extra.as_ref())
             }
             MethodKind::Enum => Step::Slow,
-        }
-    }
-
-    #[inline(never)]
-    fn prepare_method_native(
-        &mut self,
-        position: Position,
-        slot: usize,
-        packed: PackedMethod,
-        key: NameKey,
-    ) -> Step {
-        let operand = self.registers.one(slot);
-        let object = match operand.as_slice() {
-            [Some(Value::Object(object))] => object,
-            _ => return Step::Slow,
-        };
-        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
-            return Step::Slow;
-        };
-        if class.name == "Closure" || class.name == "Generator" {
-            return Step::Slow;
-        }
-        let table = self.classes.method_table(class);
-        let Some(extra) = table.extra(packed) else {
-            return Step::Slow;
-        };
-        let MethodBody::Native(entry) = extra.method.body else {
-            return Step::Slow;
-        };
-        if entry.direct.is_some()
-            && let Some((after, destination, value)) =
-                self.run_direct_method(position, object, (packed, extra, key))
-        {
-            self.registers
-                .put(position.frame.base() + destination.index(), value);
-            return Step::Done(after);
-        }
-        let Some((context, method)) =
-            self.native_class_method((object, class), (packed, extra), key)
-        else {
-            return Step::Slow;
-        };
-        match entry.direct {
-            Some(_) => self.prepare_direct_method(position, context, method, entry),
-            None => self.prepare_native_method(position, context, method),
         }
     }
 
@@ -1764,9 +1739,6 @@ impl Machine<'_> {
         (class, key): (&Class, NameKey),
         (packed, extra): (PackedMethod, &MethodExtra),
     ) -> Step {
-        let MethodBody::Native(entry) = extra.method.body else {
-            return Step::Slow;
-        };
         if packed.is_abstract()
             || packed.is_static()
             || class.name == "Closure"
@@ -1774,9 +1746,8 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        if entry.direct.is_some()
-            && let Some((after, destination, value)) =
-                self.run_direct_method(position, object, (packed, extra, key))
+        if let Some((after, destination, value)) =
+            self.run_direct_method(position, object, (packed, extra, key))
         {
             self.registers
                 .put(position.frame.base() + destination.index(), value);
@@ -1785,6 +1756,19 @@ impl Machine<'_> {
         let Some((context, method)) =
             self.native_class_method((object, class), (packed, extra), key)
         else {
+            return Step::Slow;
+        };
+        self.prepare_resolved_native(position, context, method)
+    }
+
+    #[inline(never)]
+    fn prepare_resolved_native(
+        &mut self,
+        position: Position,
+        context: MethodContext,
+        method: Rc<crate::classes::Method>,
+    ) -> Step {
+        let MethodBody::Native(entry) = method.body else {
             return Step::Slow;
         };
         match entry.direct {
@@ -1858,9 +1842,10 @@ impl Machine<'_> {
         object: &Rc<Object>,
         (packed, extra, key): (PackedMethod, &MethodExtra, NameKey),
     ) -> Option<(usize, Reg, Value)> {
-        let MethodBody::Native(entry) = extra.method.body else {
+        let MethodBody::Native(entry) = &extra.method.body else {
             return None;
         };
+        let handler = entry.direct?;
         let code = self
             .code
             .instructions(position.frame.function)
@@ -1873,11 +1858,16 @@ impl Machine<'_> {
                 Instruction::SendPath { path },
                 Instruction::Call { dst, .. },
                 ..,
-            ] if self.echo.is_some() && !self.ids.has_doomed() => (
-                position.ip + 2,
-                dst,
-                Some(self.this_argument(position, path)?),
-            ),
+            ] if packed.direct_argument.intersects(TypeMask::OBJECT)
+                && self.echo.is_some()
+                && !self.ids.has_doomed() =>
+            {
+                (
+                    position.ip + 2,
+                    dst,
+                    Some(self.this_argument(position, path)?),
+                )
+            }
             _ => return None,
         };
         if packed.visibility() != Visibility::Public
@@ -1886,17 +1876,8 @@ impl Machine<'_> {
         {
             return None;
         }
-        let value = match argument {
-            None => entry.direct?(object, &[])?,
-            Some(argument) => {
-                let (handler, masks) = direct_site(entry, 1)?;
-                super::native_signature::run_direct(
-                    (handler, &masks),
-                    object,
-                    std::slice::from_ref(argument),
-                )?
-            }
-        };
+        let arguments = argument.map_or(&[][..], std::slice::from_ref);
+        let value = handler(object, arguments)?;
         Some((after, destination, value))
     }
 
