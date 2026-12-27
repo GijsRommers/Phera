@@ -312,18 +312,23 @@ fn replace_all(
     if needle.is_empty() {
         return Ok(None);
     }
-    if let (CaseSensitivity::Sensitive, [needle], [replacement]) = (case, needle, replacement) {
-        let Some(first) = memchr::memchr(*needle, subject) else {
+    if let ([search], [replacement]) = (needle, replacement) {
+        let Some(first) = case.find(subject, needle) else {
             return Ok(None);
         };
         check_size(subject.len())?;
         let mut result = PhpString::from(subject);
-        for byte in &mut result.make_mut_bytes()[first..] {
-            if byte == needle {
-                *byte = *replacement;
-                *count += 1;
-            }
+        // A failed request-memory charge can leave the copy empty.
+        if result.is_empty() {
+            return Err(NativeError::error("Could not allocate string"));
         }
+        let bytes = &mut result.make_mut_bytes()[first..];
+        // Only ASCII letters have a second spelling differing by bit 5.
+        *count += if case == CaseSensitivity::Insensitive && search.is_ascii_alphabetic() {
+            replace_byte::<0xdf>(bytes, *search, *replacement)
+        } else {
+            replace_byte::<0xff>(bytes, *search, *replacement)
+        };
         return Ok(Some(result));
     }
     let mut result = phera_extension_api::value::StringBuilder::new();
@@ -335,7 +340,9 @@ fn replace_all(
                 .saturating_add(position)
                 .saturating_add(replacement.len()),
         )?;
-        result.push(&rest[..position]);
+        if position != 0 {
+            result.push(&rest[..position]);
+        }
         result.push(replacement);
         rest = &rest[position + needle.len()..];
         *count += 1;
@@ -344,6 +351,21 @@ fn replace_all(
         return Ok(None);
     }
     check_size(result.len().saturating_add(rest.len()))?;
-    result.push(rest);
+    if !rest.is_empty() {
+        result.push(rest);
+    }
     Ok(Some(result.finish()))
+}
+
+#[inline]
+fn replace_byte<const MASK: u8>(bytes: &mut [u8], search: u8, replacement: u8) -> i64 {
+    // check_size bounds the total at 2 GiB. Keep a local count so the
+    // loop can compare and replace multiple bytes at a time.
+    let mut hits = 0u32;
+    for byte in bytes {
+        let hit = *byte & MASK == search & MASK;
+        *byte = if hit { replacement } else { *byte };
+        hits += u32::from(hit);
+    }
+    i64::from(hits)
 }
