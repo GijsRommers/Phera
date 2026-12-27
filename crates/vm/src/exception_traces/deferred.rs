@@ -5,7 +5,9 @@ use std::cell::{Cell, OnceCell};
 use phera_value::{ArrayKey, DeferredProperty, PhpArray, Value};
 use smallvec::SmallVec;
 
-use super::{Field, Fields, FrameFields, TraceArguments, add_function, name_value};
+use super::{
+    Field, Fields, FrameFields, TraceArguments, add_function, name_value, scoped_unit_name,
+};
 use crate::calls::frame::FrameView;
 use crate::exception_rendering::RenderedFrame;
 use crate::recursion_memory::{HeldTrace, LONG_TRACE};
@@ -16,15 +18,18 @@ use crate::{Vm, exceptions::TraceOrigin};
 /// and the array of the arguments.
 const FRAME_ARRAY_BYTES: usize = 400;
 
+type Frames = SmallVec<[TraceFrame; 1]>;
+
 pub(crate) struct DeferredTrace {
-    frames: Cell<SmallVec<[TraceFrame; 1]>>,
+    frames: Cell<Frames>,
     materialized: OnceCell<Option<Value>>,
     /// Counts a long trace for `memory_limit`.
     held: Option<Box<HeldTrace>>,
 }
 
-/// The entry of one call. All but the arguments are values that exist
-/// anyway: copying them is a load and a store each.
+/// The entry of one call, or of the construct that runs a file or `eval`
+/// code. All but the arguments are values that exist anyway: copying them is
+/// a load and a store each.
 struct TraceFrame {
     file: Value,
     line: u32,
@@ -32,6 +37,8 @@ struct TraceFrame {
     class: Option<Value>,
     /// A method of an object, not a static one.
     instance: bool,
+    /// `include` and its kin: PHP puts the path before the name.
+    unit: bool,
     arguments: Option<TraceArguments>,
 }
 
@@ -46,6 +53,7 @@ impl TraceFrame {
                 function: name.function.clone(),
                 class: name.class.clone(),
                 instance: name.class.is_some() && callee.this().is_some(),
+                unit: false,
                 arguments: None,
             };
             return (frame, name.sensitive);
@@ -58,16 +66,36 @@ impl TraceFrame {
             function: fields.get(Field::Function).cloned().unwrap_or_default(),
             class: fields.get(Field::Class).cloned(),
             instance: callee.this().is_some(),
+            unit: false,
             arguments: None,
         };
         (frame, true)
     }
 
-    fn into_array(self) -> PhpArray {
+    /// The construct in `caller` that runs a file or `eval` code. `file` is
+    /// where that code made the call of the entry before: PHP takes the path
+    /// from there, and has none when the trace starts in the code itself.
+    fn unit(caller: FrameView<'_>, file: Option<&Value>) -> Option<Self> {
+        let kind = scoped_unit_name(caller)?;
+        let path = file.filter(|_| kind != "eval");
+        Some(Self {
+            file: caller.cache().trace_file(caller.unit()),
+            line: caller.line() as u32,
+            function: name_value(kind),
+            class: None,
+            instance: false,
+            unit: true,
+            arguments: path.map(|file| std::iter::once((None, file.clone(), false)).collect()),
+        })
+    }
+
+    fn into_array(mut self) -> PhpArray {
         let mut fields = Fields::default();
         fields.put(Field::File, self.file);
         fields.put(Field::Line, Value::Int(i64::from(self.line)));
-        fields.put(Field::Function, self.function);
+        if !self.unit {
+            fields.put(Field::Function, std::mem::take(&mut self.function));
+        }
         if let Some(class) = self.class {
             fields.put(Field::Class, class);
             fields.put(
@@ -85,6 +113,9 @@ impl TraceFrame {
                 }
             }
             fields.put(Field::Args, Value::from(args));
+        }
+        if self.unit {
+            fields.put(Field::Function, self.function);
         }
         fields.into_array()
     }
@@ -104,14 +135,41 @@ impl DeferredTrace {
         {
             return None;
         }
-        let mut frames = SmallVec::<[TraceFrame; 1]>::with_capacity(depth - 1);
+        let frames = SmallVec::with_capacity(depth - 1);
+        Self::capture_from::<false>(vm, redact, frames, false)
+    }
+
+    /// Goes on when the frames so far were all calls, and the next one runs a
+    /// file or `eval` code.
+    #[cold]
+    #[inline(never)]
+    fn capture_units(vm: &mut Vm, redact: bool, frames: Frames, sensitive: bool) -> Option<Self> {
+        Self::capture_from::<true>(vm, redact, frames, sensitive)
+    }
+
+    /// Copies the entries after those in `frames`. Without `UNITS` it hands
+    /// over at the first file or `eval` code, so that a trace of only calls
+    /// pays nothing for those.
+    #[inline]
+    fn capture_from<const UNITS: bool>(
+        vm: &mut Vm,
+        redact: bool,
+        mut frames: Frames,
+        mut has_sensitive: bool,
+    ) -> Option<Self> {
+        let depth = vm.call_stack.depth();
         let mut stack = vm.frames().rev();
+        if UNITS {
+            // Each entry is one frame of the stack.
+            for _ in 0..frames.len() {
+                stack.next();
+            }
+        }
         let mut callee = stack.next()?;
-        let mut has_sensitive = false;
+        let mut meets_unit = false;
         for caller in stack {
-            // Includes/eval and suspended native calls have their own trace entries.
-            if callee.function_id().is_none()
-                || callee.extras.invoked.is_some()
+            // Suspended native calls have their own trace entries.
+            if callee.extras.invoked.is_some()
                 || callee
                     .extras
                     .property_hook
@@ -119,6 +177,20 @@ impl DeferredTrace {
                     .is_some_and(|hook| hook.native_trace().is_some())
             {
                 return None;
+            }
+            if callee.function_id().is_none() {
+                // A redacted trace has empty arguments in these entries too.
+                if redact {
+                    return None;
+                }
+                if !UNITS {
+                    meets_unit = true;
+                    break;
+                }
+                let file = frames.last().map(|frame| &frame.file);
+                frames.push(TraceFrame::unit(caller, file)?);
+                callee = caller;
+                continue;
             }
             let (mut frame, sensitive) = TraceFrame::new(callee, caller);
             if !vm.error_handlers.trace_ignore_args {
@@ -131,6 +203,9 @@ impl DeferredTrace {
             }
             frames.push(frame);
             callee = caller;
+        }
+        if meets_unit {
+            return Self::capture_units(vm, redact, frames, has_sensitive);
         }
         // No code called a shutdown function: "[internal function]".
         if callee.function_id().is_some() {
