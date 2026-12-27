@@ -393,7 +393,7 @@ impl Vm {
         let now = (
             self.classes.declared_len(),
             self.classes.aliases_len(),
-            self.function_table.user_len(),
+            self.code.names.user_len(),
         );
         if now == self.aot2.seen && self.aot2.ready {
             return self.code.enters_aot2();
@@ -454,7 +454,7 @@ impl Vm {
             }
         }
         if functions != now.2 {
-            for function in self.function_table.declaration_order().skip(functions) {
+            for function in self.code.names.declaration_order().skip(functions) {
                 let name = self.code.function(function).name.to_ascii_lowercase();
                 let home = program.function_home(&name);
                 let unit = self
@@ -651,7 +651,7 @@ impl Vm {
         let symbol = self.code.unit(first).symbols.get(local as usize)?;
         for name in std::iter::once(&symbol.name).chain(&symbol.fallback) {
             let lower = phera_extension_api::folded_name(name.trim_start_matches('\\'));
-            if let Some(function) = self.function_table.get(&lower) {
+            if let Some(function) = self.code.names.get(lower.as_bytes()) {
                 return Some(Target::Php(function));
             }
             if let Some(entry) = self.registry.get_called_function(&lower) {

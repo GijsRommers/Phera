@@ -153,6 +153,23 @@ impl Machine<'_> {
             }
             return self.stop_filling::<GUARDED>(Position { ip, ..position }, call, recorded);
         };
+        let at = Position { ip, ..position };
+        self.enter_filled::<GUARDED>(at, (function, facts), (call, recorded), sent, destination)
+    }
+
+    /// The `Call` at `position` of `call`, whose first `sent` arguments are
+    /// in their registers and passed their checks. `recorded` says whether
+    /// the stack of prepared calls holds it.
+    #[inline(always)]
+    fn enter_filled<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (function, facts): (FunctionIndex, &FunctionFacts),
+        (call, recorded): (PreparedCall, bool),
+        sent: usize,
+        destination: Reg,
+    ) -> Step {
+        let (ip, base) = (position.ip, call.base());
         if recorded {
             // Before a leaf's result is sent on: that send is the outer
             // call's.
@@ -420,6 +437,80 @@ impl Machine<'_> {
         })
     }
 
+    /// `f(...$list)` and `call_user_func_array($f, $list)` from the unpacked
+    /// array at `position` on, when that is the last argument and fills
+    /// parameters of `function` that take its elements as they are: runs the
+    /// `Call` too. `None`, with nothing changed, for any other.
+    #[inline(never)]
+    fn spread_and_enter<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        function: FunctionIndex,
+        call: PreparedCall,
+    ) -> Option<Step> {
+        let code = self.code.instructions(position.frame.function);
+        let [
+            Instruction::SendSpread { src }
+            | Instruction::SendUserCallback {
+                src,
+                arguments: CallbackArguments::Array,
+            },
+            Instruction::Call { dst, .. },
+            ..,
+        ] = code.get(position.ip..)?
+        else {
+            return None;
+        };
+        let list = {
+            let operand = self.registers.slot_at(position.frame.base() + src.index());
+            let value = operand.as_deref()?.as_ref()?.try_deref().ok()?;
+            let Value::Array(list) = &*value else {
+                return None;
+            };
+            // Names are for the general way.
+            list.list_slots()?;
+            list.clone()
+        };
+        let facts = self.code.facts(function);
+        if facts.shape != FunctionShape::Plain
+            || !facts.takes_values_only()
+            || call.flags != CallFlags::default()
+            || self.stack.depth() >= self.frame_limit
+        {
+            return None;
+        }
+        let (_, elements) = list.list_slots()?;
+        let first = call.sent as usize;
+        let sent = first + elements.len();
+        if sent < usize::from(facts.required) || sent > usize::from(facts.parameters) {
+            return None;
+        }
+        let masks = match facts.typed_parameters() {
+            0 => &[],
+            _ => self.code.parameter_masks(function),
+        };
+        let fits = |(index, element): (usize, &Option<Value>)| match element {
+            None | Some(Value::Reference(_)) => false,
+            Some(value) => {
+                masks.is_empty()
+                    || passes(facts, masks, first + index, crate::types::own_type(value))
+            }
+        };
+        if !elements.iter().enumerate().all(fits) {
+            return None;
+        }
+        let base = call.base();
+        for (index, value) in elements.iter().flatten().enumerate() {
+            self.registers
+                .put_empty(base + first + index, duplicate(value));
+        }
+        let at = Position {
+            ip: position.ip + 1,
+            ..position
+        };
+        Some(self.enter_filled::<GUARDED>(at, (function, facts), (call, false), sent, *dst))
+    }
+
     /// Records the call whose window [`Self::fill_window`] could not finish,
     /// and goes on at the instruction it stopped at: a send that binds a
     /// reference, spreads an array or has no parameter of its own runs here
@@ -438,6 +529,11 @@ impl Machine<'_> {
             && let PreparedCallee::Php(function) = call.callee
             && self.goes_on_wide(&call, position)
         {
+            if self.is_spread(position)
+                && let Some(step) = self.spread_and_enter::<GUARDED>(position, function, call)
+            {
+                return step;
+            }
             let step = self.fill_wide::<GUARDED>(position, true, (call, function), false);
             if !matches!(step, Step::Slow) {
                 return step;
@@ -495,6 +591,22 @@ impl Machine<'_> {
         }
     }
 
+    /// Whether the instruction at `position` unpacks an array of arguments.
+    #[inline]
+    fn is_spread(&self, position: Position) -> bool {
+        let code = self.code.instructions(position.frame.function);
+        matches!(
+            code.get(position.ip),
+            Some(
+                Instruction::SendSpread { .. }
+                    | Instruction::SendUserCallback {
+                        arguments: CallbackArguments::Array,
+                        ..
+                    }
+            )
+        )
+    }
+
     /// Whether the instruction at `position` is one that only
     /// [`Self::fill_wide`] runs: a named argument, an unpacked array, an
     /// argument past the last parameter, or the `Call` after such.
@@ -504,6 +616,10 @@ impl Machine<'_> {
             Some(
                 Instruction::NameArgument { .. }
                 | Instruction::SendSpread { .. }
+                | Instruction::SendUserCallback {
+                    arguments: CallbackArguments::Array,
+                    ..
+                }
                 | Instruction::Call { .. },
             ) => true,
             Some(

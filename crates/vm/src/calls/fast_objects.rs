@@ -20,8 +20,8 @@ use phera_value::Value;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::php_windows::push_constructed;
 use crate::calls::prepared_call::CallKind;
-use crate::classes::MethodBody;
 use crate::classes::class::ClassOrigin;
+use crate::classes::{Class, MethodBody};
 
 impl Machine<'_> {
     /// `New` of a class this file has linked (including `self` and `static`),
@@ -53,6 +53,50 @@ impl Machine<'_> {
                 return Step::Slow;
             }
         };
+        self.construct::<GUARDED>(position, class)
+    }
+
+    /// `NewDynamic`: `new $class(...)` of a class that exists, by its name
+    /// or by one of its objects, as [`Self::new_object`] makes one.
+    ///
+    /// ```php
+    /// return new $concrete(...$dependencies);
+    /// ```
+    #[inline(never)]
+    pub(super) fn new_dynamic_object<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        class: Reg,
+    ) -> Step {
+        let class = {
+            let operand = self
+                .registers
+                .slot_at(position.frame.base() + class.index());
+            let Some(Some(stored)) = operand.as_deref() else {
+                return Step::Slow;
+            };
+            let Ok(value) = stored.try_deref() else {
+                return Step::Slow;
+            };
+            match &*value {
+                Value::Object(object) => self.classes.for_object(object),
+                name => name
+                    .as_str_bytes()
+                    .and_then(|name| self.classes.named(name))
+                    .cloned(),
+            }
+        };
+        match class {
+            Some(class) => self.construct::<GUARDED>(position, class),
+            None => Step::Slow,
+        }
+    }
+
+    /// Makes an object of `class` and runs what follows at `position`: the
+    /// arguments of its constructor and the `Call`, as far as they go.
+    /// [`Step::Slow`], with nothing changed, for the VM.
+    #[inline(always)]
+    fn construct<const GUARDED: bool>(&mut self, position: Position, class: Rc<Class>) -> Step {
         if self.classes.template(&class).is_none() {
             return Step::Slow;
         }

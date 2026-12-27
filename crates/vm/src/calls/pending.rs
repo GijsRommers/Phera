@@ -179,7 +179,7 @@ impl Vm {
         }
         let settled = self
             .code
-            .names_are_settled(self.function_table.user_len())
+            .names_are_settled(self.code.names.user_len())
             .then(|| self.code.settled_function(function, ip))
             .flatten();
         let linked = match settled {
@@ -298,7 +298,7 @@ impl Vm {
         policy_name: &str,
     ) -> Result<Callee, NativeError> {
         let lower = phera_extension_api::folded_name(name.strip_prefix('\\').unwrap_or(name));
-        if let Some(index) = self.function_table.get(&lower) {
+        if let Some(index) = self.code.names.get(lower.as_bytes()) {
             return Ok(self.function_callee(index));
         }
         if let Some(entry) = self.registry.get_called_function(&lower) {

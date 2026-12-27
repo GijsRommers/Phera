@@ -88,7 +88,7 @@ impl Vm {
             .builtin_resolution(function, ip)
             .or_else(|| {
                 self.code
-                    .bind_builtin(&self.function_table, &self.registry, function, ip, symbol)
+                    .bind_builtin(&self.code.names, &self.registry, function, ip, symbol)
             })
             .ok_or_else(|| internal_error!("builtin guard symbol"))?;
         if matches!(result, Resolution::Namespaced) {

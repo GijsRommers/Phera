@@ -14,6 +14,7 @@ mod intern;
 mod key_hashes;
 mod lazy_object;
 pub mod memory;
+pub mod names;
 mod object;
 mod ops;
 mod properties;

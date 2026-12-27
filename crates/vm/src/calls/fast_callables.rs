@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use phera_bytecode::{CallbackArguments, ClassKind, Instruction, Reg, Visibility};
 use phera_extension_api::{NativeFn, NativeId};
+use phera_value::names::NameHash;
 use phera_value::{Object, PhpArray, Value};
 
 use crate::calls::call_state::{CallTarget, Callee};
@@ -31,12 +32,13 @@ use crate::calls::pending::prepare_general;
 use crate::calls::prepared_call::{CallKind, PreparedCall, PreparedCallee};
 use crate::classes::class::ClassOrigin;
 use crate::classes::method_lookup::instance_method;
-use crate::classes::{Class, ClassIndex, Invocation, Method, MethodBody};
+use crate::classes::{Class, ClassIndex, ClassTable, Invocation, Method, MethodBody};
 use crate::closures::{ClosureEntry, ClosureState};
 use crate::code_table::FunctionIndex;
+use crate::fast::{duplicate, holds_plain};
 
 /// What a callable value calls.
-pub(super) enum Found {
+pub(crate) enum Found {
     Function(FunctionIndex),
     Method {
         function: FunctionIndex,
@@ -89,6 +91,16 @@ impl Machine<'_> {
                 None => return Step::Slow,
             }
         };
+        self.prepare_found::<GUARDED>((position, callable), found)
+    }
+
+    /// Prepares the call of what the value in register `callable` calls.
+    #[inline(always)]
+    fn prepare_found<const GUARDED: bool>(
+        &mut self,
+        (position, callable): (Position, Reg),
+        found: Found,
+    ) -> Step {
         match found {
             Found::Function(function) => {
                 self.enter_with_sends::<GUARDED>(position, function, CallKind::Function, None, None)
@@ -104,6 +116,37 @@ impl Machine<'_> {
                 prepare_general(self.stack, self.registers, callee);
                 self.continue_call::<GUARDED>(position, self.runs_lean())
             }
+        }
+    }
+
+    /// [`Self::prepare_callable`] of the string in register `callable`,
+    /// which most often is the name of a function.
+    #[inline(never)]
+    pub(super) fn call_named<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        callable: Reg,
+    ) -> Step {
+        let slot = position.frame.base() + callable.index();
+        let Some(name) = self.registers.value_at(slot).and_then(Value::as_str_bytes) else {
+            return Step::Slow;
+        };
+        let hash = NameHash::of(name);
+        if let Some(function) = self.natives.functions.get_hashed(hash, name) {
+            return self.enter_with_sends::<GUARDED>(
+                position,
+                function,
+                CallKind::Function,
+                None,
+                None,
+            );
+        }
+        if let Some(id) = self.registry.function_named(hash, name) {
+            return self.prepare_native::<GUARDED>(position, id);
+        }
+        match self.find_unusual_name(position, name) {
+            Some(found) => self.prepare_found::<GUARDED>((position, callable), found),
+            None => Step::Slow,
         }
     }
 
@@ -157,18 +200,33 @@ impl Machine<'_> {
             Value::Array(array) => self.find_callable_pair(position, array),
             Value::String(_) | Value::InternedStr(_) => {
                 let name = value.as_str_bytes()?;
-                if let Some(found) = self
-                    .natives
-                    .functions
-                    .with_resolved(name, |callee| self.found_callee(callee))
-                {
-                    return found;
+                let hash = NameHash::of(name);
+                if let Some(function) = self.natives.functions.get_hashed(hash, name) {
+                    return Some(Found::Function(function));
                 }
-                let (class, method) = std::str::from_utf8(name).ok()?.split_once("::")?;
-                self.find_static_method(position, class, method)
+                match self.registry.function_named(hash, name) {
+                    Some(id) => self.found_native(id),
+                    None => self.find_unusual_name(position, name),
+                }
             }
             _ => None,
         }
+    }
+
+    /// What a string calls that is not the plain name of a function:
+    /// `'Class::method'`, `'\\trim'`, or a function that the VM runs itself.
+    fn find_unusual_name(&self, position: Position, name: &[u8]) -> Option<Found> {
+        if let Some((class, method)) = std::str::from_utf8(name).ok()?.split_once("::") {
+            return self.find_static_method(position, class, method);
+        }
+        self.natives
+            .functions
+            .with_resolved(name, |callee| self.found_callee(callee))?
+    }
+
+    fn found_native(&self, id: NativeId) -> Option<Found> {
+        let entry = self.registry.function_at(id)?;
+        matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_)).then_some(Found::Native(id))
     }
 
     fn find_callable_object(&self, object: &Rc<Object>) -> Option<Found> {
@@ -220,11 +278,7 @@ impl Machine<'_> {
                 }
                 _ => None,
             },
-            CallTarget::Native(id) => {
-                let entry = self.registry.function_at(*id)?;
-                matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_))
-                    .then_some(Found::Native(*id))
-            }
+            CallTarget::Native(id) => self.found_native(*id),
             CallTarget::Intrinsic(_) => Some(Found::General(callee.clone())),
             CallTarget::Closure(_) | CallTarget::Magic(_) => None,
         }
@@ -232,23 +286,122 @@ impl Machine<'_> {
 
     /// `[$object, 'method']` or `['Class', 'method']`.
     fn find_callable_pair(&self, position: Position, array: &PhpArray) -> Option<Found> {
-        if array.len() != 2 {
-            return None;
-        }
-        let name = std::str::from_utf8(array.get_int(1)?.as_str_bytes()?).ok()?;
         match array.get_int(0)? {
-            Value::Object(object) => {
-                let class = self.classes.borrow_for_object(object)?;
-                if self.classes.has_lazy_objects && object.lazy().is_some() {
-                    return None;
-                }
-                self.find_public_method(position, class, name, Some(object))
+            Value::Object(_) => {
+                let caller = self.caller_scope(position).map(Rc::as_ref);
+                find_object_method(self.classes, array, caller)
             }
             other => {
+                if array.len() != 2 {
+                    return None;
+                }
+                let name = std::str::from_utf8(array.get_int(1)?.as_str_bytes()?).ok()?;
                 let class = std::str::from_utf8(other.as_str_bytes()?).ok()?;
                 self.find_static_method(position, class, name)
             }
         }
+    }
+
+    /// `call_user_func([$this, 'handle'], $event)` from the `NewArray` before
+    /// `position` on: calls the method without the array, which nothing but
+    /// the call would read. `None`, with nothing changed, when `pair` is
+    /// another array, or its method is for the VM to find.
+    #[inline(always)]
+    pub(super) fn call_written_pair<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (code, pair): (&[Instruction], Reg),
+    ) -> Option<Step> {
+        // `[$this, 'handle']` is four instructions, and the call is next.
+        match code.get(position.ip + 4)? {
+            Instruction::InitUserCallback { callback: read, .. }
+            | Instruction::InitDynamicCall { callee: read }
+                if *read == pair =>
+            {
+                self.call_pair::<GUARDED>(position, pair)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn call_pair<const GUARDED: bool>(&mut self, position: Position, pair: Reg) -> Option<Step> {
+        use Instruction as I;
+        let frame = position.frame;
+        let code = self.code.instructions(frame.function);
+        let &[
+            receiver,
+            I::ArrayPush {
+                array: first,
+                src: sent,
+            },
+            name,
+            I::ArrayPush {
+                array: second,
+                src: named,
+            },
+            _,
+            I::Clear { reg },
+            next,
+            ..,
+        ] = code.get(position.ip..)?
+        else {
+            return None;
+        };
+        let constants = &self.code.cache(frame.function).constants;
+        let value_of = |load: Instruction, loaded: Reg| {
+            let slot = match load {
+                I::LoadConst { dst, constant } if dst == loaded => {
+                    return constants.get(constant.index());
+                }
+                I::Move { dst, src } if dst == loaded && src != pair => frame.base() + src.index(),
+                I::FetchThis { dst } if dst == loaded && frame.kind() != CallKind::Function => {
+                    frame.base() - 1
+                }
+                _ => return None,
+            };
+            self.registers.value_at(slot)
+        };
+        // The array goes before the arguments are read. What the two registers
+        // held has to be no more than a text: its release shows nowhere.
+        let releases_nothing = |register: Reg| {
+            let slot = self.registers.stored_at(frame.base() + register.index());
+            slot.is_some_and(|held| holds_plain(held) || matches!(held, Some(Value::String(_))))
+        };
+        if (first, second, reg) != (pair, pair, pair)
+            || sent != named
+            || matches!(next, I::MakeCallable { .. })
+            || !releases_nothing(sent)
+            || !releases_nothing(pair)
+        {
+            return None;
+        }
+        let Value::Object(object) = value_of(receiver, sent)? else {
+            return None;
+        };
+        let name = value_of(name, named)?;
+        let method = std::str::from_utf8(name.as_str_bytes()?).ok()?;
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let class = self.classes.borrow_for_object(object)?;
+        let Some(Found::Method {
+            function,
+            this,
+            called,
+        }) = self.find_public_method(position, class, method, Some(object))
+        else {
+            return None;
+        };
+        // What the two registers would hold now.
+        let name = duplicate(name);
+        self.registers.put(frame.base() + sent.index(), name);
+        self.registers.take_defined(frame.base() + pair.index());
+        let after = Position {
+            ip: position.ip + 6,
+            ..position
+        };
+        Some(self.prepare_php_method::<GUARDED>(after, function, this, called))
     }
 
     fn find_static_method(&self, position: Position, class: &str, name: &str) -> Option<Found> {
@@ -287,14 +440,40 @@ impl Machine<'_> {
         name: &str,
         object: Option<&Rc<Object>>,
     ) -> Option<Found> {
-        if class.kind == ClassKind::Trait || name.contains(':') {
-            return None;
-        }
-        let mut buffer = [0; 64];
-        let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
         let caller = self.caller_scope(position).map(Rc::as_ref);
-        public_method(class, instance_method(class, lower, caller)?, object)
+        find_public_method(class, name, object, caller)
     }
+}
+
+/// What `[$object, 'method']` calls in code of the class `caller`.
+pub(crate) fn find_object_method(
+    classes: &ClassTable,
+    pair: &PhpArray,
+    caller: Option<&Class>,
+) -> Option<Found> {
+    let (2, Value::Object(object)) = (pair.len(), pair.get_int(0)?) else {
+        return None;
+    };
+    let name = std::str::from_utf8(pair.get_int(1)?.as_str_bytes()?).ok()?;
+    let class = classes.borrow_for_object(object)?;
+    if classes.has_lazy_objects && object.lazy().is_some() {
+        return None;
+    }
+    find_public_method(class, name, Some(object), caller)
+}
+
+fn find_public_method(
+    class: &Class,
+    name: &str,
+    object: Option<&Rc<Object>>,
+    caller: Option<&Class>,
+) -> Option<Found> {
+    if class.kind == ClassKind::Trait || name.contains(':') {
+        return None;
+    }
+    let mut buffer = [0; 64];
+    let lower = crate::class_member_queries::lowercase_method(name, &mut buffer)?;
+    public_method(class, instance_method(class, lower, caller)?, object)
 }
 
 fn is_closure(object: &Object) -> bool {

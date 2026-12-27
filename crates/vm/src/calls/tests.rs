@@ -32,8 +32,8 @@ fn test_vm(source: &str) -> (Vm, Arc<CompiledUnit>) {
     let unit = Arc::new(phera_compiler::compile(source, "windows.php").unwrap());
     let main = vm.code.load(&unit);
     for function in &unit.hoisted {
-        vm.function_table.insert(
-            unit.functions[function.index()].name.to_ascii_lowercase(),
+        vm.code.names.insert(
+            &unit.functions[function.index()].name,
             vm.code.declared(main, function.index()),
         );
     }

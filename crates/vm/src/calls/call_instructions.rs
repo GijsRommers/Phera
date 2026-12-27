@@ -68,7 +68,7 @@ impl Vm {
         let index = self.code.declared(main, function.index());
         let written = &self.code.function(index).name;
         let name = written.to_ascii_lowercase();
-        let previous = if let Some(previous) = self.function_table.get(&name) {
+        let previous = if let Some(previous) = self.code.names.get(name.as_bytes()) {
             let previous_line = self.code.function(previous).definition_line;
             let previous_file = &self.code.unit(previous).file;
             Some(format!(
@@ -84,7 +84,7 @@ impl Vm {
             let location = self.location();
             return Err(self.fatal_error(1, message, location));
         }
-        self.function_table.insert(name, index);
+        self.code.names.insert(&name, index);
         self.functions_declared();
         Ok(())
     }
