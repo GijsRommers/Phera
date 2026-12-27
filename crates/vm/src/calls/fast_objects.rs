@@ -140,9 +140,9 @@ impl Machine<'_> {
                         && !method.is_static =>
                 {
                     if entry.quiet.is_some()
-                        && class.name == "ReflectionClass"
                         && self.runs_lean()
-                        && let Some(after) = crate::reflection::new_reflection_class(
+                        && let Some(after) = crate::reflection::new_reflector(
+                            &class.name,
                             position,
                             self.code,
                             self.classes,
