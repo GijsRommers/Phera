@@ -2,14 +2,15 @@
 //! them a [`Head`] and its rows.
 
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::packet::{Reader, malformed};
 use super::{Farewell, Transport, login};
-use crate::drivers::mysql::Reply;
 use crate::drivers::mysql::columns::{self, Columns};
 use crate::drivers::mysql::values::{self, Parameter};
+use crate::drivers::mysql::{Charset, Reply};
 use crate::errors::DbError;
 
 const QUIT: u8 = 0x01;
@@ -72,6 +73,9 @@ enum State {
     Rows,
     /// That it is still there.
     Pong,
+    /// Nothing, but like PHP this still waits for the columns of a result that
+    /// the server gave up on. No command can follow.
+    Stuck,
 }
 
 /// How long a server gets to end a session that has nothing to do.
@@ -113,9 +117,14 @@ impl Client {
         &self.session.version
     }
 
-    /// The number of the character set that the session started with.
-    pub(in super::super) fn charset(&self) -> u16 {
+    /// The character set that the session started with.
+    pub(in super::super) fn charset(&self) -> Charset {
         self.session.charset
+    }
+
+    /// Whether it needs that again after a reset.
+    pub(in super::super) fn other_charset(&self) -> bool {
+        self.session.other_charset
     }
 
     /// `None` when the last answer was an error.
@@ -129,7 +138,7 @@ impl Client {
 
     pub(in super::super) async fn close(mut self) {
         let limit = match self.state {
-            State::Idle | State::Pong => GOODBYE,
+            State::Idle | State::Pong | State::Stuck => GOODBYE,
             State::Answer | State::Rows => LAST_QUERY,
         };
         let goodbye = async {
@@ -145,9 +154,11 @@ impl Client {
     }
 
     async fn command(&mut self, encode: impl FnOnce(&mut Vec<u8>)) -> Result<(), DbError> {
-        if self.state != State::Idle {
+        match self.state {
+            State::Idle => {}
+            State::Stuck => return Err(out_of_sync()),
             // A request that was stopped left an answer behind.
-            self.transport.retire();
+            State::Answer | State::Rows | State::Pong => self.transport.retire(),
         }
         self.transport.command(encode);
         self.state = State::Answer;
@@ -156,6 +167,9 @@ impl Client {
 
     /// The server sends no answer, so this goes with the next command.
     pub(in super::super) async fn close_statement(&mut self, id: u32) -> Result<(), DbError> {
+        if self.state == State::Stuck {
+            return Ok(());
+        }
         let close = |out: &mut Vec<u8>| {
             out.push(CLOSE_STATEMENT);
             out.extend_from_slice(&id.to_le_bytes());
@@ -196,14 +210,35 @@ impl Client {
             Ok((read.u32()?, read.u16()?, read.u16()?))
         };
         let (id, columns, parameters) = counts().map_err(|cause| self.broken(cause))?;
+        match self.described(parameters, columns).await {
+            Ok((parameters, columns)) => {
+                self.state = State::Idle;
+                Ok(Server {
+                    id,
+                    parameters: columns::types(&parameters),
+                    columns,
+                })
+            }
+            Err(error) => {
+                if self.state == State::Stuck {
+                    // Nobody else knows the statement that the server made.
+                    self.state = State::Idle;
+                    let _ = self.close_statement(id).await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The parameters and the columns of a statement.
+    async fn described(
+        &mut self,
+        parameters: u16,
+        columns: u16,
+    ) -> Result<(Columns, Columns), DbError> {
         let parameters = self.columns(parameters.into(), None).await?;
         let columns = self.columns(columns.into(), None).await?;
-        self.state = State::Idle;
-        Ok(Server {
-            id,
-            parameters: columns::types(&parameters),
-            columns,
-        })
+        Ok((parameters, columns))
     }
 
     /// Runs a prepared statement, which has as many parameters as there are
@@ -258,7 +293,7 @@ impl Client {
 
     /// The next result of the same command, if there is one.
     pub(in super::super) async fn next(&mut self) -> Result<Option<Head>, DbError> {
-        if self.state == State::Idle {
+        if matches!(self.state, State::Idle | State::Stuck) {
             return Ok(None);
         }
         self.head(None).await.map(Some)
@@ -271,17 +306,32 @@ impl Client {
         let mut definitions = columns::Definitions::new(count, known);
         for _ in 0..count {
             let packet = self.transport.receive().await.map_err(lost)?;
+            self.check_part_of_columns(&packet)?;
             if let Err(cause) = definitions.push(self.transport.content(packet)) {
                 return Err(self.broken(cause));
             }
         }
         if !self.session.no_end_of_columns {
             let packet = self.transport.receive().await.map_err(lost)?;
+            self.check_part_of_columns(&packet)?;
             if self.transport.content(packet).first() != Some(&END) {
                 return Err(self.broken(malformed()));
             }
         }
         definitions.finish().map_err(|cause| self.broken(cause))
+    }
+
+    /// The server can give up on the command before all columns are there, and
+    /// then sends nothing more.
+    #[inline]
+    fn check_part_of_columns(&mut self, packet: &Range<usize>) -> Result<(), DbError> {
+        let content = self.transport.content(packet.clone());
+        if content.first() != Some(&ERROR) {
+            return Ok(());
+        }
+        // The flags of the last answer stay: nobody can ask for them now.
+        self.state = State::Stuck;
+        Err(server_error(content))
     }
 
     /// Gives at most `limit` rows to `each`. After the last one it returns
@@ -408,6 +458,12 @@ impl Client {
     pub(in super::super) async fn log_in_again(&mut self) -> Result<(), DbError> {
         let mut login = vec![CHANGE_USER];
         self.session.push_change_user(&mut login);
+        if self.state == State::Stuck {
+            // PHP gives up the connection.
+            self.transport.retire();
+            self.state = State::Answer;
+            return Err(lost(io::ErrorKind::NotConnected.into()));
+        }
         self.command(|out| out.extend_from_slice(&login)).await?;
         self.prove().await
     }
@@ -523,6 +579,20 @@ pub(super) fn server_error(content: &[u8]) -> DbError {
         state: String::from_utf8_lossy(state).into_owned(),
         code: Some(code.into()),
         detail: String::from_utf8_lossy(message).into_owned(),
+    }
+}
+
+/// The last command did not end. This is the text of PDO, mysqli has its own.
+#[cold]
+pub(in super::super) fn out_of_sync() -> DbError {
+    DbError {
+        state: "HY000".into(),
+        code: Some(2014),
+        detail: "Cannot execute queries while other unbuffered queries are active.  \
+         Consider using PDOStatement::fetchAll().  Alternatively, if your code \
+         is only ever going to run against mysql, you may enable query buffering \
+         by setting the Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY attribute."
+            .into(),
     }
 }
 

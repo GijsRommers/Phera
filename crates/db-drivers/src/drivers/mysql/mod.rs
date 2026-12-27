@@ -59,7 +59,7 @@ pub struct Mysql {
     session_dirty: bool,
     /// What gives a session that was reset its options again.
     after_reset: Vec<String>,
-    charset: Option<Charset>,
+    charset: Charset,
     encoding: Encoding,
     database: String,
     options: MysqlOptions,
@@ -336,15 +336,7 @@ impl Mysql {
         if !self.pending_exec_rows && self.active.is_none() {
             return Ok(());
         }
-        Err(DbError {
-            state: "HY000".into(),
-            code: Some(2014),
-            detail: "Cannot execute queries while other unbuffered queries are active.  \
-             Consider using PDOStatement::fetchAll().  Alternatively, if your code \
-             is only ever going to run against mysql, you may enable query buffering \
-             by setting the Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY attribute."
-                .into(),
-        })
+        Err(wire::out_of_sync())
     }
 
     async fn backslash_escapes(&mut self) -> Result<bool, DbError> {

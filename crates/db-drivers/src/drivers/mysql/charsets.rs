@@ -66,6 +66,16 @@ const fn set(
     }
 }
 
+const UTF8MB4: CharacterSet = set(
+    "utf8mb4",
+    45,
+    "general_ci",
+    (1, 4),
+    "UTF-8 Unicode",
+    &[(46, "bin"), (255, "0900_ai_ci")],
+    Some(224),
+);
+
 static CHARSETS: &[CharacterSet] = &[
     set("big5", 1, "chinese_ci", (1, 2), "", &[(84, "bin")], None),
     set("dec8", 3, "swedish_ci", (1, 1), "", &[(69, "bin")], None),
@@ -207,15 +217,7 @@ static CHARSETS: &[CharacterSet] = &[
         &[(98, "bin")],
         None,
     ),
-    set(
-        "utf8mb4",
-        45,
-        "general_ci",
-        (1, 4),
-        "UTF-8 Unicode",
-        &[(46, "bin"), (255, "0900_ai_ci")],
-        Some(224),
-    ),
+    UTF8MB4,
     set(
         "cp1251",
         51,
@@ -294,7 +296,8 @@ impl Charset {
         Some(set.default())
     }
 
-    /// The collation with this number, such as the one in the greeting.
+    /// The collation with this number, such as the one in the greeting. PHP
+    /// takes the default when it does not know that one.
     pub(super) fn numbered(number: u8) -> Option<Self> {
         CHARSETS.iter().find_map(|set| set.with(number))
     }
@@ -324,8 +327,21 @@ impl Charset {
     }
 
     /// SQL that gives a session what a login with this character set gives it.
-    pub(super) fn set_names(&self) -> String {
-        format!("SET NAMES {} COLLATE {}", self.set.name, self.collation())
+    /// MariaDB 11.8 reads `utf8mb4_general_ci` in a login as the collation that
+    /// `character_set_collations` has for `utf8mb4`, but not in SQL.
+    pub(super) fn set_names(&self, maria: bool) -> String {
+        let name = self.set.name;
+        match maria && self.number == self.set.number {
+            true => format!("SET NAMES {name}"),
+            false => format!("SET NAMES {name} COLLATE {}", self.collation()),
+        }
+    }
+}
+
+/// `utf8mb4_general_ci`
+impl Default for Charset {
+    fn default() -> Self {
+        const { &UTF8MB4 }.default()
     }
 }
 
@@ -375,6 +391,18 @@ mod tests {
         assert_eq!(collation(192).as_deref(), Some("utf8_unicode_ci"));
         assert_eq!(collation(0), None);
         assert_eq!(collation(152), None);
+    }
+
+    #[test]
+    fn a_reset_gives_back_what_the_login_gave() {
+        let names = |number, maria| Charset::numbered(number).map(|c| c.set_names(maria));
+        for (number, maria, sql) in [
+            (45, false, "SET NAMES utf8mb4 COLLATE utf8mb4_general_ci"),
+            (45, true, "SET NAMES utf8mb4"),
+            (46, true, "SET NAMES utf8mb4 COLLATE utf8mb4_bin"),
+        ] {
+            assert_eq!(names(number, maria).as_deref(), Some(sql));
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ impl Mysql {
 
     /// What the connection started with: `charset=`, or else what the server
     /// greeted with, if PHP knows that.
-    pub fn charset(&self) -> Option<Charset> {
+    pub fn charset(&self) -> Charset {
         self.charset
     }
 
