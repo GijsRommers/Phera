@@ -4,13 +4,13 @@ use super::*;
 use crate::resp::{RespValue, WireCmd};
 use std::time::Duration;
 
-fn endpoint() -> Endpoint {
-    Endpoint {
+fn endpoint() -> Arc<Endpoint> {
+    Arc::new(Endpoint {
         host: "127.0.0.1".into(),
         port: 16399,
         timeout_micros: 2_000_000,
         persistent_id: Some(format!("pool-test-{}", std::process::id())),
-    }
+    })
 }
 
 async fn id(lease: &Lease) -> i64 {
@@ -23,7 +23,7 @@ async fn id(lease: &Lease) -> i64 {
 }
 
 /// A pool of its own with `size` sockets, on the process's I/O runtime.
-fn isolated(size: usize) -> Pool<Endpoint, Socket> {
+fn isolated(size: usize) -> Pool<Arc<Endpoint>, Socket> {
     Pool::with_options(
         &RUNTIME,
         Options {
@@ -33,7 +33,7 @@ fn isolated(size: usize) -> Pool<Endpoint, Socket> {
     )
 }
 
-async fn lease(pool: &Pool<Endpoint, Socket>) -> Lease {
+async fn lease(pool: &Pool<Arc<Endpoint>, Socket>) -> Lease {
     acquire_from(pool, endpoint()).await.unwrap()
 }
 

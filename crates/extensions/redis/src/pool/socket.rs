@@ -432,7 +432,7 @@ impl Socket {
         }
     }
 
-    pub async fn connect(endpoint: Endpoint) -> ClientResult<Self> {
+    pub async fn connect(endpoint: Arc<Endpoint>) -> ClientResult<Self> {
         let timeout =
             (endpoint.timeout_micros > 0).then(|| Duration::from_micros(endpoint.timeout_micros));
         let mut retries = 0;
