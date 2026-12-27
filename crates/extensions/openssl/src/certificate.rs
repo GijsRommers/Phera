@@ -172,13 +172,7 @@ fn fingerprint(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<
         let Ok(der) = certificate.to_der() else {
             return Ok(Value::Bool(false));
         };
-        let hash = digest.hash(&der);
-        if args::bool(&arguments, 2).unwrap_or_default() {
-            Ok(Value::from(hash))
-        } else {
-            let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-            Ok(Value::from(hex))
-        }
+        Ok(digest.hash_value(&der, args::bool(&arguments, 2).unwrap_or_default()))
     })
 }
 
