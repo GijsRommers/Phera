@@ -1033,6 +1033,7 @@ impl<'a> Machine<'a> {
                                             self.classes,
                                             facts,
                                             instruction,
+                                            (!self.count_instructions).then_some(&mut ip),
                                             &mut slots.lent(),
                                         )
                                     }
@@ -1257,7 +1258,12 @@ impl<'a> Machine<'a> {
                 local,
                 variable,
                 initialized,
-            } => self.bind_initialized_static::<GUARDED>(position, local, variable, initialized),
+            } => self.bind_initialized_static::<GUARDED, true>(
+                position,
+                local,
+                variable,
+                initialized,
+            ),
             _ => Step::Slow,
         }
     }

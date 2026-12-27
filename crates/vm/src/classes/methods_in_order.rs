@@ -35,6 +35,19 @@ impl Methods {
         self.by_name.get(lowercase)
     }
 
+    /// Computed names have no bytecode key. For small classes try the
+    /// existing declaration order directly, avoiding a lowercase copy,
+    /// UTF-8 validation and hashing. A miss still uses the normal lookup.
+    #[inline]
+    pub(crate) fn short_lookup(&self, name: &[u8]) -> Option<&Rc<Method>> {
+        if self.order.len() > 8 {
+            return None;
+        }
+        self.order
+            .iter()
+            .find(|method| method.name.as_bytes().eq_ignore_ascii_case(name))
+    }
+
     #[inline]
     pub(crate) fn contains_key(&self, lowercase: &str) -> bool {
         self.by_name.contains_key(lowercase)

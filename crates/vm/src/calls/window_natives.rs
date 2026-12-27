@@ -19,7 +19,7 @@ use super::fast_native_methods::QuietEnv;
 use super::fast_natives::{as_int, eval_pure_native};
 use super::lean_natives::{LeanReplay, LoopEnv, Raised};
 use super::registers::Tail;
-use super::sync_native::{LeanBody, NativeLink};
+use super::sync_native::{LeanBody, NativeLink, PureNative};
 use crate::classes::ClassTable;
 use crate::code_table::CodeTable;
 use crate::fast::ScalarStep;
@@ -78,6 +78,7 @@ pub(super) fn call_in_window<const GUARDED: bool, const FIXED: bool>(
     classes: &mut ClassTable,
     facts: &FunctionFacts,
     instruction: &Instruction,
+    mut next: Option<&mut usize>,
     slots: &mut Tail<'_, FIXED>,
 ) -> ScalarStep {
     let Instruction::CallNativeDirect {
@@ -98,12 +99,42 @@ pub(super) fn call_in_window<const GUARDED: bool, const FIXED: bool>(
     let Some(values) = slots.arguments(args, count) else {
         return ScalarStep::Fallback;
     };
-    if let Some(pure) = link.pure
-        && let Some(value) = eval_pure_native(pure, values)
+    let answer = if !GUARDED
+        && let Some(PureNative::ArrayKeys | PureNative::ArrayValues) = link.pure
+        && let [Some(Value::Array(array))] = values
+        && let Some(ip) = next.as_deref_mut()
+        && let Some((result, after)) = count_of_list(facts, *ip, dst)
     {
+        *ip = after;
+        Some((result, Value::Int(array.len() as i64)))
+    } else {
+        link.pure
+            .and_then(|pure| eval_pure_native(pure, values))
+            .map(|value| (dst, value))
+    };
+    if let Some((result, value)) = answer {
         // The call owns its argument registers and empties them.
         let released = clear::<GUARDED, _>(slots, args, count);
-        return match slots.store::<GUARDED>(dst, value) {
+        if result != dst {
+            slots.clear::<false>(dst);
+        }
+        if !GUARDED && let Some(ip) = next {
+            let mut stored = store_result(facts, ip, slots, result, value);
+            while stored == ScalarStep::Complete
+                && let Some(instructions @ [Instruction::Move { .. }, ..]) =
+                    facts.instructions.get(*ip..)
+                && let Some((consumed, result, answer)) = super::fast_natives::borrowed_native(
+                    code.unit_cache(facts),
+                    instructions,
+                    slots,
+                )
+            {
+                *ip += consumed;
+                stored = store_result(facts, ip, slots, result, answer);
+            }
+            return stored;
+        }
+        return match slots.store::<GUARDED>(result, value) {
             ScalarStep::Complete if released => ScalarStep::Released,
             stored => stored,
         };
@@ -117,6 +148,84 @@ pub(super) fn call_in_window<const GUARDED: bool, const FIXED: bool>(
         dst,
     };
     natives.run_in_window::<GUARDED, _>(link, code, classes, facts, call, slots)
+}
+
+/// Keep scalar results in hand through an in-place integer cast and
+/// an immediately following compound assignment. Preserve the result
+/// register as the scalar loop does. Overflow, aliases and conversions
+/// resume at the assignment, without repeating the call or the cast.
+#[inline(always)]
+pub(super) fn store_result<const FIXED: bool>(
+    facts: &FunctionFacts,
+    ip: &mut usize,
+    slots: &mut Tail<'_, FIXED>,
+    dst: Reg,
+    value: Value,
+) -> ScalarStep {
+    use phera_bytecode::{CastKind, Instruction as I};
+    let code = &facts.instructions;
+    // A resolved namespace guard can jump over the local fallback.
+    if let Some(&I::Jump { target }) = code.get(*ip)
+        && target.index() > *ip
+    {
+        *ip = target.index();
+    }
+    let integer = match value {
+        Value::Boolean(flag) if matches!(code.get(*ip), Some(&I::Cast { to: CastKind::Int, dst: to, src }) if to == dst && src == dst) =>
+        {
+            *ip += 1;
+            i64::from(flag.get())
+        }
+        Value::Int(n) => n,
+        value => return slots.store::<false>(dst, value),
+    };
+    let stored = crate::fast::store_integer::<false, _>(slots, dst, integer);
+    if let Some(&(I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src })) =
+        code.get(*ip)
+        && src == dst
+        && local != dst
+        && let Some(Some(Value::Int(left))) = slots.slot_mut(local)
+        && let Some(result) = crate::fast::integer_arithmetic(op, *left, integer)
+    {
+        *left = result;
+        *ip += 1;
+    }
+    stored
+}
+
+/// A one-argument array_keys or array_values preserves the number of
+/// entries, including for sparse arrays. If its result is counted and
+/// immediately cleared, the list itself never escapes. The only possible
+/// intervening instruction is the jump over a namespace fallback. Both
+/// namespace guards have already selected the built-ins.
+pub(super) fn count_of_list(facts: &FunctionFacts, ip: usize, list: Reg) -> Option<(Reg, usize)> {
+    use Instruction as I;
+    use phera_bytecode::BuiltinUnary::{Count, Sizeof};
+    let code = &facts.instructions;
+    let at = match *code.get(ip)? {
+        I::Jump { target } if target.index() > ip => target.index(),
+        _ => ip,
+    };
+    let (I::NamespacedBuiltin {
+        op: Count | Sizeof,
+        dst,
+        src,
+    }
+    | I::BuiltinUnary {
+        op: Count | Sizeof,
+        dst,
+        src,
+    }) = *code.get(at)?
+    else {
+        return None;
+    };
+    if src != list {
+        return None;
+    }
+    if dst == list {
+        return Some((dst, at + 1));
+    }
+    matches!(*code.get(at + 1)?, I::Clear { reg } if reg == list).then_some((dst, at + 2))
 }
 
 /// Where a call's `count` arguments and its result are.

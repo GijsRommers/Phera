@@ -452,7 +452,7 @@ impl Machine<'_> {
         }
     }
 
-    pub(super) fn bind_initialized_static<const GUARDED: bool>(
+    pub(super) fn bind_initialized_static<const GUARDED: bool, const GROUP: bool>(
         &mut self,
         position: Position,
         local: Reg,
@@ -462,14 +462,27 @@ impl Machine<'_> {
         let Some(value) = self.initialized_static(position, variable) else {
             return Step::Slow;
         };
-        self.store_quiet::<GUARDED>(
-            Position {
-                ip: initialized.index(),
-                ..position
-            },
-            local,
-            value,
-        )
+        let base = position.frame.base();
+        self.registers.put(base + local.index(), value);
+        let mut ip = initialized.index();
+        // Adjacent static declarations are independent once initialized.
+        // Transfer each reference cell as-is, stopping before the first
+        // initializer that still needs to run (also for recursive calls).
+        if GROUP && !GUARDED && !self.count_instructions && self.runs_lean() {
+            let code = self.code.instructions(position.frame.function);
+            while let Some(&Instruction::BindStatic {
+                local,
+                variable,
+                initialized,
+            }) = code.get(ip)
+                && initialized.index() > ip
+                && let Some(value) = self.initialized_static(position, variable)
+            {
+                self.registers.put(base + local.index(), value);
+                ip = initialized.index();
+            }
+        }
+        Step::Done(ip)
     }
 
     /// The value of static variable `variable` of `function` (not a

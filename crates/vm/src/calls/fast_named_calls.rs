@@ -85,9 +85,10 @@ impl Machine<'_> {
             NamedTarget::Php(function) => NamedCall::Php(function),
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
             NamedTarget::Class(query)
-                if let Some((call, dst, answer)) = self.borrowed_class_query(position, query) =>
+                if let Some((call, dst, answer)) =
+                    self.borrowed_class_query::<GUARDED>(position, query) =>
             {
-                return self.store_query_answer(position.frame.base(), call, dst, answer);
+                return self.store_query_answer::<GUARDED>(position, call, dst, answer);
             }
             // The full record: a general callee, or what this site bound.
             NamedTarget::Class(_) | NamedTarget::Other | NamedTarget::Diverged => {
@@ -167,7 +168,7 @@ impl Machine<'_> {
     /// Queries whose sends borrow all operands. There are no temporary
     /// registers to release and no argument window on either side.
     #[inline(never)]
-    fn borrowed_class_query(
+    fn borrowed_class_query<const GUARDED: bool>(
         &self,
         position: Position,
         function: ClassFunction,
@@ -191,6 +192,24 @@ impl Machine<'_> {
                     .map(|index| self.classes.class(index).as_ref())
                     .filter(|class| name.as_str_bytes() == Some(class.name.as_bytes()))
                     .or_else(|| self.classes.loaded_class(name))?;
+                // Count the linked traits directly when the array has
+                // no other reader. An occupied scratch slot must still
+                // release its old value at the original call.
+                if !GUARDED
+                    && !self.count_instructions
+                    && self.registers.stored_at(base + dst.index())?.is_none()
+                    && let Some((result, after)) = super::window_natives::count_of_list(
+                        self.code.facts(position.frame.function),
+                        position.ip + 2,
+                        dst,
+                    )
+                {
+                    return Some((
+                        after - 1,
+                        result,
+                        Value::Int(class.trait_names.len() as i64),
+                    ));
+                }
                 let answer = crate::class_listings::class_uses(class);
                 Some((position.ip + 1, dst, answer))
             }
@@ -204,7 +223,7 @@ impl Machine<'_> {
                     return None;
                 };
                 let name = self.registers.stored_at(base + local.index())?.as_ref()?;
-                let name = name.try_deref().ok()?;
+                let name = super::registers::borrow_operand(name)?;
                 let answer = self.classes.object_method_exists(object, &name)?;
                 Some((position.ip + 2, dst, answer))
             }
@@ -273,23 +292,35 @@ impl Machine<'_> {
                 drop(self.registers.take_defined(base + src.index()));
             }
         }
-        self.store_query_answer(base, call, destination, answer)
+        self.store_query_answer::<true>(position, call, destination, answer)
     }
 
-    fn store_query_answer(
+    fn store_query_answer<const GUARDED: bool>(
         &mut self,
-        base: usize,
+        position: Position,
         call: usize,
         destination: Reg,
         answer: Value,
     ) -> Step {
-        let slots = &mut self.registers.tail_mut(base);
-        let _ = store::<true, _>(slots, destination, answer);
-        if self.spend_work() {
-            self.publish(call + 1);
+        let mut next = call + 1;
+        let due = self.spend_work();
+        let slots = &mut self.registers.tail_mut(position.frame.base());
+        if !GUARDED && !due && !self.count_instructions {
+            super::window_natives::store_result(
+                self.code.facts(position.frame.function),
+                &mut next,
+                slots,
+                destination,
+                answer,
+            );
+        } else {
+            let _ = store::<true, _>(slots, destination, answer);
+        }
+        if due {
+            self.publish(next);
             return Step::Yield;
         }
-        Step::Done(call + 1)
+        Step::Done(next)
     }
 
     /// What the file's cell for `symbol` says this site calls: no `RefCell`
