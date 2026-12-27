@@ -1,0 +1,26 @@
+enum(Typed\State::Open)
+enum(Typed\State::Paid)
+enum(Typed\State::Paid)
+enum(Typed\State::Open)
+enum(Typed\State::Paid)
+NULL
+enum(Typed\State::Open)
+enum(Typed\State::Open)
+enum(Typed\State::Paid)
+enum(Typed\State::Paid)
+enum(Typed\State::Open)
+enum(Typed\State::Paid)
+enum(Typed\State::Open)
+enum(Typed\State::Paid)
+enum(Typed\State::Open)
+enum(Typed\State::Open)
+Cannot assign Typed\State to class constant Typed\Other::WRONG of type Typed\Other
+Cannot assign Typed\Other to class constant Typed\Other::ALSO of type Typed\State
+Cannot assign Typed\State to class constant Typed\Plain::WRONG of type Typed\Plain
+Cannot assign Typed\State to class constant Typed\Other::WRONG of type Typed\Other
+Cannot assign Typed\State to class constant Typed\Read::WRONG of type Typed\Read
+array(1) {
+  [0]=>
+  int(1)
+}
+enum(Typed\State::Open)

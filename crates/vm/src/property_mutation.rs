@@ -360,9 +360,13 @@ impl Vm {
     }
 }
 
-/// A property type as PHP prints it in a TypeError: `self` and `parent`
+/// The type of a property or constant as PHP prints it in a TypeError: `self` and `parent`
 /// are the classes they stand for, from the declaring class.
-fn resolved_type_display(display: &str, declaring: &str, parent: Option<&str>) -> String {
+pub(crate) fn resolved_type_display(
+    display: &str,
+    declaring: &str,
+    parent: Option<&str>,
+) -> String {
     let mut resolved = String::with_capacity(display.len());
     let mut atom = String::new();
     let flush = |atom: &mut String, resolved: &mut String| {

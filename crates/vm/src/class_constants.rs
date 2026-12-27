@@ -3,13 +3,13 @@
 use crate::{
     Vm,
     classes::{
-        ConstantState, LinkedConstant,
+        Class, ConstantState, LinkedConstant,
         class::{ClassOrigin, ConstantInitializer},
         shared_values::{Evaluated, Sources, read_into},
     },
     initializer_tasks::{CaseLookup, ConstantLookup, Continuation, InitializerTask, Progress},
 };
-use phera_bytecode::{ClassKind, Reg, Visibility};
+use phera_bytecode::{ClassKind, Reg, TypeMask, Visibility};
 use phera_extension_api::{NativeError, NativeResult};
 use phera_source::deprecations::ItemKind;
 use phera_value::Value;
@@ -355,18 +355,42 @@ impl Vm {
             return Err(internal_error!("class constant completion"));
         };
         let result = if let Some(declaration_type) = &constant.ty {
+            // `self` and `parent` are those of the class that declares the
+            // constant, wherever it is read.
+            let declaring = self.classes.get_ref(&constant.declaring).map(Rc::as_ref);
+            let parent = declaring
+                .and_then(|class| class.parent.as_ref())
+                .map(|parent| parent.name.clone());
+            let class = match &value {
+                Value::Object(object) => object.class.as_any().downcast_ref::<Class>(),
+                _ => None,
+            };
+            let accepted = class.map(|class| {
+                crate::types::accepts_as_is(&value, declaration_type)
+                    || declaration_type.mask.intersects(TypeMask::ITERABLE) && value.is_iterable()
+                    || self.matches_class_declaration(class, declaration_type, declaring, None)
+            });
             let actual = value.type_name();
-            crate::types::coerce(
-                value,
-                declaration_type,
-                crate::types::TypeChecking::Strict,
-                self,
-            )
-            .map_err(|_| {
+            match accepted {
+                Some(true) => Ok(value),
+                Some(false) => Err(()),
+                None => crate::types::coerce(
+                    value,
+                    declaration_type,
+                    crate::types::TypeChecking::Strict,
+                    self,
+                )
+                .map_err(drop),
+            }
+            .map_err(|()| {
                 NativeError::type_error(format!(
                     "Cannot assign {actual} to class constant {}::{name} of type {}",
                     constant.declaring,
-                    crate::types::php_type_display(declaration_type),
+                    crate::property_mutation::resolved_type_display(
+                        &crate::types::php_type_display(declaration_type),
+                        &constant.declaring,
+                        parent.as_deref(),
+                    ),
                 ))
             })
         } else {
