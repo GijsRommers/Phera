@@ -26,17 +26,9 @@ impl Vm {
         let allowed = match visibility {
             Visibility::Public => true,
             Visibility::Private => scope.is_some_and(|scope| scope.name == property.declaring),
-            Visibility::Protected => scope.is_some_and(|scope| {
-                let prototype = property
-                    .hooks
-                    .as_ref()
-                    .map_or(property.declaring.as_str(), |hooks| {
-                        hooks.prototype.as_ref()
-                    });
-                self.classes
-                    .get_ref(prototype)
-                    .is_some_and(|owner| scope.is_related_to(owner))
-            }),
+            Visibility::Protected => {
+                scope.is_some_and(|scope| self.classes.shares_protected(scope, property))
+            }
         };
         if allowed {
             return Ok(());

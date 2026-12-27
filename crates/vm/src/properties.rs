@@ -77,11 +77,9 @@ impl Vm {
         match property.visibility {
             Visibility::Public => true,
             Visibility::Private => scope.is_some_and(|scope| scope.name == property.declaring),
-            Visibility::Protected => scope.is_some_and(|scope| {
-                self.classes
-                    .get_ref(&property.declaring)
-                    .is_some_and(|declaring| scope.is_related_to(declaring))
-            }),
+            Visibility::Protected => {
+                scope.is_some_and(|scope| self.classes.shares_protected(scope, property))
+            }
         }
     }
 
@@ -454,15 +452,9 @@ pub(crate) fn resolve_property_key_in(
     let allowed = match property.visibility {
         Visibility::Public => true,
         Visibility::Private => scope.is_some_and(|scope| scope.name == property.declaring),
-        Visibility::Protected => scope.is_some_and(|scope| {
-            let owner = property
-                .hooks
-                .as_ref()
-                .map_or(property.declaring.as_str(), |hooks| &hooks.prototype);
-            classes
-                .get_ref(owner)
-                .is_some_and(|declaring| scope.is_related_to(declaring))
-        }),
+        Visibility::Protected => {
+            scope.is_some_and(|scope| classes.shares_protected(scope, property))
+        }
     };
     if !allowed {
         let visibility = if property.visibility == Visibility::Private {

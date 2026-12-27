@@ -7,13 +7,17 @@ use std::{
     str::Utf8Error,
 };
 
+use phera_bytecode::Visibility;
 use phera_extension_api::reflection::ReflectorKind;
 use phera_value::{Object, ObjectIds, Value};
 
 use super::class_names::{ClassNames, NameHash, same_name};
 use super::method_table::MethodTable;
 use super::operations::ClassOperations;
-use super::{Class, class::ClassOrigin};
+use super::{
+    Class,
+    class::{ClassOrigin, PropertyDefault},
+};
 use crate::native_tables::NativeClasses;
 
 /// A class's position in the request's class table: a method frame's class
@@ -519,6 +523,39 @@ impl ClassTable {
     /// Class identifiers ignore case, including names produced by dynamic expressions.
     pub(crate) fn get(&self, name: &str) -> Option<Rc<Class>> {
         self.get_ref(name).cloned()
+    }
+
+    /// Whether code of `scope` may use `property`, a protected one. The class
+    /// that declared it first decides, not one that declares it again:
+    ///
+    /// ```php
+    /// class Shape { protected $area; }
+    /// class Circle extends Shape { protected $area; }
+    /// class Square extends Shape { function fits($circle) { return $circle->area; } }
+    /// ```
+    pub(crate) fn shares_protected(&self, scope: &Class, property: &PropertyDefault) -> bool {
+        let related = |name: &str| {
+            self.get_ref(name)
+                .is_some_and(|class| scope.is_related_to(class))
+        };
+        let hooks = property.hooks.as_ref();
+        if related(hooks.map_or(&property.declaring, |hooks| &hooks.prototype)) {
+            return true;
+        }
+        let mut class = self.get_ref(&property.declaring);
+        while let Some(parent) = class.and_then(|class| class.parent.as_ref()) {
+            let inherited = parent
+                .defaults
+                .iter()
+                .chain(&parent.static_properties)
+                .find(|own| own.name == property.name && own.visibility != Visibility::Private);
+            match inherited {
+                Some(inherited) if related(&inherited.declaring) => return true,
+                Some(_) => class = Some(parent),
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Borrowed lookup matching [`Self::get`], avoiding an `Rc::clone` on fast paths.
