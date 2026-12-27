@@ -70,7 +70,15 @@ enum State {
     Answer,
     /// A row, or the end of the rows.
     Rows,
+    /// That it is still there.
+    Pong,
 }
+
+/// How long a server gets to end a session that has nothing to do.
+const GOODBYE: Duration = Duration::from_secs(1);
+/// The same in the middle of a query, which it may not stop before the end:
+/// `SELECT COUNT(*) FROM a, b, c` does not notice that nobody waits for it.
+const LAST_QUERY: Duration = Duration::from_secs(30);
 
 pub(in super::super) struct Client {
     pub(super) transport: Transport,
@@ -120,6 +128,10 @@ impl Client {
     }
 
     pub(in super::super) async fn close(mut self) {
+        let limit = match self.state {
+            State::Idle | State::Pong => GOODBYE,
+            State::Answer | State::Rows => LAST_QUERY,
+        };
         let goodbye = async {
             // In the middle of an answer the server does not read a command.
             if self.state == State::Idle && !self.is_closed() {
@@ -128,8 +140,8 @@ impl Client {
             }
             self.transport.finish().await;
         };
-        // A server that hangs does not keep the place in the pool.
-        let _ = tokio::time::timeout(Duration::from_secs(1), goodbye).await;
+        // After that a server that hangs no longer keeps the place in the pool.
+        let _ = tokio::time::timeout(limit, goodbye).await;
     }
 
     async fn command(&mut self, encode: impl FnOnce(&mut Vec<u8>)) -> Result<(), DbError> {
@@ -357,6 +369,7 @@ impl Client {
 
     pub(in super::super) async fn ping(&mut self) -> Result<(), DbError> {
         self.command(|out| out.push(PING)).await?;
+        self.state = State::Pong;
         self.answer().await
     }
 

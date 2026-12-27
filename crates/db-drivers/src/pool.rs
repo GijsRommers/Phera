@@ -170,14 +170,22 @@ impl Pool {
             return Ok(Lease::new(Socket::new(connect.await?, None), None));
         }
         let key = Key::new(dsn, username, password, policy);
-        let worker = Worker::current(self.admission(&key, options.size), options);
+        let admission = self.admission(&key, options.size);
+        let worker = Worker::current(admission.clone(), options);
         timeout(options.wait, worker.lend(Arc::new(key), connect))
             .await
             .map_err(|_| {
-                DbError::general(format!(
+                let mut detail = format!(
                     "PDO connection pool exhausted (limit {}); timed out waiting",
                     options.size
-                ))
+                );
+                let closing = admission.closing();
+                if closing > 0 {
+                    detail += &format!(
+                        " ({closing} held by closing connections; their last query may still run)"
+                    );
+                }
+                DbError::general(detail)
             })?
     }
 }
