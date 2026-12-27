@@ -93,13 +93,14 @@ async fn collect_keys(context: &mut dyn Context, arguments: Vec<Value>) -> Nativ
         return array_keys_unfiltered(context, arguments);
     };
     let array = required_array(arguments, 0);
-    let equality = search::Equality::from_strict_argument(arguments);
+    let equality = search::Equality::new(filter, args::bool(arguments, 2).unwrap_or(false));
     let mut result = PhpArray::new();
-    for (key, value) in array.iter() {
-        // The filter is the left operand, which matters for a recursive array.
-        if equality.equal(context, filter, value).await? {
-            result.push(Value::from(key))?;
+    let mut start = 0;
+    while let Some((slot, value)) = array.live_value(start) {
+        if equality.equal(context, value).await? {
+            result.push(Value::from(array.entry_at(slot).expect("live slot").0))?;
         }
+        start = slot + 1;
     }
     Ok(Value::from(result))
 }
