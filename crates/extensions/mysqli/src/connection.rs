@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Weak;
 
 use phera_db_drivers::connect_options::ConnectOptions;
-use phera_db_drivers::drivers::mysql::{Mysql, Outcome, Reply};
+use phera_db_drivers::drivers::mysql::{Charset, Mysql, Outcome, Reply};
 use phera_db_drivers::drivers::{Driver, connection_error};
 use phera_db_drivers::dsn::{DriverName, Dsn};
 use phera_db_drivers::errors::DbError;
@@ -31,7 +31,9 @@ pub type Handle = Rc<RefCell<Connection>>;
 pub struct Connection {
     status: Status,
     pub options: ConnectOptions,
+    /// `MYSQLI_SET_CHARSET_NAME`, and the name of `character_set` once it is open.
     pub charset: Option<String>,
+    pub character_set: Option<Charset>,
     pub native_numbers: bool,
     pub error: Option<DbError>,
     pub reply: Reply,
@@ -281,7 +283,7 @@ pub async fn connect(
                 driver.version.clone(),
                 driver.thread_id(),
                 driver.connection_status(),
-                driver.default_charset().to_owned(),
+                driver.charset(),
                 driver.backslashes_enabled(),
             ))
         })
@@ -292,7 +294,11 @@ pub async fn connect(
         let mut state = state.borrow_mut();
         (state.version, state.thread_id, state.host_info) =
             (connection_info.0, connection_info.1, connection_info.2);
-        state.charset = Some(connection_info.3);
+        state.character_set = connection_info.3;
+        let name = connection_info
+            .3
+            .map_or("utf8mb4", |charset| charset.name());
+        state.charset = Some(name.into());
         state.backslashes = connection_info.4;
         state.status = Status::Open(lease);
         let recording = context.is_snapshot_boot();

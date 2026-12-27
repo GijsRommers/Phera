@@ -20,6 +20,9 @@ use crate::parameters::{self, Binding, Bindings, Key, ParameterType};
 use crate::placeholders::Sql;
 use crate::statement_execute::{execute_named, fail};
 
+/// `This command is not supported in the prepared statement protocol yet`.
+const NOT_IN_PREPARED: i64 = 1295;
+
 pub struct Statement {
     // Rust drops fields in declaration order. Queue statement cleanup before
     // releasing the session, whose final drop may immediately start pool reset.
@@ -250,6 +253,11 @@ async fn create(
         let result = connection.driver.prepare(&sql, 0).await;
         match result {
             Ok(prepared) => prepared,
+            // As in PHP, what the server cannot prepare it gets as text.
+            Err(DbError {
+                code: Some(NOT_IN_PREPARED),
+                ..
+            }) => Prepared::Emulated,
             Err(error) => return connection.fail(context, error, method),
         }
     };
