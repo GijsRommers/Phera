@@ -221,6 +221,11 @@ impl Machine<'_> {
         local: Reg,
     ) -> Option<Rc<RefCell<Value>>> {
         let cell = self.reference_in(position, local)?;
+        // ReferenceHolders::bind always records a weak handle, including
+        // for static properties. No weak handles means no type constraint.
+        if Rc::weak_count(cell) == 0 {
+            return Some(cell.clone());
+        }
         let holders = self.property_references.borrow();
         (!holders
             .constraints
@@ -415,8 +420,61 @@ impl Machine<'_> {
         if let Some(key) = key {
             self.registers.put(base + key.index(), element_key.into());
         }
+        if let Some(slot) = self.reference_target(position, value, locals) {
+            self.bind_local_reference(slot, element);
+            return Step::Done(position.ip + 2);
+        }
         self.registers.put(base + value.index(), element);
         Step::Done(position.ip)
+    }
+
+    /// A plain `foreach ($items as &$value)` immediately binds the
+    /// temporary and clears it. Move the handle straight to the variable
+    /// when neither instruction can run PHP or be observed separately.
+    #[inline]
+    fn reference_target(&self, position: Position, temporary: Reg, locals: usize) -> Option<usize> {
+        let function = position.frame.function;
+        let [
+            Instruction::BindReference { path, src },
+            Instruction::Clear { reg },
+            ..,
+        ] = *self.code.instructions(function).get(position.ip..)?
+        else {
+            return None;
+        };
+        if src != temporary || reg != temporary || self.echo.is_none() || self.ids.has_doomed() {
+            return None;
+        }
+        let path = self.code.function(function).paths.get(path.index())?;
+        let (PathBase::Register(target), []) = (path.base, path.steps.as_slice()) else {
+            return None;
+        };
+        let base = position.frame.base();
+        let slot = base + target.index();
+        if target.index() >= locals
+            || self
+                .registers
+                .stored_at(base + temporary.index())?
+                .is_some()
+            || self
+                .registers
+                .stored_at(slot)?
+                .as_ref()
+                .is_some_and(Value::release_runs_code)
+        {
+            return None;
+        }
+        Some(slot)
+    }
+
+    /// Replacing the last alias of a typed property unwraps its slot.
+    #[inline]
+    pub(super) fn bind_local_reference(&mut self, slot: usize, value: Value) {
+        let old = self.registers.slot_mut_at(slot).and_then(Option::take);
+        self.registers.put(slot, value);
+        if let Some(Value::Reference(old)) = old {
+            release_property_reference(self.property_references, old);
+        }
     }
 
     /// `IterEnd` of such a loop left before its last element.
