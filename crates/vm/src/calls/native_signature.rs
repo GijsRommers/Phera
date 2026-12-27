@@ -115,7 +115,7 @@ pub(crate) fn site_outcome(
         && positional
         && arguments <= DIRECT_SITE_ARGUMENTS
     {
-        return Some(SiteOutcome::Quiet(quiet));
+        return Some(SiteOutcome::Quiet(quiet, None));
     }
     let runs = match entry.ready {
         Some(_) => takes_ready(entry, arguments),

@@ -444,19 +444,13 @@ fn quiet_properties(
     };
     let class = crate::quiet_state::<Rc<ClassInfo>>(this)?;
     let declared = env.properties(class.id)?;
-    let mut result = Vec::new();
-    for (index, member) in declared.iter().enumerate() {
-        if filter.is_none_or(|filter| member.modifiers & filter != 0) {
-            let names = member.property_names.as_ref()?;
-            if result.is_empty() {
-                result.reserve_exact(declared.len() - index);
-            }
-            let property =
-                crate::quiet_reflector(env, ReflectorKind::Property, names, member.clone())?;
-            result.push(Some(property));
-        }
-    }
-    Some(crate::reflector_list(result))
+    let members = declared
+        .iter()
+        .filter(|member| filter.is_none_or(|filter| member.modifiers & filter != 0));
+    crate::collect_reflectors(members, |member| {
+        let names = member.property_names.as_ref()?;
+        crate::quiet_reflector(env, ReflectorKind::Property, names, member.clone())
+    })
 }
 
 fn argument_name(args: &[Value]) -> String {

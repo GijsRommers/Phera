@@ -101,7 +101,7 @@ pub(crate) fn construct_plain(
         let value = values[field.param as usize]?;
         let own = crate::types::own_type(value);
         if field.param_mask.intersects(own) && field.prop_mask.intersects(own) {
-            return Some(value.clone());
+            return Some(value.duplicate());
         }
         if field.flags & PromotedField::CLASS_TYPED != 0
             && let Value::Object(object) = value
@@ -111,7 +111,7 @@ pub(crate) fn construct_plain(
                 classes,
             )
         {
-            return Some(value.clone());
+            return Some(value.duplicate());
         }
         None
     };
