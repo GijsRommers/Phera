@@ -594,6 +594,29 @@ async fn a_running_query_keeps_the_connection_until_the_server_has_left() {
         close_takes(&mut client, peer, Duration::from_secs(500)).await,
         1,
     );
+    // A query that cannot be sent is not running.
+    let (mut client, peer) = client_and_peer().await;
+    assert!(client.simple("SELECT 1\0").await.is_err());
+    assert!(client.prepare("", "SELECT 1\0").await.is_err());
+    assert!(
+        client
+            .extended("", Some("SELECT 1\0"), &[], &[])
+            .await
+            .is_err()
+    );
+    within(
+        close_takes(&mut client, peer, Duration::from_secs(500)).await,
+        1,
+    );
+    // One that did not even get all of its bytes out may be.
+    let (mut client, peer) = client_and_peer().await;
+    let long = format!("SELECT '{}'", "x".repeat(1 << 20));
+    let sent = tokio::time::timeout(Duration::from_secs(1), client.simple(&long)).await;
+    assert!(sent.is_err());
+    within(
+        close_takes(&mut client, peer, Duration::from_secs(500)).await,
+        30,
+    );
     // A check that gets no answer is not a query of a script.
     let (mut client, peer) = client_and_peer().await;
     client.checks = true;
