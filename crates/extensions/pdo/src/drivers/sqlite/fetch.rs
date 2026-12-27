@@ -1,7 +1,9 @@
 //! `fetch()` awaits the next SQLite row; MySQL and PostgreSQL retain their existing paths.
 
+use crate::constants::{FETCH_CLASS, FETCH_PROPS_LATE};
 use crate::drivers::Prepared;
 use crate::drivers::sqlite::statement::{finish, take_rows};
+use crate::fetch_class::Caller;
 use crate::statement::{Statement, state};
 use crate::stream_fetch::Reader;
 use phera_extension_api::Flag;
@@ -117,7 +119,7 @@ pub fn fetch<'a>(
         ) {
             return Ok(Value::Bool(false));
         }
-        filled(context, this.as_ref(), &args).await
+        filled(context, this.as_ref(), &args, Some("PDOStatement->fetch")).await
     })
 }
 
@@ -134,21 +136,30 @@ pub async fn next_row(
     {
         return Ok(None);
     }
-    filled(context, Some(this), &[]).await.map(Some)
+    filled(context, Some(this), &[], None).await.map(Some)
 }
+
+const FETCH_LATE: i64 = FETCH_CLASS | FETCH_PROPS_LATE;
 
 async fn filled(
     context: &mut dyn Context,
     this: Option<&Rc<Object>>,
     args: &[Value],
+    method: Option<&'static str>,
 ) -> NativeResult {
+    let given = phera_extension_api::args::int(args, 0).unwrap_or(0);
+    // The class takes this flag, see `with_flags_of`.
+    let how = match given {
+        FETCH_LATE => FETCH_CLASS,
+        how => how,
+    };
     let (mode, row_class) = {
         let state = state(this)?;
         let statement = state.borrow();
         (statement.fetch, statement.row_class.clone())
     };
     if matches!(
-        crate::fetch::FetchMode::parse(phera_extension_api::args::int(args, 0).unwrap_or(0), mode)?,
+        crate::fetch::FetchMode::parse(how, mode)?,
         crate::fetch::FetchMode::Class
     ) {
         let row_class = row_class.ok_or_else(|| {
@@ -158,7 +169,8 @@ async fn filled(
                 0,
             )
         })?;
-        return row_class.next(context, this).await;
+        let caller = Caller::new(method, this, args);
+        return row_class.with_flags_of(given).next(context, caller).await;
     }
     crate::fetch::fetch(context, this, args)
 }
@@ -195,11 +207,12 @@ pub fn all<'a>(
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
         fill(context, this.as_ref(), true, Reader::Method).await?;
+        let caller = Caller::new(Some("PDOStatement->fetchAll"), this.as_ref(), &args);
         if let Some(class) =
             crate::fetch_class::RowClass::configured(context, &args, 0, "PDOStatement::fetchAll")
                 .await?
         {
-            return class.all(context, this.as_ref()).await;
+            return class.all(context, caller).await;
         }
         if phera_extension_api::args::int(&args, 0).unwrap_or(0) == 0 {
             let class = {
@@ -211,7 +224,7 @@ pub fn all<'a>(
                 }
             };
             if let Some(class) = class {
-                return class.all(context, this.as_ref()).await;
+                return class.all(context, caller).await;
             }
         }
         crate::fetch_all::all(context, this.as_ref(), &args)
