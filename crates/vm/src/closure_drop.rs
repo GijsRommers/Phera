@@ -1,14 +1,54 @@
-//! Captured closure chains are freed iteratively: `$next = fn() => $previous;` may be very deep.
+//! Freeing what a closure holds, in PHP's order.
+//!
+//! ```php
+//! $handler = function () use ($logger) { $this->handle($logger); };
+//! $handler = null;                       // frees $logger, then $this
+//! $next = fn () => $previous;            // chains of these can be very deep
+//! ```
+//!
+//! The value crate frees arrays and objects without recursion, but does not
+//! see what a closure holds: that is freed by the closure's own drop. So a
+//! closure in a closure takes some stack, and one that is nested deeper than
+//! [`MAX_NESTED`] is freed by a walk that looks into closures as well.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use phera_value::{Object, Value};
+use phera_value::{Object, Value, release_values};
 
 use crate::calls::call_state::CallTarget;
 use crate::closures::ClosureState;
 
+/// How many closures, each freed by the one around it, use the stack.
+const MAX_NESTED: u32 = 32;
+
+thread_local! {
+    /// How many closures are being freed.
+    static NESTED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Counts one closure for as long as what it holds is being freed.
+struct Nested;
+
+impl Nested {
+    fn enter() -> Option<Self> {
+        NESTED.with(|nested| {
+            let outer = nested.get();
+            (outer < MAX_NESTED).then(|| {
+                nested.set(outer + 1);
+                Self
+            })
+        })
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTED.with(|nested| nested.set(nested.get() - 1));
+    }
+}
+
 impl Drop for ClosureState {
-    /// Native payloads are opaque to the value crate's iterative array/object drop.
     fn drop(&mut self) {
         if !self.keeps_all_it_holds() {
             self.release();
@@ -43,56 +83,69 @@ impl ClosureState {
             })
     }
 
-    /// Frees what this closure is the last owner of, without recursion.
     #[inline(never)]
     fn release(&mut self) {
         let mut pending = Vec::new();
         drain_state(self, &mut pending);
-        while let Some(value) = pending.pop() {
-            match value {
-                Value::Reference(reference) => {
-                    if let Ok(reference) = Rc::try_unwrap(reference) {
-                        pending.push(reference.into_inner());
-                    }
+        if pending.is_empty() {
+            return;
+        }
+        match Nested::enter() {
+            Some(_nested) => release_values(pending),
+            None => release_deep(pending),
+        }
+    }
+}
+
+/// Frees the values, the last one first, and what they are the last owners
+/// of, without recursion for any of it.
+#[cold]
+#[inline(never)]
+fn release_deep(mut pending: Vec<Value>) {
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Reference(reference) => {
+                if let Ok(reference) = Rc::try_unwrap(reference) {
+                    pending.push(reference.into_inner());
                 }
-                Value::Array(array) if Rc::strong_count(&array) == 1 => {
-                    push_last_first(&mut pending, array.values().cloned());
-                    // Pending owners prevent the array's own drop from freeing native payloads.
-                }
-                // The interpreter is to run a destructor first.
-                Value::Object(object) if object.waits_for_releases() => {
-                    let pool = object.pool();
-                    pending.push(Value::Object(object));
-                    if let Some(pool) = pool {
-                        pool.release_later(pending);
-                    }
-                    return;
-                }
-                // An object with a due destructor is handed to the
-                // interpreter whole when it drops (see `crate::destructors`).
-                Value::Object(object)
-                    if Rc::strong_count(&object) == 1
-                        && object.destruction() != phera_value::Destruction::Due =>
-                {
-                    // The object goes below what it holds, whose ids come
-                    // free first (see `PhpArray::release_object`).
-                    let shell = pending.len();
-                    pending.push(Value::Object(object.clone()));
-                    let native = object.native.borrow_mut().take();
-                    if let Some(native) = native
-                        && let Ok(mut state) = native.downcast::<ClosureState>()
-                    {
-                        drain_state(&mut state, &mut pending);
-                    }
-                    let properties = object.to_array();
-                    push_last_first(&mut pending, properties.values().cloned());
-                    object.update(|properties| *properties = Default::default());
-                    if pending.len() == shell + 1 {
-                        pending.pop();
-                    }
-                }
-                _ => {}
             }
+            Value::Array(array) if Rc::strong_count(&array) == 1 => {
+                push_last_first(&mut pending, array.values().cloned());
+                // Pending owners prevent the array's own drop from freeing native payloads.
+            }
+            // The interpreter is to run a destructor first.
+            Value::Object(object) if object.waits_for_releases() => {
+                let pool = object.pool();
+                pending.push(Value::Object(object));
+                if let Some(pool) = pool {
+                    pool.release_later(pending);
+                }
+                return;
+            }
+            // An object with a due destructor is handed to the
+            // interpreter whole when it drops (see `crate::destructors`).
+            Value::Object(object)
+                if Rc::strong_count(&object) == 1
+                    && object.destruction() != phera_value::Destruction::Due =>
+            {
+                // The object goes below what it holds, whose ids come
+                // free first (see `PhpArray::release_object`).
+                let shell = pending.len();
+                pending.push(Value::Object(object.clone()));
+                let native = object.native.borrow_mut().take();
+                if let Some(native) = native
+                    && let Ok(mut state) = native.downcast::<ClosureState>()
+                {
+                    drain_state(&mut state, &mut pending);
+                }
+                let properties = object.to_array();
+                push_last_first(&mut pending, properties.values().cloned());
+                object.update(|properties| *properties = Default::default());
+                if pending.len() == shell + 1 {
+                    pending.pop();
+                }
+            }
+            _ => {}
         }
     }
 }

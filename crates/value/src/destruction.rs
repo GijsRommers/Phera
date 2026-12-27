@@ -116,6 +116,13 @@ impl fmt::Debug for Wait {
 #[derive(Debug)]
 pub struct Unreleased(Vec<Value>);
 
+/// Releases what a native state held, the last value first, as an array
+/// releases its values: without recursion, and at an object with a
+/// destructor the rest waits for the interpreter.
+pub fn release_values(values: Vec<Value>) {
+    PhpArray::drop_values(values);
+}
+
 impl Drop for Unreleased {
     /// Goes on with the release, up to the next destructor.
     fn drop(&mut self) {
