@@ -105,6 +105,9 @@ impl Machine<'_> {
             return None;
         }
         let value = match facts.leaf {
+            FunctionLeaf::GuardedReturn(guard) if captures.is_empty() => {
+                guard.evaluate(&facts.instructions, argument(usize::from(guard.parameter))?)?
+            }
             FunctionLeaf::ReturnParam(index) => argument(usize::from(index))?.clone(),
             FunctionLeaf::ReturnNonObjectParam => {
                 let value = argument(0)?;
