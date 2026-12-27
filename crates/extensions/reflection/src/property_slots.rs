@@ -61,14 +61,18 @@ fn write(slot: &SlotAccess, object: &Object, value: &Value) -> Option<Value> {
     let is_readonly = slot.writes.as_ref()?.is_readonly;
     object
         .update(|properties| {
-            match slot.read(properties)? {
+            if !slot.is_own_layout(properties) {
+                return None;
+            }
+            let entry = properties.slot_entry_mut_fast(slot.slot)?;
+            match entry {
                 Some(Value::Reference(_)) => return None,
                 Some(_) if is_readonly => return None,
                 // An unset property of a class with `__set` asks it.
                 None if object.class.has_property_magic() => return None,
                 _ => {}
             }
-            properties.set_slot(slot.slot, value.clone())?;
+            *entry = Some(value.clone());
             Some(Value::Null)
         })
         .flatten()

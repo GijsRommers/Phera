@@ -601,13 +601,12 @@ impl ClassTable {
         if names.len() != kind.properties().len() {
             return None;
         }
-        if names.is_empty() {
-            return Some(self.allocate(class));
-        }
-        let mut slots = [const { None }; 4];
-        for (slot, name) in slots.iter_mut().zip(names) {
-            *slot = Some(name.clone());
-        }
+        let slots = match names {
+            [] => return Some(self.allocate(class)),
+            [name] => [Some(name.clone()), None, None, None],
+            [name, owner] => [Some(name.clone()), Some(owner.clone()), None, None],
+            _ => return None,
+        };
         let properties = phera_value::Properties::from_inline_slots(
             class.layout.clone(),
             names.len() as u8,
@@ -622,6 +621,7 @@ impl ClassTable {
         self.allocate_with_properties(class, properties)
     }
 
+    #[inline]
     pub(crate) fn allocate_with_properties(
         &mut self,
         class: Rc<Class>,

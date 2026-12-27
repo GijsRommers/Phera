@@ -260,6 +260,16 @@ fn quiet_reflector<T: Any>(
     Some(Value::Object(object))
 }
 
+/// Packed reflector results are dense. Empty selections can share the
+/// immutable empty array until a PHP write separates it.
+fn reflector_list(slots: Vec<Option<Value>>) -> Value {
+    if slots.is_empty() {
+        Value::empty_array()
+    } else {
+        PhpArray::from_list_slots(slots).into()
+    }
+}
+
 fn values(items: impl IntoIterator<Item = Value>) -> NativeResult {
     let mut result = PhpArray::new();
     for item in items {

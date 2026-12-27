@@ -4,15 +4,16 @@ use phera_extension_api::Flag;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
-    ClassSelector, FunctionTarget, MemberInfo, MemberKind, Members, PropertyRead, ReflectorKind,
+    ClassInfo, ClassSelector, FunctionTarget, MemberInfo, MemberKind, Members, PropertyRead,
+    ReflectorKind,
 };
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, MethodEntry, NativeResult, Object, Param, ParamType,
     PhpArray, Value, args,
 };
 
-use crate::class::{ReflectedClass, reflected_class};
-use crate::{allocate, engine, exception, inspect};
+use crate::class::{ReflectedClass, inspect_class, reflected_class};
+use crate::{allocate, engine, exception};
 
 mod instance;
 
@@ -34,7 +35,7 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
         let [Some(name)] = args else {
             return None;
         };
-        let class = crate::quiet_state::<ReflectedClass>(this)?.info.id;
+        let class = crate::quiet_state::<Rc<ClassInfo>>(this)?.id;
         env.reflected_method(class, std::str::from_utf8(name.as_str_bytes()?).ok()?)?;
         Some(Value::Bool(true))
     }),
@@ -56,7 +57,7 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
         let [Some(name)] = args else {
             return None;
         };
-        let class = inspect(this, |class: &ReflectedClass| class.info.id).ok()?;
+        let class = inspect_class(this, |class| class.id).ok()?;
         let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
         crate::function::quiet_method(env, class, name)
     }),
@@ -81,9 +82,7 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     MethodEntry::public("getConstants", FILTER, constants),
     MethodEntry::public("getConstant", NAME, constant),
     MethodEntry::public("getConstructor", &[], constructor).with_quiet(|env, this, _, _| {
-        let class = inspect(this, |class: &ReflectedClass| {
-            crate::frameless::get_constructor(&class.info)
-        });
+        let class = inspect_class(this, crate::frameless::get_constructor);
         match class.ok()? {
             Some(class) => crate::function::quiet_method(env, class, "__construct"),
             None => Some(Value::Null),
@@ -146,7 +145,7 @@ fn has(
 ) -> NativeResult {
     let name = argument_name(args);
     if matches!(kind, MemberKind::Method) {
-        let class = inspect(this, |class: &ReflectedClass| class.info.id)?;
+        let class = inspect_class(this, |class| class.id)?;
         let target = FunctionTarget::LinkedMethod { class, name };
         return Ok(Value::Bool(
             engine(context)?.reflect_function(&target).is_ok(),
@@ -176,7 +175,7 @@ fn one(
 ) -> NativeResult {
     let name = argument_name(args);
     if matches!(kind, MemberKind::Method) {
-        let class = inspect(this, |class: &ReflectedClass| class.info.id)?;
+        let class = inspect_class(this, |class| class.id)?;
         return crate::function::make(context, FunctionTarget::LinkedMethod { class, name });
     }
     let class = reflected_class(this)?;
@@ -229,13 +228,13 @@ fn all(
 ) -> NativeResult {
     let class = reflected_class(this)?;
     let members = members(context, &class, kind)?;
-    let mut result = PhpArray::with_capacity(members.len());
+    let mut result = Vec::with_capacity(members.len());
     for member in members.iter() {
         if matches_filter(member, args) {
-            result.push(member_object(context, member.clone(), kind)?)?;
+            result.push(Some(member_object(context, member.clone(), kind)?));
         }
     }
-    Ok(result.into())
+    Ok(crate::reflector_list(result))
 }
 
 fn matches_filter(member: &MemberInfo, arguments: &[Value]) -> bool {
@@ -274,9 +273,7 @@ fn constant(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]
 }
 
 fn constructor(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
-    let class = inspect(this, |class: &ReflectedClass| {
-        crate::frameless::get_constructor(&class.info)
-    })?;
+    let class = inspect_class(this, crate::frameless::get_constructor)?;
     let Some(class) = class else {
         return Ok(Value::Null);
     };
@@ -445,21 +442,21 @@ fn quiet_properties(
         [Some(Value::Int(filter))] => Some(*filter),
         _ => return None,
     };
-    let class = crate::quiet_state::<ReflectedClass>(this)?;
-    if class.object.is_some() {
-        return None;
-    }
-    let declared = env.properties(class.info.id)?;
-    let mut result = Vec::with_capacity(declared.len());
-    for member in declared.iter() {
+    let class = crate::quiet_state::<Rc<ClassInfo>>(this)?;
+    let declared = env.properties(class.id)?;
+    let mut result = Vec::new();
+    for (index, member) in declared.iter().enumerate() {
         if filter.is_none_or(|filter| member.modifiers & filter != 0) {
             let names = member.property_names.as_ref()?;
+            if result.is_empty() {
+                result.reserve_exact(declared.len() - index);
+            }
             let property =
                 crate::quiet_reflector(env, ReflectorKind::Property, names, member.clone())?;
             result.push(Some(property));
         }
     }
-    Some(PhpArray::from_list_slots(result).into())
+    Some(crate::reflector_list(result))
 }
 
 fn argument_name(args: &[Value]) -> String {

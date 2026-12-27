@@ -495,12 +495,7 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         class: u32,
         arguments: phera_extension_api::reflection::ConstructionArguments<'_>,
     ) -> Option<Value> {
-        // The first object with a destructor has to be made outside the
-        // loop, so that the next batch looks for due destructors.
-        if has_destructor(self.classes.by_number(class)?) {
-            return None;
-        }
-        crate::reflection::construct_plain(self.code, self.classes, class, arguments)
+        crate::reflection::construct_plain(self.code, self.classes, class, arguments.into(), true)
     }
 
     fn initializer_literal(
