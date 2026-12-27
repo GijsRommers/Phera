@@ -6,11 +6,12 @@
 //! $this->instances[$id] = $name . '@' . $x;   // Value, AssignPath
 //! ```
 //!
-//! The loop itself knows numbers. What it cannot answer from the tags of two
-//! registers it asks here, out of line, so that these cases take nothing from
-//! the ops that need no help. The operators, casts and one-argument built-ins
-//! are those of the interpreter ([`fast_values`](crate::fast_values)), on
-//! values lent from the registers.
+//! The loop of Tier 2 knows numbers. An op that it cannot answer from the tags
+//! of its registers ends the loop, and [`go_on`] runs that op and those after
+//! it that are also for here. None of it is written in the loop, so that these
+//! cases take nothing from the ops that need no help. The operators, casts and
+//! one-argument built-ins are those of the interpreter
+//! ([`fast_values`](crate::fast_values)), on values lent from the registers.
 //!
 //! `None` or `false` has changed nothing: PHP would convert a value with a
 //! message, or run code of the program. Tier 2 then leaves, and the
@@ -26,12 +27,14 @@ use phera_value::{KeyRef, Object, PhpArray, Value};
 use crate::builtin_guards::Resolution;
 use crate::calls::fast_natives::{eval_pure_native, literal_contains};
 use crate::calls::path_reads::{Keys, walk};
+use crate::classes::ClassTable;
+use crate::code_table::CodeTable;
 use crate::fast_tier::exec::compare_nums_slow;
-use crate::fast_tier::oop::{FrameOop, PropScope, Window, prop_site};
-use crate::fast_tier::stack::{Bits, FreeSlots, Tags};
+use crate::fast_tier::oop::{OopTables, PropScope, Window, prop_site};
+use crate::fast_tier::stack::{Bits, FastStack, Running, Tags, WINDOW};
 use crate::fast_tier::{
-    CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, FastOp, Op, TAG_BOOL, TAG_CONST,
-    TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+    CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, FastFunction, FastOp, Op, TAG_BOOL,
+    TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 use crate::fast_values::{append_operand, cast_operand, key_exists, plain_binary, quiet_unary};
 use crate::unit_caches::PropSite;
@@ -46,16 +49,16 @@ pub(crate) const ARGUMENTS: usize = 3;
 
 /// The registers of a frame, to read values from.
 #[derive(Clone, Copy)]
-pub(crate) struct Operands<'a> {
-    pub(crate) t: &'a Tags,
-    pub(crate) v: &'a Bits,
-    pub(crate) heap: &'a [Option<Value>],
-    pub(crate) consts: &'a [Value],
+struct Operands<'a> {
+    t: &'a Tags,
+    v: &'a Bits,
+    heap: &'a [Option<Value>],
+    consts: &'a [Value],
 }
 
 /// The value of a register: lent from the heap or from the literals, lent
 /// from a PHP reference, or made of the number that the register is.
-pub(crate) enum Held<'a> {
+enum Held<'a> {
     Stored(&'a Value),
     Shared(Ref<'a, Value>),
     Made(Value),
@@ -106,7 +109,7 @@ impl<'a> Operands<'a> {
 
     /// The array key that `register` is, without a message.
     #[inline(always)]
-    pub(crate) fn key(&self, register: usize) -> Option<KeyRef<'a>> {
+    fn key(&self, register: usize) -> Option<KeyRef<'a>> {
         match self.t[register] {
             TAG_INT | TAG_BOOL => Some(KeyRef::Int(self.v[register] as i64)),
             _ => KeyRef::of(self.stored(register)?),
@@ -125,7 +128,7 @@ impl Keys for Operands<'_> {
 }
 
 /// A value on its way to a register.
-pub(crate) enum Copied {
+enum Copied {
     Scalar(u8, u64),
     Heap(Value),
 }
@@ -162,7 +165,7 @@ impl Copied {
     }
 
     #[inline(always)]
-    pub(crate) fn put<const DUE: bool>(self, window: &mut Window<'_, DUE>, dst: usize) -> bool {
+    fn put<const DUE: bool>(self, window: &mut Window<'_, DUE>, dst: usize) -> bool {
         match self {
             Self::Scalar(tag, bits) => window.write_scalar(dst, tag, bits),
             Self::Heap(value) => window.write_heap(dst, value),
@@ -170,30 +173,139 @@ impl Copied {
     }
 }
 
-/// `left <cmp> right` of `BranchCmp` and `CmpNum`, for operands that are not two
-/// integers or two floats.
+/// Runs the op at `ip` of the function that is `running`, and the ones after
+/// it, for as long as they are ops for here. Returns where the loop of Tier 2
+/// goes on, and whether it does: if not, the op there is one for the
+/// interpreter. A jump back ends it, for the caller to count.
+#[cold]
 #[inline(never)]
-pub(crate) fn compare(
-    t: &Tags,
-    v: &Bits,
-    heap: &[Option<Value>],
-    tables: &FrameOop<'_>,
-    op: FastOp,
-) -> Option<bool> {
-    let cmp = match op.op {
-        Op::BranchCmp => op.a & 0x0f,
-        _ => op.imm as u8,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn go_on<'a, const DUE: bool>(
+    code: &'a CodeTable,
+    classes: &ClassTable,
+    stack: &mut FastStack<DUE>,
+    tables: &mut OopTables<'a>,
+    fast: &FastFunction,
+    running: Running,
+    has_heap: &mut bool,
+    start: usize,
+) -> (usize, bool) {
+    let registers = running.base..running.base + WINDOW;
+    let (Ok(t), Ok(v)) = (
+        (&mut stack.tags[registers.clone()]).try_into(),
+        (&mut stack.bits[registers]).try_into(),
+    ) else {
+        return (start, false);
     };
-    let (left, right) = (op.b as usize, op.c as usize);
+    let mut window = Window {
+        t,
+        v,
+        heap: &mut stack.heap,
+        free_heap: &mut stack.free_heap,
+        local_count: fast.local_count,
+        has_heap,
+    };
+    let mut place = OopTables::UNKNOWN;
+    let at = PropScope {
+        code,
+        classes,
+        function: running.function,
+        oop: tables.of(code, fast, &mut place),
+    };
+    let mut ip = start;
+    while let Some(&op) = fast.ops.get(ip) {
+        let next = match step(at, &mut window, op, running.this_slot) {
+            Done::Next => ip + 1,
+            Done::Jump => op.imm as usize,
+            Done::Not => return (ip, false),
+            Done::Other => return (ip, ip != start),
+        };
+        if next <= ip {
+            return (next, true);
+        }
+        ip = next;
+    }
+    (ip, false)
+}
+
+/// What came of one op.
+enum Done {
+    Next,
+    Jump,
+    /// It is one for here, but not with these values. Nothing has changed.
+    Not,
+    /// It is not one for here.
+    Other,
+}
+
+impl Done {
+    #[inline(always)]
+    fn when(done: bool) -> Self {
+        if done { Self::Next } else { Self::Not }
+    }
+
+    /// A jump op whose condition came out as `truth`, and that jumps on `on`.
+    #[inline(always)]
+    fn branch(truth: Option<bool>, on: bool) -> Self {
+        match truth {
+            Some(truth) if truth == on => Self::Jump,
+            Some(_) => Self::Next,
+            None => Self::Not,
+        }
+    }
+}
+
+#[inline(always)]
+fn step<const DUE: bool>(
+    at: PropScope<'_, '_>,
+    window: &mut Window<'_, DUE>,
+    op: FastOp,
+    this_slot: u32,
+) -> Done {
+    let (a, b, c) = (op.a as usize, op.b as usize, op.c as usize);
+    let operands = Operands {
+        t: window.t,
+        v: window.v,
+        heap: window.heap,
+        consts: at.oop.consts,
+    };
+    let truth = |value: Option<bool>| value.map(|truth| Copied::Scalar(TAG_BOOL, u64::from(truth)));
+    let read = match op.op {
+        Op::BranchCmp => {
+            return Done::branch(compare(operands, op.a & 0x0f, b, c), op.a & 0x10 != 0);
+        }
+        Op::JumpIf | Op::JumpIfNot => {
+            return Done::branch(truthy(operands, a), op.op == Op::JumpIf);
+        }
+        Op::Value => return Done::when(run(at, window, op)),
+        Op::AssignPath => return Done::when(assign_path(at, window, op, this_slot)),
+        Op::ArrSetInt => return Done::when(set_element(window, at.oop.consts, a, &[b], c)),
+        Op::Arr2DSetInt => {
+            let source = op.imm as usize;
+            return Done::when(set_element(window, at.oop.consts, a, &[b, c], source));
+        }
+        Op::ArrAddAssignInt => return Done::when(add_to_element(window, at.oop.consts, a, b, c)),
+        Op::ArrUnsetInt => return Done::when(unset_element(window, at.oop.consts, a, b)),
+        Op::FetchPath | Op::ArrPropGet => fetch_path(at, operands, op, this_slot),
+        Op::ArrGetInt => element(operands, b, c, op.imm != 0),
+        Op::Arr2DGetInt => {
+            element_below(operands, b, [c, (op.imm & 0xff) as usize], op.imm >> 8 != 0)
+        }
+        Op::CmpNum => truth(compare(operands, op.imm as u8, b, c)),
+        Op::CastBool => truth(truthy(operands, b)),
+        Op::NotBool => truth(truthy(operands, b).map(|truth| !truth)),
+        _ => return Done::Other,
+    };
+    Done::when(read.is_some_and(|copied| copied.put(window, a)))
+}
+
+/// `left <cmp> right`, by the codes of `BranchCmp` and `CmpNum`.
+#[inline(never)]
+fn compare(operands: Operands<'_>, cmp: u8, left: usize, right: usize) -> Option<bool> {
+    let (t, v) = (operands.t, operands.v);
     if let Some(result) = compare_nums_slow(cmp, t[left], v[left], t[right], v[right]) {
         return Some(result);
     }
-    let operands = Operands {
-        t,
-        v,
-        heap,
-        consts: tables.consts,
-    };
     let (left, right) = (operands.held(left)?, operands.held(right)?);
     let operator = match cmp {
         CMP_IDENT => BinaryOp::Identical,
@@ -211,22 +323,10 @@ pub(crate) fn compare(
     }
 }
 
-/// Whether a string or an array is true. An object may convert itself.
+/// Whether a value is true. An object may convert itself.
 #[inline(never)]
-pub(crate) fn truthy(
-    t: &Tags,
-    v: &Bits,
-    heap: &[Option<Value>],
-    tables: &FrameOop<'_>,
-    register: u8,
-) -> Option<bool> {
-    let operands = Operands {
-        t,
-        v,
-        heap,
-        consts: tables.consts,
-    };
-    let value = operands.held(register as usize)?;
+fn truthy(operands: Operands<'_>, register: usize) -> Option<bool> {
+    let value = operands.held(register)?;
     match &*value {
         Value::Double(number) if number.get().is_nan() => None,
         Value::Object(_) | Value::Resource(_) => None,
@@ -236,12 +336,7 @@ pub(crate) fn truthy(
 
 /// `$base[$key]` for a key that is no integer.
 #[inline(never)]
-pub(crate) fn element(
-    operands: Operands<'_>,
-    base: usize,
-    index: usize,
-    quiet: bool,
-) -> Option<Copied> {
+fn element(operands: Operands<'_>, base: usize, index: usize, quiet: bool) -> Option<Copied> {
     let key = operands.key(index)?;
     let look = |value: &Value| -> Option<Copied> {
         match value {
@@ -264,7 +359,7 @@ pub(crate) fn element(
 /// `$base[$key][$below]` for a base that is no array of its own, or keys of
 /// which one is no integer.
 #[inline(never)]
-pub(crate) fn element_below(
+fn element_below(
     operands: Operands<'_>,
     base: usize,
     [key, below]: [usize; 2],
@@ -296,17 +391,20 @@ fn root<'a>(operands: Operands<'a>, register: usize, null: &'a Value) -> Option<
 /// which one is no integer. A variable without a value, or null, becomes an
 /// array.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn set_element<const DUE: bool>(
-    t: &mut Tags,
-    v: &mut Bits,
+fn set_element<const DUE: bool>(
+    window: &mut Window<'_, DUE>,
+    consts: &[Value],
     target: usize,
     keys: &[usize],
     source: usize,
-    heap: &mut Vec<Option<Value>>,
-    free_heap: &mut FreeSlots<DUE>,
-    consts: &[Value],
 ) -> bool {
+    let Window {
+        t,
+        v,
+        heap,
+        free_heap,
+        ..
+    } = window;
     let Some(value) = (Operands { t, v, heap, consts })
         .held(source)
         .map(|value| crate::fast::duplicate(&value))
@@ -355,6 +453,7 @@ pub(crate) fn set_element<const DUE: bool>(
             }
         };
         (t[target], v[target]) = (TAG_HEAP, u64::from(slot));
+        *window.has_heap = true;
     }
     done
 }
@@ -362,22 +461,25 @@ pub(crate) fn set_element<const DUE: bool>(
 /// Lets `change` change the array that register `target` holds, itself or
 /// through a PHP reference, with the other registers to read from.
 #[inline(always)]
-pub(crate) fn change(
-    t: &Tags,
-    v: &Bits,
-    target: usize,
-    heap: &mut [Option<Value>],
+fn change<const DUE: bool>(
+    window: &mut Window<'_, DUE>,
     consts: &[Value],
+    target: usize,
     change: impl FnOnce(Operands<'_>, &mut Rc<PhpArray>) -> bool,
 ) -> bool {
-    if t[target] != TAG_HEAP {
+    if window.t[target] != TAG_HEAP {
         return false;
     }
-    let slot = v[target] as usize;
-    let Some(mut held) = heap.get_mut(slot).and_then(Option::take) else {
+    let slot = window.v[target] as usize;
+    let Some(mut held) = window.heap.get_mut(slot).and_then(Option::take) else {
         return false;
     };
-    let operands = Operands { t, v, heap, consts };
+    let operands = Operands {
+        t: window.t,
+        v: window.v,
+        heap: window.heap,
+        consts,
+    };
     let done = match &mut held {
         Value::Array(array) => change(operands, array),
         Value::Reference(cell) => match cell.try_borrow_mut().as_deref_mut() {
@@ -386,8 +488,62 @@ pub(crate) fn change(
         },
         _ => false,
     };
-    heap[slot] = Some(held);
+    window.heap[slot] = Some(held);
     done
+}
+
+/// `$array[$key] += $number`, for an element that is a number.
+#[inline(never)]
+fn add_to_element<const DUE: bool>(
+    window: &mut Window<'_, DUE>,
+    consts: &[Value],
+    array: usize,
+    key: usize,
+    number: usize,
+) -> bool {
+    change(window, consts, array, |operands, array| {
+        let (Some(key), Some(number)) = (operands.key(key), operands.held(number)) else {
+            return false;
+        };
+        if !matches!(&*number, Value::Int(_) | Value::Double(_)) {
+            return false;
+        }
+        let sum = match key.get(array) {
+            Some(old @ (Value::Int(_) | Value::Double(_))) => {
+                plain_binary(BinaryOp::Add, old, &number)
+            }
+            _ => None,
+        };
+        match (sum, key.get_mut(Rc::make_mut(array))) {
+            (Some(sum), Some(element)) => {
+                *element = sum;
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// `unset($array[$key])`.
+#[inline(never)]
+fn unset_element<const DUE: bool>(
+    window: &mut Window<'_, DUE>,
+    consts: &[Value],
+    array: usize,
+    key: usize,
+) -> bool {
+    change(window, consts, array, |operands, array| {
+        let Some(key) = operands.key(key) else {
+            return false;
+        };
+        match key.get(array) {
+            None => return true,
+            Some(old) if DUE && old.release_runs_code() => return false,
+            Some(_) => {}
+        }
+        Rc::make_mut(array).remove(&key.to_key());
+        true
+    })
 }
 
 /// Stores `value` at `keys` below `array`, making the arrays that are missing
@@ -435,40 +591,17 @@ fn object<'a>(operands: Operands<'a>, base: PathBase, this_slot: u32) -> Option<
     }
 }
 
-/// `FetchPath`, `AssignPath` and `Value`.
-#[inline(never)]
-pub(crate) fn step<const DUE: bool>(
-    at: PropScope<'_, '_>,
-    window: &mut Window<'_, DUE>,
-    op: FastOp,
-    this_slot: u32,
-) -> bool {
-    match op.op {
-        Op::FetchPath => fetch_path(at, window, op, this_slot),
-        Op::AssignPath => assign_path(at, window, op, this_slot),
-        _ => run(at, window, op),
-    }
-}
-
 /// `FetchPath`: an element below a register, a property or an element of the
 /// object in one, with the arrays on the way only looked into.
 #[inline(never)]
-pub(crate) fn fetch_path<const DUE: bool>(
+fn fetch_path(
     at: PropScope<'_, '_>,
-    window: &mut Window<'_, DUE>,
+    operands: Operands<'_>,
     op: FastOp,
     this_slot: u32,
-) -> bool {
+) -> Option<Copied> {
     let (path, quiet) = ((op.imm & PATH) as usize, op.imm & QUIET != 0);
-    let Some(body) = at.code.function(at.function).paths.get(path) else {
-        return false;
-    };
-    let operands = Operands {
-        t: window.t,
-        v: window.v,
-        heap: window.heap,
-        consts: at.oop.consts,
-    };
+    let body = at.code.function(at.function).paths.get(path)?;
     let steps = body.steps.as_slice();
     let property = steps
         .iter()
@@ -483,18 +616,16 @@ pub(crate) fn fetch_path<const DUE: bool>(
             }
         })?
     };
-    let copied = match property {
+    match property {
         Some(0) => {
             object(operands, body.base, this_slot).and_then(|object| read(object, &steps[1..]))
         }
         _ => {
             let PathBase::Register(register) = body.base else {
-                return false;
+                return None;
             };
             let null = Value::Null;
-            let Some(root) = root(operands, register.index(), &null) else {
-                return false;
-            };
+            let root = root(operands, register.index(), &null)?;
             match property {
                 None => walk(&operands, steps, root, quiet, Copied::found).flatten(),
                 Some(at) => walk(&operands, &steps[..at], root, quiet, |found| match found {
@@ -505,14 +636,13 @@ pub(crate) fn fetch_path<const DUE: bool>(
                 .flatten(),
             }
         }
-    };
-    copied.is_some_and(|copied| copied.put(window, op.a as usize))
+    }
 }
 
 /// `AssignPath`: `$this->items[$key] = $value` into a declared property that
 /// holds an array.
 #[inline(never)]
-pub(crate) fn assign_path<const DUE: bool>(
+fn assign_path<const DUE: bool>(
     at: PropScope<'_, '_>,
     window: &mut Window<'_, DUE>,
     op: FastOp,
@@ -572,15 +702,12 @@ fn run<const DUE: bool>(at: PropScope<'_, '_>, window: &mut Window<'_, DUE>, op:
         } if dst == lhs && append(window, at.oop.consts, lhs, rhs) => return true,
         Instruction::ArraySet { array, key, src } => {
             return window.t[array.index()] == TAG_HEAP
-                && set_element::<DUE>(
-                    window.t,
-                    window.v,
+                && set_element(
+                    window,
+                    at.oop.consts,
                     array.index(),
                     &[key.index()],
                     src.index(),
-                    window.heap,
-                    window.free_heap,
-                    at.oop.consts,
                 );
         }
         Instruction::GuardBuiltin { .. } => {

@@ -472,7 +472,7 @@ pub(crate) fn arr_prop_get_fast<const DUE: bool>(
     let (path_idx, quiet) = ((op.imm & 0x00FF_FFFF) as usize, (op.imm >> 24) != 0);
     let (t, v) = (&*window.t, &*window.v);
     if t[arr_r] != TAG_HEAP || t[idx_r] != TAG_INT {
-        return crate::fast_tier::values::fetch_path(at, window, op, u32::MAX);
+        return false;
     }
     let key = v[idx_r] as i64;
     let arr_idx = v[arr_r] as usize;

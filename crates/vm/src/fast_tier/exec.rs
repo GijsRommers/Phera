@@ -28,7 +28,7 @@ use crate::fast_tier::scalar_loop::{ScalarExit, try_run_scalar_loop};
 use crate::fast_tier::stack::{
     Bits, Entered, FastFrame, FastStack, FreeSlots, Running, Tags, WINDOW,
 };
-use crate::fast_tier::values::{self, Operands};
+use crate::fast_tier::values;
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
     CMP_NOT_IDENT, FastEntry, FastExit, FastFunction, FastOp, LeafBody, MAX_ARGUMENTS, Op,
@@ -96,9 +96,8 @@ fn return_mask_fits(
     tag_type_mask(tag, bit, heap, consts).is_some_and(|own| mask.intersects(own))
 }
 
-/// `left <cmp> right` of two integers or two floats.
 #[inline(always)]
-fn compare_alike(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
+fn compare_nums(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
     if lt == TAG_INT && rt == TAG_INT {
         let a = lb as i64;
         let b = rb as i64;
@@ -125,7 +124,7 @@ fn compare_alike(cmp: u8, lt: u8, lb: u64, rt: u8, rb: u64) -> Option<bool> {
             _ => return None,
         });
     }
-    None
+    compare_nums_slow(cmp, lt, lb, rt, rb)
 }
 
 #[inline(never)]
@@ -645,16 +644,7 @@ fn arr_get_int_helper<const DUE: bool>(
     consts: &[Value],
 ) -> bool {
     if t[idx_r] != TAG_INT {
-        let copied = values::element(Operands { t, v, heap, consts }, arr_r, idx_r, quiet);
-        let mut window = oop::Window {
-            t,
-            v,
-            heap,
-            free_heap,
-            local_count,
-            has_heap,
-        };
-        return copied.is_some_and(|copied| copied.put(&mut window, dst));
+        return false;
     }
     let key = v[idx_r] as i64;
     let bt = t[arr_r];
@@ -745,24 +735,9 @@ fn arr_2d_get_int_helper<const DUE: bool>(
     has_heap: &mut bool,
     heap: &mut Vec<Option<Value>>,
     free_heap: &mut FreeSlots<DUE>,
-    consts: &[Value],
 ) -> bool {
     if t[arr_r] != TAG_HEAP || t[idx1_r] != TAG_INT || t[idx2_r] != TAG_INT {
-        let copied = values::element_below(
-            Operands { t, v, heap, consts },
-            arr_r,
-            [idx1_r, idx2_r],
-            quiet,
-        );
-        let mut window = oop::Window {
-            t,
-            v,
-            heap,
-            free_heap,
-            local_count,
-            has_heap,
-        };
-        return copied.is_some_and(|copied| copied.put(&mut window, dst));
+        return false;
     }
     let k1 = v[idx1_r] as i64;
     let k2 = v[idx2_r] as i64;
@@ -818,8 +793,7 @@ fn arr_set_int_helper<const DUE: bool>(
     consts: &[Value],
 ) -> bool {
     if t[idx_r] != TAG_INT {
-        *has_heap = true;
-        return values::set_element(t, v, arr_r, &[idx_r], src_r, heap, free_heap, consts);
+        return false;
     }
     let key = v[idx_r] as i64;
     let Some(val) = read_owned_value(t[src_r], v[src_r], heap, consts) else {
@@ -899,8 +873,7 @@ fn arr_2d_set_int_helper<const DUE: bool>(
     consts: &[Value],
 ) -> bool {
     if t[i1_r] != TAG_INT || t[i2_r] != TAG_INT {
-        *has_heap = true;
-        return values::set_element(t, v, arr_r, &[i1_r, i2_r], src_r, heap, free_heap, consts);
+        return false;
     }
     let k1 = v[i1_r] as i64;
     let k2 = v[i2_r] as i64;
@@ -990,25 +963,16 @@ fn arr_add_assign_int_helper(
     idx_r: usize,
     src_r: usize,
     heap: &mut [Option<Value>],
-    consts: &[Value],
 ) -> bool {
+    if t[arr_r] != TAG_HEAP || t[idx_r] != TAG_INT {
+        return false;
+    }
     let st = t[src_r];
     if st != TAG_INT && st != TAG_FLOAT {
         return false;
     }
-    let rhs_bit = v[src_r];
-    if t[idx_r] != TAG_INT {
-        return values::change(t, v, arr_r, heap, consts, |operands, array| {
-            operands
-                .key(idx_r)
-                .and_then(|key| key.get_mut(Rc::make_mut(array)))
-                .is_some_and(|slot| add_to_number(slot, st, rhs_bit))
-        });
-    }
-    if t[arr_r] != TAG_HEAP {
-        return false;
-    }
     let key = v[idx_r] as i64;
+    let rhs_bit = v[src_r];
     let Some(Some(Value::Array(rc))) = heap.get_mut(v[arr_r] as usize) else {
         return false;
     };
@@ -1016,12 +980,6 @@ fn arr_add_assign_int_helper(
     let Some(slot) = target.get_mut_int(key) else {
         return false;
     };
-    add_to_number(slot, st, rhs_bit)
-}
-
-/// `$number += $x` for the number in `slot` and one of tag `st`.
-#[inline(always)]
-fn add_to_number(slot: &mut Value, st: u8, rhs_bit: u64) -> bool {
     match (slot, st) {
         (slot @ Value::Int(_), TAG_INT) => {
             let Value::Int(lhs) = *slot else {
@@ -1553,23 +1511,8 @@ fn arr_unset_int_helper<const DUE: bool>(
     arr_r: usize,
     idx_r: usize,
     heap: &mut [Option<Value>],
-    consts: &[Value],
 ) -> bool {
-    if t[idx_r] != TAG_INT {
-        return values::change(t, v, arr_r, heap, consts, |operands, array| {
-            let Some(key) = operands.key(idx_r) else {
-                return false;
-            };
-            match key.get(array) {
-                None => return true,
-                Some(old) if DUE && old.release_runs_code() => return false,
-                Some(_) => {}
-            }
-            Rc::make_mut(array).remove(&key.to_key());
-            true
-        });
-    }
-    if t[arr_r] != TAG_HEAP {
+    if t[arr_r] != TAG_HEAP || t[idx_r] != TAG_INT {
         return false;
     }
     let key = v[idx_r] as i64;
@@ -2060,7 +2003,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         }
 
         // Every op but a call goes on with the next one from inside this loop.
-        // It ends with a call, which the code below it makes.
+        // It ends with a call, which the code below it makes, or with none for an
+        // op that goes on out of line.
         let call = 'ops: loop {
             let Some(op) = cur_ops.get(ip) else {
                 break 'frame_loop;
@@ -3357,10 +3301,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ip += 1;
                 }
                 Op::NotBool => {
-                    let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize])
-                        .or_else(|| values::truthy(t, v, heap, cur_oop!(), op.b))
-                    else {
-                        break 'frame_loop;
+                    let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize]) else {
+                        break 'ops None;
                     };
                     if !write_scalar(
                         t,
@@ -3372,7 +3314,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         heap,
                         free_heap,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -3452,10 +3394,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ip += 1;
                 }
                 Op::CastBool => {
-                    let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize])
-                        .or_else(|| values::truthy(t, v, heap, cur_oop!(), op.b))
-                    else {
-                        break 'frame_loop;
+                    let Some(truthy) = scalar_truthy(t[op.b as usize], v[op.b as usize]) else {
+                        break 'ops None;
                     };
                     if !write_scalar(
                         t,
@@ -3467,7 +3407,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         heap,
                         free_heap,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -3598,15 +3538,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 // COMPARISONS & BRANCHES
                 // =============================================================
                 Op::CmpNum => {
-                    let Some(res) = compare_alike(
+                    let Some(res) = compare_nums(
                         op.imm as u8,
                         t[op.b as usize],
                         v[op.b as usize],
                         t[op.c as usize],
                         v[op.c as usize],
-                    )
-                    .or_else(|| values::compare(t, v, heap, cur_oop!(), *op)) else {
-                        break 'frame_loop;
+                    ) else {
+                        break 'ops None;
                     };
                     if !write_scalar(
                         t,
@@ -3618,7 +3557,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         heap,
                         free_heap,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -3636,10 +3575,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ip = target;
                 }
                 Op::JumpIf | Op::JumpIfNot => {
-                    let Some(truthy) = scalar_truthy(t[op.a as usize], v[op.a as usize])
-                        .or_else(|| values::truthy(t, v, heap, cur_oop!(), op.a))
-                    else {
-                        break 'frame_loop;
+                    let Some(truthy) = scalar_truthy(t[op.a as usize], v[op.a as usize]) else {
+                        break 'ops None;
                     };
                     let take = if op.op == Op::JumpIf { truthy } else { !truthy };
                     if take {
@@ -3694,15 +3631,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 Op::BranchCmp => {
                     let cmp = op.a & 0x0f;
                     let when = (op.a & 0x10) != 0;
-                    let Some(res) = compare_alike(
+                    let Some(res) = compare_nums(
                         cmp,
                         t[op.b as usize],
                         v[op.b as usize],
                         t[op.c as usize],
                         v[op.c as usize],
-                    )
-                    .or_else(|| values::compare(t, v, heap, cur_oop!(), *op)) else {
-                        break 'frame_loop;
+                    ) else {
+                        break 'ops None;
                     };
                     if res == when {
                         let target = op.imm as usize;
@@ -3798,7 +3734,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         free_heap,
                         cur_oop!().consts,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -3815,9 +3751,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         &mut cur_has_heap,
                         heap,
                         free_heap,
-                        cur_oop!().consts,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -3833,7 +3768,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         free_heap,
                         cur_oop!().consts,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -3850,7 +3785,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         free_heap,
                         cur_oop!().consts,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -3862,9 +3797,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         op.b as usize,
                         op.c as usize,
                         heap,
-                        cur_oop!().consts,
                     ) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -4011,15 +3945,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ip += 1;
                 }
                 Op::ArrUnsetInt => {
-                    if !arr_unset_int_helper::<DUE>(
-                        t,
-                        v,
-                        op.a as usize,
-                        op.b as usize,
-                        heap,
-                        cur_oop!().consts,
-                    ) {
-                        break 'frame_loop;
+                    if !arr_unset_int_helper::<DUE>(t, v, op.a as usize, op.b as usize, heap) {
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -4083,7 +4010,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         ip += 1;
                         continue;
                     }
-                    break 'ops Call {
+                    break 'ops Some(Call {
                         callee: cur_fn,
                         arguments: &REGISTERS[arg_r..arg_r + 1],
                         taken: u16::from(!by_copy),
@@ -4093,7 +4020,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    };
+                    });
                 }
                 Op::CallSelf2 => {
                     let a0 = op.b as usize;
@@ -4120,7 +4047,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         ip += 1;
                         continue;
                     }
-                    break 'ops Call {
+                    break 'ops Some(Call {
                         callee: cur_fn,
                         arguments: &REGISTERS[a0..a0 + 2],
                         taken: 0b11,
@@ -4130,13 +4057,13 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    };
+                    });
                 }
                 Op::CallFast => {
                     let function = FunctionIndex(op.imm as u32);
                     let first = op.b as usize;
                     let count = (op.c & !(CALL_COPIES | CALL_ASSIGNS)) as usize;
-                    break 'ops Call {
+                    break 'ops Some(Call {
                         callee: callee!(function),
                         arguments: &REGISTERS[first..first + count],
                         taken: if op.c & CALL_COPIES == 0 { u16::MAX } else { 0 },
@@ -4146,7 +4073,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    };
+                    });
                 }
                 Op::RetIntImm | Op::ReturnReg | Op::ReturnNull => {
                     let (ret_t, ret_b) = match op.op {
@@ -4613,13 +4540,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::ArrPropGet => {
                     if !oop::arr_prop_get_fast(prop_scope!(cur_oop!()), &mut window!(), *op) {
-                        break 'frame_loop;
-                    }
-                    ip += 1;
-                }
-                Op::FetchPath | Op::AssignPath | Op::Value => {
-                    if !values::step(prop_scope!(cur_oop!()), &mut window!(), *op, cur_this_slot) {
-                        break 'frame_loop;
+                        break 'ops None;
                     }
                     ip += 1;
                 }
@@ -5075,7 +4996,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                             } else {
                                 Entered::METHOD
                             };
-                            break 'ops Call {
+                            break 'ops Some(Call {
                                 callee: callee!(function),
                                 arguments: cur_fn
                                     .arguments(site.first_argument, site.arguments as usize),
@@ -5086,7 +5007,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                 dst: op.a,
                                 filled: 0,
                                 has_heap: false,
-                            };
+                            });
                         }
                         _ => break 'frame_loop,
                     }
@@ -5150,7 +5071,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                             continue;
                         }
                     };
-                    break 'ops Call {
+                    break 'ops Some(Call {
                         callee: callee!(function),
                         arguments: cur_fn.arguments(call.first_argument, call.arguments as usize),
                         taken: call.taken,
@@ -5160,7 +5081,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: 0,
                         has_heap: false,
-                    };
+                    });
                 }
                 Op::CallDynamic => {
                     let Some(call) = cur_fn.static_calls.get(op.imm as usize) else {
@@ -5182,7 +5103,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ) else {
                         break 'frame_loop;
                     };
-                    break 'ops Call {
+                    break 'ops Some(Call {
                         callee: callee!(found.function),
                         arguments: cur_fn.arguments(call.first_argument, call.arguments as usize),
                         taken: call.taken,
@@ -5192,7 +5113,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         dst: op.a,
                         filled: found.filled,
                         has_heap: found.has_heap,
-                    };
+                    });
                 }
                 Op::NewObj0 => {
                     let tables = cur_oop!();
@@ -5413,6 +5334,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     }
                 }
 
+                Op::FetchPath | Op::AssignPath | Op::Value => break 'ops None,
+
                 // =============================================================
                 // STRUCTURAL DEOPT (e.g. `echo` in `mandel2` — NOT a type deopt!)
                 // =============================================================
@@ -5422,6 +5345,34 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     break 'frame_loop;
                 }
             }
+        };
+
+        let Some(call) = call else {
+            // Strings, elements by key and other values that are no numbers.
+            // They are worked on here and not in the loop above: each line there
+            // costs its ops registers.
+            let (next, done) = values::go_on(
+                code,
+                classes,
+                fast_stack,
+                &mut oop_tables,
+                cur_fn,
+                running!(),
+                &mut cur_has_heap,
+                ip,
+            );
+            if done && next <= ip {
+                work += 1;
+                if work >= YIELD_AFTER_STEPS {
+                    work = 0;
+                    yield_now = true;
+                }
+            }
+            ip = next;
+            if !done || yield_now {
+                break 'frame_loop;
+            }
+            continue 'frame_loop;
         };
 
         let count = call.arguments.len();
