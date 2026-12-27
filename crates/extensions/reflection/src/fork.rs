@@ -18,11 +18,10 @@ use std::rc::{Rc, Weak};
 
 use phera_extension_api::Object;
 use phera_extension_api::reflection::{
-    ConstantInfo, ExtensionInfo, FunctionInfo, FunctionTarget, MemberInfo,
+    AttributeInfo, ConstantInfo, ExtensionInfo, FunctionInfo, FunctionTarget, MemberInfo,
 };
 use phera_extension_api::value::Fork;
 
-use crate::attribute::ReflectedAttribute;
 use crate::class::ReflectedClass;
 use crate::parameter::ReflectedParameter;
 use crate::types::ReflectedType;
@@ -51,7 +50,7 @@ pub(crate) fn fork_state(
             position: parameter.position,
         }));
     }
-    if let Some(attribute) = state.downcast_ref::<ReflectedAttribute>() {
+    if let Some(attribute) = state.downcast_ref::<Rc<AttributeInfo>>() {
         return Ok(Box::new(attribute.clone()));
     }
     if let Some(constant) = state.downcast_ref::<Rc<ConstantInfo>>() {

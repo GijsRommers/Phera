@@ -64,6 +64,8 @@ pub struct Initializer {
 
 #[derive(Clone, Debug)]
 pub struct AttributeInfo {
+    /// At least two occurrences of this name on the same declaration.
+    pub repeated: bool,
     pub validation_error: Option<String>,
     pub site: Option<Rc<AttributeSite>>,
     pub name: String,

@@ -727,10 +727,11 @@ impl crate::code_table::CodeTable {
     ) -> Vec<Rc<AttributeInfo>> {
         let first = self.facts(unit_function).unit_first;
         let file = &self.unit(unit_function).file;
-        attributes
+        let mut infos: Vec<_> = attributes
             .iter()
             .map(|attribute| {
                 Rc::new(AttributeInfo {
+                    repeated: false,
                     validation_error: attribute.validation_error.clone(),
                     site: Some(Rc::new(AttributeSite {
                         file: file.clone(),
@@ -752,6 +753,29 @@ impl crate::code_table::CodeTable {
                     target,
                 })
             })
-            .collect()
+            .collect();
+        if infos.len() > 1 {
+            mark_repeated(&mut infos);
+        }
+        infos
+    }
+}
+
+/// Repetition is a property of the declaration, shared by every reflector.
+/// Group borrowed descriptors once, keeping the PHP declaration order intact.
+fn mark_repeated(infos: &mut [Rc<AttributeInfo>]) {
+    let mut by_name: smallvec::SmallVec<[_; 4]> = infos.iter_mut().map(Rc::make_mut).collect();
+    by_name.sort_unstable_by(|a, b| {
+        a.name
+            .bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .cmp(b.name.bytes().map(|b| b.to_ascii_lowercase()))
+    });
+    for group in by_name.chunk_by_mut(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
+        if group.len() > 1 {
+            for info in group {
+                info.repeated = true;
+            }
+        }
     }
 }
