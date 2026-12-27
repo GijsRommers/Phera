@@ -18,6 +18,9 @@
 //! parallel record ([`ColdFacts`]) at the same number in the code table, so
 //! that it does not crowd the line every call reads.
 
+mod guarded;
+
+use guarded::GuardedReturn;
 use std::sync::Arc;
 
 pub(crate) use phera_bytecode::FunctionShape;
@@ -134,6 +137,8 @@ pub(crate) enum FunctionLeaf {
     ReturnNonObjectParam,
     /// The sole argument goes to a parent method whose result is returned unchanged.
     ReturnParentCall,
+    /// One arm of a pure integer comparison returns a literal or its input.
+    GuardedReturn(GuardedReturn),
     /// A single argument combined with a literal integer.
     ReturnBinaryInt(phera_bytecode::BinaryOp, i32),
     /// One scalar binary operation over parameters or closure captures.
@@ -518,6 +523,10 @@ impl FunctionFacts {
                 [I::Binary { op, dst, lhs, rhs }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnBinary(*op, *lhs, *rhs)
                 }
+                _ if signature.parameters != 0 => {
+                    GuardedReturn::classify(body, signature.parameters)
+                        .map_or(FunctionLeaf::None, FunctionLeaf::GuardedReturn)
+                }
                 _ => FunctionLeaf::None,
             }
         } else {
@@ -528,6 +537,7 @@ impl FunctionFacts {
                 leaf,
                 FunctionLeaf::ReturnParam(_)
                     | FunctionLeaf::ReturnNonObjectParam
+                    | FunctionLeaf::GuardedReturn(_)
                     | FunctionLeaf::ReturnBinary(..)
                     | FunctionLeaf::ReturnBinaryInt(..)
                     | FunctionLeaf::ReturnNull
