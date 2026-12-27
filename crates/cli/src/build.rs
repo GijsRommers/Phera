@@ -46,11 +46,14 @@ Options:
                                           needs about 3 GB of memory instead of 6, else fat)
   --emit-guarded                          also compile each function for the guarded loop (live
                                           objects with destructors); by default that loop interprets
-  --native-bodies auto|all|callers|direct which functions get native code (default: auto): every
+  --native-bodies auto|all|callers|direct|whole
+                                          which functions get native code (default: auto): every
                                           eligible function, those with a direct form and those
-                                          calling one, or only those with a direct form; auto keeps
-                                          all while the compiled functions are small (8192 bytecode
-                                          instructions), else only direct forms
+                                          calling one, only those with a direct form, or only the
+                                          whole-program bodies below; auto keeps all while the
+                                          compiled functions are small (8192 bytecode
+                                          instructions), then direct forms, and in a large program
+                                          (262144) only the whole-program bodies
   --aot2-budget BYTES                     machine code the compact whole-program bodies of the
                                           hottest functions may take together (default: 57344, or
                                           262144 with --hot; 0 compiles none)
@@ -239,12 +242,12 @@ impl BuildOptions {
                 "--emit-rust-only" => options.emit_rust_only = true,
                 "--emit-guarded" => options.emit_guarded = true,
                 "--native-bodies" => {
-                    let value = arguments
-                        .next()
-                        .ok_or("--native-bodies needs `auto`, `all`, `callers`, or `direct`.")?;
+                    let value = arguments.next().ok_or(
+                        "--native-bodies needs `auto`, `all`, `callers`, `direct`, or `whole`.",
+                    )?;
                     options.native_bodies = Some(NativeBodies::parse(&value).ok_or_else(|| {
                         format!(
-                            "Unknown --native-bodies `{value}`. Expected `auto`, `all`, `callers`, or `direct`."
+                            "Unknown --native-bodies `{value}`. Expected `auto`, `all`, `callers`, `direct`, or `whole`."
                         )
                     })?);
                 }
@@ -1613,6 +1616,7 @@ mod tests {
             ("auto", NativeBodies::Auto),
             ("callers", NativeBodies::Callers),
             ("direct", NativeBodies::Direct),
+            ("whole", NativeBodies::Whole),
             ("all", NativeBodies::All),
         ] {
             let opts = parse(&["--native-bodies", text, "app.php"]).expect("bodies");

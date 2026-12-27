@@ -234,8 +234,9 @@ pub struct GeneratedNativeCode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeBodies {
     /// [`NativeBodies::All`] while the selected functions have at most
-    /// [`NativeBodies::AUTO_BUDGET`] bytecode instructions, else
-    /// [`NativeBodies::Direct`].
+    /// [`NativeBodies::AUTO_BUDGET`] bytecode instructions,
+    /// [`NativeBodies::Direct`] while they have at most
+    /// [`NativeBodies::DIRECT_BUDGET`], else [`NativeBodies::Whole`].
     #[default]
     Auto,
     /// Every eligible function: canonical bodies for all, direct forms
@@ -246,6 +247,9 @@ pub enum NativeBodies {
     Callers,
     /// Only functions with a direct form.
     Direct,
+    /// None of these: only the whole-program bodies, which are chosen before
+    /// and have a budget of their own.
+    Whole,
 }
 
 impl NativeBodies {
@@ -257,13 +261,21 @@ impl NativeBodies {
     /// only direct forms pay off.
     pub const AUTO_BUDGET: usize = 8192;
 
-    /// Parses `auto`, `all`, `callers` or `direct`.
+    /// The bytecode instructions [`NativeBodies::Auto`] looks for direct
+    /// forms in. Without a recording, everything a framework brings along is
+    /// selected: 13,000 direct forms in a Laravel application, nearly all of
+    /// them for code that never runs. The compiler needed more than 6 GB for
+    /// them.
+    pub const DIRECT_BUDGET: usize = 256 * 1024;
+
+    /// Parses `auto`, `all`, `callers`, `direct` or `whole`.
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "auto" => Some(Self::Auto),
             "all" => Some(Self::All),
             "callers" => Some(Self::Callers),
             "direct" => Some(Self::Direct),
+            "whole" => Some(Self::Whole),
             _ => None,
         }
     }
@@ -273,7 +285,8 @@ impl NativeBodies {
     pub fn resolve(self, instructions: usize) -> Self {
         match self {
             Self::Auto if instructions <= Self::AUTO_BUDGET => Self::All,
-            Self::Auto => Self::Direct,
+            Self::Auto if instructions <= Self::DIRECT_BUDGET => Self::Direct,
+            Self::Auto => Self::Whole,
             chosen => chosen,
         }
     }
@@ -285,6 +298,7 @@ impl NativeBodies {
             Self::All => "all",
             Self::Callers => "callers",
             Self::Direct => "direct",
+            Self::Whole => "whole-program",
         }
     }
 }
@@ -360,6 +374,10 @@ pub fn generate_units_with(
         .map(|(_, _, selected)| selected.iter().map(|&(ordinal, _)| ordinal).collect())
         .collect();
     let before: usize = compiled.iter().map(Vec::len).sum();
+    if bodies == NativeBodies::Whole {
+        // Nothing to plan, and planning a framework takes a minute.
+        compiled.iter_mut().for_each(Vec::clear);
+    }
     let (index, direct) = loop {
         let (index, direct) = plan_direct(&emitted, &compiled);
         if bodies == NativeBodies::All {
@@ -490,6 +508,7 @@ fn keeps_body(
     };
     match bodies {
         NativeBodies::All | NativeBodies::Auto => true,
+        NativeBodies::Whole => false,
         _ if direct.get(body).is_some() => true,
         NativeBodies::Direct => false,
         NativeBodies::Callers => {
