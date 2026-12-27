@@ -1,8 +1,9 @@
 //! A real client reads `flush()` output while its PHP request is still running.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, Empty};
@@ -272,6 +273,135 @@ file_put_contents(__DIR__ . '/after', (string) connection_aborted());
             assert!(!after.exists());
         }
     }
+}
+
+/// Notes which requests start. The one named `hold` runs until `continue`.
+const WORK: &str = r#"
+function work(string $name): string {
+    if ($name === 'hold') {
+        file_put_contents(__DIR__ . '/waiting', 'ready');
+        wait_for_client();
+        file_put_contents(__DIR__ . '/finished', 'yes');
+    } else {
+        file_put_contents(__DIR__ . '/started', "$name\n", FILE_APPEND);
+    }
+    return "did $name";
+}
+"#;
+
+/// One request holds the only place. The others wait, and some of their
+/// clients leave; the client of the running request leaves as well.
+#[test]
+fn a_waiting_request_whose_client_left_does_not_start() {
+    let classic = format!("{WAIT_FOR_CLIENT}{WORK}echo work($_GET['name']);");
+    let router = format!(
+        r#"{WAIT_FOR_CLIENT}{WORK}
+$router = new Phera\Http\Router();
+$router->get('/', fn ($request) => work($request->query('name')));
+return $router;
+"#
+    );
+    for (mode, script, target) in [("classic", classic, ""), ("router", router, "index.php")] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("index.php"), script).unwrap();
+        let server = serve_one_at_a_time(&root.path().join(target));
+        let running = start_request(&server, "/?name=hold");
+        assert_eq!(wait_for_file(&root.path().join("waiting")), "ready");
+        let mut staying = Vec::new();
+        for number in 0..8 {
+            let client = start_request(&server, &format!("/?name={number}"));
+            // The server has the request before its client can leave.
+            std::thread::sleep(Duration::from_millis(20));
+            if number % 2 == 0 {
+                staying.push((number, client));
+            }
+        }
+        drop(running);
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::write(root.path().join("continue"), "").unwrap();
+
+        for (number, mut client) in staying {
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(
+                response.ends_with(&format!("did {number}")),
+                "{mode}: {response}"
+            );
+        }
+        assert_eq!(
+            wait_for_file(&root.path().join("finished")),
+            "yes",
+            "{mode}"
+        );
+        assert!(
+            server.get_one("/?name=last").ends_with("did last"),
+            "{mode}"
+        );
+        let started = wait_for_file(&root.path().join("started"));
+        assert_eq!(started, "0\n2\n4\n6\nlast\n", "{mode}");
+    }
+}
+
+/// The same with streams of one connection that stays open.
+#[tokio::test(flavor = "current_thread")]
+async fn a_waiting_http2_stream_that_was_reset_does_not_start() {
+    let root = tempfile::tempdir().unwrap();
+    let script = format!("{WAIT_FOR_CLIENT}{WORK}echo work($_GET['name']);");
+    std::fs::write(root.path().join("index.php"), script).unwrap();
+    let server = serve_one_at_a_time(root.path());
+    let socket = tokio::net::TcpStream::connect(&server.address)
+        .await
+        .unwrap();
+    let (client, connection) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(socket))
+            .await
+            .unwrap();
+    let connection = tokio::spawn(connection);
+    let start = |name: &str| {
+        let request = hyper::Request::get(format!("http://{}/?name={name}", server.address))
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let mut client = client.clone();
+        tokio::spawn(async move {
+            let response = client.send_request(request).await.unwrap();
+            response.into_body().collect().await.unwrap().to_bytes()
+        })
+    };
+    let running = start("hold");
+    while !root.path().join("waiting").exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut staying = Vec::new();
+    for number in 0..4 {
+        let stream = start(&number.to_string());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        if number % 2 == 0 {
+            staying.push((number, stream));
+        } else {
+            stream.abort();
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    std::fs::write(root.path().join("continue"), "").unwrap();
+    assert_eq!(running.await.unwrap(), "did hold");
+    for (number, stream) in staying {
+        assert_eq!(stream.await.unwrap(), format!("did {number}"));
+    }
+    assert_eq!(start("last").await.unwrap(), "did last");
+    let started = std::fs::read_to_string(root.path().join("started")).unwrap();
+    assert_eq!(started, "0\n2\nlast\n");
+    connection.abort();
+}
+
+fn serve_one_at_a_time(target: &Path) -> Server {
+    Server::start_with(
+        Path::new(env!("CARGO_BIN_EXE_phera")),
+        target,
+        1,
+        &[],
+        &["--max-active-requests", "1"],
+        Stdio::null(),
+    )
 }
 
 fn wait_for_file(path: &Path) -> String {
