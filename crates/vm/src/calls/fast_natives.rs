@@ -829,7 +829,9 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
             let (Value::Array(a), Value::Array(b)) = (first, second) else {
                 return None;
             };
-            let merged = PhpArray::merged([a, b].into_iter());
+            // The merge clones its iterator to inspect keys and capacity.
+            // Keep those cursors over one borrowed pair of input handles.
+            let merged = PhpArray::merged([a, b].iter().copied());
             if merged.is_empty() && phera_value::memory::is_exceeded() {
                 return None;
             }
@@ -982,28 +984,38 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
     let Value::Array(haystack) = haystack else {
         return None;
     };
-    if needle.is_reference() || (!strict && needle.is_object()) {
+    if matches!(needle, Value::Reference(_)) || (!strict && matches!(needle, Value::Object(_))) {
         return None;
     }
     if strict && let Some(key) = haystack.strict_scalar_search(needle) {
         return Some(Value::Bool(key.is_some()));
     }
     let needle_bytes = needle.as_str_bytes();
+    let maybe_numeric = !strict
+        && needle_bytes
+            .and_then(|bytes| bytes.first())
+            .is_some_and(|byte| *byte <= b'9');
     let mut numeric = None;
     for candidate in haystack.values() {
-        let candidate = candidate.try_deref().ok()?;
-        let equal = if let (Some(left), Some(right)) = (needle_bytes, candidate.as_str_bytes()) {
-            left == right
-                || (!strict
-                    && left.first().is_some_and(|byte| *byte <= b'9')
+        // A list of names can be compared directly in array storage.
+        // Leave references and mixed types to the normal PHP comparisons.
+        if let (Some(left), Some(right)) = (needle_bytes, candidate.as_str_bytes()) {
+            if left == right
+                || (maybe_numeric
                     && right.first().is_some_and(|byte| *byte <= b'9')
                     && phera_value::smart_strcmp(left, right) == 0)
-        } else if let (Value::Int(left), Value::Int(right)) = (needle, &*candidate) {
+            {
+                return Some(Value::Bool(true));
+            }
+            continue;
+        }
+        let candidate = candidate.try_deref().ok()?;
+        let equal = if let (Value::Int(left), Value::Int(right)) = (needle, &*candidate) {
             left == right
         } else if let (Some(bytes), Value::Int(right)) = (needle_bytes, &*candidate) {
             // An integer's decimal spelling is itself numeric. A non-numeric
             // string can therefore never match, even on PHP's string fallback.
-            !strict
+            maybe_numeric
                 && match *numeric.get_or_insert_with(|| numeric_string(needle, bytes)) {
                     Some(phera_value::NumVal::Int(i)) => i == *right,
                     Some(phera_value::NumVal::Float(f)) => f == *right as f64,

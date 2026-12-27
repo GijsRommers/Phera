@@ -222,6 +222,16 @@ fn not_iterable() -> NativeError {
     NativeError::type_error("Iterated value is no longer an array or object")
 }
 
+/// By-value callbacks observe the current referent, while a kept entry
+/// of array_filter retains the original reference in the result.
+#[inline]
+fn callback_value(element: &Value) -> Value {
+    match element {
+        Value::Reference(_) => element.deref().clone(),
+        element => element.duplicate(),
+    }
+}
+
 impl NativeLoop {
     /// Whether [`NativeLoop::advance`] can take `value` here: the innermost
     /// loop called the frame at `depth`, its step raises no warning, and it
@@ -250,7 +260,7 @@ impl NativeLoop {
     pub(super) fn walks_one_array(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Map | Kind::Filter(FilterArguments::Value) | Kind::Reduce | Kind::Search(_)
+            Kind::Map | Kind::Filter(_) | Kind::Reduce | Kind::Search(_)
         )
     }
 
@@ -283,29 +293,40 @@ impl NativeLoop {
         if !self.take_answer(value)? {
             return Ok(false);
         }
-        self.position = self
-            .position
-            .and_then(|position| self.input.next_position(position));
-        let Some(element) = self
-            .position
-            .and_then(|position| self.input.value_at(position))
-        else {
+        let Some(start) = self.position.and_then(|pos| pos.checked_add(1)) else {
             return Ok(false);
         };
-        let element = match element {
-            Value::Reference(_) => element.deref().clone(),
-            element => crate::fast::duplicate(element),
-        };
-        match self.kind {
-            Kind::Reduce => {
+        // One cursor walk, including any holes. Only copy a key when the
+        // callback receives it, and never read through a reference for
+        // ARRAY_FILTER_USE_KEY.
+        if matches!(
+            self.kind,
+            Kind::Filter(FilterArguments::Both | FilterArguments::Key) | Kind::Search(_)
+        ) {
+            let Some((position, key, element)) = self.input.live_entry(start) else {
+                self.position = None;
+                return Ok(false);
+            };
+            self.position = Some(position);
+            if self.kind == Kind::Filter(FilterArguments::Key) {
+                place(0, Value::from(key));
+            } else {
+                place(0, callback_value(element));
+                place(1, Value::from(key));
+            }
+        } else {
+            let Some((position, element)) = self.input.live_value(start) else {
+                self.position = None;
+                return Ok(false);
+            };
+            self.position = Some(position);
+            let element = callback_value(element);
+            if self.kind == Kind::Reduce {
                 place(0, std::mem::take(&mut self.carry));
                 place(1, element);
-            }
-            Kind::Search(_) => {
+            } else {
                 place(0, element);
-                place(1, self.element_key());
             }
-            _ => place(0, element),
         }
         Ok(true)
     }
@@ -321,8 +342,14 @@ impl NativeLoop {
                 }
             }
             Kind::Filter(_) => {
-                let keeps = phera_value::to_bool(&value);
-                crate::fast::release(value);
+                let keeps = match value {
+                    Value::Boolean(flag) => flag.get(),
+                    other => {
+                        let keeps = phera_value::to_bool(&other);
+                        crate::fast::release(other);
+                        keeps
+                    }
+                };
                 if keeps && let Some((key, element)) = self.element() {
                     let element = crate::fast::duplicate(element);
                     self.result.insert(key, element);
@@ -436,17 +463,15 @@ impl NativeLoop {
         else {
             return Ok(None);
         };
-        let element = match element {
-            Value::Reference(_) => element.deref().clone(),
-            element => crate::fast::duplicate(element),
-        };
         Ok(Some(match self.kind {
             Kind::Filter(FilterArguments::Key) => LoopArguments::one(self.element_key()),
             Kind::Filter(FilterArguments::Both) | Kind::Search(_) => {
-                LoopArguments::two(element, self.element_key())
+                LoopArguments::two(callback_value(element), self.element_key())
             }
-            Kind::Reduce => LoopArguments::two(std::mem::take(&mut self.carry), element),
-            _ => LoopArguments::one(element),
+            Kind::Reduce => {
+                LoopArguments::two(std::mem::take(&mut self.carry), callback_value(element))
+            }
+            _ => LoopArguments::one(callback_value(element)),
         }))
     }
 
