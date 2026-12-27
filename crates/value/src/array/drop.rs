@@ -201,11 +201,13 @@ impl Drop for PhpArray {
                 Some(Value::Array(_) | Value::Object(_) | Value::Reference(_))
             )
         };
-        match &self.storage {
+        match &mut self.storage {
             // A bounded scan lets Rust drop small arrays with no recursive values.
             Storage::List(values) if values.len() <= SCAN_LIMIT && !values.iter().any(nested) => {}
             Storage::Map(map)
-                if map.index.is_none() && !map.entries.iter().any(|entry| nested(&entry.value)) => {
+                if map.index.is_none() && !map.entries.iter().any(|entry| nested(&entry.value)) =>
+            {
+                super::recycle::save(&mut map.entries);
             }
             _ => self.release_storage(),
         }

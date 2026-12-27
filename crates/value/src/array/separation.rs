@@ -30,7 +30,7 @@ impl Clone for PhpArray {
                 Storage::List(copy)
             }
             Storage::Map(map) => {
-                let mut entries = Vec::with_capacity(copied_capacity(map.entries.len()));
+                let mut entries = super::recycle::entries(copied_capacity(map.entries.len()));
                 entries.extend(map.entries.iter().map(|entry| Entry {
                     key: entry.key.clone(),
                     value: self.copy_slot(&entry.value),
