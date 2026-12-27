@@ -14,6 +14,7 @@ pub(crate) mod foreach;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
 pub(crate) mod lower;
+pub(crate) mod named_calls;
 pub(crate) mod oop;
 pub(crate) mod scalar_loop;
 pub(crate) mod stack;
@@ -252,7 +253,8 @@ pub(crate) enum LeafBody {
 /// A static call by name, or a call of a value (`$next($request)`), whose
 /// arguments the loop can work out in its own frame: its `InitStaticCall` or
 /// `InitDynamicCall` up to its `Call` are one [`Op::CallStatic`] or
-/// [`Op::CallDynamic`].
+/// [`Op::CallDynamic`]. A call of a function by name (`named_calls`) is an
+/// [`Op::CallFast`], and has only the two positions here.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StaticCall {
     /// The bytecode IP of the instruction that finds the callee.
@@ -330,6 +332,8 @@ pub(crate) struct FastFunction {
     /// `static_calls`.
     pub(crate) argument_registers: Box<[u8]>,
     pub(crate) static_calls: Box<[StaticCall]>,
+    /// For how long it is right about the functions it calls by name.
+    pub(crate) bound_names: named_calls::BoundNames,
 }
 
 impl FastFunction {

@@ -53,7 +53,7 @@ mod element_write_steps;
 pub(crate) mod fast_callables;
 mod fast_closures;
 mod fast_methods;
-mod fast_named_calls;
+pub(crate) mod fast_named_calls;
 mod fast_native_methods;
 pub(crate) mod fast_natives;
 mod fast_objects;
