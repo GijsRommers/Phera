@@ -18,6 +18,7 @@ use smallvec::SmallVec;
 use crate::calls::execution_loop::match_keyed_add_loop_fn;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast_tier::foreach;
+use crate::fast_tier::inline;
 use crate::fast_tier::named_calls::{self, BoundNames, NamedCall};
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
@@ -578,6 +579,24 @@ pub(crate) fn lower_function(
     function_idx: FunctionIndex,
     require_candidate: bool,
 ) -> Option<(Arc<FastFunction>, Vec<FunctionIndex>)> {
+    lower_at_depth(code, function_idx, require_candidate, 0)
+}
+
+/// [`lower_function`] of one that may go into its callers (`fast_tier::inline`).
+pub(super) fn lower_small(
+    code: &CodeTable,
+    function: FunctionIndex,
+    depth: usize,
+) -> Option<Arc<FastFunction>> {
+    lower_at_depth(code, function, false, depth).map(|(fast, _)| fast)
+}
+
+fn lower_at_depth(
+    code: &CodeTable,
+    function_idx: FunctionIndex,
+    require_candidate: bool,
+    depth: usize,
+) -> Option<(Arc<FastFunction>, Vec<FunctionIndex>)> {
     let (function, _cache, facts) = code.function_parts(function_idx);
     if require_candidate && facts.fast_candidate == crate::function_facts::FastCandidate::None {
         return None;
@@ -607,7 +626,8 @@ pub(crate) fn lower_function(
         }
     }
     let unit = code.unit(function_idx);
-    let (fast, direct_callees) = lower_body(code, function_idx, function, unit, facts, &named)?;
+    let (fast, direct_callees) =
+        lower_body(code, function_idx, function, unit, facts, &named, depth)?;
     Some((Arc::new(fast), direct_callees))
 }
 
@@ -618,6 +638,7 @@ fn lower_body(
     unit: &CompiledUnit,
     facts: &crate::function_facts::FunctionFacts,
     named: &[NamedCall],
+    depth: usize,
 ) -> Option<(FastFunction, Vec<FunctionIndex>)> {
     let instructions = &function.instructions;
     let len = instructions.len();
@@ -1901,6 +1922,20 @@ fn lower_body(
     // Post-pass 1: Fuse tight array inner loops (`ArrAddFromArrLoop`, `ArrUnsetStepLoop`).
     fuse_array_inner_loops(&mut ops, &mut bc_ip, &mut bc_to_fast, local_count);
 
+    // Post-pass 1b: Put the functions that only calculate into their callers.
+    let inlined = inline::Caller {
+        index: self_idx,
+        registers: frame_registers,
+        room: MAX_FAST_REGS - frame_registers,
+        depth,
+        ops: &mut ops,
+        bc_ip: &mut bc_ip,
+        bc_to_fast: &mut bc_to_fast,
+        f64_consts: &mut f64_consts,
+    }
+    .inline_calls(code);
+    bound_names = bound_names.max(inlined.bound_names);
+
     // Post-pass 2: Extract unboxed `ScalarLoop` kernels and insert `EnterScalarLoop`.
     let scalar_loops = extract_scalar_loops(
         &mut ops,
@@ -1983,12 +2018,12 @@ fn lower_body(
             } else {
                 0
             },
-            clean: frame_registers as u16
+            clean: (frame_registers
                 + if static_calls.is_empty() {
-                    0
+                    inlined.registers
                 } else {
-                    MAX_ARGUMENTS as u16
-                },
+                    inlined.registers.max(MAX_ARGUMENTS)
+                }) as u16,
             unit: facts.unit_first,
             argument_registers: argument_registers.into_boxed_slice(),
             static_calls: static_calls.into_boxed_slice(),
@@ -3184,7 +3219,16 @@ fn extract_scalar_loops(
     loops
 }
 
-fn remap_fast_op_target(op: &mut FastOp, old_to_new: &[usize]) {
+pub(super) fn remap_fast_op_target(op: &mut FastOp, old_to_new: &[usize]) {
+    if let Some(target) = crate::fast_tier::scalar_loop::fast_op_branch_target(*op)
+        && let Some(&mapped) = old_to_new.get(target)
+    {
+        set_fast_op_target(op, mapped);
+    }
+}
+
+/// Makes `op`, a jump or a branch, go to the op at `target`.
+pub(super) fn set_fast_op_target(op: &mut FastOp, target: usize) {
     match op.op {
         Op::Jump
         | Op::JumpIf
@@ -3197,17 +3241,10 @@ fn remap_fast_op_target(op: &mut FastOp, old_to_new: &[usize]) {
         | Op::DecLoopGeReg
         | Op::DecLoopGtReg
         | Op::IterNext
-        | Op::IterNextKeyed => {
-            if let Some(&mapped) = old_to_new.get(op.imm as usize) {
-                op.imm = mapped as i32;
-            }
-        }
+        | Op::IterNextKeyed => op.imm = target as i32,
         Op::IncLoopLtImm | Op::IncLoopLeImm | Op::DecLoopGeImm | Op::DecLoopGtImm => {
-            let old_t = (op.b as usize) | ((op.c as usize) << 8);
-            if let Some(&mapped) = old_to_new.get(old_t) {
-                op.b = (mapped & 0xff) as u8;
-                op.c = ((mapped >> 8) & 0xff) as u8;
-            }
+            op.b = (target & 0xff) as u8;
+            op.c = ((target >> 8) & 0xff) as u8;
         }
         Op::BranchLtImm
         | Op::BranchLeImm
@@ -3217,12 +3254,8 @@ fn remap_fast_op_target(op: &mut FastOp, old_to_new: &[usize]) {
         | Op::BranchNeImm
         | Op::BranchIdentImm
         | Op::BranchNotIdentImm => {
-            let when = op.c & 0x80;
-            let old_t = (op.b as usize) | (((op.c & 0x7f) as usize) << 8);
-            if let Some(&mapped) = old_to_new.get(old_t) {
-                op.b = (mapped & 0xff) as u8;
-                op.c = (((mapped >> 8) & 0x7f) as u8) | when;
-            }
+            op.b = (target & 0xff) as u8;
+            op.c = (((target >> 8) & 0x7f) as u8) | (op.c & 0x80);
         }
         _ => {}
     }

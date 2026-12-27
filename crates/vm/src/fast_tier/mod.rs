@@ -11,6 +11,7 @@
 pub(crate) mod dynamic_calls;
 pub(crate) mod exec;
 pub(crate) mod foreach;
+mod inline;
 pub(crate) mod int_rec;
 pub(crate) mod list_loop;
 pub(crate) mod lower;
@@ -322,7 +323,8 @@ pub(crate) struct FastFunction {
     pub(crate) optional: u8,
     /// How many tags from its base on have to be empty when it starts, other
     /// than those of its arguments: its registers and, above those, the ones
-    /// in which it puts arguments for a static call.
+    /// in which it puts arguments for a static call, and those of the functions
+    /// that were put into it.
     pub(crate) clean: u16,
     /// The first function of the file it is in: `TAG_CONST` counts the
     /// literals of one file.

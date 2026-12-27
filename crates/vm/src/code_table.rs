@@ -1505,6 +1505,14 @@ impl CodeTable {
         self.compile_fast_transitive_with(function, false);
     }
 
+    /// Whether no compiled body always runs in the place of `function`.
+    pub(crate) fn is_for_fast_tier(&self, function: FunctionIndex) -> bool {
+        !self.has_compiled_bodies
+            || self
+                .compiled_body(function)
+                .is_none_or(|body| body.defers_to_fast_tier)
+    }
+
     #[cold]
     #[inline(never)]
     fn compile_fast_transitive(&self, root: FunctionIndex) {
@@ -1525,11 +1533,7 @@ impl CodeTable {
             // A hand-written compiled body always runs, so Tier 2 never
             // compiles its function. A lowered one leaves the function to
             // Tier 2 when Tier 2 takes it.
-            if self.has_compiled_bodies
-                && self
-                    .compiled_body(func_idx)
-                    .is_some_and(|body| !body.defers_to_fast_tier)
-            {
+            if !self.is_for_fast_tier(func_idx) {
                 let mut table = self.fast_tier.borrow_mut();
                 if table.len() <= idx {
                     table.resize(idx + 1, FastEntry::Unchecked);
