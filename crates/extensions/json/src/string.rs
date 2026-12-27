@@ -137,15 +137,17 @@ pub(crate) fn plain_run<const ESCAPE_SLASH: bool, const ALLOW_UTF8: bool>(bytes:
             & (byte != b'\\')
             & (!ESCAPE_SLASH | (byte != b'/'))
     };
-    const ONES: u128 = u128::from_le_bytes([1; 16]);
+    // A native word also covers short field names and the tail of longer
+    // strings without a cross-word borrow in each delimiter check.
+    const ONES: u64 = u64::from_le_bytes([1; 8]);
     let mut tail = bytes;
-    while let Some((chunk, rest)) = tail.split_first_chunk::<16>() {
+    while let Some((chunk, rest)) = tail.split_first_chunk::<8>() {
         // Put the first byte in the low lane. A borrow can flag a later
         // lane too, but cannot change the first set high bit.
-        let word = u128::from_le_bytes(*chunk);
+        let word = u64::from_le_bytes(*chunk);
         // A control byte borrows when subtracting space. XOR makes a
         // delimiter zero so that subtracting one flags it the same way.
-        let matches = |byte: u8| (word ^ (u128::from(byte) * ONES)).wrapping_sub(ONES);
+        let matches = |byte: u8| (word ^ (u64::from(byte) * ONES)).wrapping_sub(ONES);
         let mut special = word.wrapping_sub(0x20 * ONES) | matches(b'"') | matches(b'\\');
         if ESCAPE_SLASH {
             special |= matches(b'/');
@@ -251,7 +253,16 @@ mod tests {
                 for byte in 0..=255 {
                     bytes[position] = byte;
                     let expected = bytes.iter().take_while(|&&b| plain.contains(b)).count();
-                    assert_eq!(plain.prefix(&bytes), expected, "{byte} at {position}");
+                    // Scan both a full buffer and a prefix ending exactly on
+                    // the tested byte, including incomplete final words.
+                    for input in [&bytes[..], &bytes[..=position]] {
+                        assert_eq!(
+                            plain.prefix(input),
+                            expected.min(input.len()),
+                            "{byte} at {position}, len {}",
+                            input.len()
+                        );
+                    }
                     let end = if matches!(byte, 0..=31 | b'"' | b'\\') {
                         position
                     } else {
