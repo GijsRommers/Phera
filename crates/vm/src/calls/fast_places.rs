@@ -177,8 +177,8 @@ impl Machine<'_> {
     }
 
     /// Changes the value that `path` names, which is there and not a PHP
-    /// reference: a property of an object that a chain leads to, or an
-    /// element below one or below a static property. `change` also gets the
+    /// reference: a property of an object that a chain leads to, a static
+    /// property, or an element below either. `change` also gets the
     /// types the place accepts.
     #[inline(never)]
     pub(super) fn change_value_at<T>(
@@ -187,6 +187,15 @@ impl Machine<'_> {
         path: &Path,
         change: impl FnOnce(&mut Value, Accepts) -> Option<T>,
     ) -> Option<T> {
+        if path.steps.is_empty() {
+            return self.change_static(position, path, |value, packed| {
+                // No type is written directly where the scope may only read.
+                if !packed.accepts_write(crate::types::own_type(value)) {
+                    return None;
+                }
+                change(value, Accepts::only(packed.direct_types()))
+            });
+        }
         let place = self.place(position, path)?;
         if !place.below.is_empty() {
             return self.in_place(position, &place, |root, keys| {

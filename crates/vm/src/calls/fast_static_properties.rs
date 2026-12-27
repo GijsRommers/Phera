@@ -285,28 +285,47 @@ impl Machine<'_> {
         let id = path;
         let path = self.code.function(function).paths.get(path.index())?;
         self.fill_static_site(position, id, path);
+        let value = self
+            .registers
+            .stored_at(position.frame.base() + src.index())?
+            .as_ref()?
+            .clone();
+        let types = crate::types::own_type(&value);
+        let replaced = self.change_static(position, path, |current, packed| {
+            packed
+                .accepts_write(types)
+                .then(|| std::mem::replace(current, value))
+        })?;
+        drop(replaced);
+        Some(Step::Done(position.ip))
+    }
+
+    /// Lends the value of the static property that is the whole of `path`,
+    /// when it has one that no PHP reference shares.
+    #[inline(always)]
+    pub(super) fn change_static<T>(
+        &mut self,
+        position: Position,
+        path: &phera_bytecode::Path,
+        change: impl FnOnce(&mut Value, crate::classes::property_table::PackedStaticProp) -> Option<T>,
+    ) -> Option<T> {
         let (PathBase::NamedStaticProperty { scratch, .. }, []) =
             (path.base, path.steps.as_slice())
         else {
             return None;
         };
-        let packed = self.static_slot(function, path, self.caller_scope_index(position), || {
+        let scope = self.caller_scope_index(position);
+        let packed = self.static_slot(position.frame.function, path, scope, || {
             self.current_context()?.called_index()
         })?;
         let storage = self.class_states.existing_slot(packed.slot())?;
         if !storage.initialized.get() || !storage.value_initialized.get() {
             return None;
         }
-        let base = position.frame.base();
-        let value = self.registers.stored_at(base + src.index())?.as_ref()?;
-        if !packed.accepts_write(crate::types::own_type(value)) {
-            return None;
-        }
-        let value = value.clone();
         let cell = storage.reference.try_borrow().ok()?;
         // The VM's handlers keep the cell here for the length of one
         // instruction. Nothing reads it later.
-        let scratch = base + scratch.index();
+        let scratch = position.frame.base() + scratch.index();
         if let Some(Some(Value::Reference(held))) = self.registers.stored_at(scratch)
             && std::rc::Rc::ptr_eq(held, &cell)
         {
@@ -319,10 +338,7 @@ impl Machine<'_> {
         if current.is_reference() {
             return None;
         }
-        let replaced = std::mem::replace(&mut *current, value);
-        drop(current);
-        drop(replaced);
-        Some(Step::Done(position.ip))
+        change(&mut current, packed)
     }
 
     pub(super) fn static_slot(

@@ -3,6 +3,7 @@
 //!
 //! ```php
 //! $name = $row['user']['name'];               // Fetch, Read
+//! $name = $given ?? 'none';                   // Fetch, Quiet
 //! $value = $options[$group][$key] ?? null;    // Fetch, Quiet
 //! return $this->instances[$id];               // Fetch, Read
 //! return self::$instance;                     // Fetch, Read
@@ -54,7 +55,8 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
     };
     let result = |found: Option<&Value>| read_result(found, test, instructions, ip);
     let read = match (body.base, body.steps.as_slice()) {
-        (PathBase::Register(root), steps @ [Step::Index(_), ..]) => {
+        // `fetch_path` asks for a local on its own only in a quiet read.
+        (PathBase::Register(root), steps @ ([] | [Step::Index(_), ..])) => {
             walk(slots, steps, slots.stored(root), quiet, result)
         }
         (base, [Step::DynamicProperty(name), steps @ ..]) => running

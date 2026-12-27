@@ -1379,6 +1379,11 @@ impl Machine<'_> {
                 }
                 false
             }
+            // The variables of such a function can be somewhere else.
+            (PathBase::Register(_), []) => {
+                !function.dynamic_scope
+                    && matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty)
+            }
             (_, []) => false,
             _ => true,
         };
@@ -1410,22 +1415,6 @@ impl Machine<'_> {
             {
                 return self.store_path_read::<GUARDED>(position, destination, mode, value);
             }
-            (PathBase::Register(register), [])
-                if matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty) =>
-            {
-                // A quiet local followed by a null test and a clear only
-                // needs the discriminant. Do not retain the local for that test.
-                if !function.dynamic_scope
-                    && mode != FetchMode::Empty
-                    && let Some(next) = self.test_local_null(position, register, destination)
-                {
-                    return Step::Done(next);
-                }
-                let Some(value) = self.quiet_local(position, register, function) else {
-                    return Step::Slow;
-                };
-                return self.store_path_read::<GUARDED>(position, destination, mode, value);
-            }
             _ => {}
         }
         if mode != FetchMode::Destructure
@@ -1452,27 +1441,6 @@ impl Machine<'_> {
             }
             done => done,
         }
-    }
-
-    /// Consume only the taken edge's clear. A coalesce whose value
-    /// survives the branch must still materialize the result.
-    #[inline]
-    fn test_local_null(&self, position: Position, register: Reg, dst: Reg) -> Option<usize> {
-        let base = position.frame.base();
-        let operand = self.registers.slot_at(base + register.index());
-        let value = operand.as_deref()?.as_ref().unwrap_or(&Value::Null);
-        if value.is_reference()
-            || self
-                .registers
-                .slot_at(base + dst.index())
-                .as_deref()?
-                .is_some()
-        {
-            return None;
-        }
-        let code = self.code.instructions(position.frame.function);
-        let (next, clear) = null_successor(code, position.ip, dst, value)?;
-        clear.then_some(next + 1)
     }
 
     /// Read one or two dimensions without materializing the intermediate

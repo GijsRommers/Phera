@@ -127,6 +127,11 @@ fn classes_and_magic_methods() {
 }
 
 #[test]
+fn a_static_property_counts_in_place() {
+    check("static-counters");
+}
+
+#[test]
 fn strict_types_convert_nothing() {
     check("strict-types");
 }
