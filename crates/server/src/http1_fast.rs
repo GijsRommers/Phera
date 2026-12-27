@@ -276,6 +276,15 @@ pub(crate) async fn serve_connection(
     // Allocated at the first idle wait, so a connection that never idles has none.
     let mut idle_timer: Option<Pin<Box<tokio::time::Sleep>>> = None;
 
+    // A worker can hand us a receiver that has already seen shutdown. Check
+    // its value once. Only shutdown publishes a new version, and only the
+    // separate waiter below marks updates seen. The two per-request checks
+    // can then read the version without locking the shared watch value.
+    if *shutdown.borrow() {
+        return;
+    }
+    let stopping = || shutdown.has_changed().unwrap_or(true);
+
     // Pin ONE shutdown waiter per connection so keep-alive requests never pay
     // per-request `watch::changed` subscribe/unsubscribe overhead.
     let mut shutdown_waiter = shutdown.clone();
@@ -283,7 +292,7 @@ pub(crate) async fn serve_connection(
     tokio::pin!(shutdown_fut);
 
     loop {
-        if *shutdown.borrow() {
+        if stopping() {
             return;
         }
 
@@ -520,7 +529,7 @@ pub(crate) async fn serve_connection(
             .limits
             .keepalive_shed_at
             .is_some_and(|threshold| worker.active_connections.get() >= threshold);
-        let keep_alive = client_keep_alive && !shedding && !*shutdown.borrow();
+        let keep_alive = client_keep_alive && !shedding && !stopping();
 
         // Step 7: Serialize and write the HTTP/1.1 response directly.
         let reuse = write_response(
