@@ -37,7 +37,7 @@ namespace {
 
     $db = new PDO('sqlite::memory:');
     $db->exec('CREATE TABLE t (id INTEGER, name TEXT, price REAL, n)');
-    $db->exec("INSERT INTO t VALUES (1, 'one', 1.5, NULL), (2, 'two', 2, 'x'), (3, NULL, -0.0, 3)");
+    $db->exec("INSERT INTO t VALUES (1, 'one', 1.5, NULL), (2, 'two', 2, 'x'), (3, NULL, -0.25, 3)");
     $columns = ['*', 'id, name', 'name, id', 'id, id, name', "id, name AS 'a b', price AS '7'", 'n AS id, n AS name'];
     $classes = [null, 'stdClass', 'STDCLASS', '\stdClass', 'Shop\Item', '\shop\ITEM', 'Other', 'Loose', 'Bare', 'Typed', 'Heir',
         'Wrong', 'Fixed', 'Asym', 'Counted', 'Gone', 'Magic', 'Copies', 'Loaded', 'ArrayObject', 'Exception', 'Missing', 'Shape',
