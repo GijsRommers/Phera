@@ -19,7 +19,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{Instruction, IterId, MethodSite, Reg, Target};
+use phera_bytecode::{Instruction, IterId, MethodSite, Reg, SiteArgument, Target};
 use phera_extension_api::{GeneratorOperation, NativeError, traversal::IteratorStep};
 use phera_value::{Object, Value};
 
@@ -960,23 +960,27 @@ impl Machine<'_> {
     /// `$generator->next()` and the other methods that a `foreach` uses, and
     /// `send()`. The caller goes on at `after`; `None` leaves the call to
     /// the general sequence, with nothing changed.
+    #[inline(never)]
     pub(crate) fn call_generator<const GUARDED: bool>(
         &mut self,
         position: Position,
-        site: &MethodSite,
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         call: MethodCall,
         receiver: usize,
-        argument: Option<Reg>,
         destination: Reg,
     ) -> Option<Step> {
         if !self.resumes_generators() {
             return None;
         }
+        // Site resolution already checked the arity. Only send has an operand.
+        let argument = match call {
+            MethodCall::Send => Some(site_arguments.get(site.first_argument as usize)?.register()),
+            _ => None,
+        };
         let after = site.after.index();
         let taken = site.receiver_taken;
         if !GUARDED
             && !self.count_instructions
-            && call == MethodCall::Send
             && !taken
             && !site.this
             && let Some(input) = argument

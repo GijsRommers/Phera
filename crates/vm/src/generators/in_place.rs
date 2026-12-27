@@ -166,6 +166,18 @@ pub(super) fn resume<const DUE: bool>(
     .unwrap_or(Progress::Stopped)
 }
 
+/// Share one copy of scalar dispatch between the two versions of `run`
+/// and the comparison following a loop update. As in `value_step_on_window`,
+/// pass the IP by value so the caller can keep its copy in a register.
+#[inline(never)]
+fn scalar_on_window(
+    instruction: &Instruction,
+    slots: &mut Tail<'_>,
+    mut next: usize,
+) -> Option<usize> {
+    (scalar_step::<false, _>(instruction, slots, &mut next) == ScalarStep::Complete).then_some(next)
+}
+
 /// Runs a generator that waits in a `yield` to its next one. `None` at an
 /// instruction that needs the VM: the generator goes on from there, with its
 /// frame on the stack, and has its input already. `DUE`: a destructor is due
@@ -262,12 +274,10 @@ pub(super) fn run<const DUE: bool>(
                 }
                 *executed += 1;
                 ip = next;
-                next += 1;
-                if scalar_step::<false, _>(&instructions[ip], registers, &mut next)
-                    != ScalarStep::Complete
-                {
+                let Some(after) = scalar_on_window(&instructions[ip], registers, ip + 1) else {
                     continue;
-                }
+                };
+                next = after;
                 true
             }
             Instruction::IterNext { iter, value, end } => {
@@ -304,15 +314,17 @@ pub(super) fn run<const DUE: bool>(
             Instruction::ClearSet { registers: cleared } => {
                 clear_set::<false, _>(cleared, registers, &mut next) == ScalarStep::Complete
             }
-            _ => {
-                scalar_step::<false, _>(instruction, registers, &mut next) == ScalarStep::Complete
-                    || {
-                        let (step, after) =
-                            value_step_on_window::<false>(instruction, registers, ip + 1);
-                        next = after;
-                        step == ScalarStep::Complete
-                    }
-            }
+            _ => match scalar_on_window(instruction, registers, next) {
+                Some(after) => {
+                    next = after;
+                    true
+                }
+                None => {
+                    let (step, after) = value_step_on_window::<false>(instruction, registers, next);
+                    next = after;
+                    step == ScalarStep::Complete
+                }
+            },
         };
         if complete {
             *executed += 1;
