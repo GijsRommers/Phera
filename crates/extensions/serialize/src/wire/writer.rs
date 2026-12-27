@@ -71,8 +71,7 @@ impl Writer {
     }
 
     pub fn string(&mut self, value: &[u8]) {
-        self.quoted(b's', value);
-        self.0.push(b';');
+        self.quoted(b's', value, b';');
     }
 
     pub fn array(&mut self, count: usize) {
@@ -86,8 +85,7 @@ impl Writer {
     }
 
     pub fn object(&mut self, class: &[u8], count: usize) {
-        self.quoted(b'O', class);
-        self.0.push(b':');
+        self.quoted(b'O', class, b':');
         self.open(count);
     }
 
@@ -97,8 +95,7 @@ impl Writer {
     }
 
     pub fn custom_object(&mut self, class: &[u8], payload: &[u8]) {
-        self.quoted(b'C', class);
-        self.0.push(b':');
+        self.quoted(b'C', class, b':');
         self.open(payload.len());
         self.0.extend_from_slice(payload);
         self.close();
@@ -140,12 +137,24 @@ impl Writer {
             .extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
     }
 
-    fn quoted(&mut self, kind: u8, bytes: &[u8]) {
-        self.0.reserve(bytes.len() + 24);
-        self.0.extend_from_slice(&[kind, b':']);
-        self.number(bytes.len());
-        self.0.extend_from_slice(b":\"");
+    fn quoted(&mut self, kind: u8, bytes: &[u8], terminator: u8) {
+        let len = bytes.len();
+        // Two tag bytes, the decimal byte count and four framing bytes.
+        // Write short headers together, including for NUL-containing keys.
+        self.0.reserve(len + if len < 100 { 8 } else { 26 });
+        if len < 10 {
+            self.0
+                .extend_from_slice(&[kind, b':', b'0' + len as u8, b':', b'"']);
+        } else if len < 100 {
+            let n = len as u8;
+            self.0
+                .extend_from_slice(&[kind, b':', b'0' + n / 10, b'0' + n % 10, b':', b'"']);
+        } else {
+            self.0.extend_from_slice(&[kind, b':']);
+            self.number(len);
+            self.0.extend_from_slice(b":\"");
+        }
         self.0.extend_from_slice(bytes);
-        self.0.push(b'"');
+        self.0.extend_from_slice(&[b'"', terminator]);
     }
 }
