@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="{{ $language }}">
+<head>
+<meta charset="utf-8">
+<title>{% show title %} – {{ $site }}</title>
+{% each $styles as $style %}
+<link rel="stylesheet" href="{{ $style }}">
+{% end %}
+</head>
+<body>
+<nav><ul>
+{% each $menu as $label => $address %}
+<li{% if $address === $here %} class="here"{% end %}><a href="{{ $address }}">{{ $label }}</a></li>
+{% end %}
+</ul></nav>
+<main>{% show body %}</main>
+{# The foot of each page. #}
+<footer>{{ $site | upper }} · {{ $visits }} pages · @{{ not a value }}</footer>
+</body>
+</html>

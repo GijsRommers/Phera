@@ -16,6 +16,11 @@ if ($path === '/small') {
     require dirname(__DIR__) . '/small.php';
 } elseif ($path === '/general') {
     require dirname(__DIR__) . '/general.php';
+} elseif ($path === '/theme') {
+    require dirname(__DIR__) . '/theme/index.php';
+} elseif (str_starts_with($path, '/shop')) {
+    require_once dirname(__DIR__) . '/theme/functions.php';
+    (new Training\Shop\Kernel(dirname(__DIR__)))->handle(Training\Http\Input::fromGlobals())->send();
 } else {
     (new Training\Application())->handle($_SERVER['REQUEST_METHOD'], $path, $_GET)->send();
 }
