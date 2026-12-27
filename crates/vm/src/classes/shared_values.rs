@@ -14,6 +14,20 @@
 //! only if those names mean the same there. In any other request the
 //! expression is evaluated as if nothing was kept, which autoloads and
 //! reports what PHP would.
+//!
+//! A class that is declared stays so until the request ends, but a constant
+//! can be defined at any time:
+//!
+//! ```php
+//! namespace App;
+//! class Limits { const MAX = PHP_INT_MAX; }
+//! echo Limits::MAX;                  // PHP's constant
+//! define('App\PHP_INT_MAX', 10);
+//! echo Limits::MAX;                  // still the first value
+//! ```
+//!
+//! So a value that is there because such a name did not exist is copied to
+//! the request's own state when the request first reads it.
 
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
@@ -89,11 +103,16 @@ impl Sources {
         }
     }
 
-    fn hold(&self, classes: &ClassTable, constants: &ConstantTable) -> bool {
+    fn hold(&self, classes: &ClassTable) -> bool {
         self.classes
             .iter()
             .all(|(index, class)| classes.declares(*index, class))
-            && !constants.defines_any(&self.undefined)
+    }
+
+    /// Whether what holds now does so until the request ends.
+    #[inline]
+    pub(crate) fn last(&self) -> bool {
+        self.undefined.is_empty()
     }
 }
 
@@ -117,30 +136,29 @@ struct Kept {
 pub(crate) struct SharedValue(OnceCell<Box<Kept>>);
 
 impl SharedValue {
-    /// The value, if it is known and what it was made from means the same in
-    /// the request of `classes` and `constants`.
+    /// The value, if it is the one that the request of `classes` has for the
+    /// expression at any time.
     #[inline]
-    pub(crate) fn get(&self, classes: &ClassTable, constants: &ConstantTable) -> Option<&Value> {
-        Some(&self.kept(classes, constants)?.value)
+    pub(crate) fn get(&self, classes: &ClassTable) -> Option<&Value> {
+        let kept = self.0.get()?;
+        (kept.sources.last() && kept.sources.hold(classes)).then_some(&kept.value)
     }
 
-    /// What the value [`Self::get`] gives was made from.
-    pub(crate) fn sources(
+    /// The value that evaluating the expression now would give, and what it
+    /// was made from. Unless those sources [last](Sources::last), it is not
+    /// what an earlier read in this request gave.
+    pub(crate) fn evaluated_now(
         &self,
         classes: &ClassTable,
         constants: &ConstantTable,
-    ) -> Option<&Sources> {
-        Some(&self.kept(classes, constants)?.sources)
-    }
-
-    #[inline]
-    fn kept(&self, classes: &ClassTable, constants: &ConstantTable) -> Option<&Kept> {
+    ) -> Option<(&Value, &Sources)> {
         let kept = self.0.get()?;
-        kept.sources.hold(classes, constants).then_some(kept)
+        (kept.sources.hold(classes) && !constants.defines_any(&kept.sources.undefined))
+            .then_some((&kept.value, &kept.sources))
     }
 
-    /// Keeps the value of an expression with these sources. `false` when it
-    /// stays with the request.
+    /// Keeps the value of an expression with these sources. `false` when the
+    /// request has to remember it too.
     pub(crate) fn keep(&self, value: &Value, sources: Option<&Sources>) -> bool {
         let Some(sources) = sources.filter(|sources| sources.classes.len() <= MAX_CLASSES) else {
             return false;
@@ -154,7 +172,7 @@ impl SharedValue {
             value: outliving(value),
             sources: sources.clone(),
         };
-        self.0.set(Box::new(kept)).is_ok()
+        self.0.set(Box::new(kept)).is_ok() && sources.last()
     }
 }
 

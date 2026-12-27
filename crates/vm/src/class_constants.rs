@@ -160,12 +160,12 @@ impl Vm {
                 slot,
                 shared,
             } => {
-                if let Some(value) = shared.get(&self.classes, &self.constants) {
-                    let sources = shared.sources(&self.classes, &self.constants);
-                    return Ok(Progress::Done(read(value, sources)));
-                }
+                let kept = shared.evaluated_now(&self.classes, &self.constants);
                 match self.class_states.constant(*slot) {
-                    ConstantState::Ready(value) => return Ok(Progress::Done(read(value, None))),
+                    ConstantState::Ready(value) => {
+                        let sources = kept.map(|(_, sources)| sources);
+                        return Ok(Progress::Done(read(value, sources)));
+                    }
                     ConstantState::Evaluating => {
                         let receiver = spelling.as_deref().unwrap_or(&constant.declaring);
                         return Err(NativeError::error(format!(
@@ -173,6 +173,14 @@ impl Vm {
                         )));
                     }
                     ConstantState::Uninitialized => {}
+                }
+                if let Some((value, sources)) = kept {
+                    // It stays this value, whatever is defined after this.
+                    if !sources.last() {
+                        self.class_states
+                            .set_constant(*slot, ConstantState::Ready(value.clone()));
+                    }
+                    return Ok(Progress::Done(read(value, Some(sources))));
                 }
                 self.class_states
                     .set_constant(*slot, ConstantState::Evaluating);
@@ -218,7 +226,8 @@ impl Vm {
         let of_value = match &constant.initializer {
             ConstantInitializer::Value(_) => &Sources::default(),
             ConstantInitializer::Compiled { shared, .. } => {
-                shared.sources(&self.classes, &self.constants)?
+                let kept = shared.evaluated_now(&self.classes, &self.constants);
+                kept?.1
             }
             ConstantInitializer::EnumCase { .. } => return None,
         };
@@ -394,7 +403,7 @@ impl Vm {
 
     fn ready_value(&self, initializer: &ConstantInitializer) -> Option<Value> {
         if let ConstantInitializer::Compiled { shared, .. } = initializer
-            && let Some(value) = shared.get(&self.classes, &self.constants)
+            && let Some(value) = shared.get(&self.classes)
         {
             return Some(value.clone());
         }

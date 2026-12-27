@@ -230,7 +230,6 @@ impl Machine<'_> {
         let reader = ConstantReader {
             classes: self.classes,
             states: self.class_states,
-            constants: self.constants,
             cases: self.enum_cases,
         };
         reader.read(scope, linked, key)
@@ -241,7 +240,6 @@ impl Machine<'_> {
 pub(crate) struct ConstantReader<'a> {
     pub(crate) classes: &'a crate::classes::ClassTable,
     pub(crate) states: &'a crate::classes::class_state::ClassStates,
-    pub(crate) constants: &'a crate::constant_table::ConstantTable,
     pub(crate) cases: &'a crate::classes::enums::EnumCases,
 }
 
@@ -271,15 +269,13 @@ impl ConstantReader<'_> {
             },
             _ if self.cases.needs_backing(linked) => None,
             ConstantInitializer::Value(value) => Some(value.clone()),
-            ConstantInitializer::Compiled { slot, shared, .. } => {
-                match shared.get(self.classes, self.constants) {
-                    Some(value) => Some(value.clone()),
-                    None => match self.states.constant(*slot) {
-                        ConstantState::Ready(value) => Some(value.clone()),
-                        _ => None,
-                    },
-                }
-            }
+            ConstantInitializer::Compiled { slot, shared, .. } => match shared.get(self.classes) {
+                Some(value) => Some(value.clone()),
+                None => match self.states.constant(*slot) {
+                    ConstantState::Ready(value) => Some(value.clone()),
+                    _ => None,
+                },
+            },
             ConstantInitializer::EnumCase { slot: None, .. } => None,
         }
     }

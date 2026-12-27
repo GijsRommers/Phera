@@ -12,7 +12,8 @@ impl Vm {
         initializer: &crate::classes::class::PropertyInitializer,
         property: &crate::classes::class::PropertyDefault,
     ) -> NativeResult {
-        if let Some(value) = initializer.shared.get(&self.classes, &self.constants) {
+        let kept = &initializer.shared;
+        if let Some((value, _)) = kept.evaluated_now(&self.classes, &self.constants) {
             return Ok(value.clone());
         }
         let evaluated = self.run_initializer(InitializerTask::Expression(
