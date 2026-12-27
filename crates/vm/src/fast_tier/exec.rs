@@ -990,16 +990,25 @@ fn arr_add_assign_int_helper(
     idx_r: usize,
     src_r: usize,
     heap: &mut [Option<Value>],
+    consts: &[Value],
 ) -> bool {
-    if t[arr_r] != TAG_HEAP || t[idx_r] != TAG_INT {
-        return false;
-    }
     let st = t[src_r];
     if st != TAG_INT && st != TAG_FLOAT {
         return false;
     }
-    let key = v[idx_r] as i64;
     let rhs_bit = v[src_r];
+    if t[idx_r] != TAG_INT {
+        return values::change(t, v, arr_r, heap, consts, |operands, array| {
+            operands
+                .key(idx_r)
+                .and_then(|key| key.get_mut(Rc::make_mut(array)))
+                .is_some_and(|slot| add_to_number(slot, st, rhs_bit))
+        });
+    }
+    if t[arr_r] != TAG_HEAP {
+        return false;
+    }
+    let key = v[idx_r] as i64;
     let Some(Some(Value::Array(rc))) = heap.get_mut(v[arr_r] as usize) else {
         return false;
     };
@@ -1007,6 +1016,12 @@ fn arr_add_assign_int_helper(
     let Some(slot) = target.get_mut_int(key) else {
         return false;
     };
+    add_to_number(slot, st, rhs_bit)
+}
+
+/// `$number += $x` for the number in `slot` and one of tag `st`.
+#[inline(always)]
+fn add_to_number(slot: &mut Value, st: u8, rhs_bit: u64) -> bool {
     match (slot, st) {
         (slot @ Value::Int(_), TAG_INT) => {
             let Value::Int(lhs) = *slot else {
@@ -1538,8 +1553,23 @@ fn arr_unset_int_helper<const DUE: bool>(
     arr_r: usize,
     idx_r: usize,
     heap: &mut [Option<Value>],
+    consts: &[Value],
 ) -> bool {
-    if t[arr_r] != TAG_HEAP || t[idx_r] != TAG_INT {
+    if t[idx_r] != TAG_INT {
+        return values::change(t, v, arr_r, heap, consts, |operands, array| {
+            let Some(key) = operands.key(idx_r) else {
+                return false;
+            };
+            match key.get(array) {
+                None => return true,
+                Some(old) if DUE && old.release_runs_code() => return false,
+                Some(_) => {}
+            }
+            Rc::make_mut(array).remove(&key.to_key());
+            true
+        });
+    }
+    if t[arr_r] != TAG_HEAP {
         return false;
     }
     let key = v[idx_r] as i64;
@@ -3832,6 +3862,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         op.b as usize,
                         op.c as usize,
                         heap,
+                        cur_oop!().consts,
                     ) {
                         break 'frame_loop;
                     }
@@ -3980,7 +4011,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ip += 1;
                 }
                 Op::ArrUnsetInt => {
-                    if !arr_unset_int_helper::<DUE>(t, v, op.a as usize, op.b as usize, heap) {
+                    if !arr_unset_int_helper::<DUE>(
+                        t,
+                        v,
+                        op.a as usize,
+                        op.b as usize,
+                        heap,
+                        cur_oop!().consts,
+                    ) {
                         break 'frame_loop;
                     }
                     ip += 1;

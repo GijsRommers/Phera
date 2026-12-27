@@ -106,7 +106,7 @@ impl<'a> Operands<'a> {
 
     /// The array key that `register` is, without a message.
     #[inline(always)]
-    fn key(&self, register: usize) -> Option<KeyRef<'a>> {
+    pub(crate) fn key(&self, register: usize) -> Option<KeyRef<'a>> {
         match self.t[register] {
             TAG_INT | TAG_BOOL => Some(KeyRef::Int(self.v[register] as i64)),
             _ => KeyRef::of(self.stored(register)?),
@@ -246,7 +246,7 @@ pub(crate) fn element(
     let look = |value: &Value| -> Option<Copied> {
         match value {
             Value::Array(array) => match key.get(array) {
-                Some(Value::Reference(cell)) => Copied::of(&cell.try_borrow().ok()?),
+                Some(Value::Reference(cell)) => Copied::of(&*cell.try_borrow().ok()?),
                 None if !quiet => None,
                 found => Copied::found(found),
             },
@@ -356,6 +356,37 @@ pub(crate) fn set_element<const DUE: bool>(
         };
         (t[target], v[target]) = (TAG_HEAP, u64::from(slot));
     }
+    done
+}
+
+/// Lets `change` change the array that register `target` holds, itself or
+/// through a PHP reference, with the other registers to read from.
+#[inline(always)]
+pub(crate) fn change(
+    t: &Tags,
+    v: &Bits,
+    target: usize,
+    heap: &mut [Option<Value>],
+    consts: &[Value],
+    change: impl FnOnce(Operands<'_>, &mut Rc<PhpArray>) -> bool,
+) -> bool {
+    if t[target] != TAG_HEAP {
+        return false;
+    }
+    let slot = v[target] as usize;
+    let Some(mut held) = heap.get_mut(slot).and_then(Option::take) else {
+        return false;
+    };
+    let operands = Operands { t, v, heap, consts };
+    let done = match &mut held {
+        Value::Array(array) => change(operands, array),
+        Value::Reference(cell) => match cell.try_borrow_mut().as_deref_mut() {
+            Ok(Value::Array(array)) => change(operands, array),
+            _ => false,
+        },
+        _ => false,
+    };
+    heap[slot] = Some(held);
     done
 }
 

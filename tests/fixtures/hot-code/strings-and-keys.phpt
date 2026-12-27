@@ -237,6 +237,21 @@ function undefined_use(int $rounds): int {
     return $n;
 }
 echo undefined_use(ROUNDS), "\n";
+function tally(int $rounds): string {
+    $n = ['a' => 0, 'f' => 0.5, '7' => PHP_INT_MAX - 2, 's' => 'text']; $held = &$n['f']; $copy = null; $seen = 0;
+    for ($i = 0; $i < $rounds; $i++) {
+        if ($i === $rounds - 3) { $copy = $n; }
+        $key = $i === $rounds - 1 ? 'new' : 'a';
+        $n[$key] += 2; $n['a'] += 0.5; $n['f'] += 1;
+        if ($i > $rounds - 5) { $n['7'] += 1; }
+        $n['t' . ($i % 4)] = $i;
+        unset($n['t' . ($i % 3)], $n['never'], $n['b' . $i]);
+        $seen += count($n);
+        if ($i % 2000 === 9) { $n['x'] = new Loud("x$i"); unset($n['x']); echo "unset $i\n"; }
+    }
+    return json_encode([$n, $copy, $seen]);
+}
+echo tally(ROUNDS), "\n";
 --EXPECT--
 4000,2000,4000,2000,4000,6000
 0,6000,0,6000,0,6000
@@ -414,3 +429,11 @@ gone v4007
 [2] Undefined variable $x
 [2] Undefined variable $x
 6000
+gone x9
+unset 9
+gone x2009
+unset 2009
+gone x4009
+unset 4009
+[2] Undefined array key "new"
+[{"a":14998,"f":6000.5,"7":9.223372036854776e+18,"s":"text","t3":5999,"new":2},{"a":14992.5,"f":6000.5,"7":9223372036854775806,"s":"text","t3":5995,"t0":5996},34498]
