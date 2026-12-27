@@ -1499,10 +1499,29 @@ impl Machine<'_> {
         Step::Switched(0)
     }
 
+    /// The `__callStatic` that answers a static call of `name`, which `class`
+    /// does not have. A `$this` of that class selects `__call` instead, and
+    /// a trait's own is deprecated.
+    fn static_magic(&self, class: &Class, name: &str) -> Option<Rc<crate::classes::Method>> {
+        let of_this = || {
+            self.current_context()
+                .and_then(|context| context.this())
+                .and_then(|this| self.classes.for_object(this))
+                .is_some_and(|own| own.derives_from_index(class.index))
+        };
+        if class.kind != phera_bytecode::ClassKind::Class
+            || name.eq_ignore_ascii_case("__construct")
+            || of_this()
+        {
+            return None;
+        }
+        class.magic.as_ref()?.call_static.clone()
+    }
+
     /// Collapse a missing method, its positional sends and Call into the
-    /// two arguments PHP supplies to __call or __callStatic. Only read
-    /// defined locals or unpack an integer-keyed array with no references.
-    /// The VM still builds the trampoline for all other argument forms.
+    /// two arguments PHP supplies to __call or __callStatic, when nothing
+    /// has to run for an argument (`calls::magic_arguments`). The VM still
+    /// builds the trampoline for all other argument forms.
     #[inline(never)]
     fn enter_positional_magic(
         &mut self,
@@ -1512,7 +1531,6 @@ impl Machine<'_> {
         called: Option<ClassIndex>,
         written: Value,
     ) -> Step {
-        use Instruction as I;
         let MethodBody::User(function) = handler.body else {
             return Step::Slow;
         };
@@ -1528,53 +1546,14 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let code = &self.code.instructions(position.frame.function)[position.ip..];
-        let base = position.frame.base();
-        let (array, dst, length) = match code {
-            [I::SendSpread { src }, I::Call { dst, .. }, ..] => {
-                let Some(Some(Value::Array(array))) = self.registers.stored_at(base + src.index())
-                else {
-                    return Step::Slow;
-                };
-                let Some((_, slots)) = array.list_slots() else {
-                    return Step::Slow;
-                };
-                if slots.iter().flatten().any(Value::is_reference) {
-                    return Step::Slow;
-                }
-                (
-                    phera_value::PhpArray::from_values(
-                        slots.iter().flatten().cloned(),
-                        array.len(),
-                    ),
-                    *dst,
-                    2,
-                )
-            }
-            _ => {
-                let mut values = smallvec::SmallVec::<[Value; 6]>::new();
-                for op in code.iter().take(6) {
-                    let I::SendLocal { local } = op else { break };
-                    let operand = self.registers.slot_at(base + local.index());
-                    let Some(Some(value)) = operand.as_deref() else {
-                        return Step::Slow;
-                    };
-                    if value.is_reference() {
-                        return Step::Slow;
-                    }
-                    values.push(value.clone());
-                }
-                let n = values.len();
-                let Some(I::Call { dst, .. }) = code.get(n) else {
-                    return Step::Slow;
-                };
-                (phera_value::PhpArray::from_values(values, n), *dst, n + 1)
-            }
+        let Some(collected) = self.collect_arguments(position) else {
+            return Step::Slow;
         };
-        let args = Value::from(array);
-        if !self.accepts_argument(function, 1, &args) {
+        if !self.accepts_argument(function, 1, &collected.list) {
             return Step::Slow;
         }
+        let (dst, after) = (collected.destination, collected.after);
+        let args = self.take_collected(position.frame.base(), collected);
         let start = self.registers.len();
         let base = start + CallKind::Method.prefix();
         self.registers
@@ -1584,7 +1563,7 @@ impl Machine<'_> {
         }
         self.registers.put_empty(base, written);
         self.registers.put_empty(base + 1, args);
-        self.publish(position.ip + length);
+        self.publish(after);
         let frame = Frame::of_kind(function, CallKind::Method, base, Some(dst))
             .with_fast_return(facts.is_fast_return());
         self.stack.push(frame);
@@ -2105,29 +2084,15 @@ impl Machine<'_> {
         let key = self.code.unit_symbol_key(function, method_symbol);
         let table = self.classes.method_table(class_ref);
         let Some(packed) = table.get(key) else {
-            // An explicit call on an unrelated class cannot select an
-            // instance __call through the current receiver.
             let written = &self.code.unit(function).symbols[method_symbol.index()].written;
-            if relative
-                || binding != ClassBinding::Explicit
-                || written.eq_ignore_ascii_case("__construct")
-                || class_ref.kind != phera_bytecode::ClassKind::Class
-                || self
-                    .current_context()
-                    .and_then(|ctx| ctx.this())
-                    .is_some_and(|this| {
-                        self.classes
-                            .for_object(this)
-                            .is_some_and(|class| class.derives_from_index(class_ref.index))
-                    })
-            {
+            if relative || binding != ClassBinding::Explicit {
                 return Step::Slow;
             }
-            let Some(handler) = class_ref
-                .magic
-                .as_ref()
-                .and_then(|magic| magic.call_static.clone())
-            else {
+            let Some(handler) = self.static_magic(class_ref, written) else {
+                return Step::Slow;
+            };
+            let names = &self.code.cache(function).class_names;
+            let Some(written) = names.get(method_symbol.index()).cloned() else {
                 return Step::Slow;
             };
             return self.enter_positional_magic(
@@ -2135,7 +2100,7 @@ impl Machine<'_> {
                 &handler,
                 None,
                 Some(class_ref.index),
-                Value::from(written.as_str()),
+                written,
             );
         };
         if matches!(packed.kind(), MethodKind::Native | MethodKind::Closure)
@@ -2382,7 +2347,18 @@ impl Machine<'_> {
             _ => return Step::Slow,
         };
         let Some(method) = class_ref.methods.get(method_lower) else {
-            return Step::Slow;
+            if binding != ClassBinding::Explicit || method_str.contains('\0') {
+                return Step::Slow;
+            }
+            let Some(handler) = self.static_magic(class_ref, method_str) else {
+                return Step::Slow;
+            };
+            let called = Some(class_ref.index);
+            let operand = self.registers.stored_at(base + method_reg.index());
+            let Some(Some(written)) = operand.cloned() else {
+                return Step::Slow;
+            };
+            return self.enter_positional_magic(position, &handler, None, called, written);
         };
         if let MethodBody::Enum(
             operation @ (crate::classes::enums::EnumMethod::From
