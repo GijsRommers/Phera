@@ -90,6 +90,7 @@ impl Vm {
             constants: &self.constants,
             property_references: &self.property_references,
             finally_stack: &mut self.finally_stack,
+            exception_args: None,
             property_guards: &mut self.property_guards,
             callback_sites: &mut self.native_callback_sites,
             unset_typed_properties: &self.unset_typed_properties,
