@@ -89,6 +89,37 @@ impl Handles {
         }
     }
 
+    /// Compact once in insertion order. Removing entries individually shifts
+    /// the tail (and updates every shifted hash position) for each deletion.
+    pub(super) fn retain_keys(&mut self, other: &Self, keep_matches: bool) {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| other.position(entry.object.id).is_some() == keep_matches);
+        if self.entries.len() == before {
+            return;
+        }
+        self.first = self.entries.first().map_or(0, |entry| entry.object.id);
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .all(|(slot, entry)| entry.object.id.wrapping_sub(self.first) as usize == slot)
+        {
+            self.sparse = None;
+        } else if let Some(index) = &mut self.sparse {
+            index.clear();
+            index.extend(
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, entry)| (entry.object.id, slot)),
+            );
+        } else {
+            self.sparse_index();
+        }
+        self.account_capacity();
+    }
+
     pub(super) fn detach(&mut self, id: u32) -> Option<(usize, Entry)> {
         let slot = self.position(id)?;
         let last = self.entries.len() - 1;

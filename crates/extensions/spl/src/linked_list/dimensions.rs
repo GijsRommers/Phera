@@ -5,15 +5,21 @@
 //! ```
 
 use phera_extension_api::{
-    Context, NativeDimensions, NativeError, NativeResult, Object, Param, ParamType, Value,
-    prepare_call,
+    Context, DirectDimensions, NativeDimensions, NativeError, NativeResult, Object, Param,
+    ParamType, Value, prepare_call,
 };
 
 use super::{read, update};
 use crate::{This, receiver};
 
 pub(super) const OPERATIONS: NativeDimensions = NativeDimensions {
-    direct: None,
+    direct: Some(DirectDimensions {
+        read: direct_get,
+        write: direct_set,
+        exists: Some(direct_exists),
+        unset: None,
+        update: None,
+    }),
     reference: None,
     bind: None,
     fallback_if_overridden: &[],
@@ -22,6 +28,45 @@ pub(super) const OPERATIONS: NativeDimensions = NativeDimensions {
     set,
     unset,
 };
+
+// Other offsets may coerce, warn or throw. Let the contextual handlers
+// report those cases before changing the container.
+fn direct_index(key: &Value) -> Option<usize> {
+    let Value::Int(index) = key else { return None };
+    usize::try_from(*index).ok()
+}
+
+pub(super) fn direct_get(object: &Object, key: &Value) -> Option<Value> {
+    let index = direct_index(key)?;
+    read(object, |list| {
+        let slot = list.slot(index, list.mode(object).order)?;
+        Some(list.entries.get(slot)?.value.deref().duplicate())
+    })
+    .ok()?
+}
+
+pub(super) fn direct_exists(object: &Object, key: &Value) -> Option<bool> {
+    let index = direct_index(key)?;
+    // A linked list tests the position, including positions holding null.
+    read(object, |list| index < list.entries.len()).ok()
+}
+
+fn direct_set(object: &Object, key: &Value, value: &Value) -> bool {
+    if matches!(key, Value::Null) {
+        return super::methods::push_value(object, value.deref().duplicate()).is_ok();
+    }
+    let Some(index) = direct_index(key) else {
+        return false;
+    };
+    update(object, |list| {
+        let Some(slot) = list.slot(index, list.mode(object).order) else {
+            return false;
+        };
+        list.entries[slot].value = value.deref().duplicate();
+        true
+    })
+    .unwrap_or(false)
+}
 
 fn offset(context: &mut dyn Context, value: Value, method: &str) -> Result<i64, NativeError> {
     if let Value::Int(index) = value {

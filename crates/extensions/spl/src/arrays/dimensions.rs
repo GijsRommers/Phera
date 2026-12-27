@@ -19,7 +19,11 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
     direct: Some(DirectDimensions {
         read: direct_get,
         write: direct_set,
-        exists: None,
+        exists: Some(|object, key| {
+            direct_lookup(object, key, |slot| {
+                slot.is_some_and(|v| !matches!(v, Value::Null))
+            })
+        }),
         unset: None,
         update: None,
     }),
@@ -32,7 +36,11 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
     bind: Some(bind),
 };
 
-fn direct_get(object: &Object, offset: &Value) -> Option<Value> {
+fn direct_lookup<T>(
+    object: &Object,
+    offset: &Value,
+    read: impl FnOnce(Option<&Value>) -> T,
+) -> Option<T> {
     state::read(object, |state| {
         let state::Storage::Array(array) = &state.storage else {
             return None;
@@ -41,11 +49,21 @@ fn direct_get(object: &Object, offset: &Value) -> Option<Value> {
             Value::Int(index) => array.get_int(*index),
             Value::InternedStr(name) => array.get_interned(name),
             Value::String(name) => array.get_str(name),
-            _ => None,
-        }?;
-        Some(value.deref().duplicate())
+            _ => return None,
+        };
+        Some(read(value))
     })
     .ok()?
+}
+
+pub(super) fn direct_get(object: &Object, offset: &Value) -> Option<Value> {
+    direct_lookup(object, offset, |slot| slot.map(|v| v.deref().duplicate()))?
+}
+
+pub(super) fn direct_offset_exists(object: &Object, args: &[Option<Value>]) -> Option<Value> {
+    direct_lookup(object, args.first()?.as_ref()?, |slot| {
+        Value::Bool(slot.is_some())
+    })
 }
 
 fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
@@ -155,7 +173,7 @@ fn exists(context: &mut dyn Context, object: &Object, offset: Value) -> Result<b
     target.read(|array| {
         array
             .get(&key)
-            .is_some_and(|value| !matches!(&*value.deref(), Value::Null))
+            .is_some_and(|value| !matches!(value, Value::Null))
     })
 }
 
