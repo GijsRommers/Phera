@@ -6,7 +6,8 @@ use phera_value::{ArrayKey, DeferredProperty, PhpArray, Value};
 use smallvec::SmallVec;
 
 use super::{
-    Field, Fields, FrameFields, TraceArguments, add_function, name_value, scoped_unit_name,
+    Field, Fields, FrameFields, TraceArguments, add_function, call_operator, name_value,
+    scoped_unit_name,
 };
 use crate::calls::{call_stack::CallStack, frame::FrameView};
 use crate::exception_rendering::RenderedFrame;
@@ -99,10 +100,7 @@ impl TraceFrame {
         }
         if let Some(class) = self.class {
             fields.put(Field::Class, class);
-            fields.put(
-                Field::Type,
-                name_value(if self.instance { "->" } else { "::" }),
-            );
+            fields.put(Field::Type, call_operator(self.instance));
         }
         if let Some(arguments) = self.arguments {
             let mut args = PhpArray::with_capacity(arguments.len());
