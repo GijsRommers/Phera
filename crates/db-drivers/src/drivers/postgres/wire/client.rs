@@ -121,7 +121,10 @@ impl Client {
         &mut self,
         encode: impl FnOnce(&mut BytesMut) -> io::Result<()>,
     ) -> Result<(), DbError> {
-        self.busy = true;
+        let busy = &mut self.busy;
+        // The server only gets a query that can be encoded, `SELECT 1\0`
+        // cannot. From the first byte on this may stop at any time.
+        let encode = |out: &mut BytesMut| encode(out).inspect(|()| *busy = true);
         self.transport.send(encode).await.map_err(connection_error)
     }
 
