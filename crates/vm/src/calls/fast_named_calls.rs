@@ -49,7 +49,7 @@ enum NamedCall {
 /// [`Machine::named_target`] for the instruction before position `ip` of
 /// `function`.
 #[inline(always)]
-pub(super) fn named_target_at(
+pub(crate) fn named_target_at(
     code: &CodeTable,
     function: FunctionIndex,
     ip: usize,
