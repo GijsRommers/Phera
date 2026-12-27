@@ -24,7 +24,10 @@ impl Compiler<'_> {
             is_generator: arrow.is_generator,
             parameters: &arrow.parameters,
             return_type: arrow.return_type.as_ref(),
-            body: FunctionBody::Arrow(&arrow.body),
+            body: FunctionBody::Arrow {
+                value: &arrow.body,
+                end: arrow.end,
+            },
         };
         let function = self.closure_body(&declaration, line, &[])?;
         let body = &mut self.functions[function];

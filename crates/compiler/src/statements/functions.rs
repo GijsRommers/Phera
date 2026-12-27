@@ -29,7 +29,11 @@ pub(crate) struct FunctionSource<'a> {
 
 pub(crate) enum FunctionBody<'a> {
     Statements(&'a [ast::Statement]),
-    Arrow(&'a ast::Expression),
+    /// `end` is where the token after the value starts.
+    Arrow {
+        value: &'a ast::Expression,
+        end: usize,
+    },
 }
 
 impl<'ast> Compiler<'ast> {
@@ -149,11 +153,19 @@ impl<'ast> Compiler<'ast> {
             .return_type
             .map(|declared_type| self.declaration_type(declared_type));
         builder.validate_generator_type()?;
+        let never_returns = builder.function.return_type.as_deref() == Some("never");
+        let mut end_line = line;
         match declaration.body {
             FunctionBody::Statements(body) => {
                 builder.block(body, DeclarationTiming::AtExecution)?
             }
-            FunctionBody::Arrow(body) => builder.compile_return(Some(body), line)?,
+            // `fn(): never => throw $error` has nothing to return: PHP runs
+            // the body as a statement and complains if it ends.
+            FunctionBody::Arrow { value, end } if never_returns => {
+                end_line = self.lines.line(end);
+                builder.compile_expression_statement(value, self.lines.line(value.span.start))?
+            }
+            FunctionBody::Arrow { value, .. } => builder.compile_return(Some(value), line)?,
         }
         // Falling off the end differs from explicitly returning null, even
         // for ?T and mixed. Keep the usual unreachable epilogue for bodies
@@ -163,8 +175,13 @@ impl<'ast> Compiler<'ast> {
             .return_type
             .as_deref()
             .is_some_and(|ty| ty != "void")
-            && matches!(declaration.body, FunctionBody::Statements(body)
-                if !matches!(body.last().map(|s| &s.kind), Some(ast::StatementKind::Return(_))));
+            && match declaration.body {
+                FunctionBody::Statements(body) => !matches!(
+                    body.last().map(|s| &s.kind),
+                    Some(ast::StatementKind::Return(_))
+                ),
+                FunctionBody::Arrow { .. } => never_returns,
+            };
         let string_method = declaration
             .name
             .rsplit_once("::")
@@ -181,7 +198,7 @@ impl<'ast> Compiler<'ast> {
                 Instruction::Return(register)
             }
         };
-        builder.emit(implicit_return, line);
+        builder.emit(implicit_return, end_line);
         self.append_function(builder, timing, line)
     }
 

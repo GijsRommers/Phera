@@ -219,6 +219,7 @@ impl ClassDefinitions {
                             .find(|(key, _)| key == name)
                             .map(|(_, message)| (*message).to_owned()),
                         declaring: entry.name.into(),
+                        from_trait: false,
                         visibility: Visibility::Public,
                         is_final: false,
                         initializer: super::class::ConstantInitializer::Value(value.to_value()),

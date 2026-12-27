@@ -1,0 +1,22 @@
+throws: LogicException: thrown, line 24, 1 frames
+static: LogicException: static, line 25, 1 frames
+calls: LogicException: called here, line 9, 2 frames
+value: TypeError: {closure}(): never-returning function must not implicitly return, line 27, 1 frames
+printed
+prints: TypeError: {closure}(): never-returning function must not implicitly return, line 28, 1 frames
+missing: TypeError: {closure}(): never-returning function must not implicitly return, line 29, 1 frames
+reference: TypeError: {closure}(): never-returning function must not implicitly return, line 30, 1 frames
+warning: The return value of function Arrows\kept() should either be used or intentionally ignored by casting it as (void)
+discards: TypeError: {closure}(): never-returning function must not implicitly return, line 31, 1 frames
+nested: LogicException: inner, line 32, 1 frames
+called: TypeError: {closure}(): never-returning function must not implicitly return, line 33, 2 frames
+finally
+finally: LogicException: in try, line 9, 3 frames
+shut, 3 frames
+never
+next line: line 84
+warning on line 86
+call: line 87
+comma: line 92
+array: line 95
+called: line 98

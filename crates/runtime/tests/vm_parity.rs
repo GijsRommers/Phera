@@ -97,6 +97,16 @@ fn a_return_type_is_checked_inside_the_try() {
 }
 
 #[test]
+fn an_arrow_function_that_never_returns_runs_its_body_as_a_statement() {
+    check("never-arrows");
+}
+
+#[test]
+fn the_type_of_a_constant_names_the_class_that_declares_it() {
+    check("constant-types");
+}
+
+#[test]
 fn arrays_and_strings_are_copied_and_references_shared() {
     check("copies-and-references");
 }
