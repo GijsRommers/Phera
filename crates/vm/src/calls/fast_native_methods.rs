@@ -12,7 +12,9 @@ use phera_bytecode::{Instruction, MethodSite, Reg};
 use phera_extension_api::MethodEntry;
 use phera_value::{Object, Value};
 
-use super::native_signature::{DIRECT_SITE_ARGUMENTS, DirectMasks, run_direct};
+use super::native_signature::{
+    DIRECT_SITE_ARGUMENTS, DirectMasks, has_plain_parameters, run_direct,
+};
 use super::{
     call_state::{CallTarget, Callee},
     callback_binding::ArgumentBinding,
@@ -145,12 +147,7 @@ impl Machine<'_> {
         // A method whose direct handler declines a call (an argument it
         // does not take, a case it leaves to the method) runs as prepared
         // here, sync or async, from the batch loop.
-        if entry.direct.is_none()
-            || entry.preparation.is_some()
-            || entry
-                .params
-                .iter()
-                .any(|param| param.by_ref || param.variadic)
+        if entry.direct.is_none() || entry.preparation.is_some() || !has_plain_parameters(entry, 0)
         {
             return self.prepare_native_method(position, context, method);
         }
@@ -330,7 +327,7 @@ impl Machine<'_> {
                 if let Some(handler) = entry.quiet {
                     if !runs_lean
                         || entry.preparation.is_some()
-                        || entry.params.iter().any(|p| p.by_ref || p.variadic)
+                        || !has_plain_parameters(entry, sent)
                         || context
                             .receiver
                             .as_ref()
@@ -478,7 +475,7 @@ impl Vm {
             || named.is_some_and(|named| !named.is_empty())
             || !(required..=entry.params.len()).contains(&count)
             || (entry.preparation.is_some() && !(constructs && entry.quiet.is_some()))
-            || entry.params.iter().any(|p| p.by_ref || p.variadic)
+            || !has_plain_parameters(entry, count)
             || receiver.as_ref().is_some_and(|o| o.lazy().is_some())
         {
             return false;

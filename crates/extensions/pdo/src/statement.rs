@@ -11,7 +11,9 @@ use phera_extension_api::{
 
 use crate::column_keys::ColumnKeys;
 use crate::connection::{Session, session};
-use crate::constants::PARAM_STR;
+use crate::constants::{
+    FETCH_ASSOC, FETCH_BOTH, FETCH_KEY_PAIR, FETCH_NAMED, FETCH_NUM, FETCH_OBJ, PARAM_STR,
+};
 use crate::drivers::{Prepared, RowBuffer, Rows};
 use crate::dsn::DriverName;
 use crate::errors::{DbError, ErrorState, unsupported};
@@ -481,32 +483,78 @@ fn insert(
     method: &str,
 ) -> NativeResult {
     let state = state(this)?;
-    let invalid = {
-        let statement = state.borrow();
-        if matches!(
-            statement.prepared,
-            Prepared::PostgresDeferred { .. } | Prepared::Postgres { .. }
-        ) {
-            let valid = crate::native_parameters::valid_key(&statement.sql, &key)
-                || (statement.sql.parameters.is_empty() && key.index().is_some());
-            if valid {
-                None
-            } else {
-                let detail = match args::value(arguments, 0) {
-                    Value::InternedStr(_) | Value::String(_) => format!(":{key}"),
-                    _ => "parameter was not defined".into(),
-                };
-                Some(DbError::parameter(&detail))
-            }
-        } else {
-            None
-        }
-    };
-    if let Some(error) = invalid {
-        return fail(&state, context, error, method);
+    if !takes_key(&state.borrow(), &key) {
+        let detail = match args::value(arguments, 0) {
+            Value::InternedStr(_) | Value::String(_) => format!(":{key}"),
+            _ => "parameter was not defined".into(),
+        };
+        return fail(&state, context, DbError::parameter(&detail), method);
     }
     state.borrow_mut().bindings.insert(key, binding);
     Ok(Value::Bool(true))
+}
+
+/// PostgreSQL's prepared statements refuse a parameter that they do not have
+/// here, the others in `execute()`.
+fn takes_key(statement: &Statement, key: &Key) -> bool {
+    !matches!(
+        statement.prepared,
+        Prepared::PostgresDeferred { .. } | Prepared::Postgres { .. }
+    ) || crate::native_parameters::valid_key(&statement.sql, key)
+        || (statement.sql.parameters.is_empty() && key.index().is_some())
+}
+
+/// `bindValue(1, $id, PDO::PARAM_INT)` in the interpreter loop. `None`, with
+/// nothing changed, for what can warn, fail or run PHP code.
+pub fn bind_value_directly(this: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    let (key, value, kind) = match arguments {
+        [Some(key), Some(value)] => (key, value, PARAM_STR),
+        [Some(key), Some(value), Some(Value::Int(kind))] => (key, value, *kind),
+        _ => return None,
+    };
+    let key = parameters::key(key, Some(BIND_VALUE)).ok()?;
+    let mut binding = Binding {
+        kind: ParameterType::parse(kind).ok()?,
+        value: value.clone(),
+    };
+    if !binding.register_silently() {
+        return None;
+    }
+    let native = this.native.try_borrow().ok()?;
+    let mut statement = native
+        .as_ref()?
+        .downcast_ref::<Rc<RefCell<Statement>>>()?
+        .try_borrow_mut()
+        .ok()?;
+    if !takes_key(&statement, &key) {
+        return None;
+    }
+    statement.bindings.insert(key, binding);
+    Some(Value::Bool(true))
+}
+
+/// `setFetchMode(PDO::FETCH_OBJ)` in the interpreter loop, for the modes that
+/// have no other arguments.
+pub fn set_mode_directly(this: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    let [Some(Value::Int(number))] = arguments else {
+        return None;
+    };
+    if !matches!(
+        *number,
+        FETCH_ASSOC | FETCH_NUM | FETCH_BOTH | FETCH_OBJ | FETCH_NAMED | FETCH_KEY_PAIR
+    ) {
+        return None;
+    }
+    let native = this.native.try_borrow().ok()?;
+    let mut statement = native
+        .as_ref()?
+        .downcast_ref::<Rc<RefCell<Statement>>>()?
+        .try_borrow_mut()
+        .ok()?;
+    statement.fetch = FetchMode::parse(*number, statement.fetch).ok()?;
+    statement.column = 0;
+    statement.fetch_flags = 0;
+    Some(Value::Bool(true))
 }
 
 pub fn row_count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {

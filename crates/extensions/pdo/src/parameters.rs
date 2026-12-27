@@ -5,7 +5,7 @@ use std::rc::Rc;
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
 
-use phera_extension_api::value::{to_bool, to_int, to_php_string};
+use phera_extension_api::value::{integer_digits, to_bool, to_int, to_php_string};
 use phera_extension_api::{ArrayKey, Context, NativeError, PhpArray, PhpString, Value};
 
 use crate::constants::{PARAM_BOOL, PARAM_INT, PARAM_LOB, PARAM_NULL, PARAM_STR};
@@ -157,20 +157,38 @@ impl Binding {
     /// `$n = 5; $stmt->bindParam(1, $n);` leaves `$n` as `'5'`. Changes
     /// nothing and returns false when `__toString()` has to run for that.
     pub fn register_now(&mut self, context: &mut dyn Context) -> Result<bool, NativeError> {
+        if self.register_silently() {
+            return Ok(true);
+        }
+        let text = match &*self.value.deref() {
+            Value::Object(_) => return Ok(false),
+            value => to_php_string(value, context.diagnostics())?,
+        };
+        self.store(Value::String(text));
+        Ok(true)
+    }
+
+    /// The same for a value whose conversion runs no PHP and warns of
+    /// nothing. Changes nothing and returns false for another one.
+    pub fn register_silently(&mut self) -> bool {
         let converted = match (self.kind, &*self.value.deref()) {
-            (ParameterType::String, Value::Object(_)) => return Ok(false),
             (ParameterType::String, Value::Null | Value::String(_) | Value::InternedStr(_)) => {
-                return Ok(true);
+                return true;
             }
-            (ParameterType::String, value) => {
-                Value::String(to_php_string(value, context.diagnostics())?)
+            (ParameterType::String, Value::Int(number)) => {
+                let (digits, start) = integer_digits(*number);
+                Value::from(&digits[start..])
             }
+            (ParameterType::String, Value::Boolean(value)) => {
+                Value::from(if value.get() { "1" } else { "" })
+            }
+            (ParameterType::String, _) => return false,
             (ParameterType::Int, Value::Boolean(value)) => Value::Int(i64::from(value.get())),
             (ParameterType::Bool, Value::Int(value)) => Value::Bool(*value != 0),
-            _ => return Ok(true),
+            _ => return true,
         };
         self.store(converted);
-        Ok(true)
+        true
     }
 
     pub async fn register(&mut self, context: &mut dyn Context) -> Result<(), NativeError> {

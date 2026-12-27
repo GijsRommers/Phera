@@ -59,7 +59,13 @@ pub fn validate(
         )));
     }
     let mode = FetchMode::parse(number & FETCH_MODE_BITS, default)?;
-    let flags = if number == 0 {
+    // Without a mode of its own, `setFetchMode(PDO::FETCH_GROUP)` is the
+    // default as it is.
+    let uses_default = match method {
+        Method::All => number == 0,
+        Method::Query | Method::SetMode => number & FETCH_MODE_BITS == 0,
+    };
+    let flags = if uses_default {
         default_flags
     } else {
         number & FETCH_GROUPING
@@ -133,7 +139,7 @@ pub fn validate(
                 offset + 2
             ))
         })?
-    } else if number == 0 {
+    } else if uses_default {
         default_column
     } else {
         0
