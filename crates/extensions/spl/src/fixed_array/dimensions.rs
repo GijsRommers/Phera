@@ -5,14 +5,21 @@
 //! ```
 
 use phera_extension_api::{
-    ArrayKey, Context, NativeDimensions, NativeError, NativeResult, Object, Value, args,
+    ArrayKey, Context, DirectDimensions, NativeDimensions, NativeError, NativeResult, Object,
+    Value, args,
 };
 
 use super::{CLASS, read, update};
 use crate::{This, receiver};
 
 pub(super) const OPERATIONS: NativeDimensions = NativeDimensions {
-    direct: None,
+    direct: Some(DirectDimensions {
+        read: direct_get,
+        write: direct_set,
+        exists: Some(direct_exists),
+        unset: None,
+        update: None,
+    }),
     reference: None,
     bind: None,
     fallback_if_overridden: &[],
@@ -21,6 +28,40 @@ pub(super) const OPERATIONS: NativeDimensions = NativeDimensions {
     unset,
     exists,
 };
+
+// Other offsets may coerce, warn or throw. Let the contextual handlers
+// report those cases before changing the container.
+fn direct_index(key: &Value) -> Option<usize> {
+    let Value::Int(index) = key else { return None };
+    usize::try_from(*index).ok()
+}
+
+pub(super) fn direct_get(object: &Object, key: &Value) -> Option<Value> {
+    let index = direct_index(key)?;
+    read(object, |fixed| fixed.slots.get(index).map(Value::duplicate)).ok()?
+}
+
+pub(super) fn direct_exists(object: &Object, key: &Value) -> Option<bool> {
+    let index = direct_index(key)?;
+    read(object, |fixed| {
+        fixed.slots.get(index).is_some_and(|v| !v.is_null())
+    })
+    .ok()
+}
+
+fn direct_set(object: &Object, key: &Value, value: &Value) -> bool {
+    let Some(index) = direct_index(key) else {
+        return false;
+    };
+    update(object, |fixed| {
+        let Some(slot) = fixed.slots.get_mut(index) else {
+            return false;
+        };
+        *slot = value.deref().duplicate();
+        true
+    })
+    .unwrap_or(false)
+}
 
 fn index(context: &mut dyn Context, index: &Value) -> Result<Option<usize>, NativeError> {
     let value = index.deref();

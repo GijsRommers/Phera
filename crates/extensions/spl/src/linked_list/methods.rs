@@ -23,7 +23,7 @@ pub(super) fn push(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Nativ
 }
 
 #[inline]
-fn push_value(object: &Object, value: Value) -> NativeResult {
+pub(super) fn push_value(object: &Object, value: Value) -> NativeResult {
     update(object, |list| {
         let entry = list.entry(value);
         list.entries.push_back(entry);

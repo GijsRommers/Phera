@@ -7,7 +7,7 @@
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, ConstantValue, MethodEntry as Method, NativeClone, Param, ParamType,
-    Registry,
+    Registry, Value,
 };
 
 use super::{CLASS, cursor, dimensions, methods};
@@ -63,8 +63,14 @@ pub(crate) fn register(registry: &mut Registry) {
                     .tentative_return("int"),
                 Method::public("getIteratorMode", &[], methods::get_mode).tentative_return("int"),
                 Method::public("offsetExists", &[INDEX], dimensions::offset_exists)
+                    .with_reading_direct(|object, args| {
+                        dimensions::direct_exists(object, args.first()?.as_ref()?).map(Value::Bool)
+                    })
                     .tentative_return("bool"),
                 Method::public("offsetGet", &[INDEX], dimensions::offset_get)
+                    .with_reading_direct(|object, args| {
+                        dimensions::direct_get(object, args.first()?.as_ref()?)
+                    })
                     .tentative_return("mixed"),
                 Method::public("offsetSet", &[INDEX, VALUE], dimensions::offset_set)
                     .tentative_return("void"),
