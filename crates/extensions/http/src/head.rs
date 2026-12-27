@@ -13,7 +13,9 @@ pub struct ResponseHead {
     /// In the order they were set. Names keep the spelling the script used;
     /// they are compared without regard to case.
     pub headers: Vec<(String, Vec<u8>)>,
-    lines: Vec<Vec<u8>>,
+    /// Only spellings that cannot be rebuilt as `name: value`. Indexed like
+    /// `headers`, with empty entries for canonical lines and no storage for an all-canonical head.
+    original_lines: Vec<Vec<u8>>,
 }
 
 impl Default for ResponseHead {
@@ -22,7 +24,7 @@ impl Default for ResponseHead {
             status: 200,
             status_set: false,
             headers: Vec::new(),
-            lines: Vec::new(),
+            original_lines: Vec::new(),
         }
     }
 }
@@ -69,7 +71,7 @@ impl ResponseHead {
         };
         let (name, rest) = line.split_at(colon);
         let name = String::from_utf8_lossy(name).trim().to_string();
-        let value = rest.get(1..).unwrap_or_default().trim_ascii().to_vec();
+        let value = rest[1..].trim_ascii();
         if name.is_empty() {
             return;
         }
@@ -81,33 +83,51 @@ impl ResponseHead {
         if replace {
             self.remove(&name);
         }
-        self.headers.push((name, value));
-        self.lines.push(line.to_vec());
+        // A trimmed or lossy name and unusual whitespace must round-trip
+        // byte-for-byte through headers_list(), even after replacements.
+        if name.as_bytes() != &line[..colon]
+            || !rest.starts_with(b": ")
+            || rest.len() != 2 + value.len()
+        {
+            self.original_lines
+                .resize_with(self.headers.len(), Vec::new);
+            self.original_lines.push(line.to_vec());
+        }
+        self.headers.push((name, value.to_vec()));
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl Fn(&(String, Vec<u8>)) -> bool) {
+        if !self.original_lines.is_empty() {
+            let mut headers = self.headers.iter();
+            self.original_lines
+                .retain(|_| headers.next().is_some_and(&keep));
+        }
+        self.headers.retain(keep);
     }
 
     pub(crate) fn remove(&mut self, name: &str) {
-        self.headers
-            .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
-        self.lines.retain(|line| {
-            !line
-                .split(|&byte| byte == b':')
-                .next()
-                .is_some_and(|existing| existing.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
-        });
+        self.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
     }
 
-    pub(crate) fn append_cookie(&mut self, value: &[u8]) {
-        self.headers.push(("Set-Cookie".into(), value.to_vec()));
-        self.lines.push([b"Set-Cookie: ", value].concat());
+    pub(crate) fn append_cookie(&mut self, value: Vec<u8>) {
+        self.headers.push(("Set-Cookie".into(), value));
     }
 
     pub(crate) fn clear(&mut self) {
         self.headers.clear();
-        self.lines.clear();
+        self.original_lines.clear();
     }
 
-    pub(crate) fn lines(&self) -> impl Iterator<Item = &[u8]> {
-        self.lines.iter().map(Vec::as_slice)
+    pub(crate) fn lines(&self) -> impl ExactSizeIterator<Item = Vec<u8>> + '_ {
+        self.headers
+            .iter()
+            .enumerate()
+            .map(
+                |(index, (name, value))| match self.original_lines.get(index) {
+                    Some(line) if !line.is_empty() => line.clone(),
+                    _ => [name.as_bytes(), b": ", value].concat(),
+                },
+            )
     }
 
     /// Set the coding applied by PHP's output handler.
@@ -134,4 +154,46 @@ fn status_line(line: &[u8]) -> Option<u16> {
     let code = rest.split(|&byte| byte == b' ').nth(1)?;
     let status: u16 = std::str::from_utf8(code).ok()?.parse().ok()?;
     (100..=599).contains(&status).then_some(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResponseHead;
+
+    #[test]
+    fn header_list_rebuilds_only_canonical_lines() {
+        let mut head = ResponseHead::default();
+        head.apply(b"X-A: one", true);
+        head.append_cookie(b"a=b".to_vec());
+        head.apply(b"X-B: two: \xff", true);
+        assert!(head.original_lines.is_empty());
+        assert_eq!(
+            head.lines().collect::<Vec<_>>(),
+            [
+                b"X-A: one".as_slice(),
+                b"Set-Cookie: a=b",
+                b"X-B: two: \xff"
+            ]
+        );
+
+        head.apply(b"X-A:\tthree", false);
+        head.apply(b"X-C:", false);
+        head.apply(b"X-D:  four", false);
+        head.apply(b"X-\xff: five", false);
+        head.apply(b"x-a: six", true);
+        head.remove("set-cookie");
+        assert_eq!(
+            head.lines().collect::<Vec<_>>(),
+            [
+                b"X-B: two: \xff".as_slice(),
+                b"X-C:",
+                b"X-D:  four",
+                b"X-\xff: five",
+                b"x-a: six"
+            ]
+        );
+        head.clear();
+        head.apply(b"X-C: seven", true);
+        assert_eq!(head.lines().next().unwrap(), b"X-C: seven");
+    }
 }

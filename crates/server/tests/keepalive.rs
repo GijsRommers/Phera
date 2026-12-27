@@ -116,3 +116,39 @@ fn streamed_chunks_preserve_framing_and_handler_close() {
     );
     server.shutdown();
 }
+
+#[test]
+fn pipelined_head_and_gathered_bodies_stay_delimited() {
+    struct Payload;
+    impl HandlerFactory for Payload {
+        fn create(&self, _: usize) -> Rc<dyn Handler> {
+            Rc::new(Payload)
+        }
+    }
+    impl Handler for Payload {
+        fn handle(&self, request: Request) -> Pin<Box<dyn Future<Output = Response> + '_>> {
+            Box::pin(async move {
+                let size = request.path[1..].parse::<usize>().unwrap();
+                Response::new(200)
+                    .with_header("Content-Length", "1")
+                    .with_body(vec![0xff; size])
+            })
+        }
+    }
+
+    let (server, addr) = common::start(Payload, 1, 64 * 1024);
+    let mut client = Client::connect(addr);
+    client.send("HEAD /16384 HTTP/1.1", &[], b"");
+    let sizes = [4096, 16000, 16384, 32768, 65536, 7];
+    for size in sizes {
+        client.send(&format!("GET /{size} HTTP/1.1"), &[], b"");
+    }
+    let head = client.read_response_head();
+    assert_eq!(head.header("content-length"), Some("16384"));
+    for size in sizes {
+        let response = client.read_response();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, vec![0xff; size]);
+    }
+    server.shutdown();
+}

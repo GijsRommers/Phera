@@ -161,11 +161,11 @@ pub fn module_cookie(context: &mut dyn Context, name: &[u8], line: &[u8]) -> boo
         return false;
     }
     let head = context.state().get_or_default::<ResponseHead>();
-    head.headers.retain(|(header, value)| {
+    head.retain(|(header, value)| {
         !header.eq_ignore_ascii_case("set-cookie")
             || value.split(|byte| *byte == b'=').next() != Some(name)
     });
-    head.append_cookie(line);
+    head.append_cookie(line.to_vec());
     true
 }
 
@@ -216,11 +216,13 @@ fn header_remove(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResu
 }
 
 fn headers_list(context: &mut dyn Context, _arguments: &[Value]) -> NativeResult {
-    let mut list = PhpArray::new();
-    if matches!(request::sapi(context), Sapi::Web) {
-        for line in context.state().get_or_default::<ResponseHead>().lines() {
-            list.push(Value::from(line))?;
-        }
+    if !matches!(request::sapi(context), Sapi::Web) {
+        return Ok(Value::from(PhpArray::new()));
+    }
+    let lines = context.state().get_or_default::<ResponseHead>().lines();
+    let mut list = PhpArray::with_capacity(lines.len());
+    for line in lines {
+        list.push(Value::from(line))?;
     }
     Ok(Value::from(list))
 }
