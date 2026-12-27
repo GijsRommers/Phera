@@ -204,6 +204,18 @@ fn serialize_php_matrix() {
     }
     // Physical holes in either representation are skipped without
     // renumbering the surviving keys, including across nested arrays.
+    for len in [0, 1, 9, 10, 11, 99, 100, 101, 999, 1000] {
+        let bytes: Vec<u8> = [0, 0xff, b'"', b';']
+            .into_iter()
+            .cycle()
+            .take(len)
+            .collect();
+        cases.push(
+            "serialize",
+            &format!("substr(str_repeat(hex2bin('00ff223b'), 250), 0, {len})"),
+            vec![Value::from(bytes)],
+        );
+    }
     let mut sparse = PhpArray::new();
     for n in 0..5 {
         sparse.push(Value::Int(n)).unwrap();
