@@ -48,11 +48,10 @@ impl Machine<'_> {
         method: Reg,
     ) -> Step {
         let base = position.frame.base();
-        let operand = self.registers.one(base + receiver.index());
-        let [Some(receiver)] = operand.as_slice() else {
-            return Step::Slow;
+        let operand = |reg: Reg| {
+            super::registers::borrow_operand(self.registers.value_at(base + reg.index())?)
         };
-        let Ok(receiver) = receiver.try_deref() else {
+        let Some(receiver) = operand(receiver) else {
             return Step::Slow;
         };
         let Value::Object(object) = &*receiver else {
@@ -66,24 +65,28 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let operand = self.registers.one(base + method.index());
-        let [Some(name)] = operand.as_slice() else {
-            return Step::Slow;
-        };
-        let Ok(name_value) = name.try_deref() else {
+        let Some(name_value) = operand(method) else {
             return Step::Slow;
         };
         let Some(bytes) = name_value.as_str_bytes() else {
             return Step::Slow;
         };
-        let mut buffer = [0; 64];
-        let Some(lower) = crate::class_member_queries::lowercase_method_bytes(bytes, &mut buffer)
-        else {
-            return Step::Slow;
-        };
         let scope = self.caller_scope(position).map(Rc::as_ref);
-        let Some(method) = crate::classes::method_lookup::instance_method(class, lower, scope)
-        else {
+        // A different lexical class may have a private method of its own.
+        let method = if scope.is_none_or(|owner| std::ptr::eq(owner, class))
+            && let Some(method) = class.methods.short_lookup(bytes)
+        {
+            Some(method)
+        } else {
+            let mut buffer = [0; 64];
+            let Some(lower) =
+                crate::class_member_queries::lowercase_method_bytes(bytes, &mut buffer)
+            else {
+                return Step::Slow;
+            };
+            crate::classes::method_lookup::instance_method(class, lower, scope)
+        };
+        let Some(method) = method else {
             let Some(handler) = class.magic.as_ref().and_then(|magic| magic.call.as_ref()) else {
                 return Step::Slow;
             };
@@ -131,7 +134,157 @@ impl Machine<'_> {
         };
         drop(name_value);
         drop(receiver);
+        if !GUARDED
+            && self.runs_lean()
+            && let Some(step) = self.dynamic_leaf(position, function)
+        {
+            return step;
+        }
         self.prepare_php_method::<GUARDED>(position, function, this, called)
+    }
+
+    /// Once the method is resolved, a plain leaf can borrow its argument
+    /// without preparing an argument window. Only commit the index loads
+    /// and clears after both the send and the return have succeeded.
+    fn dynamic_leaf(&mut self, at: Position, function: FunctionIndex) -> Option<Step> {
+        use Instruction as I;
+        let facts = self.code.facts(function);
+        if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF == 0
+            || facts.parameters != 1
+            || facts.shape != FunctionShape::Plain
+            || self.stack.depth() >= self.frame_limit
+        {
+            return None;
+        }
+        let code = self.code.instructions(at.frame.function);
+        let base = at.frame.base();
+        let mut send = at.ip;
+        let literal = if let I::LoadInt { dst, value } = *code.get(send)? {
+            send += 1;
+            Some((dst, i64::from(value)))
+        } else {
+            None
+        };
+        let moved = if let I::Move { dst, src } = *code.get(send)? {
+            send += 1;
+            Some((dst, src))
+        } else {
+            None
+        };
+        let mut next = send + 1;
+        let clear = match *code.get(next)? {
+            I::Clear { reg } => Some(phera_bytecode::RegisterSet::new(reg)),
+            I::ClearSet { registers } => Some(registers),
+            _ => None,
+        };
+        next += usize::from(clear.is_some());
+        let I::Call { dst, .. } = *code.get(next)? else {
+            return None;
+        };
+        let argument = if send != at.ip {
+            let I::SendPath { path } = *code.get(send)? else {
+                return None;
+            };
+            // A move into a temporary that dies at the send can read its
+            // source in place. Otherwise retain the ordinary move.
+            if let Some((temp, _)) = moved
+                && !clear?.contains(temp)
+            {
+                return None;
+            }
+            self.indexed_argument(at, path, literal, moved)?
+        } else {
+            match *code.get(send)? {
+                I::SendPath { path } => self.path_value(Position { ip: send + 1, ..at }, path)?,
+                I::SendLocal { local } | I::SendValue { src: local, .. } => self
+                    .registers
+                    .value_at(base + local.index())?
+                    .try_deref()
+                    .ok()?
+                    .duplicate(),
+                I::SendConst { constant } => self
+                    .code
+                    .cache(at.frame.function)
+                    .constants
+                    .get(constant.index())?
+                    .clone(),
+                _ => return None,
+            }
+        };
+        if !self.accepts_argument(function, 0, &argument) {
+            return None;
+        }
+        let value = self.leaf_value(function, facts, 1, |_| Some(&argument), &[])?;
+        if let Some((reg, integer)) = literal {
+            self.registers.put(base + reg.index(), Value::Int(integer));
+        }
+        if let Some(clear) = clear {
+            let slots = &mut self.registers.tail_mut(base);
+            for register in clear.iter() {
+                slots.clear::<false>(register);
+            }
+        }
+        Some(self.finish_leaf::<false>(Position { ip: next + 1, ..at }, dst, value, function))
+    }
+
+    /// Walk array indexes using the operands of the pending loads. A
+    /// missing key, reference conflict, or non-array leaves every register
+    /// untouched for the general path (including any PHP diagnostic).
+    #[inline(always)]
+    fn indexed_argument(
+        &self,
+        at: Position,
+        path: phera_bytecode::PathId,
+        literal: Option<(Reg, i64)>,
+        moved: Option<(Reg, Reg)>,
+    ) -> Option<Value> {
+        use phera_bytecode::PathBase;
+        let function = at.frame.function;
+        let caller = self.code.function(function);
+        let body = caller.paths.get(path.index())?;
+        let key = |reg| match literal {
+            Some((temp, integer)) if reg == temp => Some(KeyRef::Int(integer)),
+            _ => self.array_key_ref(at, reg),
+        };
+        // Check the move even if its destination is never read. An
+        // undefined variable must issue its warning before the lookup.
+        let moved = match moved {
+            Some((dst, src)) => Some((dst, key(src)?)),
+            None => None,
+        };
+        let read = |root: &Value| {
+            let mut element = root;
+            for step in &body.steps {
+                let (PathStep::Index(reg), Value::Array(array)) = (*step, element) else {
+                    return None;
+                };
+                let index = match moved {
+                    Some((temp, index)) if temp == reg => index,
+                    _ => key(reg)?,
+                };
+                element = index.get(array)?;
+            }
+            Some(super::registers::borrow_operand(element)?.duplicate())
+        };
+        match body.base {
+            PathBase::Register(reg)
+                if !caller.dynamic_scope
+                    && literal.is_none_or(|(dst, _)| dst != reg)
+                    && moved.is_none_or(|(dst, _)| dst != reg) =>
+            {
+                let root = self.registers.value_at(at.frame.base() + reg.index())?;
+                let root = super::registers::borrow_operand(root)?;
+                read(&root)
+            }
+            PathBase::NamedStaticProperty { .. } => self.with_static_property(
+                function,
+                body,
+                self.caller_scope_index(at),
+                || self.current_context()?.called_index(),
+                read,
+            ),
+            _ => None,
+        }
     }
 
     /// `InitMethodCall` of a public instance method written in PHP: reserve
@@ -1846,7 +1999,7 @@ impl Machine<'_> {
     /// Complete a direct native getter or a call with one borrowed
     /// argument. In particular `$map->offsetGet($this)` needs neither a
     /// prepared call nor a copy of the object in a new argument window.
-    #[inline(never)]
+    #[inline(always)]
     fn run_direct_method(
         &self,
         position: Position,
@@ -1878,6 +2031,24 @@ impl Machine<'_> {
                     dst,
                     Some(self.this_argument(position, path)?),
                 )
+            }
+            [
+                Instruction::SendLocal { local },
+                Instruction::Call { dst, .. },
+                ..,
+            ] if packed.direct_argument.intersects(TypeMask::OBJECT)
+                && self.echo.is_some()
+                && !self.ids.has_doomed() =>
+            {
+                // A by-value object local can be lent just like $this.
+                // References and conversions still need the prepared call.
+                let slot = self
+                    .registers
+                    .stored_at(position.frame.base() + local.index())?;
+                if !matches!(slot, Some(Value::Object(_))) {
+                    return None;
+                }
+                (position.ip + 2, dst, Some(slot))
             }
             _ => return None,
         };

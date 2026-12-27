@@ -117,6 +117,16 @@ pub(crate) use storage::{Arguments, Operand, OperandRef};
 
 const _: () = assert!(size_of::<Slot>() == 16);
 
+/// Borrow a by-value argument without constructing a diagnostic on a
+/// reference conflict. The caller can still perform the original send.
+#[inline(always)]
+pub(super) fn borrow_operand(value: &Value) -> Option<phera_value::ValueRef<'_>> {
+    match value {
+        Value::Reference(cell) => Some(phera_value::ValueRef::Indirect(cell.try_borrow().ok()?)),
+        value => Some(phera_value::ValueRef::Direct(value)),
+    }
+}
+
 impl std::ops::Deref for Operand<'_> {
     type Target = Option<Value>;
     #[inline(always)]
