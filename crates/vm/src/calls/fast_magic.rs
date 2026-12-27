@@ -105,7 +105,8 @@ fn plain_property_method(code: &CodeTable, method: &Method) -> Option<FunctionIn
         return None;
     }
     let facts = code.facts(function);
-    if facts.shape != FunctionShape::Plain || facts.parameters != 1 || !facts.takes_values_only() {
+    if facts.shape() != FunctionShape::Plain || facts.parameters != 1 || !facts.takes_values_only()
+    {
         return None;
     }
     if facts.is_typed(0)
@@ -143,7 +144,7 @@ fn plain_magic_clone(code: &CodeTable, class: &Class) -> Option<Option<FunctionI
     };
     let facts = code.facts(function);
     if code.function(function).is_generator
-        || facts.shape != FunctionShape::Plain
+        || facts.shape() != FunctionShape::Plain
         || facts.parameters != 0
     {
         return None;
@@ -643,7 +644,7 @@ impl Machine<'_> {
             _ => return None,
         };
         facts
-            .return_mask
+            .return_mask()
             .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
             .then_some(value)
     }
@@ -666,7 +667,7 @@ impl Machine<'_> {
             .own_element(callee, path, object, name)?
             .is_some_and(|value| !value.is_null());
         facts
-            .return_mask
+            .return_mask()
             .is_none_or(|mask| mask.contains(if set { TypeMask::TRUE } else { TypeMask::FALSE }))
             .then_some(set)
     }

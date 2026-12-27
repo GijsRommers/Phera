@@ -21,7 +21,7 @@ pub(super) fn run(
     registry: &Registry,
     state: &mut RequestState,
     code: &CodeTable,
-    facts: &FunctionFacts,
+    (facts, function): (&FunctionFacts, FunctionIndex),
     output_frame: Option<(
         FunctionIndex,
         &std::cell::RefCell<crate::reference_holders::ReferenceHolders>,
@@ -29,8 +29,8 @@ pub(super) fn run(
     entry: usize,
     slots: &mut Window,
 ) -> usize {
+    let program = code.cold_facts(function).code.sequences();
     let cache = code.unit_cache(facts);
-    let program = facts.instructions.sequences();
     let mut pc = entry;
     // Inspect the tag before loading any operands. Copying an entire Op
     // here makes small branches load and spill the native call fields too.

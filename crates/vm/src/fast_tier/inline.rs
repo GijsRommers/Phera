@@ -113,7 +113,7 @@ impl Caller<'_> {
         let facts = code.facts(function);
         if function == self.index
             || facts.instructions.len() > MAX_INSTRUCTIONS
-            || facts.shape != FunctionShape::Plain
+            || facts.shape() != FunctionShape::Plain
             || !facts.takes_values_only()
             || !code.is_for_fast_tier(function)
         {

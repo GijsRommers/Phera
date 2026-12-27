@@ -560,7 +560,7 @@ impl Machine<'_> {
         let end = callee.slot(sent.saturating_sub(1)) + 1;
         if matches!(call.kind, CallKind::Function | CallKind::Method)
             && sent >= parameters.max(1)
-            && facts.shape == FunctionShape::Plain
+            && facts.shape() == FunctionShape::Plain
             && facts.takes_values_only()
             && self.may_skip_frame::<GUARDED>()
             && !(GUARDED && self.registers.frees_any(call.start(), end))

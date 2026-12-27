@@ -181,7 +181,7 @@ impl<'a> FrameView<'a> {
 
     /// Whether the function's last parameter is variadic.
     fn is_variadic(&self) -> bool {
-        self.facts().shape != FunctionShape::Plain
+        self.facts().shape() != FunctionShape::Plain
             && self.function().argument_layout == phera_bytecode::ArgumentLayout::Variadic
     }
 

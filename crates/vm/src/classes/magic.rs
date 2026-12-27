@@ -23,7 +23,7 @@ pub(crate) fn plain_handler(code: &CodeTable, handler: &Method) -> Option<Functi
         !facts.is_typed(index) || masks.get(index).is_some_and(|mask| mask.intersects(kind))
     };
     (handler.visibility == Visibility::Public
-        && facts.shape == FunctionShape::Plain
+        && facts.shape() == FunctionShape::Plain
         && facts.parameters == 2
         && facts.takes_values_only()
         && takes(0, TypeMask::STRING)

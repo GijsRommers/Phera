@@ -224,7 +224,7 @@ impl Vm {
                         return None;
                     };
                     let facts = self.code.facts(function);
-                    if facts.shape != crate::function_facts::FunctionShape::Plain
+                    if facts.shape() != crate::function_facts::FunctionShape::Plain
                         || facts.parameters != 2
                         || !facts.takes_values_only()
                     {

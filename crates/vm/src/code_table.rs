@@ -501,7 +501,7 @@ impl CodeTable {
     fn allow_fast_tier(&mut self, index: usize) {
         use crate::fast_tier::FastEntry;
         let facts = self.functions.get(index);
-        let gave_up = facts.is_some_and(|facts| facts.fast_state.get() == FastState::Disabled);
+        let gave_up = facts.is_some_and(|facts| facts.fast_state() == FastState::Disabled);
         if let Some(entry) = self.fast_tier.get_mut().get_mut(index)
             && matches!(entry, FastEntry::Ineligible)
             && !gave_up
@@ -618,8 +618,8 @@ impl CodeTable {
                 {
                     continue;
                 }
-                let facts = &mut self.functions[loaded.first.index() + 1 + index];
-                facts.instructions.link_string_arguments(|arg| {
+                let cold = &mut self.cold[loaded.first.index() + 1 + index];
+                cold.code.link_string_arguments(|arg| {
                     let path = function.paths.get(arg.call.path.index())?;
                     let PathBase::Register(local) = path.base else {
                         return None;
@@ -671,13 +671,8 @@ impl CodeTable {
         // names were excluded above, so this preserves the imported scope.
         for &(number, _) in self.trait_method_names.iter() {
             let source = self.original_function(FunctionIndex(number));
-            let code = &self.facts(source).instructions;
-            if !std::ptr::eq(
-                code.as_ptr(),
-                self.functions[number as usize].instructions.as_ptr(),
-            ) {
-                self.functions[number as usize].instructions = code.clone();
-            }
+            let code = self.cold[source.index()].code.clone();
+            self.cold[number as usize].code = code;
         }
     }
 
@@ -888,7 +883,7 @@ impl CodeTable {
                 // By the time a loop has run for a while, its calls have
                 // found their functions again.
                 let facts = &functions[index];
-                facts.fast_state.set(facts.fast_candidate.first_state());
+                facts.set_fast_state(facts.fast_candidate().first_state());
             }
             stays
         });
@@ -1571,7 +1566,7 @@ impl CodeTable {
                 None => {
                     table[idx] = FastEntry::Ineligible;
                     if let Some(facts) = self.functions.get(idx) {
-                        facts.fast_state.set(FastState::Disabled);
+                        facts.set_fast_state(FastState::Disabled);
                     }
                 }
             }
@@ -1621,7 +1616,7 @@ impl CodeTable {
                 length,
                 left: length,
             };
-            self.facts(resting).fast_state.set(FastState::Resting);
+            self.facts(resting).set_fast_state(FastState::Resting);
         }
     }
 
@@ -1782,7 +1777,7 @@ impl LoadParts {
                 |(offset, signature)| {
                     let local = offset.checked_sub(1).map(|local| local as u32);
                     let body = body(unit, local.map(|local| local as usize));
-                    let mut entry = FunctionFacts::bind(
+                    let entry = FunctionFacts::bind(
                         (index, first, local),
                         execution_signature(unit, body, signature),
                         (
@@ -1792,8 +1787,10 @@ impl LoadParts {
                         ),
                     );
                     if has_fast {
-                        entry.0.fast_candidate = fast_candidates.get(offset);
-                        entry.0.fast_state.set(entry.0.fast_candidate.first_state());
+                        entry.0.set_fast_candidate(fast_candidates.get(offset));
+                        entry
+                            .0
+                            .set_fast_state(entry.0.fast_candidate().first_state());
                     }
                     entry
                 },
@@ -1808,7 +1805,7 @@ impl LoadParts {
             let bodies = std::iter::once(&unit.main).chain(&unit.functions);
             facts.extend(bodies.enumerate().map(|(offset, body)| {
                 let local = offset.checked_sub(1).map(|local| local as u32);
-                let mut entry = FunctionFacts::bind(
+                let entry = FunctionFacts::bind(
                     (index, first, local),
                     execution_signature(unit, body, FunctionSignature::new(body, &unit.types)),
                     (
@@ -1817,8 +1814,11 @@ impl LoadParts {
                         returns_value(body),
                     ),
                 );
-                entry.0.fast_candidate =
-                    crate::fast_tier::lower::classify_fast_candidate(body, local);
+                entry
+                    .0
+                    .set_fast_candidate(crate::fast_tier::lower::classify_fast_candidate(
+                        body, local,
+                    ));
                 entry
             }));
             let names: Vec<String> = unit

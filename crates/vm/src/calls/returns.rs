@@ -32,7 +32,7 @@ impl Vm {
         stop: usize,
     ) -> Result<Option<Value>, NativeError> {
         if let Some(frame) = self.call_stack.current()
-            && let Some(mask) = self.code.facts(frame.function).return_mask
+            && let Some(mask) = self.code.facts(frame.function).return_mask()
             && !crate::calls::fast_calls::return_fits(mask, &value)
         {
             value = self.check_return_value(value)?;

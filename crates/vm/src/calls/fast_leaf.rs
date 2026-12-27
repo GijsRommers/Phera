@@ -28,7 +28,7 @@ impl BinaryLeaf {
             lhs,
             rhs,
             parameters: usize::from(facts.parameters),
-            return_mask: facts.return_mask,
+            return_mask: facts.return_mask(),
         })
     }
 
@@ -119,7 +119,7 @@ impl Machine<'_> {
             FunctionLeaf::ReturnBinaryInt(op, literal) => {
                 return evaluate_binary(
                     op,
-                    facts.return_mask,
+                    facts.return_mask(),
                     argument(0)?,
                     &Value::Int(i64::from(literal)),
                 );
@@ -131,7 +131,7 @@ impl Machine<'_> {
             FunctionLeaf::ReturnExplicitNull => Value::Null,
             FunctionLeaf::ReturnNull => {
                 return facts
-                    .return_mask
+                    .return_mask()
                     .is_none_or(|mask| mask.intersects(phera_bytecode::TypeMask::VOID))
                     .then_some(Value::Null);
             }
@@ -142,7 +142,7 @@ impl Machine<'_> {
             _ => return None,
         };
         facts
-            .return_mask
+            .return_mask()
             .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
             .then_some(value)
     }
@@ -210,7 +210,7 @@ impl Machine<'_> {
                 _ => None,
             }
         };
-        evaluate_binary(*op, facts.return_mask, &operand(*lhs)?, &operand(*rhs)?)
+        evaluate_binary(*op, facts.return_mask(), &operand(*lhs)?, &operand(*rhs)?)
     }
 
     /// Finish a leaf call. A consuming send takes the owned result
@@ -372,7 +372,7 @@ impl Machine<'_> {
             }
             _ => return None,
         };
-        if let Some(mask) = facts.return_mask
+        if let Some(mask) = facts.return_mask()
             && !super::fast_calls::return_fits(mask, &value)
             && !body.return_type.is_some_and(|ty| {
                 crate::class_types::fast_class_type_matches_in(

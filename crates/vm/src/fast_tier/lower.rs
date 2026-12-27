@@ -598,7 +598,7 @@ fn lower_at_depth(
     depth: usize,
 ) -> Option<(Arc<FastFunction>, Vec<FunctionIndex>)> {
     let (function, _cache, facts) = code.function_parts(function_idx);
-    if require_candidate && facts.fast_candidate == crate::function_facts::FastCandidate::None {
+    if require_candidate && facts.fast_candidate() == crate::function_facts::FastCandidate::None {
         return None;
     }
     if (function.registers as usize) > MAX_FAST_REGS
@@ -615,7 +615,7 @@ fn lower_at_depth(
         let instructions = &function.instructions;
         match_static_call(function, instructions, init, instructions.len())
     });
-    if require_candidate && facts.fast_candidate == crate::function_facts::FastCandidate::Late {
+    if require_candidate && facts.fast_candidate() == crate::function_facts::FastCandidate::Late {
         let extras = Extras {
             foreach: true,
             calls: CallsByName::Bound(&named),
@@ -690,10 +690,10 @@ fn lower_body(
     let mut open_named: Option<(&NamedCall, usize)> = None;
     let mut bound_names = BoundNames::None;
 
-    let self_fast_recursive = facts.shape == FunctionShape::Plain
+    let self_fast_recursive = facts.shape() == FunctionShape::Plain
         && facts.takes_values_only()
         && facts.typed_parameters() == 0
-        && facts.return_mask.is_none();
+        && facts.return_mask().is_none();
 
     // The local that the instruction at `at` moves the result `dst` of a call
     // into, which leaves `dst` empty: the call then writes the local.
@@ -1778,11 +1778,11 @@ fn lower_body(
                     ops.push(FastOp::new(op, dst.0 as u8, args.0 as u8, c, 0));
                 } else if let Some((_, callee_facts)) =
                     code.declared_facts(facts.unit_first, declared.index())
-                    && callee_facts.shape == FunctionShape::Plain
+                    && callee_facts.shape() == FunctionShape::Plain
                     && callee_facts.takes_values_only()
                     && callee_facts.typed_parameters() == 0
                     && count == callee_facts.parameters
-                    && callee_facts.return_mask.is_none_or(|m| {
+                    && callee_facts.return_mask().is_none_or(|m| {
                         m.intersects(phera_bytecode::TypeMask::NULL)
                             || m.intersects(phera_bytecode::TypeMask::VOID)
                     })
@@ -1974,10 +1974,10 @@ fn lower_body(
         function.registers as u8,
         local_count,
         facts.parameters as u8,
-        facts.shape == FunctionShape::Plain,
+        facts.shape() == FunctionShape::Plain,
         facts.takes_values_only(),
         facts.typed_parameters(),
-        facts.return_mask.is_some(),
+        facts.return_mask().is_some(),
     );
 
     // Post-pass 4: Prune `bc_to_fast` entry points that can reach `Op::Deopt`
@@ -1990,11 +1990,11 @@ fn lower_body(
         // What a closure captured follows its arguments.
         facts.parameters.saturating_add(function.captures).min(255) as u8,
         facts.required == facts.parameters
-            && facts.shape == FunctionShape::Plain
+            && facts.shape() == FunctionShape::Plain
             && facts.takes_values_only(),
     );
 
-    let enterable = facts.shape == FunctionShape::Plain
+    let enterable = facts.shape() == FunctionShape::Plain
         && facts.takes_values_only()
         && facts.parameters as usize <= MAX_FAST_REGS;
     Some((
@@ -2015,9 +2015,9 @@ fn lower_body(
             local_count,
             typed_params: facts.typed_parameters(),
             param_masks: code.cold_facts(self_idx).parameter_masks.clone(),
-            return_mask: facts.return_mask,
+            return_mask: facts.return_mask(),
             accepts: accepted_tags(facts, &code.cold_facts(self_idx).parameter_masks),
-            returns: facts.return_mask.map_or(ALL_TAGS, |mask| {
+            returns: facts.return_mask().map_or(ALL_TAGS, |mask| {
                 // A plain `return;` answers a `void` function's caller null.
                 let null = mask.intersects(TypeMask::VOID);
                 tags_of(mask) | u8::from(null) << TAG_NULL
@@ -4405,7 +4405,7 @@ echo run('method', 100000), ':', run('property', 100000), "\n";
                 .expect("run");
             let run_idx = FunctionIndex(first.0 + 1 + run_pos as u32);
             assert_eq!(
-                table.facts(run_idx).fast_candidate,
+                table.facts(run_idx).fast_candidate(),
                 FastCandidate::Mixed,
                 "dirty-with-clean-loop: run() must classify as Mixed"
             );

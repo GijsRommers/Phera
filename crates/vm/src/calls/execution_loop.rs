@@ -665,8 +665,8 @@ impl<'a> Machine<'a> {
         }
         let mut facts = self.code.facts(frame.function);
         if !hot
-            && facts.fast_candidate > crate::function_facts::FastCandidate::Late
-            && facts.fast_state.get() == FastState::Active
+            && facts.fast_candidate() > crate::function_facts::FastCandidate::Late
+            && facts.fast_state() == FastState::Active
         {
             let position = Position { frame, ip };
             let after = match guarded {
@@ -772,31 +772,25 @@ impl<'a> Machine<'a> {
                             }
                         }
                         facts = self.code.facts(frame.function);
-                        if !hot && facts.fast_state.get() == FastState::Active {
-                            let fc = facts.fast_candidate;
-                            if fc >= crate::function_facts::FastCandidate::EntryLoop
-                                && (fc == crate::function_facts::FastCandidate::All || ip == 0)
-                            {
-                                self.executed += executed;
-                                executed = 0;
-                                self.work = work;
-                                let position = Position { frame, ip };
-                                let after =
-                                    match guarded {
-                                        true => self
-                                            .try_run_fast_chain::<true>(position, compiled, count),
-                                        false => self
-                                            .try_run_fast_chain::<false>(position, compiled, count),
-                                    };
-                                match after {
-                                    Ok(after) => {
-                                        frame = after.frame;
-                                        ip = after.ip;
-                                        work = self.work;
-                                        facts = self.code.facts(frame.function);
-                                    }
-                                    Err(exit) => return exit,
+                        if !hot && facts.enters_fast(ip) {
+                            self.executed += executed;
+                            executed = 0;
+                            self.work = work;
+                            let position = Position { frame, ip };
+                            let after = match guarded {
+                                true => self.try_run_fast_chain::<true>(position, compiled, count),
+                                false => {
+                                    self.try_run_fast_chain::<false>(position, compiled, count)
                                 }
+                            };
+                            match after {
+                                Ok(after) => {
+                                    frame = after.frame;
+                                    ip = after.ip;
+                                    work = self.work;
+                                    facts = self.code.facts(frame.function);
+                                }
+                                Err(exit) => return exit,
                             }
                         }
                     }
@@ -847,8 +841,8 @@ impl<'a> Machine<'a> {
                 }
             }
             let mut facts = self.code.facts(position.frame.function);
-            if facts.fast_candidate > crate::function_facts::FastCandidate::Late
-                && facts.fast_state.get() == FastState::Active
+            if facts.fast_candidate() > crate::function_facts::FastCandidate::Late
+                && facts.fast_state() == FastState::Active
             {
                 match self.try_run_fast_chain::<GUARDED>(
                     Position { ip, ..position },
@@ -917,7 +911,7 @@ impl<'a> Machine<'a> {
                                     self.registry,
                                     self.natives.state,
                                     self.code,
-                                    facts,
+                                    (facts, position.frame.function),
                                     (!position.frame.has_extras()
                                         && !self.count_instructions
                                         && self.echo.is_some())
@@ -1104,25 +1098,20 @@ impl<'a> Machine<'a> {
                                 }
                             }
                             facts = self.code.facts(position.frame.function);
-                            if facts.fast_state.get() == FastState::Active {
-                                let fc = facts.fast_candidate;
-                                if fc >= crate::function_facts::FastCandidate::EntryLoop
-                                    && (fc == crate::function_facts::FastCandidate::All || ip == 0)
-                                {
-                                    self.work = work;
-                                    match self.try_run_fast_chain::<GUARDED>(
-                                        Position { ip, ..position },
-                                        COMPILED,
-                                        false,
-                                    ) {
-                                        Ok(after) => {
-                                            position.frame = after.frame;
-                                            ip = after.ip;
-                                            work = self.work;
-                                            facts = self.code.facts(position.frame.function);
-                                        }
-                                        Err(exit) => return exit,
+                            if facts.enters_fast(ip) {
+                                self.work = work;
+                                match self.try_run_fast_chain::<GUARDED>(
+                                    Position { ip, ..position },
+                                    COMPILED,
+                                    false,
+                                ) {
+                                    Ok(after) => {
+                                        position.frame = after.frame;
+                                        ip = after.ip;
+                                        work = self.work;
+                                        facts = self.code.facts(position.frame.function);
                                     }
+                                    Err(exit) => return exit,
                                 }
                             }
                             if facts.registers as usize > WINDOW {
@@ -1587,10 +1576,10 @@ impl<'a> Machine<'a> {
         let work = self.work;
         let facts = self.code.facts(position.frame.function);
         let function = position.frame.function;
-        let state = facts.fast_state.get();
+        let state = facts.fast_state();
         let depth = self.stack.depth();
-        let late = facts.fast_candidate == crate::function_facts::FastCandidate::Late;
-        let next = if facts.fast_candidate == crate::function_facts::FastCandidate::None
+        let late = facts.fast_candidate() == crate::function_facts::FastCandidate::Late;
+        let next = if facts.fast_candidate() == crate::function_facts::FastCandidate::None
             || state == FastState::Disabled
             || (state == FastState::Resting
                 && self.code.still_rests(function, self.tier_two_after, late))
@@ -1604,7 +1593,7 @@ impl<'a> Machine<'a> {
         // late says nothing: its loops may be too short to come in for.
         let long_enough = self.work.saturating_sub(work) >= WORTH_ENTERING;
         if state == FastState::Resting && (long_enough || (!late && self.stack.depth() < depth)) {
-            self.code.facts(function).fast_state.set(FastState::Active);
+            self.code.facts(function).set_fast_state(FastState::Active);
         } else if late && !long_enough && self.work != work {
             self.code.rest_from_fast(function, function);
         }
@@ -1638,8 +1627,8 @@ impl<'a> Machine<'a> {
                 crate::fast_tier::FastExit::Returned(next) => {
                     position = next;
                     let next_facts = self.code.facts(next.frame.function);
-                    if next_facts.fast_candidate == crate::function_facts::FastCandidate::All
-                        && next_facts.fast_state.get() == FastState::Active
+                    if next_facts.fast_candidate() == crate::function_facts::FastCandidate::All
+                        && next_facts.fast_state() == FastState::Active
                     {
                         continue;
                     }

@@ -55,7 +55,7 @@ fn property_slot(
 pub(super) fn plain_signature(table: &CodeTable, function: FunctionIndex) -> bool {
     let facts = table.facts(function);
     let body = table.function(function);
-    facts.shape == FunctionShape::Plain
+    facts.shape() == FunctionShape::Plain
         && !body.returns_reference
         && !body.is_generator
         && body.captures == 0
@@ -93,7 +93,9 @@ fn write_signature(code: &CodeTable, function: FunctionIndex) -> bool {
     let facts = code.facts(function);
     facts.parameters == 1
         && facts.required == 1
-        && facts.return_mask.is_none_or(|mask| mask == TypeMask::VOID)
+        && facts
+            .return_mask()
+            .is_none_or(|mask| mask == TypeMask::VOID)
         && input_mask(code, function).is_some_and(|mask| mask.intersects(TypeMask::INT))
 }
 
@@ -317,7 +319,7 @@ impl Expr {
                 && iter == next
                 && end.index() > 2
                 && facts
-                    .return_mask
+                    .return_mask()
                     .is_none_or(|m| m.intersects(TypeMask::VOID))
                 && matches!(code.get(end.index()..)?,
                     [I::IterEnd {iter:stop},I::Clear {reg},I::ReturnNull] if iter==stop && reg==src) =>
@@ -368,7 +370,7 @@ impl Machine<'_> {
                 let called = self.classes.borrow_for_object(object)?;
                 let value = self.read_linked_constant(facts.class(), called, key)?;
                 facts
-                    .return_mask
+                    .return_mask()
                     .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
                     .then_some(value)
             }
@@ -385,7 +387,7 @@ impl Machine<'_> {
             Expr::Unary { op, input } => {
                 let value = unary(op, input)?;
                 facts
-                    .return_mask
+                    .return_mask()
                     .is_none_or(|m| super::fast_calls::return_fits(m, &value))
                     .then_some(value)
             }
@@ -428,7 +430,7 @@ impl Machine<'_> {
                         if self
                             .code
                             .facts(method)
-                            .return_mask
+                            .return_mask()
                             .is_some_and(|m| !super::fast_calls::return_fits(m, &value))
                         {
                             return None;
@@ -498,7 +500,7 @@ impl IntegerMethod {
             || usize::from(facts.registers) > SLOTS
             || n > SLOTS
             || facts
-                .return_mask
+                .return_mask()
                 .is_some_and(|m| !m.intersects(TypeMask::INT))
             || code
                 .parameter_masks(function)

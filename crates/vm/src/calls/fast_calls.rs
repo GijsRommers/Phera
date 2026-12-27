@@ -44,7 +44,7 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let count = count as usize;
-        if facts.shape != FunctionShape::Plain
+        if facts.shape() != FunctionShape::Plain
             || count < facts.required as usize
             || count > facts.parameters as usize
             || self.stack.depth() >= self.frame_limit
@@ -213,7 +213,7 @@ impl Machine<'_> {
         if below.len() < self.stop || self.stack.prepares_for(frame) || facts.local().is_none() {
             return Step::Slow;
         }
-        let accepts = facts.return_mask.unwrap_or(crate::types::ANY_KIND);
+        let accepts = facts.return_mask().unwrap_or(crate::types::ANY_KIND);
         let returned = self.hand_back::<GUARDED>(frame, source, accepts);
         match returned {
             Some(ip) => Step::Switched(ip),
@@ -287,7 +287,7 @@ impl Machine<'_> {
         frame: Frame,
         source: Option<Reg>,
     ) -> Step {
-        let mask = self.code.facts(frame.function).return_mask;
+        let mask = self.code.facts(frame.function).return_mask();
         if let Some(register) = source
             && let Some(value) = self.registers.value_at(frame.base() + register.index())
             && !value.is_reference()
@@ -305,7 +305,7 @@ impl Machine<'_> {
     /// `$this`, or a static method's called class.
     fn returns_declared_class(&self, frame: Frame, value: &Value) -> bool {
         if !value.is_object() {
-            let mask = self.code.facts(frame.function).return_mask;
+            let mask = self.code.facts(frame.function).return_mask();
             return mask.is_some_and(|mask| self.accepts_callable(mask, value));
         }
         let called = if frame.kind() == CallKind::Method {
@@ -373,7 +373,7 @@ impl Machine<'_> {
                         return Step::Slow;
                     };
                     if facts
-                        .return_mask
+                        .return_mask()
                         .is_some_and(|mask| !return_fits(mask, &result))
                     {
                         return Step::Slow;
@@ -386,7 +386,7 @@ impl Machine<'_> {
             },
             None => &Value::Null,
         };
-        if let Some(mask) = facts.return_mask
+        if let Some(mask) = facts.return_mask()
             && !return_fits(mask, value)
             && !self.returns_declared_class(frame, value)
         {
@@ -572,7 +572,7 @@ impl Machine<'_> {
             None => &Value::Null,
         };
         if kind != CallKind::Constructor
-            && let Some(mask) = facts.return_mask
+            && let Some(mask) = facts.return_mask()
             && !return_fits(mask, value)
             && !function
                 .return_type
@@ -612,7 +612,7 @@ impl Machine<'_> {
         if self
             .code
             .facts(frame.function)
-            .return_mask
+            .return_mask()
             .is_some_and(|mask| !return_fits(mask, value))
         {
             return Step::Slow;
@@ -1040,7 +1040,7 @@ impl Machine<'_> {
         if call.flags != CallFlags::default()
             || sent < facts.required as usize
             || sent > facts.parameters as usize
-            || facts.shape != FunctionShape::Plain
+            || facts.shape() != FunctionShape::Plain
             || self.stack.depth() >= self.frame_limit
         {
             return self.enter_wide(position, destination, call, function);

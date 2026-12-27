@@ -710,12 +710,12 @@ pub(crate) fn resolve_method_site_fast(
                         && !shadowed_by_private_fast(scope, key, packed, classes) =>
                 {
                     let callee_facts = code.facts(callee_fn);
-                    if callee_facts.shape == FunctionShape::Plain
+                    if callee_facts.shape() == FunctionShape::Plain
                         && callee_facts.parameters <= u16::from(u8::MAX)
                         && callee_facts.required <= u16::from(u8::MAX)
                     {
-                        let untyped_ret = callee_facts.return_mask.is_none();
-                        let return_mask = callee_facts.return_mask.unwrap_or(TypeMask(0));
+                        let untyped_ret = callee_facts.return_mask().is_none();
+                        let return_mask = callee_facts.return_mask().unwrap_or(TypeMask(0));
                         let leaf_ret_flag = if untyped_ret {
                             SiteOutcome::LEAF_UNTYPED_RETURN
                         } else {
@@ -1504,9 +1504,11 @@ pub(crate) fn resolve_static_call(
     let callee = code.facts(cached.function);
     let declaring = callee.class();
     // A body that is only a number or null cannot ask for the called class.
-    let returns = callee.return_mask;
+    let returns = callee.return_mask();
     let leaf = match callee.leaf {
-        _ if arguments != 0 || callee.shape != FunctionShape::Plain || callee.required != 0 => None,
+        _ if arguments != 0 || callee.shape() != FunctionShape::Plain || callee.required != 0 => {
+            None
+        }
         FunctionLeaf::ReturnInt(value)
             if returns.is_none_or(|mask| mask.intersects(TypeMask::INT)) =>
         {
@@ -1849,7 +1851,7 @@ pub(crate) fn new_obj0_fast<'a, const DUE: bool>(
                 return NewResult::Bail;
             }
             let ctor_facts = code.facts(ctor_fn);
-            if ctor_facts.shape != FunctionShape::Plain || ctor_facts.required != 0 {
+            if ctor_facts.shape() != FunctionShape::Plain || ctor_facts.required != 0 {
                 return NewResult::Bail;
             }
             let callee = match fast_table.get(ctor_fn.index()) {

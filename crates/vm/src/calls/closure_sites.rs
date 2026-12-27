@@ -251,7 +251,7 @@ impl Machine<'_> {
         let count = arguments.len();
         let function = entry.function;
         let facts = self.code.facts(function);
-        if facts.shape != FunctionShape::Plain
+        if facts.shape() != FunctionShape::Plain
             || !facts.takes_values_only()
             || count < usize::from(facts.required)
             || count > usize::from(facts.parameters)

@@ -699,13 +699,13 @@ impl LeafLiteral {
     #[inline(never)]
     pub(crate) fn of(facts: &FunctionFacts, constants: &[Value]) -> Option<LeafLiteral> {
         use phera_bytecode::TypeMask;
-        if facts.shape != phera_bytecode::FunctionShape::Plain || facts.parameters != 0 {
+        if facts.shape() != phera_bytecode::FunctionShape::Plain || facts.parameters != 0 {
             return None;
         }
         let literal = match facts.leaf {
             FunctionLeaf::ReturnNull => {
                 return facts
-                    .return_mask
+                    .return_mask()
                     .is_none_or(|mask| mask.intersects(TypeMask::VOID))
                     .then_some(LeafLiteral(Self::NULL));
             }
@@ -721,7 +721,7 @@ impl LeafLiteral {
         // The return type takes the value as it is (`Return` would not
         // convert it); `void` takes no literal but `null`.
         facts
-            .return_mask
+            .return_mask()
             .is_none_or(|mask| {
                 mask.intersects(crate::types::own_type(&value))
                     || (mask.intersects(TypeMask::VOID) && value.is_null())

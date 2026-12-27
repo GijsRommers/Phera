@@ -222,7 +222,7 @@ pub(super) fn may_return_this(
     function: FunctionIndex,
     class: &Class,
 ) -> bool {
-    let Some(mask) = code.facts(function).return_mask else {
+    let Some(mask) = code.facts(function).return_mask() else {
         return true;
     };
     mask.intersects(TypeMask::OBJECT)
@@ -270,7 +270,7 @@ pub(crate) fn property(
         return None;
     };
     code.facts(function)
-        .return_mask
+        .return_mask()
         .is_none_or(|mask| mask.intersects(crate::types::own_type(&value)))
         .then_some(value)
 }

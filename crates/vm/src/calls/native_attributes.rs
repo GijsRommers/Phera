@@ -151,7 +151,7 @@ impl Vm {
             && !class.is_throwable
             && class.hooks.is_none()
             && constructor.visibility == Visibility::Public
-            && self.code.facts(function).shape == FunctionShape::Plain
+            && self.code.facts(function).shape() == FunctionShape::Plain
             && by_value_code(&self.code, function);
         plain.then(|| (class.clone(), constructor.clone(), function))
     }
