@@ -145,6 +145,14 @@ impl Vm {
     }
 }
 
+/// Whether setting the columns of a row can call `__set()` or a hook.
+pub(crate) fn runs_code(class: &Class) -> bool {
+    class
+        .property_facts
+        .get_or_init(|| PropertyFacts::of(class))
+        .has_any(PropertyFacts::MAGIC_SET.with(PropertyFacts::HOOKS))
+}
+
 fn is_virtual(property: &PropertyDefault) -> bool {
     let hooks = property.hooks.as_ref();
     hooks.is_some_and(|hooks| hooks.hooks.is_virtual)

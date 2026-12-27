@@ -888,6 +888,13 @@ pub trait Context: NativeEnv {
         Box::pin(std::future::ready(Ok(())))
     }
 
+    /// The class of this name, if a row becomes an object of it at once: it is
+    /// loaded, it can be instantiated, and it has no constructor, `__set()` or
+    /// property hook that would run.
+    fn plain_row_class(&self, _name: &str) -> Option<Rc<dyn phera_value::ClassHandle>> {
+        None
+    }
+
     /// Whether [`Context::call_hydration_constructor`] has something to call.
     fn has_constructor(&self, _object: &Object) -> bool {
         true
