@@ -98,7 +98,6 @@ impl RowClass {
                 offset + 2
             )));
         }
-        context.ensure_instantiable(class.name())?;
         let argument = args::value(arguments, offset + 2);
         let ctor_arguments = match &*argument.deref() {
             Value::Null => None,
@@ -111,6 +110,13 @@ impl RowClass {
                 )));
             }
         };
+        if refuses(context, class.name(), ctor_arguments.as_deref()) {
+            return Err(NativeError::value_error(format!(
+                "{function}(): Argument #{} must be empty when class provided in argument #{} ($class) does not have a constructor",
+                offset + 3,
+                offset + 2
+            )));
+        }
         Ok(Some(Self {
             name: class.name().into(),
             arguments: ctor_arguments,
@@ -126,26 +132,19 @@ impl RowClass {
         let name = args::string(arguments, 0)
             .map_or_else(|| "stdClass".into(), |name| name.to_string_lossy());
         let Some(class) = context.lookup_class(&name).await? else {
+            // PHP prints the name as a C string.
+            let name = name.split('\0').next().unwrap_or_default();
             return Err(NativeError::type_error(format!(
                 "PDOStatement::fetchObject(): Argument #1 ($class) must be a valid class name, {name} given"
             )));
         };
         let caller = Caller::new(Some("PDOStatement->fetchObject"), this, arguments);
         let arguments = args::array(arguments, 1).cloned();
-        if arguments
-            .as_ref()
-            .is_some_and(|arguments| !arguments.is_empty())
-            && let Some(reflection) = context.reflection()
-            && !reflection
-                .reflect_members(ClassSelector::Name(class.name()), MemberKind::Method)
-                .iter()
-                .any(|member| member.name.eq_ignore_ascii_case("__construct"))
-        {
+        if refuses(context, class.name(), arguments.as_deref()) {
             return Err(NativeError::value_error(
                 "PDOStatement::fetchObject(): Argument #2 ($constructorArgs) must be empty when class provided in argument #1 ($class) does not have a constructor",
             ));
         }
-        context.ensure_instantiable(class.name())?;
         let class = Self {
             name: class.name().into(),
             arguments,
@@ -161,6 +160,21 @@ impl RowClass {
             self.order = HydrationOrder::of(mode);
         }
         self
+    }
+
+    /// A class of [`Context::plain_row_class`].
+    pub fn plain(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            arguments: None,
+            order: HydrationOrder::PropertiesFirst,
+        }
+    }
+
+    /// [`Self::next`] for a class made with [`Self::plain`].
+    pub fn next_at_once(&self, context: &mut dyn Context, this: &Rc<Object>) -> NativeResult {
+        let object = self.start(context, &mut Vec::new(), Some(this))?;
+        Ok(object.map_or(Value::Bool(false), Value::Object))
     }
 
     pub async fn next(&self, context: &mut dyn Context, caller: Caller<'_>) -> NativeResult {
@@ -284,6 +298,17 @@ impl RowClass {
         }
         Ok(())
     }
+}
+
+/// Whether there are arguments for a constructor that the class does not have.
+fn refuses(context: &mut dyn Context, class: &str, arguments: Option<&PhpArray>) -> bool {
+    arguments.is_some_and(|arguments| !arguments.is_empty())
+        && context.reflection().is_some_and(|reflection| {
+            !reflection
+                .reflect_members(ClassSelector::Name(class), MemberKind::Method)
+                .iter()
+                .any(|member| member.name.eq_ignore_ascii_case("__construct"))
+        })
 }
 
 /// The call that makes the objects, which backtraces of their constructors,

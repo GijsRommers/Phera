@@ -7,7 +7,9 @@ use crate::fetch_class::Caller;
 use crate::statement::{Statement, state};
 use crate::stream_fetch::Reader;
 use phera_extension_api::Flag;
-use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value};
+use phera_extension_api::{
+    Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value,
+};
 use phera_sqlite::{Batch, Progress};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -40,17 +42,16 @@ async fn fill(
         let mut batch = Batch::default();
         let started = handle.start(handle.values(), &mut batch).await;
         let started = match started {
-            Ok(_) => finish(
-                context,
-                &state,
-                &handle,
-                started,
-                batch,
-                "PDOStatement::fetch",
-            )?,
-            Err(error) => reader.fail(context, &state, crate::drivers::sqlite::error(error))?,
+            Ok(_) => finish(context, &state, &handle, started, batch, reader.method())?,
+            Err(error) => {
+                return reader.fail(context, &state, crate::drivers::sqlite::error(error));
+            }
         };
-        if !all || matches!(started, Value::Boolean(Flag::False)) {
+        let failed = matches!(started, Value::Boolean(Flag::False));
+        if all && failed {
+            return Ok(Value::from(PhpArray::new()));
+        }
+        if !all {
             return Ok(started);
         }
     }
@@ -97,6 +98,12 @@ pub fn keep(
     let progress = match read {
         Ok(progress) => progress,
         Err(error) => {
+            if all {
+                let mut statement = state.borrow_mut();
+                take_rows(&mut statement);
+                statement.rows.values.clear();
+                statement.cursor = 0;
+            }
             return Err(reader.fail(context, state, crate::drivers::sqlite::error(error)));
         }
     };
@@ -114,7 +121,13 @@ pub fn fetch<'a>(
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
         if matches!(
-            fill(context, this.as_ref(), false, Reader::Method).await?,
+            fill(
+                context,
+                this.as_ref(),
+                false,
+                Reader::Method("PDOStatement::fetch")
+            )
+            .await?,
             Value::Boolean(Flag::False)
         ) {
             return Ok(Value::Bool(false));
@@ -182,7 +195,13 @@ pub fn column<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
-        fill(context, this.as_ref(), false, Reader::Method).await?;
+        fill(
+            context,
+            this.as_ref(),
+            false,
+            Reader::Method("PDOStatement::fetchColumn"),
+        )
+        .await?;
         crate::fetch::column(context, this.as_ref(), &args)
     })
 }
@@ -194,7 +213,13 @@ pub fn object<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
-        fill(context, this.as_ref(), false, Reader::Method).await?;
+        fill(
+            context,
+            this.as_ref(),
+            false,
+            Reader::Method("PDOStatement::fetchObject"),
+        )
+        .await?;
         crate::fetch_class::RowClass::object(context, this.as_ref(), &args).await
     })
 }
@@ -206,7 +231,10 @@ pub fn all<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         state(this.as_ref())?.borrow_mut().forget_error();
-        fill(context, this.as_ref(), true, Reader::Method).await?;
+        let read = fill(context, this.as_ref(), true, Reader::All).await?;
+        if matches!(read, Value::Array(_)) {
+            return Ok(read);
+        }
         let caller = Caller::new(Some("PDOStatement->fetchAll"), this.as_ref(), &args);
         if let Some(class) =
             crate::fetch_class::RowClass::configured(context, &args, 0, "PDOStatement::fetchAll")
