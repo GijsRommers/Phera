@@ -9,7 +9,8 @@
 //! - the constant is public and not deprecated;
 //! - the class is not an enum;
 //! - its value is known: a native constant's, a literal's
-//!   (`const LIMIT = 10;`), or one this request has already evaluated.
+//!   (`const LIMIT = 10;`), one that is the same for every request (see
+//!   `crate::classes::shared_values`), or one this request evaluated.
 //!
 //! Then the value is read through borrows and stored. Every other case
 //! (the first read, which evaluates the initializer; a protected or private
@@ -229,6 +230,7 @@ impl Machine<'_> {
         let reader = ConstantReader {
             classes: self.classes,
             states: self.class_states,
+            constants: self.constants,
             cases: self.enum_cases,
         };
         reader.read(scope, linked, key)
@@ -239,6 +241,7 @@ impl Machine<'_> {
 pub(crate) struct ConstantReader<'a> {
     pub(crate) classes: &'a crate::classes::ClassTable,
     pub(crate) states: &'a crate::classes::class_state::ClassStates,
+    pub(crate) constants: &'a crate::constant_table::ConstantTable,
     pub(crate) cases: &'a crate::classes::enums::EnumCases,
 }
 
@@ -268,10 +271,15 @@ impl ConstantReader<'_> {
             },
             _ if self.cases.needs_backing(linked) => None,
             ConstantInitializer::Value(value) => Some(value.clone()),
-            ConstantInitializer::Compiled { slot, .. } => match self.states.constant(*slot) {
-                ConstantState::Ready(value) => Some(value.clone()),
-                _ => None,
-            },
+            ConstantInitializer::Compiled { slot, shared, .. } => {
+                match shared.get(self.classes, self.constants) {
+                    Some(value) => Some(value.clone()),
+                    None => match self.states.constant(*slot) {
+                        ConstantState::Ready(value) => Some(value.clone()),
+                        _ => None,
+                    },
+                }
+            }
             ConstantInitializer::EnumCase { slot: None, .. } => None,
         }
     }

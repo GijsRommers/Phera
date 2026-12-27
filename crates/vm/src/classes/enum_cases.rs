@@ -14,6 +14,7 @@
 //! together when all of them exist and their backing values were found to
 //! be distinct, so a read before that still runs the check.
 
+use crate::classes::shared_values::Evaluated;
 use std::rc::Rc;
 
 use foldhash::{HashMap, HashMapExt, HashSet};
@@ -81,10 +82,14 @@ impl Vm {
             .get(&class.index)
             .and_then(|cases| cases.get(&name))
         {
-            return Ok(Progress::Done(Value::Object(object.clone())));
+            return Ok(Progress::Done(Evaluated::of_request(Value::Object(
+                object.clone(),
+            ))));
         }
         let Some(function) = initializer else {
-            return Ok(Progress::Done(self.finish_enum_case(class, name, None)));
+            return Ok(Progress::Done(Evaluated::of_request(
+                self.finish_enum_case(class, name, None),
+            )));
         };
         if !self
             .enum_cases
@@ -178,7 +183,7 @@ impl Vm {
 
     pub(crate) fn start_enum_backing(&mut self, class: Rc<Class>) -> Result<Progress, NativeError> {
         if !self.needs_enum_backing(&class) {
-            return Ok(Progress::Done(Value::Null));
+            return Ok(Progress::Done(Evaluated::of_request(Value::Null)));
         }
         let info = class
             .enum_info
@@ -233,7 +238,7 @@ impl Vm {
         self.enum_cases
             .backed
             .insert(builder.class.index, builder.table);
-        Ok(Progress::Done(Value::Null))
+        Ok(Progress::Done(Evaluated::of_request(Value::Null)))
     }
 
     pub(crate) fn cancel_enum_backing(&mut self, class: &Class) {

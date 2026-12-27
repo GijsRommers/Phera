@@ -32,6 +32,7 @@ impl Vm {
                     Some(object) => object,
                     None => {
                         self.run_initializer(InitializerTask::Case(case_lookup(class, case)?))?
+                            .value
                     }
                 };
                 result.push(object)?;

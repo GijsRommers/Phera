@@ -30,6 +30,7 @@ pub(crate) mod property_hooks;
 mod property_names;
 pub(crate) mod property_table;
 mod protocol_methods;
+pub(crate) mod shared_values;
 mod signatures;
 mod static_calls;
 mod static_known;

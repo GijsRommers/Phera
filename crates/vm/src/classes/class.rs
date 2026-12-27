@@ -86,6 +86,23 @@ pub(crate) struct Class {
     pub(crate) declaration: Option<(crate::code_table::FunctionIndex, phera_bytecode::ClassId)>,
 }
 
+/// `public $limit = self::LIMIT * 2;`: the expression, and its value when
+/// that is the same for every request. Child classes share both.
+#[derive(Clone)]
+pub(crate) struct PropertyInitializer {
+    pub(crate) function: crate::code_table::FunctionIndex,
+    pub(crate) shared: Rc<super::shared_values::SharedValue>,
+}
+
+impl PropertyInitializer {
+    pub(crate) fn new(function: crate::code_table::FunctionIndex) -> Self {
+        Self {
+            function,
+            shared: Rc::default(),
+        }
+    }
+}
+
 /// Defaults retain their mangled keys so private ancestors do not collide.
 #[derive(Clone)]
 pub(crate) struct PropertyDefault {
@@ -100,7 +117,7 @@ pub(crate) struct PropertyDefault {
     pub(crate) declaring: String,
     pub(crate) visibility: Visibility,
     pub(crate) initialized: bool,
-    pub(crate) initializer: Option<crate::code_table::FunctionIndex>,
+    pub(crate) initializer: Option<PropertyInitializer>,
     pub(crate) ty: Option<phera_bytecode::Type>,
     pub(crate) is_readonly: bool,
     pub(crate) hooks: Option<Rc<super::property_hooks::LinkedPropertyHooks>>,
@@ -285,6 +302,8 @@ pub(crate) enum ConstantInitializer {
         function: crate::code_table::FunctionIndex,
         /// Where the request keeps the evaluated value.
         slot: super::class_state::ConstantSlot,
+        /// The value, when it is the same for every request.
+        shared: super::shared_values::SharedValue,
     },
     Value(Value),
     EnumCase {

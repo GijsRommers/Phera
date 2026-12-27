@@ -4,12 +4,15 @@
 use std::rc::Rc;
 
 use phera_bytecode::Reg;
-use phera_extension_api::{NativeError, NativeResult};
-use phera_value::Value;
+use phera_extension_api::NativeError;
 
 use crate::{
     Vm,
-    classes::{Class, LinkedConstant, enum_cases::BackingBuilder},
+    classes::{
+        Class, LinkedConstant,
+        enum_cases::BackingBuilder,
+        shared_values::{Evaluated, Sources, read_into},
+    },
     code_table::FunctionIndex,
     initializers::{InitializerFrame, InitializerStep},
 };
@@ -37,20 +40,24 @@ pub(crate) struct CaseLookup {
 
 pub(crate) enum Continuation {
     Expression(Box<InitializerFrame>, Reg),
-    Constant(Rc<LinkedConstant>, String),
+    /// With what a reader of the constant depends on besides its value.
+    Constant(Rc<LinkedConstant>, String, Option<Sources>),
     Case(Rc<Class>, String),
     Backing(BackingBuilder),
     AfterValidation(ConstantLookup, Option<String>),
 }
 
 pub(crate) enum Progress {
-    Done(Value),
+    Done(Evaluated),
     Next(InitializerTask),
     Await(InitializerTask, Continuation),
 }
 
 impl Vm {
-    pub(crate) fn run_initializer(&mut self, task: InitializerTask) -> NativeResult {
+    pub(crate) fn run_initializer(
+        &mut self,
+        task: InitializerTask,
+    ) -> Result<Evaluated, NativeError> {
         use Progress::{Await, Done, Next};
 
         let previous = self.initializer_scope.clone();
@@ -74,7 +81,7 @@ impl Vm {
         if result.is_err() {
             for continuation in pending.into_iter().rev() {
                 match continuation {
-                    Continuation::Constant(constant, _) => {
+                    Continuation::Constant(constant, ..) => {
                         self.cancel_class_constant(&constant);
                     }
                     Continuation::Case(class, name) => {
@@ -106,22 +113,22 @@ impl Vm {
     fn resume_initializer(
         &mut self,
         continuation: Continuation,
-        value: Value,
+        evaluated: Evaluated,
     ) -> Result<Progress, NativeError> {
         match continuation {
             Continuation::Expression(mut frame, destination) => {
-                frame.store(destination, value);
+                read_into(&mut frame.sources, evaluated.sources.as_ref(), &frame.scope);
+                frame.store(destination, evaluated.value);
                 self.resume_expression(*frame)
             }
-            Continuation::Constant(constant, name) => self
-                .finish_class_constant(&constant, &name, value)
+            Continuation::Constant(constant, name, class_sources) => self
+                .finish_class_constant(&constant, &name, class_sources, evaluated)
                 .map(Progress::Done),
-            Continuation::Case(class, name) => Ok(Progress::Done(self.finish_enum_case(
-                class,
-                name,
-                Some(value),
-            ))),
-            Continuation::Backing(builder) => self.resume_enum_backing(builder, value),
+            Continuation::Case(class, name) => {
+                let case = self.finish_enum_case(class, name, Some(evaluated.value));
+                Ok(Progress::Done(Evaluated::of_request(case)))
+            }
+            Continuation::Backing(builder) => self.resume_enum_backing(builder, evaluated.value),
             Continuation::AfterValidation(lookup, scope) => {
                 self.initializer_scope = scope;
                 self.start_class_constant(lookup)
@@ -132,7 +139,10 @@ impl Vm {
     fn resume_expression(&mut self, mut frame: InitializerFrame) -> Result<Progress, NativeError> {
         self.initializer_scope = Some(frame.scope.clone());
         match self.advance_initializer(&mut frame)? {
-            InitializerStep::Done(value) => Ok(Progress::Done(value)),
+            InitializerStep::Done(value) => Ok(Progress::Done(Evaluated {
+                value,
+                sources: frame.sources,
+            })),
             InitializerStep::Read(lookup, destination) => Ok(Progress::Await(
                 InitializerTask::Constant(lookup),
                 Continuation::Expression(Box::new(frame), destination),

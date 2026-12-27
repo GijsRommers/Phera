@@ -458,6 +458,16 @@ impl ClassTable {
             }))
     }
 
+    /// Whether this request has declared the very class `class`, whose number
+    /// is `index`. Another request may have given the number to another one.
+    pub(crate) fn declares(&self, index: ClassIndex, class: &Weak<Class>) -> bool {
+        let declared = index
+            .0
+            .checked_sub(self.native_count())
+            .and_then(|position| self.local.get(position as usize)?.as_ref());
+        declared.is_some_and(|declared| std::ptr::eq(Rc::as_ptr(declared), class.as_ptr()))
+    }
+
     /// The class with number `index`.
     #[inline]
     pub(crate) fn class(&self, index: ClassIndex) -> &Rc<Class> {
