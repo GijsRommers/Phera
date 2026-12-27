@@ -396,7 +396,7 @@ impl Machine<'_> {
         let slots = &mut self.registers.tail_mut(position.frame.base());
         match crate::iteration::snapshot_step(value, end, state, slots, &mut ip) {
             true => Step::Done(ip),
-            false => Step::Slow,
+            false => self.next_live(position, iter, (None, value), end),
         }
     }
 

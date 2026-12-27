@@ -26,32 +26,35 @@ impl Vm {
         iterator: IterId,
         element: Value,
     ) -> Result<bool, NativeError> {
-        let state =
-            match element {
-                Value::Object(object) => {
-                    if object.class.is_traversable() {
-                        return Ok(false);
-                    }
-                    if let Some(class) = self.hooked_property_class(&object) {
-                        self.start_hooked_property_iteration(
-                            iterator,
-                            object,
-                            class,
-                            crate::access_mode::Binding::ByValue,
-                        );
-                        return Ok(true);
-                    }
-                    IteratorState::over_array(std::rc::Rc::new(self.visible_properties(
+        let state = match element {
+            Value::Object(object) => {
+                if object.class.is_traversable() {
+                    return Ok(false);
+                }
+                if let Some(class) = self.hooked_property_class(&object) {
+                    self.start_hooked_property_iteration(
+                        iterator,
+                        object,
+                        class,
+                        crate::access_mode::Binding::ByValue,
+                    );
+                    return Ok(true);
+                }
+                match self.object_walk(&object) {
+                    Some(state) => state,
+                    // The class supplies the properties itself.
+                    None => IteratorState::over_array(std::rc::Rc::new(self.visible_properties(
                         &object,
                         phera_extension_api::PropertyPurpose::Foreach,
-                    )?))
+                    )?)),
                 }
-                Value::Array(array) => IteratorState::over_array(array),
-                element => {
-                    self.warn_not_iterable(&element);
-                    IteratorState::over(Walked::Nothing)
-                }
-            };
+            }
+            Value::Array(array) => IteratorState::over_array(array),
+            element => {
+                self.warn_not_iterable(&element);
+                IteratorState::over(Walked::Nothing)
+            }
+        };
         self.keep_iterator(iterator, state);
         Ok(true)
     }
@@ -116,6 +119,11 @@ impl Vm {
             Walked::Traversal { .. } | Walked::Iterator(_) | Walked::Hooks(_) => {
                 self.keep_iterator(iterator, state);
                 return Ok(false);
+            }
+            Walked::Object { .. } => {
+                self.next_object_value(&mut state, key, value, end)?;
+                self.keep_iterator(iterator, state);
+                return Ok(true);
             }
             Walked::Array { .. } | Walked::Nothing => {
                 self.next_snapshot(&mut state, key, value, end)?;
@@ -482,7 +490,7 @@ fn put(slots: &mut crate::calls::registers::Tail<'_>, register: Reg, value: Valu
 
 /// The value a by-value round gets from an element.
 #[inline(always)]
-fn element_value(element: &Value) -> Value {
+pub(crate) fn element_value(element: &Value) -> Value {
     match element {
         Value::Reference(cell) => crate::fast::duplicate(&cell.borrow()),
         element => crate::fast::duplicate(element),

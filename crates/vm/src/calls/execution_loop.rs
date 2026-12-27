@@ -36,6 +36,7 @@ use crate::fast::{
     ScalarStep, any_index_step, array_index_step, assign_literal, quiet_index_step, scalar_step,
 };
 use crate::function_facts::FastState;
+use crate::object_iteration::property_step;
 use crate::unit_caches::{PropSite, SiteRecord};
 
 /// How many loop rounds or calls a script may run before it lets other tasks
@@ -2083,11 +2084,22 @@ impl<'a> Machine<'a> {
             if state.walks_generator() {
                 return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
             }
-            if matches!(state.walked, Walked::Iterator(_)) {
-                return self.next_iterated::<GUARDED>(position, iterator, (None, value), end);
-            }
-            if matches!(state.walked, Walked::Reference { .. }) {
-                return self.next_reference(position, iterator, (None, value), end);
+            match state.walked {
+                Walked::Object { .. } => {
+                    let slots = &mut self.registers.tail_mut(position.frame.base());
+                    let next = (position.ip, end);
+                    return match property_step(state, (None, value), slots, next, None) {
+                        Some(ip) => Step::Done(ip),
+                        None => self.next_property(position, iterator, (None, value), end),
+                    };
+                }
+                Walked::Reference { .. } => {
+                    return self.next_reference(position, iterator, (None, value), end);
+                }
+                Walked::Iterator(_) => {
+                    return self.next_iterated::<GUARDED>(position, iterator, (None, value), end);
+                }
+                _ => {}
             }
         }
         let mut ip = position.ip;
@@ -2185,8 +2197,22 @@ impl<'a> Machine<'a> {
         if state.walks_generator() {
             return self.next_generated::<GUARDED>(position, iter, (Some(key), value), end);
         }
-        if matches!(state.walked, Walked::Iterator(_)) {
-            return self.next_iterated::<GUARDED>(position, iter, (Some(key), value), end);
+        match state.walked {
+            Walked::Object { .. } => {
+                let slots = &mut self.registers.tail_mut(position.frame.base());
+                let next = (position.ip, end);
+                return match property_step(state, (Some(key), value), slots, next, None) {
+                    Some(ip) => Step::Done(ip),
+                    None => self.next_property(position, iter, (Some(key), value), end),
+                };
+            }
+            Walked::Reference { .. } => {
+                return self.next_reference(position, iter, (Some(key), value), end);
+            }
+            Walked::Iterator(_) => {
+                return self.next_iterated::<GUARDED>(position, iter, (Some(key), value), end);
+            }
+            _ => {}
         }
         let slots = &mut self.registers.tail_mut(position.frame.base());
         match crate::iteration::keyed_native_step((key, value), state, slots) {

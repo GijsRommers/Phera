@@ -298,8 +298,11 @@ impl Machine<'_> {
             Instruction::SendSpread { src } => self.send_array_spread(position, src),
             Instruction::IterStart { iter, src, .. } => {
                 match self.start_array_iteration::<GUARDED>(position, iter, src, true) {
-                    Step::Slow => match self.start_generated(position, iter, src) {
-                        Step::Slow => self.start_iterated(position, iter, src),
+                    Step::Slow => match self.start_object_iteration(position, iter, src) {
+                        Step::Slow => match self.start_generated(position, iter, src) {
+                            Step::Slow => self.start_iterated(position, iter, src),
+                            done => done,
+                        },
                         done => done,
                     },
                     done => done,

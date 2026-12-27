@@ -228,6 +228,10 @@ impl crate::snapshot::ForkCopy for Iterators {
                         subject: *subject,
                         walk: fork.live_walk(walk),
                     },
+                    Walked::Object { walk, visible } => Walked::Object {
+                        walk: walk.fork(fork),
+                        visible: *visible,
+                    },
                     Walked::Nothing => Walked::Nothing,
                     Walked::Traversal { .. } | Walked::Iterator(_) | Walked::Hooks(_) => {
                         fork.refuse_state(

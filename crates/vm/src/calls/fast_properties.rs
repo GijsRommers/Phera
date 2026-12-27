@@ -138,7 +138,7 @@ pub(super) fn assign_through_site<const GUARDED: bool>(
 impl Machine<'_> {
     /// Class scope index of the running frame without building a `WindowContext`.
     #[inline(always)]
-    pub(super) fn caller_scope_index(&self, position: Position) -> Option<ClassIndex> {
+    pub(crate) fn caller_scope_index(&self, position: Position) -> Option<ClassIndex> {
         match position.frame.kind() {
             CallKind::Function => None,
             CallKind::Method | CallKind::Constructor => {
