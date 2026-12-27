@@ -18,6 +18,7 @@ use smallvec::SmallVec;
 use crate::calls::execution_loop::match_keyed_add_loop_fn;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast_tier::foreach;
+use crate::fast_tier::named_calls::{self, BoundNames, NamedCall};
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
     CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, StaticCall, TAG_BOOL, TAG_CONST,
@@ -44,15 +45,52 @@ pub(crate) fn classify_fast_candidate(
 ) -> crate::function_facts::FastCandidate {
     use crate::function_facts::FastCandidate;
 
-    match classify(function, self_local, false) {
-        FastCandidate::None
-            if foreach_registers(function) > 0
-                && classify(function, self_local, true) != FastCandidate::None =>
-        {
-            FastCandidate::Late
+    match classify(function, self_local, Extras::NONE) {
+        FastCandidate::None if may_run_late(function) => {
+            match classify(function, self_local, Extras::ANY) {
+                FastCandidate::None => FastCandidate::None,
+                _ => FastCandidate::Late,
+            }
         }
         found => found,
     }
+}
+
+/// Whether `function` has a loop, and one of the [`Extras`].
+fn may_run_late(function: &Function) -> bool {
+    let instructions = &function.instructions;
+    let loops = |(ip, &inst): (usize, &I)| jump_target(inst).is_some_and(|to| to.index() <= ip);
+    let calls = |inst: &I| matches!(inst, I::InitCall { .. });
+    (foreach_registers(function) > 0 || instructions.iter().any(calls))
+        && instructions.iter().enumerate().any(loops)
+}
+
+/// What Tier 2 runs of a function besides its ordinary instructions. None of
+/// it is a reason to start the function there.
+#[derive(Clone, Copy)]
+struct Extras<'a> {
+    foreach: bool,
+    calls: CallsByName<'a>,
+}
+
+/// The calls by name that Tier 2 makes.
+#[derive(Clone, Copy)]
+enum CallsByName<'a> {
+    None,
+    /// Any whose arguments it can work out: the functions are not known yet.
+    Any,
+    Bound(&'a [NamedCall]),
+}
+
+impl Extras<'_> {
+    const NONE: Self = Self {
+        foreach: false,
+        calls: CallsByName::None,
+    };
+    const ANY: Self = Self {
+        foreach: true,
+        calls: CallsByName::Any,
+    };
 }
 
 /// How many registers the `foreach` loops of `function` take above its own in
@@ -65,11 +103,11 @@ fn foreach_registers(function: &Function) -> usize {
     }
 }
 
-/// [`classify_fast_candidate`], with or without what Tier 2 runs of `foreach`.
+/// [`classify_fast_candidate`], if Tier 2 also ran `extras`.
 fn classify(
     function: &Function,
     self_local: Option<u32>,
-    foreach: bool,
+    extras: Extras<'_>,
 ) -> crate::function_facts::FastCandidate {
     use crate::function_facts::FastCandidate;
 
@@ -92,7 +130,7 @@ fn classify(
     for (ip, &inst) in insts.iter().enumerate() {
         if let Some(target) = jump_target(inst) {
             let start = target.index();
-            if start <= ip && range_is_supported((function, foreach), insts, start, ip + 1) {
+            if start <= ip && range_is_supported((function, extras), insts, start, ip + 1) {
                 has_clean_loop = true;
                 for slot in &mut clean_loop_ip[start..=ip] {
                     *slot = true;
@@ -102,7 +140,7 @@ fn classify(
     }
 
     if has_clean_loop {
-        if range_is_supported((function, foreach), insts, 0, n) {
+        if range_is_supported((function, extras), insts, 0, n) {
             return FastCandidate::All;
         }
         // Mark loops that contain an unsupported op and NO inner clean loop
@@ -113,7 +151,7 @@ fn classify(
             if let Some(target) = jump_target(inst) {
                 let start = target.index();
                 if start <= ip
-                    && !range_is_supported((function, foreach), insts, start, ip + 1)
+                    && !range_is_supported((function, extras), insts, start, ip + 1)
                     && !clean_loop_ip[start..=ip].iter().any(|&c| c)
                 {
                     for slot in &mut in_dirty_only_loop[start..=ip] {
@@ -131,7 +169,7 @@ fn classify(
                 if safe[i] || in_dirty_only_loop[i] {
                     continue;
                 }
-                let Some(next_i) = supported_span((function, foreach), insts, i, n) else {
+                let Some(next_i) = supported_span((function, extras), insts, i, n) else {
                     continue;
                 };
                 let can_enter = if next_i > i + 1 {
@@ -181,7 +219,7 @@ fn classify(
                 break;
             }
         }
-        if calls_self && range_is_supported((function, foreach), insts, 0, n) {
+        if calls_self && range_is_supported((function, extras), insts, 0, n) {
             return FastCandidate::All;
         }
     }
@@ -251,9 +289,9 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
     None
 }
 
-/// The end of the static call, or the call of a value, that starts at `start`,
-/// if its arguments can be worked out more than once: the interpreter starts
-/// at the `InitStaticCall` again when Tier 2 cannot finish the call.
+/// The end of the static call, or the call by name or of a value, that starts
+/// at `start`, if its arguments can be worked out more than once: the interpreter starts
+/// at the first instruction again when Tier 2 cannot finish the call.
 ///
 /// ```php
 /// $sum += Point::scale($x * 2, $y);  // yes
@@ -289,6 +327,13 @@ fn match_static_call(
                 arguments: CallbackArguments::Positional,
                 ..
             } => sent += 1,
+            I::NameArgument { .. } if matches!(insts[start], I::InitCall { .. }) => {}
+            I::SendPath { path }
+                if matches!(insts[start], I::InitCall { .. })
+                    && lower_sent_path(function, 0, path).is_some() =>
+            {
+                sent += 1
+            }
             I::SendTake { src, .. } if written(insts, start + 1..k, src) => sent += 1,
             I::Clear { reg } if written(insts, start + 1..k, reg) => {}
             _ if repeatable_result(function, inst)
@@ -343,7 +388,7 @@ fn called_value(init: I) -> Option<Reg> {
 }
 
 /// Whether one of the instructions in `range` writes `reg`.
-fn written(insts: &[I], range: std::ops::Range<usize>, reg: Reg) -> bool {
+pub(super) fn written(insts: &[I], range: std::ops::Range<usize>, reg: Reg) -> bool {
     insts[range]
         .iter()
         .any(|&inst| inst_overwrites_reg(inst, reg))
@@ -376,7 +421,7 @@ fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
 /// OOP spans such as `CallMethod..site.after`, `InitStaticCall..Call`, and
 /// `New..Send*..Call`), return `Some(next)`.
 fn supported_span(
-    (function, foreach): (&Function, bool),
+    (function, extras): (&Function, Extras<'_>),
     insts: &[I],
     i: usize,
     limit: usize,
@@ -384,7 +429,7 @@ fn supported_span(
     let inst = *insts.get(i)?;
     match inst {
         I::IterStart { .. } | I::IterNext { .. } | I::IterNextKeyed { .. } | I::IterEnd { .. } => {
-            (foreach && foreach_registers(function) > 0 && walks_value(function, insts, i))
+            (extras.foreach && foreach_registers(function) > 0 && walks_value(function, insts, i))
                 .then_some(i + 1)
         }
         I::CallMethod { site, .. } => {
@@ -402,6 +447,13 @@ fn supported_span(
             arguments: CallbackArguments::Positional,
             ..
         } => match_static_call(function, insts, i, limit),
+        I::InitCall { .. } => match extras.calls {
+            CallsByName::None => None,
+            CallsByName::Any => match_static_call(function, insts, i, limit),
+            CallsByName::Bound(calls) => named_calls::starting_at(calls, i)
+                .map(|call| call.end)
+                .filter(|&end| end <= limit),
+        },
         I::New { .. } => match_new_span(function, insts, i, limit),
         _ => is_supported_in_loop(function, inst).then_some(i + 1),
     }
@@ -428,7 +480,12 @@ fn walks_value(function: &Function, insts: &[I], i: usize) -> bool {
         .any(|inst| matches!(inst, I::IterStartReference { iter, .. } if *iter == own))
 }
 
-fn range_is_supported(function: (&Function, bool), insts: &[I], start: usize, end: usize) -> bool {
+fn range_is_supported(
+    function: (&Function, Extras<'_>),
+    insts: &[I],
+    start: usize,
+    end: usize,
+) -> bool {
     let mut k = start;
     while k < end {
         let Some(next_k) = supported_span(function, insts, k, end) else {
@@ -534,8 +591,23 @@ pub(crate) fn lower_function(
     {
         return None;
     }
+    let room = MAX_FAST_REGS - function.registers as usize - foreach_registers(function);
+    let named = named_calls::bind(code, function_idx, function, room, |init| {
+        let instructions = &function.instructions;
+        match_static_call(function, instructions, init, instructions.len())
+    });
+    if require_candidate && facts.fast_candidate == crate::function_facts::FastCandidate::Late {
+        let extras = Extras {
+            foreach: true,
+            calls: CallsByName::Bound(&named),
+        };
+        // What it calls by name in its loops are no functions for Tier 2.
+        if classify(function, facts.local(), extras) == crate::function_facts::FastCandidate::None {
+            return None;
+        }
+    }
     let unit = code.unit(function_idx);
-    let (fast, direct_callees) = lower_body(code, function_idx, function, unit, facts)?;
+    let (fast, direct_callees) = lower_body(code, function_idx, function, unit, facts, &named)?;
     Some((Arc::new(fast), direct_callees))
 }
 
@@ -545,6 +617,7 @@ fn lower_body(
     function: &Function,
     unit: &CompiledUnit,
     facts: &crate::function_facts::FunctionFacts,
+    named: &[NamedCall],
 ) -> Option<(FastFunction, Vec<FunctionIndex>)> {
     let instructions = &function.instructions;
     let len = instructions.len();
@@ -592,6 +665,9 @@ fn lower_body(
         .collect();
     let mut static_calls: Vec<StaticCall> = Vec::new();
     let mut open_static: Option<OpenStaticCall> = None;
+    // The call by name whose arguments are being lowered, and its first op.
+    let mut open_named: Option<(&NamedCall, usize)> = None;
+    let mut bound_names = BoundNames::None;
 
     let self_fast_recursive = facts.shape == FunctionShape::Plain
         && facts.takes_values_only()
@@ -615,9 +691,9 @@ fn lower_body(
         if fast_idx >= 32_767 {
             return None;
         }
-        // Between a static call's `InitStaticCall` and its `Call`, the
+        // Between a call's `InitStaticCall` or `InitCall` and its `Call`, the
         // interpreter has a prepared call that Tier 2 does not know.
-        if open_static.is_none() {
+        if open_static.is_none() && open_named.is_none() {
             bc_to_fast[i] = fast_idx as u16;
         }
         let inst = instructions[i];
@@ -1394,6 +1470,89 @@ fn lower_body(
                     bc_ip.push(i as u32);
                 }
             }
+            I::InitCall { .. }
+                if let Some(call) = named_calls::starting_at(named, i)
+                    && !is_target[i + 1..call.end].iter().any(|&t| t) =>
+            {
+                bound_names = bound_names.max(call.bound);
+                open_named = Some((call, ops.len()));
+            }
+            I::NameArgument { .. } if open_named.is_some() => {}
+            I::SendValue { .. }
+            | I::SendLocal { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. }
+                if let Some((call, _)) = open_named =>
+            {
+                if call.in_place.is_none() {
+                    let sent = instructions[call.init + 1..i]
+                        .iter()
+                        .filter(|&&inst| is_send(inst))
+                        .count();
+                    let above = (frame_registers + call.positions[sent] as usize) as u8;
+                    ops.push(match inst {
+                        I::SendPath { path } => lower_sent_path(function, above, path)?,
+                        I::SendConst { constant } => {
+                            lower_load_const(above, constant.0, unit, &mut f64_consts)
+                        }
+                        I::SendTake { src, .. } => {
+                            FastOp::new(Op::AssignTake, above, src.0 as u8, 0, 0)
+                        }
+                        I::SendValue { src, .. } | I::SendLocal { local: src } => {
+                            FastOp::new(Op::Move, above, src.0 as u8, 0, 0)
+                        }
+                        _ => return None,
+                    });
+                    bc_ip.push(i as u32);
+                }
+            }
+            I::Call { dst, .. } if let Some((call, first_op)) = open_named.take() => {
+                for &(position, load) in &call.defaults {
+                    let above = (frame_registers + position as usize) as u8;
+                    ops.push(match load {
+                        I::LoadInt { value, .. } => FastOp::new(Op::LoadInt, above, 0, 0, value),
+                        I::LoadBool { value, .. } => {
+                            FastOp::new(Op::LoadBool, above, u8::from(value), 0, 0)
+                        }
+                        I::LoadNull { .. } => FastOp::new(Op::LoadNull, above, 0, 0, 0),
+                        I::LoadConst { constant, .. } => {
+                            let theirs = code.unit(call.callee);
+                            lower_load_const(above, constant.0, theirs, &mut f64_consts)
+                        }
+                        _ => return None,
+                    });
+                }
+                if !direct_callees.contains(&call.callee) {
+                    direct_callees.push(call.callee);
+                }
+                let (first, stays) = call
+                    .in_place
+                    .unwrap_or((Reg(frame_registers as u16), false));
+                let assigned = assigned_to(i + 1, dst);
+                let c = call.count as u8
+                    | if stays { CALL_COPIES } else { 0 }
+                    | if assigned.is_some() { CALL_ASSIGNS } else { 0 };
+                ops.push(FastOp::new(
+                    Op::CallFast,
+                    assigned.unwrap_or(dst).0 as u8,
+                    first.0 as u8,
+                    c,
+                    call.callee.0 as i32,
+                ));
+                // The interpreter starts at the `InitCall` again.
+                bc_ip.truncate(first_op);
+                bc_ip.resize(ops.len(), call.init as u32);
+                i += 1 + usize::from(assigned.is_some());
+                static_calls.push(StaticCall {
+                    init: call.init as u32,
+                    after: i as u32,
+                    first_argument: 0,
+                    arguments: 0,
+                    taken: 0,
+                });
+                continue;
+            }
             I::SendValue { src, .. }
             | I::SendLocal { local: src }
             | I::SendTake { src, .. }
@@ -1833,9 +1992,22 @@ fn lower_body(
             unit: facts.unit_first,
             argument_registers: argument_registers.into_boxed_slice(),
             static_calls: static_calls.into_boxed_slice(),
+            bound_names,
         },
         direct_callees,
     ))
+}
+
+/// Whether `inst` passes an argument, of those in a [`NamedCall`].
+fn is_send(inst: I) -> bool {
+    matches!(
+        inst,
+        I::SendValue { .. }
+            | I::SendLocal { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. }
+    )
 }
 
 /// The static call, or the call of a value, whose instructions are being
@@ -3283,6 +3455,23 @@ fn lower_load_const(
         Some(Constant::Array(arr)) if arr.is_empty() => FastOp::new(Op::NewArray, dst, 0, 0, 0),
         Some(_) => FastOp::new(Op::LoadConstRef, dst, 0, 0, const_id as i32),
         None => FastOp::new(Op::Deopt, 0, 0, 0, 0),
+    }
+}
+
+/// `f($a[$i])` and `f($this->x)`, of a function that takes no references: a
+/// read into `dst`.
+fn lower_sent_path(function: &Function, dst: u8, path: phera_bytecode::PathId) -> Option<FastOp> {
+    let def = function.paths.get(path.index())?;
+    let property =
+        |object, is_this| FastOp::new(Op::FetchProp, dst, object, is_this, path.0 as i32);
+    match (def.base, def.steps.as_slice()) {
+        (PathBase::Register(array), [Step::Index(index)]) => {
+            let (array, index) = (array.0 as u8, index.0 as u8);
+            Some(FastOp::new(Op::ArrGetInt, dst, array, index, 0))
+        }
+        (PathBase::Register(object), [Step::Property(_)]) => Some(property(object.0 as u8, 0)),
+        (PathBase::This { .. }, [Step::Property(_)]) => Some(property(0, 1)),
+        _ => lower_fetch_2d(function, dst, path, FetchMode::Read),
     }
 }
 

@@ -5489,7 +5489,15 @@ fn resume_at(code: &CodeTable, function: FunctionIndex, fast: &FastFunction, at:
             site.after.index() + usize::from(op.c & 2 != 0)
         }
         Op::CallStatic | Op::CallDynamic => fast.static_calls[op.imm as usize].after as usize,
-        Op::CallFast => start + 1 + usize::from(op.c & CALL_ASSIGNS != 0),
+        // One that starts with an `InitCall` ends some instructions later.
+        Op::CallFast => match fast
+            .static_calls
+            .iter()
+            .find(|call| call.init as usize == start)
+        {
+            Some(call) => call.after as usize,
+            None => start + 1 + usize::from(op.c & CALL_ASSIGNS != 0),
+        },
         Op::NewObj0 => start + 2 + usize::from(op.c != 0),
         Op::FinishNew => start + 1 + usize::from(op.c != 0),
         _ => start + 1,

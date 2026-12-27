@@ -926,6 +926,54 @@ async fn recycled_forks_relink_class_operands_and_types_after_an_alias() {
     );
 }
 
+/// Tier 2 binds the functions that a loop calls by name, and keeps the loop
+/// for the next request: that one may declare others.
+#[tokio::test(flavor = "current_thread")]
+async fn recycled_forks_call_the_functions_that_each_request_declares() {
+    let source = r#"<?php
+        namespace App {
+            function own(int $n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += helper($i, by: 2); } return $s; }
+            function full(int $n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += \other($i); } return $s; }
+        }
+        namespace {
+            if (PHP_VERSION_ID > 80000) { function helper($x, $to = 0, $by = 1) { return $x * $by; } }
+            Phera\snapshot();
+            foreach (str_split($_GET['do'] ?? '') as $step) {
+                if ($step === 'a') { eval('function other($x) { return 1; }'); }
+                if ($step === 'b') { eval('function other($x) { return 2; }'); }
+                if ($step === 'c') { eval('namespace App; function helper($x, $to = 0, $by = 1) { return $by; }'); }
+                if ($step === 'o') { echo App\own(5000), ' '; }
+                if ($step === 'f') {
+                    try { echo App\full(5000), ' '; } catch (Error $error) { echo $error->getMessage(), ' '; }
+                }
+            }
+        }
+    "#;
+    let requests = [
+        "/?do=oo", "/?do=co", "/?do=oco", "/?do=o", "/?do=aff", "/?do=bf", "/?do=f", "/?do=af",
+        "/?do=co", "/?do=ooo",
+    ];
+    let answers = boot_and_answer("function-names", source, &requests)
+        .await
+        .expect("snapshot and requests");
+    let missing = "Call to undefined function other() ";
+    assert_eq!(
+        answers,
+        [
+            "24995000 24995000 ",
+            "10000 ",
+            "24995000 24995000 ",
+            "24995000 ",
+            "5000 5000 ",
+            "10000 ",
+            missing,
+            "5000 ",
+            "10000 ",
+            "24995000 24995000 24995000 ",
+        ]
+    );
+}
+
 /// Class names ignore case in static references (`new POST`), in strings a
 /// script builds, and across requests that share the class.
 #[tokio::test(flavor = "current_thread")]
