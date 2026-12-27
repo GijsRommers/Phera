@@ -9,6 +9,7 @@ use phera_value::{ArrayKey, Object, Value};
 use crate::Vm;
 use crate::access_mode::Mutation;
 use crate::code_table::FunctionIndex;
+use crate::held_places::HeldPlace;
 use crate::inline_stack::InlineStack;
 use crate::magic_properties::PropertyHook;
 use crate::path_update::{PathKey, property_name};
@@ -90,17 +91,41 @@ impl Vm {
         };
         let mut keys = InlineStack::new();
         keys.push(PathKey::Property(key));
-        self.write_detached_place(Value::Object(object), &keys, value, Mutation::Assign)
+        // Called for updates, and for a clone, whose object has an owner.
+        self.update_detached_place(Value::Object(object), &keys, value)
             .await
             .map(|converted| SelectedWrite::Written(converted.filter(|_| !hooked)))
     }
 
     pub(crate) async fn write_detached_place(
         &mut self,
+        root: Value,
+        keys: &InlineStack<PathKey>,
+        value: Value,
+        mutation: Mutation,
+    ) -> Result<Option<Value>, NativeError> {
+        self.change_detached_place(root, keys, value, mutation, false)
+            .await
+    }
+
+    /// Writes the result of an update such as `$box->int += 2.5`.
+    pub(crate) async fn update_detached_place(
+        &mut self,
+        root: Value,
+        keys: &InlineStack<PathKey>,
+        value: Value,
+    ) -> Result<Option<Value>, NativeError> {
+        self.change_detached_place(root, keys, value, Mutation::Assign, true)
+            .await
+    }
+
+    async fn change_detached_place(
+        &mut self,
         mut root: Value,
         keys: &InlineStack<PathKey>,
         mut value: Value,
         mutation: Mutation,
+        updates: bool,
     ) -> Result<Option<Value>, NativeError> {
         let given = own_type(&value);
         if mutation == Mutation::Assign
@@ -119,6 +144,13 @@ impl Vm {
         }
         let converted = converted(given, &value);
         if self.reports_first(raised, &converted) {
+            if let Some(mut held) = HeldPlace::find(&root, keys) {
+                held.updates = updates;
+                drop(root);
+                self.drain_error_handlers().await?;
+                self.write_held(held, value)?;
+                return Ok(converted);
+            }
             self.drain_error_handlers().await?;
         }
         if mutation == Mutation::Unset

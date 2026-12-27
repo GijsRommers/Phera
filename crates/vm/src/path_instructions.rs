@@ -353,6 +353,19 @@ impl Vm {
         keys: InlineStack<PathKey>,
         value: Value,
     ) -> Result<Option<Value>, NativeError> {
+        let queued = self.error_handlers.stores.len();
+        let written = self.write_updated(place, register, keys, value);
+        self.waits_for_update(queued);
+        written
+    }
+
+    fn write_updated(
+        &mut self,
+        place: &AccessPath,
+        register: Option<Reg>,
+        keys: InlineStack<PathKey>,
+        value: Value,
+    ) -> Result<Option<Value>, NativeError> {
         if keys.iter().next().is_none() {
             let held = register.and_then(|register| self.held_by_type(&self.raw_local(register)));
             let Some(held) = held else {
@@ -366,7 +379,8 @@ impl Vm {
             if let Some(register) = register
                 && self.reports_first(raised, &converted)
             {
-                self.write_converted(place, register, keys, value, Binding::ByValue);
+                let root = self.raw_local(register);
+                self.write_converted(place, (&root, register), keys, value);
                 return Ok(converted);
             }
             self.write_place(place, value.clone(), Binding::ByValue)

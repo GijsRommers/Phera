@@ -161,20 +161,26 @@ impl Vm {
                 }
                 if !self.validate_property_mutation(current, &keys, &mut value, Mutation::Assign)? {
                     let checked = converted(given, &value);
-                    if self.reports_first(raised, &checked) {
-                        self.drain_error_handlers().await?;
-                    }
-                    let written =
-                        self.write_resolved_place(place, register, *keys, value, Binding::ByValue)?;
+                    let held = self
+                        .run_handlers_first(raised, &checked, (register, &keys))
+                        .await?;
+                    let written = match held {
+                        Some(held) => self.write_held(held.of_update(), value)?,
+                        None => self.write_resolved_place(
+                            place,
+                            register,
+                            *keys,
+                            value,
+                            Binding::ByValue,
+                        )?,
+                    };
                     self.finish_converted().await?;
                     completion.finish(self, written.or(checked));
                     return Ok(());
                 }
             }
             Some(UpdateTarget::Indirect { root, keys }) => {
-                let converted = self
-                    .write_detached_place(root, &keys, value, Mutation::Assign)
-                    .await?;
+                let converted = self.update_detached_place(root, &keys, value).await?;
                 completion.finish(self, converted);
                 return Ok(());
             }

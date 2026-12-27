@@ -7,7 +7,7 @@ use phera_value::{ObjectIds, Value};
 
 use crate::Vm;
 use crate::calls::prepared_call::CallKind;
-use crate::types::{converted, own_type};
+use crate::held_places::HeldPlace;
 
 impl Vm {
     /// An undefined CV supplies null. The warning handler can still change
@@ -112,18 +112,7 @@ impl Vm {
             }
         });
         if let Some(reference) = reference {
-            let given = own_type(&value);
-            let raised = self.error_handlers.pending.len();
-            let value = self.check_reference_assignment(&reference, value)?;
-            let converted = converted(given, &value);
-            if self.reports_first(raised, &converted) {
-                self.store_local(register, value, None)?;
-                return Ok(converted);
-            }
-            *reference
-                .try_borrow_mut()
-                .map_err(|_| internal_error!("borrowed reference"))? = value;
-            return Ok(converted);
+            return self.write_held(HeldPlace::reference(reference), value);
         }
         self.set(register, value);
         Ok(None)

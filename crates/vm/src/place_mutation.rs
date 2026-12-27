@@ -1,7 +1,8 @@
 //! Property and array mutations share iterative path reconstruction and PHP reference binding.
 
 use crate::access_mode::{Binding, Creation, Missing, Mutation};
-use crate::deferred_stores::{ConvertedStore, DeferredStore};
+use crate::deferred_stores::{DeferredStore, StaticStore};
+use crate::held_places::HeldPlace;
 use crate::property_set_visibility::PropertyChange;
 use crate::types::{converted, own_type};
 use crate::{
@@ -77,7 +78,8 @@ impl Vm {
         };
         let checked = converted(given, &value);
         if self.reports_first(raised, &checked) {
-            self.write_converted(place, register, keys, value, binding);
+            let root = self.raw_local(register);
+            self.write_converted(place, (&root, register), keys, value);
             return Ok(checked);
         }
         let written = self.write_resolved_place(place, register, keys, value, binding)?;
@@ -141,8 +143,8 @@ impl Vm {
                 Ok(checked) => {
                     let converted = converted(given, &checked);
                     if self.reports_first(raised, &converted) {
+                        self.write_converted(place, (&root, register), keys, checked);
                         self.set(register, root);
-                        self.write_converted(place, register, keys, checked, binding);
                         return Ok(converted);
                     }
                     value = checked;
@@ -192,27 +194,30 @@ impl Vm {
     }
 
     /// Queues the write of a value that a declared type has converted behind
-    /// the handlers of what it raised: they still see the old value, and one
-    /// that throws leaves it.
+    /// the handlers of what it raised, to what `keys` name below `root` now.
+    /// `register` is the variable that `place` starts from.
     #[cold]
     pub(crate) fn write_converted(
         &mut self,
         place: &AccessPath,
-        register: phera_bytecode::Reg,
+        (root, register): (&Value, phera_bytecode::Reg),
         keys: crate::inline_stack::InlineStack<PathKey>,
         value: Value,
-        binding: Binding,
     ) {
-        let store = ConvertedStore {
+        let is_static = keys.is_empty()
+            && matches!(place.base(), Ok(base) if crate::static_places::static_base(base).is_some());
+        if !is_static && let Some(held) = HeldPlace::find(root, &keys) {
+            return self.write_after_handlers(held, value);
+        }
+        let store = StaticStore {
             place: place.clone(),
             register,
             keys,
             value,
-            binding,
         };
         self.error_handlers
             .stores
-            .push(DeferredStore::Converted(Box::new(store)));
+            .push(DeferredStore::Static(Box::new(store)));
     }
 
     /// Promote a slot to a shared reference cell only when an alias is requested.

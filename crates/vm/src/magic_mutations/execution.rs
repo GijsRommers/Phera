@@ -74,11 +74,15 @@ impl Vm {
                         Ok(None)
                     } else {
                         let checked = converted(given, &value);
-                        if self.reports_first(raised, &checked) {
-                            self.drain_error_handlers().await?;
-                        }
-                        let written =
-                            self.write_resolved_place(place, register, *keys, value, binding)?;
+                        let held = self
+                            .run_handlers_first(raised, &checked, (register, &keys))
+                            .await?;
+                        let written = match held {
+                            Some(held) => self.write_held(held, value)?,
+                            None => {
+                                self.write_resolved_place(place, register, *keys, value, binding)?
+                            }
+                        };
                         Ok(written.or(checked))
                     }
                 }
