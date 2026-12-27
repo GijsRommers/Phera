@@ -124,7 +124,6 @@ impl Vm {
             &mut other.unset_typed_properties,
         );
         swap(&mut self.prelinked_classes, &mut other.prelinked_classes);
-        swap(&mut self.function_table, &mut other.function_table);
         swap(&mut self.code, &mut other.code);
         swap(&mut self.globals, &mut other.globals);
         swap(&mut self.static_variables, &mut other.static_variables);

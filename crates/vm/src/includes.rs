@@ -193,8 +193,7 @@ impl Vm {
     ) -> Result<(), NativeError> {
         for id in &unit.hoisted {
             if let Some(function) = unit.functions.get(id.index()) {
-                let key = function.name.to_ascii_lowercase();
-                if let Some(previous) = self.function_table.get(&key) {
+                if let Some(previous) = self.code.names.get(function.name.as_bytes()) {
                     let previous_line = self.code.function(previous).definition_line;
                     let previous_file = &self.code.unit(previous).file;
                     let message = format!(
@@ -212,7 +211,7 @@ impl Vm {
                 }
                 let main = self.code.load(unit);
                 let index = self.code.declared(main, id.index());
-                self.function_table.insert(key, index);
+                self.code.names.insert(&function.name, index);
             }
         }
         self.functions_declared();

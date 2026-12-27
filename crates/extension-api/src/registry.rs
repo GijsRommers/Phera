@@ -6,6 +6,7 @@ use std::{
 };
 
 use phera_value::Value;
+use phera_value::names::{NameHash, NameTable};
 
 use crate::{ClassEntry, FunctionEntry};
 
@@ -120,7 +121,7 @@ struct Registration {
     functions: Vec<FunctionEntry>,
     /// The index of each function by lowercase name: PHP function names are
     /// case-insensitive. Used when a name is linked, not when a call runs.
-    function_ids: HashMap<String, crate::NativeId>,
+    function_ids: NameTable<crate::NativeId>,
     /// The functions PHP runs in another way when a call is compiled with
     /// two plain arguments ([`Registry::two_argument_function`]): the
     /// ordinary function and the other one. A short list, scanned.
@@ -365,9 +366,8 @@ impl Registry {
     /// clash is a build bug, not something to recover from at runtime.
     pub fn function(&mut self, entry: FunctionEntry) {
         let entries = self.entries_mut();
-        let key = entry.name.to_ascii_lowercase();
         assert!(
-            !entries.function_ids.contains_key(&key),
+            entries.function_ids.named(entry.name.as_bytes()).is_none(),
             "function {}() is already registered",
             entry.name
         );
@@ -379,7 +379,7 @@ impl Registry {
         }
         entries.function_order.push(entry.name);
         let id = crate::NativeId(entries.functions.len() as u32);
-        entries.function_ids.insert(key, id);
+        entries.function_ids.insert(entry.name, id);
         entries.functions.push(FunctionEntry { id, ..entry });
         let selector = entries.sync_selectors.get(entry.name).copied();
         entries
@@ -400,7 +400,8 @@ impl Registry {
     pub fn read_in_place(&mut self, functions: &[InPlace]) {
         let entries = self.entries_mut();
         for &(name, body) in functions {
-            let id = entries.function_ids[name];
+            let id = entries.function_ids.named(name.as_bytes());
+            let id = id.unwrap_or_else(|| panic!("function {name}() is not registered"));
             let slot = &mut entries.argument_handlers[id.0 as usize];
             assert!(slot.is_none(), "{name}() already has an argument handler");
             *slot = Some(ArgumentHandler::Window(body, None));
@@ -585,13 +586,19 @@ impl Registry {
     }
 
     pub fn get_function(&self, name: &str) -> Option<&FunctionEntry> {
-        self.get_folded_function(&folded_name(name))
+        self.get_folded_function(name)
+    }
+
+    /// The number of the function `name`, in any case, whose hash is `hash`.
+    #[inline]
+    pub fn function_named(&self, hash: NameHash, name: &[u8]) -> Option<crate::NativeId> {
+        self.entries().function_ids.get(hash, name)
     }
 
     /// [`Registry::get_function`] for a name already in lowercase.
     pub fn get_folded_function(&self, lowercase_name: &str) -> Option<&FunctionEntry> {
         let entries = self.entries();
-        let id = entries.function_ids.get(lowercase_name)?;
+        let id = entries.function_ids.named(lowercase_name.as_bytes())?;
         entries.functions.get(id.0 as usize)
     }
 
@@ -725,7 +732,7 @@ impl Registry {
     fn register_selector(&mut self, name: &'static str, selector: crate::Selector) {
         let entries = self.entries_mut();
         entries.sync_selectors.insert(name, selector);
-        if let Some(id) = entries.function_ids.get(&name.to_ascii_lowercase())
+        if let Some(id) = entries.function_ids.named(name.as_bytes())
             && let Some(slot) = entries.argument_handlers.get_mut(id.0 as usize)
             && !matches!(
                 slot,

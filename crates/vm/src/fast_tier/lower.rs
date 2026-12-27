@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32};
 
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CastKind, CompiledUnit, Constant, FetchMode, Function, IncDec,
-    Instruction as I, IterId, PathBase, Reg, Step, Target, TypeMask, UnaryOp,
+    BinaryOp, BuiltinUnary, CallbackArguments, CastKind, CompiledUnit, Constant, FetchMode,
+    Function, IncDec, Instruction as I, IterId, PathBase, Reg, Step, Target, TypeMask, UnaryOp,
 };
 use smallvec::SmallVec;
 
@@ -272,7 +272,7 @@ fn match_static_call(
         match inst {
             I::Call { .. } => {
                 // The callee is read at the call.
-                if let I::InitDynamicCall { callee } = insts[start]
+                if let Some(callee) = called_value(insts[start])
                     && written(insts, start + 1..k, callee)
                 {
                     return None;
@@ -282,7 +282,13 @@ fn match_static_call(
                     <= MAX_FAST_REGS;
                 return (sent <= MAX_ARGUMENTS && fits).then_some(k + 1);
             }
-            I::SendValue { .. } | I::SendLocal { .. } | I::SendConst { .. } => sent += 1,
+            I::SendValue { .. }
+            | I::SendLocal { .. }
+            | I::SendConst { .. }
+            | I::SendUserCallback {
+                arguments: CallbackArguments::Positional,
+                ..
+            } => sent += 1,
             I::SendTake { src, .. } if written(insts, start + 1..k, src) => sent += 1,
             I::Clear { reg } if written(insts, start + 1..k, reg) => {}
             _ if repeatable_result(function, inst)
@@ -302,11 +308,10 @@ fn match_copied_callee(
     start: usize,
     limit: usize,
 ) -> Option<usize> {
-    let (I::Move { dst, src }, Some(&I::InitDynamicCall { callee })) =
-        (insts[start], insts.get(start + 1))
-    else {
+    let I::Move { dst, src } = insts[start] else {
         return None;
     };
+    let callee = called_value(*insts.get(start + 1)?)?;
     let locals = function.locals.len();
     if callee != dst || dst.index() < locals || src.index() >= locals {
         return None;
@@ -322,6 +327,19 @@ fn match_copied_callee(
         .iter()
         .any(|&inst| inst_reads_reg(function, inst, dst) || inst_overwrites_reg(inst, dst));
     (released && !used).then_some(end)
+}
+
+/// The register of the value that a call calls: `$f($x)`, and
+/// `call_user_func($f, $x)`, which makes the same call.
+fn called_value(init: I) -> Option<Reg> {
+    match init {
+        I::InitDynamicCall { callee }
+        | I::InitUserCallback {
+            callback: callee,
+            arguments: CallbackArguments::Positional,
+        } => Some(callee),
+        _ => None,
+    }
 }
 
 /// Whether one of the instructions in `range` writes `reg`.
@@ -378,9 +396,12 @@ fn supported_span(
                 None
             }
         }
-        I::InitStaticCall { .. } | I::InitDynamicCall { .. } => {
-            match_static_call(function, insts, i, limit)
-        }
+        I::InitStaticCall { .. }
+        | I::InitDynamicCall { .. }
+        | I::InitUserCallback {
+            arguments: CallbackArguments::Positional,
+            ..
+        } => match_static_call(function, insts, i, limit),
         I::New { .. } => match_new_span(function, insts, i, limit),
         _ => is_supported_in_loop(function, inst).then_some(i + 1),
     }
@@ -1348,14 +1369,16 @@ fn lower_body(
                 ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
                 bc_ip.push(i as u32);
             }
-            I::InitStaticCall { .. } | I::InitDynamicCall { .. } => {
+            I::InitStaticCall { .. }
+            | I::InitDynamicCall { .. }
+            | I::InitUserCallback {
+                arguments: CallbackArguments::Positional,
+                ..
+            } => {
                 if let Some(end) = match_static_call(function, instructions, i, len)
                     && !is_target[i + 1..end].iter().any(|&t| t)
                 {
-                    let callee = match inst {
-                        I::InitDynamicCall { callee } => Some(callee.0 as u8),
-                        _ => None,
-                    };
+                    let callee = called_value(inst).map(|callee| callee.0 as u8);
                     has_oop_calls |= callee.is_none() && end == i + 2;
                     open_static = Some(OpenStaticCall {
                         callee,
@@ -1371,7 +1394,10 @@ fn lower_body(
                     bc_ip.push(i as u32);
                 }
             }
-            I::SendValue { src, .. } | I::SendLocal { local: src } | I::SendTake { src, .. }
+            I::SendValue { src, .. }
+            | I::SendLocal { local: src }
+            | I::SendTake { src, .. }
+            | I::SendUserCallback { src, .. }
                 if let Some(open) = &mut open_static =>
             {
                 let take = matches!(inst, I::SendTake { .. });

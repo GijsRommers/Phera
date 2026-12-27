@@ -9,9 +9,9 @@ use std::{
 
 use phera_bytecode::Visibility;
 use phera_extension_api::reflection::ReflectorKind;
+use phera_value::names::{NameHash, NameTable, same_name};
 use phera_value::{Object, ObjectIds, Value};
 
-use super::class_names::{ClassNames, NameHash, same_name};
 use super::method_table::MethodTable;
 use super::operations::ClassOperations;
 use super::{
@@ -48,7 +48,7 @@ pub(crate) struct ClassDefinitions {
     /// Preserve registration/declaration order for get_declared_classes.
     pub(crate) order: Vec<String>,
     /// The number each class name stands for.
-    names: ClassNames<u32>,
+    names: NameTable<u32>,
     /// Every class, by number.
     numbered: Vec<Rc<Class>>,
     closure: Option<ClassIndex>,

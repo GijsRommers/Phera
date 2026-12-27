@@ -1,9 +1,12 @@
-//! Class names in any case, found without a lowercase copy.
+//! Names of classes and functions in any case, found without a lowercase
+//! copy.
 //!
 //! ```php
 //! $class = 'App\Models\Post';
 //! new $class;                          // the name as it is declared
 //! class_exists('app\models\POST');     // the same class
+//! $format = 'strToUpper';
+//! $format($title);                     // strtoupper()
 //! ```
 //!
 //! A name a script holds in a string is hashed and compared eight bytes at
@@ -15,13 +18,13 @@ use hashbrown::HashTable;
 /// The byte `0x01` in each place of a word.
 const ONES: u64 = u64::from_ne_bytes([1; 8]);
 
-/// The hash of a class name, the same in any case.
+/// The hash of a name, the same in any case.
 #[derive(Clone, Copy)]
-pub(crate) struct NameHash(u64);
+pub struct NameHash(u64);
 
 impl NameHash {
     #[inline]
-    pub(crate) fn of(name: &[u8]) -> Self {
+    pub fn of(name: &[u8]) -> Self {
         // `| 0x20` also makes a few other bytes equal (`[` and `{`): that is
         // enough for a hash, and `same_name` tells them apart.
         let mut hash = name.len() as u64;
@@ -71,7 +74,7 @@ fn lowercase(word: u64) -> u64 {
 
 /// Whether `name` in lowercase is `stored`, which is lowercase already.
 #[inline]
-pub(crate) fn same_name(stored: &[u8], name: &[u8]) -> bool {
+pub fn same_name(stored: &[u8], name: &[u8]) -> bool {
     if stored.len() != name.len() {
         return false;
     }
@@ -97,13 +100,13 @@ pub(crate) fn same_name(stored: &[u8], name: &[u8]) -> bool {
     })
 }
 
-/// What each class name stands for: a number.
+/// What each name stands for: a number.
 #[derive(Clone)]
-pub(crate) struct ClassNames<T> {
+pub struct NameTable<T> {
     names: HashTable<(Box<str>, T)>,
 }
 
-impl<T> Default for ClassNames<T> {
+impl<T> Default for NameTable<T> {
     fn default() -> Self {
         Self {
             names: HashTable::new(),
@@ -111,17 +114,23 @@ impl<T> Default for ClassNames<T> {
     }
 }
 
-impl<T: Copy> ClassNames<T> {
+impl<T: Copy> NameTable<T> {
     /// What `name`, whose hash is `hash`, stands for.
     #[inline]
-    pub(crate) fn get(&self, hash: NameHash, name: &[u8]) -> Option<T> {
+    pub fn get(&self, hash: NameHash, name: &[u8]) -> Option<T> {
         self.names
             .find(hash.0, |(stored, _)| same_name(stored.as_bytes(), name))
             .map(|(_, number)| *number)
     }
 
+    /// [`Self::get`] of a name that was not hashed before.
+    #[inline]
+    pub fn named(&self, name: &[u8]) -> Option<T> {
+        self.get(NameHash::of(name), name)
+    }
+
     /// Makes `name` stand for `number`, also if it stood for another one.
-    pub(crate) fn insert(&mut self, name: &str, number: T) {
+    pub fn insert(&mut self, name: &str, number: T) {
         let hash = |name: &str| NameHash::of(name.as_bytes()).0;
         let same = |(stored, _): &(Box<str>, T)| same_name(stored.as_bytes(), name.as_bytes());
         if let Some((_, known)) = self.names.find_mut(hash(name), same) {
@@ -136,14 +145,14 @@ impl<T: Copy> ClassNames<T> {
     }
 
     /// The lowercase names, in no particular order.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, T)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, T)> {
         self.names.iter().map(|(name, number)| (&**name, *number))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ClassNames, NameHash, same_name};
+    use super::{NameHash, NameTable, same_name};
 
     #[test]
     fn every_byte_folds_as_php_folds_it_at_every_place() {
@@ -168,7 +177,7 @@ mod tests {
 
     #[test]
     fn names_of_any_length_are_found_in_any_case() {
-        let mut names = ClassNames::default();
+        let mut names = NameTable::default();
         let all: Vec<String> = (1..70)
             .filter_map(|length| "Ab\\C_9é".repeat(9).get(..length).map(str::to_owned))
             .collect();

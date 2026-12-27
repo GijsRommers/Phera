@@ -26,7 +26,6 @@ use super::SnapshotMode;
 use crate::Vm;
 use crate::classes::{Class, ClassTable};
 use crate::code_table::CodeTable;
-use crate::function_table::FunctionTable;
 
 /// Maximum number of warm `CodeTable`/`ClassTable::local` pairs kept per
 /// snapshot so steady-state and burst requests (up to the 32-VM worker cap)
@@ -73,12 +72,7 @@ pub(crate) struct CodeRecycle {
 }
 
 impl CodeRecycle {
-    pub(crate) fn try_return(
-        self,
-        code: &mut CodeTable,
-        classes: &mut ClassTable,
-        function_table: &FunctionTable,
-    ) {
+    pub(crate) fn try_return(self, code: &mut CodeTable, classes: &mut ClassTable) {
         let Some(pool) = self.pool.upgrade() else {
             return;
         };
@@ -95,14 +89,12 @@ impl CodeRecycle {
         {
             return;
         }
+        let new_functions = code.names.user_len() != self.user_functions;
         code.rollback_to_snapshot(
             self.units_len,
             self.functions_len,
             &self.trait_names,
-            (
-                self.user_functions,
-                function_table.user_len() != self.user_functions,
-            ),
+            (self.user_functions, new_functions),
             classes,
             classes.aliases_len() != self.aliases_len,
         );
@@ -295,7 +287,7 @@ impl Snapshot {
             declared_classes: self.frozen.classes.declared_len(),
             local_classes_len: self.frozen.classes.local_len(),
             aliases_len: self.frozen.classes.aliases_len(),
-            user_functions: self.frozen.function_table.user_len(),
+            user_functions: self.frozen.code.names.user_len(),
         };
         self.frozen
             .fork_vm_with(recycled, Some(&self.layout), Some(recycle))

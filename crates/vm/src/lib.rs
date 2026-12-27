@@ -275,7 +275,6 @@ pub struct Vm {
     returned_hook: Option<property_hook_continuation::ReturnedHook>,
     native_view_depth: Option<usize>,
     prelinked_classes: Rc<foldhash::HashSet<(usize, usize)>>,
-    function_table: function_table::FunctionTable,
     /// Every loaded file and function of the request, by number.
     code: code_table::CodeTable,
     /// Static properties and evaluated class constants of this request.
@@ -360,7 +359,7 @@ impl Vm {
     /// runs or forks that loaded/declared new symbols).
     pub fn recycle(&mut self) {
         if let Some(recycle) = self.code_recycle.take() {
-            recycle.try_return(&mut self.code, &mut self.classes, &self.function_table);
+            recycle.try_return(&mut self.code, &mut self.classes);
         }
     }
 }
@@ -419,7 +418,6 @@ impl Vm {
             returned_hook: None,
             native_view_depth: None,
             prelinked_classes: Default::default(),
-            function_table: function_table::FunctionTable::new(),
             code: code_table::CodeTable::for_worker(&native.code),
             class_states: classes::class_state::ClassStates::for_worker(&native.slots),
             globals: globals::Globals::new(),
@@ -563,8 +561,7 @@ impl Vm {
         for id in &unit.hoisted {
             if let Some(function) = unit.functions.get(id.index()) {
                 let index = self.code.declared(main, id.index());
-                self.function_table
-                    .insert(function.name.to_ascii_lowercase(), index);
+                self.code.names.insert(&function.name, index);
             }
         }
         self.include_state.record_entry(main, unit.file.clone());

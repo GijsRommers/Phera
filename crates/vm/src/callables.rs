@@ -80,7 +80,7 @@ impl Vm {
             Value::Object(object) => self.resolve_callable_object(object, usage)?,
             name @ (Value::InternedStr(_) | Value::String(_)) => {
                 let bytes = name.as_str_bytes().expect("checked string");
-                if let Some(callee) = self.function_table.resolved(bytes) {
+                if let Some(callee) = self.code.names.resolved(bytes) {
                     return Ok(callee);
                 }
                 let written = String::from_utf8_lossy(bytes);
@@ -91,7 +91,7 @@ impl Vm {
                     let mut callee = self.resolve_callee(&written)?;
                     mark_dynamic_callee(&mut callee);
                     let owned = name.to_php_string().expect("checked string");
-                    self.function_table.cache_resolution(&owned, &callee);
+                    self.code.names.cache_resolution(&owned, &callee);
                     return Ok(callee);
                 }
             }

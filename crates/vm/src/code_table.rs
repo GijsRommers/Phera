@@ -23,6 +23,7 @@ use phera_bytecode::{CompiledUnit, Function, FunctionSignature, Instruction};
 pub(crate) use crate::function_facts::{ColdFacts, FunctionFacts, FunctionShape};
 
 use crate::function_facts::FastState;
+use crate::function_table::FunctionTable;
 use crate::unit_caches::{CachedSite, Sites, UnitCache};
 
 /// A function's position in the request's code table.
@@ -73,7 +74,7 @@ pub(crate) struct CodeTable {
     /// (see `crate::worker_code`). It covers every number up to the highest
     /// this request uses, so it also holds placeholders for functions of
     /// files this request has not loaded: whether a function is declared in
-    /// the request is its function table's answer, never this vector's.
+    /// the request is the answer of `names`, never this vector's.
     ///
     /// A fork has its own copy, a vector read as it always was: sharing it
     /// with the snapshot (an `Rc<[FunctionFacts]>`) made every read of the
@@ -143,6 +144,8 @@ pub(crate) struct CodeTable {
     /// The build's AOT 2.0 program, as far as this request has loaded it.
     aot2: Option<Box<crate::aot2::Aot2Code>>,
     hot_recorder: Option<Box<std::cell::RefCell<crate::hot_profile::HotRecorder>>>,
+    /// The functions that this request has declared, by name.
+    pub(crate) names: FunctionTable,
 }
 
 impl Drop for CodeTable {
@@ -192,6 +195,7 @@ impl CodeTable {
             has_guarded_bodies: false,
             aot2: None,
             hot_recorder: None,
+            names: FunctionTable::new(),
         }
     }
 
@@ -879,6 +883,7 @@ impl CodeTable {
             has_guarded_bodies: false,
             aot2: None,
             hot_recorder: None,
+            names: self.names.forked(),
         }
     }
 
@@ -1918,6 +1923,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                     crate::hot_profile::HotRecorder::new(recorder.borrow().worker.clone()),
                 ))
             }),
+            names: self.names.forked(),
         }
     }
 }

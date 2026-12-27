@@ -100,7 +100,7 @@ impl Vm {
             generator_releases: None,
             natives: Natives {
                 registry: &self.registry,
-                functions: &self.function_table,
+                functions: &self.code.names,
                 state: &mut self.state,
                 ini_overrides: &self.ini_overrides,
                 output: Some(&self.output_writer),

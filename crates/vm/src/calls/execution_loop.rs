@@ -365,7 +365,7 @@ impl Vm {
                 generator_releases: self.generator_releases.as_ref(),
                 natives: Natives {
                     registry: &self.registry,
-                    functions: &self.function_table,
+                    functions: &self.code.names,
                     state: &mut self.state,
                     ini_overrides: &self.ini_overrides,
                     output: Some(&self.output_writer),
@@ -1227,6 +1227,9 @@ impl<'a> Machine<'a> {
             } => self.prepare_dynamic_static::<GUARDED>(position, class, method, binding),
             Instruction::CheckType { local, ty } => self.check_type(position, local, ty),
             Instruction::New { class } => self.new_object::<GUARDED>(position, class),
+            Instruction::NewDynamic { class } => {
+                self.new_dynamic_object::<GUARDED>(position, class)
+            }
             Instruction::Clone {
                 dst,
                 src,
@@ -1849,6 +1852,7 @@ impl<'a> Machine<'a> {
             | Instruction::StaticCall { .. }
             | Instruction::CheckType { .. }
             | Instruction::New { .. }
+            | Instruction::NewDynamic { .. }
             | Instruction::Clone { with: None, .. }
             | Instruction::InitDynamicCall { .. }
             | Instruction::InitUserCallback { .. }

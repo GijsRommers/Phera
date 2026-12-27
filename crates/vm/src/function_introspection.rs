@@ -171,13 +171,13 @@ impl Vm {
         let mut internal = PhpArray::new();
         let registered = self.registry.functions().map(|entry| entry.name);
         for name in registered.chain(crate::intrinsics::Intrinsic::names()) {
-            if self.function_table.contains(name) {
+            if self.code.names.contains(name) {
                 continue;
             }
             internal.push(Value::from(name.to_ascii_lowercase()))?;
         }
         let mut user = PhpArray::new();
-        for function in self.function_table.declaration_order() {
+        for function in self.code.names.declaration_order() {
             user.push(Value::from(
                 self.code.function(function).name.to_ascii_lowercase(),
             ))?;

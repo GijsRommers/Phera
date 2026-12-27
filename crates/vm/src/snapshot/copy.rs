@@ -97,7 +97,10 @@ impl Vm {
         let autoload = self.autoload.fork_copy(&mut fork);
         let output_writer = self.output_writer.fork_copy(&mut fork);
         let code = match recycled_code {
-            Some(code) => code,
+            Some(mut code) => {
+                code.names = self.code.names.forked();
+                code
+            }
             None => self.code.fork_copy(&mut fork),
         };
         let unset_typed_properties = self.unset_typed_properties.fork_copy(&mut fork);
@@ -181,7 +184,6 @@ impl Vm {
                 returned_hook: None,
                 native_view_depth: None,
                 prelinked_classes: self.prelinked_classes.clone(),
-                function_table: self.function_table.forked(),
                 code,
                 class_states,
                 globals,
