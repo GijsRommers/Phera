@@ -26,7 +26,7 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::pending::{LinkedFunction, prepare_general};
 use crate::calls::prepared_call::CallKind;
 use crate::calls::prepared_call::{PreparedCall, PreparedCallee};
-use crate::code_table::FunctionIndex;
+use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast::{duplicate, store};
 use crate::intrinsics::Intrinsic;
 use crate::unit_caches::{CachedSite, NamedTarget};
@@ -43,6 +43,32 @@ enum NamedCall {
     /// arguments of the running function: the position of its `Call`, where
     /// its result goes, and that result.
     Answered(usize, Reg, Value),
+}
+
+/// [`Machine::named_target`] for the instruction before position `ip` of
+/// `function`.
+#[inline(always)]
+pub(super) fn named_target_at(
+    code: &CodeTable,
+    function: FunctionIndex,
+    ip: usize,
+    symbol: SymbolId,
+) -> NamedTarget {
+    let (_, cache, facts) = code.function_parts(function);
+    let Some(calls) = cache.named_calls() else {
+        return NamedTarget::Unknown;
+    };
+    let Some(link) = calls.links.get(symbol.index()).map(std::cell::Cell::get) else {
+        return NamedTarget::Unknown;
+    };
+    if link.per_site
+        && !cache
+            .site_position(facts, ip)
+            .is_some_and(|at| calls.is_bound(at))
+    {
+        return NamedTarget::Unknown;
+    }
+    link.target
 }
 
 impl Machine<'_> {
@@ -205,21 +231,7 @@ impl Machine<'_> {
     /// its callee; [`NamedTarget::Unknown`] anywhere else.
     #[inline(always)]
     fn named_target(&self, position: Position, symbol: SymbolId) -> NamedTarget {
-        let (_, cache, facts) = self.code.function_parts(position.frame.function);
-        let Some(calls) = cache.named_calls() else {
-            return NamedTarget::Unknown;
-        };
-        let Some(link) = calls.links.get(symbol.index()).map(std::cell::Cell::get) else {
-            return NamedTarget::Unknown;
-        };
-        if link.per_site
-            && !cache
-                .site_position(facts, position.ip)
-                .is_some_and(|at| calls.is_bound(at))
-        {
-            return NamedTarget::Unknown;
-        }
-        link.target
+        named_target_at(self.code, position.frame.function, position.ip, symbol)
     }
 
     /// `decide` applied to what the file, or for a namespace fallback this

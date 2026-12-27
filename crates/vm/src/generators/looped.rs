@@ -389,7 +389,7 @@ impl Machine<'_> {
     /// stack, so generators nested as deep as that allows go to the driver,
     /// which reports the end of the stack.
     #[inline]
-    fn resumes_generators(&self) -> bool {
+    pub(crate) fn resumes_generators(&self) -> bool {
         self.echo.is_some()
             && self.stack.depth() < self.frame_limit
             && !self.nests_generators_too_deep()

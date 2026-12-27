@@ -58,11 +58,14 @@ pub(crate) enum Walked {
         subject: Reg,
         walk: phera_value::LiveWalk,
     },
-    /// An `Iterator`, a generator or an extension's own cursor.
+    /// A generator, an extension's own cursor, or an `Iterator` whose methods
+    /// the interpreter loop cannot enter.
     Traversal {
         cursor: Box<dyn phera_extension_api::traversal::Traversal>,
         mode: TraversalMode,
     },
+    /// An object whose iterator methods are PHP code.
+    Iterator(Box<crate::iterator_objects::IteratorLoop>),
     /// The properties of an object whose class has hooked ones.
     Hooks(Box<crate::hooked_property_iteration::HookedPropertyIterator>),
     /// What cannot be walked (PHP warned), or has no elements, or is with a

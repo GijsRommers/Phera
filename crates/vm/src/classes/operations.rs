@@ -109,7 +109,18 @@ pub(super) fn inherit_hooks(
 ) -> Option<Rc<phera_extension_api::ClassHooks>> {
     let base = parent.and_then(|class| class.hooks.as_ref());
     let Some(own) = entry else {
-        return base.cloned();
+        // Native adapters have different next() semantics. Each must
+        // explicitly opt into the combined operation.
+        return base.map(|hooks| {
+            if hooks.iterator_advance.is_some() {
+                Rc::new(phera_extension_api::ClassHooks {
+                    iterator_advance: None,
+                    ..**hooks
+                })
+            } else {
+                hooks.clone()
+            }
+        });
     };
     let base = base.map_or(phera_extension_api::ClassHooks::EMPTY, |hooks| **hooks);
     Some(Rc::new(phera_extension_api::ClassHooks {
@@ -135,6 +146,7 @@ pub(super) fn inherit_hooks(
         virtual_properties: own.virtual_properties,
         trace_native: own.trace_native,
         iterator: own.iterator.or(base.iterator),
+        iterator_advance: own.iterator_advance,
         iterator_by_reference: if own.iterator.is_some() {
             own.iterator_by_reference
         } else {
@@ -159,7 +171,7 @@ pub(super) fn user_hooks(
 ) -> Option<Rc<phera_extension_api::ClassHooks>> {
     let parent = parent?;
     let hooks = parent.hooks.as_ref()?;
-    if hooks.iterator.is_none() {
+    if hooks.iterator.is_none() && hooks.iterator_advance.is_none() {
         return Some(hooks.clone());
     }
     let iterator_methods: &[&str] = if operations.has(ClassOperations::AGGREGATE) {
@@ -183,6 +195,7 @@ pub(super) fn user_hooks(
     {
         Some(Rc::new(phera_extension_api::ClassHooks {
             iterator: None,
+            iterator_advance: None,
             iterator_by_reference: None,
             ..**hooks
         }))

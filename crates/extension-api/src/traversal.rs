@@ -18,12 +18,23 @@ pub enum IteratorStep {
     Key,
 }
 
+/// Advance an adapter whose current row has already been read. The depth
+/// bounds synchronous calls through nested adapters. Returning None must
+/// leave every cursor and cached row unchanged.
+pub type AdvanceEntry = fn(&Object, u8) -> Option<(Value, Value)>;
+
 /// A request-local iterator. Values and keys are fetched separately so each language
 /// operation calls only the methods PHP calls, in the same order.
 pub trait Traversal {
     /// Combined foreach entry from a cursor which can run without the VM.
     fn next_entry(&mut self, _with_key: bool) -> Option<(Value, Option<Value>)> {
         None
+    }
+
+    /// After current() has been read, a wrapper can request the following
+    /// entry from its inner traversal without losing the inner key.
+    fn advance_entry(&mut self, with_key: bool, _depth: u8) -> Option<(Value, Option<Value>)> {
+        self.next_entry(with_key)
     }
 
     /// Native cursors can complete a step without allocating a future.

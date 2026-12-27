@@ -136,7 +136,9 @@ impl Compiler<'_> {
                 value: value_register,
                 end: Target(0),
             },
-            line,
+            // What the iterator calls is called from here, also when the
+            // header takes several lines.
+            self.operand_line(subject),
         );
         if binding == crate::policies::IterationBinding::Reference {
             let place = self.place(value)?;

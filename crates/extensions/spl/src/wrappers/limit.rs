@@ -21,7 +21,7 @@ pub(super) struct Limit {
 }
 
 impl Limit {
-    fn beyond(self, position: i64) -> bool {
+    pub(super) fn beyond(self, position: i64) -> bool {
         self.length
             .is_some_and(|length| position.saturating_sub(self.start) >= length)
     }
@@ -130,41 +130,53 @@ pub(super) fn seek(
     this: Option<Rc<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
-    Box::pin(async move {
-        let target = args::int(&arguments, 0).unwrap_or_default();
-        seek_to(context, receiver(this.as_ref())?, target)
-            .await
-            .map(Value::Int)
-    })
+    let target = args::int(&arguments, 0).unwrap_or_default();
+    super::forward_step(
+        context,
+        this,
+        "LimitIterator->seek",
+        arguments,
+        async move |context, object| seek_to(context, object, target).await.map(Value::Int),
+    )
 }
 
 pub(super) fn on_rewind(
     context: &mut dyn Context,
     this: Option<Rc<Object>>,
-    _: Vec<Value>,
+    arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
-    Box::pin(async move {
-        let object = receiver(this.as_ref())?;
-        rewind(context, object).await?;
-        seek_to(context, object, limit(object)?.start).await?;
-        Ok(Value::Null)
-    })
+    super::forward_step(
+        context,
+        this,
+        "LimitIterator->rewind",
+        arguments,
+        async |context, object| {
+            rewind(context, object).await?;
+            seek_to(context, object, limit(object)?.start).await?;
+            Ok(Value::Null)
+        },
+    )
 }
 
 pub(super) fn on_next(
     context: &mut dyn Context,
     this: Option<Rc<Object>>,
-    _: Vec<Value>,
+    arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
-    Box::pin(async move {
-        let object = receiver(this.as_ref())?;
-        next(context, object).await?;
-        let position = read(object, |state| state.position)?;
-        if !limit(object)?.beyond(position) {
-            fetch(context, object).await?;
-        }
-        Ok(Value::Null)
-    })
+    super::forward_step(
+        context,
+        this,
+        "LimitIterator->next",
+        arguments,
+        async |context, object| {
+            next(context, object).await?;
+            let position = read(object, |state| state.position)?;
+            if !limit(object)?.beyond(position) {
+                fetch(context, object).await?;
+            }
+            Ok(Value::Null)
+        },
+    )
 }
 
 pub(super) fn position(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {

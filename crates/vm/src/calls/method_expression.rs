@@ -17,7 +17,7 @@ const SLOTS: usize = 8;
 // Each default pair covers one parameter. Both endpoints fit in four bits.
 const _: () = assert!(SLOTS < 16);
 
-fn readable_property(
+pub(super) fn readable_property(
     table: &CodeTable,
     classes: &crate::classes::ClassTable,
     function: FunctionIndex,
@@ -51,7 +51,7 @@ fn property_slot(
     u16::try_from(readable_property(table, classes, function, class, id)?.slot()).ok()
 }
 
-fn plain_signature(table: &CodeTable, function: FunctionIndex) -> bool {
+pub(super) fn plain_signature(table: &CodeTable, function: FunctionIndex) -> bool {
     let facts = table.facts(function);
     let body = table.function(function);
     facts.shape == FunctionShape::Plain

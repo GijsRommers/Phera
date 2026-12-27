@@ -62,6 +62,10 @@ pub(crate) struct Class {
     /// Compact descriptor for a plain promoted-property constructor (`public function
     /// __construct(public T $a, public U $b) {}`), computed lazily on first `new`.
     pub(crate) promoted_ctor: std::cell::OnceCell<Option<PromotedCtor>>,
+    /// How `foreach` walks its objects by calling PHP methods, from the first
+    /// loop over one.
+    pub(crate) iterator_plan:
+        std::cell::OnceCell<Option<Rc<crate::iterator_objects::IteratorPlan>>>,
     /// Constructor presence is immutable after linking, including inheritance.
     pub(crate) constructor: Option<Rc<Method>>,
     /// Root-first property keys reproduce the layout used by native testing helpers.

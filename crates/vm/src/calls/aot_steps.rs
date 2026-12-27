@@ -19,6 +19,7 @@ use phera_bytecode::{
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::frame::Walked;
 
 impl Machine<'_> {
     /// `Fetch` of a path: a declared property's elements first, then the
@@ -387,6 +388,9 @@ impl Machine<'_> {
         };
         if state.walks_generator() {
             return self.next_generated::<GUARDED>(position, iter, (None, value), end);
+        }
+        if matches!(state.walked, Walked::Iterator(_)) {
+            return self.next_iterated::<GUARDED>(position, iter, (None, value), end);
         }
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());

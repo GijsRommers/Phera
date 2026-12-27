@@ -366,7 +366,8 @@ impl Vm {
                         self.lazy_iterator(iter, None, object.clone()).await?;
                         return Ok(DispatchResult::Continue);
                     }
-                    if matches!(&subject, Value::Object(object) if crate::generators::generator_object(object))
+                    if matches!(&subject, Value::Object(object) if crate::generators::generator_object(object)
+                        || crate::iterator_objects::is_aggregate(object))
                     {
                         self.discard_generator_temporary(src);
                     }

@@ -1207,15 +1207,6 @@ impl<'a> Machine<'a> {
     ) -> Step {
         let position = *position;
         match instruction {
-            Instruction::IterNextKeyed {
-                iter,
-                key,
-                value,
-                end,
-            } => match self.next_keyed::<GUARDED>(position, (iter, key, value, end)) {
-                Step::Slow => self.next_reference(position, iter, (Some(key), value), end),
-                done => done,
-            },
             Instruction::AppendLocal { local, src } => {
                 match self.append_through_reference(position, local, src) {
                     Step::Slow => {}
@@ -1841,9 +1832,19 @@ impl<'a> Machine<'a> {
             Instruction::IterNext { iter, value, end } => {
                 self.next_element::<GUARDED>(*position, iter, value, end)
             }
+            Instruction::IterNextKeyed {
+                iter,
+                key,
+                value,
+                end,
+            } => {
+                self.work = *work;
+                let step = self.next_keyed_element::<GUARDED>(*position, (iter, key, value, end));
+                *work = self.work;
+                step
+            }
             // Rare on the routes: out of `step`'s line (see `cold_step`).
-            Instruction::IterNextKeyed { .. }
-            | Instruction::AppendLocal { .. }
+            Instruction::AppendLocal { .. }
             | Instruction::StaticCall { .. }
             | Instruction::CheckType { .. }
             | Instruction::New { .. }
@@ -2082,6 +2083,9 @@ impl<'a> Machine<'a> {
             if state.walks_generator() {
                 return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
             }
+            if matches!(state.walked, Walked::Iterator(_)) {
+                return self.next_iterated::<GUARDED>(position, iterator, (None, value), end);
+            }
             if matches!(state.walked, Walked::Reference { .. }) {
                 return self.next_reference(position, iterator, (None, value), end);
             }
@@ -2091,6 +2095,19 @@ impl<'a> Machine<'a> {
         match crate::iteration::snapshot_step(value, end, state, slots, &mut ip) {
             true => Step::Done(ip),
             false => Step::Slow,
+        }
+    }
+
+    /// `IterNextKeyed`: the next key and element of a `foreach`.
+    #[inline(never)]
+    fn next_keyed_element<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (iter, key, value, end): (phera_bytecode::IterId, Reg, Reg, Target),
+    ) -> Step {
+        match self.next_keyed::<GUARDED>(position, (iter, key, value, end)) {
+            Step::Slow => self.next_reference(position, iter, (Some(key), value), end),
+            done => done,
         }
     }
 
@@ -2167,6 +2184,9 @@ impl<'a> Machine<'a> {
         };
         if state.walks_generator() {
             return self.next_generated::<GUARDED>(position, iter, (Some(key), value), end);
+        }
+        if matches!(state.walked, Walked::Iterator(_)) {
+            return self.next_iterated::<GUARDED>(position, iter, (Some(key), value), end);
         }
         let slots = &mut self.registers.tail_mut(position.frame.base());
         match crate::iteration::keyed_native_step((key, value), state, slots) {

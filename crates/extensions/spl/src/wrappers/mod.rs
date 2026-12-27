@@ -19,7 +19,7 @@ pub(crate) use registration::register;
 use std::rc::Rc;
 
 use phera_extension_api::{
-    Context, NativeError, NativeResult, Object, Value,
+    Context, LocalFuture, NativeError, NativeResult, Object, Value,
     traversal::{self, IteratorStep, Traversal},
 };
 
@@ -35,6 +35,25 @@ struct Wrapper {
     cache: Option<cache::Cache>,
     append: Option<append::Append>,
     regex: Option<regex::Regex>,
+}
+
+/// Keep the forwarding method visible while its inner iterator runs. A
+/// callback can capture a trace even when it returns normally. Native
+/// entry advances that cannot call PHP never come through here.
+fn forward_step<'a>(
+    context: &'a mut dyn Context,
+    this: Option<Rc<Object>>,
+    method: &'static str,
+    arguments: Vec<Value>,
+    step: impl AsyncFnOnce(&mut dyn Context, &Rc<Object>) -> NativeResult + 'a,
+) -> LocalFuture<'a, NativeResult> {
+    Box::pin(async move {
+        let object = crate::receiver(this.as_ref())?;
+        context.push_callback_frame(method, this.clone(), arguments);
+        let result = step(context, object).await;
+        context.pop_callback_frame();
+        result
+    })
 }
 
 fn uninitialized() -> NativeError {
@@ -139,6 +158,36 @@ fn clear(object: &Object) -> Result<(), NativeError> {
         state.value = None;
         state.key = Value::Null;
     })
+}
+
+/// The first row came through rewind and fetch. Keep all wrapper caches
+/// in sync even for a value-only loop, since the body may inspect them.
+fn advance_entry(object: &Object, depth: u8) -> Option<(Value, Value)> {
+    update(object, |state| {
+        let position = state.position.saturating_add(1);
+        // next() still advances the inner iterator when reaching the
+        // limit. Decline before moving anything so that it does this once.
+        if state.limit.is_some_and(|limit| limit.beyond(position)) {
+            return None;
+        }
+        // Clearing the cached row may release a destructor before next().
+        let releases = |value: &Value| {
+            matches!(
+                value,
+                Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_)
+            )
+        };
+        if releases(state.value.as_ref()?) || releases(&state.key) {
+            return None;
+        }
+        let (value, key) = state.cursor.as_mut()?.advance_entry(true, depth)?;
+        let key = key.unwrap_or(Value::Null);
+        state.position = position;
+        state.value = Some(value.clone());
+        state.key = key.clone();
+        Some((value, key))
+    })
+    .ok()?
 }
 
 async fn fetch(context: &mut dyn Context, object: &Object) -> Result<bool, NativeError> {
