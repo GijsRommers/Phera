@@ -110,16 +110,15 @@ impl SessionLog {
 
     /// Notes a prepared statement that ran with `values`, which are SQL
     /// literals: `SET NAMES ?` is replayed as `SET NAMES 'utf8mb4'`.
-    pub fn ran_with(&mut self, sql: &[u8], values: &[String]) {
+    pub fn ran_with(&mut self, sql: &[u8], values: &[Vec<u8>]) {
         if values.is_empty() || !self.recording {
             return self.ran(sql);
         }
-        let parsed = String::from_utf8(sql.to_vec())
+        let parsed = Sql::parse(sql.to_vec(), self.syntax)
             .ok()
-            .and_then(|sql| Sql::parse(sql, self.syntax).ok())
             .filter(|sql| sql.parameters.len() == values.len());
         match parsed {
-            Some(sql) => self.ran(sql.render(|index| values[index].clone()).as_bytes()),
+            Some(sql) => self.ran(&sql.render(|index, out| out.extend_from_slice(&values[index]))),
             None => self.lose("it ran a SET with a value that cannot be repeated"),
         }
     }
@@ -182,8 +181,7 @@ impl SessionLog {
     /// Whether a semicolon may be in a string or not, as the server's mode
     /// has it for `'a\'; SET b = '`.
     fn cannot_split(&self, sql: &[u8]) -> bool {
-        self.split(sql).nth(1).is_some()
-            && std::str::from_utf8(sql).map_or(sql.contains(&b'\\'), Sql::needs_string_mode)
+        self.split(sql).nth(1).is_some() && Sql::needs_string_mode(sql)
     }
 
     fn effect(&self, sql: &[u8]) -> Option<Effect> {

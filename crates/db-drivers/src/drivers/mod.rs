@@ -36,7 +36,7 @@ use std::time::Duration;
 use crate::dsn::{DriverName, Dsn};
 use crate::errors::DbError;
 use crate::metadata::Metadata;
-use crate::parameters::BoundValue;
+use crate::parameters::{BoundValue, literal};
 use crate::placeholders::Sql;
 
 /// One column of a result.
@@ -164,7 +164,7 @@ impl Driver {
             Self::Mysql(driver) => driver.prepare(sql).await.map(Prepared::Mysql),
             Self::Sqlite(driver) => driver
                 .database
-                .prepare(sql.source.clone())
+                .prepare(String::from_utf8_lossy(&sql.source).into_owned())
                 .await
                 .map(std::rc::Rc::new)
                 .map(Prepared::Sqlite)
@@ -181,9 +181,11 @@ impl Driver {
         values: &[BoundValue],
         options: &Execution,
     ) -> Result<Rows, DbError> {
-        // Quoting a value into SQL text needs the value to be text.
+        // PostgreSQL refuses SQL that is not UTF-8.
         let binary = |value: &BoundValue| matches!(value, BoundValue::String(bytes) if std::str::from_utf8(bytes).is_err());
-        if matches!(prepared, Prepared::Emulated) && values.iter().any(binary) {
+        if matches!((&*self, prepared), (Self::Postgres(_), Prepared::Emulated))
+            && values.iter().any(binary)
+        {
             return Err(DbError::general(
                 "Emulated non-UTF-8 parameters are not supported yet",
             ));
@@ -198,26 +200,33 @@ impl Driver {
     }
 
     /// `$pdo->exec($sql)`: SQL text without placeholders, for its row count.
-    pub async fn exec(&mut self, sql: &str) -> Result<Rows, DbError> {
+    pub async fn exec(&mut self, sql: &[u8]) -> Result<Rows, DbError> {
         match self {
             Self::Postgres(driver) => {
                 driver.discard_lazy().await?;
-                driver.run_unprepared(sql).await
+                driver.run_unprepared(&String::from_utf8_lossy(sql)).await
             }
             Self::Mysql(driver) => driver.exec(sql).await,
-            Self::Sqlite(driver) => driver.run_unprepared(sql).await?.into_php(),
+            Self::Sqlite(driver) => {
+                let sql = String::from_utf8_lossy(sql);
+                driver.run_unprepared(&sql).await?.into_php()
+            }
         }
     }
 
     /// SQL text sent as it is: `BEGIN`, `COMMIT` and `ROLLBACK`.
-    pub async fn run_unprepared(&mut self, sql: &str) -> Result<Rows, DbError> {
+    pub async fn run_unprepared(&mut self, sql: impl AsRef<[u8]>) -> Result<Rows, DbError> {
+        let sql = sql.as_ref();
         match self {
             Self::Postgres(driver) => {
                 driver.discard_lazy().await?;
-                driver.run_unprepared(sql).await
+                driver.run_unprepared(&String::from_utf8_lossy(sql)).await
             }
             Self::Mysql(driver) => driver.run_unprepared(sql).await,
-            Self::Sqlite(driver) => driver.run_unprepared(sql).await?.into_php(),
+            Self::Sqlite(driver) => {
+                let sql = String::from_utf8_lossy(sql);
+                driver.run_unprepared(&sql).await?.into_php()
+            }
         }
     }
 
@@ -239,11 +248,20 @@ impl Driver {
     }
 
     /// `$pdo->quote($string)`, which depends on the session's escaping mode.
-    pub async fn quote(&mut self, bytes: &[u8]) -> Result<String, DbError> {
+    pub async fn quote(&mut self, bytes: &[u8]) -> Result<Vec<u8>, DbError> {
         match self {
             Self::Postgres(driver) => Ok(driver.quote(bytes)),
             Self::Mysql(driver) => driver.quote(bytes).await,
-            Self::Sqlite(_) => Ok(String::from_utf8_lossy(&sqlite::quote(bytes)).into_owned()),
+            Self::Sqlite(_) => Ok(sqlite::quote(bytes)),
+        }
+    }
+
+    /// The value as it is written in SQL.
+    pub async fn literal(&mut self, value: &BoundValue) -> Result<Vec<u8>, DbError> {
+        match (self, value) {
+            (Self::Postgres(driver), BoundValue::String(bytes)) => Ok(driver.quote(bytes)),
+            (Self::Mysql(driver), _) => driver.literal(value).await,
+            _ => Ok(literal(value, None)),
         }
     }
 

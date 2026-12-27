@@ -155,9 +155,7 @@ pub fn exec<'a>(
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         let session = session(this.as_ref())?;
-        let sql = args::string(&arguments, 0)
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
+        let sql = args::bytes(&arguments, 0);
         if sql.is_empty() {
             return Err(NativeError::value_error(
                 "PDO::exec(): Argument #1 ($statement) must not be empty",
@@ -165,11 +163,11 @@ pub fn exec<'a>(
         }
         let driver = &session.driver;
         if session.name == DriverName::Sqlite
-            && let Err(error) = driver.locate_sqlite_files(context, &sql).await
+            && let Err(error) = driver.locate_sqlite_files(context, sql).await
         {
             return session.fail(context, error, "PDO::exec");
         }
-        let result = driver.exec(&sql).await;
+        let result = driver.exec(sql).await;
         if let Some(active) = driver.observed_transaction_state() {
             session.transaction.set(active);
         }
@@ -210,28 +208,25 @@ pub fn quote<'a>(
         if bytes.contains(&0) && session.name == DriverName::Postgres {
             return Err(unsupported("Quoting PostgreSQL strings containing NUL"));
         }
-        if std::str::from_utf8(bytes).is_err() {
+        if session.name == DriverName::Postgres && std::str::from_utf8(bytes).is_err() {
             return Err(unsupported("Quoting non-UTF-8 strings"));
         }
         let result = session.driver.quote(bytes).await;
         match result {
-            Ok(quoted) => {
-                let prefix = if session.name != DriverName::Mysql {
-                    ""
+            Ok(mut quoted) => {
+                let prefix: &[u8] = if session.name != DriverName::Mysql {
+                    b""
                 } else if base == PARAM_LOB {
-                    "_binary"
+                    b"_binary"
                 } else if kind & STR_CHAR == 0
                     && (kind & STR_NATL != 0 || session.attributes.borrow().national_strings)
                 {
-                    "N"
+                    b"N"
                 } else {
-                    ""
+                    b""
                 };
-                Ok(Value::from(if prefix.is_empty() {
-                    quoted
-                } else {
-                    format!("{prefix}{quoted}")
-                }))
+                quoted.splice(..0, prefix.iter().copied());
+                Ok(Value::from(quoted))
             }
             Err(error) => session.fail(context, error, "PDO::quote"),
         }

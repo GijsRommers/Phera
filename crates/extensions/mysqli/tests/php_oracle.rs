@@ -198,6 +198,21 @@ const CALLS: &[(&str, &str)] = &[
         "escape-bytes",
         "mysqli_real_escape_string($db, \"\\x00\\n\\r\\x1a\\xff\\\\'\\\"\")",
     ),
+    (
+        "escape-in-character-sets-with-backslashes-in-characters",
+        r#"(function () use ($db) {
+            $all = [];
+            foreach (['gbk', 'gb2312', 'big5', 'sjis', 'cp932', 'ujis', 'euckr', 'utf8', 'latin1', 'utf8mb4'] as $charset) {
+                $db->set_charset($charset);
+                foreach (["\xbf' OR 1=1 -- ", "\xbf\\'", "\x81'", "\xa1\\", "\x95\\", "\xe4'", "\xc3\xa9'"] as $text) {
+                    $escaped = $db->real_escape_string($text);
+                    $read = $db->query("SELECT HEX(CAST('$escaped' AS BINARY))")->fetch_row();
+                    $all[$charset][] = [bin2hex($escaped), $read];
+                }
+            }
+            return $all;
+        })()"#,
+    ),
     ("empty-query", "mysqli_query($db, '')"),
     (
         "close",

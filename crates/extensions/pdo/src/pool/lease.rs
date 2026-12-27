@@ -4,7 +4,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use phera_db_drivers::parameters::literal;
 use phera_db_drivers::pool::Lease as DriverLease;
 use phera_db_drivers::session_log::SessionLog;
 use phera_extension_api::PhpArray;
@@ -157,9 +156,7 @@ impl Lease {
         lease
             .run(async |driver| {
                 for statement in &replay.statements {
-                    driver
-                        .run_unprepared(&String::from_utf8_lossy(statement))
-                        .await?;
+                    driver.run_unprepared(statement).await?;
                 }
                 Ok(())
             })
@@ -180,11 +177,11 @@ impl Lease {
     }
 
     /// Notes for the forks what `sql` did to the session.
-    fn note<T>(&self, sql: &str, result: &Result<T, DbError>) {
+    fn note<T>(&self, sql: &[u8], result: &Result<T, DbError>) {
         if let Some(log) = self.log() {
             match result {
-                Ok(_) => log.borrow_mut().ran(sql.as_bytes()),
-                Err(_) => log.borrow_mut().failed(sql.as_bytes()),
+                Ok(_) => log.borrow_mut().ran(sql),
+                Err(_) => log.borrow_mut().failed(sql),
             }
         }
     }
@@ -211,7 +208,7 @@ impl Lease {
             .await
     }
 
-    pub async fn parse_sql(&self, source: String, driver: DriverName) -> Result<Sql, DbError> {
+    pub async fn parse_sql(&self, source: Vec<u8>, driver: DriverName) -> Result<Sql, DbError> {
         let default = match driver {
             DriverName::Sqlite => return Ok(Sql::sqlite(source)),
             DriverName::Postgres => Syntax::POSTGRES,
@@ -241,9 +238,9 @@ impl Lease {
     pub async fn locate_sqlite_files(
         &self,
         context: &mut dyn phera_extension_api::Context,
-        sql: &str,
+        sql: &[u8],
     ) -> Result<(), DbError> {
-        if !phera_sqlite::names_files(sql) {
+        if !phera_sqlite::names_files(&String::from_utf8_lossy(sql)) {
             return Ok(());
         }
         let directory = context
@@ -271,35 +268,28 @@ impl Lease {
             .await;
         if self
             .log()
-            .is_some_and(|log| log.borrow().concerns(sql.source.as_bytes()))
+            .is_some_and(|log| log.borrow().concerns(&sql.source))
         {
-            match self.with_values(sql, values).await {
-                Ok(sql) => self.note(&sql, &rows),
-                Err(_) => {
-                    if let Some(log) = self.log() {
-                        log.borrow_mut()
-                            .lose("it ran a SET with a value that cannot be repeated");
-                    }
-                }
+            match (self.with_values(sql, values).await, self.log()) {
+                (Ok(sql), _) => self.note(&sql, &rows),
+                (Err(_), Some(log)) => log
+                    .borrow_mut()
+                    .lose("it ran a SET with a value that cannot be repeated"),
+                (Err(_), None) => {}
             }
         }
         rows
     }
 
     /// `SET NAMES ?` with its value in the text, to run again without one.
-    async fn with_values(&self, sql: &Sql, values: &[BoundValue]) -> Result<String, DbError> {
-        let mysql = self
-            .boot
-            .as_ref()
-            .is_some_and(|boot| boot.origin.dsn.driver == DriverName::Mysql);
+    async fn with_values(&self, sql: &Sql, values: &[BoundValue]) -> Result<Vec<u8>, DbError> {
         let mut literals = Vec::with_capacity(values.len());
         for value in values {
-            literals.push(match value {
-                BoundValue::String(bytes) => self.quote(bytes).await?,
-                value => literal(value, mysql),
-            });
+            literals.push(self.run(async |driver| driver.literal(value).await).await?);
         }
-        Ok(sql.render(|index| literals.get(index).cloned().unwrap_or_default()))
+        Ok(sql.render(|index, output| {
+            output.extend_from_slice(literals.get(index).map_or(&[], Vec::as_slice));
+        }))
     }
 
     pub async fn read_stream(
@@ -331,7 +321,7 @@ impl Lease {
         .await
     }
 
-    pub async fn exec(&self, sql: &str) -> Result<Rows, DbError> {
+    pub async fn exec(&self, sql: &[u8]) -> Result<Rows, DbError> {
         let rows = self.run(async |driver| driver.exec(sql).await).await;
         self.note(sql, &rows);
         rows
@@ -341,7 +331,7 @@ impl Lease {
         let rows = self
             .run(async |driver| driver.run_unprepared(sql).await)
             .await;
-        self.note(sql, &rows);
+        self.note(sql.as_bytes(), &rows);
         rows
     }
 
@@ -349,7 +339,7 @@ impl Lease {
         self.run(async |driver| driver.last_id(name).await).await
     }
 
-    pub async fn quote(&self, bytes: &[u8]) -> Result<String, DbError> {
+    pub async fn quote(&self, bytes: &[u8]) -> Result<Vec<u8>, DbError> {
         self.run(async |driver| driver.quote(bytes).await).await
     }
 
