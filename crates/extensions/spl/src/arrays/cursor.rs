@@ -217,32 +217,35 @@ impl NativeIterator for Cursor {
         if matches!(self.mode, CursorMode::Reference) {
             return None;
         }
-        let result = state::update(&self.object, |state| {
-            let position = state.position;
-            let entry = match &state.storage {
-                state::Storage::Array(array) => self.entry(array, position, with_key),
-                state::Storage::Alias(alias) => state::read(alias, |owner| {
-                    let state::Storage::Array(array) = &owner.storage else {
-                        return None;
-                    };
-                    self.entry(array, position, with_key)
-                })?,
-                _ => None,
-            };
-            Ok(entry.map(|(position, row)| {
-                if self.started {
-                    state.position = Position::Slot(position);
-                }
-                row
-            }))
-        })
-        .ok()??;
+        let result =
+            crate::native_state::update_present(&self.object, |state: &mut state::State| {
+                let position = state.position;
+                let entry = match &state.storage {
+                    state::Storage::Array(array) => self.entry(array, position, with_key),
+                    state::Storage::Alias(alias) => {
+                        crate::native_state::read_present(alias, |owner: &state::State| {
+                            let state::Storage::Array(array) = &owner.storage else {
+                                return None;
+                            };
+                            self.entry(array, position, with_key)
+                        })
+                    }
+                    _ => None,
+                };
+                entry.map(|(position, row)| {
+                    if self.started {
+                        state.position = Position::Slot(position);
+                    }
+                    row
+                })
+            })?;
         self.started = true;
         Some(result)
     }
 }
 
 impl Cursor {
+    #[inline]
     fn entry(
         &self,
         array: &PhpArray,
@@ -253,6 +256,14 @@ impl Cursor {
             Position::Initial => 0,
             Position::Slot(slot) => slot,
         };
+        // The loop body can change the backing array between steps. Check
+        // this borrow for holes before advancing by a physical slot.
+        if let Some((base, slots)) = array.dense_slots() {
+            let slot = start.checked_add(usize::from(self.started))?;
+            let value = slots.get(slot)?.as_ref()?;
+            let key = with_key.then_some(Value::Int(base + slot as i64));
+            return Some((slot, (crate::native_state::copy_value(value), key)));
+        }
         // If the current slot was removed, advance from the next live
         // element, just as advance() does. Read that successor in one pass.
         let start = if self.started {
@@ -267,7 +278,7 @@ impl Cursor {
             let (slot, value) = array.live_value(start)?;
             (slot, value, None)
         };
-        Some((slot, (value.deref().duplicate(), key)))
+        Some((slot, (crate::native_state::copy_value(value), key)))
     }
 }
 

@@ -87,10 +87,63 @@ impl Mode {
     }
 }
 
-#[derive(Clone)]
-struct Entry {
-    identity: u64,
-    value: Value,
+/// A cursor follows an element through insertions and removals. Until
+/// the first rewind no identity is observable. After that, consecutive
+/// identities (including a queue after shifts) need only a base and a
+/// next ID. Materialize the column only when an edit breaks that run.
+#[derive(Clone, Default)]
+struct Identities {
+    first: u64,
+    next: u64,
+    explicit: Option<VecDeque<u64>>,
+}
+
+impl Identities {
+    fn new(len: usize) -> Self {
+        Self {
+            next: len as u64,
+            ..Self::default()
+        }
+    }
+
+    fn at(&self, slot: usize) -> u64 {
+        match &self.explicit {
+            Some(ids) => ids[slot],
+            None => self.first.wrapping_add(slot as u64),
+        }
+    }
+
+    fn materialize(&mut self, len: usize) -> &mut VecDeque<u64> {
+        self.explicit.get_or_insert_with(|| {
+            (0..len)
+                .map(|i| self.first.wrapping_add(i as u64))
+                .collect()
+        })
+    }
+
+    fn insert(&mut self, slot: usize, len: usize) {
+        let id = self.next;
+        self.next = id.wrapping_add(1);
+        if len == 0 {
+            self.first = id;
+            self.explicit = None;
+        } else if self.explicit.is_some()
+            || slot != len
+            || self.first.wrapping_add(slot as u64) != id
+        {
+            self.materialize(len).insert(slot, id);
+        }
+    }
+
+    fn remove(&mut self, slot: usize, len: usize) {
+        if let Some(ids) = &mut self.explicit {
+            ids.remove(slot);
+        } else if slot == 0 {
+            self.first = self.first.wrapping_add(1);
+        } else if slot + 1 != len {
+            self.materialize(len).remove(slot);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -101,8 +154,8 @@ struct Position {
 
 #[derive(Clone, Default)]
 struct List {
-    entries: VecDeque<Entry>,
-    serial: u64,
+    entries: VecDeque<Value>,
+    ids: Option<Box<Identities>>,
     mode: Option<Mode>,
     cursor: Position,
 }
@@ -115,12 +168,29 @@ impl Drop for List {
 }
 
 impl List {
-    fn entry(&mut self, value: Value) -> Entry {
-        self.serial = self.serial.wrapping_add(1);
-        Entry {
-            identity: self.serial,
-            value,
+    #[inline]
+    fn push(&mut self, value: Value) {
+        if let Some(ids) = &mut self.ids {
+            ids.insert(self.entries.len(), self.entries.len());
         }
+        self.entries.push_back(value);
+    }
+
+    fn insert(&mut self, slot: usize, value: Value) {
+        if let Some(ids) = &mut self.ids {
+            ids.insert(slot, self.entries.len());
+        }
+        self.entries.insert(slot, value);
+    }
+
+    #[inline]
+    fn remove(&mut self, slot: usize) -> Option<Value> {
+        if let Some(ids) = &mut self.ids
+            && slot < self.entries.len()
+        {
+            ids.remove(slot, self.entries.len());
+        }
+        self.entries.remove(slot)
     }
 
     fn slot(&self, index: usize, order: Order) -> Option<usize> {
@@ -156,7 +226,7 @@ impl crate::native_state::ForkValues for List {
         fork: &mut phera_extension_api::value::Fork<'_>,
     ) -> Result<(), String> {
         for entry in &mut self.entries {
-            crate::native_state::fork_value(&mut entry.value, fork);
+            crate::native_state::fork_value(entry, fork);
         }
         Ok(())
     }
@@ -164,8 +234,46 @@ impl crate::native_state::ForkValues for List {
     fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
         self.entries
             .iter()
-            .all(|entry| visit(crate::native_state::Held::Value(&entry.value)))
+            .all(|entry| visit(crate::native_state::Held::Value(entry)))
     }
 }
 
 pub(crate) const FORK: crate::native_state::StoredFork = crate::native_state::stored::<List>();
+
+#[cfg(test)]
+mod tests {
+    use super::Identities;
+
+    #[test]
+    fn cursor_ids_follow_the_same_values_as_individual_serial_numbers() {
+        let mut ids = Identities::new(4);
+        let mut expected = vec![0, 1, 2, 3];
+        let mut next = 4;
+        for _ in 0..128 {
+            ids.remove(0, expected.len());
+            expected.remove(0);
+            ids.insert(expected.len(), expected.len());
+            expected.push(next);
+            next += 1;
+        }
+        assert!(ids.explicit.is_none());
+        for slot in [3, 0, 1, 2, 0] {
+            ids.remove(slot, expected.len());
+            expected.remove(slot);
+            let dest = 3 - slot;
+            ids.insert(dest, expected.len());
+            expected.insert(dest, next);
+            next += 1;
+            for (i, &id) in expected.iter().enumerate() {
+                assert_eq!(ids.at(i), id);
+            }
+        }
+        while !expected.is_empty() {
+            ids.remove(0, expected.len());
+            expected.remove(0);
+        }
+        ids.insert(0, 0);
+        assert!(ids.explicit.is_none());
+        assert_eq!(ids.at(0), next);
+    }
+}

@@ -41,7 +41,7 @@ fn direct_lookup<T>(
     offset: &Value,
     read: impl FnOnce(Option<&Value>) -> T,
 ) -> Option<T> {
-    state::read(object, |state| {
+    crate::native_state::read_present(object, |state: &state::State| {
         let state::Storage::Array(array) = &state.storage else {
             return None;
         };
@@ -53,11 +53,12 @@ fn direct_lookup<T>(
         };
         Some(read(value))
     })
-    .ok()?
 }
 
 pub(super) fn direct_get(object: &Object, offset: &Value) -> Option<Value> {
-    direct_lookup(object, offset, |slot| slot.map(|v| v.deref().duplicate()))?
+    direct_lookup(object, offset, |slot| {
+        slot.map(crate::native_state::copy_value)
+    })?
 }
 
 pub(super) fn direct_offset_exists(object: &Object, args: &[Option<Value>]) -> Option<Value> {
@@ -76,24 +77,24 @@ fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
             Some(key)
         }
     };
-    state::update(object, |state| {
+    crate::native_state::update_present(object, |state: &mut state::State| {
         if state.sorting {
-            return Ok(false);
+            return None;
         }
         let state::Storage::Array(array) = &mut state.storage else {
-            return Ok(false);
+            return None;
         };
         let array = array.separate();
-        let value = value.deref().duplicate();
+        let value = crate::native_state::copy_value(value);
         if let Some(key) = key {
             array.insert(key, value);
         } else {
             // This operation has the same silent overflow behavior as offsetSet.
             let _ = array.push(value);
         }
-        Ok(true)
+        Some(())
     })
-    .unwrap_or(false)
+    .is_some()
 }
 
 fn direct_key(value: &Value) -> Option<ArrayKey> {
