@@ -1,0 +1,52 @@
+0 [integer:719400,integer:2703] | C2703
+1 [integer:719400,integer:3904] | C3904
+2 [integer:719400,integer:1502] | C1502
+3 [integer:719400,integer:-6905] | C-6905
+4 4 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-arr-s.php(5): C->m(1.5)
+#1 /sum-typed-arr-s.php(8): t(Object(C), 1.5, 1200)
+#2 {main} | C1502
+5 5 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-arr-s.php(5): C->m(-0.0)
+#1 /sum-typed-arr-s.php(8): t(Object(C), -0.0, 1200)
+#2 {main} | C1502
+6 6 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-arr-s.php(5): C->m(NAN)
+#1 /sum-typed-arr-s.php(8): t(Object(C), NAN, 1200)
+#2 {main} | C1502
+7 7 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-arr-s.php(5): C->m(INF)
+#1 /sum-typed-arr-s.php(8): t(Object(C), INF, 1200)
+#2 {main} | C1502
+8 [integer:719400,integer:5105] | C5105
+9 9 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-arr-s.php(5): C->m('3.5')
+#1 /sum-typed-arr-s.php(8): t(Object(C), '3.5', 1200)
+#2 {main} | C1502
+10 10 TypeError: Unsupported operand types: int + string @2 #0 /sum-typed-arr-s.php(5): C->m('abc')
+#1 /sum-typed-arr-s.php(8): t(Object(C), 'abc', 1200)
+#2 {main} | C1502
+11 11 TypeError: Unsupported operand types: int + string @2 #0 /sum-typed-arr-s.php(5): C->m('')
+#1 /sum-typed-arr-s.php(8): t(Object(C), '', 1200)
+#2 {main} | C1502
+12 [integer:719400,integer:1502] | C1502
+13 [integer:719400,integer:2703] | C2703
+14 [integer:719400,integer:1502] | C1502
+15 15 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-arr-s.php(5): C->m(9223372036854775807)
+#1 /sum-typed-arr-s.php(8): t(Object(C), 9223372036854775807, 1200)
+#2 {main} | C1502
+16 16 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-arr-s.php(5): C->m(-9223372036854775808)
+#1 /sum-typed-arr-s.php(8): t(Object(C), -9223372036854775808, 1200)
+#2 {main} | C-9223372036854774306
+17 17 TypeError: Unsupported operand types: int + array @2 #0 /sum-typed-arr-s.php(5): C->m(Array)
+#1 /sum-typed-arr-s.php(8): t(Object(C), Array, 1200)
+#2 {main} | C1502
+18 18 TypeError: Unsupported operand types: int + array @2 #0 /sum-typed-arr-s.php(5): C->m(Array)
+#1 /sum-typed-arr-s.php(8): t(Object(C), Array, 1200)
+#2 {main} | C1502
+19 19 TypeError: Unsupported operand types: int + C @2 #0 /sum-typed-arr-s.php(5): C->m(Object(C))
+#1 /sum-typed-arr-s.php(8): t(Object(C), Object(C), 1200)
+#2 {main} | C1502
+20 20 TypeError: Unsupported operand types: int + Z @2 #0 /sum-typed-arr-s.php(5): C->m(Object(Z))
+#1 /sum-typed-arr-s.php(8): t(Object(C), Object(Z), 1200)
+#2 {main} | C1502
+21 21 TypeError: Unsupported operand types: int + T @2 #0 /sum-typed-arr-s.php(5): C->m(Object(T))
+#1 /sum-typed-arr-s.php(8): t(Object(C), Object(T), 1200)
+#2 {main} | C1502
+22 [integer:719400,integer:79567] | C79567
+~Z

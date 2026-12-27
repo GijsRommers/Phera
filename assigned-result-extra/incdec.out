@@ -1,0 +1,26 @@
+string(1) "5"
+string(1) "6"
+string(1) "7"
+string(1) "7"
+string(1) "5"
+string(1) "5"
+[Increment on non-numeric string is deprecated, use str_increment() instead][Increment on non-numeric string is deprecated, use str_increment() instead]string(2) "ba"
+string(2) "ba"
+string(2) "bb"
+string(3) "2.5"
+string(3) "2.5"
+string(3) "1.5"
+float(3)
+float(3)
+float(1)
+string(1) "1"
+string(1) "1"
+NULL
+string(1) "1"
+string(1) "0"
+int(10)
+int(10)
+[Increment on non-numeric string is deprecated, use str_increment() instead]string(2) "b0"
+Cannot increment property C::$p of type int past its maximal valueint(9223372036854775807)
+float(9.223372036854776E+18)
+float(9.223372036854776E+18)

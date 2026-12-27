@@ -1,0 +1,16 @@
+[Implicit conversion from float 1.5 to int loses precision]int(1)
+string(1) "5"
+array(2) {
+  [0]=>
+  float(1.5)
+  [1]=>
+  int(5)
+}
+[Implicit conversion from float 2.5 to int loses precision]int(2)
+[Implicit conversion from float 1.5 to int loses precision]int(1)
+int(3)
+[Implicit conversion from float 4.5 to int loses precision]int(4)
+[Implicit conversion from float 3.5 to int loses precision]array(1) {
+  [0]=>
+  float(3.5)
+}

@@ -1,0 +1,17 @@
+[Indirect modification of overloaded element of A has no effect][Indirect modification of overloaded element of A has no effect]float(2.5)
+float(2.5)
+int(3)
+int(2)
+float(1.5)
+object(A)#3 (1) {
+  ["d"]=>
+  array(2) {
+    ["a"]=>
+    int(2)
+    ["z"]=>
+    int(1)
+  }
+}
+float(2.5)
+float(3.5)
+float(9.5)

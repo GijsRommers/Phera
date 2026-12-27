@@ -1,0 +1,19 @@
+<set><set><set><set>[Implicit conversion from float 6.5 to int loses precision]<v><v>[Implicit conversion from float 2.5 to int loses precision]float(2.5)
+float(2.5)
+int(3)
+int(3)
+float(6.5)
+int(6)
+string(3) "101"
+int(1011)
+float(2.5)
+int(3)
+int(7)
+object(H)#3 (3) {
+  ["a"]=>
+  int(4)
+  ["w"]=>
+  string(4) "1011"
+  ["z"]=>
+  int(14)
+}

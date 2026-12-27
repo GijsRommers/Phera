@@ -1,0 +1,2174 @@
+s "x" object(B)#3 (11) {
+  ["s":"B":private]=>
+  string(1) "x"
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+s 5 object(B)#2 (11) {
+  ["s":"B":private]=>
+  string(1) "5"
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+s 1.5 object(B)#3 (11) {
+  ["s":"B":private]=>
+  string(3) "1.5"
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+s null object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+s true object(B)#3 (11) {
+  ["s":"B":private]=>
+  string(1) "1"
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+s "7" object(B)#2 (11) {
+  ["s":"B":private]=>
+  string(1) "7"
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+i "x" TypeErrorCannot assign string to property B::$i of type ?int
+object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+i 5 object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  int(5)
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+i 1.5 [Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+[Implicit conversion from float 1.5 to int loses precision@4]
+object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  int(1)
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+i null object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+i true object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  int(1)
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+i "7" object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  int(7)
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+f "x" TypeErrorCannot assign string to property B::$f of type ?float
+object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+f 5 object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  float(5)
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+f 1.5 object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  float(1.5)
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+f null object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+f true object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  float(1)
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+f "7" object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  float(7)
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+any "x" object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  string(1) "x"
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+any 5 object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  int(5)
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+any 1.5 object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  float(1.5)
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+any null object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+any true object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  bool(true)
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+any "7" object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  string(1) "7"
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+u "x" object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  string(1) "x"
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+u 5 object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  int(5)
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+u 1.5 object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  int(1)
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+u null object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+u true object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  int(1)
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+u "7" object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  string(1) "7"
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+b "x" object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(true)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+b 5 object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(true)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+b 1.5 object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(true)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+b null TypeErrorCannot assign null to property B::$b of type bool
+object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+b true object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(true)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+b "7" object(B)#3 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(true)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+t "x" object(B)#2 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  string(1) "x"
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+t 5 object(B)#3 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  string(1) "5"
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+t 1.5 object(B)#2 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  string(3) "1.5"
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+t null TypeErrorCannot assign null to property B::$t of type string
+object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+t true object(B)#3 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  string(1) "1"
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+t "7" object(B)#2 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  string(1) "7"
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+n "x" TypeErrorCannot assign string to property B::$n of type int
+object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+n 5 object(B)#3 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  int(5)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+n 1.5 object(B)#2 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  int(1)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+n null TypeErrorCannot assign null to property B::$n of type int
+object(B)#2 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+n true object(B)#3 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  int(1)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+n "7" object(B)#2 (12) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  int(7)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+oobject(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  object(O)#2 (1) {
+    ["x"]=>
+    int(1)
+  }
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+oobject(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  object(Q)#3 (1) {
+    ["x"]=>
+    int(1)
+  }
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+oTypeErrorCannot assign B to property B::$o of type ?O
+object(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+oTypeErrorCannot assign array to property B::$o of type ?O
+object(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+oobject(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+meTypeErrorCannot assign O to property B::$me of type ?B
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+meTypeErrorCannot assign Q to property B::$me of type ?B
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+meobject(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  object(B)#2 (11) {
+    ["s":"B":private]=>
+    NULL
+    ["i"]=>
+    NULL
+    ["f"]=>
+    NULL
+    ["any"]=>
+    NULL
+    ["u"]=>
+    NULL
+    ["o"]=>
+    NULL
+    ["if"]=>
+    NULL
+    ["a"]=>
+    array(0) {
+    }
+    ["b"]=>
+    bool(false)
+    ["t"]=>
+    uninitialized(string)
+    ["n"]=>
+    uninitialized(int)
+    ["me":"B":private]=>
+    NULL
+    ["it"]=>
+    NULL
+  }
+  ["it"]=>
+  NULL
+}
+meTypeErrorCannot assign array to property B::$me of type ?B
+object(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+meobject(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+itTypeErrorCannot assign O to property B::$it of type Traversable|array|null
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+itTypeErrorCannot assign Q to property B::$it of type Traversable|array|null
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+itTypeErrorCannot assign B to property B::$it of type Traversable|array|null
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+itobject(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+itobject(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+aTypeErrorB::a(): Argument #1 ($v) must be of type array, O given, called in /private/tmp/none/ar/fresh-five.php on line 8
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+aTypeErrorB::a(): Argument #1 ($v) must be of type array, Q given, called in /private/tmp/none/ar/fresh-five.php on line 8
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+aTypeErrorB::a(): Argument #1 ($v) must be of type array, B given, called in /private/tmp/none/ar/fresh-five.php on line 8
+object(B)#6 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+aobject(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+aTypeErrorB::a(): Argument #1 ($v) must be of type array, null given, called in /private/tmp/none/ar/fresh-five.php on line 8
+object(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+object(B)#3 (12) {
+  ["s":"B":private]=>
+  string(3) "abc"
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  string(3) "abc"
+  ["u"]=>
+  string(3) "abc"
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  string(3) "abc"
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+object(B)#5 (11) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  object(Q)#2 (1) {
+    ["x"]=>
+    int(1)
+  }
+  ["u"]=>
+  NULL
+  ["o"]=>
+  NULL
+  ["if"]=>
+  object(Q)#2 (1) {
+    ["x"]=>
+    int(1)
+  }
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(false)
+  ["t"]=>
+  uninitialized(string)
+  ["n"]=>
+  uninitialized(int)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}
+~D ~D ~D ~D ~D ~D ~D ~D ~D ~D array(5) {
+  [0]=>
+  float(3.5)
+  [1]=>
+  float(5)
+  [2]=>
+  int(5)
+  [3]=>
+  int(6)
+  [4]=>
+  object(B)#2 (11) {
+    ["s":"B":private]=>
+    NULL
+    ["i"]=>
+    NULL
+    ["f"]=>
+    float(5)
+    ["any"]=>
+    int(6)
+    ["u"]=>
+    NULL
+    ["o"]=>
+    NULL
+    ["if"]=>
+    NULL
+    ["a"]=>
+    array(0) {
+    }
+    ["b"]=>
+    bool(false)
+    ["t"]=>
+    uninitialized(string)
+    ["n"]=>
+    uninitialized(int)
+    ["me":"B":private]=>
+    NULL
+    ["it"]=>
+    NULL
+  }
+}
+object(B)#2 (13) {
+  ["s":"B":private]=>
+  NULL
+  ["i"]=>
+  NULL
+  ["f"]=>
+  NULL
+  ["any"]=>
+  NULL
+  ["u"]=>
+  int(2999)
+  ["o"]=>
+  NULL
+  ["if"]=>
+  NULL
+  ["a"]=>
+  array(0) {
+  }
+  ["b"]=>
+  bool(true)
+  ["t"]=>
+  string(5) "t2999"
+  ["n"]=>
+  int(2999)
+  ["me":"B":private]=>
+  NULL
+  ["it"]=>
+  NULL
+}

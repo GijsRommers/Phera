@@ -1,0 +1,22 @@
+[Implicit conversion from float 2.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 7.5 to int loses precision]int(2)
+int(1)
+int(15)
+int(7)
+int(8)
+int(8)
+int(9)
+int(7)
+string(1) "7"
+string(1) "8"
+string(1) "8"
+string(1) "8"
+string(2) "8a"
+string(2) "8a"
+[Implicit conversion from float 8.5 to int loses precision][Implicit conversion from float 9.5 to int loses precision][Implicit conversion from float 10.5 to int loses precision]array(3) {
+  [0]=>
+  int(8)
+  [1]=>
+  int(9)
+  [2]=>
+  int(10)
+}

@@ -1,0 +1,5 @@
+[Implicit conversion from float 2.5 to int loses precision][Implicit conversion from float 2.5 to int loses precision]
+Fatal error: Uncaught TypeError: Cannot assign string to reference held by property T::$b of type int and property T::$a of type string|int, as this would result in an inconsistent type conversion in /private/tmp/none/ar/ref-two-types.php:5
+Stack trace:
+#0 {main}
+  thrown in /private/tmp/none/ar/ref-two-types.php on line 5

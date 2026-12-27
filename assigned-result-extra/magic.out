@@ -1,0 +1,24 @@
+<get a><set a><set a><get a><set a><get a><set a><get q><set q><get a><set a>float(2.5)
+float(2.5)
+int(3)
+int(3)
+float(1.5)
+string(2) "41"
+<set t><get t><set t><get t>float(2.5)
+float(3.5)
+int(3)
+object(M)#3 (1) {
+  ["d":"M":private]=>
+  array(4) {
+    ["a"]=>
+    int(41)
+    ["n"]=>
+    NULL
+    ["q"]=>
+    int(1)
+    ["t"]=>
+    int(3)
+  }
+  ["t"]=>
+  uninitialized(int)
+}

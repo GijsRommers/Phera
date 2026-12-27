@@ -1,0 +1,43 @@
+[Implicit conversion from float 2.5 to int loses precision][Implicit conversion from float 3.5 to int loses precision]int(2)
+float(3.25)
+[Implicit conversion from float 5.5 to int loses precision][Implicit conversion from float 7.5 to int loses precision][Implicit conversion from float 8.5 to int loses precision]int(5)
+int(7)
+array(2) {
+  [0]=>
+  int(8)
+  [1]=>
+  int(8)
+}
+[Implicit conversion from float 9.5 to int loses precision][Implicit conversion from float 10.5 to int loses precision]float(10)
+object(C)#2 (10) {
+  ["p"]=>
+  int(10)
+  ["s"]=>
+  string(1) "1"
+  ["f"]=>
+  float(10)
+  ["u"]=>
+  int(1)
+  ["o"]=>
+  NULL
+  ["b"]=>
+  bool(false)
+  ["n"]=>
+  int(1)
+  ["ib"]=>
+  int(1)
+  ["dyn"]=>
+  NULL
+  ["arr"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+f[Implicit conversion from float 11.5 to int loses precision]11
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(6)
+}

@@ -1,0 +1,17 @@
+Cannot assign string to reference held by property C::$p of type int
+Unsupported operand types: int + string
+Cannot assign string to property C::$p of type int
+Cannot assign string to reference held by property C::$p of type int
+Cannot assign array to reference held by property C::$p of type int
+Unsupported operand types: int + array
+Cannot assign array to property C::$p of type int
+[Array to string conversion]Cannot assign string to reference held by property C::$p of type int
+Cannot assign C to reference held by property C::$p of type int
+Unsupported operand types: int + C
+Cannot assign C to property C::$p of type int
+Object of class C could not be converted to string
+Cannot assign null to reference held by property C::$p of type int
+int(0)
+Cannot assign null to property C::$p of type int
+int(0)
+int(0)

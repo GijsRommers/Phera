@@ -1,0 +1,37 @@
+Cannot assign float to property C::$p of type int
+float(2)
+float(2)
+Cannot assign int to property C::$s of type ?string
+Cannot assign int to property C::$s of type ?string
+Cannot assign float to property C::$p of type int
+Cannot assign float to property C::$p of type int
+Cannot assign float to property C::$q of type int
+Cannot assign int to property C::$qs of type ?string
+float(5)
+float(6)
+Cannot assign float to reference held by property C::$p of type int
+object(C)#2 (10) {
+  ["p"]=>
+  int(1)
+  ["s"]=>
+  string(1) "1"
+  ["f"]=>
+  float(6)
+  ["u"]=>
+  int(1)
+  ["o"]=>
+  NULL
+  ["b"]=>
+  bool(false)
+  ["n"]=>
+  int(1)
+  ["ib"]=>
+  int(1)
+  ["dyn"]=>
+  NULL
+  ["arr"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}

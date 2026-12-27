@@ -1,0 +1,13 @@
+Implicit conversion from float 2.5 to int loses precision
+Implicit conversion from float 2.5 to int loses precision
+Implicit conversion from float 1.5 to int loses precision
+
+Fatal error: Uncaught Exception: Implicit conversion from float 2.5 to int loses precision in /private/tmp/none/ar/handler-throws.php:5
+Stack trace:
+#0 /private/tmp/none/ar/handler-throws.php(5): {closure:/private/tmp/none/ar/handler-throws.php:5}(8192, 'Implicit conver...', '/private/tmp/no...', 5)
+#1 {main}
+
+Next TypeError: Cannot assign float to reference held by property C::$p of type int in /private/tmp/none/ar/handler-throws.php:5
+Stack trace:
+#0 {main}
+  thrown in /private/tmp/none/ar/handler-throws.php on line 5

@@ -1,0 +1,23 @@
+[Implicit conversion from float 2.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 1.5 to int loses precision][Implicit conversion from float 0.25 to int loses precision]int(2)
+int(1)
+int(1)
+int(0)
+int(0)
+int(5)
+int(5)
+int(10)
+int(3)
+[Implicit conversion from float 0.25 to int loses precision][Implicit conversion from float 0.3333333333333333 to int loses precision]string(1) "3"
+string(2) "31"
+string(2) "62"
+float(2)
+float(21)
+float(21)
+float(20)
+int(0)
+string(2) "0x"
+bool(true)
+bool(true)
+float(0.5)
+float(2)
+int(0)

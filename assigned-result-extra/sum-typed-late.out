@@ -1,0 +1,50 @@
+0 integer:2701 | C2701
+1 integer:2703 | C2703
+2 integer:2699 | C2699
+3 integer:2685 | C2685
+4 E8192 Implicit conversion from float 2700.5 to int loses precision @2
+E8192 Implicit conversion from float 2701.5 to int loses precision @2
+integer:2701 | C2701
+5 integer:2699 | C2699
+6 6 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-late.php(5): C->m(NAN)
+#1 /sum-typed-late.php(8): t(Object(C), NAN, 1200)
+#2 {main} | C2699
+7 7 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-late.php(5): C->m(INF)
+#1 /sum-typed-late.php(8): t(Object(C), INF, 1200)
+#2 {main} | C2699
+8 integer:2705 | C2705
+9 E8192 Implicit conversion from float 2702.5 to int loses precision @2
+E8192 Implicit conversion from float 2705.5 to int loses precision @2
+integer:2705 | C2705
+10 10 TypeError: Unsupported operand types: int + string @2 #0 /sum-typed-late.php(5): C->m('abc')
+#1 /sum-typed-late.php(8): t(Object(C), 'abc', 1200)
+#2 {main} | C0
+11 11 TypeError: Unsupported operand types: int + string @2 #0 /sum-typed-late.php(5): C->m('')
+#1 /sum-typed-late.php(8): t(Object(C), '', 1200)
+#2 {main} | C0
+12 integer:2699 | C2699
+13 integer:2701 | C2701
+14 integer:2699 | C2699
+15 15 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-late.php(5): C->m(9223372036854775807)
+#1 /sum-typed-late.php(8): t(Object(C), 9223372036854775807, 1200)
+#2 {main} | C2699
+16 16 TypeError: Cannot assign float to property C::$p of type int @2 #0 /sum-typed-late.php(5): C->m(-9223372036854775808)
+#1 /sum-typed-late.php(8): t(Object(C), -9223372036854775808, 1200)
+#2 {main} | C-9223372036854773109
+17 17 TypeError: Unsupported operand types: int + array @2 #0 /sum-typed-late.php(5): C->m(Array)
+#1 /sum-typed-late.php(8): t(Object(C), Array, 1200)
+#2 {main} | C0
+18 18 TypeError: Unsupported operand types: int + array @2 #0 /sum-typed-late.php(5): C->m(Array)
+#1 /sum-typed-late.php(8): t(Object(C), Array, 1200)
+#2 {main} | C0
+19 19 TypeError: Unsupported operand types: int + C @2 #0 /sum-typed-late.php(5): C->m(Object(C))
+#1 /sum-typed-late.php(8): t(Object(C), Object(C), 1200)
+#2 {main} | C0
+20 20 TypeError: Unsupported operand types: int + Z @2 #0 /sum-typed-late.php(5): C->m(Object(Z))
+#1 /sum-typed-late.php(8): t(Object(C), Object(Z), 1200)
+#2 {main} | C0
+21 21 TypeError: Unsupported operand types: int + T @2 #0 /sum-typed-late.php(5): C->m(Object(T))
+#1 /sum-typed-late.php(8): t(Object(C), Object(T), 1200)
+#2 {main} | C0
+22 integer:2829 | C2829
+~Z
