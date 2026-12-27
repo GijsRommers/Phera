@@ -47,8 +47,14 @@ const ITERATOR_HOOKS: ClassHooks = ClassHooks {
 
 const COMMON: [Method; 20] = const {
     [
-        Method::public("offsetExists", &[KEY], dimensions::offset_exists).tentative_return("bool"),
-        Method::public("offsetGet", &[KEY], dimensions::offset_get).tentative_return("mixed"),
+        Method::public("offsetExists", &[KEY], dimensions::offset_exists)
+            .with_reading_direct(dimensions::direct_offset_exists)
+            .tentative_return("bool"),
+        Method::public("offsetGet", &[KEY], dimensions::offset_get)
+            .with_reading_direct(|object, args| {
+                dimensions::direct_get(object, args.first()?.as_ref()?)
+            })
+            .tentative_return("mixed"),
         Method::public("offsetSet", &[KEY, VALUE], dimensions::offset_set).tentative_return("void"),
         Method::public("offsetUnset", &[KEY], dimensions::offset_unset).tentative_return("void"),
         Method::public_async("append", &[VALUE], methods::append).tentative_return("void"),
