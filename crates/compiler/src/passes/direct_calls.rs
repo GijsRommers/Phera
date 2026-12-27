@@ -170,12 +170,7 @@ pub(crate) fn rewrite(
 /// Returns whether anything changed, leaving `Nop`s behind.
 pub(crate) fn write_arguments_in_place(function: &mut Function, area: usize) -> bool {
     let mut changed = false;
-    let targets: std::collections::HashSet<_> = function
-        .instructions
-        .iter()
-        .filter_map(crate::passes::optimize::target)
-        .map(|target| target.index())
-        .collect();
+    let targets = BlockBoundaries::jumps(function);
     for index in 1..function.instructions.len() {
         let Instruction::Move { dst, src } = function.instructions[index] else {
             continue;
@@ -183,7 +178,7 @@ pub(crate) fn write_arguments_in_place(function: &mut Function, area: usize) -> 
         if dst.index() < area
             || src.index() < function.locals.len()
             || src.index() >= area
-            || targets.contains(&index)
+            || targets.contains(index)
             || !crate::passes::integer_operands::dead_after(function, index, src)
         {
             continue;
@@ -233,7 +228,7 @@ fn concatenation(
     function: &Function,
     end: usize,
     (from, to): (Reg, Reg),
-    targets: &std::collections::HashSet<usize>,
+    targets: &BlockBoundaries,
 ) -> Concatenation {
     use Instruction as I;
     use phera_bytecode::BinaryOp::Concat;
@@ -271,7 +266,7 @@ fn concatenation(
                 }
             }
         }
-        if targets.contains(&index) {
+        if targets.contains(index) {
             break;
         }
     }

@@ -60,7 +60,7 @@ pub(crate) fn rewrite(function: &mut Function) {
         changed = true;
     }
     if changed {
-        crate::passes::takes::remove_nops(function);
+        crate::passes::optimize::compact_nops(function);
         entries = BlockBoundaries::new(function);
     }
     retarget_guarded_natives(function, &plain, &entries);

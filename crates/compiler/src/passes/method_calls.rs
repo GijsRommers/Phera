@@ -32,9 +32,9 @@
 //! PHP. Because the call stays where it was, a `try` around it covers it
 //! either way.
 
-use std::collections::HashSet;
-
 use phera_bytecode::{Function, Instruction, MethodSite, MethodSiteId, Reg, SiteArgument, Target};
+
+use super::optimize::BlockBoundaries;
 
 /// A call that gets a `CallMethod`: where its instructions are.
 struct FoundCall {
@@ -66,7 +66,7 @@ pub(crate) fn rewrite(function: &mut Function) {
     if calls.is_empty() {
         return;
     }
-    let old = function.instructions.to_vec();
+    let old = &function.instructions;
     let old_lines = std::mem::take(&mut function.lines);
     let line = |index: usize| old_lines.get(index).copied().unwrap_or(1);
     let mut instructions = Vec::with_capacity(old.len() + calls.len());
@@ -211,18 +211,18 @@ fn give_own_registers(function: &mut Function, call: &mut FoundCall) -> bool {
 /// The method calls whose instructions between `InitMethodCall` and `Call`
 /// are only sends of locals, literal loads and the sends of those literals.
 fn find_calls(function: &Function) -> Vec<FoundCall> {
-    let targets: HashSet<usize> = function
-        .instructions
-        .iter()
-        .filter_map(crate::passes::optimize::target)
-        .map(|target| target.index())
-        .collect();
+    let mut targets = None;
     let locals = function.locals.len();
     let mut found = Vec::new();
     let mut index = 0;
     while index < function.instructions.len() {
         if let Instruction::InitMethodCall { .. } = function.instructions[index]
-            && let Some(call) = plain_call(function, index, locals, &targets)
+            && let Some(call) = plain_call(
+                function,
+                index,
+                locals,
+                targets.get_or_insert_with(|| BlockBoundaries::jumps(function)),
+            )
         {
             index = call.call + 1;
             found.push(call);
@@ -238,7 +238,7 @@ fn plain_call(
     function: &Function,
     init: usize,
     locals: usize,
-    targets: &HashSet<usize>,
+    targets: &BlockBoundaries,
 ) -> Option<FoundCall> {
     let Instruction::InitMethodCall { receiver, method } = function.instructions[init] else {
         return None;
@@ -250,7 +250,7 @@ fn plain_call(
     let mut sends = Vec::new();
     let mut renamed = Vec::new();
     for index in init + 1..function.instructions.len() {
-        if targets.contains(&index) {
+        if targets.contains(index) {
             return None;
         }
         match function.instructions[index] {
@@ -309,10 +309,10 @@ fn receives_this(
     (init, call): (usize, usize),
     receiver: Reg,
     locals: usize,
-    targets: &HashSet<usize>,
+    targets: &BlockBoundaries,
 ) -> bool {
     receiver.index() >= locals
-        && !targets.contains(&init)
+        && !targets.contains(init)
         && init
             .checked_sub(1)
             .and_then(|fetch| function.instructions.get(fetch))
