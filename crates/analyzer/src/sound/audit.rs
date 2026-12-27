@@ -351,6 +351,7 @@ mod tests {
             Instruction::LoadConst {
                 dst: Reg(2),
                 constant: ConstId(0),
+                once: false,
             },
             Instruction::Include {
                 kind: IncludeKind::Require,

@@ -262,9 +262,13 @@ opcode_table! {
         encode => |w| { w.a = src.0; w.d = class.0; w.e = target.0; },
         decode(w) => Ok(Instruction::InstanceOfBranchIf { src: Reg(w.a), class: SymbolId(w.d), target: Target(w.e) }),
     },
-    23 => LoadConst { dst, constant } : "dst:R,constant:K" {
-        encode => |w| { w.a = dst.0; w.d = constant.0; },
-        decode(w) => Ok(Instruction::LoadConst { dst: Reg(w.a), constant: ConstId(w.d) }),
+    23 => LoadConst { dst, constant, once } : "dst:R,constant:K,once:B" {
+        encode => |w| { w.x = u8::from(once); w.a = dst.0; w.d = constant.0; },
+        decode(w) => Ok(Instruction::LoadConst {
+            dst: Reg(w.a),
+            constant: ConstId(w.d),
+            once: decode_bool(w.x, "LoadConst::once")?,
+        }),
     },
     24 => LoadNull { dst } : "dst:R" {
         encode => |w| { w.a = dst.0; },

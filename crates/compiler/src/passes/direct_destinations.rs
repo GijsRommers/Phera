@@ -268,7 +268,9 @@ fn retarget(
         return None;
     }
     let retargeted = match producer {
-        I::LoadConst { dst, constant } if dst == temporary => I::AssignConst { local, constant },
+        I::LoadConst { dst, constant, .. } if dst == temporary => {
+            I::AssignConst { local, constant }
+        }
         I::LoadInt { dst, value } if dst == temporary => I::LoadInt { dst: local, value },
         I::LoadNull { dst } if dst == temporary => I::LoadNull { dst: local },
         I::LoadBool { dst, value } if dst == temporary => I::LoadBool { dst: local, value },

@@ -116,7 +116,7 @@ pub(crate) fn string_switch<'a>(
     }
     let pair = |load: usize| match (insts.get(load), insts.get(load + 1)) {
         (
-            Some(&I::LoadConst { dst, constant }),
+            Some(&I::LoadConst { dst, constant, .. }),
             Some(&I::BinaryBranchIf {
                 op: BinaryOp::Equal,
                 lhs,

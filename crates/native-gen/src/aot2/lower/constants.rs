@@ -70,7 +70,7 @@ impl Body<'_> {
         while let Some(step) = self.flow.steps.get(index) {
             let Kind::Op(op) = step.kind else { break };
             let dst = match op {
-                I::LoadConst { dst, constant }
+                I::LoadConst { dst, constant, .. }
                     if matches!(
                         self.unit.constants.get(constant.index()),
                         Some(Constant::String(_))

@@ -38,6 +38,7 @@ fn chain() -> Code {
         I::LoadConst {
             dst: Reg(4),
             constant: ConstId(0),
+            once: false,
         },
         I::BinaryBranch {
             op: BinaryOp::Identical,
@@ -156,6 +157,7 @@ fn guarded_expression() -> Code {
         I::LoadConst {
             dst: Reg(4),
             constant: ConstId(1),
+            once: false,
         },
         I::FetchNamedClassConstant {
             dst: Reg(5),
@@ -166,6 +168,7 @@ fn guarded_expression() -> Code {
         I::LoadConst {
             dst: Reg(5),
             constant: ConstId(4),
+            once: false,
         },
         join,
         I::Move {
@@ -253,6 +256,7 @@ fn snapshot_arguments_require_both_joins_and_exact_data_flow() {
             I::LoadConst {
                 dst: Reg(3),
                 constant: ConstId(4),
+                once: false,
             },
         ),
         (

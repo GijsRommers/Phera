@@ -928,13 +928,21 @@ impl<'a> Machine<'a> {
                             };
                             Some(Value::Object(this.clone()))
                         };
-                        let literal = |constant: phera_bytecode::ConstId| {
-                            self.code
-                                .unit_cache(facts)
-                                .constants
-                                .get(constant.index())
-                                .cloned()
-                        };
+                        let literal =
+                            |slots: &mut super::registers::Window<'_>,
+                             ip: &mut usize,
+                             read: (Reg, bool),
+                             constant: phera_bytecode::ConstId| {
+                                let constants = &self.code.unit_cache(facts).constants;
+                                match constants.get(constant.index()) {
+                                    Some(value) => {
+                                        super::literal_operands::literal_step::<GUARDED, _>(
+                                            value, read, stream, slots, ip,
+                                        )
+                                    }
+                                    None => ScalarStep::Fallback,
+                                }
+                            };
                         // A closure here loads the registry, state, code and
                         // reference holders before *every* opcode dispatch.
                         // Borrow those fields only at a sequence entry.
@@ -1965,7 +1973,7 @@ impl<'a> Machine<'a> {
             Instruction::ReceiveDefault { param, passed } => {
                 self.receive_default(*position, param, passed)
             }
-            Instruction::LoadConst { dst, constant } => {
+            Instruction::LoadConst { dst, constant, .. } => {
                 self.load_constant(*position, dst, constant)
             }
             Instruction::Call { dst, .. } => {

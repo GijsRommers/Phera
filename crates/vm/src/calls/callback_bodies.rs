@@ -18,13 +18,14 @@
 //! of its own, `Machine::run_sort`: the next pair goes from the sort to the
 //! parameters, and the integer that comes back to the sort.
 
-use phera_bytecode::{BinaryOp, Instruction, Reg};
+use phera_bytecode::{BinaryOp, ConstId, Instruction, Reg};
 use phera_value::Value;
 use smallvec::SmallVec;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::fast_calls::return_fits;
 use crate::calls::frame::Frame;
+use crate::calls::literal_operands::literal_step;
 use crate::calls::native_loop_steps::{LoopArguments, LoopTurn};
 use crate::calls::native_loops::Repeat;
 use crate::calls::native_sorts::NativeSort;
@@ -157,9 +158,15 @@ impl<'a> Machine<'a> {
                         };
                         Some(Value::Object(this.clone()))
                     };
-                    let literal = |constant: phera_bytecode::ConstId| {
-                        constants.get(constant.index()).cloned()
-                    };
+                    let literal =
+                        |slots: &mut Window<'_>, ip: &mut usize, read, constant: ConstId| {
+                            match constants.get(constant.index()) {
+                                Some(value) => {
+                                    literal_step::<GUARDED, _>(value, read, stream, slots, ip)
+                                }
+                                None => ScalarStep::Fallback,
+                            }
+                        };
                     let mut step = scalar_step_with_reads::<GUARDED, _>(
                         instruction,
                         slots,

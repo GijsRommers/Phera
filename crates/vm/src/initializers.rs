@@ -116,7 +116,7 @@ impl Vm {
                 crate::closure_initializers::InitializerCallable::Unrelated => {}
             }
             let (destination, value) = match instruction {
-                Instruction::LoadConst { dst, constant } => (
+                Instruction::LoadConst { dst, constant, .. } => (
                     dst,
                     crate::unit_caches::value(&unit.constants[constant.index()]),
                 ),

@@ -953,7 +953,7 @@ fn lower_body(
                 ops.push(FastOp::new(Op::LoadNull, dst.0 as u8, 0, 0, 0));
                 bc_ip.push(i as u32);
             }
-            I::LoadConst { dst, constant } => {
+            I::LoadConst { dst, constant, .. } => {
                 ops.push(lower_load_const(
                     dst.0 as u8,
                     constant.0,
@@ -3293,7 +3293,7 @@ fn infer_float_hints(function: &Function, unit: &CompiledUnit) -> (Vec<bool>, Ve
                     }
                 };
             match inst {
-                I::LoadConst { dst, constant }
+                I::LoadConst { dst, constant, .. }
                 | I::AssignConst {
                     local: dst,
                     constant,
@@ -3412,7 +3412,7 @@ fn try_lower_producer(
         I::LoadNull { dst } if dst == expected_dst => {
             Some(FastOp::new(Op::LoadNull, dst_u8, 0, 0, 0))
         }
-        I::LoadConst { dst, constant } if dst == expected_dst => {
+        I::LoadConst { dst, constant, .. } if dst == expected_dst => {
             Some(lower_load_const(dst_u8, constant.0, unit, f64_consts))
         }
         I::Move { dst, src } if dst == expected_dst => {

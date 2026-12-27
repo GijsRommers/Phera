@@ -204,7 +204,9 @@ fn load_before(
             return None;
         }
         match function.instructions[previous] {
-            I::LoadConst { dst, constant } if dst == register => return Some((previous, constant)),
+            I::LoadConst { dst, constant, .. } if dst == register => {
+                return Some((previous, constant));
+            }
             I::Nop | I::SendConst { .. } => {}
             I::Clear { reg: other }
             | I::SendValue { src: other, .. }

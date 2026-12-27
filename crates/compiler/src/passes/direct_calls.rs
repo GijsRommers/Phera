@@ -297,7 +297,11 @@ fn retarget(instruction: Instruction, from: Reg, to: Reg) -> Option<Instruction>
     use Instruction as I;
     let retargeted = match instruction {
         I::LoadInt { dst, value } if dst == from => I::LoadInt { dst: to, value },
-        I::LoadConst { dst, constant } if dst == from => I::LoadConst { dst: to, constant },
+        I::LoadConst { dst, constant, .. } if dst == from => I::LoadConst {
+            dst: to,
+            constant,
+            once: false,
+        },
         I::LoadNull { dst } if dst == from => I::LoadNull { dst: to },
         I::LoadBool { dst, value } if dst == from => I::LoadBool { dst: to, value },
         I::Move { dst, src } if dst == from => I::Move { dst: to, src },
@@ -656,6 +660,7 @@ fn load(dst: Reg, value: &Constant, constants: &mut Vec<Constant>) -> Instructio
             Instruction::LoadConst {
                 dst,
                 constant: ConstId(constants.len() as u32 - 1),
+                once: false,
             }
         }
     }

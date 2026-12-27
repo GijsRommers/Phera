@@ -48,6 +48,7 @@ fn compile(path: &Path, bytes: &[u8]) -> Result<CompiledUnit, String> {
                 code.push(Instruction::LoadConst {
                     dst: Reg(1),
                     constant,
+                    once: false,
                 });
                 code.push(Instruction::Include {
                     kind: IncludeKind::Require,
@@ -231,6 +232,7 @@ fn compile_relative_include(path: &Path, bytes: &[u8]) -> Result<CompiledUnit, S
             Instruction::LoadConst {
                 dst: Reg(1),
                 constant: ConstId(0),
+                once: false,
             },
             Instruction::Include {
                 kind: IncludeKind::Include,

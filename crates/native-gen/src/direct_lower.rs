@@ -1619,7 +1619,7 @@ fn tail_safe(unit: &CompiledUnit, function: &Function, start: u32, kept: u64) ->
             I::LoadInt { dst, .. } => set(dst, Known::Int),
             I::LoadBool { dst, value } => set(dst, Known::Bool(value)),
             I::LoadNull { dst } => set(dst, Known::Null),
-            I::LoadConst { dst, constant } => {
+            I::LoadConst { dst, constant, .. } => {
                 let value = match unit.constants.get(constant.index())? {
                     Constant::Null => Known::Null,
                     Constant::Bool(value) => Known::Bool(*value),
@@ -2190,7 +2190,7 @@ impl Direct<'_> {
             Instruction::LoadInt { dst, value } => Some((dst, format!("Value::Int({value}i64)"))),
             Instruction::LoadBool { dst, value } => Some((dst, format!("Value::Bool({value})"))),
             Instruction::LoadNull { dst } => Some((dst, "Value::Null".to_owned())),
-            Instruction::LoadConst { dst, constant } => {
+            Instruction::LoadConst { dst, constant, .. } => {
                 Some((dst, self.constant(constant.index())))
             }
             _ => None,
@@ -2487,7 +2487,7 @@ impl Direct<'_> {
             I::LoadInt { dst, value } => self.write(dst, &format!("Value::Int({value}i64)")),
             I::LoadBool { dst, value } => self.write(dst, &format!("Value::Bool({value})")),
             I::LoadNull { dst } => self.write(dst, "Value::Null"),
-            I::LoadConst { dst, constant } => {
+            I::LoadConst { dst, constant, .. } => {
                 let value = self.constant(constant.index());
                 self.write(dst, &value);
             }

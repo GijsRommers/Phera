@@ -351,7 +351,7 @@ impl Machine<'_> {
         let constants = &self.code.cache(frame.function).constants;
         let value_of = |load: Instruction, loaded: Reg| {
             let slot = match load {
-                I::LoadConst { dst, constant } if dst == loaded => {
+                I::LoadConst { dst, constant, .. } if dst == loaded => {
                     return constants.get(constant.index());
                 }
                 I::Move { dst, src } if dst == loaded && src != pair => frame.base() + src.index(),

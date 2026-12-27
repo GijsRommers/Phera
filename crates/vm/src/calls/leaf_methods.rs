@@ -391,7 +391,7 @@ impl Resolver<'_> {
             I::LoadInt { dst, value } => load(dst, Value::Int(value.into()))?,
             I::LoadBool { dst, value } => load(dst, Value::Bool(value))?,
             I::LoadNull { dst } => load(dst, Value::Null)?,
-            I::LoadConst { dst, constant } => {
+            I::LoadConst { dst, constant, .. } => {
                 let unit = self.code.unit(self.function);
                 let value = match unit.constants.get(constant.index())? {
                     Constant::Null => Value::Null,

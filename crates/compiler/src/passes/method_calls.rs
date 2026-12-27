@@ -189,6 +189,7 @@ fn give_own_registers(function: &mut Function, call: &mut FoundCall) -> bool {
             Instruction::LoadConst { constant, .. } => Instruction::LoadConst {
                 dst: fresh,
                 constant,
+                once: false,
             },
             Instruction::LoadNull { .. } => Instruction::LoadNull { dst: fresh },
             Instruction::LoadBool { value, .. } => Instruction::LoadBool { dst: fresh, value },

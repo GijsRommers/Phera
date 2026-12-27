@@ -217,14 +217,20 @@ fn fuse(f: &Function, code: &[I], pc: usize, ids: &[Option<i32>]) -> Option<(Wor
                 }
                 I::LoadNull { dst } if dst == src => word(W::ReturnNull, 0, r, 1, 0),
                 I::LoadInt { dst, value } if dst == src => word(W::ReturnInt, 0, r, 0, value),
-                I::LoadConst { dst, constant } if dst == src => {
-                    word(W::ReturnConst, 0, r, 0, constant.0 as i32)
-                }
+                I::LoadConst {
+                    dst,
+                    constant,
+                    once: true,
+                } if dst == src => word(W::ReturnConst, 0, r, 0, constant.0 as i32),
                 _ => return property(code, temp),
             }
         }
         (
-            I::LoadConst { dst, constant },
+            I::LoadConst {
+                dst,
+                constant,
+                once: true,
+            },
             Some(I::FetchIndex {
                 dst: out,
                 base,
@@ -240,7 +246,11 @@ fn fuse(f: &Function, code: &[I], pc: usize, ids: &[Option<i32>]) -> Option<(Wor
             (constant.0 | (mode as u32) << 16 | path.0 << 19) as i32,
         ),
         (
-            I::LoadConst { dst, constant },
+            I::LoadConst {
+                dst,
+                constant,
+                once: true,
+            },
             Some(I::Binary {
                 op: BinaryOp::Concat,
                 dst: out,
@@ -256,7 +266,11 @@ fn fuse(f: &Function, code: &[I], pc: usize, ids: &[Option<i32>]) -> Option<(Wor
             word(tag, byte(out)?, byte(other)?, byte(dst)?, constant.0 as i32)
         }
         (
-            I::LoadConst { dst, constant },
+            I::LoadConst {
+                dst,
+                constant,
+                once: true,
+            },
             Some(I::AssignOp {
                 op: BinaryOp::Concat,
                 local,
@@ -272,9 +286,14 @@ fn fuse(f: &Function, code: &[I], pc: usize, ids: &[Option<i32>]) -> Option<(Wor
         (I::LoadInt { dst, value }, Some(I::Assign { local, src })) if dst == src && temp(dst) => {
             word(W::AssignInt, byte(local)?, byte(src)?, 0, value)
         }
-        (I::LoadConst { dst, constant }, Some(I::Move { dst: out, src }))
-            if dst == src && temp(dst) =>
-        {
+        (
+            I::LoadConst {
+                dst,
+                constant,
+                once: true,
+            },
+            Some(I::Move { dst: out, src }),
+        ) if dst == src && temp(dst) => {
             word(W::MoveConst, byte(out)?, byte(src)?, 0, constant.0 as i32)
         }
         (I::Echo { src }, Some(I::Clear { reg })) if src == reg && temp(src) => {
@@ -399,7 +418,11 @@ fn comparison(
     }
     let (r, literal, int) = match code[0] {
         I::LoadInt { dst, value } => (dst, small(value)?, true),
-        I::LoadConst { dst, constant } => (dst, constant.0, false),
+        I::LoadConst {
+            dst,
+            constant,
+            once: true,
+        } => (dst, constant.0, false),
         _ => return None,
     };
     if !temp(r) {

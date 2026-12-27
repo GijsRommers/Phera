@@ -92,7 +92,7 @@ impl Body<'_> {
             I::LoadBool { dst, value } => {
                 self.assign(state, dst, Slot::BOOL, &format!("{value}"));
             }
-            I::LoadConst { dst, constant }
+            I::LoadConst { dst, constant, .. }
             | I::AssignConst {
                 local: dst,
                 constant,

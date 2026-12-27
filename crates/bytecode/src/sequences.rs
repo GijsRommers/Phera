@@ -218,7 +218,7 @@ fn lower(code: &[I], pc: usize) -> Option<Op> {
             let end = pc + n + 1;
             Op::Call(lower_call(code.get(pc..end)?, end as u16, false)?)
         }
-        I::LoadConst { dst, constant } => {
+        I::LoadConst { dst, constant, .. } => {
             let branch = *code.get(pc + 1)?;
             let (I::BinaryBranch {
                 op: op @ (Identical | NotIdentical),
@@ -376,7 +376,7 @@ fn lower_output(path: &[I], next: u16) -> Option<OutputCall> {
         return None;
     }
     let first = match *first {
-        I::LoadConst { dst, constant } if dst == *args => Source::Constant(constant),
+        I::LoadConst { dst, constant, .. } if dst == *args => Source::Constant(constant),
         I::Move { dst, src } if dst == *args && !scratch.contains(&src.index()) => {
             Source::Register(src.0.try_into().ok()?)
         }
@@ -451,6 +451,7 @@ fn joined_output(path: &[I], next: u16) -> Option<StringArgument> {
         I::LoadConst {
             dst,
             constant: prefix,
+            ..
         },
         I::FetchNamedClassConstant {
             dst: temporary,
@@ -466,6 +467,7 @@ fn joined_output(path: &[I], next: u16) -> Option<StringArgument> {
         I::LoadConst {
             dst: tail,
             constant: suffix,
+            ..
         },
         I::Binary {
             op: BinaryOp::Concat,
@@ -562,6 +564,7 @@ mod tests {
             I::LoadConst {
                 dst: Reg(8),
                 constant: ConstId(1),
+                once: false,
             },
             I::Move {
                 dst: Reg(9),

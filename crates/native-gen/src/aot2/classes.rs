@@ -347,7 +347,7 @@ fn literal_of(at: Declared<'_>, constant: &phera_bytecode::ClassConstant) -> Opt
     let (dst, is_int) = match load {
         I::LoadInt { dst, .. } => (dst, true),
         I::LoadBool { dst, .. } | I::LoadNull { dst } => (dst, false),
-        I::LoadConst { dst, constant } => {
+        I::LoadConst { dst, constant, .. } => {
             let value = at.code.constants.get(constant.index())?;
             (dst, matches!(value, Constant::Int(_)))
         }

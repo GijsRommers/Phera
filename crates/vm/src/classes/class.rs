@@ -353,7 +353,7 @@ pub(crate) fn literal_initializer(
             destination: dst,
             value: Value::Null,
         },
-        Instruction::LoadConst { dst, constant } => LiteralLoad {
+        Instruction::LoadConst { dst, constant, .. } => LiteralLoad {
             destination: dst,
             // The file's own value, shared: a long constant array is not
             // built a second time.
@@ -811,7 +811,7 @@ fn promoted_defaults(
             I::LoadNull { dst } => (dst, PromotedDefault::Null),
             I::LoadBool { dst, value } => (dst, PromotedDefault::Bool(value)),
             I::LoadInt { dst, value } => (dst, PromotedDefault::Int(value)),
-            I::LoadConst { dst, constant } => (dst, PromotedDefault::Literal(constant)),
+            I::LoadConst { dst, constant, .. } => (dst, PromotedDefault::Literal(constant)),
             _ => return None,
         };
         if into != *param {

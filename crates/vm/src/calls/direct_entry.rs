@@ -427,7 +427,7 @@ impl Machine<'_> {
                     crate::fast_values::array_element(slots, array, index, mode)?,
                 )
             }
-            I::LoadConst { dst, constant } => {
+            I::LoadConst { dst, constant, .. } => {
                 let constants = &self.code.cache(caller).constants;
                 (dst, constants.get(constant.index())?.clone())
             }

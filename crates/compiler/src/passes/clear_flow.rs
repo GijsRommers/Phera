@@ -754,7 +754,7 @@ fn transfer(function: &Function, constants: &Pool<'_>, facts: &mut [Fact], instr
     };
     let result = match instruction {
         I::Clear { reg } | I::UnsetLocal { local: reg } => Some((reg, Empty)),
-        I::LoadConst { dst, constant } => Some((
+        I::LoadConst { dst, constant, .. } => Some((
             dst,
             match constants.constants.get(constant.index()) {
                 Some(Constant::Null | Constant::Bool(_) | Constant::Int(_)) => NonFloatScalar,
@@ -950,6 +950,7 @@ mod tests {
                 I::LoadConst {
                     dst: source,
                     constant: ConstId(0),
+                    once: false,
                 },
                 I::Cast {
                     to: CastKind::Bool,
@@ -1002,6 +1003,7 @@ mod tests {
                 I::LoadConst {
                     dst: result,
                     constant: ConstId(0),
+                    once: false,
                 },
                 I::Clear { reg: result },
                 I::Echo { src: condition },
@@ -1032,10 +1034,12 @@ mod tests {
                 I::LoadConst {
                     dst: first,
                     constant: ConstId(0),
+                    once: false,
                 },
                 I::LoadConst {
                     dst: second,
                     constant: ConstId(0),
+                    once: false,
                 },
                 I::Clear { reg: first },
                 I::Return { src: second },
@@ -1050,6 +1054,7 @@ mod tests {
                 I::LoadConst {
                     dst: first,
                     constant: ConstId(0),
+                    once: false,
                 },
                 I::Clear { reg: first },
                 I::Return { src: first },
@@ -1106,6 +1111,7 @@ mod tests {
                 I::LoadConst {
                     dst: heap,
                     constant: ConstId(0),
+                    once: false,
                 },
                 I::Clear { reg: scalar },
                 I::Jump { target: Target(5) },
@@ -1153,6 +1159,7 @@ mod tests {
                 I::LoadConst {
                     dst: value,
                     constant: ConstId(0),
+                    once: false,
                 },
                 I::FinallyReturn { state },
             ],

@@ -228,7 +228,7 @@ fn fill<const FIXED: bool>(
     let mut loads: Loads<'_> = [None; 2];
     while let Some(instruction) = code.get(at) {
         let load = match *instruction {
-            Instruction::LoadConst { dst, constant } => match constants.get(constant.index()) {
+            Instruction::LoadConst { dst, constant, .. } => match constants.get(constant.index()) {
                 Some(value) => (dst, Source::Constant(value)),
                 None => break,
             },

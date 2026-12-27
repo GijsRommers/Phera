@@ -337,7 +337,11 @@ pub(super) fn retarget(
     let instruction = function.instructions[ip];
     let new = match instruction {
         I::LoadInt { dst, value } if dst == from => I::LoadInt { dst: to, value },
-        I::LoadConst { dst, constant } if dst == from => I::LoadConst { dst: to, constant },
+        I::LoadConst { dst, constant, .. } if dst == from => I::LoadConst {
+            dst: to,
+            constant,
+            once: false,
+        },
         I::LoadNull { dst } if dst == from => I::LoadNull { dst: to },
         I::LoadBool { dst, value } if dst == from => I::LoadBool { dst: to, value },
         I::NewArray { dst, capacity } if dst == from => I::NewArray { dst: to, capacity },

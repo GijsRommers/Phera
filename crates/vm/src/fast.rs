@@ -262,7 +262,13 @@ pub(crate) fn scalar_step<const GUARDED: bool, const FIXED: bool>(
     slots: &mut Tail<'_, FIXED>,
     ip: &mut usize,
 ) -> ScalarStep {
-    scalar_step_with_reads::<GUARDED, _>(instruction, slots, ip, |_| None, |_| None)
+    scalar_step_with_reads::<GUARDED, _>(
+        instruction,
+        slots,
+        ip,
+        |_| None,
+        |_, _, _, _| ScalarStep::Fallback,
+    )
 }
 
 /// A predicate cast in place needs neither conversion machinery nor
@@ -290,7 +296,12 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
     slots: &mut Tail<'_, FIXED>,
     ip: &mut usize,
     receiver: impl FnOnce(&Tail<'_, FIXED>) -> Option<Value>,
-    literal: impl FnOnce(phera_bytecode::ConstId) -> Option<Value>,
+    literal: impl FnOnce(
+        &mut Tail<'_, FIXED>,
+        &mut usize,
+        (Reg, bool),
+        phera_bytecode::ConstId,
+    ) -> ScalarStep,
 ) -> ScalarStep {
     match *instruction {
         Instruction::FetchThis { dst } | Instruction::ThisOrNull { dst } => {
@@ -299,11 +310,19 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             };
             store::<GUARDED, _>(slots, dst, value)
         }
-        Instruction::LoadConst { dst, constant } => {
-            let Some(value) = literal(constant) else {
-                return ScalarStep::Fallback;
-            };
-            store::<GUARDED, _>(slots, dst, value)
+        // One arm for the two: only a variable can hold a reference, which
+        // an assignment writes through.
+        Instruction::LoadConst {
+            dst: register,
+            constant,
+            ..
+        }
+        | Instruction::AssignConst {
+            local: register,
+            constant,
+        } => {
+            let once = matches!(instruction, Instruction::LoadConst { once: true, .. });
+            literal(slots, ip, (register, once), constant)
         }
         Instruction::Nop => ScalarStep::Complete,
         Instruction::LoadInt { dst, value } => {
@@ -846,7 +865,7 @@ pub(crate) fn null_test<const FIXED: bool>(
 /// would only clear it. The read has null for a missing element and for
 /// a variable without a value; any other base or key is not for this step.
 #[inline(always)]
-fn read_element<const FIXED: bool>(
+pub(crate) fn read_element<const FIXED: bool>(
     slots: &Tail<'_, FIXED>,
     (base, key): (Reg, &Value),
     test: Option<(usize, usize)>,

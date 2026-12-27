@@ -147,7 +147,7 @@ schema! {
     Fetch { dst: Reg @ 0/8, mode: FetchMode @ 8/3, path: PathId @ 24/32 }
     FetchThis { dst: Reg @ 0/8 }
     ThisOrNull { dst: Reg @ 0/8 }
-    LoadConst { dst: Reg @ 0/8, constant: ConstId @ 24/32 }
+    LoadConst { dst: Reg @ 0/8, once: bool @ 8/1, constant: ConstId @ 24/32 }
     AssignConst { local: Reg @ 0/8, constant: ConstId @ 24/32 }
     GuardBuiltin { function: SymbolId @ 0/24, call: Target @ 24/32 }
     New { class: SymbolId @ 24/32 }
@@ -460,7 +460,11 @@ impl WordOp {
                         value: self.a != 0,
                     }
                 } else if is(W::ReturnConst) {
-                    I::LoadConst { dst: b, constant }
+                    I::LoadConst {
+                        dst: b,
+                        constant,
+                        once: true,
+                    }
                 } else {
                     I::LoadNull { dst: b }
                 });
@@ -496,6 +500,7 @@ impl WordOp {
                 emit(I::LoadConst {
                     dst: c,
                     constant: ConstId(imm & 65535),
+                    once: true,
                 });
                 emit(I::FetchIndex {
                     dst: a,
@@ -506,7 +511,11 @@ impl WordOp {
                 });
             }
             _ if is(W::ConcatConst) || is(W::ConcatConstLeft) || is(W::AssignConcatConst) => {
-                emit(I::LoadConst { dst: c, constant });
+                emit(I::LoadConst {
+                    dst: c,
+                    constant,
+                    once: true,
+                });
                 let op = BinaryOp::Concat;
                 emit(if is(W::AssignConcatConst) {
                     I::AssignOp {
@@ -561,7 +570,11 @@ impl WordOp {
                 emit(I::Assign { local: a, src: b });
             }
             _ if is(W::MoveConst) => {
-                emit(I::LoadConst { dst: b, constant });
+                emit(I::LoadConst {
+                    dst: b,
+                    constant,
+                    once: true,
+                });
                 emit(I::Move { dst: a, src: b });
             }
             _ if is(W::SendCall) => {
@@ -622,6 +635,7 @@ impl WordOp {
                         I::LoadConst {
                             dst: b,
                             constant: ConstId(imm & 65535),
+                            once: true,
                         }
                     });
                     if self.c & 128 != 0 {

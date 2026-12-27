@@ -18,6 +18,7 @@ mod callee_operands;
 mod clear_flow;
 mod clear_sets;
 mod guard_layout;
+mod literal_reads;
 mod object_liveness;
 mod operand_regs;
 mod scratch;

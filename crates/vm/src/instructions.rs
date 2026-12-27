@@ -156,7 +156,7 @@ impl Vm {
             I::LoadNull { dst } => self.set(dst, Value::Null),
             I::LoadBool { dst, value } => self.set(dst, Value::Bool(value)),
             I::LoadInt { dst, value } => self.set(dst, Value::Int(i64::from(value))),
-            I::LoadConst { dst, constant } => self.load_constant(dst, constant)?,
+            I::LoadConst { dst, constant, .. } => self.load_constant(dst, constant)?,
             I::Move { dst, src } => {
                 if !self.move_local(dst, src) {
                     return Ok(Some(BatchExit::Instruction(instruction)));

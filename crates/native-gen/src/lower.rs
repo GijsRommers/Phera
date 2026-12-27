@@ -930,7 +930,7 @@ impl<'a> Emitter<'a> {
                 self.destructors(ip, &format!("ctx.load_bool(Reg({}), {value})", dst.0))
             }
             I::LoadNull { dst } => self.destructors(ip, &format!("ctx.load_null(Reg({}))", dst.0)),
-            I::LoadConst { dst, constant } => self.plain(&format!(
+            I::LoadConst { dst, constant, .. } => self.plain(&format!(
                 "ctx.load_const({ip}, Reg({}), ConstId({}))",
                 dst.0, constant.0
             )),

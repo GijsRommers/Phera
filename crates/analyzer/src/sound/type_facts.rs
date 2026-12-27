@@ -503,7 +503,7 @@ impl Context<'_> {
                     ..
                 } => Some((dst, T::BOOL)),
                 I::LoadNull { dst } => Some((dst, T::NULL)),
-                I::LoadConst { dst, constant }
+                I::LoadConst { dst, constant, .. }
                 | I::AssignConst {
                     local: dst,
                     constant,

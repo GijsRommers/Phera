@@ -129,7 +129,7 @@ impl<'a> Tracer<'a> {
     fn step(&mut self, instruction: &Instruction) {
         match *instruction {
             Instruction::Nop => {}
-            Instruction::LoadConst { dst, constant } => self.set(dst, self.constant(constant)),
+            Instruction::LoadConst { dst, constant, .. } => self.set(dst, self.constant(constant)),
             Instruction::AssignConst { local, constant } => {
                 self.set(local, self.constant(constant));
             }
@@ -474,6 +474,7 @@ mod tests {
         Instruction::LoadConst {
             dst: Reg(dst),
             constant: phera_bytecode::ConstId(constant),
+            once: false,
         }
     }
 

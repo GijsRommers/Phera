@@ -349,6 +349,7 @@ impl Tables<'_> {
             &self.unit.types,
             &self.unit.symbols,
         );
+        crate::passes::literal_reads::mark(&mut function);
         // Last: the passes above never see `CallMethod`, whose site table
         // reads the argument registers.
         crate::passes::method_calls::rewrite(&mut function);
@@ -405,7 +406,7 @@ impl Tables<'_> {
 /// Run after the takes pass so that readers can still absorb table-backed operands.
 fn use_immediate_literals(function: &mut Function, constants: &[Constant]) {
     for instruction in function.instructions.iter_mut() {
-        let Instruction::LoadConst { dst, constant } = *instruction else {
+        let Instruction::LoadConst { dst, constant, .. } = *instruction else {
             continue;
         };
         *instruction = match constants[constant.index()] {

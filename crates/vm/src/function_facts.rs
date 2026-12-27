@@ -382,7 +382,7 @@ impl FunctionFacts {
                 [I::LoadNull { dst }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnExplicitNull
                 }
-                [I::LoadConst { dst, constant }, I::Return { src }] if dst == src => {
+                [I::LoadConst { dst, constant, .. }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnConst(*constant)
                 }
                 [I::Return { src }]

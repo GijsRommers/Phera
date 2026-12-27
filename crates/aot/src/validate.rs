@@ -604,7 +604,7 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
             sym(class)?;
             tgt(target)
         }
-        Instruction::LoadConst { dst, constant }
+        Instruction::LoadConst { dst, constant, .. }
         | Instruction::AssignConst {
             local: dst,
             constant,

@@ -227,6 +227,7 @@ impl Tables<'_> {
                 Some(value) => Instruction::LoadConst {
                     dst,
                     constant: self.constant(value),
+                    once: false,
                 },
                 None => Instruction::LoadNull { dst },
             },

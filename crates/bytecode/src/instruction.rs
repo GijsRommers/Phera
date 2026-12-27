@@ -287,6 +287,11 @@ pub enum Instruction {
     LoadConst {
         dst: Reg,
         constant: ConstId,
+        /// Only the next instruction reads `dst`, as the key of
+        /// `$row['name']` or the text of `$a . ', '`: a loop may give it the
+        /// literal itself and leave `dst` alone. Whoever ignores this loads
+        /// the literal into `dst` and is right too.
+        once: bool,
     },
 
     // Machine::step dispatch, including its dedicated helpers.

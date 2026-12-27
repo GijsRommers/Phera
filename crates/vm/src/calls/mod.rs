@@ -72,6 +72,7 @@ pub(crate) mod frame_view;
 mod further_steps;
 pub(crate) mod leaf_methods;
 mod lean_natives;
+mod literal_operands;
 pub(crate) mod magic_dispatch;
 mod method_expression;
 mod native;

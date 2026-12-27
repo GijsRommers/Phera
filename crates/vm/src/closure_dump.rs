@@ -162,7 +162,7 @@ impl CodeTable {
         match *load {
             Instruction::LoadInt { dst, value } if dst == *src => Value::Int(value.into()),
             Instruction::LoadBool { dst, value } if dst == *src => Value::Bool(value),
-            Instruction::LoadConst { dst, constant } if dst == *src => {
+            Instruction::LoadConst { dst, constant, .. } if dst == *src => {
                 let constants = &self.unit(function).constants;
                 crate::unit_caches::value(&constants[constant.index()])
             }

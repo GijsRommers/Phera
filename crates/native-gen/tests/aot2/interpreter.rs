@@ -639,7 +639,7 @@ impl Machine<'_> {
             I::LoadInt { dst, value } => self.set(frame, dst, Aot2Val::small(value)),
             I::LoadNull { dst } => self.set(frame, dst, Aot2Val::NULL),
             I::LoadBool { dst, value } => self.set(frame, dst, Aot2Val::bool(value)),
-            I::LoadConst { dst, constant }
+            I::LoadConst { dst, constant, .. }
             | I::AssignConst {
                 local: dst,
                 constant,

@@ -195,6 +195,7 @@ fn branches_require_dead_results_and_single_entry() {
                 I::LoadConst {
                     dst: Reg(1),
                     constant: ConstId(1),
+                    once: true,
                 },
                 I::Binary {
                     dst: Reg(2),
@@ -299,6 +300,7 @@ fn literal_returns_and_wide_immediates_are_lossless() {
             I::LoadConst {
                 dst: Reg(1),
                 constant: ConstId(u32::MAX),
+                once: true,
             },
             W::ReturnConst,
         ),

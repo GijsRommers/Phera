@@ -142,7 +142,9 @@ impl Machine<'_> {
                     let slots = &mut self.registers.tail_mut(position.frame.base());
                     scalar(store::<GUARDED, _>(slots, dst, Value::Bool(value)), at)
                 }
-                Instruction::LoadConst { dst, constant } => self.load_constant(at, dst, constant),
+                Instruction::LoadConst { dst, constant, .. } => {
+                    self.load_constant(at, dst, constant)
+                }
                 Instruction::SendLocal { local } => match self.send(at, local) {
                     Step::Slow => self.send_reference(at, local),
                     done => done,
