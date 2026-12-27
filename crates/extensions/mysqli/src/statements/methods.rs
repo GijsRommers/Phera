@@ -1,6 +1,7 @@
 //! Fetching prepared results either copies rows into references or makes a mysqli_result.
 
-use phera_db_drivers::drivers::Rows;
+use phera_db_drivers::drivers::mysql::values::Cells;
+use phera_db_drivers::drivers::mysql::{Malformed, StoredRows};
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, args};
 use std::rc::Rc;
 
@@ -45,7 +46,7 @@ pub fn execute<const OP: usize>(
         FETCH => fetch(&mut state),
         STORE => {
             if let Some(rows) = state.rows.as_ref().filter(|rows| !rows.columns.is_empty()) {
-                state.reply.affected = rows.values.len() as u64;
+                state.reply.affected = rows.len() as u64;
                 state.stored = true;
             } else if !statement.columns().is_empty() {
                 let error = crate::errors::out_of_sync();
@@ -56,7 +57,7 @@ pub fn execute<const OP: usize>(
         }
         RESULT => {
             if let Some(rows) = state.rows.take().filter(|rows| !rows.columns.is_empty()) {
-                state.reply.affected = rows.values.len() as u64;
+                state.reply.affected = rows.len() as u64;
                 return result::create_rows(context, rows, false);
             }
             Ok(Value::Bool(false))
@@ -66,11 +67,7 @@ pub fn execute<const OP: usize>(
             if columns.is_empty() {
                 return Ok(Value::Bool(false));
             }
-            let rows = Rows {
-                columns,
-                ..Rows::default()
-            };
-            result::create_rows(context, rows, false)
+            result::create_rows(context, StoredRows::of(columns), false)
         }
         LONG_DATA => {
             let index = args::int(arguments, 0).unwrap_or_default();
@@ -118,17 +115,24 @@ fn clear(state: &mut State) {
 }
 
 fn fetch(state: &mut State) -> NativeResult {
-    let Some(Rows { values, .. }) = &state.rows else {
+    let Some(rows) = &state.rows else {
         return Ok(Value::Null);
     };
-    let Some(row) = values.get(state.row) else {
-        state.row = values.len().saturating_add(1);
-        return Ok(Value::Null);
+    let assign = |cells: &mut Cells<'_>| {
+        for (reference, value) in state.output.iter().zip(cells) {
+            *reference
+                .try_borrow_mut()
+                .map_err(|_| NativeError::error("Cannot update bound result"))? = value;
+        }
+        Ok::<(), NativeError>(())
     };
-    for (reference, value) in state.output.iter().zip(row) {
-        *reference
-            .try_borrow_mut()
-            .map_err(|_| NativeError::error("Cannot update bound result"))? = value.clone();
+    match rows.row(state.row, assign) {
+        Some(Ok(assigned)) => assigned?,
+        Some(Err(Malformed)) => return Ok(Value::Bool(false)),
+        None => {
+            state.row = rows.len().saturating_add(1);
+            return Ok(Value::Null);
+        }
     }
     state.row = state.row.saturating_add(1);
     Ok(Value::Bool(true))

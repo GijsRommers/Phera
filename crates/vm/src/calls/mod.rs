@@ -72,8 +72,10 @@ pub(crate) mod frame_view;
 mod further_steps;
 pub(crate) mod leaf_methods;
 mod lean_natives;
+mod magic_arguments;
 pub(crate) mod magic_dispatch;
 mod method_expression;
+pub(crate) mod method_steps;
 mod native;
 mod native_attributes;
 mod native_calls;
@@ -103,6 +105,7 @@ pub(crate) mod returns;
 mod scope;
 pub(crate) mod sends;
 mod sequences;
+pub(crate) mod step_operands;
 pub(crate) mod sync_native;
 mod sync_native_method;
 #[cfg(test)]

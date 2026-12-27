@@ -414,6 +414,9 @@ impl Machine<'_> {
                 (dst, duplicate(&value))
             }
             I::FetchClassName { dst, class } => (dst, self.class_name(position, class)?),
+            I::FetchNamedClassConstant { dst, class, name } => {
+                (dst, self.ready_named_class_constant(position, class, name)?)
+            }
             I::FetchIndex {
                 dst,
                 base: array,

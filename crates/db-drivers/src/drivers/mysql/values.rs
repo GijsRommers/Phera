@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use super::Quoting;
 use super::columns::{MysqlColumn, flag, kind, mysql};
 use super::wire::{Format, Reader, malformed, push_text};
-use crate::drivers::{Column, RowBuffer, Rows};
+use crate::drivers::{Column, RowBuffer};
 use crate::parameters::BoundValue;
 
 /// The value for a `?`.
@@ -164,6 +164,15 @@ impl Cell {
         }
     }
 
+    fn skip(self, read: &mut Reader<'_>) -> io::Result<()> {
+        match self.read {
+            Read::Bytes | Read::Integer | Read::Double | Read::Bits | Read::BitsText => {
+                read.text().map(|_| ())
+            }
+            _ => self.value(read).map(|_| ()),
+        }
+    }
+
     #[inline]
     fn value(self, read: &mut Reader<'_>) -> io::Result<Value> {
         Ok(match self.read {
@@ -197,9 +206,16 @@ impl Cell {
 }
 
 /// Turns the rows of one result into PHP values.
+#[derive(Clone)]
 pub(super) struct Decoder {
     cells: SmallVec<[Cell; 16]>,
     format: Format,
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new(&[], Format::Text, false)
+    }
 }
 
 impl Decoder {
@@ -211,6 +227,11 @@ impl Decoder {
         }
     }
 
+    pub(super) fn is_binary(&self) -> bool {
+        self.format == Format::Binary
+    }
+
+    /// A whole row at once, for a result that keeps values.
     pub(super) fn row(&self, row: &[u8], values: &mut RowBuffer) -> io::Result<()> {
         let mut read = Reader::new(row);
         if self.format == Format::Text {
@@ -233,27 +254,102 @@ impl Decoder {
         };
         values.try_push(self.cells.iter().enumerate().map(&mut cell))
     }
+
+    #[inline]
+    pub(super) fn cells<'a>(&'a self, row: &'a [u8]) -> Cells<'a> {
+        let mut cells = Cells {
+            read: Reader::new(row),
+            cells: self.cells.iter(),
+            nulls: &[],
+            number: 0,
+            malformed: false,
+        };
+        if self.format == Format::Binary {
+            let head = cells.read.bytes(1 + (self.cells.len() + 9) / 8);
+            match head {
+                Ok(head) => cells.nulls = &head[1..],
+                Err(_) => cells.stop(),
+            }
+        }
+        cells
+    }
 }
 
-/// Gives the text of a stored result the types of its columns, when
-/// `MYSQLI_OPT_INT_AND_FLOAT_NATIVE` asks for them.
-pub fn make_native(rows: &mut Rows) {
-    let cell = |column| Cell::new(mysql(column), Format::Text, true);
-    let cells: SmallVec<[Cell; 16]> = rows.columns.iter().map(cell).collect();
-    for index in 0..rows.values.len() {
-        let Some(row) = rows.values.get_mut(index) else {
+/// The values of one row. They end early when the row is malformed.
+pub struct Cells<'a> {
+    read: Reader<'a>,
+    cells: std::slice::Iter<'a, Cell>,
+    /// A bit for each cell of a binary row, after two that are not used. In a
+    /// text row a NULL has no length.
+    nulls: &'a [u8],
+    number: usize,
+    malformed: bool,
+}
+
+impl Cells<'_> {
+    #[cold]
+    fn stop(&mut self) {
+        self.cells = [].iter();
+        self.malformed = true;
+    }
+
+    #[inline]
+    fn null(&mut self) -> bool {
+        if self.nulls.is_empty() {
+            return self.read.null();
+        }
+        let bit = self.number + 2;
+        self.number += 1;
+        self.nulls[bit / 8] & 1 << (bit % 8) != 0
+    }
+
+    /// Goes past a cell without making its value.
+    fn pass(&mut self) {
+        let Some(cell) = self.cells.next() else {
             return;
         };
-        for (value, cell) in row.iter_mut().zip(&cells) {
-            let Value::String(text) = &*value else {
-                continue;
-            };
-            *value = match cell.read {
-                Read::Integer | Read::Bits => integer(text.as_bytes()),
-                Read::Double => double(text.as_bytes()),
-                _ => continue,
-            };
+        if !self.null() && cell.skip(&mut self.read).is_err() {
+            self.stop();
         }
+    }
+
+    /// Whether the cells that are left are in the row too.
+    #[inline]
+    pub(super) fn fit(mut self) -> bool {
+        while !self.cells.as_slice().is_empty() {
+            self.pass();
+        }
+        !self.malformed
+    }
+}
+
+impl Iterator for Cells<'_> {
+    type Item = Value;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Value> {
+        let cell = self.cells.next()?;
+        if self.null() {
+            return Some(Value::Null);
+        }
+        match cell.value(&mut self.read) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.stop();
+                None
+            }
+        }
+    }
+
+    fn nth(&mut self, number: usize) -> Option<Value> {
+        for _ in 0..number {
+            self.pass();
+        }
+        self.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.cells.len()))
     }
 }
 

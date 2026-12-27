@@ -458,6 +458,7 @@ impl HandlerFactory for SiteHandlerFactory {
                 .runtime
                 .web_worker(worker_index)
                 .with_background_boots()
+                .with_client_check(ResponseWriter::current_is_disconnected)
                 .with_web_output(move |encoding| {
                     let writer = ResponseWriter::take_current()?;
                     let encoding = encoding

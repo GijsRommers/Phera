@@ -13,6 +13,8 @@ pub(super) struct Admission {
     limit: usize,
     open: AtomicUsize,
     waiter_count: AtomicUsize,
+    /// How many of `open` only wait until the server has left.
+    closing: AtomicUsize,
     state: Mutex<State>,
 }
 
@@ -43,6 +45,9 @@ pub(super) struct Permit {
     worker: WorkerId,
 }
 
+/// The place of a connection that is on its way out.
+pub(super) struct Closing(Permit);
+
 /// Only one worker needs to give up an idle socket for the first waiter.
 pub(super) struct Reclaim(Arc<Admission>);
 
@@ -52,6 +57,7 @@ impl Admission {
             limit,
             open: AtomicUsize::new(0),
             waiter_count: AtomicUsize::new(0),
+            closing: AtomicUsize::new(0),
             state: Mutex::new(State::default()),
         }
     }
@@ -65,6 +71,10 @@ impl Admission {
     fn sync_waiters(&self, state: &State) {
         self.waiter_count
             .store(state.waiters.len(), Ordering::SeqCst);
+    }
+
+    pub(super) fn closing(&self) -> usize {
+        self.closing.load(Ordering::Relaxed)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -317,6 +327,23 @@ impl State {
     fn wake_workers(&self) {
         for worker in self.workers.iter().filter_map(Weak::upgrade) {
             worker.notify_one();
+        }
+    }
+}
+
+impl Permit {
+    pub(super) fn close(self) -> Closing {
+        if let Some(admission) = &self.admission {
+            admission.closing.fetch_add(1, Ordering::Relaxed);
+        }
+        Closing(self)
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Some(admission) = &self.0.admission {
+            admission.closing.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }

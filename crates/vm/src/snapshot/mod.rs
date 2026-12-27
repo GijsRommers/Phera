@@ -153,23 +153,16 @@ impl<T: ForkCopy> ForkCopy for std::collections::VecDeque<T> {
     }
 }
 
-/// Globals keep their order of declaration, so the copy keeps it too.
-impl<K: Clone + Eq + std::hash::Hash, V: ForkCopy, S: std::hash::BuildHasher + Default> ForkCopy
-    for indexmap::IndexMap<K, V, S>
-{
-    fn fork_copy(&self, fork: &mut Fork<'_>) -> Self {
-        self.iter()
-            .map(|(key, value)| (key.clone(), value.fork_copy(fork)))
-            .collect()
-    }
-}
-
-impl<K: Clone + Eq + std::hash::Hash, V: ForkCopy, S: std::hash::BuildHasher + Default> ForkCopy
+/// The hasher is the original's: a new one costs a draw of random numbers.
+impl<K: Clone + Eq + std::hash::Hash, V: ForkCopy, S: std::hash::BuildHasher + Clone> ForkCopy
     for std::collections::HashMap<K, V, S>
 {
     fn fork_copy(&self, fork: &mut Fork<'_>) -> Self {
-        self.iter()
-            .map(|(key, value)| (key.clone(), value.fork_copy(fork)))
-            .collect()
+        let mut copy = Self::with_capacity_and_hasher(self.len(), self.hasher().clone());
+        copy.extend(
+            self.iter()
+                .map(|(key, value)| (key.clone(), value.fork_copy(fork))),
+        );
+        copy
     }
 }

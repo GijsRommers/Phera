@@ -33,7 +33,7 @@ impl Vm {
     }
 
     /// A local declaration aliases the request symbol, wherever it currently lives.
-    pub(crate) fn bind_global(&mut self, local: Reg, name: String) -> Result<(), NativeError> {
+    pub(crate) fn bind_global(&mut self, local: Reg, name: &str) -> Result<(), NativeError> {
         let value = self.global_reference(name);
         self.set(local, value);
         Ok(())

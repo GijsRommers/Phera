@@ -44,6 +44,10 @@ pub struct LeanPair {
     pub window: WindowFn,
 }
 
+/// An operation on the arguments where they are, without the VM. A declined
+/// operation (`None`) has no effects.
+pub type QuietFunction = fn(&mut dyn crate::MethodEnv, &[Option<Value>]) -> Option<Value>;
+
 /// The selector an asynchronous function registered for its synchronous
 /// shapes (see [`crate::Registry::register_sync_selector`]).
 #[derive(Clone, Copy)]
@@ -51,10 +55,7 @@ pub enum Selector {
     Full(SyncSelector),
     Lean(LeanSelector),
     /// Borrowed argument window. A declined operation has no effects.
-    Quiet(
-        fn(&mut dyn crate::MethodEnv, &[Option<Value>]) -> Option<Value>,
-        Option<SyncSelector>,
-    ),
+    Quiet(QuietFunction, Option<SyncSelector>),
 }
 
 impl Selector {

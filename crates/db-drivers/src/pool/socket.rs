@@ -41,7 +41,7 @@ impl Socket {
 
     fn start_close(&mut self) -> Option<JoinHandle<()>> {
         let driver = self.driver.take()?;
-        let permit = self.permit.take();
+        let place = self.permit.take().map(Permit::close);
         // `$pdo = null; copy('app.db', 'backup.db')`: a file is closed when the
         // script goes on.
         if matches!(*driver, Driver::Sqlite(_)) {
@@ -49,7 +49,7 @@ impl Socket {
         }
         Some(self.runtime.spawn(async move {
             driver.close().await;
-            drop(permit);
+            drop(place);
         }))
     }
 }

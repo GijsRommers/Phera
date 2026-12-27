@@ -155,7 +155,7 @@ impl Vm {
         if let PathBase::GlobalNamed { name, .. } = place.base()? {
             let name = self.get(name);
             if let Some(name) = name.str_ref() {
-                self.publish_global(name.to_string_lossy(), updated.clone());
+                self.publish_global(&name.to_string_lossy(), updated.clone());
             }
         }
         self.set(register, updated);

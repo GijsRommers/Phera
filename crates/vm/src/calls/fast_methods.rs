@@ -32,7 +32,7 @@ use crate::calls::window_context::WindowContext;
 use crate::classes::method_table::{MethodExtra, MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, Invocation, MethodBody, MethodContext};
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
-use crate::function_facts::FunctionLeaf;
+use crate::function_facts::{FunctionFacts, FunctionLeaf};
 use crate::unit_caches::{
     LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
 };
@@ -1499,10 +1499,29 @@ impl Machine<'_> {
         Step::Switched(0)
     }
 
+    /// The `__callStatic` that answers a static call of `name`, which `class`
+    /// does not have. A `$this` of that class selects `__call` instead, and
+    /// a trait's own is deprecated.
+    fn static_magic(&self, class: &Class, name: &str) -> Option<Rc<crate::classes::Method>> {
+        let of_this = || {
+            self.current_context()
+                .and_then(|context| context.this())
+                .and_then(|this| self.classes.for_object(this))
+                .is_some_and(|own| own.derives_from_index(class.index))
+        };
+        if class.kind != phera_bytecode::ClassKind::Class
+            || name.eq_ignore_ascii_case("__construct")
+            || of_this()
+        {
+            return None;
+        }
+        class.magic.as_ref()?.call_static.clone()
+    }
+
     /// Collapse a missing method, its positional sends and Call into the
-    /// two arguments PHP supplies to __call or __callStatic. Only read
-    /// defined locals or unpack an integer-keyed array with no references.
-    /// The VM still builds the trampoline for all other argument forms.
+    /// two arguments PHP supplies to __call or __callStatic, when nothing
+    /// has to run for an argument (`calls::magic_arguments`). The VM still
+    /// builds the trampoline for all other argument forms.
     #[inline(never)]
     fn enter_positional_magic(
         &mut self,
@@ -1512,7 +1531,6 @@ impl Machine<'_> {
         called: Option<ClassIndex>,
         written: Value,
     ) -> Step {
-        use Instruction as I;
         let MethodBody::User(function) = handler.body else {
             return Step::Slow;
         };
@@ -1528,53 +1546,14 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let code = &self.code.instructions(position.frame.function)[position.ip..];
-        let base = position.frame.base();
-        let (array, dst, length) = match code {
-            [I::SendSpread { src }, I::Call { dst, .. }, ..] => {
-                let Some(Some(Value::Array(array))) = self.registers.stored_at(base + src.index())
-                else {
-                    return Step::Slow;
-                };
-                let Some((_, slots)) = array.list_slots() else {
-                    return Step::Slow;
-                };
-                if slots.iter().flatten().any(Value::is_reference) {
-                    return Step::Slow;
-                }
-                (
-                    phera_value::PhpArray::from_values(
-                        slots.iter().flatten().cloned(),
-                        array.len(),
-                    ),
-                    *dst,
-                    2,
-                )
-            }
-            _ => {
-                let mut values = smallvec::SmallVec::<[Value; 6]>::new();
-                for op in code.iter().take(6) {
-                    let I::SendLocal { local } = op else { break };
-                    let operand = self.registers.slot_at(base + local.index());
-                    let Some(Some(value)) = operand.as_deref() else {
-                        return Step::Slow;
-                    };
-                    if value.is_reference() {
-                        return Step::Slow;
-                    }
-                    values.push(value.clone());
-                }
-                let n = values.len();
-                let Some(I::Call { dst, .. }) = code.get(n) else {
-                    return Step::Slow;
-                };
-                (phera_value::PhpArray::from_values(values, n), *dst, n + 1)
-            }
+        let Some(collected) = self.collect_arguments(position) else {
+            return Step::Slow;
         };
-        let args = Value::from(array);
-        if !self.accepts_argument(function, 1, &args) {
+        if !self.accepts_argument(function, 1, &collected.list) {
             return Step::Slow;
         }
+        let (dst, after) = (collected.destination, collected.after);
+        let args = self.take_collected(position.frame.base(), collected);
         let start = self.registers.len();
         let base = start + CallKind::Method.prefix();
         self.registers
@@ -1584,7 +1563,7 @@ impl Machine<'_> {
         }
         self.registers.put_empty(base, written);
         self.registers.put_empty(base + 1, args);
-        self.publish(position.ip + length);
+        self.publish(after);
         let frame = Frame::of_kind(function, CallKind::Method, base, Some(dst))
             .with_fast_return(facts.is_fast_return());
         self.stack.push(frame);
@@ -1921,9 +1900,10 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         let position = *position;
-        if position.frame.kind() != CallKind::Closure
-            && let Some(cached) = self.known_static_call(position)
-        {
+        if position.frame.kind() == CallKind::Closure {
+            return self.prepare_closure_static::<GUARDED>(position, symbols, binding);
+        }
+        if let Some(cached) = self.known_static_call(position) {
             let (receiver, called) = match cached.mode {
                 StaticCallMode::Static => (None, Some(cached.called)),
                 StaticCallMode::Forward => {
@@ -1973,6 +1953,45 @@ impl Machine<'_> {
         self.resolve_static_call::<GUARDED>(position, symbols, binding)
     }
 
+    /// [`Self::prepare_static`] in a closure. Out of line, so that the calls
+    /// in functions and methods do not pay for it. The record it takes is
+    /// one a closure made, which never takes `$this` along.
+    #[inline(never)]
+    fn prepare_closure_static<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        symbols: (SymbolId, SymbolId),
+        binding: ClassBinding,
+    ) -> Step {
+        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        let scope = self.static_site_scope(position.frame, facts);
+        let known = cache
+            .site_position(facts, position.ip)
+            .and_then(|at| cache.static_sites_at(at))
+            .and_then(|(last, before)| {
+                [Some(last), before.map(std::cell::Cell::get)]
+                    .into_iter()
+                    .flatten()
+                    .find(|site| self.static_site_holds(site, scope))
+            });
+        let Some(StaticSite { call, .. }) = known else {
+            return self.resolve_static_call::<GUARDED>(position, symbols, binding);
+        };
+        let called = match call.mode {
+            StaticCallMode::Static => Some(call.called),
+            StaticCallMode::Forward => match self.current_context() {
+                Some(context) => context
+                    .called_index()
+                    .or_else(|| context.called().map(|called| called.index)),
+                None => Some(call.called),
+            },
+            StaticCallMode::Instance => {
+                return self.resolve_static_call::<GUARDED>(position, symbols, binding);
+            }
+        };
+        self.enter_with_sends::<GUARDED>(position, call.function, CallKind::Method, None, called)
+    }
+
     /// What the file's record for this call site says to call, if it was
     /// made in the same class scope and, for `static::`, for the same
     /// called class (see [`StaticSite`]).
@@ -1988,6 +2007,19 @@ impl Machine<'_> {
         let before = before?.get();
         self.static_site_holds(&before, scope)
             .then_some(before.call)
+    }
+
+    /// The class scope of `frame`, the running one, as a [`StaticSite`] has
+    /// it. `facts` are those of its function.
+    #[inline(always)]
+    fn static_site_scope(&self, frame: Frame, facts: &FunctionFacts) -> u32 {
+        match frame.kind() {
+            CallKind::Function => PropSite::NO_SCOPE,
+            CallKind::Method | CallKind::Constructor => PropSite::scope_bits(facts.class()),
+            CallKind::Closure => {
+                PropSite::scope_bits(self.closure_scope(frame)) | StaticSite::IN_CLOSURE
+            }
+        }
     }
 
     /// Whether a record of a static call holds here: made in the class
@@ -2052,29 +2084,15 @@ impl Machine<'_> {
         let key = self.code.unit_symbol_key(function, method_symbol);
         let table = self.classes.method_table(class_ref);
         let Some(packed) = table.get(key) else {
-            // An explicit call on an unrelated class cannot select an
-            // instance __call through the current receiver.
             let written = &self.code.unit(function).symbols[method_symbol.index()].written;
-            if relative
-                || binding != ClassBinding::Explicit
-                || written.eq_ignore_ascii_case("__construct")
-                || class_ref.kind != phera_bytecode::ClassKind::Class
-                || self
-                    .current_context()
-                    .and_then(|ctx| ctx.this())
-                    .is_some_and(|this| {
-                        self.classes
-                            .for_object(this)
-                            .is_some_and(|class| class.derives_from_index(class_ref.index))
-                    })
-            {
+            if relative || binding != ClassBinding::Explicit {
                 return Step::Slow;
             }
-            let Some(handler) = class_ref
-                .magic
-                .as_ref()
-                .and_then(|magic| magic.call_static.clone())
-            else {
+            let Some(handler) = self.static_magic(class_ref, written) else {
+                return Step::Slow;
+            };
+            let names = &self.code.cache(function).class_names;
+            let Some(written) = names.get(method_symbol.index()).cloned() else {
                 return Step::Slow;
             };
             return self.enter_positional_magic(
@@ -2082,7 +2100,7 @@ impl Machine<'_> {
                 &handler,
                 None,
                 Some(class_ref.index),
-                Value::from(written.as_str()),
+                written,
             );
         };
         if matches!(packed.kind(), MethodKind::Native | MethodKind::Closure)
@@ -2165,9 +2183,9 @@ impl Machine<'_> {
         }
         let class_index = class_ref.index;
         let (_, cache, facts) = self.code.function_parts(function);
-        if position.frame.kind() != CallKind::Closure
-            // A named instance target may only match some receivers of a site.
-            && (relative || receiver.is_none())
+        // With `$this`, a named target or a closure bound to another class may
+        // only match some receivers of a site.
+        if (receiver.is_none() || (relative && position.frame.kind() != CallKind::Closure))
             && let Some(at) = cache.site_position(facts, position.ip)
             && let Some(tag) = StaticSite::tag(at)
         {
@@ -2183,7 +2201,7 @@ impl Machine<'_> {
             let late = if is_late_static { StaticSite::LATE } else { 0 };
             let site = StaticSite {
                 at: tag,
-                scope: PropSite::scope_bits(scope.map(|scope| scope.index)) | late,
+                scope: self.static_site_scope(position.frame, facts) | late,
                 call: StaticCallCache {
                     function: target_function,
                     called: class_index,
@@ -2329,7 +2347,18 @@ impl Machine<'_> {
             _ => return Step::Slow,
         };
         let Some(method) = class_ref.methods.get(method_lower) else {
-            return Step::Slow;
+            if binding != ClassBinding::Explicit || method_str.contains('\0') {
+                return Step::Slow;
+            }
+            let Some(handler) = self.static_magic(class_ref, method_str) else {
+                return Step::Slow;
+            };
+            let called = Some(class_ref.index);
+            let operand = self.registers.stored_at(base + method_reg.index());
+            let Some(Some(written)) = operand.cloned() else {
+                return Step::Slow;
+            };
+            return self.enter_positional_magic(position, &handler, None, called, written);
         };
         if let MethodBody::Enum(
             operation @ (crate::classes::enums::EnumMethod::From
@@ -2519,12 +2548,17 @@ impl Machine<'_> {
         receiver: Option<Rc<Object>>,
         called: Option<ClassIndex>,
     ) -> Step {
+        let code = self.code;
+        let facts = code.facts(function);
         if receiver.is_none() && self.may_skip_frame::<GUARDED>() {
-            let step = match self.code.facts(function).leaf {
+            let step = match facts.leaf {
                 FunctionLeaf::ReturnNonNullPath(_) | FunctionLeaf::ReturnNonObjectParam => {
                     self.call_static_leaf::<GUARDED>(position, function, called)
                 }
-                _ => self.try_leaf_zero_arg_call::<GUARDED>(position, function),
+                _ if facts.required == 0 => {
+                    self.try_leaf_zero_arg_call::<GUARDED>(position, function)
+                }
+                _ => None,
             };
             if let Some(step) = step {
                 return step;
@@ -2532,7 +2566,6 @@ impl Machine<'_> {
         }
         let this = receiver.map(Value::Object);
         let has_this = this.is_some();
-        let facts = self.code.facts(function);
         if facts.shape == FunctionShape::Plain
             && facts.required == 0
             && self.stack.depth() < self.frame_limit

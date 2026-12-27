@@ -70,7 +70,15 @@ enum State {
     Answer,
     /// A row, or the end of the rows.
     Rows,
+    /// That it is still there.
+    Pong,
 }
+
+/// How long a server gets to end a session that has nothing to do.
+const GOODBYE: Duration = Duration::from_secs(1);
+/// The same in the middle of a query, which it may not stop before the end:
+/// `SELECT COUNT(*) FROM a, b, c` does not notice that nobody waits for it.
+const LAST_QUERY: Duration = Duration::from_secs(30);
 
 pub(in super::super) struct Client {
     pub(super) transport: Transport,
@@ -120,17 +128,20 @@ impl Client {
     }
 
     pub(in super::super) async fn close(mut self) {
+        let limit = match self.state {
+            State::Idle | State::Pong => GOODBYE,
+            State::Answer | State::Rows => LAST_QUERY,
+        };
         let goodbye = async {
+            // In the middle of an answer the server does not read a command.
             if self.state == State::Idle && !self.is_closed() {
                 self.transport.command(|out| out.push(QUIT));
                 let _ = self.transport.send().await;
-                self.transport.finish().await;
-            } else {
-                self.transport.shutdown().await;
             }
+            self.transport.finish().await;
         };
-        // A server that hangs does not keep the place in the pool.
-        let _ = tokio::time::timeout(Duration::from_secs(1), goodbye).await;
+        // After that a server that hangs no longer keeps the place in the pool.
+        let _ = tokio::time::timeout(limit, goodbye).await;
     }
 
     async fn command(&mut self, encode: impl FnOnce(&mut Vec<u8>)) -> Result<(), DbError> {
@@ -308,6 +319,28 @@ impl Client {
         Ok(None)
     }
 
+    /// Gives the next row to `each` if all of it is here. Anything else stays
+    /// for [`Client::rows`]: the end, an error, or half of a row.
+    #[inline]
+    pub(in super::super) fn row_that_arrived(
+        &mut self,
+        each: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> bool {
+        if matches!(self.transport.peek(), None | Some(END | ERROR)) {
+            return false;
+        }
+        let Ok(Some(packet)) = self.transport.ready() else {
+            return false;
+        };
+        match each(self.transport.content(packet)) {
+            Ok(()) => true,
+            Err(cause) => {
+                self.broken(cause);
+                false
+            }
+        }
+    }
+
     /// Reads all that is left of the command. An error of a later statement
     /// is the error of the command.
     pub(in super::super) async fn finish(&mut self) -> Result<(), DbError> {
@@ -358,6 +391,7 @@ impl Client {
 
     pub(in super::super) async fn ping(&mut self) -> Result<(), DbError> {
         self.command(|out| out.push(PING)).await?;
+        self.state = State::Pong;
         self.answer().await
     }
 

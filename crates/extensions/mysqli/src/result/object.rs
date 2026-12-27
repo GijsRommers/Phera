@@ -3,19 +3,39 @@
 use std::rc::Rc;
 
 use phera_extension_api::{
-    ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value, args,
+    ArrayKey, Context, MethodEnv, NativeError, NativeResult, Object, PhpArray, Value, args,
 };
 
-use super::{closed, handle};
+use super::{Fetched, ResultSet, closed, handle, malformed, with_open};
 
 /// The next row as an object of `stdClass`.
-pub fn fetch_plain_object(context: &mut dyn Context, object: &Object) -> NativeResult {
-    let handle = handle(object)?;
-    let mut state = handle.borrow_mut();
-    match state.as_mut().ok_or_else(closed)?.next_property_array() {
-        Some(row) => context.create_object("stdClass", row),
-        None => Ok(Value::Null),
+pub fn fetch_plain_object(context: &mut dyn Context, object: &Object, call: &str) -> NativeResult {
+    let row = handle(object)?
+        .borrow_mut()
+        .as_mut()
+        .ok_or_else(closed)?
+        .next_property_array();
+    match row {
+        Fetched::Row(row) => context.create_object("stdClass", row),
+        Fetched::End => Ok(Value::Null),
+        Fetched::Malformed => Ok(malformed(context, call)),
     }
+}
+
+/// The same without the VM, for a row that is there and well formed.
+pub fn fetch_plain_object_quietly(env: &mut dyn MethodEnv, object: &Object) -> Option<Value> {
+    with_open(object, |results| {
+        // First, as nothing may have happened when this is not possible.
+        let created = env.allocate("stdClass")?;
+        if !results.has_arrived() {
+            return None;
+        }
+        let Some(row) = results.fetch_quietly(ResultSet::property_row)? else {
+            return Some(Value::Null);
+        };
+        created.update(|properties| properties.replace_all(row));
+        Some(Value::Object(created))
+    })
 }
 
 pub async fn fetch_object(
@@ -47,18 +67,25 @@ pub async fn fetch_object(
             class.display_name()
         )));
     }
-    if !super::stream::load(context, object, false, call).await? {
+    let failed = super::stream::load(context, object, false, call).await?;
+    if failed.is_some() {
         return Ok(Value::Bool(false));
     }
     let handle = handle(object)?;
-    let (result, rest) = {
+    let made = {
         let mut state = handle.borrow_mut();
-        let Some(mut row) = state.as_mut().ok_or_else(closed)?.next_properties() else {
-            return Ok(Value::Null);
-        };
-        let result = context.create_row_object(&name, &mut row, true)?;
-        // `__set()` may fetch from this result, so it is free by then.
-        (result, row.collect::<Vec<_>>())
+        let set = state.as_mut().ok_or_else(closed)?;
+        set.fetch_whole(|set, cells| {
+            let mut row = set.properties().entries(cells);
+            let result = context.create_row_object(&name, &mut row, true)?;
+            // `__set()` may fetch from this result, so it is free by then.
+            Ok::<_, NativeError>((result, row.collect::<Vec<_>>()))
+        })
+    };
+    let (result, rest) = match made {
+        Fetched::Row(made) => made?,
+        Fetched::End => return Ok(Value::Null),
+        Fetched::Malformed => return Ok(malformed(context, call)),
     };
     if let Value::Object(created) = &result {
         // A backtrace shows the method. That of a function shows it already.

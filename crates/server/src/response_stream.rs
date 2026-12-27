@@ -152,6 +152,19 @@ impl ResponseWriter {
         CURRENT_RESPONSE.try_with(Cell::take).ok().flatten()
     }
 
+    /// Whether the client of the current request is gone, as long as nobody
+    /// claimed its writer.
+    pub fn current_is_disconnected() -> bool {
+        CURRENT_RESPONSE
+            .try_with(|current| {
+                let writer = current.take();
+                let disconnected = writer.as_ref().is_some_and(Self::is_disconnected);
+                current.set(writer);
+                disconnected
+            })
+            .unwrap_or(false)
+    }
+
     pub fn is_disconnected(&self) -> bool {
         let slot = self.exchange.slot();
         slot.phase.get() == Phase::Disconnected || self.exchange.generation != slot.generation.get()

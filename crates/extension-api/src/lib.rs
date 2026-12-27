@@ -51,8 +51,8 @@ mod ready;
 pub use error::{NativeError, NativeResult, Unwind};
 pub use function::{
     AsyncFn, FunctionEntry, LeanFn, LeanPair, LeanSelector, NativeFn, NativeId,
-    NativeNumericParameter, Param, ParamType, Selector, SyncBody, SyncFn, SyncSelector, WindowFn,
-    deprecated_method,
+    NativeNumericParameter, Param, ParamType, QuietFunction, Selector, SyncBody, SyncFn,
+    SyncSelector, WindowFn, deprecated_method,
 };
 pub use object_handlers::{
     ClassHooks, DimensionReferenceMode, DirectDimensions, ElementUpdate, IteratorFactory,

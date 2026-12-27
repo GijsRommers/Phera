@@ -499,6 +499,21 @@ shout('a');
         NativeBodies::Auto.resolve(NativeBodies::AUTO_BUDGET + 1),
         NativeBodies::Direct
     );
+    // Without a recording, a framework is far larger than this.
+    assert_eq!(
+        NativeBodies::Auto.resolve(NativeBodies::DIRECT_BUDGET),
+        NativeBodies::Direct
+    );
+    assert_eq!(
+        NativeBodies::Auto.resolve(NativeBodies::DIRECT_BUDGET + 1),
+        NativeBodies::Whole
+    );
+    let whole = generate(NativeBodies::Whole);
+    assert!(whole.units.is_empty());
+    assert_eq!(
+        whole.stats.functions_skipped_bodies,
+        all.stats.functions_compiled
+    );
     assert_eq!(
         NativeBodies::Callers.resolve(1 << 20),
         NativeBodies::Callers

@@ -57,18 +57,18 @@ impl Vm {
         }
     }
 
-    pub(crate) fn store_request_global(&mut self, name: String, value: Option<Value>) {
-        if let Some((base, register)) = self.global_slot(&name) {
+    pub(crate) fn store_request_global(&mut self, name: &str, value: Option<Value>) {
+        if let Some((base, register)) = self.global_slot(name) {
             self.registers.one_mut(base + register.index())[0] = value;
         } else if let Some(value) = value {
             self.globals.insert(name, value);
         } else {
-            self.globals.remove(&name);
+            self.globals.remove(name);
         }
     }
 
-    pub(crate) fn global_reference(&mut self, name: String) -> Value {
-        if let Some((base, register)) = self.global_slot(&name) {
+    pub(crate) fn global_reference(&mut self, name: &str) -> Value {
+        if let Some((base, register)) = self.global_slot(name) {
             let slot = &mut self.registers.one_mut(base + register.index())[0];
             let value = slot.get_or_insert(Value::Null);
             if !value.is_reference() {
@@ -105,7 +105,7 @@ impl Vm {
             // into an alias. An explicit reference binding still promotes it.
             self.request_global_value(&name).unwrap_or_default()
         } else {
-            self.global_reference(name)
+            self.global_reference(&name)
         };
         self.set(scratch, value);
         Ok(Some(scratch))
@@ -115,7 +115,7 @@ impl Vm {
     pub(crate) fn park_global_registers(&mut self) {
         for (name, register) in self.global_register_names() {
             if let Some(value) = self.registers.one_mut(register)[0].take() {
-                self.globals.insert(name, value);
+                self.globals.insert(&name, value);
             }
         }
     }
@@ -139,7 +139,7 @@ impl Vm {
     pub(crate) fn global_snapshot(&self) -> NativeResult {
         let mut values = PhpArray::new();
         for (name, value) in self.globals.iter() {
-            values.insert(ArrayKey::str(name.as_str()), self.copy_global_value(value));
+            values.insert(ArrayKey::str(&**name), self.copy_global_value(value));
         }
         if let Some(frame) = self.global_frame() {
             for (name, register) in frame.named_registers() {
@@ -186,7 +186,7 @@ impl Vm {
         }
     }
 
-    pub(crate) fn publish_global(&mut self, name: String, value: Value) {
+    pub(crate) fn publish_global(&mut self, name: &str, value: Value) {
         self.store_request_global(name, Some(value));
     }
 

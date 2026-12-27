@@ -9,7 +9,7 @@ use super::{FIELD, FIELD_DIRECT, FIELD_SEEK, FIELD_TELL, FIELDS, ResultSet};
 pub fn execute<const OP: usize>(
     context: &mut dyn Context,
     result: &mut ResultSet,
-    index: i64,
+    index: usize,
     call: &str,
     arg: usize,
 ) -> NativeResult {
@@ -42,11 +42,6 @@ pub fn execute<const OP: usize>(
             describe(context, &column)
         }
         FIELD_DIRECT | FIELD_SEEK => {
-            let index = usize::try_from(index).map_err(|_| {
-                NativeError::value_error(format!(
-                    "{call}(): Argument #{arg} ($index) must be greater than or equal to 0"
-                ))
-            })?;
             if column(index).is_none() {
                 return Err(NativeError::value_error(format!(
                     "{call}(): Argument #{arg} ($index) must be less than the number of fields \
