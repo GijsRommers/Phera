@@ -124,10 +124,12 @@ impl Client {
             if self.state == State::Idle && !self.is_closed() {
                 self.transport.command(|out| out.push(QUIT));
                 let _ = self.transport.send().await;
+                self.transport.finish().await;
+            } else {
+                self.transport.shutdown().await;
             }
-            self.transport.shutdown().await;
         };
-        // Nobody waits for a server that does not listen.
+        // A server that hangs does not keep the place in the pool.
         let _ = tokio::time::timeout(Duration::from_secs(1), goodbye).await;
     }
 

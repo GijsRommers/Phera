@@ -1,0 +1,205 @@
+round 1
+format: ["2026-01-31","09:30","2025"]
+diff: [28,35,1]
+add: "02-01"
+add below: "App\\MyDatemine:28"
+same object: true
+timestamp: [1770026400,1766880000,0]
+zone: ["Europe\/Brussels",3600,"UTC"]
+interval: "1 (unknown)"
+set zone: "Europe\/Brussels"
+fixed for add: TypeError: date_add(): Argument #1 ($object) must be of type DateTime, DateTimeImmutable given @62 date_add(DateTimeImmutable,DateInterval) < {closure}()
+other object: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, App\Loud given @63 date_format(App\Loud,string) < {closure}()
+object second: TypeError: date_diff(): Argument #2 ($targetObject) must be of type DateTimeInterface, App\Loud given @64 date_diff(DateTime,App\Loud) < {closure}()
+both wrong: TypeError: date_diff(): Argument #1 ($baseObject) must be of type DateTimeInterface, App\Loud given @65 date_diff(App\Loud,App\Loud) < {closure}()
+null: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, null given @66 date_format(null,string) < {closure}()
+text: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, string given @67 date_format(string,string) < {closure}()
+array: TypeError: date_timestamp_get(): Argument #1 ($object) must be of type DateTimeInterface, array given @68 date_timestamp_get(array) < {closure}()
+too few: ArgumentCountError: date_format() expects exactly 2 arguments, 1 given @69 date_format(DateTime) < {closure}()
+too many: ArgumentCountError: date_format() expects exactly 2 arguments, 3 given @70 date_format(DateTime,string,int) < {closure}()
+(text)object for text: "2026"
+object without text: TypeError: date_format(): Argument #2 ($format) must be of type string, App\Loud given @72 date_format(DateTime,App\Loud) < {closure}()
+[Undefined variable $nothing @73 {closure}]
+unknown variable: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, null given @73 date_format(null,string) < {closure}()
+[Undefined variable $nothing @74 {closure}]
+[date_format(): Passing null to parameter #2 ($format) of type string is deprecated @74 date_format]
+unknown format: ""
+named: "2026"
+spread: "03"
+by name: "01"
+called: "011"
+reference: "20261772357400"
+mapped: [1772357400,1770026400]
+number for text: "7"
+text for number: "1970-01-02"
+[Implicit conversion from float 1.5 to int loses precision @85 date_timestamp_set]
+fraction: "1"
+[date_timestamp_set(): Passing null to parameter #2 ($timestamp) of type int is deprecated @86 date_timestamp_set]
+null for number: "0"
+words for number: TypeError: date_timestamp_set(): Argument #2 ($timestamp) must be of type int, string given @87 date_timestamp_set(DateTime,string) < {closure}()
+defaults: "05:06:00"
+set date: "2020-03-01"
+modify: "2026-03-02"
+[date_modify(): Failed to parse time string (nonsense) at position 0 (n): The timezone could not be found in the database @91 date_modify]
+modify wrong: false
+method: [26,1,"02",3600]
+method wrong: TypeError: DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface, App\Loud given @94 DateTime->diff(App\Loud) < {closure}()
+method null: TypeError: DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface, null given @95 DateTime->diff(null) < {closure}()
+method below: "18:30 Asia\/Tokyo"
+method fixed: TypeError: DateTimeImmutable::sub(): Argument #1 ($interval) must be of type DateInterval, DateTime given @97 DateTimeImmutable->sub(DateTime) < {closure}()
+user function: ["Europe\/Brussels",null]
+object: ["App\\Loud",true,{"n":"kept"},true,true]
+not an object: TypeError: spl_object_id(): Argument #1 ($object) must be of type object, int given @101 spl_object_id(int) < {closure}()
+count: [2,0]
+count wrong: TypeError: count(): Argument #1 ($value) must be of type Countable|array, App\Loud given @103 count(App\Loud) < {closure}()
+<><>iterate: [{"0":1,"a":2},1,[5]]
+iterate wrong: TypeError: iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, App\Loud given @105 iterator_to_array(App\Loud) < {closure}()
+2 2 apply: 2
+storage: [true,false,1,1]
+hash: "e21dcf13079a712a6ee683e2e6718de2bba2b8c11bc326e0c8fff2eb7303a822"
+hash wrong: TypeError: hash_update(): Argument #1 ($context) must be of type HashContext, stdClass given @116 hash_update(stdClass,string) < {closure}()
+hash closed: TypeError: hash_update(): Argument #1 ($context) must be a valid, non-finalized HashContext @117 hash_update(HashContext,string) < {closure}()
+temporary: "1gone 1"
+temporary wrong: TypeError: date_timestamp_get(): Argument #1 ($object) must be of type DateTimeInterface, App\Loud given @120 date_timestamp_get(App\Loud) < {closure}()
+gone passed 1
+gone asked 1
+temporary object: "App\\Loud"
+log: ["gone 1"]
+--
+round 2
+format: ["2026-02-02","09:30","2025"]
+diff: [26,36,1]
+add: "02-03"
+add below: "App\\MyDatemine:29"
+same object: true
+timestamp: [1770199200,1766966400,0]
+zone: ["Europe\/Brussels",3600,"UTC"]
+interval: "1 (unknown)"
+set zone: "Europe\/Brussels"
+fixed for add: TypeError: date_add(): Argument #1 ($object) must be of type DateTime, DateTimeImmutable given @62 date_add(DateTimeImmutable,DateInterval) < {closure}()
+other object: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, App\Loud given @63 date_format(App\Loud,string) < {closure}()
+object second: TypeError: date_diff(): Argument #2 ($targetObject) must be of type DateTimeInterface, App\Loud given @64 date_diff(DateTime,App\Loud) < {closure}()
+both wrong: TypeError: date_diff(): Argument #1 ($baseObject) must be of type DateTimeInterface, App\Loud given @65 date_diff(App\Loud,App\Loud) < {closure}()
+null: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, null given @66 date_format(null,string) < {closure}()
+text: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, string given @67 date_format(string,string) < {closure}()
+array: TypeError: date_timestamp_get(): Argument #1 ($object) must be of type DateTimeInterface, array given @68 date_timestamp_get(array) < {closure}()
+too few: ArgumentCountError: date_format() expects exactly 2 arguments, 1 given @69 date_format(DateTime) < {closure}()
+too many: ArgumentCountError: date_format() expects exactly 2 arguments, 3 given @70 date_format(DateTime,string,int) < {closure}()
+(text)object for text: "2026"
+object without text: TypeError: date_format(): Argument #2 ($format) must be of type string, App\Loud given @72 date_format(DateTime,App\Loud) < {closure}()
+[Undefined variable $nothing @73 {closure}]
+unknown variable: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, null given @73 date_format(null,string) < {closure}()
+[Undefined variable $nothing @74 {closure}]
+[date_format(): Passing null to parameter #2 ($format) of type string is deprecated @74 date_format]
+unknown format: ""
+named: "2026"
+spread: "03"
+by name: "01"
+called: "011"
+reference: "20261772357400"
+mapped: [1772357400,1770199200]
+number for text: "7"
+text for number: "1970-01-02"
+[Implicit conversion from float 1.5 to int loses precision @85 date_timestamp_set]
+fraction: "1"
+[date_timestamp_set(): Passing null to parameter #2 ($timestamp) of type int is deprecated @86 date_timestamp_set]
+null for number: "0"
+words for number: TypeError: date_timestamp_set(): Argument #2 ($timestamp) must be of type int, string given @87 date_timestamp_set(DateTime,string) < {closure}()
+defaults: "05:06:00"
+set date: "2020-03-01"
+modify: "2026-03-04"
+[date_modify(): Failed to parse time string (nonsense) at position 0 (n): The timezone could not be found in the database @91 date_modify]
+modify wrong: false
+method: [24,1,"02",3600]
+method wrong: TypeError: DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface, App\Loud given @94 DateTime->diff(App\Loud) < {closure}()
+method null: TypeError: DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface, null given @95 DateTime->diff(null) < {closure}()
+method below: "18:30 Asia\/Tokyo"
+method fixed: TypeError: DateTimeImmutable::sub(): Argument #1 ($interval) must be of type DateInterval, DateTime given @97 DateTimeImmutable->sub(DateTime) < {closure}()
+user function: ["Europe\/Brussels",null]
+object: ["App\\Loud",true,{"n":"kept"},true,true]
+not an object: TypeError: spl_object_id(): Argument #1 ($object) must be of type object, int given @101 spl_object_id(int) < {closure}()
+count: [2,0]
+count wrong: TypeError: count(): Argument #1 ($value) must be of type Countable|array, App\Loud given @103 count(App\Loud) < {closure}()
+<><>iterate: [{"0":1,"a":2},1,[5]]
+iterate wrong: TypeError: iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, App\Loud given @105 iterator_to_array(App\Loud) < {closure}()
+2 2 apply: 2
+storage: [true,false,1,1]
+hash: "aec991a5775365afa7c339a04840a6b2b1ce25bb38a0aa3ee8cc14dc23ac4830"
+hash wrong: TypeError: hash_update(): Argument #1 ($context) must be of type HashContext, stdClass given @116 hash_update(stdClass,string) < {closure}()
+hash closed: TypeError: hash_update(): Argument #1 ($context) must be a valid, non-finalized HashContext @117 hash_update(HashContext,string) < {closure}()
+temporary: "2gone 2"
+temporary wrong: TypeError: date_timestamp_get(): Argument #1 ($object) must be of type DateTimeInterface, App\Loud given @120 date_timestamp_get(App\Loud) < {closure}()
+gone passed 2
+gone asked 2
+temporary object: "App\\Loud"
+log: ["gone 2"]
+--
+round 3
+format: ["2026-02-04","09:30","2025"]
+diff: [24,37,1]
+add: "02-05"
+add below: "App\\MyDatemine:30"
+same object: true
+timestamp: [1770372000,1767052800,0]
+zone: ["Europe\/Brussels",3600,"UTC"]
+interval: "1 (unknown)"
+set zone: "Europe\/Brussels"
+fixed for add: TypeError: date_add(): Argument #1 ($object) must be of type DateTime, DateTimeImmutable given @62 date_add(DateTimeImmutable,DateInterval) < {closure}()
+other object: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, App\Loud given @63 date_format(App\Loud,string) < {closure}()
+object second: TypeError: date_diff(): Argument #2 ($targetObject) must be of type DateTimeInterface, App\Loud given @64 date_diff(DateTime,App\Loud) < {closure}()
+both wrong: TypeError: date_diff(): Argument #1 ($baseObject) must be of type DateTimeInterface, App\Loud given @65 date_diff(App\Loud,App\Loud) < {closure}()
+null: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, null given @66 date_format(null,string) < {closure}()
+text: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, string given @67 date_format(string,string) < {closure}()
+array: TypeError: date_timestamp_get(): Argument #1 ($object) must be of type DateTimeInterface, array given @68 date_timestamp_get(array) < {closure}()
+too few: ArgumentCountError: date_format() expects exactly 2 arguments, 1 given @69 date_format(DateTime) < {closure}()
+too many: ArgumentCountError: date_format() expects exactly 2 arguments, 3 given @70 date_format(DateTime,string,int) < {closure}()
+(text)object for text: "2026"
+object without text: TypeError: date_format(): Argument #2 ($format) must be of type string, App\Loud given @72 date_format(DateTime,App\Loud) < {closure}()
+[Undefined variable $nothing @73 {closure}]
+unknown variable: TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, null given @73 date_format(null,string) < {closure}()
+[Undefined variable $nothing @74 {closure}]
+[date_format(): Passing null to parameter #2 ($format) of type string is deprecated @74 date_format]
+unknown format: ""
+named: "2026"
+spread: "03"
+by name: "01"
+called: "011"
+reference: "20261772357400"
+mapped: [1772357400,1770372000]
+number for text: "7"
+text for number: "1970-01-02"
+[Implicit conversion from float 1.5 to int loses precision @85 date_timestamp_set]
+fraction: "1"
+[date_timestamp_set(): Passing null to parameter #2 ($timestamp) of type int is deprecated @86 date_timestamp_set]
+null for number: "0"
+words for number: TypeError: date_timestamp_set(): Argument #2 ($timestamp) must be of type int, string given @87 date_timestamp_set(DateTime,string) < {closure}()
+defaults: "05:06:00"
+set date: "2020-03-01"
+modify: "2026-03-06"
+[date_modify(): Failed to parse time string (nonsense) at position 0 (n): The timezone could not be found in the database @91 date_modify]
+modify wrong: false
+method: [22,1,"02",3600]
+method wrong: TypeError: DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface, App\Loud given @94 DateTime->diff(App\Loud) < {closure}()
+method null: TypeError: DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface, null given @95 DateTime->diff(null) < {closure}()
+method below: "18:30 Asia\/Tokyo"
+method fixed: TypeError: DateTimeImmutable::sub(): Argument #1 ($interval) must be of type DateInterval, DateTime given @97 DateTimeImmutable->sub(DateTime) < {closure}()
+user function: ["Europe\/Brussels",null]
+object: ["App\\Loud",true,{"n":"kept"},true,true]
+not an object: TypeError: spl_object_id(): Argument #1 ($object) must be of type object, int given @101 spl_object_id(int) < {closure}()
+count: [2,0]
+count wrong: TypeError: count(): Argument #1 ($value) must be of type Countable|array, App\Loud given @103 count(App\Loud) < {closure}()
+<><>iterate: [{"0":1,"a":2},1,[5]]
+iterate wrong: TypeError: iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, App\Loud given @105 iterator_to_array(App\Loud) < {closure}()
+2 2 apply: 2
+storage: [true,false,1,1]
+hash: "c0e51a0cedd5855e7bb06f2e321638728e21082bc5f34dd899c05692a06238c5"
+hash wrong: TypeError: hash_update(): Argument #1 ($context) must be of type HashContext, stdClass given @116 hash_update(stdClass,string) < {closure}()
+hash closed: TypeError: hash_update(): Argument #1 ($context) must be a valid, non-finalized HashContext @117 hash_update(HashContext,string) < {closure}()
+temporary: "3gone 3"
+temporary wrong: TypeError: date_timestamp_get(): Argument #1 ($object) must be of type DateTimeInterface, App\Loud given @120 date_timestamp_get(App\Loud) < {closure}()
+gone passed 3
+gone asked 3
+temporary object: "App\\Loud"
+log: ["gone 3"]
+--
+gone kept
