@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
+use phera_extension_api::Value;
 use tokio::task::LocalSet;
 
-use super::{TestPool, direct, id, isolation, options, rows, threads};
+use super::{TestPool, direct, id, isolation, options, rows, scalar, threads};
 
 pub async fn fifo_timeout_cancellation(name: &'static str) {
     LocalSet::new()
@@ -65,6 +66,31 @@ pub async fn interrupted_socket_is_retired(name: &'static str) {
     assert_eq!(next.transaction_state().await, Some(false));
     isolation::clean(&mut next, name).await;
     eprintln!("{name}: interrupted socket closed and replacement has a clean session");
+}
+
+/// The server is still busy with the query of a request that was stopped. Its
+/// session counts, so the next one starts after it.
+pub async fn running_query_keeps_its_place(name: &'static str) {
+    let mut observer = direct(name).await;
+    let pool = TestPool::new(name, options(1));
+    let mut connection = pool.connect().await;
+    let original = id(&mut connection, name).await;
+    let query = rows(&mut connection, "SELECT SLEEP(0.5)");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), query)
+            .await
+            .is_err()
+    );
+    let running = format!(
+        "SELECT count(*) FROM information_schema.PROCESSLIST \
+         WHERE ID={original} AND INFO LIKE '%SLEEP%'"
+    );
+    assert_eq!(scalar(&mut observer, &running).await, Value::Int(1));
+    drop(connection);
+    let mut next = pool.connect().await;
+    assert_eq!(scalar(&mut observer, &running).await, Value::Int(0));
+    assert_ne!(id(&mut next, name).await, original);
+    eprintln!("{name}: a query that still runs keeps its place in the pool");
 }
 
 pub async fn expiry_and_killed(name: &'static str) {

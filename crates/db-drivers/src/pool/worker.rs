@@ -149,7 +149,9 @@ impl Worker {
                             Ok(true)
                         );
                     if !usable {
-                        idle.socket.close().await;
+                        // It keeps its place until it is closed, which this
+                        // request only waits for when the pool is full.
+                        drop(idle);
                         continue;
                     }
                     idle.socket
