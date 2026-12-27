@@ -25,12 +25,6 @@ pub(crate) const FILTER: &[Param] = const {
 pub(crate) const INSTANCEOF: i64 = 2;
 const REPEATABLE: i64 = 128;
 
-#[derive(Clone)]
-pub(crate) struct ReflectedAttribute {
-    info: Rc<AttributeInfo>,
-    repeated: bool,
-}
-
 pub(crate) fn register(registry: &mut Registry) {
     registry.class(ClassEntry {
         interfaces: &["Reflector"],
@@ -40,23 +34,20 @@ pub(crate) fn register(registry: &mut Registry) {
             &[
                 MethodEntry::public("__construct", &[], |_, _, _| Ok(Value::Null))
                     .with_visibility(Visibility::Private),
-                getter!("getName", |a: &ReflectedAttribute| a
-                    .info
-                    .name_value
-                    .clone())
-                .returning("string"),
-                getter!("getTarget", |a: &ReflectedAttribute| Value::Int(
-                    a.info.target as i64
+                getter!("getName", |a: &Rc<AttributeInfo>| a.name_value.clone())
+                    .returning("string"),
+                getter!("getTarget", |a: &Rc<AttributeInfo>| Value::Int(
+                    a.target as i64
                 ))
                 .returning("int"),
-                getter!("isRepeated", |a: &ReflectedAttribute| Value::Bool(
+                getter!("isRepeated", |a: &Rc<AttributeInfo>| Value::Bool(
                     a.repeated
                 ))
                 .returning("bool"),
                 MethodEntry::public_async("getArguments", &[], |c, o, _| {
                     Box::pin(async move {
                         let info = attribute(o.as_ref())?;
-                        Ok(Value::from(arguments(c, &info.info).await?))
+                        Ok(Value::from(arguments(c, &info).await?))
                     })
                 })
                 .with_reading_direct(literal_arguments)
@@ -70,7 +61,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     Ok(Value::from(format!(
                         "Attribute [ {} ]\n",
-                        attribute(o)?.info.name
+                        attribute(o)?.name
                     )))
                 })
                 .returning("string"),
@@ -81,7 +72,7 @@ pub(crate) fn register(registry: &mut Registry) {
     });
 }
 
-fn attribute(this: Option<&Rc<Object>>) -> Result<ReflectedAttribute, NativeError> {
+fn attribute(this: Option<&Rc<Object>>) -> Result<Rc<AttributeInfo>, NativeError> {
     load(this)
 }
 
@@ -92,6 +83,7 @@ pub(crate) async fn class_attributes(
 ) -> NativeResult {
     if let Some((name, flags)) = class_marker(class) {
         let marker = AttributeInfo {
+            repeated: false,
             validation_error: None,
             site: None,
             name: name.into(),
@@ -159,7 +151,7 @@ pub(crate) async fn list(
     let mut result = PhpArray::with_capacity(attributes.len());
     for info in attributes {
         if is_instance_of(context, &info.name, &instance_of).await? {
-            result.push(attribute_object(context, attributes, info)?)?;
+            result.push(attribute_object(context, info)?)?;
         }
     }
     Ok(result.into())
@@ -183,7 +175,7 @@ pub(crate) fn quiet_list(
     let mut result = PhpArray::with_capacity(attributes.len());
     for info in attributes {
         if name.is_none_or(|name| name.eq_ignore_ascii_case(info.name.as_bytes())) {
-            let state = reflected(attributes, info);
+            let state = Rc::clone(info);
             let names = std::slice::from_ref(&info.name_value);
             result
                 .push(crate::quiet_reflector(
@@ -206,36 +198,19 @@ pub(crate) fn list_exact(
     let mut result = PhpArray::with_capacity(attributes.len());
     for info in attributes {
         if name.is_none_or(|name| name.eq_ignore_ascii_case(info.name.as_bytes())) {
-            result.push(attribute_object(context, attributes, info)?)?;
+            result.push(attribute_object(context, info)?)?;
         }
     }
     Ok(result.into())
 }
 
-fn attribute_object(
-    context: &mut dyn Context,
-    attributes: &[Rc<AttributeInfo>],
-    info: &Rc<AttributeInfo>,
-) -> NativeResult {
+fn attribute_object(context: &mut dyn Context, info: &Rc<AttributeInfo>) -> NativeResult {
     allocate_reflector(
         context,
         ReflectorKind::Attribute,
         std::slice::from_ref(&info.name_value),
-        reflected(attributes, info),
+        Rc::clone(info),
     )
-}
-
-fn reflected(attributes: &[Rc<AttributeInfo>], info: &Rc<AttributeInfo>) -> ReflectedAttribute {
-    let repeated = attributes.len() > 1
-        && attributes
-            .iter()
-            .filter(|item| info.name.eq_ignore_ascii_case(&item.name))
-            .nth(1)
-            .is_some();
-    ReflectedAttribute {
-        info: Rc::clone(info),
-        repeated,
-    }
 }
 
 async fn is_instance_of(
@@ -272,7 +247,7 @@ fn instantiate(
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
         let attr = attribute(this.as_ref())?;
-        let name = &attr.info.name;
+        let name = &attr.name;
         let class = lookup(context, name, || {
             format!("Attribute class \"{name}\" not found")
         })
@@ -293,7 +268,7 @@ fn instantiate(
             )));
         };
         check_target(&attr, flags)?;
-        let values = arguments(context, &attr.info).await?;
+        let values = arguments(context, &attr).await?;
         if let Some(value) =
             engine(context)?.reflect_construct_plain(&class, ConstructionArguments::Array(&values))
         {
@@ -303,7 +278,7 @@ fn instantiate(
         let result = match engine(context) {
             Ok(engine) => {
                 engine
-                    .reflect_construct_attribute(&class, values, attr.info.site.clone())
+                    .reflect_construct_attribute(&class, values, attr.site.clone())
                     .await
             }
             Err(error) => Err(error),
@@ -319,12 +294,12 @@ fn instantiate(
 fn accepted(context: &mut dyn Context, this: &Rc<Object>) -> Option<(u32, Rc<AttributeInfo>)> {
     let attr = attribute(Some(this)).ok()?;
     let reflection = engine(context).ok()?;
-    let class = reflection.reflect_loaded_class(&attr.info.name)?;
+    let class = reflection.reflect_loaded_class(&attr.name)?;
     let flags = literal_flags(&class, |initializer| {
         reflection.reflect_initializer_literal(initializer)
     })?;
     check_target(&attr, flags).ok()?;
-    Some((class.id, attr.info))
+    Some((class.id, attr))
 }
 
 /// `newInstance()` of such an attribute whose constructor only stores its
@@ -335,8 +310,8 @@ fn instantiate_quietly(
     _: &str,
     _: &[Option<Value>],
 ) -> Option<Value> {
-    let attr = crate::quiet_state::<ReflectedAttribute>(this)?;
-    let class = env.class_info(attr.info.name.as_bytes())?;
+    let attr = crate::quiet_state::<Rc<AttributeInfo>>(this)?;
+    let class = env.class_info(attr.name.as_bytes())?;
     if !class.only_stores_arguments {
         return None;
     }
@@ -345,17 +320,14 @@ fn instantiate_quietly(
     check_target(&attr, flags).ok()?;
     // As many as such a constructor has at most.
     let mut values = [const { Value::Null }; 4];
-    let values = values.get_mut(..attr.info.arguments.len())?;
-    for (value, (_, argument)) in values.iter_mut().zip(&attr.info.arguments) {
+    let values = values.get_mut(..attr.arguments.len())?;
+    for (value, (_, argument)) in values.iter_mut().zip(&attr.arguments) {
         *value = match argument {
             AttributeValue::Literal(value) => value.clone(),
             AttributeValue::Expression(initializer) => literal(initializer)?,
         };
     }
-    env.construct_plain(
-        class.id,
-        ConstructionArguments::Attribute(&attr.info, values),
-    )
+    env.construct_plain(class.id, ConstructionArguments::Attribute(&attr, values))
 }
 
 /// The flags of an attribute class whose `#[Attribute]` has a literal
@@ -381,16 +353,16 @@ fn literal_flags(
     flags_value(flags).ok()
 }
 
-fn check_target(attr: &ReflectedAttribute, flags: i64) -> Result<(), NativeError> {
-    let name = &attr.info.name;
-    if flags & attr.info.target as i64 == 0 {
+fn check_target(attr: &AttributeInfo, flags: i64) -> Result<(), NativeError> {
+    let name = &attr.name;
+    if flags & attr.target as i64 == 0 {
         let targets = target_names(flags);
         return Err(NativeError::error(format!(
             "Attribute \"{name}\" cannot target {} (allowed targets: {targets})",
-            attr.info.target.name()
+            attr.target.name()
         )));
     }
-    if let Some(error) = &attr.info.validation_error {
+    if let Some(error) = &attr.validation_error {
         return Err(NativeError::error(error.clone()));
     }
     if attr.repeated && flags & REPEATABLE == 0 {
@@ -479,9 +451,9 @@ fn known_arguments(
     mut literal: impl FnMut(&Initializer) -> Option<Value>,
 ) -> Option<Value> {
     let native = object.native.try_borrow().ok()?;
-    let attribute = native.as_ref()?.downcast_ref::<ReflectedAttribute>()?;
-    let mut result = PhpArray::with_capacity(attribute.info.arguments.len());
-    for (name, value) in &attribute.info.arguments {
+    let attribute = native.as_ref()?.downcast_ref::<Rc<AttributeInfo>>()?;
+    let mut result = PhpArray::with_capacity(attribute.arguments.len());
+    for (name, value) in &attribute.arguments {
         let value = match value {
             AttributeValue::Literal(value) => value.clone(),
             AttributeValue::Expression(initializer) => literal(initializer)?,
