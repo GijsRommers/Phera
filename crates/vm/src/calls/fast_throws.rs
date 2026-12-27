@@ -47,7 +47,11 @@ impl Machine<'_> {
     ) -> Option<Step> {
         use Instruction as I;
         let constructor = class.constructor.as_ref()?;
+        // A compiled caller can resume at the instruction after the
+        // constructor, including a Throw it handles itself.
         if !self.runs_lean()
+            || self.code.has_compiled_bodies()
+                && self.code.compiled_body(position.frame.function).is_some()
             || !matches!(constructor.declaring.as_str(), "Exception" | "Error")
             || !matches!(constructor.body, MethodBody::Native(entry) if entry.direct.is_some())
             || constructor.visibility != phera_bytecode::Visibility::Public
@@ -235,8 +239,10 @@ impl Machine<'_> {
                 // Resolve the first catch while we still have the thrown class.
                 // A miss, a union's next test or a pending destructor goes
                 // through the normal branch instructions.
+                // Compiled bodies must resume at the handler's entry IP.
                 if !GUARDED
                     && !self.count_instructions
+                    && (!code.has_compiled_bodies() || code.compiled_body(frame.function).is_none())
                     && let Some(&Instruction::InstanceOfBranchIf {
                         src,
                         class,
