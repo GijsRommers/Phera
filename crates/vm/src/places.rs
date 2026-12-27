@@ -41,6 +41,17 @@ impl Vm {
                 // warns throws.
                 if missing == Missing::Warn && !storage.value_initialized.get() {
                     let (class_name, name) = self.static_property_names(class, name)?;
+                    // PHP names the class that declares the property.
+                    let class_name = match self.classes.get(&class_name) {
+                        Some(class) => class
+                            .static_properties
+                            .iter()
+                            .rfind(|property| property.name == name)
+                            .map_or(&*class.name, |property| &*property.declaring)
+                            .to_owned(),
+                        None => class_name,
+                    };
+                    let class_name = phera_value::class_display_name(&class_name);
                     return Err(NativeError::error(format!(
                         "Typed static property {class_name}::${name} must not be accessed before \
                          initialization"
