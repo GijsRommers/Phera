@@ -202,7 +202,9 @@ pub(crate) fn release_property_reference(
     holders: &RefCell<crate::reference_holders::ReferenceHolders>,
     reference: Rc<RefCell<Value>>,
 ) {
-    if Rc::strong_count(&reference) != 2 {
+    // Every entry in ReferenceHolders keeps a weak handle on its cell.
+    // Plain array elements therefore need no lookup on loop rebinding.
+    if Rc::strong_count(&reference) != 2 || Rc::weak_count(&reference) == 0 {
         return;
     }
     let holder = holders.borrow().sole_object_holder(&reference);

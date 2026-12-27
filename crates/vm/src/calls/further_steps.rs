@@ -56,16 +56,7 @@ impl Machine<'_> {
                     return Step::Slow;
                 };
                 let slot = frame.base() + dst.index();
-                let value = value.clone();
-                // Replacing a typed property's last alias unwraps its slot.
-                let old = self.registers.slot_mut_at(slot).and_then(Option::take);
-                self.registers.put(slot, value);
-                if let Some(Value::Reference(old)) = old {
-                    crate::typed_references::release_property_reference(
-                        self.property_references,
-                        old,
-                    );
-                }
+                self.bind_local_reference(slot, value.clone());
                 Step::Done(position.ip)
             }
             Instruction::DynamicInstanceOfBranch { src, class, target }
