@@ -184,6 +184,9 @@ impl Machine<'_> {
                     let constants = &self.code.cache(position.frame.function).constants;
                     constants.get(constant.index())?.clone()
                 }
+                Instruction::SendPath { path } => {
+                    self.this_argument(position, path)?.as_ref()?.clone()
+                }
                 // A temporary that may be the last handle on an object with
                 // a destructor is released by the call itself.
                 Instruction::SendTake { .. } if GUARDED => return None,

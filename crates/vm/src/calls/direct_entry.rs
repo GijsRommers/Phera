@@ -315,6 +315,19 @@ impl Machine<'_> {
                     }
                     continue;
                 }
+                I::ClearSet { registers } => {
+                    let slots = &mut self.registers.tail_mut(caller_base);
+                    let mut next = ip + 1;
+                    let step = crate::fast::clear_set::<GUARDED, _>(registers, slots, &mut next);
+                    if step == ScalarStep::Fallback {
+                        break None;
+                    }
+                    ip = next;
+                    if step == ScalarStep::Released && !self.no_destructor_waits::<GUARDED>() {
+                        break None;
+                    }
+                    continue;
+                }
                 I::LoadInt { dst, value } => {
                     let slots = &mut self.registers.tail_mut(caller_base);
                     let stored = store_integer::<GUARDED, _>(slots, dst, i64::from(value));

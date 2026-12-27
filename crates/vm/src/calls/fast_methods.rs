@@ -73,20 +73,22 @@ impl Machine<'_> {
         let Ok(name_value) = name.try_deref() else {
             return Step::Slow;
         };
-        let Some(name) = name_value
-            .as_str_bytes()
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        else {
+        let Some(bytes) = name_value.as_str_bytes() else {
             return Step::Slow;
         };
         let mut buffer = [0; 64];
-        let Some(lower) = crate::class_member_queries::lowercase_method(name, &mut buffer) else {
+        let Some(lower) = crate::class_member_queries::lowercase_method_bytes(bytes, &mut buffer)
+        else {
             return Step::Slow;
         };
         let scope = self.caller_scope(position).map(Rc::as_ref);
         let Some(method) = crate::classes::method_lookup::instance_method(class, lower, scope)
         else {
             let Some(handler) = class.magic.as_ref().and_then(|magic| magic.call.as_ref()) else {
+                return Step::Slow;
+            };
+            // __call receives the spelling PHP was given.
+            let Ok(name) = std::str::from_utf8(bytes) else {
                 return Step::Slow;
             };
             if class
@@ -218,15 +220,13 @@ impl Machine<'_> {
         let MethodBody::Native(entry) = extra.method.body else {
             return Step::Slow;
         };
-        // A getter with no parameters whose call comes next runs here.
         if entry.direct.is_some()
-            && entry.params.is_empty()
-            && let Some((destination, value)) =
-                self.run_direct_getter(position, object, (packed, extra, key))
+            && let Some((after, destination, value)) =
+                self.run_direct_method(position, object, (packed, extra, key))
         {
             self.registers
                 .put(position.frame.base() + destination.index(), value);
-            return Step::Done(position.ip + 1);
+            return Step::Done(after);
         }
         let Some((context, method)) =
             self.native_class_method((object, class), (packed, extra), key)
@@ -1755,9 +1755,8 @@ impl Machine<'_> {
     }
 
     /// `InitMethodCall` of a native method, as [`Machine::prepare_method`]
-    /// prepares it, for a method site that found the method by `key`: a
-    /// getter with no parameters whose `Call` comes next runs at once, any
-    /// other public native method is described for its `Call`.
+    /// prepares it, for a method site that found the method by `key`.
+    /// Try a direct handler before describing the call for its `Call`.
     fn prepare_found_native(
         &mut self,
         position: Position,
@@ -1776,13 +1775,12 @@ impl Machine<'_> {
             return Step::Slow;
         }
         if entry.direct.is_some()
-            && entry.params.is_empty()
-            && let Some((destination, value)) =
-                self.run_direct_getter(position, object, (packed, extra, key))
+            && let Some((after, destination, value)) =
+                self.run_direct_method(position, object, (packed, extra, key))
         {
             self.registers
                 .put(position.frame.base() + destination.index(), value);
-            return Step::Done(position.ip + 1);
+            return Step::Done(after);
         }
         let Some((context, method)) =
             self.native_class_method((object, class), (packed, extra), key)
@@ -1850,39 +1848,56 @@ impl Machine<'_> {
         Some(function)
     }
 
-    /// `$object->getter()` of a public native method with no parameters
-    /// and a direct handler (`$method->getName()`), when the instruction
-    /// after this `InitMethodCall` is its `Call`: the handler runs now and
-    /// its value goes where the `Call` puts its result, with no prepared
-    /// call at all, and both instructions are done: the register and the
-    /// value. `None` when the call is not that shape or the handler
-    /// declines, for the ordinary path.
+    /// Complete a direct native getter or a call with one borrowed
+    /// argument. In particular `$map->offsetGet($this)` needs neither a
+    /// prepared call nor a copy of the object in a new argument window.
     #[inline(never)]
-    fn run_direct_getter(
+    fn run_direct_method(
         &self,
         position: Position,
         object: &Rc<Object>,
         (packed, extra, key): (PackedMethod, &MethodExtra, NameKey),
-    ) -> Option<(Reg, Value)> {
+    ) -> Option<(usize, Reg, Value)> {
         let MethodBody::Native(entry) = extra.method.body else {
             return None;
         };
-        let direct = entry.direct?;
-        let Some(Instruction::Call { dst, .. }) = self
+        let code = self
             .code
             .instructions(position.frame.function)
-            .get(position.ip)
-        else {
-            return None;
+            .get(position.ip..)?;
+        let (after, destination, argument) = match *code {
+            [Instruction::Call { dst, .. }, ..] if entry.params.is_empty() => {
+                (position.ip + 1, dst, None)
+            }
+            [
+                Instruction::SendPath { path },
+                Instruction::Call { dst, .. },
+                ..,
+            ] if self.echo.is_some() && !self.ids.has_doomed() => (
+                position.ip + 2,
+                dst,
+                Some(self.this_argument(position, path)?),
+            ),
+            _ => return None,
         };
-        let destination = *dst;
         if packed.visibility() != Visibility::Public
             || (self.classes.has_lazy_objects && object.lazy().is_some())
             || Self::shadowed_by_private(self.classes, self.caller_scope(position), key, packed)
         {
             return None;
         }
-        Some((destination, direct(object, &[])?))
+        let value = match argument {
+            None => entry.direct?(object, &[])?,
+            Some(argument) => {
+                let (handler, masks) = direct_site(entry, 1)?;
+                super::native_signature::run_direct(
+                    (handler, &masks),
+                    object,
+                    std::slice::from_ref(argument),
+                )?
+            }
+        };
+        Some((after, destination, value))
     }
 
     /// The context and method for a call of the public method of a native
