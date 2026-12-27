@@ -1,6 +1,7 @@
 //! Tests of `PhpArray`: what PHP code can observe (`contracts`), key
-//! normalisation (`keys`), the two storage shapes (`storage`), and a long
-//! random walk checked against a plain list of pairs (`model`).
+//! normalisation (`keys`), the two storage shapes (`storage`), rows that
+//! share their keys (`shape`), and a long random walk checked against a plain
+//! list of pairs (`model`).
 //!
 //! These modules sit inside `array`, so they may look at private fields such
 //! as `storage` and `dead`; the shape an array has is invisible from outside.
@@ -8,6 +9,7 @@
 mod contracts;
 mod keys;
 mod model;
+mod shape;
 mod storage;
 mod walks;
 

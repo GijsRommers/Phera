@@ -33,6 +33,7 @@ mod lookup;
 mod mutation;
 mod pointer;
 mod separation;
+mod shape;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,7 @@ pub(crate) use drop::push_owners;
 pub(crate) use key::numeric_string_key;
 pub use key::{ArrayKey, KeyRef};
 pub use mutation::{DistinctEntries, MapAddOutcome};
+pub use shape::RowShape;
 use std::fmt;
 use std::rc::Rc;
 use storage::Storage;
@@ -336,7 +338,8 @@ impl PhpArray {
     }
 
     /// The bytes this array holds on the heap for its slots and its index
-    /// (by capacity), not counting what its values point to. For the
+    /// (by capacity), not counting what its values point to. An index that
+    /// several arrays share counts for each of them. For the
     /// footprint of a fork (see `crate::fork::Fork::footprint`).
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
