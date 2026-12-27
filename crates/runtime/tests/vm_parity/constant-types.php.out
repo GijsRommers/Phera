@@ -24,3 +24,13 @@ array(1) {
   int(1)
 }
 enum(Typed\State::Open)
+Cannot assign Typed\State to class constant Typed\Uses::BAD of type self
+Cannot assign Typed\State to class constant Typed\Uses::BAD of type self
+Cannot assign Typed\State to class constant Typed\Uses::UPPER of type parent
+Cannot assign Typed\State to class constant Typed\Uses::UPPER of type parent
+Cannot assign Typed\State to class constant Typed\Uses::MAYBE of type ?self
+Cannot assign Typed\State to class constant Typed\Uses::MAYBE of type ?self
+Cannot assign Typed\State to class constant Typed\Uses::EITHER of type parent|int
+Cannot assign Typed\State to class constant Typed\Uses::EITHER of type parent|int
+Cannot assign Typed\State to class constant Typed\Uses::OWN of type Typed\Base
+Cannot assign Typed\State to class constant Typed\Uses::OWN of type Typed\Base

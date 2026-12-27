@@ -1425,6 +1425,7 @@ impl Parser<'_> {
                     parameters,
                     return_type,
                     body,
+                    end: self.current().span.start,
                 })),
                 span: self.span_since(start),
             })

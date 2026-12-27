@@ -73,3 +73,34 @@ try {
     echo $error->getMessage(), ', ', count($error->getTrace()), " frames\n";
 }
 echo new \ReflectionFunction($cases['throws'])->getReturnType(), "\n";
+
+// PHP reports the end of the function: the line of the token after its body.
+set_error_handler(function (int $level, string $message, string $file, int $line): bool {
+    echo "warning on line $line\n";
+    return true;
+});
+$ends = [
+    'next line' => fn(): never =>
+        123,
+    'call' => fn(): never =>
+        kept(
+        ),
+    'comma' => fn(): never => 1
+        +
+        2
+        // Not yet.
+        ,
+    'array' => fn(): never => [
+        1,
+    ],
+    'called' => fn() => (fn(): never =>
+        5
+    )(),
+];
+foreach ($ends as $name => $end) {
+    try {
+        $end();
+    } catch (\TypeError $error) {
+        echo "$name: line {$error->getLine()}\n";
+    }
+}

@@ -386,6 +386,9 @@ pub struct ArrowFunction {
     pub parameters: Vec<Parameter>,
     pub return_type: Option<Type>,
     pub body: Expression,
+    /// Where the token after the body starts: PHP counts the function's lines
+    /// up to there.
+    pub end: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]

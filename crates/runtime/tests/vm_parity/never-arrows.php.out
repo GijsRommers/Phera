@@ -14,3 +14,9 @@ finally
 finally: LogicException: in try, line 9, 3 frames
 shut, 3 frames
 never
+next line: line 84
+warning on line 86
+call: line 87
+comma: line 92
+array: line 95
+called: line 98

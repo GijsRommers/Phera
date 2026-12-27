@@ -117,6 +117,7 @@ impl Vm {
                 Rc::new(LinkedConstant {
                     deprecated,
                     declaring: name.clone(),
+                    from_trait: false,
                     visibility: constant.visibility,
                     is_final: constant.is_final,
                     initializer,

@@ -46,3 +46,24 @@ foreach ([fn() => Other::WRONG, fn() => Other::ALSO, fn() => Plain::WRONG, fn() 
         echo $error->getMessage(), "\n";
     }
 }
+
+// PHP compiles a trait before it knows the class that uses it, so its message
+// keeps the words of the trait.
+trait Wrong
+{
+    const self BAD = State::Open;
+    const parent UPPER = State::Open;
+    const ?self MAYBE = State::Open;
+    const parent|int EITHER = State::Open;
+}
+class Uses extends Base { use Wrong; const parent OWN = State::Open; }
+class Inherits extends Uses {}
+foreach (['BAD', 'UPPER', 'MAYBE', 'EITHER', 'OWN'] as $name) {
+    foreach ([Uses::class, Inherits::class] as $class) {
+        try {
+            var_dump(constant("$class::$name"));
+        } catch (\TypeError $error) {
+            echo $error->getMessage(), "\n";
+        }
+    }
+}

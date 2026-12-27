@@ -383,14 +383,20 @@ impl Vm {
                 .map_err(drop),
             }
             .map_err(|()| {
-                NativeError::type_error(format!(
-                    "Cannot assign {actual} to class constant {}::{name} of type {}",
-                    constant.declaring,
+                let written = crate::types::php_type_display(declaration_type).into_owned();
+                // PHP compiles a trait before it knows the class that uses it.
+                let shown = if constant.from_trait {
+                    written
+                } else {
                     crate::property_mutation::resolved_type_display(
-                        &crate::types::php_type_display(declaration_type),
+                        &written,
                         &constant.declaring,
                         parent.as_deref(),
-                    ),
+                    )
+                };
+                NativeError::type_error(format!(
+                    "Cannot assign {actual} to class constant {}::{name} of type {shown}",
+                    constant.declaring,
                 ))
             })
         } else {

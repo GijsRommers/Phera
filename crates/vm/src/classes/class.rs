@@ -289,6 +289,8 @@ pub(crate) enum Invocation {
 pub(crate) struct LinkedConstant {
     pub(crate) deprecated: Option<String>,
     pub(crate) declaring: String,
+    /// Written in a trait that the declaring class uses.
+    pub(crate) from_trait: bool,
     pub(crate) visibility: Visibility,
     pub(crate) is_final: bool,
     pub(crate) initializer: ConstantInitializer,
