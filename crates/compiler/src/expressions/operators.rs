@@ -67,11 +67,54 @@ impl Compiler<'_> {
         line: usize,
     ) -> Result<Reg, CompileError> {
         let lhs = if *operator == ast::BinaryOperator::NullCoalesce {
+            if let Some(local) = self.compiled_variable(left)? {
+                let dst = self.allocate_register()?;
+                return self.compile_variable_or(dst, local, right, line);
+            }
             self.quiet(left)?
         } else {
             self.compile_expression(left)?
         };
         self.compile_short_circuit_step(*operator, lhs, right, line)
+    }
+
+    /// `$variable ?? right`: the variable is tested where it is, and read
+    /// only when it has a value.
+    pub(super) fn compile_variable_or(
+        &mut self,
+        dst: Reg,
+        local: Reg,
+        right: &ast::Expression,
+        line: usize,
+    ) -> Result<Reg, CompileError> {
+        let end = self.read_unless_null(dst, local, line);
+        self.compile_arm(dst, right, line)?;
+        self.patch(end, self.position());
+        Ok(dst)
+    }
+
+    /// Reads the variable `local` into `dst` and jumps, or goes on with the
+    /// next instruction when it is null or has no value. Gives the jump, whose
+    /// target is still open.
+    pub(super) fn read_unless_null(&mut self, dst: Reg, local: Reg, line: usize) -> usize {
+        let null = self.emit(
+            Instruction::BranchNull {
+                value: local,
+                target: Target(0),
+                quiet: true,
+            },
+            line,
+        );
+        self.emit(
+            Instruction::Move {
+                destination: dst,
+                source: local,
+            },
+            line,
+        );
+        let end = self.emit(Instruction::Jump(Target(0)), line);
+        self.patch(null, self.position());
+        end
     }
 
     /// Evaluate one deferred chain operand without recursing down the left spine.
@@ -86,6 +129,7 @@ impl Compiler<'_> {
             Instruction::BranchNotNull {
                 value: dst,
                 target: Target(0),
+                quiet: false,
             }
         } else {
             Instruction::Branch {

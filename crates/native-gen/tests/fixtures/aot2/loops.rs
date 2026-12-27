@@ -1132,17 +1132,17 @@ pub fn aot2_u0_f19_a3<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Va
                 r2 = Aot2Val::NULL;
                 break 'b4;
             }
-            'b6: {
+            'b7: {
                 let Some(t5) = i0.checked_add(r1.to_raw_int()) else {
                     break 'd 0;
                 };
                 r3 = Aot2Val::raw_int(t5);
-                r4 = own(rt, r2);
-                if r4.is_null() {
+                if r2.is_null() {
                     r4 = rt.constant(23);
-                    break 'b6;
+                    break 'b7;
                 }
-                break 'b6;
+                r4 = own(rt, r2);
+                break 'b7;
             }
             let t6 = box_int(rt, r3.to_raw_int());
             let t7 = rt.concat(t6, r4);
@@ -1174,8 +1174,8 @@ static AOT2_U0_F19: Aot2Fn = Aot2Fn {
     slots: &[0, 1, 2, 3, 4],
     sites: &[
         Aot2Site::new(4, 0, 0, 0, 0, 0, SlotMask::low(0x4), SlotMask::low(0x0)),
-        Aot2Site::new(8, 0, 0, 0, 1, 0, SlotMask::low(0x14), SlotMask::low(0x0)),
-        Aot2Site::new(9, 0, 0, 0, 2, 0, SlotMask::low(0x1c), SlotMask::low(0x8)),
+        Aot2Site::new(9, 0, 0, 0, 1, 0, SlotMask::low(0x14), SlotMask::low(0x0)),
+        Aot2Site::new(10, 0, 0, 0, 2, 0, SlotMask::low(0x1c), SlotMask::low(0x8)),
     ],
     reps: &[
         RepSet { boxed: SlotMask::low(0x4), int: SlotMask::low(0x3), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },

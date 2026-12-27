@@ -258,8 +258,20 @@ impl Body<'_> {
                 let when = matches!(op, I::JumpIf { .. });
                 return self.branch(state, index, &text, when, target);
             }
-            I::JumpIfNull { value, target } | I::JumpIfNotNull { value, target } => {
+            I::JumpIfNull {
+                value,
+                target,
+                quiet,
+            }
+            | I::JumpIfNotNull {
+                value,
+                target,
+                quiet,
+            } => {
                 let slot = value.index();
+                if !quiet {
+                    self.defined(state, slot);
+                }
                 let text = self.is_null(state, slot);
                 let mut null = state.clone();
                 let mut other = state.clone();
@@ -275,7 +287,8 @@ impl Body<'_> {
                 };
                 self.line(&format!("if {text} {{"));
                 self.depth += 1;
-                self.narrow(&mut null, slot, SoundMask::NULL);
+                // A variable without a value stays one: the next read warns.
+                self.narrow(&mut null, slot, SoundMask::NULL.union(SoundMask::UNDEF));
                 self.goto(&null, null_step);
                 self.depth -= 1;
                 self.line("}");

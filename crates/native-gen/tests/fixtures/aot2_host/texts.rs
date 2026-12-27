@@ -444,7 +444,7 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     }
                     continue 'l26;
                 }
-                'b29: {
+                'b30: {
                     r14 = rt.new_array(4);
                     r15 = Aot2Val::raw_int(i3);
                     let t103 = box_int(rt, r15.to_raw_int());
@@ -473,12 +473,12 @@ pub fn aot2_u0_f2_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
                     }
                     r14 = t107.val();
                     drop_ref(rt, r15);
-                    r15 = r6.or_null();
-                    if r15.is_null() {
+                    if r6.is_unset() {
                         r15 = rt.constant(0);
-                        break 'b29;
+                        break 'b30;
                     }
-                    break 'b29;
+                    r15 = r6;
+                    break 'b30;
                 }
                 r18 = r15;
                 let t108 = rt.call_frameless_1(26, r18, 0);
@@ -554,9 +554,9 @@ static AOT2_U0_F2: Aot2Fn = Aot2Fn {
         Aot2Site::new(86, 0, 0, 0, 7, 0, SlotMask::low(0x615), SlotMask::low(0x0)),
         Aot2Site::new(87, 0, 4, 0, 7, 0, SlotMask::low(0x615), SlotMask::low(0x0)),
         Aot2Site::new(88, 0, 0, 0, 7, 0, SlotMask::low(0x615), SlotMask::low(0x0)),
-        Aot2Site::new(96, 0, 0, 0, 8, 0, SlotMask::low(0x215), SlotMask::low(0x0)),
-        Aot2Site::new(97, 0, 0, 0, 9, 0, SlotMask::low(0x615), SlotMask::low(0x0)),
-        Aot2Site::new(99, 0, 0, 0, 10, 0, SlotMask::low(0x215), SlotMask::low(0x200)),
+        Aot2Site::new(97, 0, 0, 0, 8, 0, SlotMask::low(0x215), SlotMask::low(0x0)),
+        Aot2Site::new(98, 0, 0, 0, 9, 0, SlotMask::low(0x615), SlotMask::low(0x0)),
+        Aot2Site::new(100, 0, 0, 0, 10, 0, SlotMask::low(0x215), SlotMask::low(0x200)),
     ],
     reps: &[
         RepSet { boxed: SlotMask::low(0x15), int: SlotMask::low(0x2a), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },

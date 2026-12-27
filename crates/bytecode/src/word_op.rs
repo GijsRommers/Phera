@@ -138,8 +138,8 @@ schema! {
     Jump { target: Target @ 24/32 }
     JumpIf { condition: Reg @ 0/8, target: Target @ 24/32 }
     JumpIfNot { condition: Reg @ 0/8, target: Target @ 24/32 }
-    JumpIfNull { value: Reg @ 0/8, target: Target @ 24/32 }
-    JumpIfNotNull { value: Reg @ 0/8, target: Target @ 24/32 }
+    JumpIfNull { value: Reg @ 0/8, quiet: bool @ 8/1, target: Target @ 24/32 }
+    JumpIfNotNull { value: Reg @ 0/8, quiet: bool @ 8/1, target: Target @ 24/32 }
     FetchProp { dst: Reg @ 0/8, object: Reg @ 8/8, mode: FetchMode @ 16/3, is_this: bool @ 19/1, path: PathId @ 24/32 }
     AssignProp { src: Reg @ 0/8, object: Reg @ 8/8, is_this: bool @ 16/1, path: PathId @ 24/32 }
     IncDecProp { dst: Reg @ 0/8, object: Reg @ 8/8, mode: IncDec @ 16/2, is_this: bool @ 18/1, path: PathId @ 24/32 }
@@ -589,9 +589,17 @@ impl WordOp {
                 });
                 let target = Target(imm >> 16);
                 emit(if is(W::FetchBranchNull) {
-                    I::JumpIfNull { value: a, target }
+                    I::JumpIfNull {
+                        value: a,
+                        target,
+                        quiet: false,
+                    }
                 } else {
-                    I::JumpIfNotNull { value: a, target }
+                    I::JumpIfNotNull {
+                        value: a,
+                        target,
+                        quiet: false,
+                    }
                 });
             }
             _ if is(W::IdentConstBranch) || is(W::NotIdentConstBranch) || is(W::CmpIntBranch) => {

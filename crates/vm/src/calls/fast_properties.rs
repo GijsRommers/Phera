@@ -2311,10 +2311,12 @@ fn null_successor(
     let test @ (I::JumpIfNull {
         value: operand,
         target,
+        ..
     }
     | I::JumpIfNotNull {
         value: operand,
         target,
+        ..
     }) = code.get(branch)?
     else {
         return None;

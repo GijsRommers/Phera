@@ -4782,9 +4782,8 @@ pub fn aot2_u0_f43_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i6
         let site: u32 = 'd: {
             'b3: {
                 r0 = rt.load_cell(r9);
-                r3 = own(rt, r0);
-                unview_cell(rt, r9, &mut r0);
-                if r3.is_null() {
+                if r0.is_null() {
+                    unview_cell(rt, r9, &mut r0);
                     let t18 = rt.instantiate(DENSE_CLASS | 5, 43);
                     if t18.declined() {
                         break 'd 0;
@@ -4818,6 +4817,10 @@ pub fn aot2_u0_f43_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val, a1: i6
                     r3 = Aot2Val::UNDEF;
                     break 'b3;
                 }
+                unview_cell(rt, r9, &mut r0);
+                r0 = rt.load_cell(r9);
+                r3 = own(rt, r0);
+                unview_cell(rt, r9, &mut r0);
                 r4 = Aot2Val::UNDEF;
                 break 'b3;
             }

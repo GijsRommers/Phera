@@ -317,7 +317,10 @@ fn fuse(f: &Function, code: &[I], pc: usize, ids: &[Option<i32>]) -> Option<(Wor
         }
         (
             I::Fetch { dst, path, mode },
-            Some(jump @ (I::JumpIfNull { value, target } | I::JumpIfNotNull { value, target })),
+            Some(
+                jump @ (I::JumpIfNull { value, target, .. }
+                | I::JumpIfNotNull { value, target, .. }),
+            ),
         ) if value == dst => {
             let tag = if matches!(jump, I::JumpIfNull { .. }) {
                 W::FetchBranchNull

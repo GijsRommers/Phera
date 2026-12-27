@@ -262,23 +262,29 @@ impl Compiler<'_> {
         let place = self.assignment_place(target, &mut indexes)?;
         self.read_deferred_indexes(&indexes);
         let lhs = self.allocate_register()?;
-        self.emit(
-            Instruction::Read {
-                destination: lhs,
-                place: place.clone(),
-                mode: phera_bytecode::FetchMode::Quiet,
-            },
-            line,
-        );
-        let jump = self.emit(
-            Instruction::BranchNull {
-                value: lhs,
-                target: Target(0),
-            },
-            line,
-        );
-        let end = self.emit(Instruction::Jump(Target(0)), line);
-        self.patch(jump, self.position());
+        let end = if place.scope == PlaceScope::Local && place.path.is_empty() {
+            self.read_unless_null(lhs, place.base, line)
+        } else {
+            self.emit(
+                Instruction::Read {
+                    destination: lhs,
+                    place: place.clone(),
+                    mode: phera_bytecode::FetchMode::Quiet,
+                },
+                line,
+            );
+            let jump = self.emit(
+                Instruction::BranchNull {
+                    value: lhs,
+                    target: Target(0),
+                    quiet: false,
+                },
+                line,
+            );
+            let end = self.emit(Instruction::Jump(Target(0)), line);
+            self.patch(jump, self.position());
+            end
+        };
         if !place.path.is_empty()
             && let Some(source) = self.compiled_variable(value)?
             && (place.scope != PlaceScope::Local || source != place.base)

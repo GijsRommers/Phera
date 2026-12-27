@@ -430,13 +430,13 @@ opcode_table! {
         encode => |w| { w.a = condition.0; w.d = target.0; },
         decode(w) => Ok(Instruction::JumpIfNot { condition: Reg(w.a), target: Target(w.d) }),
     },
-    65 => JumpIfNull { value, target } : "value:R,target:T" {
-        encode => |w| { w.a = value.0; w.d = target.0; },
-        decode(w) => Ok(Instruction::JumpIfNull { value: Reg(w.a), target: Target(w.d) }),
+    65 => JumpIfNull { value, target, quiet } : "value:R,target:T,quiet:B" {
+        encode => |w| { w.x = u8::from(quiet); w.a = value.0; w.d = target.0; },
+        decode(w) => Ok(Instruction::JumpIfNull { value: Reg(w.a), target: Target(w.d), quiet: w.x != 0 }),
     },
-    66 => JumpIfNotNull { value, target } : "value:R,target:T" {
-        encode => |w| { w.a = value.0; w.d = target.0; },
-        decode(w) => Ok(Instruction::JumpIfNotNull { value: Reg(w.a), target: Target(w.d) }),
+    66 => JumpIfNotNull { value, target, quiet } : "value:R,target:T,quiet:B" {
+        encode => |w| { w.x = u8::from(quiet); w.a = value.0; w.d = target.0; },
+        decode(w) => Ok(Instruction::JumpIfNotNull { value: Reg(w.a), target: Target(w.d), quiet: w.x != 0 }),
     },
     67 => IterStart { iter, src, end } : "iter:It,src:R,end:T" {
         encode => |w| { w.a = iter.0; w.b = src.0; w.d = end.0; },

@@ -440,7 +440,7 @@ impl FunctionFacts {
                         path,
                         mode: FetchMode::Isset,
                     },
-                    I::JumpIfNull { value, target },
+                    I::JumpIfNull { value, target, .. },
                     I::LoadBool {
                         dst: yes,
                         value: true,
@@ -461,7 +461,7 @@ impl FunctionFacts {
                         path,
                         mode: FetchMode::Quiet,
                     },
-                    I::JumpIfNull { value, target },
+                    I::JumpIfNull { value, target, .. },
                     I::Jump { target: done },
                     ..,
                 ] if dst == value
@@ -476,7 +476,7 @@ impl FunctionFacts {
                         path,
                         mode: FetchMode::Quiet,
                     },
-                    I::JumpIfNotNull { value, target },
+                    I::JumpIfNotNull { value, target, .. },
                     otherwise @ ..,
                 ] if dst == value
                     && matches!(body.get(target.index()), Some(I::Return { src }) if src == dst) =>

@@ -1068,15 +1068,23 @@ impl<'a> Emitter<'a> {
                 false,
                 target.0,
             ),
-            I::JumpIfNull { value, target } => self.conditional(
+            I::JumpIfNull {
+                value,
+                target,
+                quiet,
+            } => self.conditional(
                 ip,
-                &format!("ctx.is_null({ip}, Reg({}))", value.0),
+                &format!("ctx.{}({ip}, Reg({}))", null_test(quiet), value.0),
                 true,
                 target.0,
             ),
-            I::JumpIfNotNull { value, target } => self.conditional(
+            I::JumpIfNotNull {
+                value,
+                target,
+                quiet,
+            } => self.conditional(
                 ip,
-                &format!("ctx.is_null({ip}, Reg({}))", value.0),
+                &format!("ctx.{}({ip}, Reg({}))", null_test(quiet), value.0),
                 false,
                 target.0,
             ),
@@ -1727,5 +1735,13 @@ pub(crate) fn fmt_builtin_unary(op: BuiltinUnary) -> String {
         BuiltinUnary::Defined => "BuiltinUnary::Defined".to_owned(),
         BuiltinUnary::ObjectId => "BuiltinUnary::ObjectId".to_owned(),
         BuiltinUnary::StrToLower => "BuiltinUnary::StrToLower".to_owned(),
+    }
+}
+
+/// The method of `NativeAotCtx` that tests a register for null.
+fn null_test(quiet: bool) -> &'static str {
+    match quiet {
+        true => "is_null_or_unset",
+        false => "is_null",
     }
 }

@@ -53,9 +53,17 @@ impl Compiler<'_> {
         }
         let null_test = |value, target| {
             if when {
-                Instruction::BranchNull { value, target }
+                Instruction::BranchNull {
+                    value,
+                    target,
+                    quiet: false,
+                }
             } else {
-                Instruction::BranchNotNull { value, target }
+                Instruction::BranchNotNull {
+                    value,
+                    target,
+                    quiet: false,
+                }
             }
         };
         let Some(fallback) = fallback else {
