@@ -32,6 +32,7 @@ mod preload;
 #[cfg(test)]
 mod process_oracle_tests;
 mod snapshots;
+mod turn;
 mod websocket;
 mod worker_code_cache;
 
@@ -132,6 +133,9 @@ pub struct WebWorker {
     output_factory: Option<Rc<dyn phera_vm::WebOutputFactory>>,
     /// Bounds concurrently forked request VMs on this worker thread.
     active_requests: Option<Rc<tokio::sync::Semaphore>>,
+    /// Whether the client of the current request is gone; see
+    /// [`WebWorker::with_client_check`].
+    client_left: Option<fn() -> bool>,
     /// Optional booted `Phera\Http\Router` persistent VM pool for this worker.
     router: Rc<http_server::WorkerRouter>,
     hot_profile: Option<Rc<HotProfileWorker>>,
@@ -508,6 +512,7 @@ impl Runtime {
             active_requests: self
                 .max_concurrent_requests_per_worker
                 .map(|limit| Rc::new(tokio::sync::Semaphore::new(limit))),
+            client_left: None,
             router: Default::default(),
             hot_profile: self.hot_profile.as_ref().map(HotProfileSink::worker),
         }
@@ -682,7 +687,13 @@ impl Runtime {
         };
 
         let _vm_permit = match &worker.active_requests {
-            Some(semaphore) => semaphore.acquire().await.ok(),
+            Some(limit) => match limit.try_acquire() {
+                Ok(permit) => Some(permit),
+                Err(_) => match worker.wait_for_turn(limit).await {
+                    Some(permit) => Some(permit),
+                    None => return turn::not_started(),
+                },
+            },
             None => None,
         };
 
