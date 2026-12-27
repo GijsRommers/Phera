@@ -852,8 +852,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
     let mut r1 = Aot2Val::UNDEF;
     let mut r2 = Aot2Val::UNDEF;
     let mut r3 = Aot2Val::UNDEF;
-    let mut b4 = false;
-    let mut r5 = Aot2Val::UNDEF;
+    let mut r4 = Aot2Val::UNDEF;
     if rt.is_switched_off(AOT2_U0_F14.func_id) {
         let t = [a0];
         if let Some(exit) = enter_off(rt, &AOT2_U0_F14, this, &t) { return exit; }
@@ -892,8 +891,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                 Aot2Exit::Return(t22) => t22,
                 Aot2Exit::Exception => {
                     r2 = rt.take_exception();
-                    b4 = rt.catch_matches(r2, 7);
-                    if b4 {
+                    if rt.catch_matches(r2, 7) {
                         r1 = r2;
                         let t23 = {
                             slow_method(rt, &AOT2_U0_F14, 1, this, r1, &[], &[r0])
@@ -902,8 +900,8 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
                             Aot2Exit::Return(t24) => t24,
                             exit => break 'x (1, exit)
                         };
-                        r5 = t24;
-                        let t25 = Aot2Exit::Return(r5);
+                        r4 = t24;
+                        let t25 = Aot2Exit::Return(r4);
                         if !release(rt, r0) { break 'x (2, t25); }
                         r0 = Aot2Val::UNDEF;
                         if !release(rt, r1) { break 'x (2, t25); }
@@ -925,7 +923,7 @@ pub fn aot2_u0_f14_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot
         };
         (site, Aot2Exit::DECLINED)
     };
-    leave(rt, &AOT2_U0_F14, site, this, exit, &[r0, r1, r2, r3, r5])
+    leave(rt, &AOT2_U0_F14, site, this, exit, &[r0, r1, r2, r3, r4])
 }
 pub fn aot2_u0_f14<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
@@ -935,12 +933,12 @@ static AOT2_U0_F14: Aot2Fn = Aot2Fn {
     func_id: 14,
     frame_flags: 0,
     params: 1,
-    slots: &[0, 1, 2, 3, 5],
+    slots: &[0, 1, 2, 3, 4],
     sites: &[
         Aot2Site::new(1, 6, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(11, 3, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
-        Aot2Site::new(14, 0, 0, 0, 2, 0, SlotMask::low(0x13), SlotMask::low(0x10)),
-        Aot2Site::new(16, 0, 0, 0, 3, 0, SlotMask::low(0x5), SlotMask::low(0x0)),
+        Aot2Site::new(10, 3, 0, 0, 1, 0, SlotMask::low(0x3), SlotMask::low(0x0)),
+        Aot2Site::new(13, 0, 0, 0, 2, 0, SlotMask::low(0x13), SlotMask::low(0x10)),
+        Aot2Site::new(15, 0, 0, 0, 3, 0, SlotMask::low(0x5), SlotMask::low(0x0)),
         Aot2Site::new(5, 0, 0, 0, 4, 0, SlotMask::low(0x9), SlotMask::low(0x8)),
     ],
     reps: &[

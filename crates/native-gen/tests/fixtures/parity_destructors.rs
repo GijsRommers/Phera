@@ -1,12 +1,12 @@
 //! Generated native AOT unit `parity_destructors.php`.
 //! Do not edit by hand.
 
-use phera_bytecode::{BinaryOp, BuiltinUnary, ConstId, FetchMode, FunctionId, MethodSiteId, NameId, PathId, Reg, SymbolId};
+use phera_bytecode::{BinaryOp, BuiltinUnary, ConstId, FetchMode, FunctionId, MethodSiteId, NameId, PathId, Reg, SymbolId, Target};
 use phera_vm::native_aot::{CompiledExit, NativeAotCtx};
 
 // PHP: {main}
 pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
-    'b49: {    'b46: {    'b45: {    'b44: {    'b43: {    'b42: {    'b41: {    'b40: {    'b36: {    'b35: {    'b34: {    'b30: {    'b29: {    'b28: {    'b23: {    'b20: {    'b18: {    'b16: {    'b13: {    'b12: {    'b9: {    'b7: {    'b4: {    'b3: {    'b1: {    'b0: {
+    'b48: {    'b45: {    'b44: {    'b43: {    'b42: {    'b41: {    'b40: {    'b39: {    'b35: {    'b34: {    'b33: {    'b29: {    'b28: {    'b27: {    'b22: {    'b20: {    'b18: {    'b16: {    'b13: {    'b12: {    'b9: {    'b7: {    'b4: {    'b3: {    'b1: {    'b0: {
     match resume {
         0 => break 'b0,
         1 => break 'b1,
@@ -19,21 +19,21 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         16 => break 'b16,
         18 => break 'b18,
         20 => break 'b20,
-        23 => break 'b23,
+        22 => break 'b22,
+        27 => break 'b27,
         28 => break 'b28,
         29 => break 'b29,
-        30 => break 'b30,
+        33 => break 'b33,
         34 => break 'b34,
         35 => break 'b35,
-        36 => break 'b36,
+        39 => break 'b39,
         40 => break 'b40,
         41 => break 'b41,
         42 => break 'b42,
         43 => break 'b43,
         44 => break 'b44,
         45 => break 'b45,
-        46 => break 'b46,
-        49 => break 'b49,
+        48 => break 'b48,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -65,85 +65,85 @@ pub fn phera_aot_u0_f0<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if let Err(exit) = ctx.call_direct_compiled(17, FunctionId(5), (Reg(8), 0), (false, Reg(3)), phera_aot_u0_f6::<G>) { return exit; }
     }
     if ctx.clear_reg(Reg(3)) { return CompiledExit::Destructors { ip: 19 }; }
-    break 'b43;
+    break 'b42;
     }
-    if let Err(exit) = ctx.instance_of(20, Reg(3), Reg(2), SymbolId(4)) { return exit; }
-    match ctx.is_truthy(21, Reg(3)) {
-        Ok(true) => { break 'b23; }
-        Ok(false) => {}
+    match ctx.instance_of_branch(20, (Reg(2), SymbolId(4)), Target(22), true) {
+        Ok(21) => {}
+        Ok(22) => { break 'b22; }
+        Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
+    }
+    break 'b41;
+    }
+    if let Err(exit) = ctx.assign_take(22, Reg(0), Reg(2)) { return exit; }
+    if let Err(exit) = ctx.load_const(23, Reg(4), ConstId(2)) { return exit; }
+    if let Err(exit) = ctx.load_const(24, Reg(5), ConstId(3)) { return exit; }
+    if let Err(exit) = ctx.concat(25, Reg(4), Reg(4), Reg(5)) { return exit; }
+    match ctx.call_method_at(26, MethodSiteId(0), Reg(5)) {
+        Ok(27) => {}
+        Ok(29) => { break 'b29; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    match ctx.init_method_call(27, Reg(0), NameId(2)) {
+        Ok(28) => {}
+        Ok(29) => { break 'b29; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    if let Err(exit) = ctx.call_prepared(28, Reg(5)) { return exit; }
+    }
+    if let Err(exit) = ctx.concat(29, Reg(4), Reg(4), Reg(5)) { return exit; }
+    if let Err(exit) = ctx.load_const(30, Reg(5), ConstId(4)) { return exit; }
+    if let Err(exit) = ctx.concat(31, Reg(4), Reg(4), Reg(5)) { return exit; }
+    match ctx.call_method_at(32, MethodSiteId(1), Reg(5)) {
+        Ok(33) => {}
+        Ok(35) => { break 'b35; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    match ctx.init_method_call(33, Reg(0), NameId(3)) {
+        Ok(34) => {}
+        Ok(35) => { break 'b35; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    if let Err(exit) = ctx.call_prepared(34, Reg(5)) { return exit; }
+    }
+    if let Err(exit) = ctx.concat(35, Reg(4), Reg(4), Reg(5)) { return exit; }
+    if let Err(exit) = ctx.load_const(36, Reg(5), ConstId(1)) { return exit; }
+    if let Err(exit) = ctx.concat(37, Reg(4), Reg(4), Reg(5)) { return exit; }
+    if let Err(exit) = ctx.echo(38, Reg(4)) { return exit; }
+    }
+    if let Err(exit) = ctx.clear_set(39, phera_bytecode::RegisterSet { first: Reg(4), others: 1 }) { return exit; }
     }
     break 'b42;
     }
-    if let Err(exit) = ctx.assign_take(23, Reg(0), Reg(2)) { return exit; }
-    if let Err(exit) = ctx.load_const(24, Reg(4), ConstId(2)) { return exit; }
-    if let Err(exit) = ctx.load_const(25, Reg(5), ConstId(3)) { return exit; }
-    if let Err(exit) = ctx.concat(26, Reg(4), Reg(4), Reg(5)) { return exit; }
-    match ctx.call_method_at(27, MethodSiteId(0), Reg(5)) {
-        Ok(28) => {}
-        Ok(30) => { break 'b30; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
+    return ctx.interpret_at(41);
     }
-    }
-    match ctx.init_method_call(28, Reg(0), NameId(2)) {
-        Ok(29) => {}
-        Ok(30) => { break 'b30; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    if let Err(exit) = ctx.call_prepared(29, Reg(5)) { return exit; }
-    }
-    if let Err(exit) = ctx.concat(30, Reg(4), Reg(4), Reg(5)) { return exit; }
-    if let Err(exit) = ctx.load_const(31, Reg(5), ConstId(4)) { return exit; }
-    if let Err(exit) = ctx.concat(32, Reg(4), Reg(4), Reg(5)) { return exit; }
-    match ctx.call_method_at(33, MethodSiteId(1), Reg(5)) {
-        Ok(34) => {}
-        Ok(36) => { break 'b36; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    match ctx.init_method_call(34, Reg(0), NameId(3)) {
-        Ok(35) => {}
-        Ok(36) => { break 'b36; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    if let Err(exit) = ctx.call_prepared(35, Reg(5)) { return exit; }
-    }
-    if let Err(exit) = ctx.concat(36, Reg(4), Reg(4), Reg(5)) { return exit; }
-    if let Err(exit) = ctx.load_const(37, Reg(5), ConstId(1)) { return exit; }
-    if let Err(exit) = ctx.concat(38, Reg(4), Reg(4), Reg(5)) { return exit; }
-    if let Err(exit) = ctx.echo(39, Reg(4)) { return exit; }
-    }
-    if let Err(exit) = ctx.clear_set(40, phera_bytecode::RegisterSet { first: Reg(4), others: 1 }) { return exit; }
-    }
-    break 'b43;
-    }
-    return ctx.interpret_at(42);
-    }
-    match ctx.new_object(43, SymbolId(5)) {
-        Ok(44) => {}
+    match ctx.new_object(42, SymbolId(5)) {
+        Ok(43) => {}
+        Ok(44) => { break 'b44; }
         Ok(45) => { break 'b45; }
-        Ok(46) => { break 'b46; }
         Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.send_const(44, ConstId(5)) { return exit; }
+    if let Err(exit) = ctx.send_const(43, ConstId(5)) { return exit; }
     }
-    if let Err(exit) = ctx.call_prepared_known(45, Reg(4), phera_aot_u0_f1::<G>) { return exit; }
+    if let Err(exit) = ctx.call_prepared_known(44, Reg(4), phera_aot_u0_f1::<G>) { return exit; }
     }
-    if let Err(exit) = ctx.assign_take(46, Reg(1), Reg(4)) { return exit; }
-    if let Err(exit) = ctx.load_const(47, Reg(6), ConstId(6)) { return exit; }
-    if let Err(exit) = ctx.echo(48, Reg(6)) { return exit; }
+    if let Err(exit) = ctx.assign_take(45, Reg(1), Reg(4)) { return exit; }
+    if let Err(exit) = ctx.load_const(46, Reg(6), ConstId(6)) { return exit; }
+    if let Err(exit) = ctx.echo(47, Reg(6)) { return exit; }
     }
-    if ctx.clear_reg(Reg(6)) { return CompiledExit::Destructors { ip: 50 }; }
-    if ctx.load_int(Reg(6), 1i64) { return CompiledExit::Destructors { ip: 51 }; }
-    return ctx.return_at(51, Some(Reg(6)));
+    if ctx.clear_reg(Reg(6)) { return CompiledExit::Destructors { ip: 49 }; }
+    if ctx.load_int(Reg(6), 1i64) { return CompiledExit::Destructors { ip: 50 }; }
+    return ctx.return_at(50, Some(Reg(6)));
 }
 
 // PHP: Watch::__construct
