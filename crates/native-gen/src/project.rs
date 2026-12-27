@@ -203,7 +203,13 @@ pub fn render_cargo_toml(config: &CrateEmitConfig) -> String {
     let val_path = toml_escape_path(&root.join("crates/value"));
 
     let mut out = String::new();
-    let _ = writeln!(out, "[workspace]\n");
+    let _ = writeln!(out, "[workspace]");
+    if root == Path::new(SOURCES_LINK) {
+        // Cargo would take the sources behind the link for members of this
+        // workspace. They have their own, which their manifests inherit from.
+        let _ = writeln!(out, "exclude = [\"{SOURCES_LINK}\"]");
+    }
+    out.push('\n');
     let _ = writeln!(out, "[package]");
     let _ = writeln!(out, "name = \"{}\"", config.package_name);
     let _ = writeln!(out, "version = \"0.1.0\"");
@@ -292,7 +298,11 @@ pub fn write_crate_dir(
         }
     }
 
-    write_if_changed(&output_dir.join("Cargo.toml"), &render_cargo_toml(config))?;
+    let linked = CrateEmitConfig {
+        phera_workspace_root: link_sources(output_dir, &config.phera_workspace_root),
+        ..config.clone()
+    };
+    write_if_changed(&output_dir.join("Cargo.toml"), &render_cargo_toml(&linked))?;
     let main = match config.embedded_target {
         Some(target) => {
             let target = match target {
@@ -332,6 +342,31 @@ pub fn write_crate_dir(
     }
 
     Ok(())
+}
+
+/// Name of the link to the Phera sources in a generated crate.
+pub const SOURCES_LINK: &str = "phera";
+
+/// The path by which the generated crate reaches the Phera sources: a link in
+/// its own directory. Cargo hashes the paths of packages, as seen from the
+/// workspace, into the names of their functions. Through the link they are the
+/// same wherever the sources are, so a compiler profile made on another machine
+/// matches. Where the link cannot be made, the path of the sources itself.
+fn link_sources(output_dir: &Path, sources: &Path) -> PathBuf {
+    let link = output_dir.join(SOURCES_LINK);
+    #[cfg(unix)]
+    {
+        if fs::read_link(&link).is_ok_and(|old| old == sources) {
+            return PathBuf::from(SOURCES_LINK);
+        }
+        if link.is_symlink() {
+            let _ = fs::remove_file(&link);
+        }
+        if std::os::unix::fs::symlink(sources, &link).is_ok() {
+            return PathBuf::from(SOURCES_LINK);
+        }
+    }
+    sources.to_path_buf()
 }
 
 /// Only rewrites `path` when contents changed, preserving cargo incremental

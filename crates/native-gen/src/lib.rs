@@ -36,7 +36,8 @@ pub use eligibility::{
 };
 pub use lower::{LoweredFunction, LoweredUnit, LoweredUnitStats};
 pub use project::{
-    CrateEmitConfig, NativeLto, render_cargo_toml, render_generated_mod, render_main_rs,
+    CrateEmitConfig, NativeLto, SOURCES_LINK, render_cargo_toml, render_generated_mod,
+    render_main_rs,
 };
 
 /// Optional filter limiting native compilation to hot functions identified by
@@ -155,6 +156,36 @@ pub fn hot_entries(text: &str) -> Result<Vec<HotEntry>, String> {
         });
     }
     Ok(entries)
+}
+
+/// The JSON document [`hot_entries`] reads these entries from.
+pub fn hot_document(entries: &[HotEntry]) -> String {
+    let functions: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let hash: String = entry
+                .at
+                .0
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let classes: serde_json::Map<_, _> = entry
+                .classes
+                .iter()
+                .map(|(class, calls)| (class.clone(), (*calls).into()))
+                .collect();
+            serde_json::json!({
+                "source_hash": hash,
+                "ordinal": entry.at.1,
+                "calls": entry.calls,
+                "steps": entry.steps,
+                "classes": classes,
+            })
+        })
+        .collect();
+    let mut text = serde_json::json!({ "functions": functions }).to_string();
+    text.push('\n');
+    text
 }
 
 /// Summary statistics from a native code-generation pass.
