@@ -746,7 +746,7 @@ pub(crate) enum StaticCallMode {
 }
 
 /// Cached resolution for an `InitStaticCall` site whose target class is fixed
-/// (`self::`, `parent::`, or a named class — never `static::` and never inside a closure).
+/// (`self::`, `parent::`, or a named class — never `static::`).
 #[derive(Clone, Copy)]
 pub(crate) struct StaticCallCache {
     pub(crate) function: crate::code_table::FunctionIndex,
@@ -776,7 +776,8 @@ pub(crate) struct StaticSite {
     /// + 1; 0 for a cell not made yet.
     pub(crate) at: u32,
     /// The caller's class scope (`PropSite::scope_bits`), with
-    /// [`StaticSite::LATE`] set for `static::`.
+    /// [`StaticSite::LATE`] set for `static::` and
+    /// [`StaticSite::IN_CLOSURE`] in a closure.
     pub(crate) scope: u32,
     /// What to call; for `static::`, `called` is the called class the
     /// record was made for.
@@ -831,6 +832,11 @@ impl StaticBlock {
 impl StaticSite {
     /// The record of a `static::` call.
     pub(crate) const LATE: u32 = 1 << 31;
+
+    /// The record of a call in a closure. A closure's class scope is that of
+    /// the object that runs, not of its function, so no reader that goes by
+    /// the function may take one of these for its own.
+    pub(crate) const IN_CLOSURE: u32 = 1 << 30;
 
     const EMPTY: Self = Self {
         at: 0,

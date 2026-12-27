@@ -32,7 +32,7 @@ use crate::calls::window_context::WindowContext;
 use crate::classes::method_table::{MethodExtra, MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, Invocation, MethodBody, MethodContext};
 use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
-use crate::function_facts::FunctionLeaf;
+use crate::function_facts::{FunctionFacts, FunctionLeaf};
 use crate::unit_caches::{
     LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
 };
@@ -1921,9 +1921,10 @@ impl Machine<'_> {
         binding: ClassBinding,
     ) -> Step {
         let position = *position;
-        if position.frame.kind() != CallKind::Closure
-            && let Some(cached) = self.known_static_call(position)
-        {
+        if position.frame.kind() == CallKind::Closure {
+            return self.prepare_closure_static::<GUARDED>(position, symbols, binding);
+        }
+        if let Some(cached) = self.known_static_call(position) {
             let (receiver, called) = match cached.mode {
                 StaticCallMode::Static => (None, Some(cached.called)),
                 StaticCallMode::Forward => {
@@ -1973,6 +1974,45 @@ impl Machine<'_> {
         self.resolve_static_call::<GUARDED>(position, symbols, binding)
     }
 
+    /// [`Self::prepare_static`] in a closure. Out of line, so that the calls
+    /// in functions and methods do not pay for it. The record it takes is
+    /// one a closure made, which never takes `$this` along.
+    #[inline(never)]
+    fn prepare_closure_static<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        symbols: (SymbolId, SymbolId),
+        binding: ClassBinding,
+    ) -> Step {
+        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        let scope = self.static_site_scope(position.frame, facts);
+        let known = cache
+            .site_position(facts, position.ip)
+            .and_then(|at| cache.static_sites_at(at))
+            .and_then(|(last, before)| {
+                [Some(last), before.map(std::cell::Cell::get)]
+                    .into_iter()
+                    .flatten()
+                    .find(|site| self.static_site_holds(site, scope))
+            });
+        let Some(StaticSite { call, .. }) = known else {
+            return self.resolve_static_call::<GUARDED>(position, symbols, binding);
+        };
+        let called = match call.mode {
+            StaticCallMode::Static => Some(call.called),
+            StaticCallMode::Forward => match self.current_context() {
+                Some(context) => context
+                    .called_index()
+                    .or_else(|| context.called().map(|called| called.index)),
+                None => Some(call.called),
+            },
+            StaticCallMode::Instance => {
+                return self.resolve_static_call::<GUARDED>(position, symbols, binding);
+            }
+        };
+        self.enter_with_sends::<GUARDED>(position, call.function, CallKind::Method, None, called)
+    }
+
     /// What the file's record for this call site says to call, if it was
     /// made in the same class scope and, for `static::`, for the same
     /// called class (see [`StaticSite`]).
@@ -1988,6 +2028,19 @@ impl Machine<'_> {
         let before = before?.get();
         self.static_site_holds(&before, scope)
             .then_some(before.call)
+    }
+
+    /// The class scope of `frame`, the running one, as a [`StaticSite`] has
+    /// it. `facts` are those of its function.
+    #[inline(always)]
+    fn static_site_scope(&self, frame: Frame, facts: &FunctionFacts) -> u32 {
+        match frame.kind() {
+            CallKind::Function => PropSite::NO_SCOPE,
+            CallKind::Method | CallKind::Constructor => PropSite::scope_bits(facts.class()),
+            CallKind::Closure => {
+                PropSite::scope_bits(self.closure_scope(frame)) | StaticSite::IN_CLOSURE
+            }
+        }
     }
 
     /// Whether a record of a static call holds here: made in the class
@@ -2165,9 +2218,9 @@ impl Machine<'_> {
         }
         let class_index = class_ref.index;
         let (_, cache, facts) = self.code.function_parts(function);
-        if position.frame.kind() != CallKind::Closure
-            // A named instance target may only match some receivers of a site.
-            && (relative || receiver.is_none())
+        // With `$this`, a named target or a closure bound to another class may
+        // only match some receivers of a site.
+        if (receiver.is_none() || (relative && position.frame.kind() != CallKind::Closure))
             && let Some(at) = cache.site_position(facts, position.ip)
             && let Some(tag) = StaticSite::tag(at)
         {
@@ -2183,7 +2236,7 @@ impl Machine<'_> {
             let late = if is_late_static { StaticSite::LATE } else { 0 };
             let site = StaticSite {
                 at: tag,
-                scope: PropSite::scope_bits(scope.map(|scope| scope.index)) | late,
+                scope: self.static_site_scope(position.frame, facts) | late,
                 call: StaticCallCache {
                     function: target_function,
                     called: class_index,
@@ -2519,12 +2572,17 @@ impl Machine<'_> {
         receiver: Option<Rc<Object>>,
         called: Option<ClassIndex>,
     ) -> Step {
+        let code = self.code;
+        let facts = code.facts(function);
         if receiver.is_none() && self.may_skip_frame::<GUARDED>() {
-            let step = match self.code.facts(function).leaf {
+            let step = match facts.leaf {
                 FunctionLeaf::ReturnNonNullPath(_) | FunctionLeaf::ReturnNonObjectParam => {
                     self.call_static_leaf::<GUARDED>(position, function, called)
                 }
-                _ => self.try_leaf_zero_arg_call::<GUARDED>(position, function),
+                _ if facts.required == 0 => {
+                    self.try_leaf_zero_arg_call::<GUARDED>(position, function)
+                }
+                _ => None,
             };
             if let Some(step) = step {
                 return step;
@@ -2532,7 +2590,6 @@ impl Machine<'_> {
         }
         let this = receiver.map(Value::Object);
         let has_this = this.is_some();
-        let facts = self.code.facts(function);
         if facts.shape == FunctionShape::Plain
             && facts.required == 0
             && self.stack.depth() < self.frame_limit

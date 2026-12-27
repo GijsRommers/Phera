@@ -118,7 +118,10 @@ impl Machine<'_> {
         named(scope).then_some(scope.as_ref())
     }
 
-    fn ready_named_class_constant(
+    /// The value of `Foo::BAR`, `self::BAR`, `parent::BAR` or `static::BAR`,
+    /// or `None` when reading it has to load a class, compute a value, warn
+    /// or throw.
+    pub(super) fn ready_named_class_constant(
         &self,
         position: Position,
         class: SymbolId,
