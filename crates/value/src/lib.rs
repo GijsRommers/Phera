@@ -33,7 +33,7 @@ pub use convert::{
     to_string_value,
 };
 pub use cycles::{Garbage, find_garbage};
-pub use destruction::{Destruction, Doomed, ResourceRelease};
+pub use destruction::{Destruction, Doomed, ResourceRelease, release_values};
 pub use error::{
     CollectDiagnostics, DiagnosticKind, Diagnostics, ErrorKind, NoDiagnostics, OpError,
 };
