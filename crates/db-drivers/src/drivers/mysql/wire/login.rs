@@ -19,6 +19,7 @@ mod can {
     pub const LONG_FLAG: u32 = 1 << 2;
     pub const CONNECT_WITH_DB: u32 = 1 << 3;
     pub const COMPRESS: u32 = 1 << 5;
+    pub const LOCAL_FILES: u32 = 1 << 7;
     pub const IGNORE_SPACE: u32 = 1 << 8;
     pub const PROTOCOL_41: u32 = 1 << 9;
     pub const TLS: u32 = 1 << 11;
@@ -190,6 +191,8 @@ fn wanted(login: &Login<'_>) -> u32 {
         | can::LONG_FLAG
         | can::PROTOCOL_41
         | can::TRANSACTIONS
+        // As in PHP, which refuses each request for a file by itself.
+        | can::LOCAL_FILES
         | can::SECURE_CONNECTION
         | can::MULTI_RESULTS
         | can::PS_MULTI_RESULTS

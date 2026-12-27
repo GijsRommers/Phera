@@ -198,6 +198,8 @@ pub async fn execute(
         Err(error) => {
             state.error = Some(error.clone());
             state.rows = None;
+            // `$db->errno` tells of it too.
+            connection.borrow_mut().error = Some(error.clone());
             errors::report(context, &error, call, false)
         }
     }

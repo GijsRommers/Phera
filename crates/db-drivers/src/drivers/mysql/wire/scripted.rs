@@ -9,6 +9,8 @@ use crate::errors::DbError;
 use packet::push_number;
 use phera_extension_api::Value;
 
+mod hostile;
+
 const DEPRECATE_EOF: u32 = 1 << 24;
 const MULTI_STATEMENTS: u32 = 1 << 16;
 const COMPRESS: u32 = 1 << 5;

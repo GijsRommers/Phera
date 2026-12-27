@@ -20,6 +20,7 @@ mod client;
 mod compression;
 mod login;
 mod packet;
+mod patience;
 
 #[cfg(test)]
 mod scripted;
@@ -30,6 +31,9 @@ pub(super) use packet::{Reader, malformed, push_text};
 
 use buffer::Buffer;
 use compression::Compression;
+#[cfg(test)]
+use patience::LONGEST_ANSWER;
+use patience::Patience;
 
 const HEADER: usize = 4;
 const FULL: usize = 0xff_ffff;
@@ -41,6 +45,7 @@ pub(super) struct Transport {
     output: Vec<u8>,
     compression: Option<Box<Compression>>,
     sequence: u8,
+    patience: Patience,
 }
 
 impl Transport {
@@ -51,6 +56,7 @@ impl Transport {
             output: Vec::new(),
             compression: None,
             sequence: 0,
+            patience: Patience::default(),
         }
     }
 
@@ -119,7 +125,10 @@ impl Transport {
     }
 
     async fn send(&mut self) -> io::Result<()> {
-        let result = self.write().await;
+        // One that is lost here is made again.
+        let mut patience = std::mem::take(&mut self.patience);
+        let result = patience.limit(self.write()).await;
+        self.patience = patience;
         self.output.clear();
         if self.output.capacity() > FULL {
             self.output = Vec::new();
@@ -155,8 +164,10 @@ impl Transport {
         if unread.len() < HEADER + length {
             return Ok(None);
         }
-        self.expect(sequence)?;
         let start = self.input.start() + HEADER;
+        if self.expect(sequence).is_err() {
+            return Err(self.out_of_order(start..start + length));
+        }
         self.input.consume(HEADER + length);
         Ok(Some(start..start + length))
     }
@@ -165,12 +176,21 @@ impl Transport {
     fn expect(&mut self, sequence: u8) -> io::Result<()> {
         // The numbers of packets in frames are not reliable.
         if sequence != self.sequence && self.compression.is_none() {
-            // The server gave up on the connection and says why, but PHP only
-            // sees that the answer is not one to its command.
             return Err(closed());
         }
         self.sequence = sequence.wrapping_add(1);
         Ok(())
+    }
+
+    /// A server that gives up on the connection says why before it leaves,
+    /// `The client was disconnected by the server because of inactivity`. That
+    /// is no answer to a command, so its number is another one.
+    #[cold]
+    fn out_of_order(&self, packet: Range<usize>) -> io::Error {
+        match self.content(packet) {
+            content @ [client::ERROR, ..] => io::Error::other(Farewell(content.to_vec())),
+            _ => closed(),
+        }
     }
 
     #[cold]
@@ -225,7 +245,9 @@ impl Transport {
 
     /// Reads what the server has sent, and waits if that is nothing.
     async fn fill(&mut self) -> io::Result<()> {
-        let result = self.read().await;
+        let mut patience = std::mem::take(&mut self.patience);
+        let result = patience.limit(self.read()).await;
+        self.patience = patience;
         if result.is_err() {
             self.retire();
         }
@@ -269,13 +291,25 @@ async fn receive(
     buffer: &mut Buffer,
     missing: usize,
 ) -> io::Result<()> {
-    let read = socket.read(buffer.room(missing)).await?;
+    let read = socket.read(buffer.room_for(missing)).await?;
     if read == 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     buffer.filled(read);
     Ok(())
 }
+
+/// The error packet of a server that ends the connection.
+#[derive(Debug)]
+struct Farewell(Vec<u8>);
+
+impl std::fmt::Display for Farewell {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("the server ended the connection")
+    }
+}
+
+impl std::error::Error for Farewell {}
 
 fn closed() -> io::Error {
     io::ErrorKind::NotConnected.into()

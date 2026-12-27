@@ -25,6 +25,9 @@ const SHA256_KEY: u8 = 1;
 /// The length of the random bytes that a proof is made with.
 const NONCE: usize = 20;
 
+/// Every way needs fewer packets than this from the server.
+const MAX_ROUNDS: usize = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Plugin {
     Native,
@@ -125,7 +128,7 @@ fn sealed(password: &str, nonce: &[u8], key: &[u8]) -> Option<Vec<u8>> {
 impl Client {
     /// Goes on after a login until the server accepts or refuses it.
     pub(super) async fn prove(&mut self) -> Result<(), DbError> {
-        loop {
+        for _ in 0..MAX_ROUNDS {
             let packet = self.transport.receive().await.map_err(lost)?;
             let content = self.transport.content(packet.clone());
             let mut read = Reader::new(content);
@@ -169,6 +172,7 @@ impl Client {
                 _ => return Err(self.broken(malformed())),
             }
         }
+        Err(self.broken(malformed()))
     }
 
     async fn reply(&mut self, proof: &[u8]) -> Result<(), DbError> {

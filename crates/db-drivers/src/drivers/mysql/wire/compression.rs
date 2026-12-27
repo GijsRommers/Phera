@@ -89,14 +89,24 @@ impl Compression {
         let Some(frame) = rest.get(..length) else {
             return Ok(Some(length - rest.len()));
         };
+        // PHP looks at these numbers too, and then the server has gone away.
+        if sequence != self.sequence {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         if content == 0 {
             packets.room(length)[..length].copy_from_slice(frame);
             packets.filled(length);
         } else {
-            let room = &mut packets.room(content)[..content];
-            let read = ZlibDecoder::new(frame).read_exact(room);
-            read.map_err(|_| malformed())?;
-            packets.filled(content);
+            let mut decoder = ZlibDecoder::new(frame);
+            let mut left = content;
+            while left > 0 {
+                let room = packets.room_for(left);
+                let size = room.len().min(left);
+                let read = decoder.read(&mut room[..size]);
+                let read = read.ok().filter(|&read| read > 0).ok_or_else(malformed)?;
+                packets.filled(read);
+                left -= read;
+            }
         }
         self.sequence = sequence.wrapping_add(1);
         self.input.consume(HEADER + length);

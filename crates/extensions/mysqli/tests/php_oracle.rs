@@ -128,6 +128,27 @@ const CALLS: &[(&str, &str)] = &[
             }
         })()",
     ),
+    (
+        "error-of-a-statement-on-the-connection",
+        "(function () use ($db) {
+            $db->query('CREATE TEMPORARY TABLE stmt_error_probe (n INT PRIMARY KEY)');
+            $stmt = $db->prepare('INSERT INTO stmt_error_probe VALUES (1)');
+            $seen = [];
+            foreach ([1, 2, 3] as $i) {
+                try {
+                    $stmt->execute();
+                } catch (mysqli_sql_exception $e) {
+                    $seen[] = $e->getMessage();
+                }
+                $seen[] = [$stmt->errno, $db->errno, $db->sqlstate, $db->error, $db->error_list];
+                if ($i === 2) {
+                    $db->query('DELETE FROM stmt_error_probe');
+                }
+            }
+            $db->query('DROP TEMPORARY TABLE stmt_error_probe');
+            return $seen;
+        })()",
+    ),
     ("deprecated-init-before-arity", "$db->init(0)"),
     ("deprecated-ping-before-arity", "$db->ping(0)"),
     (

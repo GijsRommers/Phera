@@ -6,6 +6,8 @@ const SMALL: usize = 16 * 1024;
 const LARGE: usize = 64 * 1024;
 /// Less room than this is not worth a read.
 const WORTH_IT: usize = 4 * 1024;
+/// A server that has sent this much of a packet may send the rest of it.
+const BELIEVED: usize = 1024 * 1024;
 /// What a connection keeps after a large result.
 const KEPT: usize = 256 * 1024;
 
@@ -72,6 +74,22 @@ impl Buffer {
             self.bytes.resize(LARGE, 0);
         }
         &mut self.bytes[self.end..]
+    }
+
+    /// [`Buffer::room`] for bytes of which the server says that they will
+    /// come. The room grows with what is there, so that `\xff\xff\xff` does
+    /// not reserve 16 MB by itself.
+    pub(super) fn room_for(&mut self, promised: usize) -> &mut [u8] {
+        let arrived = self.end - self.start;
+        self.room(match arrived < BELIEVED {
+            true => promised.min(arrived.max(SMALL)),
+            false => promised,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.bytes.len()
     }
 
     /// `count` bytes of the room hold something now.

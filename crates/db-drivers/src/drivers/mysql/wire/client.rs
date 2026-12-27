@@ -3,9 +3,10 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::packet::{Reader, malformed};
-use super::{Transport, login};
+use super::{Farewell, Transport, login};
 use crate::drivers::mysql::Reply;
 use crate::drivers::mysql::columns::{self, Columns};
 use crate::drivers::mysql::values::{self, Parameter};
@@ -24,6 +25,10 @@ const RESET: u8 = 0x1f;
 
 pub(super) const OK: u8 = 0x00;
 const LOCAL_INFILE: u8 = 0xfb;
+/// The text of PHP. The options that it names are refused with their own error.
+const FILES_FORBIDDEN: &str = "LOAD DATA LOCAL INFILE is forbidden, check related settings like \
+    mysqli.allow_local_infile|mysqli.local_infile_directory or \
+    Pdo\\Mysql::ATTR_LOCAL_INFILE|Pdo\\Mysql::ATTR_LOCAL_INFILE_DIRECTORY";
 pub(super) const END: u8 = 0xfe;
 pub(super) const ERROR: u8 = 0xff;
 
@@ -115,11 +120,15 @@ impl Client {
     }
 
     pub(in super::super) async fn close(mut self) {
-        if self.state == State::Idle && !self.is_closed() {
-            self.transport.command(|out| out.push(QUIT));
-            let _ = self.transport.send().await;
-        }
-        self.transport.shutdown().await;
+        let goodbye = async {
+            if self.state == State::Idle && !self.is_closed() {
+                self.transport.command(|out| out.push(QUIT));
+                let _ = self.transport.send().await;
+            }
+            self.transport.shutdown().await;
+        };
+        // Nobody waits for a server that does not listen.
+        let _ = tokio::time::timeout(Duration::from_secs(1), goodbye).await;
     }
 
     async fn command(&mut self, encode: impl FnOnce(&mut Vec<u8>)) -> Result<(), DbError> {
@@ -208,19 +217,27 @@ impl Client {
     /// The start of a result. Columns that are the same as `known` are not
     /// read again.
     async fn head(&mut self, known: Option<&Columns>) -> Result<Head, DbError> {
+        match self.start(known).await? {
+            Some(head) => Ok(head),
+            None => Box::pin(self.refuse_files()).await,
+        }
+    }
+
+    /// [`Client::head`], or `None` when the server asks for a file.
+    async fn start(&mut self, known: Option<&Columns>) -> Result<Option<Head>, DbError> {
         let packet = self.transport.receive().await.map_err(lost)?;
         let content = self.transport.content(packet.clone());
         match content.first() {
-            Some(&OK) => self.done(packet).map(Head::Done),
+            Some(&OK) => self.done(packet).map(|reply| Some(Head::Done(reply))),
             Some(&ERROR) => Err(self.refused(packet)),
-            Some(&LOCAL_INFILE) => Box::pin(self.refuse_file()).await,
+            Some(&LOCAL_INFILE) => Ok(None),
             Some(_) => {
                 let count = Reader::new(content).number();
                 let count = count.map_err(|cause| self.broken(cause))?;
                 let count = usize::try_from(count).unwrap_or(usize::MAX);
                 let columns = self.columns(count, known).await?;
                 self.state = State::Rows;
-                Ok(Head::Rows(columns))
+                Ok(Some(Head::Rows(columns)))
             }
             None => Err(self.broken(malformed())),
         }
@@ -421,19 +438,31 @@ impl Client {
     }
 
     /// `LOAD DATA LOCAL INFILE '/etc/passwd'`: the server asks for a file of
-    /// the client, which it was told not to do.
+    /// the client, which it was told not to do. It gets an empty one, also for
+    /// each later statement of the same text.
     #[cold]
-    async fn refuse_file(&mut self) -> Result<Head, DbError> {
-        self.transport.push(|_| {});
-        self.transport.send().await.map_err(lost)?;
-        // It tells what came of the empty file.
-        self.answer().await?;
-        self.finish().await?;
+    async fn refuse_files(&mut self) -> Result<Head, DbError> {
+        loop {
+            self.transport.push(|_| {});
+            self.transport.send().await.map_err(lost)?;
+            // It tells what came of the empty file.
+            self.answer().await?;
+            while self.state == State::Answer {
+                let Some(head) = self.start(None).await? else {
+                    break;
+                };
+                if let Head::Rows(_) = head {
+                    self.rows(usize::MAX, |_| Ok(())).await?;
+                }
+            }
+            if self.state == State::Idle {
+                break;
+            }
+        }
         Err(DbError {
             state: "HY000".into(),
             code: Some(2068),
-            detail: "MySQL LOCAL INFILE is disabled because it lets the server read client files"
-                .into(),
+            detail: FILES_FORBIDDEN.into(),
         })
     }
 }
@@ -485,6 +514,9 @@ pub(super) fn server_error(content: &[u8]) -> DbError {
 
 #[cold]
 pub(super) fn lost(cause: io::Error) -> DbError {
+    if let Some(Farewell(packet)) = cause.get_ref().and_then(|cause| cause.downcast_ref()) {
+        return server_error(packet);
+    }
     let (code, detail) = match cause.kind() {
         io::ErrorKind::InvalidData => (2027, cause.to_string()),
         _ => (2006, "MySQL server has gone away".into()),
