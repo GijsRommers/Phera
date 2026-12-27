@@ -4419,7 +4419,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                     fill_missing,
                                 )
                         };
-                        wrote_scalar
+                        let wrote = wrote_scalar
                             || oop::assign_prop_other_fast::<DUE>(
                                 classes,
                                 object,
@@ -4428,7 +4428,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                 v[src],
                                 heap,
                                 tables.consts,
-                            )
+                            );
+                        // The operand is also the result of the assignment:
+                        // the float that a `float` property made of it.
+                        if !allows_int && wrote && src >= cur_fn.local_count as usize {
+                            t[src] = TAG_FLOAT;
+                            v[src] = (iv as f64).to_bits();
+                        }
+                        wrote
                     } else if st == TAG_FLOAT {
                         if ((cached.scope_flags & PropSite::PROP_UNTYPED) != 0
                             || cached.type_mask.intersects(TypeMask::FLOAT))

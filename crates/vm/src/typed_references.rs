@@ -359,8 +359,7 @@ impl Vm {
         {
             return Ok(Some(converted));
         }
-        self.write_resolved_place(place, register, keys, value, Binding::ByValue)?;
-        Ok(None)
+        self.write_resolved_place(place, register, keys, value, Binding::ByValue)
     }
 
     pub(crate) async fn assign_stringable_reference(

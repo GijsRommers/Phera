@@ -25,6 +25,8 @@ pub(crate) struct IndexedStore {
     pub(crate) value: Value,
     pub(crate) destination: Reg,
     pub(crate) result: Value,
+    /// Whether the result is what is stored, so also after a conversion.
+    pub(crate) gives_stored: bool,
 }
 
 /// One queued store of the current frame.
@@ -135,8 +137,12 @@ impl Vm {
             self.set(store.destination, result);
             return Ok(());
         }
-        self.finish_indexed_update(&store.place, store.register, store.keys, store.value)?;
-        self.set(store.destination, store.result);
+        let converted =
+            self.finish_indexed_update(&store.place, store.register, store.keys, store.value)?;
+        let result = converted
+            .filter(|_| store.gives_stored)
+            .unwrap_or(store.result);
+        self.set(store.destination, result);
         Ok(())
     }
 }

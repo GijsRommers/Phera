@@ -295,7 +295,7 @@ impl Vm {
                     return Ok(None);
                 }
                 let handled = if let Some(value) = self.read_defined_local(src) {
-                    if self.assign_property_site(&place, &value, Some((src, dst)))? {
+                    if self.assign_property_site(&place, &value, (src, Some(dst)))? {
                         true
                     } else if place.has_properties()?
                         && let Some(stored) = self.assign_plain_property(&place, &value)?
@@ -526,7 +526,7 @@ impl Vm {
         let Some(value) = self.read_defined_local(source) else {
             return Ok(Some(BatchExit::Instruction(instruction)));
         };
-        if self.return_needs_code(&value) {
+        if self.return_needs_code(&value) || self.return_may_report(&value) {
             return Ok(Some(BatchExit::Instruction(instruction)));
         }
         Ok(self.return_value(value, stop)?.map(BatchExit::Returned))

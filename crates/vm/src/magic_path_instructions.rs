@@ -8,8 +8,10 @@ use phera_value::Value;
 use crate::access_mode::{Binding, Mutation};
 use crate::magic_mutations::{PropertyMutation, WriteValue};
 use crate::magic_places::{ReadPlace, UpdateTarget};
+use crate::magic_property_write::SelectedWrite;
 use crate::path_update::property_name;
 use crate::property_hook_continuation::{HookContinuation, WriteCompletion};
+use crate::types::{converted, own_type};
 use crate::{AccessPath, Vm};
 
 impl Vm {
@@ -55,7 +57,7 @@ impl Vm {
             place,
             left.target,
             value.clone(),
-            WriteCompletion::Update(destination, value),
+            WriteCompletion::Stored(destination, value),
         )
         .await
     }
@@ -103,17 +105,16 @@ impl Vm {
                 _ => {}
             }
         }
-        let result = match mode {
-            IncDec::PostIncrement | IncDec::PostDecrement => old,
-            IncDec::PreIncrement | IncDec::PreDecrement => value.clone(),
+        let completion = match mode {
+            IncDec::PostIncrement | IncDec::PostDecrement => {
+                WriteCompletion::Update(destination, old)
+            }
+            IncDec::PreIncrement | IncDec::PreDecrement => {
+                WriteCompletion::Stored(destination, value.clone())
+            }
         };
-        self.finish_path_update(
-            place,
-            target.target,
-            value,
-            WriteCompletion::Update(destination, result),
-        )
-        .await
+        self.finish_path_update(place, target.target, value, completion)
+            .await
     }
 
     /// Whether the read of `$object->name += 1` has told the program that
@@ -142,19 +143,28 @@ impl Vm {
         match target {
             Some(UpdateTarget::Resolved { register, keys }) => {
                 if keys.is_empty() {
-                    self.finish_indexed_update(place, Some(register), *keys, value)?;
-                    completion.finish(self, None);
+                    let converted =
+                        self.finish_indexed_update(place, Some(register), *keys, value)?;
+                    completion.finish(self, converted);
                     return Ok(());
                 }
                 let current = self.read_root(register, crate::access_mode::Missing::Silent);
                 let mut value = value;
+                let given = own_type(&value);
                 if !self.validate_property_mutation(current, &keys, &mut value, Mutation::Assign)? {
-                    self.write_resolved_place(place, register, *keys, value, Binding::ByValue)?;
+                    let checked = converted(given, &value);
+                    let written =
+                        self.write_resolved_place(place, register, *keys, value, Binding::ByValue)?;
+                    completion.finish(self, written.or(checked));
+                    return Ok(());
                 }
             }
             Some(UpdateTarget::Indirect { root, keys }) => {
-                self.write_detached_place(root, &keys, value, Mutation::Assign)
+                let converted = self
+                    .write_detached_place(root, &keys, value, Mutation::Assign)
                     .await?;
+                completion.finish(self, converted);
+                return Ok(());
             }
             Some(UpdateTarget::Dimension(object, offset)) => {
                 self.dimension_set(object, offset, value).await?;
@@ -178,19 +188,24 @@ impl Vm {
                     }
                     (setter, _) => setter?,
                 };
-                if let Some(setter) = setter {
-                    return self
-                        .suspend_for_hook(
-                            setter.function,
-                            setter.object,
-                            Some(setter.argument),
-                            HookContinuation::Written {
-                                local: None,
-                                completion,
-                            },
-                        )
-                        .await;
-                }
+                let setter = match setter {
+                    SelectedWrite::Setter(setter) => setter,
+                    SelectedWrite::Written(converted) => {
+                        completion.finish(self, converted);
+                        return Ok(());
+                    }
+                };
+                return self
+                    .suspend_for_hook(
+                        setter.function,
+                        setter.object,
+                        Some(setter.argument),
+                        HookContinuation::Written {
+                            local: None,
+                            completion,
+                        },
+                    )
+                    .await;
             }
             None => {
                 return self

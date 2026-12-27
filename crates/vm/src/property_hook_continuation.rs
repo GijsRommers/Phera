@@ -51,7 +51,10 @@ pub(crate) enum WriteCompletion {
     Discard,
     Cast(Reg, Option<Value>),
     Local(Reg),
+    /// `$place++` gives the value from before.
     Update(Reg, Value),
+    /// `$place += 1` and `++$place` give the value that is stored.
+    Stored(Reg, Value),
 }
 
 impl WriteCompletion {
@@ -69,6 +72,7 @@ impl WriteCompletion {
                 }
             }
             Self::Update(dst, value) => vm.set(dst, value),
+            Self::Stored(dst, value) => vm.set(dst, converted.unwrap_or(value)),
         }
     }
 }

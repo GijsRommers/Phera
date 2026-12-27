@@ -675,8 +675,9 @@ impl Vm {
         &mut self,
         place: &AccessPath,
         value: &Value,
-        assignment: Option<(Reg, Reg)>,
+        (source, result): (Reg, Option<Reg>),
     ) -> Result<bool, NativeError> {
+        let assignment = result.map(|result| (source, result));
         let Some(PropertyTarget { object, name }) =
             self.property_target(place, PropertyShape::Single)?
         else {
@@ -710,8 +711,10 @@ impl Vm {
         }
         // The assignment's result is the value stored (`1.0` for a `float`
         // property assigned `1`).
-        if let Some((_, result)) = assignment {
+        if let Some(result) = result {
             self.set(result, value.clone());
+        } else if let Some(widened) = widened {
+            self.set_cast_assignment_result(source, widened);
         }
         Ok(true)
     }
@@ -750,7 +753,7 @@ impl Vm {
         &mut self,
         place: &AccessPath,
         value: &Value,
-        assignment: Option<(Reg, Reg)>,
+        assignment: (Reg, Option<Reg>),
     ) -> Result<bool, NativeError> {
         if !matches!(place.steps()?.next(), Some(Step::Property(_))) {
             return Ok(false);
@@ -759,7 +762,7 @@ impl Vm {
             return Ok(true);
         }
         let appended = self.append_property_site(place, value)?;
-        if appended && let Some((_, result)) = assignment {
+        if appended && let (_, Some(result)) = assignment {
             self.set(result, value.clone());
         }
         Ok(appended)

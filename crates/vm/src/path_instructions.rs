@@ -1,6 +1,7 @@
 //! PHP path instructions instruction handlers, separate from dispatch.
 
 use crate::calls::execution_loop::BatchExit;
+use crate::types::{converted, own_type};
 use phera_bytecode::{BinaryOp, FetchMode, IncDec, Instruction, PathId, Reg, Step};
 use phera_extension_api::NativeError;
 use phera_value::Shared;
@@ -23,7 +24,8 @@ impl Vm {
             return self.assign_late(&place, source);
         }
         let value = self.read_local(source);
-        self.write_place(&place, value, crate::access_mode::Binding::ByValue)
+        self.write_place(&place, value, crate::access_mode::Binding::ByValue)?;
+        Ok(())
     }
 
     /// Whether it shows that PHP reads the assigned variable after it has
@@ -75,7 +77,8 @@ impl Vm {
             value = Value::Reference(cell);
             binding = Binding::ByReference;
         }
-        self.write_resolved_place(place, register, keys, value, binding)
+        self.write_resolved_place(place, register, keys, value, binding)?;
+        Ok(())
     }
 
     /// Whether an array that a write at `keys` changes is the one in `cell`.
@@ -196,8 +199,8 @@ impl Vm {
         if (left.is_object() || right.is_object())
             && let Some(value) = self.native_binary(operator, &left, &right)?
         {
-            self.finish_indexed_update(&place, register, keys, value.clone())?;
-            self.set(destination, value);
+            let converted = self.finish_indexed_update(&place, register, keys, value.clone())?;
+            self.set(destination, converted.unwrap_or(value));
             return Ok(None);
         }
         // An object that converts through PHP code (`__toString`) needs
@@ -239,6 +242,7 @@ impl Vm {
             value: value.clone(),
             destination,
             result: value,
+            gives_stored: true,
         })?;
         Ok(None)
     }
@@ -293,6 +297,7 @@ impl Vm {
             value,
             destination,
             result,
+            gives_stored: matches!(mode, IncDec::PreIncrement | IncDec::PreDecrement),
         })?;
         Ok(None)
     }
@@ -339,13 +344,15 @@ impl Vm {
         Ok((register, keys, value))
     }
 
+    /// Writes what a compound update made. The answer is as that of
+    /// [`Self::write_place`].
     pub(crate) fn finish_indexed_update(
         &mut self,
         place: &AccessPath,
         register: Option<Reg>,
         keys: InlineStack<PathKey>,
         value: Value,
-    ) -> Result<(), NativeError> {
+    ) -> Result<Option<Value>, NativeError> {
         if keys.iter().next().is_none() {
             let held = register.and_then(|register| self.held_by_type(&self.raw_local(register)));
             let Some(held) = held else {
@@ -376,13 +383,16 @@ impl Vm {
             return Ok(None);
         }
         let value = self.read_local(source);
-        if self.assign_property_site(&place, &value, None)? {
+        if self.assign_property_site(&place, &value, (source, None))? {
             return Ok(None);
         }
         if place.has_properties()?
             && !(self.classes.has_dimensions && self.prepare_dimension(&place)?)
-            && self.assign_plain_property(&place, &value)?.is_some()
+            && let Some(stored) = self.assign_plain_property(&place, &value)?
         {
+            if let Some(converted) = converted(own_type(&value), &stored) {
+                self.set_cast_assignment_result(source, converted);
+            }
             return Ok(None);
         }
         if (self.classes.has_dimensions && self.prepare_dimension(&place)?)
@@ -398,7 +408,10 @@ impl Vm {
                 src: source,
             })));
         }
-        self.write_place(&place, value, crate::access_mode::Binding::ByValue)?;
+        let converted = self.write_place(&place, value, crate::access_mode::Binding::ByValue)?;
+        if let Some(converted) = converted {
+            self.set_cast_assignment_result(source, converted);
+        }
         Ok(None)
     }
 

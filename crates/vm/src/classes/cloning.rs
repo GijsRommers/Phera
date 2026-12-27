@@ -12,6 +12,7 @@ use phera_value::{ArrayKey, Object, PhpArray, Value};
 
 use super::class::ClassOrigin;
 use crate::Vm;
+use crate::magic_property_write::SelectedWrite;
 use crate::property_hook_continuation::HookContinuation;
 
 /// PHP unlocks each readonly slot once for the hook, and again for clone-with.
@@ -74,7 +75,7 @@ impl Vm {
         let (object, properties) = self.copy_clone(value, properties).await?;
         let mut updates = self.clone_updates(object, properties);
         while let Some((name, value)) = updates.next()? {
-            if let Some(setter) = self
+            if let SelectedWrite::Setter(setter) = self
                 .plan_selected_property_write(updates.object.clone(), name, value)
                 .await?
             {
@@ -308,7 +309,7 @@ impl Vm {
         mut updates: CloneUpdates,
     ) -> Result<(), NativeError> {
         while let Some((name, value)) = updates.next()? {
-            if let Some(setter) = self
+            if let SelectedWrite::Setter(setter) = self
                 .plan_selected_property_write(updates.object.clone(), name, value)
                 .await?
             {

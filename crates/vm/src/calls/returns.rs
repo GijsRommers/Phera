@@ -74,6 +74,26 @@ impl Vm {
         })
     }
 
+    /// Whether the conversion of a result may call the error handler, which
+    /// sees the returning function in its trace.
+    pub(crate) fn return_may_report(&self, value: &Value) -> bool {
+        self.error_handlers.error.is_some()
+            && matches!(
+                value,
+                Value::Double(_) | Value::String(_) | Value::InternedStr(_)
+            )
+            && !self.returns_as_is(value)
+    }
+
+    fn returns_as_is(&self, value: &Value) -> bool {
+        self.call_stack.current().is_none_or(|frame| {
+            self.code
+                .facts(frame.function)
+                .return_mask
+                .is_none_or(|mask| crate::calls::fast_calls::return_fits(mask, value))
+        })
+    }
+
     /// Runs that code. An exception it throws becomes the previous one of the
     /// error for the value, which PHP refuses as it is.
     pub(crate) async fn prepare_return(&mut self, value: Value) -> NativeResult {
@@ -568,7 +588,11 @@ impl Vm {
                 self.finish_return_value(value, stop)
                     .map(DispatchResult::from_return)
             } else {
-                let value = self.prepare_return(value).await?;
+                let mut value = self.prepare_return(value).await?;
+                if self.return_may_report(&value) {
+                    value = self.check_return_value(value)?;
+                    self.settle_diagnostics().await?;
+                }
                 self.return_value(value, stop)
                     .map(DispatchResult::from_return)
             }

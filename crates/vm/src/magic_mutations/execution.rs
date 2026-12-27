@@ -7,6 +7,7 @@ use phera_value::Value;
 use super::{MutationPath, MutationStep, OverloadedMutation, PropertyMutation};
 use crate::access_mode::{Creation, Missing, Mutation};
 use crate::inline_stack::InlineStack;
+use crate::types::{converted, own_type};
 use crate::{AccessPath, Vm};
 
 impl Vm {
@@ -60,16 +61,22 @@ impl Vm {
             OverloadedMutation::Ordinary(register, keys) => match operation {
                 PropertyMutation::Write(value, binding) => {
                     let mut value = value.into_value(self);
+                    let given = own_type(&value);
                     let current = self.read_root(register, Missing::Silent);
-                    if !self.validate_property_mutation(
+                    let handled = self.validate_property_mutation(
                         current,
                         &keys,
                         &mut value,
                         binding.into(),
-                    )? {
-                        self.write_resolved_place(place, register, *keys, value, binding)?;
+                    )?;
+                    if handled {
+                        Ok(None)
+                    } else {
+                        let checked = converted(given, &value);
+                        let written =
+                            self.write_resolved_place(place, register, *keys, value, binding)?;
+                        Ok(written.or(checked))
                     }
-                    Ok(None)
                 }
                 PropertyMutation::Unset => {
                     self.unset_resolved_place(register, &keys).map(|()| None)
@@ -78,7 +85,7 @@ impl Vm {
             OverloadedMutation::Unresolved => match operation {
                 PropertyMutation::Write(value, binding) => {
                     let value = value.into_value(self);
-                    self.write_place(place, value, binding).map(|()| None)
+                    self.write_place(place, value, binding)
                 }
                 PropertyMutation::Unset => self.unset_place(place).map(|()| None),
             },

@@ -12,6 +12,15 @@ use crate::code_table::FunctionIndex;
 use crate::inline_stack::InlineStack;
 use crate::magic_properties::PropertyHook;
 use crate::path_update::{PathKey, property_name};
+use crate::types::{converted, own_type};
+
+/// How a write to a property that has been found goes.
+pub(crate) enum SelectedWrite {
+    /// A hook is to run.
+    Setter(SelectedSetter),
+    /// It is made. With the value, when the property's type converted it.
+    Written(Option<Value>),
+}
 
 pub(crate) struct SelectedSetter {
     pub(crate) function: FunctionIndex,
@@ -25,7 +34,7 @@ impl Vm {
         object: Shared<Object>,
         name: ArrayKey,
         value: Value,
-    ) -> Result<Option<SelectedSetter>, NativeError> {
+    ) -> Result<SelectedWrite, NativeError> {
         let object = crate::lazy_objects::resolved_lazy_instance(object);
         let class = self
             .classes
@@ -43,7 +52,7 @@ impl Vm {
                 &display,
                 NativePropertyMutation::Assign(assigned),
             )? {
-                return Ok(None);
+                return Ok(SelectedWrite::Written(converted));
             }
         }
         let (stored, slot) = self.property_slot(&object, &display);
@@ -55,7 +64,7 @@ impl Vm {
             && let crate::classes::property_hooks::HookWrite::Setter(setter) =
                 self.declared_hook_write(&object, property, hooks)?
         {
-            return Ok(Some(SelectedSetter {
+            return Ok(SelectedWrite::Setter(SelectedSetter {
                 function: setter,
                 object,
                 argument: value,
@@ -70,7 +79,7 @@ impl Vm {
         {
             self.invoke_property_hook(class, object, PropertyHook::Set, name, method, Some(value))
                 .await?;
-            return Ok(None);
+            return Ok(SelectedWrite::Written(None));
         }
         let key = match slot {
             Some(key) => key,
@@ -80,7 +89,7 @@ impl Vm {
         keys.push(PathKey::Property(key));
         self.write_detached_place(Value::Object(object), &keys, value, Mutation::Assign)
             .await
-            .map(|_| None)
+            .map(SelectedWrite::Written)
     }
 
     pub(crate) async fn write_detached_place(
@@ -90,20 +99,16 @@ impl Vm {
         mut value: Value,
         mutation: Mutation,
     ) -> Result<Option<Value>, NativeError> {
-        let mut converted = None;
+        let given = own_type(&value);
         if mutation == Mutation::Assign
             && let Value::Object(object) = root.deref().clone()
             && let Some(PathKey::Property(key)) = keys.iter().next()
             && keys.iter().nth(1).is_none()
         {
-            let object_value = value.is_object();
             value = self.property_string(&object, key, value).await?;
-            if object_value && value.is_string() {
-                converted = Some(value.clone());
-            }
         }
         if self.validate_property_mutation(root.deref().clone(), keys, &mut value, mutation)? {
-            return Ok(converted);
+            return Ok(converted(given, &value));
         }
         if mutation == Mutation::Assign {
             value = self.check_path_reference_assignment(&root, keys, value)?;
@@ -119,6 +124,7 @@ impl Vm {
                 "Cannot unset offset in a non-array variable",
             ));
         }
+        let converted = converted(given, &value);
         let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(self);
         crate::path_update::update(
             &mut root,
