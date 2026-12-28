@@ -101,7 +101,10 @@ impl Lower<'_> {
 
     fn require(&mut self, r: Reg, expected: u64) -> Value {
         let v = self.get(r);
-        let ok = self.b.ins().icmp_imm(IntCC::Equal, v.tag, expected as i64);
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, v.tag, expected as i64);
         self.guard(ok);
         v.bits
     }
@@ -145,10 +148,10 @@ impl Lower<'_> {
                 BitwiseOr => self.b.ins().bor(a, b),
                 BitwiseXor => self.b.ins().bxor(a, b),
                 Modulo => {
-                    let ok = self.b.ins().icmp_imm(IntCC::NotEqual, b, 0);
+                    let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, b, 0);
                     self.guard(ok);
                     // Avoid the hardware MIN / -1 trap on every backend.
-                    let ok = self.b.ins().icmp_imm(IntCC::NotEqual, b, -1);
+                    let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, b, -1);
                     self.guard(ok);
                     self.b.ins().srem(a, b)
                 }
@@ -158,7 +161,7 @@ impl Lower<'_> {
                         Subtract => self.b.ins().ssub_overflow(a, b),
                         _ => self.b.ins().smul_overflow(a, b),
                     };
-                    let ok = self.b.ins().icmp_imm(IntCC::Equal, overflow, 0);
+                    let ok = self.b.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
                     self.guard(ok);
                     v
                 }
@@ -196,7 +199,7 @@ impl Lower<'_> {
         let old = self.require(local, INT);
         let step = self.int(delta);
         let (new, overflow) = self.b.ins().sadd_overflow(old, step);
-        let ok = self.b.ins().icmp_imm(IntCC::Equal, overflow, 0);
+        let ok = self.b.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
         self.guard(ok);
         self.set(local, INT, new);
         (old, new)
@@ -218,7 +221,7 @@ impl Lower<'_> {
         let to = target.index();
         if to <= self.ip {
             let remaining = self.b.use_var(self.budget);
-            let remaining = self.b.ins().iadd_imm(remaining, -1);
+            let remaining = self.b.ins().iadd_imm_s(remaining, -1);
             self.b.def_var(self.budget, remaining);
             let resume = self.int(to as i64);
             let more = self.b.create_block();
@@ -302,15 +305,15 @@ pub(super) fn emit(
                 let remaining = l.b.use_var(l.budget);
                 let fits =
                     l.b.ins()
-                        .icmp_imm(IntCC::UnsignedGreaterThan, remaining, depth);
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, depth);
                 l.guard(fits);
                 let arg = l.require(args, INT);
                 let call = l.b.ins().call(calls[call_index], &[arg]);
                 call_index += 1;
                 let [value, overflow] = *l.b.inst_results(call).first_chunk::<2>()?;
-                let ok = l.b.ins().icmp_imm(IntCC::Equal, overflow, 0);
+                let ok = l.b.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
                 l.guard(ok);
-                let remaining = l.b.ins().iadd_imm(remaining, -depth);
+                let remaining = l.b.ins().iadd_imm_s(remaining, -depth);
                 l.b.def_var(l.budget, remaining);
                 if !by_copy {
                     l.literal(args, UNDEF, 0)
@@ -324,7 +327,7 @@ pub(super) fn emit(
                 let reg = l.int(base.0.into());
                 let call = l.b.ins().call(l.helper, &[l.slots, reg, key]);
                 let value = l.b.inst_results(call)[0];
-                let ok = l.b.ins().icmp_imm(IntCC::NotEqual, value, i64::MIN);
+                let ok = l.b.ins().icmp_imm_s(IntCC::NotEqual, value, i64::MIN);
                 l.guard(ok);
                 l.set(dst, INT, value);
             }
@@ -338,11 +341,11 @@ pub(super) fn emit(
             | I::Assign { local: dst, src }
             | I::AssignTake { local: dst, src } => {
                 let v = l.get(src);
-                let defined = l.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, v.tag, 0);
+                let defined = l.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, v.tag, 0);
                 l.guard(defined);
                 let scalar =
                     l.b.ins()
-                        .icmp_imm(IntCC::UnsignedLessThanOrEqual, v.tag, FLOAT as i64);
+                        .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, v.tag, FLOAT as i64);
                 l.guard(scalar);
                 l.put(dst, v, l.hints[src.index()]);
                 if matches!(op, I::AssignTake { .. }) {
@@ -384,15 +387,17 @@ pub(super) fn emit(
             I::Jump { target } => branch = Some((None, target)),
             I::JumpIf { condition, target } | I::JumpIfNot { condition, target } => {
                 let v = l.get(condition);
-                let tag = l.b.ins().iadd_imm(v.tag, -1);
-                let ok = l.b.ins().icmp_imm(IntCC::UnsignedLessThan, tag, INT as i64);
+                let tag = l.b.ins().iadd_imm_s(v.tag, -1);
+                let ok =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::UnsignedLessThan, tag, INT as i64);
                 l.guard(ok);
                 let cc = if matches!(op, I::JumpIf { .. }) {
                     IntCC::NotEqual
                 } else {
                     IntCC::Equal
                 };
-                branch = Some((Some(l.b.ins().icmp_imm(cc, v.bits, 0)), target));
+                branch = Some((Some(l.b.ins().icmp_imm_s(cc, v.bits, 0)), target));
             }
             I::JumpIfNull {
                 value,
@@ -407,10 +412,10 @@ pub(super) fn emit(
                 let tag = l.get(value).tag;
                 let ok =
                     l.b.ins()
-                        .icmp_imm(IntCC::UnsignedLessThanOrEqual, tag, FLOAT as i64);
+                        .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, tag, FLOAT as i64);
                 l.guard(ok);
                 if !quiet {
-                    let ok = l.b.ins().icmp_imm(IntCC::NotEqual, tag, 0);
+                    let ok = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, 0);
                     l.guard(ok)
                 }
                 let cc = if matches!(op, I::JumpIfNull { .. }) {
@@ -418,7 +423,7 @@ pub(super) fn emit(
                 } else {
                     IntCC::UnsignedGreaterThan
                 };
-                branch = Some((Some(l.b.ins().icmp_imm(cc, tag, NULL as i64)), target));
+                branch = Some((Some(l.b.ins().icmp_imm_s(cc, tag, NULL as i64)), target));
             }
             I::BinaryBranch {
                 op: cmp,
@@ -456,7 +461,7 @@ pub(super) fn emit(
                     return None;
                 };
                 let when = matches!(op, I::BinaryBranchIf { .. } | I::BinaryIntBranchIf { .. });
-                let c = l.b.ins().icmp_imm(IntCC::Equal, v, i64::from(when));
+                let c = l.b.ins().icmp_imm_s(IntCC::Equal, v, i64::from(when));
                 branch = Some((Some(c), target));
             }
             _ => return None,
@@ -478,7 +483,7 @@ pub(super) fn emit(
         l.b.ins().store(MemFlagsData::new(), v.bits, ptr, at.bits);
     }
     let remaining = l.b.use_var(budget);
-    let high = l.b.ins().ishl_imm(remaining, 32);
+    let high = l.b.ins().ishl_imm_s(remaining, 32);
     let result = l.b.ins().bor(high, ip);
     l.b.ins().return_(&[result]);
     l.b.seal_all_blocks();

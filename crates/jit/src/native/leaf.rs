@@ -32,7 +32,7 @@ pub(super) fn define(module: &mut JITModule, leaf: Leaf, bytes: &mut usize) -> O
             let callee = module.declare_func_in_func(next, b.func);
             b.ins().return_call(callee, &[arg]);
         } else {
-            let rhs = b.ins().iconst(I64, leaf.rhs.into());
+            let rhs = b.ins().iconst(I64, i64::from(leaf.rhs));
             let (value, overflow) = match leaf.op {
                 BinaryOp::Add => b.ins().sadd_overflow(arg, rhs),
                 BinaryOp::Subtract => b.ins().ssub_overflow(arg, rhs),
