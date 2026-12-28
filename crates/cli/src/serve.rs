@@ -300,17 +300,22 @@ pub(crate) fn serve(options: ServeOptions, embedded: crate::Embedded<'_>) -> Exi
             }
         )
     } else if options.preload || settings.preload {
-        match runtime.preload_composer(&project) {
+        let (source, result) = if project.join("vendor/composer").is_dir() {
+            ("Composer", runtime.preload_composer(&project))
+        } else {
+            ("PHP", runtime.preload_tree(site.document_root()))
+        };
+        match result {
             Ok(summary) => {
                 format!(
-                    ", preloaded {} Composer files in {} ms ({} skipped)",
+                    ", preloaded {} {source} files in {} ms ({} skipped)",
                     summary.compiled,
                     summary.elapsed.as_millis(),
                     summary.skipped
                 )
             }
             Err(error) => {
-                eprintln!("Cannot preload Composer files: {error}");
+                eprintln!("Cannot preload {source} files: {error}");
                 return ExitCode::FAILURE;
             }
         }

@@ -4,7 +4,7 @@
 use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,6 +16,7 @@ use phera_extension_api::LocalFuture;
 use phera_vm::{
     CodeLoadError, CodeLoader, IncludeCachePolicy, IncludeLoad, IncludeLookup, RelativeInclude,
 };
+use tokio::sync::Notify;
 
 use crate::RuntimeError;
 use crate::cache::{CodeCache, Validation, include_error};
@@ -26,6 +27,7 @@ pub(crate) struct WorkerCodeCache {
     shared: CodeCache,
     absolute: RefCell<HashMap<OsString, ResolvedFile>>,
     relative: RefCell<HashMap<RelativeInclude, ResolvedFile>>,
+    resolving: RefCell<HashMap<OsString, Rc<Notify>>>,
 }
 
 pub(crate) struct RequestCodeCache {
@@ -45,6 +47,7 @@ impl WorkerCodeCache {
             shared,
             absolute: RefCell::default(),
             relative: RefCell::default(),
+            resolving: RefCell::default(),
         }
     }
 }
@@ -66,10 +69,43 @@ impl RequestCodeCache {
         if let Some(unit) = self.cached_include(&lookup, policy) {
             return Ok(unit);
         }
+        self.resolve(lookup, policy).await
+    }
+
+    /// Requests reaching the same expired absolute spelling can use the
+    /// first successful validation. Always recheck the waiting request's
+    /// own interval. Relative search paths and forced rechecks stay independent.
+    async fn resolve(
+        &self,
+        lookup: IncludeLookup<'_>,
+        policy: IncludeCachePolicy,
+    ) -> Result<Arc<CompiledUnit>, RuntimeError> {
+        let _guard = if let IncludeLookup::Absolute(path) = &lookup
+            && policy.validate_timestamps
+            && !policy.revalidate_path
+            && !policy.revalidate_freq.is_zero()
+        {
+            loop {
+                let pending = self.worker.resolving.borrow().get(*path).cloned();
+                let Some(pending) = pending else {
+                    self.worker
+                        .resolving
+                        .borrow_mut()
+                        .insert(path.to_os_string(), Rc::new(Notify::new()));
+                    break Some(Resolving(&self.worker, path));
+                };
+                pending.notified().await;
+                if let Some(unit) = self.cached_include(&lookup, policy) {
+                    return Ok(unit);
+                }
+            }
+        } else {
+            None
+        };
         let unit = self
             .worker
             .shared
-            .compile_candidates(vec![script.to_path_buf()], validation(policy))
+            .compile_candidates(lookup.candidates(), validation(policy))
             .await?;
         self.remember_include(lookup, &unit, policy);
         Ok(unit)
@@ -139,6 +175,17 @@ impl RequestCodeCache {
     }
 }
 
+/// A cancelled or failed lookup must release its waiters as well.
+struct Resolving<'a>(&'a WorkerCodeCache, &'a OsStr);
+
+impl Drop for Resolving<'_> {
+    fn drop(&mut self) {
+        if let Some(pending) = self.0.resolving.borrow_mut().remove(self.1) {
+            pending.notify_waiters();
+        }
+    }
+}
+
 impl CodeLoader for RequestCodeCache {
     fn wraps_include(&self, context: &mut dyn phera_extension_api::Context, path: &[u8]) -> bool {
         phera_ext_streams::wraps_include(context, path)
@@ -187,14 +234,7 @@ impl CodeLoader for RequestCodeCache {
             return IncludeLoad::Cached(unit);
         }
         IncludeLoad::Pending(Box::pin(async move {
-            let unit = self
-                .worker
-                .shared
-                .compile_candidates(lookup.candidates(), validation(policy))
-                .await
-                .map_err(include_error)?;
-            self.remember_include(lookup, &unit, policy);
-            Ok(unit)
+            self.resolve(lookup, policy).await.map_err(include_error)
         }))
     }
 }
@@ -219,5 +259,44 @@ fn validation(policy: IncludeCachePolicy) -> Validation {
         Validation::Timestamps
     } else {
         Validation::Frozen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_the_first_lookup_releases_waiters_and_an_edit_is_rechecked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.php");
+        std::fs::write(&path, "<?php return 1;").unwrap();
+        let worker = Rc::new(WorkerCodeCache::new(crate::Runtime::new().web_cache));
+        let policy = IncludeCachePolicy::default();
+        let next = RequestCodeCache::new(worker.clone());
+        worker
+            .resolving
+            .borrow_mut()
+            .insert(path.as_os_str().to_owned(), Rc::new(Notify::new()));
+        let pending = Resolving(&worker, path.as_os_str());
+        let mut waiting = Box::pin(next.entry(&path, policy));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        drop(pending);
+        let loaded = waiting.await.unwrap();
+        assert!(worker.resolving.borrow().is_empty());
+        assert!(Arc::ptr_eq(
+            &loaded,
+            &next.entry(&path, policy).await.unwrap()
+        ));
+        std::fs::write(&path, "<?php return 222;").unwrap();
+        let now = IncludeCachePolicy {
+            revalidate_freq: std::time::Duration::ZERO,
+            ..policy
+        };
+        let after = RequestCodeCache::new(worker);
+        assert!(!Arc::ptr_eq(
+            &loaded,
+            &after.entry(&path, now).await.unwrap()
+        ));
     }
 }
