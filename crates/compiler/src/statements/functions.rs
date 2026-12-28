@@ -113,7 +113,9 @@ impl<'ast> Compiler<'ast> {
         builder.compile_parameter_defaults(declaration.parameters, line)?;
         // self:: in a parameter default is resolved when the argument is omitted.
         // In the method body, PHP can already fold earlier class constants.
-        if is_closure || declaration.name.contains("::") {
+        // Closure names can contain the enclosing method's "::", but bindTo
+        // can still replace the scope used to resolve self:: in the closure.
+        if !is_closure && declaration.name.contains("::") {
             builder.literal_members.clone_from(&self.literal_members);
         }
         if declaration.is_generator {

@@ -411,7 +411,7 @@ impl Vm {
                     key,
                     src: value,
                 } => {
-                    let key = ArrayKey::from_value(&slot(slots, key))?;
+                    let key = ArrayKey::from_value_diag(&slot(slots, key), diagnostics)?;
                     let value = slot(slots, value);
                     let Some(Some(Value::Array(array))) = slots.slot_mut_at(array.index()) else {
                         return Err(internal_error!("initializer array"));

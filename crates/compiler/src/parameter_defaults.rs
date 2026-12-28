@@ -19,43 +19,67 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Return an upper bound on the number of integer keys a spread of
+    /// this array appends. Duplicate keys can only reduce that number.
     fn fold_unpack_array(
         &self,
         items: &[phera_ast::ArrayItem],
         line: usize,
         depth: usize,
-    ) -> Result<bool, CompileError> {
+    ) -> Result<Option<u32>, CompileError> {
         // Same bound as constant_array. Deeper expressions keep runtime checks.
         if depth == 256 {
-            return Ok(false);
+            return Ok(None);
         }
+        let mut keys = LiteralKeys::default();
         let mut literal = true;
         let mut invalid = None;
         for item in items {
-            literal &= !item.by_reference
-                && item.key.as_ref().is_none_or(|key| {
-                    matches!(key.kind, ExpressionKind::Literal(_)) || constant(key).is_some()
-                });
+            // PHP checks *all* child expressions before building the array.
+            // Nested literals can therefore fail even after an unknown sibling.
             let value = crate::expressions::operand_order::chosen_arm(&item.value);
-            if let ExpressionKind::Array(nested) = &value.kind {
-                literal &= self.fold_unpack_array(nested, line, depth + 1)?;
-            } else if literal {
-                match self.literal_kind(value) {
-                    None => literal = false,
-                    Some(kind) if item.spread && kind != "array" && invalid.is_none() => {
-                        invalid = Some(kind);
-                    }
-                    _ => {}
+            let (kind, numeric) = if let ExpressionKind::Array(nested) = &value.kind {
+                let count = self.fold_unpack_array(nested, line, depth + 1)?;
+                (count.map(|_| "array"), count.unwrap_or_default())
+            } else {
+                // For self:: arrays we know the kind but not the key count.
+                (self.literal_kind(value), u32::MAX)
+            };
+            let Some(kind) = kind.filter(|_| !item.by_reference) else {
+                literal = false;
+                continue;
+            };
+            if !literal {
+                continue;
+            }
+            if let Some(key) = &item.key {
+                let Some(key) = crate::expressions::match_constants::match_constant(key) else {
+                    literal = false;
+                    continue;
+                };
+                // A later key must be constant, but its conversion cannot
+                // suppress an earlier invalid spread.
+                if invalid.is_none() {
+                    literal = keys.insert(&key);
+                }
+            } else if invalid.is_none() {
+                if item.spread && kind != "array" {
+                    invalid = Some(kind);
+                } else {
+                    literal = keys.append(if item.spread { numeric } else { 1 });
                 }
             }
         }
-        if literal && let Some(kind) = invalid {
+        if !literal {
+            return Ok(None);
+        }
+        if let Some(kind) = invalid {
             return Err(self.error(
                 format!("Only arrays and Traversables can be unpacked, {kind} given"),
                 line,
             ));
         }
-        Ok(literal)
+        Ok(Some(keys.numeric))
     }
 
     /// Keep a type name only, without retaining initializer values or IR.
@@ -68,13 +92,20 @@ impl Compiler<'_> {
     ) -> Result<(), CompileError> {
         let value = crate::expressions::operand_order::chosen_arm(expression);
         let kind = if let ExpressionKind::Array(items) = &value.kind {
-            self.fold_unpack_array(items, line, 0)?.then_some("array")
+            self.fold_unpack_array(items, line, 0)?.map(|_| "array")
         } else {
             self.literal_kind(value)
         };
         if let Some(mut kind) = kind {
-            if kind == "int" && ty == Some("float") {
-                kind = "float";
+            if kind == "int"
+                && let Some(ty) = ty
+            {
+                // Strict declarations still widen integers to float, except
+                // when the union itself accepts the integer unchanged.
+                let mut members = ty.trim_start_matches('?').split('|');
+                if members.clone().any(|t| t == "float") && !members.any(|t| t == "int") {
+                    kind = "float";
+                }
             }
             let members = self.literal_members.get_or_insert_with(Default::default);
             std::rc::Rc::make_mut(members).insert(name.to_owned(), kind);
@@ -172,6 +203,36 @@ impl Compiler<'_> {
             ),
             line,
         ))
+    }
+}
+
+/// A diagnostic or an occupied next index makes PHP defer the entire
+/// array. Track just the numeric bounds, without constructing its values.
+#[derive(Default)]
+struct LiteralKeys {
+    numeric: u32,
+    // One past i64::MAX denotes an occupied final index.
+    next: i128,
+}
+
+impl LiteralKeys {
+    fn insert(&mut self, value: &phera_value::Value) -> bool {
+        use phera_value::{ArrayKey, CollectDiagnostics};
+        let mut diagnostics = CollectDiagnostics::default();
+        let Ok(key) = ArrayKey::from_value_diag(value, &mut diagnostics) else {
+            return false;
+        };
+        if let ArrayKey::Int(index) = key {
+            self.next = self.next.max(i128::from(index) + 1);
+            self.numeric = self.numeric.saturating_add(1);
+        }
+        diagnostics.entries.is_empty()
+    }
+
+    fn append(&mut self, count: u32) -> bool {
+        self.next += i128::from(count);
+        self.numeric = self.numeric.saturating_add(count);
+        self.next <= i128::from(i64::MAX) + 1
     }
 }
 

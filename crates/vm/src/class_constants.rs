@@ -7,6 +7,7 @@ use crate::{
         class::{ClassOrigin, ConstantInitializer},
         shared_values::{Evaluated, Sources, read_into},
     },
+    deferred_stores::DeferredStore,
     initializer_tasks::{CaseLookup, ConstantLookup, Continuation, InitializerTask, Progress},
 };
 use phera_bytecode::{ClassKind, Reg, TypeMask, Visibility};
@@ -173,6 +174,15 @@ impl Vm {
                         )));
                     }
                     ConstantState::Uninitialized => {}
+                }
+                // A containing initializer can read the same dependency twice
+                // before the instruction yields to a queued warning handler.
+                for store in &self.error_handlers.stores {
+                    if let DeferredStore::ClassConstant(pending, value) = store
+                        && pending == slot
+                    {
+                        return Ok(Progress::Done(Evaluated::of_request(value.clone())));
+                    }
                 }
                 if let Some((value, sources)) = kept {
                     // It stays this value, whatever is defined after this.
@@ -402,6 +412,17 @@ impl Vm {
         } else {
             Ok(value)
         };
+        if !self.error_handlers.pending.is_empty() {
+            // A throwing handler drops its deferred stores. Leave this slot
+            // retryable, and keep the result out of the shared cache too.
+            self.class_states
+                .set_constant(*slot, ConstantState::Uninitialized);
+            let value = result?;
+            self.error_handlers
+                .stores
+                .push(DeferredStore::ClassConstant(*slot, value.clone()));
+            return Ok(Evaluated::of_request(value));
+        }
         // A class that is still being linked may yet fail to be.
         let sources = sources.filter(|_| self.initializer_class.is_none());
         let state = match &result {
