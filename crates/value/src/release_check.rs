@@ -20,23 +20,27 @@
 //! met. Nothing is changed or copied on the way. What it cannot look into (the
 //! state of most built-in classes, a value borrowed elsewhere, very deep
 //! nesting) counts as running code: the interpreter then finds out.
+//!
+//! The question may not cost more than the release. Most values that go are
+//! objects that hold only scalars and strings, which one look at their slots
+//! tells. And the walk ends after [`VISITED`] values: for a large list, going
+//! to the interpreter costs less than looking at everything twice.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::hash::BuildHasherDefault;
 use std::rc::Rc;
 
 use smallvec::SmallVec;
 
-use crate::cycles::AddressHasher;
+use crate::array::is_inert;
 use crate::destruction::Destruction;
 use crate::object::Object;
 use crate::value::Value;
 
 /// How deep the walk goes: it recurses, and a release does not.
 const DEPTH: u32 = 64;
-/// How many shared values are found by looking through a short list.
-const LISTED: usize = 8;
+/// How many values it looks at, and how many of those can have other owners.
+const VISITED: usize = 256;
+const SHARED: usize = 32;
 
 impl Value {
     /// Whether giving up this owner would run PHP code (a destructor, a
@@ -44,7 +48,14 @@ impl Value {
     /// value that has another owner, or owns nothing.
     #[inline]
     pub fn release_runs_code(&self) -> bool {
-        owners(self) == 1 && walk(&[self])
+        owners(self) == 1 && last_release_runs_code(self)
+    }
+
+    /// Whether it has owners to count: anything but a scalar or a string. Only
+    /// these matter to [`releases_run_code`].
+    #[inline]
+    pub fn is_owned(&self) -> bool {
+        !is_inert(self)
     }
 }
 
@@ -53,23 +64,23 @@ impl Value {
 ///
 /// Usually none of them goes. The first that does has all its owners among
 /// `values`, so nothing goes when each has more owners than that.
-#[inline]
-pub fn releases_run_code<'a>(values: impl IntoIterator<Item = &'a Value>) -> bool {
-    let mut held = SmallVec::<[&Value; LISTED]>::new();
-    let mut fewest = usize::MAX;
-    for value in values {
-        let owners = owners(value);
-        if owners != usize::MAX {
-            fewest = fewest.min(owners);
-            held.push(value);
-        }
-    }
-    fewest <= held.len() && walk(&held)
+pub fn releases_run_code(values: &[&Value]) -> bool {
+    values.iter().any(|value| owners(value) <= values.len())
+        && !values.iter().all(|value| goes_quietly(value))
+        && walk(values)
+}
+
+#[inline(never)]
+fn last_release_runs_code(value: &Value) -> bool {
+    !goes_quietly(value) && walk(&[value])
 }
 
 #[inline(never)]
 fn walk(values: &[&Value]) -> bool {
-    let mut release = Release::default();
+    let mut release = Release {
+        shared: SmallVec::new(),
+        left: VISITED,
+    };
     values.iter().any(|value| release.runs_code(value, 0))
 }
 
@@ -85,32 +96,67 @@ fn owners(value: &Value) -> usize {
     }
 }
 
-/// The owners met so far of the values that have more than one.
-#[derive(Default)]
+/// Whether `value` runs no code and frees no other value that could, whoever
+/// else owns it: a scalar, a string, or an object of a PHP class without a
+/// destructor that holds only those.
+#[inline]
+fn goes_quietly(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => {
+            object.destruction() != Destruction::Due
+                && object
+                    .native
+                    .try_borrow()
+                    .is_ok_and(|native| native.is_none())
+                && object
+                    .properties
+                    .try_borrow()
+                    .is_ok_and(|properties| properties.holds_only_scalars())
+                && !object.has_attachments()
+        }
+        _ => is_inert(value),
+    }
+}
+
 struct Release {
-    listed: SmallVec<[(usize, usize); LISTED]>,
-    others: HashMap<usize, usize, BuildHasherDefault<AddressHasher>>,
+    /// The owners met so far of the values that have more than one.
+    shared: SmallVec<[(usize, usize); SHARED]>,
+    /// How many values it may still look at.
+    left: usize,
 }
 
 impl Release {
-    /// Whether the owner that is given up now is the last one of `owners`.
+    /// Whether the walk may look at `count` more values.
     #[inline]
-    fn is_last(&mut self, address: usize, owners: usize) -> bool {
-        owners == 1 || self.count_owner(address) == owners
+    fn may_visit(&mut self, count: usize) -> bool {
+        let left = self.left.checked_sub(count);
+        self.left = left.unwrap_or(0);
+        left.is_some()
     }
 
-    fn count_owner(&mut self, address: usize) -> usize {
-        let known = self.listed.iter().position(|&(known, _)| known == address);
-        let met = match known {
-            Some(at) => &mut self.listed[at].1,
-            None if self.listed.len() < LISTED => {
-                self.listed.push((address, 1));
-                return 1;
+    /// Whether the owner that is given up now is the last one of `owners`, as
+    /// far as is known.
+    #[inline]
+    fn is_last(&mut self, address: usize, owners: usize) -> bool {
+        owners == 1 || self.count_owner(address).is_none_or(|met| met == owners)
+    }
+
+    /// How many owners of a value it has met; `None` when it no longer counts.
+    fn count_owner(&mut self, address: usize) -> Option<usize> {
+        let known = self.shared.iter().position(|&(known, _)| known == address);
+        let at = match known {
+            Some(at) => at,
+            None if self.shared.len() == SHARED => {
+                self.left = 0;
+                return None;
             }
-            None => self.others.entry(address).or_default(),
+            None => {
+                self.shared.push((address, 0));
+                self.shared.len() - 1
+            }
         };
-        *met += 1;
-        *met
+        self.shared[at].1 += 1;
+        Some(self.shared[at].1)
     }
 
     fn runs_code(&mut self, value: &Value, depth: u32) -> bool {
@@ -118,10 +164,12 @@ impl Release {
             Value::Array(array) => {
                 self.is_last(Rc::as_ptr(array) as usize, Rc::strong_count(array))
                     && (depth >= DEPTH
+                        || !self.may_visit(array.len())
                         || array.values().any(|value| self.runs_code(value, depth + 1)))
             }
             Value::Object(object) => {
-                self.is_last(object.address(), Rc::strong_count(object))
+                !goes_quietly(value)
+                    && self.is_last(object.address(), Rc::strong_count(object))
                     && (depth >= DEPTH || self.object_runs_code(object, depth))
             }
             Value::Reference(cell) => {
@@ -148,8 +196,9 @@ impl Release {
     fn traced_runs_code(&mut self, value: &Value, depth: u32) -> bool {
         match value {
             Value::Object(object) => {
-                let (met, owners) = (self.count_owner(object.address()), Rc::strong_count(object));
-                (met == owners || met + 1 == owners)
+                let owners = Rc::strong_count(object);
+                let met = self.count_owner(object.address());
+                met.is_none_or(|met| met == owners || met + 1 == owners)
                     && (depth >= DEPTH || self.object_runs_code(object, depth))
             }
             _ => self.runs_code(value, depth),
@@ -157,7 +206,10 @@ impl Release {
     }
 
     fn object_runs_code(&mut self, object: &Object, depth: u32) -> bool {
-        if object.destruction() == Destruction::Due || object.has_attachments() {
+        if object.destruction() == Destruction::Due
+            || object.has_attachments()
+            || !self.may_visit(1)
+        {
             return true;
         }
         let (Ok(native), Ok(properties)) =
@@ -228,7 +280,7 @@ mod tests {
         let (first, second) = (Value::Object(object.clone()), Value::Object(object));
         assert!(!first.release_runs_code());
         assert!(!list([first.clone()]).release_runs_code());
-        assert!(releases_run_code([&first, &second]));
+        assert!(releases_run_code(&[&first, &second]));
         drop(first);
         assert!(second.release_runs_code());
     }
@@ -263,6 +315,45 @@ mod tests {
     }
 
     #[test]
+    fn a_large_release_is_left_to_the_interpreter() {
+        let ids = ObjectIds::new();
+        let kept = due(&ids);
+        let numbers = |count| list((0..count).map(Value::Int));
+        assert!(!numbers(200).release_runs_code());
+        assert!(numbers(1000).release_runs_code());
+        let mut chain = plain(&ids);
+        for _ in 0..40 {
+            let next = plain(&ids);
+            next.set(ArrayKey::str("next"), Value::Object(chain));
+            chain = next;
+        }
+        assert!(!Value::Object(chain.clone()).release_runs_code());
+        let wide = |count| {
+            let owner = || list([Value::Object(plain(&ids))]);
+            let rows: Vec<_> = (0..count).map(|_| owner()).collect();
+            (list(rows.iter().cloned()), rows)
+        };
+        let (few, _rows) = wide(20);
+        assert!(!few.release_runs_code());
+        let (many, _rows) = wide(40);
+        assert!(many.release_runs_code(), "it counts the owners of few");
+        drop(kept);
+    }
+
+    #[test]
+    fn an_object_with_only_scalars_goes_quietly() {
+        let ids = ObjectIds::new();
+        let kept = due(&ids);
+        let object = plain(&ids);
+        object.set(ArrayKey::str("name"), Value::from("text"));
+        assert!(!Value::Object(object.clone()).release_runs_code());
+        let all = list((0..100).map(|_| Value::Object(object.clone())));
+        drop(object);
+        assert!(!all.release_runs_code());
+        assert!(Value::Object(kept).release_runs_code());
+    }
+
+    #[test]
     fn plain_values_run_nothing_and_deep_ones_might() {
         let ids = ObjectIds::new();
         let kept = due(&ids);
@@ -287,6 +378,6 @@ mod tests {
         a.set(ArrayKey::str("other"), Value::Object(b.clone()));
         b.set(ArrayKey::str("other"), Value::Object(a.clone()));
         let (a, b) = (Value::Object(a), Value::Object(b));
-        assert!(!releases_run_code([&a, &b]));
+        assert!(!releases_run_code(&[&a, &b]));
     }
 }

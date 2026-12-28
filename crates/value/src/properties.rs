@@ -27,7 +27,7 @@
 
 use std::rc::Rc;
 
-use crate::array::{ArrayKey, PhpArray, push_owners};
+use crate::array::{ArrayKey, PhpArray, is_inert, push_owners};
 use crate::key_hashes::KeyHashes;
 use crate::value::Value;
 
@@ -998,14 +998,35 @@ impl Properties {
     /// that could hold more of them.
     #[inline]
     pub(crate) fn holds_no_owners(&self) -> bool {
-        let slots: &[Option<Value>] = match &self.slots {
+        self.others.is_none()
+            && self
+                .made_slots()
+                .is_some_and(|slots| !slots.iter().any(may_recurse_on_drop))
+    }
+
+    /// Whether every value is a scalar or a string. It does not look through
+    /// many properties that the class does not declare.
+    #[inline]
+    pub(crate) fn holds_only_scalars(&self) -> bool {
+        const MANY: usize = 32;
+        self.made_slots()
+            .is_some_and(|slots| slots.iter().flatten().all(is_inert))
+            && self
+                .others
+                .as_ref()
+                .is_none_or(|others| others.len() <= MANY && others.values().all(is_inert))
+    }
+
+    /// The declared slots, unless one still has to be made.
+    #[inline]
+    fn made_slots(&self) -> Option<&[Option<Value>]> {
+        Some(match &self.slots {
             PropertySlots::Empty => &[],
             PropertySlots::Inline { len, values } => &values[..usize::from(*len).min(INLINE_SLOTS)],
             PropertySlots::Heap(HeapSlots::Owned(slots)) => slots,
-            PropertySlots::Heap(HeapSlots::Deferred { .. }) => return false,
+            PropertySlots::Heap(HeapSlots::Deferred { .. }) => return None,
             PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => slots,
-        };
-        self.others.is_none() && !slots.iter().any(may_recurse_on_drop)
+        })
     }
 
     /// Moves every value out, for a release that must not recurse. They go

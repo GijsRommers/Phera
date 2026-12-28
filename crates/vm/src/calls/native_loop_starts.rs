@@ -285,8 +285,7 @@ impl Vm {
         }
         let sent = call.sent as usize;
         let window = &self.registers.values(call.base(), sent)[..];
-        let ends_in_php =
-            self.object_ids.has_due() && phera_value::releases_run_code(window.iter().flatten());
+        let ends_in_php = self.object_ids.has_due() && arguments_run_code(window);
         let Some(wanted) = LoopCall::of(builtin, window) else {
             return Ok(None);
         };
@@ -686,9 +685,9 @@ impl Machine<'_> {
     /// the VM does with the built-in in its trace.
     fn ends_in_php(&self, first: usize, count: usize) -> bool {
         self.ids.has_due()
-            && self.registers.with_arguments(first, count, |window| {
-                phera_value::releases_run_code(window.iter().flatten())
-            })
+            && self
+                .registers
+                .with_arguments(first, count, arguments_run_code)
     }
 
     /// The end of a call that needed no callback. `None`, with nothing
@@ -1014,4 +1013,10 @@ fn sorted_copy<'a>(
     }
     sorted.reset();
     Some(sorted)
+}
+
+/// Whether the release of a call's arguments would run PHP code.
+fn arguments_run_code(window: &[Option<Value>]) -> bool {
+    let held: smallvec::SmallVec<[&Value; 8]> = window.iter().flatten().collect();
+    phera_value::releases_run_code(&held)
 }
