@@ -29,13 +29,15 @@ pub(super) fn kept_parameters(
     static_calls: &[StaticCall],
     argument_registers: &[u8],
     parameters: usize,
-) -> u16 {
-    let mut kept = u16::from(u8::MAX) >> (8 - parameters.min(8));
+) -> u8 {
+    let mut kept = u8::MAX
+        .checked_shr(8 - parameters.min(8) as u32)
+        .unwrap_or(0);
     for &op in ops {
         if kept == 0 {
             break;
         }
-        kept &= !u16::from(changed_by(op, static_calls, argument_registers));
+        kept &= !changed_by(op, static_calls, argument_registers);
     }
     kept
 }
@@ -188,6 +190,14 @@ fn changed_by(op: FastOp, static_calls: &[StaticCall], argument_registers: &[u8]
     }
 }
 
+/// Whether a call that takes the arguments in `taken` out of their registers
+/// can lend `callee` argument `index`: never one after the eighth, for which
+/// [`Entered`] has no bit.
+#[inline(always)]
+pub(super) fn can_lend(callee: &FastFunction, taken: u16, index: usize) -> bool {
+    index < 8 && (callee.kept_params & !(taken as u8)) >> index & 1 != 0
+}
+
 /// Goes on with the arguments of a call of `callee`, from `index` on, for as
 /// long as each is a heap value to lend or a scalar that its parameter takes as
 /// it is. Answers the first that is neither, and the frame with its mark for
@@ -200,11 +210,10 @@ pub(super) fn lend(
     (first, mut index): (usize, usize),
     mut entered: Entered,
 ) -> (usize, Entered) {
-    let lendable = callee.kept_params & !taken;
     while let Some(&register) = arguments.get(index) {
         let from = register as usize;
         let tag = t[from];
-        if tag == TAG_HEAP && lendable >> (index & 15) & 1 != 0 {
+        if tag == TAG_HEAP && can_lend(callee, taken, index) {
             let Some(Some(value)) = heap.get(v[from] as usize) else {
                 break;
             };

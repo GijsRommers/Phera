@@ -93,7 +93,8 @@ impl Entered {
     /// caller's.
     #[inline(always)]
     pub(crate) fn borrowing(self, parameter: usize) -> Self {
-        Self(self.0 | (1 << Self::BORROWED) << (parameter & 7))
+        debug_assert!(parameter < 8, "only the first eight can be borrowed");
+        Self(self.0 | (1 << Self::BORROWED) << parameter)
     }
 
     /// One bit per parameter whose heap value is the caller's.

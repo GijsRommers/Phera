@@ -313,7 +313,7 @@ pub(crate) struct FastFunction {
     pub(crate) typed_params: u64,
     /// One bit per parameter, of the first eight, that keeps its argument for
     /// as long as the function runs: the call can lend it (`borrowed.rs`).
-    pub(crate) kept_params: u16,
+    pub(crate) kept_params: u8,
     pub(crate) param_masks: Arc<[TypeMask]>,
     pub(crate) return_mask: Option<TypeMask>,
     /// Per parameter, one bit for each tag of which it takes every value as

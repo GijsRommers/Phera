@@ -12,6 +12,7 @@ waits for the whole call, so its register keeps the value alive anyway.
 - Lowering finds the parameters, of the first eight, that no op of the function
   writes, empties or changes in place (`fast_tier/borrowed.rs`). The list of ops
   there has no default: a new op has to say what it does.
+- A frame has eight bits for it, so an argument after the eighth is never lent.
 - The call puts the number of the caller's heap slot in the callee's register
   and marks it in the frame's `Entered`. The slot of `$this` was shared in this
   way already.

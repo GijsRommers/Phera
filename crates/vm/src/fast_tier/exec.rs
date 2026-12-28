@@ -1553,7 +1553,9 @@ fn arr_unset_int_helper<const DUE: bool>(
 struct Call<'a> {
     callee: &'a FastFunction,
     arguments: &'a [u8],
-    /// One bit per argument that leaves its register.
+    /// One bit per argument that leaves its register. A call with more than
+    /// [`MAX_ARGUMENTS`] takes all of them or none, so that bit
+    /// `index % MAX_ARGUMENTS` speaks for every argument.
     taken: u16,
     /// The register to empty when the callee owns its `$this`.
     receiver: u16,
@@ -5420,7 +5422,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         if !scalars {
             // Heap values that the callee only reads stay the caller's.
             if t[call.arguments[index] as usize] == TAG_HEAP
-                && (call.callee.kept_params & !call.taken) >> (index & 15) & 1 != 0
+                && borrowed::can_lend(call.callee, call.taken, index)
             {
                 let arguments = (call.arguments, call.taken);
                 let scope = (code, &*classes, call.callee);

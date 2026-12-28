@@ -27,8 +27,8 @@ use crate::fast_tier::stack::{
     Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags, WINDOW,
 };
 use crate::fast_tier::{
-    FastEntry, FastFunction, FastOp, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL,
-    TAG_UNINIT,
+    FastEntry, FastFunction, FastOp, MAX_ARGUMENTS, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP,
+    TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 use crate::function_facts::FunctionLeaf;
 use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
@@ -1380,7 +1380,7 @@ pub(crate) fn pass_arguments<const DUE: bool>(
     for (index, &register) in arguments.iter().enumerate().skip(done) {
         let from = register as usize;
         let slots = (&mut *heap, &mut *free_heap);
-        let taken = taken >> index & 1 != 0;
+        let taken = taken >> (index % MAX_ARGUMENTS) & 1 != 0;
         let (tag, bit) = prepare_arg_fast(params, index, (t[from], v[from]), taken, slots)?;
         t[first + index] = tag;
         v[first + index] = bit;
