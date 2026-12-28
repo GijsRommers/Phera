@@ -335,6 +335,21 @@ fn unpacking_copies_what_a_merge_of_two_arrays_may_share() {
 }
 
 #[test]
+fn a_merge_stops_where_its_arrays_first_end() {
+    let map = Rc::new(PhpArray::from_iter([(ks("x"), vi(1))]));
+    let list = Rc::new(PhpArray::from_values([vi(3)], 1));
+    let inputs = [Some(&map), None, Some(&list)];
+    let arrays = inputs.iter().map_while(|array| *array);
+    for joined in [
+        PhpArray::merged(arrays.clone()),
+        PhpArray::unpacked(arrays).unwrap(),
+    ] {
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined.get(&ks("x")), Some(&vi(1)));
+    }
+}
+
+#[test]
 fn small_maps_merge_by_key_in_first_place() {
     // Both sides of the largest map without an index.
     for size in 2..12 {

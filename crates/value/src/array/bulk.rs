@@ -354,10 +354,13 @@ impl PhpArray {
     /// keys has no duplicates of its own. Copy that entire prefix directly
     /// into the final entries before building the index for later inputs.
     fn merged_map<'a>(
-        mut arrays: impl Iterator<Item = &'a Rc<Self>>,
+        arrays: impl Iterator<Item = &'a Rc<Self>>,
         total: usize,
         distinct: usize,
     ) -> Option<Self> {
+        // The first loop can meet the end of the arrays, and the second asks
+        // for more. Not every iterator, `map_while` for one, stays ended.
+        let mut arrays = arrays.fuse();
         let mut entries = if total <= SCAN_LIMIT {
             super::recycle::entries(total)
         } else {

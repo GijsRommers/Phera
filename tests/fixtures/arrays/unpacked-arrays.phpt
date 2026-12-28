@@ -55,7 +55,34 @@ function others(): void {
     $l = [1, 2]; show('merge', [array_merge($l, []), array_merge($a, $l), array_merge($l, $a, $l), array_merge(...[$a, ['x' => 9]])]);
 }
 
-foreach (['references', 'keys', 'pointer', 'errors', 'destructors', 'others'] as $test) { for ($i = 0; $i < 2; $i++) $test(); }
+// Every array and iterator before, between and after every other: the same as
+// adding their elements one at a time.
+function mixtures(): void {
+    $kinds = [
+        'list' => fn () => [3], 'map' => fn () => ['x' => 1, 'y' => 2], 'both' => fn () => [5 => 'five', 'x' => 6], 'empty' => fn () => [],
+        'iterator' => fn () => new ArrayIterator(['x' => 7, 8]), 'empty iterator' => fn () => new ArrayIterator([]),
+        'generator' => fn () => (function () { yield 'y' => 9; yield 10; })(), 'empty generator' => fn () => (function () { yield from []; })(),
+    ];
+    $a = ['x' => 1]; $c = [3];
+    foreach (['iterator', 'empty iterator', 'generator', 'empty generator'] as $kind) {
+        show("map, $kind, list", [...$a, ...$kinds[$kind](), ...$c]);
+        show("list, $kind, map", [...$c, ...$kinds[$kind](), ...$a]);
+    }
+    $count = 0;
+    foreach ($kinds as $n1 => $first) foreach ($kinds as $n2 => $second) foreach ($kinds as $n3 => $third) foreach ($kinds as $n4 => $fourth) {
+        $want = [];
+        foreach ([$first, $second, $third, $fourth] as $make) foreach ($make() as $key => $value) { if (is_int($key)) $want[] = $value; else $want[$key] = $value; }
+        $p = $first(); $q = $second(); $r = $third(); $s = $fourth();
+        $got = [...$p, ...$q, ...$r, ...$s];
+        $p = $first(); $q = $second(); $r = $third(); $s = $fourth();
+        $onto = ['i' => 0, ...$p, ...$q, ...$r, ...$s];
+        if ($got !== $want || $onto !== ['i' => 0] + $want) show("$n1, $n2, $n3, $n4", [$want, $got, $onto]);
+        $count++;
+    }
+    show('mixtures', $count);
+}
+
+foreach (['references', 'keys', 'pointer', 'errors', 'destructors', 'others', 'mixtures'] as $test) { for ($i = 0; $i < 2; $i++) $test(); }
 --EXPECT--
 only reference, list: [[1],[5]]
 only reference, map: [{"k":1},{"k":5}]
@@ -123,3 +150,21 @@ merge: [[1,2],{"x":1,"y":{"x":1},"0":1,"1":2},{"0":1,"1":2,"x":1,"y":{"x":1},"2"
 traversable: {"0":1,"q":5,"1":2,"2":4}
 itself: {"x":1,"y":{"x":1}}
 merge: [[1,2],{"x":1,"y":{"x":1},"0":1,"1":2},{"0":1,"1":2,"x":1,"y":{"x":1},"2":1,"3":2},{"x":9,"y":{"x":1}}]
+map, iterator, list: {"x":7,"0":8,"1":3}
+list, iterator, map: {"0":3,"x":1,"1":8}
+map, empty iterator, list: {"x":1,"0":3}
+list, empty iterator, map: {"0":3,"x":1}
+map, generator, list: {"x":1,"y":9,"0":10,"1":3}
+list, generator, map: {"0":3,"y":9,"1":10,"x":1}
+map, empty generator, list: {"x":1,"0":3}
+list, empty generator, map: {"0":3,"x":1}
+mixtures: 4096
+map, iterator, list: {"x":7,"0":8,"1":3}
+list, iterator, map: {"0":3,"x":1,"1":8}
+map, empty iterator, list: {"x":1,"0":3}
+list, empty iterator, map: {"0":3,"x":1}
+map, generator, list: {"x":1,"y":9,"0":10,"1":3}
+list, generator, map: {"0":3,"y":9,"1":10,"x":1}
+map, empty generator, list: {"x":1,"0":3}
+list, empty generator, map: {"0":3,"x":1}
+mixtures: 4096
