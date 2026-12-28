@@ -2,6 +2,9 @@
 //! A decline leaves the receiver and arguments in place for
 //! normal frame entry, including coercions, diagnostics and exception traces.
 
+mod property_argument;
+mod returned_list;
+
 use super::execution_loop::Machine;
 use super::method_steps::MethodStep;
 use crate::classes::Class;
@@ -168,6 +171,18 @@ impl Expr {
     ) -> Option<Expr> {
         let facts = table.facts(function);
         let code = facts.instructions.as_ref();
+        if site.arguments == 0
+            && facts.parameters == 0
+            && matches!(code.first(), Some(I::NewArray { .. }))
+        {
+            return returned_list::resolve(table, classes, function, class);
+        }
+        if site.arguments == 0
+            && facts.parameters == 0
+            && let Some(expr) = property_argument::resolve(table, classes, function, class)
+        {
+            return Some(expr);
+        }
         if matches!(code.first(), Some(I::BuiltinUnary { .. }))
             && site.arguments == 1
             && plain_signature(table, function)
@@ -364,6 +379,9 @@ impl Machine<'_> {
             crate::builtin_calls::builtin_value(op, value)
         };
         match expression {
+            Expr::List(sources) => {
+                returned_list::read(object, &self.code.cache(function).constants, sources)
+            }
             Expr::Constant(key) => {
                 let called = self.classes.borrow_for_object(object)?;
                 let value = self.read_linked_constant(facts.class(), called, key)?;
@@ -391,6 +409,11 @@ impl Machine<'_> {
             }
             Expr::Forward { target, plan } => {
                 let value = match plan {
+                    ForwardedMethod::Apply(slot) => {
+                        let value = self.apply_to_property(object, function, target, slot)?;
+                        self.code.record_hot_if_enabled(target);
+                        return Some(value);
+                    }
                     ForwardedMethod::Write(write) => {
                         // Both methods return null. No check may decline after the store.
                         let result = self.write_integer(object, write, base, site, arguments)?;
