@@ -150,7 +150,8 @@ pub(super) fn resume(
             };
             source.consume_in_place(code, &caller, &mut slots, value, key, work)
         })?;
-    source.first_yield = false;
+    // Only the generator being advanced loses its right to rewind. A
+    // delegate keeps the state it had before the outer generator used it.
     root.first_yield = false;
     Some(next)
 }

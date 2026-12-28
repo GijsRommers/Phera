@@ -927,7 +927,8 @@ impl Machine<'_> {
         let _ = state(&root, |root| root.leaf = Some(Rc::downgrade(&child)));
         let ip = state(&child, |generator| {
             generator.delegated_by(&resumed.generator);
-            generator.first_yield = true;
+            // Starting a fresh child through yield from does not count
+            // as rewinding the child itself.
             generator.state = State::Running;
             self.stacks().resume(&mut generator.activation);
             generator.activation.frame.ip()
