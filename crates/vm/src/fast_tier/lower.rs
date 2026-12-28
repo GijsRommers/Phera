@@ -396,6 +396,60 @@ pub(super) fn written(insts: &[I], range: std::ops::Range<usize>, reg: Reg) -> b
         .any(|&inst| inst_overwrites_reg(inst, reg))
 }
 
+/// Whether `reg`, which the instruction at `at` empties, can hold nothing but
+/// `$this`, put there for a path that starts at it:
+///
+/// ```php
+/// $this->total += $other->total;  // IncDecProp, FetchProp, ... of $this,
+///                                 // then a Clear of the path's register
+/// ```
+///
+/// Tier 2 reads `$this` where it is and leaves the register empty. When the
+/// interpreter ran the path, the frame has one more handle on its own `$this`
+/// until it ends, which PHP code cannot tell. So there is nothing to empty.
+///
+/// Known from the instructions before `at` that always run right before it,
+/// back to the one with the path.
+fn only_held_this(function: &Function, is_target: &[bool], at: usize, reg: Reg) -> bool {
+    if reg.index() < function.locals.len() {
+        return false;
+    }
+    let mut at = at;
+    while at > 0 && !is_target[at] {
+        at -= 1;
+        let inst = function.instructions[at];
+        if inst_overwrites_reg(inst, reg) {
+            return false;
+        }
+        let path = match inst {
+            I::Fetch { path, .. }
+            | I::FetchProp { path, .. }
+            | I::AssignProp { path, .. }
+            | I::IncDecProp { path, .. }
+            | I::AssignPath { path, .. } => path,
+            I::LoadInt { .. }
+            | I::LoadBool { .. }
+            | I::LoadNull { .. }
+            | I::LoadConst { .. }
+            | I::Move { .. }
+            | I::Binary { .. }
+            | I::BinaryInt { .. }
+            | I::Unary { .. }
+            | I::Cast { .. }
+            | I::BuiltinUnary { .. }
+            | I::FetchIndex { .. }
+            | I::Clear { .. }
+            | I::ClearSet { .. } => continue,
+            _ => return false,
+        };
+        let base = function.paths.get(path.index()).map(|path| path.base);
+        if matches!(base, Some(PathBase::This { scratch }) if scratch == reg) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The register that `inst` writes, if Tier 2 runs it, and running it a
 /// second time changes nothing.
 fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
@@ -1019,6 +1073,7 @@ fn lower_body(
                 ));
                 bc_ip.push(i as u32);
             }
+            I::Clear { reg } if only_held_this(function, &is_target, i, reg) => {}
             I::Clear { reg } => {
                 ops.push(FastOp::new(Op::Clear, reg.0 as u8, 0, 0, 0));
                 bc_ip.push(i as u32);
@@ -1028,6 +1083,9 @@ fn lower_body(
             // runs the whole set again, which finds the first ones empty.
             I::ClearSet { registers } => {
                 for reg in registers.iter() {
+                    if only_held_this(function, &is_target, i, reg) {
+                        continue;
+                    }
                     ops.push(FastOp::new(Op::Clear, reg.0 as u8, 0, 0, 0));
                     bc_ip.push(i as u32);
                 }
