@@ -8,6 +8,7 @@
 //! ```
 
 mod activation;
+mod batch;
 pub(crate) mod class;
 pub(crate) mod cleanup;
 mod delegation;

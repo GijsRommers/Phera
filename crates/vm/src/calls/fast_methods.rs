@@ -1473,28 +1473,15 @@ impl Machine<'_> {
                 let object = object.clone();
                 self.call_site_sync(position, (site_arguments, site), object, destination)
             }
-            SiteOutcome::Generator(call) => {
-                let base = position.frame.base();
-                let sent = match site_arguments.get(site.argument_range()) {
-                    None | Some([]) => None,
-                    Some([argument, ..]) => {
-                        let slot = self.registers.stored_at(base + argument.register().index());
-                        let Some(Some(value)) = slot else {
-                            return Step::Slow;
-                        };
-                        Some(value.deref().clone())
-                    }
-                };
-                let receiver = (receiver, site.receiver_taken);
-                self.call_generator::<GUARDED>(
-                    site.after.index(),
+            SiteOutcome::Generator(call) => self
+                .call_generator::<GUARDED>(
+                    position,
+                    (site_arguments, site),
                     call,
                     receiver,
-                    sent,
                     destination,
                 )
-                .unwrap_or(Step::Slow)
-            }
+                .unwrap_or(Step::Slow),
             SiteOutcome::Closure(method) => self.call_closure_site(
                 position,
                 (site_arguments, site),

@@ -19,11 +19,12 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{Instruction, IterId, MethodSite, Reg, Target};
+use phera_bytecode::{Instruction, IterId, MethodSite, Reg, SiteArgument, Target};
 use phera_extension_api::{GeneratorOperation, NativeError, traversal::IteratorStep};
 use phera_value::{Object, Value};
 
 use super::activation::{Activation, Stacks};
+use super::batch::{self, Consumer};
 use super::delegation::{Delegate, next_array_item};
 use super::execution::{Input, accept_delegate};
 use super::in_place::Progress;
@@ -594,6 +595,20 @@ impl Machine<'_> {
             return Step::Slow;
         }
         if started && self.echo.is_some() {
+            if !GUARDED
+                && !self.count_instructions
+                && let Some(ip) = batch::resume(
+                    self.code,
+                    object,
+                    self.registers,
+                    position,
+                    position.ip,
+                    Consumer::Foreach { value, key },
+                    &mut self.work,
+                )
+            {
+                return self.finish_generator_batch(ip);
+            }
             let mut executed = 0;
             let registers = &mut *self.registers;
             let take = |item: &Item| {
@@ -912,7 +927,8 @@ impl Machine<'_> {
         let _ = state(&root, |root| root.leaf = Some(Rc::downgrade(&child)));
         let ip = state(&child, |generator| {
             generator.delegated_by(&resumed.generator);
-            generator.first_yield = true;
+            // Starting a fresh child through yield from does not count
+            // as rewinding the child itself.
             generator.state = State::Running;
             self.stacks().resume(&mut generator.activation);
             generator.activation.frame.ip()
@@ -932,23 +948,76 @@ impl Machine<'_> {
         }
     }
 
+    fn finish_generator_batch(&mut self, ip: usize) -> Step {
+        if self.work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+            self.publish(ip);
+            self.work = 0;
+            Step::Yield
+        } else {
+            Step::Done(ip)
+        }
+    }
+
     /// `$generator->next()` and the other methods that a `foreach` uses, and
     /// `send()`. The caller goes on at `after`; `None` leaves the call to
     /// the general sequence, with nothing changed.
+    #[inline(never)]
     pub(crate) fn call_generator<const GUARDED: bool>(
         &mut self,
-        after: usize,
+        position: Position,
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         call: MethodCall,
-        (receiver, taken): (usize, bool),
-        sent: Option<Value>,
+        receiver: usize,
         destination: Reg,
     ) -> Option<Step> {
-        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
-            return None;
-        };
         if !self.resumes_generators() {
             return None;
         }
+        // Site resolution already checked the arity. Only send has an operand.
+        let argument = match call {
+            MethodCall::Send => Some(site_arguments.get(site.first_argument as usize)?.register()),
+            _ => None,
+        };
+        let after = site.after.index();
+        let taken = site.receiver_taken;
+        if !GUARDED
+            && !self.count_instructions
+            && !taken
+            && !site.this
+            && let Some(input) = argument
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
+        {
+            let object = object.clone();
+            let consumer = Consumer::Send {
+                input,
+                result: destination,
+                receiver: site.receiver,
+            };
+            if let Some(ip) = batch::resume(
+                self.code,
+                &object,
+                self.registers,
+                position,
+                after,
+                consumer,
+                &mut self.work,
+            ) {
+                return Some(self.finish_generator_batch(ip));
+            }
+        }
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return None;
+        };
+        let sent = match argument {
+            Some(argument) => Some(
+                self.registers
+                    .stored_at(position.frame.base() + argument.index())?
+                    .as_ref()?
+                    .deref()
+                    .clone(),
+            ),
+            None => None,
+        };
         let result = match call {
             MethodCall::Valid | MethodCall::Current | MethodCall::Key => {
                 state(object, |generator| {

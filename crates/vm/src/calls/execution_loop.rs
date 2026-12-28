@@ -1813,7 +1813,7 @@ impl<'a> Machine<'a> {
     ) -> Step {
         match *instruction {
             Instruction::IterNext { iter, value, end } => {
-                self.next_element::<GUARDED>(*position, iter, value, end)
+                self.next_element::<GUARDED>(*position, iter, value, end, work)
             }
             Instruction::IterNextKeyed {
                 iter,
@@ -2054,6 +2054,7 @@ impl<'a> Machine<'a> {
         iterator: phera_bytecode::IterId,
         value: Reg,
         end: Target,
+        work: &mut usize,
     ) -> Step {
         if !position.frame.has_iterators() {
             return Step::Slow;
@@ -2068,7 +2069,10 @@ impl<'a> Machine<'a> {
         // Arrays pay for one look at what the loop walks, and no more.
         if !matches!(state.walked, Walked::Array { .. }) {
             if state.walks_generator() {
-                return self.next_generated::<GUARDED>(position, iterator, (None, value), end);
+                self.work = *work;
+                let step = self.next_generated::<GUARDED>(position, iterator, (None, value), end);
+                *work = self.work;
+                return step;
             }
             match state.walked {
                 Walked::Object { .. } => {
