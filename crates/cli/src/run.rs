@@ -27,7 +27,7 @@ impl OutputSink for Stdout {
     }
 }
 
-pub(crate) fn script(options: RunOptions) -> ExitCode {
+pub(crate) fn script(options: RunOptions, embedded: crate::Embedded<'_>) -> ExitCode {
     let RunOptions {
         script,
         arguments,
@@ -38,13 +38,14 @@ pub(crate) fn script(options: RunOptions) -> ExitCode {
         hot_profile,
     } = options;
     let script = script.as_str();
-    let loaded_image = match crate::load_image(image.as_deref(), phera_aot::ImageTarget::Cli) {
-        Ok(image) => image,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let loaded_image =
+        match crate::load_image(image.as_deref(), embedded, phera_aot::ImageTarget::Cli) {
+            Ok(image) => image,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        };
 
     let (resolved_script, resolved_args): (String, Vec<String>) = if let Some(image) = &loaded_image
     {
@@ -212,7 +213,7 @@ pub(crate) fn script(options: RunOptions) -> ExitCode {
             image,
         );
         options.hot_profile = hot_profile;
-        return crate::serve::serve(options);
+        return crate::serve::serve(options, embedded);
     }
     if let Some(profile) = hot_profile
         && let Err(error) = profile.write()

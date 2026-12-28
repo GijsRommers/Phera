@@ -20,3 +20,12 @@ cranelift-frontend = "=0.139.1"
 cranelift-module = "=0.139.1"
 cranelift-native = "=0.139.1"
 cranelift-jit = "=0.139.1"
+
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+phera-aot.workspace = true
+phera-analyzer.workspace = true
+memmap2 = "0.9"
+
+# Safe instruction cache maintenance for freshly published code.
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64", target_pointer_width = "64"))'.dependencies]
+dynasmrt = "=4.0.2"

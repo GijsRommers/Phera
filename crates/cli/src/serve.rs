@@ -38,7 +38,7 @@ use forwarded::TrustedProxies;
 use site::{Resolved, Site};
 use static_file::Conditions;
 
-pub(crate) fn serve(options: ServeOptions) -> ExitCode {
+pub(crate) fn serve(options: ServeOptions, embedded: crate::Embedded<'_>) -> ExitCode {
     let image = if options.dev {
         if let Some(image_path) = &options.image {
             eprintln!(
@@ -48,7 +48,11 @@ pub(crate) fn serve(options: ServeOptions) -> ExitCode {
         }
         None
     } else {
-        match crate::load_image(options.image.as_deref(), phera_aot::ImageTarget::Web) {
+        match crate::load_image(
+            options.image.as_deref(),
+            embedded,
+            phera_aot::ImageTarget::Web,
+        ) {
             Ok(image) => image,
             Err(error) => {
                 eprintln!("{error}");
@@ -282,10 +286,13 @@ pub(crate) fn serve(options: ServeOptions) -> ExitCode {
             phera_runtime::adapters::LARAVEL_ENTRY,
         );
     }
-    let preload = if let (Some(image), Some(path)) = (&image, &options.image) {
+    let preload = if let Some(image) = &image {
         format!(
             ", image {} ({} files, {} mode)",
-            path.display(),
+            options.image.as_deref().map_or_else(
+                || "(embedded)".to_owned(),
+                |path| path.display().to_string()
+            ),
             image.files().len(),
             match image.mode() {
                 phera_bytecode::facts::BuildMode::Hybrid => "hybrid",

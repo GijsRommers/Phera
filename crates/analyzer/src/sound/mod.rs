@@ -28,6 +28,7 @@ mod function_facts;
 mod glob;
 mod hierarchy;
 mod includes;
+pub mod native;
 mod report;
 #[cfg(test)]
 mod test_support;

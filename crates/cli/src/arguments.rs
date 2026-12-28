@@ -16,7 +16,7 @@ Usage:
     --record-hot PATH                     write PHP function entry counts
     --hot-coverage PCT                    keep a prefix covering PCT% of calls (default 100)
     ENV OPTIONS as below, and -d NAME=VALUE
-  phera build [OPTIONS] [PATH]            compile a .phb bytecode image (see build --help)
+  phera build [OPTIONS] [PATH]            build a .phb image or native package (see build --help)
   phera serve [OPTIONS] [PATH]            serve PATH (a directory, or one
                                           script that answers every request)
     --image FILE                          serve pre-compiled bytecode from a .phb image
@@ -236,7 +236,10 @@ impl ServeOptions {
     }
 }
 
-pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
+pub(crate) fn parse(
+    arguments: impl Iterator<Item = String>,
+    embedded: bool,
+) -> Result<Command, String> {
     let mut arguments = arguments.peekable();
     let mut files = FileSelection::Automatic;
     let mut ini = Vec::new();
@@ -253,7 +256,7 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
     )?;
     let hot_requested = hot.is_set();
     let command = match arguments.peek().map(String::as_str) {
-        None if image.is_some() => Ok(Command::Run(RunOptions {
+        None if image.is_some() || embedded => Ok(Command::Run(RunOptions {
             debug,
             image,
             script: String::new(),
@@ -345,7 +348,7 @@ pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
             let arguments: Vec<String> = arguments.collect();
             let script = match arguments.first().cloned() {
                 Some(script) => script,
-                None if image.is_some() => String::new(),
+                None if image.is_some() || embedded => String::new(),
                 None => return Err("No script given.".into()),
             };
             Ok(Command::Run(RunOptions {
@@ -742,6 +745,7 @@ mod tests {
             ]
             .into_iter()
             .map(str::to_owned),
+            false,
         )
         .expect("parse serve");
         let Command::Serve(options) = cmd else {
@@ -777,6 +781,7 @@ mod tests {
             ]
             .into_iter()
             .map(str::to_owned),
+            false,
         )
         .expect("parse serve");
         let Command::Serve(options) = cmd else {

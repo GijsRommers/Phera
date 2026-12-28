@@ -3,7 +3,7 @@
 
 use super::{CallKind, Instruction, Machine, Position, Value, YIELD_AFTER_STEPS};
 use crate::fast_tier::FastExit;
-use crate::unit_caches::{PropSite, SiteRecord};
+use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord};
 use phera_bytecode::{BinaryOp, CallResult, FunctionId, Reg, TypeMask};
 
 impl Machine<'_> {
@@ -26,7 +26,11 @@ impl Machine<'_> {
             name: &self.code.function(frame.function).name,
             budget: YIELD_AFTER_STEPS.saturating_sub(self.work),
         };
-        let exit = phera_jit::run(request, |op| self.jit_property(position, op))?;
+        let exit = phera_jit::run_guarded(
+            request,
+            |op, slot| self.jit_property(position, op, slot),
+            |site, target| self.jit_method(position, site, target).is_some(),
+        )?;
         let (ip, work) = (exit.ip, exit.work);
         if ip == position.ip && work == 0 {
             return None;
@@ -51,6 +55,9 @@ impl Machine<'_> {
     /// frames. On a type miss, overflow or insufficient work/stack budget
     /// the original CallDirect still owns its arguments and its exact IP.
     fn jit_leaf(&self, position: Position, mut id: FunctionId) -> Option<phera_jit::Leaf> {
+        if !self.may_skip_frame::<true>() {
+            return None;
+        }
         let first = self.code.facts(position.frame.function).unit_first;
         for depth in 1..=4 {
             if self.stack.depth() + usize::from(depth) > self.frame_limit {
@@ -75,7 +82,13 @@ impl Machine<'_> {
             if body.is_generator || body.returns_reference || !body.handlers.is_empty() {
                 return None;
             }
-            match &facts.instructions[..] {
+            // The PHP compiler appends an implicit null return after a final
+            // explicit return. It is unreachable in both straight-line shapes.
+            let code = facts
+                .instructions
+                .strip_suffix(&[Instruction::ReturnNull])
+                .unwrap_or(&facts.instructions);
+            match code {
                 [
                     Instruction::BinaryInt {
                         op: op @ (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply),
@@ -108,9 +121,66 @@ impl Machine<'_> {
         None
     }
 
+    /// Reuse a resolved plain site only for the exact body in the image.
+    /// No name lookup, lazy initialization or missing-method behavior is
+    /// allowed here. The native caller still guards its argument as an int.
+    fn jit_method(
+        &self,
+        position: Position,
+        id: phera_bytecode::MethodSiteId,
+        target: &phera_bytecode::Code,
+    ) -> Option<()> {
+        if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
+            return None;
+        }
+        let frame = position.frame;
+        let facts = self.code.facts(frame.function);
+        let cache = self.code.unit_cache(facts);
+        let at = facts.first_site as usize + id.index();
+        let site = cache.method_sites.get(at)?;
+        let receiver = super::super::fast_methods::site_receiver(position, site)?;
+        let Value::Object(object) = self.registers.stored_at(receiver)?.as_ref()? else {
+            return None;
+        };
+        let record = cache.made_site_records().get(at)?.get();
+        let scope = if frame.kind() == CallKind::Function {
+            None
+        } else {
+            facts.class()
+        };
+        if !record.holds_for(object, scope)
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return None;
+        }
+        let (SiteOutcome::EnterPlain { function, .. } | SiteOutcome::Expression { function, .. }) =
+            record.outcome
+        else {
+            return None;
+        };
+        let callee = self.code.facts(function);
+        (callee.instructions.as_ptr() == target.as_ptr()
+            && callee.parameters == 1
+            && callee.takes_value(0)
+            && self
+                .code
+                .parameter_masks(function)
+                .first()?
+                .intersects(TypeMask::INT)
+            && callee
+                .return_mask
+                .is_none_or(|m| m.intersects(TypeMask::INT)))
+        .then_some(())
+    }
+
     /// The same site guards as fetch_prop_fast. A region writes no objects
     /// and never calls PHP, so a plain scalar slot is invariant until exit.
-    fn jit_property(&self, position: Position, op: Instruction) -> Option<Value> {
+    fn jit_property(
+        &self,
+        position: Position,
+        op: Instruction,
+        planned: Option<u16>,
+    ) -> Option<Value> {
         let Instruction::FetchProp {
             path,
             object,
@@ -144,7 +214,11 @@ impl Machine<'_> {
         {
             return None;
         }
-        match object.read_slot_copy_fast(site.slot as usize) {
+        let slot = planned.unwrap_or(site.slot);
+        if site.slot != slot {
+            return None;
+        }
+        match object.read_slot_copy_fast(slot as usize) {
             (1, _) => Some(Value::Null),
             (2, b) => Some(Value::Bool(b != 0)),
             (3, n) => Some(Value::Int(n as i64)),

@@ -36,6 +36,7 @@ pub(super) fn populate(
             let ctx = Context {
                 units,
                 program,
+                summaries: None,
                 unit,
                 f,
                 owner: owners[i],
@@ -44,6 +45,95 @@ pub(super) fn populate(
             ctx.analyze(out);
         }
     }
+}
+
+/// Propagate exact return summaries along resolved edges. Only an
+/// unconditional CallDirect feeds a register. Method results remain
+/// conditional on the usual receiver, scope and target guard. A cycle
+/// without an independently proven seed stays unknown.
+pub fn refine_returns(world: &mut super::AnalyzedWorld) -> usize {
+    let program = &world.program_facts;
+    let all = &mut world.unit_facts;
+    let mut summaries = Vec::with_capacity(all.len());
+    let mut callers = Vec::with_capacity(all.len());
+    let mut ready = std::collections::VecDeque::new();
+    for unit in all.iter() {
+        let mut returns = Vec::with_capacity(unit.functions.len());
+        callers.push(vec![Vec::new(); unit.functions.len()]);
+        for facts in &unit.functions {
+            returns.push(facts.returns);
+        }
+        summaries.push(returns);
+    }
+    for (id, unit) in all.iter().enumerate() {
+        for (i, facts) in unit.functions.iter().enumerate() {
+            let mut changed = false;
+            for call in &facts.calls {
+                if !call.result.is_unknown() || call.flags.contains(CallFlags::BIMORPHIC) {
+                    continue;
+                }
+                let u = call.target.unit.0 as usize;
+                let f = call.target.function as usize;
+                if summaries[u][f].is_unknown() {
+                    callers[u][f].push((id, i));
+                } else {
+                    changed = true;
+                }
+            }
+            if changed {
+                ready.push_back((id, i));
+            }
+        }
+    }
+    let mut refined = 0;
+    while let Some((id, i)) = ready.pop_front() {
+        let unit = &world.units[id].unit;
+        let f = if i == 0 {
+            &unit.main
+        } else {
+            &unit.functions[i - 1]
+        };
+        let facts = &mut all[id];
+        let owner = unit
+            .classes
+            .iter()
+            .zip(&facts.classes)
+            .find_map(|(decl, &class)| {
+                (decl.kind == ClassKind::Class
+                    && unique(&program.classes[class.0 as usize])
+                    && decl
+                        .methods
+                        .iter()
+                        .any(|m| !m.is_static && m.function.index() + 1 == i))
+                .then_some(class)
+            });
+        let out = &mut facts.functions[i];
+        Context {
+            program,
+            units: &world.units,
+            unit,
+            unit_id: facts.unit,
+            summaries: Some(&summaries),
+            f,
+            owner,
+        }
+        .analyze(out);
+        // Keep the assumptions of a sealed callee even when the final
+        // scalar type no longer carries an explicit class bound.
+        let seal = program.audit.holds;
+        out.flags = out.flags.with_type_needs(seal);
+        for call in &mut out.calls {
+            if !call.result.is_unknown() {
+                call.needs = call.needs.union(seal);
+            }
+        }
+        if summaries[id][i].is_unknown() && !out.returns.is_unknown() {
+            summaries[id][i] = out.returns;
+            refined += 1;
+            ready.extend(callers[id][i].drain(..));
+        }
+    }
+    refined
 }
 
 fn unique(c: &AotClassLayout) -> bool {
@@ -175,6 +265,7 @@ fn layouts(units: &[CompiledWorldUnit], p: &mut ProgramFacts, all: &[UnitBuildFa
 
 struct Context<'a> {
     program: &'a ProgramFacts,
+    summaries: Option<&'a [Vec<T>]>,
     units: &'a [CompiledWorldUnit],
     unit: &'a CompiledUnit,
     unit_id: UnitRef,
@@ -199,6 +290,11 @@ impl Context<'_> {
         };
         if f.is_generator || f.returns_reference {
             return T::UNKNOWN;
+        }
+        if f.return_type.is_none()
+            && let Some(summaries) = self.summaries
+        {
+            return summaries[target.unit.0 as usize][target.function as usize];
         }
         declared(self.program, u, f.return_type)
     }

@@ -15,6 +15,8 @@ use phera_bytecode::{
 };
 use phera_value::Value;
 
+#[cfg(target_os = "linux")]
+pub mod aot;
 mod lower;
 mod native;
 pub use native::live_code;
@@ -122,6 +124,7 @@ impl<'a> Plan<'a> {
         })
     }
 
+    #[cfg(test)]
     fn new(code: &'a Code, start: usize) -> Option<Self> {
         Self::resolve(code, start, &|_| None)
     }
@@ -131,11 +134,25 @@ impl<'a> Plan<'a> {
         start: usize,
         resolve: &impl Fn(FunctionId) -> Option<Leaf>,
     ) -> Option<Self> {
+        Self::inspect(code, start, Some(resolve)).ok()
+    }
+
+    fn inspect(
+        code: &'a Code,
+        start: usize,
+        resolve: Option<&dyn Fn(FunctionId) -> Option<Leaf>>,
+    ) -> Result<Self, (usize, &'static str)> {
         let mut layout = Layout::default();
         let mut invariant = 0;
         let mut end = start;
         let mut backedge = false;
-        for &op in code.get(start..)?.iter().take(MAX_OPS) {
+        for &op in code
+            .get(start..)
+            .ok_or((start, "entry outside bytecode"))?
+            .iter()
+            .take(MAX_OPS)
+        {
+            let bit = |r| bit(r).ok_or((end, "register outside scalar window"));
             let mut input = false;
             let mut branch = None;
             let (reads, writes) = match op {
@@ -148,7 +165,7 @@ impl<'a> Plan<'a> {
                     0,
                     registers
                         .iter()
-                        .try_fold(0, |mask, r| Some(mask | bit(r)?))?,
+                        .try_fold(0, |mask, r| bit(r).map(|b| mask | b))?,
                 ),
                 I::LoadConst { dst, .. } | I::AssignConst { local: dst, .. } => {
                     input = true;
@@ -232,11 +249,16 @@ impl<'a> Plan<'a> {
                     result: CallResult::Used,
                     by_copy,
                 } => {
-                    let leaf = resolve(function)?;
-                    if layout.calls.len() >= 4 || !(1..=4).contains(&leaf.depth) {
-                        return None;
+                    // Classification runs before declarations are installed.
+                    // Both code generators require actual resolution before lowering.
+                    if let Some(resolve) = resolve {
+                        let leaf =
+                            resolve(function).ok_or((end, "callee has no proven scalar body"))?;
+                        if layout.calls.len() >= 4 || !(1..=4).contains(&leaf.depth) {
+                            return Err((end, "direct call limit"));
+                        }
+                        layout.calls.push((function, leaf));
                     }
-                    layout.calls.push((function, leaf));
                     let taken = if by_copy { 0 } else { bit(args)? };
                     (bit(args)?, bit(dst)? | taken)
                 }
@@ -254,7 +276,7 @@ impl<'a> Plan<'a> {
             };
             if input {
                 if layout.inputs.len() == INPUTS {
-                    return None;
+                    return Err((end, "invariant input limit"));
                 }
                 layout.inputs.push(op);
             }
@@ -262,7 +284,7 @@ impl<'a> Plan<'a> {
             layout.writes |= writes;
             if let Some(target) = branch {
                 if target.index() >= code.len() {
-                    return None;
+                    return Err((end, "invalid branch target"));
                 }
                 backedge |= target.index() <= end && target.index() >= start;
             }
@@ -272,14 +294,24 @@ impl<'a> Plan<'a> {
             }
         }
         // Never pay for a short prefix in front of a call or other VM work.
-        if invariant & layout.writes != 0
-            || end >= code.len()
-            || (!backedge
-                && (end - start < 4 || !matches!(code[end], I::Return { .. } | I::ReturnNull)))
-        {
-            return None;
+        if invariant & layout.writes != 0 {
+            return Err((end, "region mutates an invariant input"));
         }
-        Some(Self {
+        if end >= code.len() || !backedge && !matches!(code[end], I::Return { .. } | I::ReturnNull)
+        {
+            return Err((
+                end,
+                if end - start == MAX_OPS {
+                    "region length limit"
+                } else {
+                    "unsupported instruction"
+                },
+            ));
+        }
+        if !backedge && end - start < 4 {
+            return Err((end, "short scalar prefix"));
+        }
+        Ok(Self {
             start,
             ops: &code[start..end],
             layout,
@@ -293,6 +325,15 @@ impl Layout {
         slots: &[Option<Value>],
         constants: &[Value],
         property: &impl Fn(I) -> Option<Value>,
+    ) -> Option<Window> {
+        self.load_with(slots, constants, &|_, op| property(op))
+    }
+
+    fn load_with(
+        &self,
+        slots: &[Option<Value>],
+        constants: &[Value],
+        property: &impl Fn(usize, I) -> Option<Value>,
     ) -> Option<Window> {
         let mut w = Window {
             bits: [0; REGS + INPUTS],
@@ -318,7 +359,7 @@ impl Layout {
                     };
                     &Value::Int(len as i64)
                 }
-                I::FetchProp { .. } => &property(input)?,
+                I::FetchProp { .. } => &property(i, input)?,
                 _ => return None,
             };
             w.set(REGS + i, Some(value));
@@ -508,8 +549,24 @@ thread_local! {
 }
 
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
+    run_guarded(request, |op, _| property(op), |_, _| false)
+}
+
+/// The extra guards belong to the VM that owns class and scope information.
+/// The plain JIT never assumes a fixed slot or a method identity.
+pub fn run_guarded(
+    request: Request<'_>,
+    property: impl Fn(I, Option<u16>) -> Option<Value>,
+    method: impl Fn(phera_bytecode::MethodSiteId, &Code) -> bool,
+) -> Option<Exit> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = method;
     if request.budget > u32::MAX as usize {
         return None;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(exit) = aot::run(&request, &property, &method) {
+        return Some(exit);
     }
     CACHE
         .try_with(|cache| {
@@ -517,7 +574,7 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
                 .try_borrow_mut()
                 .ok()?
                 .as_mut()?
-                .run(request, property)
+                .run(request, |op| property(op, None))
         })
         .ok()?
 }
@@ -525,8 +582,15 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
 /// Leaf arithmetic that is long enough to amortize crossing the VM boundary.
 /// Loop and recursion candidates already have their own entry classification.
 pub fn straight_line(code: &Code) -> bool {
-    (9..=MAX_OPS + 1).contains(&code.len())
-        && matches!(code.last(), Some(I::Return { .. }))
+    #[cfg(target_os = "linux")]
+    if aot::has_entry(code) {
+        return true;
+    }
+    // A final explicit return is followed by the compiler's implicit
+    // null return. Count only the reachable instructions of this shape.
+    let body = code.strip_suffix(&[I::ReturnNull]).unwrap_or(code);
+    (9..=MAX_OPS + 1).contains(&body.len())
+        && matches!(body.last(), Some(I::Return { .. }))
         && code
             .iter()
             .filter(|op| {
@@ -541,7 +605,7 @@ pub fn straight_line(code: &Code) -> bool {
             .take(4)
             .count()
             == 4
-        && Plan::new(code, 0).is_some_and(|p| p.ops.len() + 1 == code.len())
+        && Plan::inspect(code, 0, None).is_ok_and(|p| p.ops.len() + 1 == body.len())
 }
 
 #[cfg(test)]

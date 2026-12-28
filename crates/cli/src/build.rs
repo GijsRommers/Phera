@@ -18,10 +18,13 @@ use phera_bytecode::facts::{BuildMode, DynamicKind};
 
 pub(crate) const HELP: &str = "\
 Usage:
-  phera build [OPTIONS] [PATH]            compile a project into a .phb bytecode image
+  phera build [OPTIONS] [PATH]            compile a project into a .phb image or native executable
 
 Options:
-  -o, --output FILE                       image path relative to the project root (default: var/phera/app.phb)
+  -o, --output FILE                       output path relative to the project root (default: var/phera/app.phb)
+  --cranelift                             write a native package (Linux x86-64 or AArch64, default: var/phera/app)
+  --explain                               explain native regions and VM fallback (implies --cranelift)
+  --aot-order FILE                        order regions by --record-hot counts (implies --cranelift)
   --bytecode                              explicitly select the default bytecode output
   --mode hybrid|strict                    build mode (default: hybrid)
   --entry PATH                            entrypoint PHP script (repeatable)
@@ -66,6 +69,9 @@ pub(crate) struct BuildOptions {
     pub audit: Option<AuditFormat>,
     pub audit_only: bool,
     pub verify: bool,
+    pub cranelift: bool,
+    pub explain: bool,
+    pub aot_order: Option<PathBuf>,
 }
 
 impl BuildOptions {
@@ -84,15 +90,28 @@ impl BuildOptions {
             audit: None,
             audit_only: false,
             verify: false,
+            cranelift: false,
+            explain: false,
+            aot_order: None,
         };
         let mut path_given = false;
+        let mut bytecode = false;
         while let Some(arg) = arguments.next() {
             match arg.as_str() {
                 "-o" | "--output" => {
                     let value = arguments.next().ok_or("--output needs a file path.")?;
                     options.output = Some(PathBuf::from(value));
                 }
-                "--bytecode" => {}
+                "--bytecode" => bytecode = true,
+                "--cranelift" => options.cranelift = true,
+                "--explain" => options.explain = true,
+                "--aot-order" => {
+                    let path = arguments
+                        .next()
+                        .filter(|s| !s.starts_with('-') && !s.is_empty())
+                        .ok_or("--aot-order needs a profile path.")?;
+                    options.aot_order = Some(path.into());
+                }
                 "--native"
                 | "--native-out"
                 | "--native-bodies"
@@ -192,6 +211,10 @@ impl BuildOptions {
                 }
             }
         }
+        options.cranelift |= options.explain || options.aot_order.is_some();
+        if options.cranelift && bytecode {
+            return Err("--cranelift cannot be combined with --bytecode.".into());
+        }
         Ok(options)
     }
 }
@@ -223,10 +246,13 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
     let toml_cfg = read_build_toml(&project_root)?;
 
     let mode = options.mode.or(toml_cfg.mode).unwrap_or(BuildMode::Hybrid);
-    let output_path = options
-        .output
-        .or(toml_cfg.output)
-        .unwrap_or_else(|| PathBuf::from("var/phera/app.phb"));
+    let output_path = options.output.or(toml_cfg.output).unwrap_or_else(|| {
+        PathBuf::from(if options.cranelift {
+            "var/phera/app"
+        } else {
+            "var/phera/app.phb"
+        })
+    });
     let output_path = project_root.join(output_path);
 
     let effective_target = if !options.target_explicit && single_file.is_some() {
@@ -284,7 +310,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
     } else {
         discover_initial(&build_config)?
     };
-    let analyzed = close_and_analyze(
+    let mut analyzed = close_and_analyze(
         &build_config,
         initial.clone(),
         |path, bytes| {
@@ -295,7 +321,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         blake2b_128,
     )?;
 
-    let cli_analyzed = if effective_target == BuildTarget::Both {
+    let mut cli_analyzed = if effective_target == BuildTarget::Both {
         let cli_inventory = phera_runtime::image::native_inventory(ImageTarget::Cli);
         let cli_config = BuildConfig {
             native_functions: cli_inventory.functions,
@@ -379,6 +405,15 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if options.cranelift {
+        let mut refined = sound::native::refine_returns(&mut analyzed);
+        if let Some(cli) = &mut cli_analyzed {
+            refined += sound::native::refine_returns(cli);
+        }
+        if options.explain {
+            eprintln!("Cranelift inferred {refined} additional return summaries");
+        }
+    }
     let skipped_compile = analyzed.compile_failures.len();
     let input = assemble_image_input(
         &project_root,
@@ -406,6 +441,60 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         eprintln!("Verified {verified_units} units in the AOT image");
     }
 
+    if options.cranelift {
+        #[cfg(not(all(
+            target_os = "linux",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        return Err("--cranelift requires 64-bit Linux on x86-64 or AArch64.".into());
+        #[cfg(all(
+            target_os = "linux",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            use std::fs;
+            use std::os::unix::fs::PermissionsExt;
+            let counts = options
+                .aot_order
+                .as_deref()
+                .map(crate::hot_profile::read_order)
+                .transpose()?
+                .unwrap_or_default();
+            let parent = output_path.parent().unwrap_or(&project_root);
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let mut out = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            let stats = phera_jit::aot::write(
+                out.as_file_mut(),
+                &input,
+                &bytes,
+                |h, i| counts.get(&(h, i)).copied().unwrap_or_default(),
+                options.explain,
+            )?;
+            out.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+            out.persist(&output_path)
+                .map_err(|e| format!("cannot install {}: {e}", output_path.display()))?;
+            if options.audit.is_none() {
+                println!("{}", output_path.display());
+            }
+            eprintln!(
+                "Cranelift: {} functions compiled, {} left to VM, {} regions ({} bytes), {} direct calls ({} methods), {} guarded property reads ({} fixed slots) in {} ms",
+                stats.compiled,
+                stats.fallback,
+                stats.regions,
+                stats.bytes,
+                stats.direct_calls,
+                stats.methods,
+                stats.property_reads,
+                stats.fixed_slots,
+                started.elapsed().as_millis()
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     let bytes_written =
         write_encoded_image(&output_path, &bytes).map_err(|error| error.to_string())?;
 
@@ -546,6 +635,7 @@ fn assemble_image_input(
                 }
                 cli_facts.classes = remapped_classes.into_boxed_slice();
                 let mut cli_unit = (*cli_compiled.unit).clone();
+                cli_unit.source_hash = Some(cli_compiled.source_hash);
                 cli_unit.facts = Some(Arc::new(cli_facts));
                 let cli_id = units.len() as u32;
                 units.push(Arc::new(cli_unit));

@@ -688,3 +688,50 @@ fn forward_join_overflow_and_builtin_results() {
     assert_eq!(facts[4].returns, SoundType::INT);
     assert_eq!(facts[5].returns, SoundType::BOOL);
 }
+
+#[test]
+fn native_return_worklist_propagates_through_forwarders_and_stops_at_cycles() {
+    use phera_bytecode::{CallResult, Instruction as I, facts::SoundType};
+    let (_dir, root) = project(&[("index.php", "")]);
+    let mut unit = unit_of(vec![I::ReturnNull]);
+    let forward = |target| {
+        function(vec![
+            I::CallDirect {
+                function: FunctionId(target),
+                args: Reg(0),
+                count: 0,
+                dst: Reg(0),
+                result: CallResult::Used,
+                by_copy: true,
+            },
+            I::Return { src: Reg(0) },
+        ])
+    };
+    unit.functions = vec![
+        forward(1),
+        forward(2),
+        function(vec![
+            I::LoadInt {
+                dst: Reg(0),
+                value: 7,
+            },
+            I::Return { src: Reg(0) },
+        ]),
+        forward(4),
+        forward(3),
+    ];
+    let cfg = config(&root, BuildMode::Strict);
+    let mut world = close_and_analyze(
+        &cfg,
+        discover_initial(&cfg).unwrap(),
+        |_, _| Ok(unit.clone()),
+        hash,
+    )
+    .unwrap();
+    assert_eq!(super::native::refine_returns(&mut world), 2);
+    let facts = &world.unit_facts[0].functions;
+    assert_eq!(facts[1].returns, SoundType::INT);
+    assert_eq!(facts[1].calls[0].result, SoundType::INT);
+    assert!(facts[4].returns.is_unknown() && facts[5].returns.is_unknown());
+    assert_eq!(super::native::refine_returns(&mut world), 0);
+}

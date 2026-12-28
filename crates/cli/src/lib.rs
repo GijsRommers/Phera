@@ -22,10 +22,29 @@ use phera_aot::{AotImage, ImageTarget};
 use phera_value::stack;
 
 pub fn main() -> ExitCode {
-    let command = arguments::parse(std::env::args().skip(1));
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    match phera_jit::aot::open_current(phera_runtime::image::runtime_abi_hash) {
+        Ok(Some(app)) => return dispatch(Some(&app.image)),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("Cannot load native application: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    dispatch(None)
+}
+
+type Embedded<'a> = Option<&'a Arc<AotImage>>;
+
+fn dispatch(embedded: Embedded<'_>) -> ExitCode {
+    let command = arguments::parse(std::env::args().skip(1), embedded.is_some());
     match &command {
-        Ok(Command::Run(_)) => on_php_stack(|| run_command(command)),
-        _ => run_command(command),
+        Ok(Command::Run(_)) => on_php_stack(|| run_command(command, embedded)),
+        _ => run_command(command, embedded),
     }
 }
 
@@ -67,12 +86,12 @@ fn on_php_stack(run: impl FnOnce() -> ExitCode + Send) -> ExitCode {
     )
 }
 
-fn run_command(command: Result<Command, String>) -> ExitCode {
+fn run_command(command: Result<Command, String>, embedded: Embedded<'_>) -> ExitCode {
     match command {
-        Ok(Command::Run(options)) => run::script(options),
+        Ok(Command::Run(options)) => run::script(options, embedded),
         Ok(Command::Build(options)) => build::run(*options),
         Ok(Command::Dump { script }) => run::dump(&script),
-        Ok(Command::Serve(options)) => serve::serve(*options),
+        Ok(Command::Serve(options)) => serve::serve(*options, embedded),
         Ok(Command::Help(help)) => {
             print!("{help}");
             ExitCode::SUCCESS
@@ -93,13 +112,21 @@ fn run_command(command: Result<Command, String>) -> ExitCode {
     }
 }
 
-fn load_image(path: Option<&Path>, target: ImageTarget) -> Result<Option<Arc<AotImage>>, String> {
-    let Some(path) = path else {
+fn load_image(
+    path: Option<&Path>,
+    embedded: Embedded<'_>,
+    target: ImageTarget,
+) -> Result<Option<Arc<AotImage>>, String> {
+    let (image, label) = if let Some(path) = path {
+        let label = path.display().to_string();
+        let image = phera_runtime::image::open_image(path)
+            .map_err(|error| format!("Cannot open image {label}: {error}"))?;
+        (image, label)
+    } else if let Some(image) = embedded {
+        (image.clone(), "embedded in this executable".to_owned())
+    } else {
         return Ok(None);
     };
-    let label = path.display();
-    let image = phera_runtime::image::open_image(path)
-        .map_err(|error| format!("Cannot open image {label}: {error}"))?;
     let (has_target, name) = match target {
         ImageTarget::Cli => (image.manifest().has_cli, "cli"),
         ImageTarget::Web => (image.manifest().has_web, "web"),

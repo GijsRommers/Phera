@@ -1124,18 +1124,33 @@ fn bytecode_entries_match_source_and_php() {
     }
     scripts.sort();
     assert_eq!(scripts.len(), 50);
-    let mut build = Command::new(phera_bin());
-    build
-        .current_dir(&root)
-        .args(["build", "--verify", "--target", "cli", "-o"])
-        .arg(&image);
-    for script in &scripts {
-        build
-            .arg("--entry")
-            .arg(script.strip_prefix(&root).unwrap());
+    let build = |target: &Path, flags: &[&str]| {
+        let mut command = Command::new(phera_bin());
+        command
+            .current_dir(&root)
+            .env("PATH", "")
+            .args(["build", "--verify", "--target", "cli"])
+            .args(flags)
+            .arg("-o")
+            .arg(target);
+        for script in &scripts {
+            command
+                .arg("--entry")
+                .arg(script.strip_prefix(&root).unwrap());
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    build(&image, &[]);
+    let app = tmp.path().join("suite");
+    let native = cfg!(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    if native {
+        build(&app, &["--cranelift"]);
     }
-    let output = build.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
     let bundle = phera_runtime::image::open_image(&image).unwrap();
     let php = phera_extension_api::testing::oracle::find_php().expect("PHP 8.5 required");
     for script in scripts {
@@ -1164,6 +1179,19 @@ fn bytecode_entries_match_source_and_php() {
         assert_eq!(packaged.stdout, source.stdout, "{name}");
         assert_eq!(packaged.stderr, source.stderr, "{name}");
 
+        if native {
+            let compiled = Command::new(&app)
+                .current_dir(&root)
+                .env("PHERA_JIT", "0")
+                .env_remove("PHERA_AOT_TRACE")
+                .arg("run")
+                .arg(&script)
+                .output()
+                .unwrap();
+            assert_eq!(compiled.status, source.status, "{name}");
+            assert_eq!(compiled.stdout, source.stdout, "{name}");
+            assert_eq!(compiled.stderr, source.stderr, "{name}");
+        }
         let oracle = Command::new(&php)
             .current_dir(&root)
             .env("LC_ALL", "C")
