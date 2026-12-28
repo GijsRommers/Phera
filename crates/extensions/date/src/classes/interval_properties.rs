@@ -10,6 +10,9 @@ use super::interval::{FIELDS, Interval, optional_integer};
 
 pub(super) const ACCESS: NativePropertyAccess = NativePropertyAccess::new(read, mutate);
 
+/// Every name that [`Field::named`] knows.
+pub(super) const NAMES: [&str; 9] = ["y", "m", "d", "h", "i", "s", "f", "invert", "days"];
+
 enum Field {
     Unit(usize),
     Fraction,
@@ -36,6 +39,13 @@ impl Field {
             Self::Days => interval.days.map_or(Value::Bool(false), optional_integer),
         }
     }
+}
+
+/// `$interval->y`, for an interval that was constructed.
+pub(super) fn read_field(object: &Object, name: &str) -> Option<Value> {
+    let field = Field::named(name)?;
+    let state = object.native.borrow();
+    Some(field.read(state.as_ref()?.downcast_ref::<Interval>()?))
 }
 
 fn read(
@@ -102,4 +112,15 @@ fn mutate(
         Field::Days => return Ok(false), // PHP stores an unrelated dynamic property on write.
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_the_fields() {
+        assert!(NAMES.iter().all(|name| Field::named(name).is_some()));
+        assert!(FIELDS.iter().all(|name| NAMES.contains(name)));
+    }
 }

@@ -232,6 +232,21 @@ pub struct ClassHooks {
     pub properties: Option<PropertyProjection>,
     /// Direct read, mutation or presence check for one virtual property.
     pub property_access: Option<&'static crate::NativePropertyAccess>,
+    /// The only names that `property_access` answers for, when it never does
+    /// anything for another one. The properties that a subclass declares
+    /// under other names are then used like those of any class:
+    ///
+    /// ```php
+    /// class Span extends DateInterval { public $note; }
+    /// $span->y;      // a field of the interval
+    /// $span->note;   // an ordinary property
+    /// ```
+    ///
+    /// `None` leaves every property to `property_access`.
+    pub native_property_names: Option<&'static [&'static str]>,
+    /// Reads one of `native_property_names` as `property_access` does, when
+    /// that takes nothing but the object; `None` for the general read.
+    pub read_native_property: Option<fn(&Object, &str) -> Option<Value>>,
     /// The native class's declared instance properties have no backing slots.
     pub virtual_properties: bool,
     /// Edges in native state. An absent hook leaves the payload opaque.
@@ -269,6 +284,8 @@ impl ClassHooks {
         redact_trace_arguments: false,
         properties: None,
         property_access: None,
+        native_property_names: None,
+        read_native_property: None,
         virtual_properties: false,
         trace_native: None,
         iterator: None,

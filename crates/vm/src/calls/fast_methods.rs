@@ -325,7 +325,7 @@ impl Machine<'_> {
                 };
                 let scope = self.caller_scope(position);
                 if !may_call(packed, scope, self.classes)
-                    || Self::shadowed_by_private(self.classes, scope, key, packed)
+                    || Self::shadowed_by_private(self.classes, scope, class, key, packed)
                 {
                     return Step::Slow;
                 }
@@ -1580,7 +1580,7 @@ impl Machine<'_> {
                 };
                 let scope = self.caller_scope(position);
                 if may_call(packed, scope, self.classes)
-                    && !Self::shadowed_by_private(self.classes, scope, key, packed)
+                    && !Self::shadowed_by_private(self.classes, scope, class, key, packed)
                 {
                     let callee_facts = self.code.facts(function);
                     if callee_facts.shape == FunctionShape::Plain
@@ -1727,7 +1727,7 @@ impl Machine<'_> {
                 };
                 let scope = self.caller_scope(position);
                 if packed.visibility() == Visibility::Public
-                    && !Self::shadowed_by_private(self.classes, scope, key, packed)
+                    && !Self::shadowed_by_private(self.classes, scope, class, key, packed)
                     && let Some(mut outcome) =
                         site_outcome(&extra.method, entry, site.arguments as usize)
                 {
@@ -2240,7 +2240,7 @@ impl Machine<'_> {
         let function = packed.user_function()?;
         let scope = code.facts(caller).class().map(|index| classes.class(index));
         if !may_call(packed, scope, classes)
-            || Self::shadowed_by_private(classes, scope, key, packed)
+            || Self::shadowed_by_private(classes, scope, class, key, packed)
         {
             return None;
         }
@@ -2267,7 +2267,19 @@ impl Machine<'_> {
             .get(position.ip..)?;
         if packed.visibility() != Visibility::Public
             || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || Self::shadowed_by_private(self.classes, self.caller_scope(position), key, packed)
+            || object
+                .class
+                .as_any()
+                .downcast_ref::<Class>()
+                .is_none_or(|class| {
+                    Self::shadowed_by_private(
+                        self.classes,
+                        self.caller_scope(position),
+                        class,
+                        key,
+                        packed,
+                    )
+                })
         {
             return None;
         }
@@ -2344,7 +2356,7 @@ impl Machine<'_> {
             || class.name == "Closure"
             || class.name == "Generator"
             || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || Self::shadowed_by_private(self.classes, self.running_scope(), key, packed)
+            || Self::shadowed_by_private(self.classes, self.running_scope(), class, key, packed)
         {
             return None;
         }
@@ -2620,7 +2632,7 @@ impl Machine<'_> {
             };
             // The general native window needs the same visibility, receiver
             // and forwarding checks as a direct parent call.
-            if Self::shadowed_by_private(self.classes, scope, key, packed) {
+            if Self::shadowed_by_private(self.classes, scope, class_ref, key, packed) {
                 return Step::Slow;
             }
             let Some(context) =
@@ -2655,7 +2667,7 @@ impl Machine<'_> {
             Some(this.clone())
         };
         if !may_call(packed, scope, self.classes)
-            || Self::shadowed_by_private(self.classes, scope, key, packed)
+            || Self::shadowed_by_private(self.classes, scope, class_ref, key, packed)
         {
             return Step::Slow;
         }
@@ -3104,11 +3116,20 @@ impl Machine<'_> {
     }
 
     /// Whether the class scope has a different, private method of this
-    /// name, which a call from inside that class reaches instead.
+    /// name, which a call from inside that class reaches instead of the
+    /// method `packed` found in `class`. Only an object of a class that
+    /// extends the scope has that private method at all:
+    ///
+    /// ```php
+    /// class Localized {
+    ///     private function find($id) { return $this->catalogue->find($id); }
+    /// }   // calls the catalogue's own find(), whatever it is
+    /// ```
     #[inline(always)]
     fn shadowed_by_private(
         classes: &ClassTable,
         scope: Option<&Rc<Class>>,
+        class: &Class,
         key: NameKey,
         packed: PackedMethod,
     ) -> bool {
@@ -3117,6 +3138,7 @@ impl Machine<'_> {
                 .method_table(scope)
                 .private(key)
                 .is_some_and(|private_method| private_method.declaring != packed.declaring)
+                && class.derives_from_index(scope.index)
         })
     }
 }
