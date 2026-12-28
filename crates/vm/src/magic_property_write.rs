@@ -9,9 +9,19 @@ use phera_value::{ArrayKey, Object, Value};
 use crate::Vm;
 use crate::access_mode::Mutation;
 use crate::code_table::FunctionIndex;
+use crate::held_places::HeldPlace;
 use crate::inline_stack::InlineStack;
 use crate::magic_properties::PropertyHook;
 use crate::path_update::{PathKey, property_name};
+use crate::types::{converted, own_type};
+
+/// How a write to a property that has been found goes.
+pub(crate) enum SelectedWrite {
+    /// A hook is to run.
+    Setter(SelectedSetter),
+    /// It is made. With the value, when the property's type converted it.
+    Written(Option<Value>),
+}
 
 pub(crate) struct SelectedSetter {
     pub(crate) function: FunctionIndex,
@@ -25,7 +35,7 @@ impl Vm {
         object: Shared<Object>,
         name: ArrayKey,
         value: Value,
-    ) -> Result<Option<SelectedSetter>, NativeError> {
+    ) -> Result<SelectedWrite, NativeError> {
         let object = crate::lazy_objects::resolved_lazy_instance(object);
         let class = self
             .classes
@@ -43,7 +53,7 @@ impl Vm {
                 &display,
                 NativePropertyMutation::Assign(assigned),
             )? {
-                return Ok(None);
+                return Ok(SelectedWrite::Written(converted));
             }
         }
         let (stored, slot) = self.property_slot(&object, &display);
@@ -55,12 +65,15 @@ impl Vm {
             && let crate::classes::property_hooks::HookWrite::Setter(setter) =
                 self.declared_hook_write(&object, property, hooks)?
         {
-            return Ok(Some(SelectedSetter {
+            return Ok(SelectedWrite::Setter(SelectedSetter {
                 function: setter,
                 object,
                 argument: value,
             }));
         }
+        // PHP writes the result of an update of a hooked property without
+        // looking at what became of it.
+        let hooked = declared.is_some_and(|property| property.hooks.is_some());
         if declared.is_none()
             && stored.is_none()
             && !slot
@@ -70,7 +83,7 @@ impl Vm {
         {
             self.invoke_property_hook(class, object, PropertyHook::Set, name, method, Some(value))
                 .await?;
-            return Ok(None);
+            return Ok(SelectedWrite::Written(None));
         }
         let key = match slot {
             Some(key) => key,
@@ -78,35 +91,67 @@ impl Vm {
         };
         let mut keys = InlineStack::new();
         keys.push(PathKey::Property(key));
-        self.write_detached_place(Value::Object(object), &keys, value, Mutation::Assign)
+        // Called for updates, and for a clone, whose object has an owner.
+        self.update_detached_place(Value::Object(object), &keys, value)
             .await
-            .map(|_| None)
+            .map(|converted| SelectedWrite::Written(converted.filter(|_| !hooked)))
     }
 
     pub(crate) async fn write_detached_place(
+        &mut self,
+        root: Value,
+        keys: &InlineStack<PathKey>,
+        value: Value,
+        mutation: Mutation,
+    ) -> Result<Option<Value>, NativeError> {
+        self.change_detached_place(root, keys, value, mutation, false)
+            .await
+    }
+
+    /// Writes the result of an update such as `$box->int += 2.5`.
+    pub(crate) async fn update_detached_place(
+        &mut self,
+        root: Value,
+        keys: &InlineStack<PathKey>,
+        value: Value,
+    ) -> Result<Option<Value>, NativeError> {
+        self.change_detached_place(root, keys, value, Mutation::Assign, true)
+            .await
+    }
+
+    async fn change_detached_place(
         &mut self,
         mut root: Value,
         keys: &InlineStack<PathKey>,
         mut value: Value,
         mutation: Mutation,
+        updates: bool,
     ) -> Result<Option<Value>, NativeError> {
-        let mut converted = None;
+        let given = own_type(&value);
         if mutation == Mutation::Assign
             && let Value::Object(object) = root.deref().clone()
             && let Some(PathKey::Property(key)) = keys.iter().next()
             && keys.iter().nth(1).is_none()
         {
-            let object_value = value.is_object();
             value = self.property_string(&object, key, value).await?;
-            if object_value && value.is_string() {
-                converted = Some(value.clone());
-            }
         }
+        let raised = self.error_handlers.pending.len();
         if self.validate_property_mutation(root.deref().clone(), keys, &mut value, mutation)? {
-            return Ok(converted);
+            return Ok(converted(given, &value));
         }
         if mutation == Mutation::Assign {
             value = self.check_path_reference_assignment(&root, keys, value)?;
+        }
+        let converted = converted(given, &value);
+        if self.reports_first(raised, &converted) {
+            if let Some(mut held) = HeldPlace::find(&root, keys) {
+                held.updates = updates;
+                drop(root);
+                self.drain_error_handlers().await?;
+                self.write_held(held, value)?;
+                return Ok(converted);
+            }
+            self.drain_error_handlers().await?;
         }
         if mutation == Mutation::Unset
             && matches!(keys.iter().next(), Some(PathKey::Index(_)))

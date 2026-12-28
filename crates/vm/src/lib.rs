@@ -113,6 +113,7 @@ mod global_instructions;
 mod global_paths;
 mod globals;
 mod handler_installation;
+mod held_places;
 mod hooked_property_iteration;
 mod hooked_property_views;
 mod include_lookup;

@@ -452,7 +452,9 @@ fn read_undeclared(object: &Object, property: Undeclared<'_>, quiet: bool) -> Op
 }
 
 /// `Op::AssignProp` of the value `(tag, bits)` to path `path_idx` of `object`,
-/// when the path's site is not one of a declared property of its class.
+/// when the path's site is not one of a declared property of its class. Gives
+/// the float that a `float` property made of an integer, or else the value as
+/// it was; `None` when nothing was written.
 #[cold]
 #[inline(never)]
 pub(crate) fn assign_prop_past_site<const DUE: bool>(
@@ -461,19 +463,21 @@ pub(crate) fn assign_prop_past_site<const DUE: bool>(
     path_idx: usize,
     (tag, bits): (u8, u64),
     heap: &[Option<Value>],
-) -> bool {
-    match past_site(at, path_idx, object, Access::WRITE, false) {
-        Some(PastSite::Declared(site)) => {
-            assign_prop_other_fast::<DUE>(at.classes, object, site, tag, bits, heap, at.oop.consts)
+) -> Option<(u8, u64)> {
+    let (written, takes_as_is) = match past_site(at, path_idx, object, Access::WRITE, false)? {
+        PastSite::Declared(site) => (
+            assign_prop_other_fast::<DUE>(at.classes, object, site, tag, bits, heap, at.oop.consts),
+            site.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT) != 0,
+        ),
+        PastSite::Undeclared(property) => {
+            let value = value_of_register(tag, bits, heap, at.oop.consts)?;
+            (property.write::<DUE>(object, value), true)
         }
-        Some(PastSite::Undeclared(property)) => {
-            match value_of_register(tag, bits, heap, at.oop.consts) {
-                Some(value) => property.write::<DUE>(object, value),
-                None => false,
-            }
-        }
-        None => false,
-    }
+    };
+    written.then_some(match tag {
+        TAG_INT if !takes_as_is => (TAG_FLOAT, (bits as i64 as f64).to_bits()),
+        _ => (tag, bits),
+    })
 }
 
 /// `Op::IncDecProp` of the object in heap slot `object_slot`, when the path's

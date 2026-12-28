@@ -1,7 +1,10 @@
 //! Property and array mutations share iterative path reconstruction and PHP reference binding.
 
 use crate::access_mode::{Binding, Creation, Missing, Mutation};
+use crate::deferred_stores::{DeferredStore, StaticStore};
+use crate::held_places::HeldPlace;
 use crate::property_set_visibility::PropertyChange;
+use crate::types::{converted, own_type};
 use crate::{
     AccessPath, Vm,
     path_update::{PathKey, update},
@@ -15,12 +18,15 @@ use std::cell::RefCell;
 
 impl Vm {
     /// Separate shared arrays on writes while preserving reference-cell identity.
+    /// Answers the value as it is stored, when a declared type converted it.
     pub(crate) fn write_place(
         &mut self,
         place: &AccessPath,
         mut value: Value,
         binding: Binding,
-    ) -> Result<(), NativeError> {
+    ) -> Result<Option<Value>, NativeError> {
+        let given = own_type(&value);
+        let raised = self.error_handlers.pending.len();
         let register = self
             .base_register(place, Creation::Create, Missing::Silent)?
             .ok_or_else(|| internal_error!("missing place"))?;
@@ -40,7 +46,7 @@ impl Vm {
             if let Some(reference) = reference {
                 self.state.track_cycle_reference(&reference);
             }
-            return Ok(());
+            return Ok(None);
         }
         if let Some((class, name)) = crate::static_places::static_base(place.base()?)
             && place.steps()?.next().is_none()
@@ -52,7 +58,7 @@ impl Vm {
             self.validate_static_mutation(class, name, &mut value, change)?;
             if binding == Binding::ByReference {
                 self.bind_static_property_reference(class, name, value)?;
-                return Ok(());
+                return Ok(None);
             }
         }
         // Mirrors property_keys and validation: index-only paths cannot cross an
@@ -66,13 +72,22 @@ impl Vm {
             let root_value = self.read_root(register, Missing::Silent);
             let keys = self.property_keys(place, root_value.clone())?;
             if self.validate_property_mutation(root_value, &keys, &mut value, binding.into())? {
-                return Ok(());
+                return Ok(None);
             }
             keys
         };
-        self.write_resolved_place(place, register, keys, value, binding)
+        let checked = converted(given, &value);
+        if self.reports_first(raised, &checked) {
+            let root = self.raw_local(register);
+            self.write_converted(place, (&root, register), keys, value);
+            return Ok(checked);
+        }
+        let written = self.write_resolved_place(place, register, keys, value, binding)?;
+        Ok(written.or(checked))
     }
 
+    /// Writes at the place that `register` and `keys` have found. The answer
+    /// is as that of [`Self::write_place`].
     pub(crate) fn write_resolved_place(
         &mut self,
         place: &AccessPath,
@@ -80,7 +95,7 @@ impl Vm {
         keys: crate::inline_stack::InlineStack<PathKey>,
         mut value: Value,
         binding: Binding,
-    ) -> Result<(), NativeError> {
+    ) -> Result<Option<Value>, NativeError> {
         if let Some((class, name)) = crate::static_places::static_base(place.base()?)
             && !keys.is_empty()
         {
@@ -91,9 +106,10 @@ impl Vm {
             if promote_array {
                 drop(current);
                 let storage = self.prepare_static_array_promotion(class, name)?;
-                self.write_validated_place(place, register, keys, value, binding)?;
+                let converted =
+                    self.write_validated_place(place, register, keys, value, binding)?;
                 storage.value_initialized.set(true);
-                return Ok(());
+                return Ok(converted);
             }
             if !current.is_object() {
                 self.validate_static_mutation(class, name, &mut value, PropertyChange::Indirect)?;
@@ -109,7 +125,8 @@ impl Vm {
         keys: crate::inline_stack::InlineStack<PathKey>,
         mut value: Value,
         binding: Binding,
-    ) -> Result<(), NativeError> {
+    ) -> Result<Option<Value>, NativeError> {
+        let given = own_type(&value);
         if binding == Binding::ByReference
             && matches!(keys.iter().last(), Some(PathKey::Index(_)))
             && let Value::Reference(reference) = &value
@@ -121,14 +138,24 @@ impl Vm {
             .and_then(Option::take)
             .unwrap_or_default();
         if binding == Binding::ByValue {
+            let raised = self.error_handlers.pending.len();
             match self.check_path_reference_assignment(&root, &keys, value) {
-                Ok(converted) => value = converted,
+                Ok(checked) => {
+                    let converted = converted(given, &checked);
+                    if self.reports_first(raised, &converted) {
+                        self.write_converted(place, (&root, register), keys, checked);
+                        self.set(register, root);
+                        return Ok(converted);
+                    }
+                    value = checked;
+                }
                 Err(error) => {
                     self.set(register, root);
                     return Err(error);
                 }
             }
         }
+        let converted = converted(given, &value);
         let previous_reference = if keys.iter().next().is_none() && binding == Binding::ByReference
         {
             match &root {
@@ -163,7 +190,34 @@ impl Vm {
         if let Some(reference) = previous_reference {
             self.release_property_reference(reference);
         }
-        Ok(())
+        Ok(converted)
+    }
+
+    /// Queues the write of a value that a declared type has converted behind
+    /// the handlers of what it raised, to what `keys` name below `root` now.
+    /// `register` is the variable that `place` starts from.
+    #[cold]
+    pub(crate) fn write_converted(
+        &mut self,
+        place: &AccessPath,
+        (root, register): (&Value, phera_bytecode::Reg),
+        keys: crate::inline_stack::InlineStack<PathKey>,
+        value: Value,
+    ) {
+        let is_static = keys.is_empty()
+            && matches!(place.base(), Ok(base) if crate::static_places::static_base(base).is_some());
+        if !is_static && let Some(held) = HeldPlace::find(root, &keys) {
+            return self.write_after_handlers(held, value);
+        }
+        let store = StaticStore {
+            place: place.clone(),
+            register,
+            keys,
+            value,
+        };
+        self.error_handlers
+            .stores
+            .push(DeferredStore::Static(Box::new(store)));
     }
 
     /// Promote a slot to a shared reference cell only when an alias is requested.

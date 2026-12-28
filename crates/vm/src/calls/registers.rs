@@ -7,6 +7,7 @@ use phera_value::{ObjectIds, Value};
 
 use crate::Vm;
 use crate::calls::prepared_call::CallKind;
+use crate::held_places::HeldPlace;
 
 impl Vm {
     /// An undefined CV supplies null. The warning handler can still change
@@ -91,6 +92,17 @@ impl Vm {
     /// Assignment updates the shared cell when a local already holds a PHP reference.
     #[inline]
     pub(crate) fn assign_local(&mut self, register: Reg, value: Value) -> Result<(), NativeError> {
+        self.assign_and_convert(register, value)?;
+        Ok(())
+    }
+
+    /// Assigns `value` to a variable. Answers what it became, when the
+    /// variable is a reference whose type converted it.
+    pub(crate) fn assign_and_convert(
+        &mut self,
+        register: Reg,
+        value: Value,
+    ) -> Result<Option<Value>, NativeError> {
         let reference = self.current().and_then(|frame| {
             match self.registers.stored_at(frame.base() + register.index())? {
                 Some(Value::Reference(reference)) if register.index() < frame.count() => {
@@ -100,14 +112,10 @@ impl Vm {
             }
         });
         if let Some(reference) = reference {
-            let value = self.check_reference_assignment(&reference, value)?;
-            *reference
-                .try_borrow_mut()
-                .map_err(|_| internal_error!("borrowed reference"))? = value;
-        } else {
-            self.set(register, value);
+            return self.write_held(HeldPlace::reference(reference), value);
         }
-        Ok(())
+        self.set(register, value);
+        Ok(None)
     }
 }
 

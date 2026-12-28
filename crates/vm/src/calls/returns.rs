@@ -74,6 +74,53 @@ impl Vm {
         })
     }
 
+    /// Whether the conversion of a result may call the error handler, which
+    /// sees the returning function in its trace.
+    pub(crate) fn return_may_report(&self, value: &Value) -> bool {
+        self.error_handlers.error.is_some()
+            && matches!(
+                value,
+                Value::Double(_) | Value::String(_) | Value::InternedStr(_)
+            )
+            && !self.returns_as_is(value)
+    }
+
+    fn returns_as_is(&self, value: &Value) -> bool {
+        self.call_stack.current().is_none_or(|frame| {
+            self.code
+                .facts(frame.function)
+                .return_mask
+                .is_none_or(|mask| crate::calls::fast_calls::return_fits(mask, value))
+        })
+    }
+
+    /// The result as its type takes it, with everything done that runs PHP
+    /// code: the error handler is called with the function still running.
+    /// When it throws, PHP refuses the value as well.
+    pub(crate) async fn checked_return(&mut self, value: Value) -> NativeResult {
+        let value = self.prepare_return(value).await?;
+        if !self.return_may_report(&value) {
+            return self.fit_return_value(value);
+        }
+        let converted = self.check_return_value(value.clone())?;
+        match self.settle_diagnostics().await {
+            Ok(()) => Ok(converted),
+            Err(thrown) => Err(self.refusal_after(thrown, &value)),
+        }
+    }
+
+    /// The error for a result whose check ran code that threw: `thrown` is
+    /// its previous one.
+    fn refusal_after(&mut self, thrown: NativeError, value: &Value) -> NativeError {
+        if !is_thrown(&thrown) {
+            return thrown;
+        }
+        match self.refused_return(value) {
+            Some(refused) => self.chain_exceptions(thrown, refused),
+            None => thrown,
+        }
+    }
+
     /// Runs that code. An exception it throws becomes the previous one of the
     /// error for the value, which PHP refuses as it is.
     pub(crate) async fn prepare_return(&mut self, value: Value) -> NativeResult {
@@ -87,10 +134,7 @@ impl Vm {
             loaded.map(|()| value.clone())
         };
         match result {
-            Err(thrown) if is_thrown(&thrown) => Err(match self.refused_return(&value) {
-                Some(refused) => self.chain_exceptions(thrown, refused),
-                None => thrown,
-            }),
+            Err(thrown) => Err(self.refusal_after(thrown, &value)),
             result => result,
         }
     }
@@ -220,7 +264,7 @@ impl Vm {
         )
     }
 
-    /// The error for a result whose check ran code that threw.
+    /// The error for a result that its type does not take as it is.
     fn refused_return(&self, value: &Value) -> Option<NativeError> {
         let frame = self.current()?;
         let ty = frame
@@ -558,8 +602,7 @@ impl Vm {
                     .map(DispatchResult::from_return)
             } else if unused {
                 if !matches!(kind, DispatchedReturn::Checked(_)) {
-                    let value = self.prepare_return(value).await?;
-                    drop(self.fit_return_value(value)?);
+                    drop(self.checked_return(value).await?);
                 } else {
                     drop(value);
                 }
@@ -568,8 +611,8 @@ impl Vm {
                 self.finish_return_value(value, stop)
                     .map(DispatchResult::from_return)
             } else {
-                let value = self.prepare_return(value).await?;
-                self.return_value(value, stop)
+                let value = self.checked_return(value).await?;
+                self.finish_return_value(value, stop)
                     .map(DispatchResult::from_return)
             }
         })

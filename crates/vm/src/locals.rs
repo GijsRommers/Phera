@@ -196,7 +196,9 @@ impl Vm {
                 src: source,
             })));
         }
-        self.assign_local(local, value)?;
+        if let Some(converted) = self.assign_and_convert(local, value)? {
+            self.set_cast_assignment_result(source, converted);
+        }
         Ok(None)
     }
 

@@ -130,15 +130,8 @@ pub(super) fn assign_through_site<const GUARDED: bool>(
         {
             object.write_slot_int_fast(slot, integer, fill_missing)
         }
-        // An integer that a `float` property takes.
-        Value::Int(integer) => {
-            return match site.type_mask.intersects(TypeMask::FLOAT)
-                && object.write_slot_float_fast(slot, integer as f64, fill_missing)
-            {
-                true => ScalarStep::Complete,
-                false => ScalarStep::Fallback,
-            };
-        }
+        // A `float` property makes a float of it: `Machine::write_at_site`.
+        Value::Int(_) => return ScalarStep::Fallback,
         Value::Double(float) => {
             takes_float && object.write_slot_float_fast(slot, float.get(), fill_missing)
         }
@@ -990,9 +983,29 @@ impl Machine<'_> {
         {
             return None;
         }
-        object
+        let widened = match (source, &value) {
+            (Value::Int(_), Value::Double(float)) => Some(float.get()),
+            _ => None,
+        };
+        let old = object
             .write_slot_plain_fast(slot, value, fills_missing)
-            .ok()
+            .ok()?;
+        if let Some(widened) = widened {
+            self.replace_operand(position, src, Value::Float(widened));
+        }
+        Some(old)
+    }
+
+    /// The operand of an assignment is also its result, so it becomes the
+    /// value that a declared type made of it: `return $this->float = 1;`
+    /// gives a float. A variable that is assigned keeps its value.
+    #[inline(never)]
+    pub(super) fn replace_operand(&mut self, position: Position, operand: Reg, value: Value) {
+        let locals = self.code.function(position.frame.function).locals.len();
+        if operand.index() >= locals {
+            self.registers
+                .put_fast(position.frame.base() + operand.index(), value);
+        }
     }
 
     /// [`Machine::assign_prop_fast`] of an object that the path's site does
@@ -1712,6 +1725,8 @@ impl Machine<'_> {
                 None => result_value,
             };
             let _ = store::<GUARDED, _>(&mut self.registers.tail_mut(base), result, stored);
+        } else if let Some(widened) = value {
+            self.replace_operand(position, source, widened);
         }
         Step::Done(position.ip)
     }

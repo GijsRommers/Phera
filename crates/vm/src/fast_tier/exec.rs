@@ -4391,14 +4391,18 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE))
                             != expected
                     {
-                        if !oop::assign_prop_past_site::<DUE>(
+                        let Some(assigned) = oop::assign_prop_past_site::<DUE>(
                             prop_scope!(tables),
                             object,
                             path_idx,
                             (st, v[src]),
                             heap,
-                        ) {
+                        ) else {
                             break 'frame_loop;
+                        };
+                        // As below: the operand is also the result.
+                        if src >= cur_fn.local_count as usize {
+                            (t[src], v[src]) = assigned;
                         }
                         ip += 1;
                         continue;
@@ -4419,7 +4423,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                     fill_missing,
                                 )
                         };
-                        wrote_scalar
+                        let wrote = wrote_scalar
                             || oop::assign_prop_other_fast::<DUE>(
                                 classes,
                                 object,
@@ -4428,7 +4432,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                                 v[src],
                                 heap,
                                 tables.consts,
-                            )
+                            );
+                        // The operand is also the result of the assignment:
+                        // the float that a `float` property made of it.
+                        if !allows_int && wrote && src >= cur_fn.local_count as usize {
+                            t[src] = TAG_FLOAT;
+                            v[src] = (iv as f64).to_bits();
+                        }
+                        wrote
                     } else if st == TAG_FLOAT {
                         if ((cached.scope_flags & PropSite::PROP_UNTYPED) != 0
                             || cached.type_mask.intersects(TypeMask::FLOAT))

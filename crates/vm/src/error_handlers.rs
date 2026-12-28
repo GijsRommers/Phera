@@ -5,7 +5,7 @@
 //! the interpreter then calls PHP before fetching another instruction. Recursive
 //! warnings use built-in reporting while the handler is active.
 
-use crate::{Vm, diagnostics::SourceLocation};
+use crate::{Vm, deferred_stores::DeferredStore, diagnostics::SourceLocation};
 use phera_extension_api::{CompileDiagnosticKind, NativeError, NativeResult};
 use phera_value::Flag;
 use phera_value::{PhpString, Value};
@@ -49,10 +49,14 @@ pub(crate) struct ErrorHandlers {
     pub(crate) lazy_site_count: u64,
     pub(crate) warning_site: Option<crate::exception_traces::WarningSite>,
     pub(crate) pending: Vec<DiagnosticEvent>,
+    /// The error that an exception for the event at that place in `pending`
+    /// is the previous one of: PHP takes a conversion for a typed reference
+    /// whose handler throws as refused.
+    pub(crate) refusals: Vec<(usize, NativeError)>,
     /// The warning for which a handler threw last.
     pub(crate) threw_for: PhpString,
     /// What the current instruction stores once `pending` is handled.
-    pub(crate) stores: Vec<crate::deferred_stores::DeferredStore>,
+    pub(crate) stores: Vec<DeferredStore>,
     pub(crate) reporting: i64,
     pub(crate) last_error: Option<crate::last_error::LastError>,
     pub(crate) fatal_trace: Option<Value>,
@@ -75,6 +79,7 @@ impl Default for ErrorHandlers {
             lazy_site_count: 0,
             warning_site: None,
             pending: Vec::new(),
+            refusals: Vec::new(),
             threw_for: PhpString::default(),
             stores: Vec::new(),
             reporting: 30719,
@@ -248,12 +253,39 @@ impl Vm {
         }
     }
 
-    /// Return false only from the user handler requests PHP's built-in diagnostic.
+    /// Runs the handler for what the current instruction reported, then makes
+    /// its stores. A store can report something as well, when a declared type
+    /// converts the value: its handler runs before that store is made, and the
+    /// stores after it wait.
+    ///
+    /// ```php
+    /// $int /= '5x';     // "non-numeric value", then "loses precision"
+    /// ```
     pub(crate) async fn drain_error_handlers(&mut self) -> Result<(), NativeError> {
+        loop {
+            let stores = self.run_error_handlers().await?;
+            let mut stores = stores.into_iter();
+            for store in stores.by_ref() {
+                self.finish_store(store)?;
+                if !self.error_handlers.pending.is_empty() {
+                    break;
+                }
+            }
+            if self.error_handlers.pending.is_empty() {
+                return Ok(());
+            }
+            self.error_handlers.stores.extend(stores);
+        }
+    }
+
+    /// Runs the handler for each queued diagnostic, and gives the stores that
+    /// wait for them. One that throws leaves those undone. Only a handler that
+    /// returns false asks for PHP's own report.
+    async fn run_error_handlers(&mut self) -> Result<Vec<DeferredStore>, NativeError> {
         let pending = std::mem::take(&mut self.error_handlers.pending);
-        // A handler that throws leaves them undone.
         let stores = std::mem::take(&mut self.error_handlers.stores);
         let mut constants = std::mem::take(&mut self.error_handlers.constants);
+        let mut refusals = std::mem::take(&mut self.error_handlers.refusals);
         self.refresh_pending_callbacks();
         for (index, event) in pending.into_iter().enumerate() {
             // There is no handler while it runs, except one that it sets.
@@ -293,6 +325,13 @@ impl Vm {
                 let result = result.inspect_err(|_| {
                     self.error_handlers.threw_for = event.message.clone();
                 });
+                let result = match result {
+                    Err(error) => match refusals.iter().position(|(at, _)| *at == index) {
+                        Some(at) => Err(self.with_previous(refusals.swap_remove(at).1, error)),
+                        None => Err(error),
+                    },
+                    result => result,
+                };
                 !matches!(result?, Value::Boolean(Flag::False))
             } else {
                 false
@@ -310,10 +349,7 @@ impl Vm {
             }
             constants.publish(self, index);
         }
-        for store in stores {
-            self.finish_store(store)?;
-        }
-        Ok(())
+        Ok(stores)
     }
 
     pub(crate) fn enqueue_diagnostic(&mut self, event: DiagnosticEvent) {

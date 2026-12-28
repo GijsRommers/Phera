@@ -185,8 +185,15 @@ impl Vm {
             return Ok(value);
         };
         let actual = crate::types::property_value_type(&value);
-        self.coerce_property(value, property, declaration)
-            .map_err(|_| reference_type_error(&actual, property))
+        let raised = self.error_handlers.pending.len();
+        let converted = self
+            .coerce_property(value, property, declaration)
+            .map_err(|_| reference_type_error(&actual, property))?;
+        if self.error_handlers.pending.len() > raised {
+            let refusal = reference_type_error(&actual, property);
+            self.error_handlers.refusals.push((raised, refusal));
+        }
+        Ok(converted)
     }
 }
 
@@ -359,8 +366,7 @@ impl Vm {
         {
             return Ok(Some(converted));
         }
-        self.write_resolved_place(place, register, keys, value, Binding::ByValue)?;
-        Ok(None)
+        self.write_resolved_place(place, register, keys, value, Binding::ByValue)
     }
 
     pub(crate) async fn assign_stringable_reference(

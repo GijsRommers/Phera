@@ -122,6 +122,14 @@ pub(crate) fn widen_int_to_float(value: &Value, mask: TypeMask) -> Option<Value>
         .then_some(Value::Float(*integer as f64))
 }
 
+/// `stored`, when a declared type made it of an assigned value that was of
+/// the type `given`: it is then also the result of the assignment.
+/// `$x = $this->string = 5` makes `$x` a string.
+#[inline]
+pub(crate) fn converted(given: TypeMask, stored: &Value) -> Option<Value> {
+    (own_type(stored) != given).then(|| stored.clone())
+}
+
 /// Apply the declaration's PHP type policy while retaining diagnostic ordering.
 pub(crate) fn coerce(
     value: Value,
