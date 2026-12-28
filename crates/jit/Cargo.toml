@@ -28,4 +28,4 @@ memmap2 = "0.9"
 
 # Safe instruction cache maintenance for freshly published code.
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64", target_pointer_width = "64"))'.dependencies]
-dynasmrt = "=4.0.2"
+dynasmrt = "=5.1.0"
