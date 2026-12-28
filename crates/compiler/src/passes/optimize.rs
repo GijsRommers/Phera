@@ -90,6 +90,15 @@ pub(crate) fn optimize(function: &mut Function) {
         }
         let remove = match instruction {
             Instruction::Nop => true,
+            // A private boolean is unchanged even when a later instruction
+            // reads it. At a join a namespace fallback can return any type.
+            Instruction::Cast { to: phera_bytecode::CastKind::Bool, dst, src } => {
+                dst == src
+                    && dst.index() >= function.locals.len()
+                    && index > 0
+                    && !boundaries.contains(index)
+                    && boolean_result(function.instructions[index - 1]) == Some(src)
+            }
             // A named local is never a temporary to drop early. In functions
             // with exception handlers, only drop clears of proven scalar
             // temporaries so handler cleanups never see stale heap refs.
@@ -137,6 +146,22 @@ pub(crate) fn optimize(function: &mut Function) {
     crate::passes::direct_operands::specialize_properties(function);
     crate::passes::integer_operands::fuse_inc_local_jump(function, &boundaries);
     compact_nops(function);
+}
+
+fn boolean_result(instruction: Instruction) -> Option<Reg> {
+    use phera_bytecode::BuiltinUnary as B;
+    match instruction {
+        Instruction::BuiltinUnary {
+            op: B::TypeCheck(_) | B::IsResource | B::Defined,
+            dst,
+            ..
+        }
+        | Instruction::ArrayKeyExists { dst, .. }
+        | Instruction::InLiteralArray { dst, .. }
+        | Instruction::IssetLocal { dst, .. }
+        | Instruction::IssetPath { dst, .. } => Some(dst),
+        _ => None,
+    }
 }
 
 /// Read the target of a control-flow instruction when it has one.
@@ -391,6 +416,46 @@ fn set_fact(facts: &mut [Fact], register: phera_bytecode::Reg, value: Fact) {
 mod tests {
     use super::*;
     use phera_bytecode::{Handler, MethodSite, NameId};
+
+    #[test]
+    fn only_an_uninterrupted_boolean_result_loses_its_in_place_cast() {
+        use phera_bytecode::{BuiltinUnary, CastKind, Instruction as I, TypeMask};
+        let test = I::BuiltinUnary {
+            op: BuiltinUnary::TypeCheck(TypeMask::INT),
+            dst: Reg(1),
+            src: Reg(0),
+        };
+        let cast = I::Cast {
+            to: CastKind::Bool,
+            dst: Reg(1),
+            src: Reg(1),
+        };
+        let mut code = Function {
+            instructions: vec![I::Nop, test, cast, I::Return { src: Reg(1) }].into(),
+            registers: 2,
+            lines: vec![1; 4],
+            ..Function::default()
+        };
+        let mut join = code.clone();
+        join.instructions[0] = I::JumpIf {
+            condition: Reg(0),
+            target: Target(2),
+        };
+        optimize(&mut join);
+        assert!(join.instructions.contains(&cast));
+
+        let mut count = code.clone();
+        count.instructions[1] = I::BuiltinUnary {
+            op: BuiltinUnary::Count,
+            dst: Reg(1),
+            src: Reg(0),
+        };
+        optimize(&mut count);
+        assert!(count.instructions.contains(&cast));
+
+        optimize(&mut code);
+        assert_eq!(&*code.instructions, &[test, I::Return { src: Reg(1) }]);
+    }
 
     #[test]
     fn a_jump_past_a_literal_still_blocks_fusion_after_compaction() {
