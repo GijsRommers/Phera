@@ -1825,6 +1825,14 @@ impl LoadParts {
                 phera_bytecode::class_keys(unit),
             )
         };
+        let mut first_site = 0;
+        for ((facts, _), body) in facts
+            .iter_mut()
+            .zip(std::iter::once(&unit.main).chain(&unit.functions))
+        {
+            facts.first_site = first_site;
+            first_site += body.method_sites.len() as u32;
+        }
         LoadParts {
             cache: UnitCache::new(unit),
             facts: facts.into_boxed_slice(),

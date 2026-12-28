@@ -77,7 +77,7 @@ pub(super) fn argument_types_fit(
     let typed = code.facts(function).typed_parameters();
     typed == 0
         || arguments.iter().enumerate().all(|(index, argument)| {
-            index >= 64
+            index >= crate::function_facts::FunctionFacts::MASKED
                 || typed & (1 << index) == 0
                 || argument_type_fits(code, classes, function, index, &argument.deref())
         })
