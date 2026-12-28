@@ -152,13 +152,19 @@ impl Compiler<'_> {
     ) -> Result<Reg, CompileError> {
         // One register accumulates the string; each part's temporaries are
         // handed back once it has been appended.
-        let dst = self.literal(Constant::Bytes(vec![]), line)?;
+        // A leading literal already has the required string type. Keep
+        // the empty prefix for expressions that still need coercion.
+        let (prefix, rest) = match parts {
+            [ast::StringPart::Literal(value, _), rest @ ..] => (value.clone(), rest),
+            _ => (Vec::new(), parts),
+        };
+        let dst = self.literal(Constant::Bytes(prefix), line)?;
         // Zend starts with the list's first part and reports the notice
         // before compiling the current part updates its source line.
         let mut diagnostic_line = parts
             .first()
             .map_or(line, |part| self.interpolation_line(part));
-        for part in parts {
+        for part in rest {
             let mark = self.mark_temporaries();
             let rhs = match part {
                 ast::StringPart::Literal(value, _) => {

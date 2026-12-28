@@ -204,18 +204,19 @@ fn clean_prefix(string: &[u8]) -> usize {
 /// one pass and let PHP keep a short result inline.
 const SHORT_TEXT: usize = 64;
 
-fn escape_short(string: &[u8], clean: usize, options: Options) -> Value {
+fn escape_short(string: &[u8], clean: usize, wanted: u8, document: Document) -> Value {
     let mut buffer = [0; SHORT_TEXT * 6];
     buffer[..clean].copy_from_slice(&string[..clean]);
     let mut used = clean;
     for &byte in &string[clean..] {
-        let out = &mut buffer[used..];
-        if let Some(entity) = escape(byte, options) {
-            out[..entity.len()].copy_from_slice(entity);
-            used += entity.len();
-        } else {
-            out[0] = byte;
+        if SPECIAL[usize::from(byte)] & wanted == 0 {
+            buffer[used] = byte;
             used += 1;
+        } else {
+            with_entity(byte, document, |entity| {
+                buffer[used..used + entity.len()].copy_from_slice(entity);
+                used += entity.len();
+            });
         }
     }
     Value::from(&buffer[..used])
@@ -249,7 +250,7 @@ fn escape_text(text: &Value, string: &[u8], options: Options, double_encode: boo
             }
             if result.capacity() == 0 {
                 if double_encode && string.len() <= SHORT_TEXT {
-                    return Ok(escape_short(string, at, options));
+                    return Ok(escape_short(string, at, wanted, options.document));
                 }
                 result = buffer(string.len().saturating_add(32))?;
             }

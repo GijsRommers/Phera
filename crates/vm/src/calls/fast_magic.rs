@@ -607,6 +607,21 @@ impl Machine<'_> {
         let facts = self.code.facts(callee);
         let value = match facts.leaf {
             FunctionLeaf::ReturnPath(path) => self.own_element(callee, path, object, name)??,
+            FunctionLeaf::ReturnPathIfKey {
+                path,
+                literal,
+                equal,
+            } => {
+                let key = self
+                    .code
+                    .unit_cache(facts)
+                    .constants
+                    .get(usize::from(literal))?;
+                if (name.as_str_bytes()? == key.as_str_bytes()?) != equal {
+                    return None;
+                }
+                self.own_element(callee, path, object, name)??
+            }
             FunctionLeaf::ReturnPathOrNull(path) => self
                 .own_element(callee, path, object, name)?
                 .unwrap_or(Value::Null),

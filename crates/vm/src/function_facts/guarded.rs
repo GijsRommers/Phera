@@ -1,4 +1,4 @@
-//! An integer guard can lead straight to a return on one path. For example,
+//! A guard can lead straight to a return on one path. For example,
 //! `if ($n < 0) throw new RangeException; return $n;` needs a frame only on
 //! the exceptional path. Leave the other arm entirely to the interpreter.
 
@@ -98,4 +98,61 @@ impl GuardedReturn {
             _ => return None,
         })
     }
+}
+
+/// Either arm of a strict key test may read and immediately return a path.
+/// The other arm can contain arbitrary code and always runs normally.
+pub(super) fn keyed_path(body: &[I]) -> Option<super::FunctionLeaf> {
+    use phera_bytecode::{BinaryOp, FetchMode, Reg};
+
+    let [I::LoadConst { dst, constant }, branch, ..] = body else {
+        return None;
+    };
+    let (op, lhs, rhs, target, jump) = match *branch {
+        I::BinaryBranch {
+            op,
+            lhs,
+            rhs,
+            target,
+        } => (op, lhs, rhs, target, false),
+        I::BinaryBranchIf {
+            op,
+            lhs,
+            rhs,
+            target,
+        } => (op, lhs, rhs, target, true),
+        _ => return None,
+    };
+    if *dst == Reg(0) || !((lhs == Reg(0) && rhs == *dst) || (rhs == Reg(0) && lhs == *dst)) {
+        return None;
+    }
+    let jump_if_equal = match op {
+        BinaryOp::Identical => jump,
+        BinaryOp::NotIdentical => !jump,
+        _ => return None,
+    };
+    for (ip, equal) in [(target.index(), jump_if_equal), (2, !jump_if_equal)] {
+        if let Some(
+            [
+                I::Fetch {
+                    dst,
+                    path,
+                    mode: FetchMode::Read,
+                },
+                I::Return { src },
+                ..,
+            ],
+        ) = body.get(ip..)
+            && dst == src
+        {
+            // Keep the leaf inside the 64-byte facts record. Larger
+            // literal pools can use ordinary method entry.
+            return Some(super::FunctionLeaf::ReturnPathIfKey {
+                path: *path,
+                literal: u16::try_from(constant.index()).ok()?,
+                equal,
+            });
+        }
+    }
+    None
 }

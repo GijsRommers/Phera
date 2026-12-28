@@ -40,6 +40,16 @@ pub(super) fn stored_errors(context: &mut dyn phera_extension_api::NativeEnv) ->
         .unwrap_or(Value::Bool(false))
 }
 
+fn quiet_zone(rest: &[Option<Value>]) -> Option<Option<ZoneKind>> {
+    Some(match rest {
+        [] | [Some(Value::Null)] => None,
+        [Some(Value::Object(zone))] if zone.class.is_instance_of("DateTimeZone") => {
+            Some(super::read_timezone(zone).ok()?)
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn quiet_format(
     env: &mut dyn phera_extension_api::MethodEnv,
     _: This<'_>,
@@ -54,13 +64,7 @@ pub(super) fn quiet_format(
     if input.contains(&0) || !env.can_allocate(class) {
         return None;
     }
-    let zone = match rest {
-        [] | [Some(Value::Null)] => None,
-        [Some(Value::Object(zone))] if zone.class.is_instance_of("DateTimeZone") => {
-            Some(super::read_timezone(zone).ok()?)
-        }
-        _ => return None,
-    };
+    let zone = quiet_zone(rest)?;
     // With a validated zone parsing can only succeed or record parse errors.
     match parse_in_zone(env.native(), input, Ok(zone), Some(format)).ok()? {
         Err(_) => Some(Value::Bool(false)),
@@ -86,6 +90,30 @@ pub fn diagnostic(input: &[u8], error: &(usize, String)) -> String {
         String::from_utf8_lossy(&character),
         error.1
     )
+}
+
+/// Only commit a constructor that needs no conversions, parser diagnostics
+/// or callbacks. In particular a failed reinitialization must still clear
+/// the old state and throw through the ordinary constructor.
+pub(super) fn quiet_construct(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let object = this?;
+    let (input, rest) = match args {
+        [] => (b"now".as_slice(), &[][..]),
+        [Some(input), rest @ ..] => (input.as_str_bytes()?, rest),
+        _ => return None,
+    };
+    let complete = Complete::parse(None, input)?;
+    let timezone = quiet_zone(rest)?;
+    complete
+        .resolve(env.native(), Ok(timezone))
+        .ok()?
+        .initialize(object);
+    Some(Value::Null)
 }
 
 pub fn construct(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
@@ -150,42 +178,65 @@ pub(super) fn parse_input(
     parse_in_zone(context, input, timezone, format)
 }
 
+/// Inputs that can be resolved without running the relative-date grammar.
+enum Complete {
+    Timestamp(i64),
+    Calendar(Civil, i64),
+    Now,
+}
+
+impl Complete {
+    fn parse(format: Option<&[u8]>, input: &[u8]) -> Option<Self> {
+        if format.is_none() {
+            if matches!(input, b"" | b"now") {
+                return Some(Self::Now);
+            }
+            // Keep fractions, explicit plus signs and long padded numbers
+            // on the grammar path.
+            if let Some(seconds) = input.strip_prefix(b"@")
+                && seconds.len() <= 20
+                && !seconds.starts_with(b"+")
+            {
+                return std::str::from_utf8(seconds)
+                    .ok()?
+                    .parse()
+                    .ok()
+                    .map(Self::Timestamp);
+            }
+        }
+        complete_datetime(format, input).map(|(civil, micros)| Self::Calendar(civil, micros))
+    }
+
+    fn resolve(
+        self,
+        context: &mut dyn phera_extension_api::NativeEnv,
+        timezone: Result<Option<ZoneKind>, NativeError>,
+    ) -> Result<Instant, NativeError> {
+        context.state().slot_or_default::<LastErrors>().0 = None;
+        // Even a timestamp, which always uses a zero offset, must reject
+        // an uninitialized DateTimeZone.
+        let timezone = timezone?;
+        let zone = || timezone.unwrap_or_else(|| ZoneKind::Identifier(zone::current(context)));
+        Ok(match self {
+            Self::Timestamp(timestamp) => Instant::new(timestamp, 0, ZoneKind::Fixed(0)),
+            Self::Calendar(civil, micros) => Instant::from_complete(civil, micros, zone()),
+            Self::Now => {
+                let zone = zone();
+                let (timestamp, micros) = clock();
+                Instant::new(timestamp, micros, zone)
+            }
+        })
+    }
+}
+
 pub(super) fn parse_in_zone(
     context: &mut dyn phera_extension_api::NativeEnv,
     input: &[u8],
     timezone: Result<Option<ZoneKind>, NativeError>,
     format: Option<&[u8]>,
 ) -> Result<Result<Instant, FirstError>, NativeError> {
-    // A whole Unix timestamp already identifies the instant. PHP uses a
-    // fixed zero offset even when the caller supplied a named zone. Leave
-    // fractions, relative terms and inputs longer than a signed i64
-    // (including padding beyond 20 bytes) to the grammar.
-    if format.is_none()
-        && let Some(seconds) = input.strip_prefix(b"@")
-        && seconds.len() <= 20
-        && !seconds.starts_with(b"+")
-        && let Ok(text) = std::str::from_utf8(seconds)
-        && let Ok(timestamp) = text.parse::<i64>()
-    {
-        context.state().slot_or_default::<LastErrors>().0 = None;
-        drop(timezone?); // Still reject an uninitialized DateTimeZone.
-        return Ok(Ok(Instant::new(timestamp, 0, ZoneKind::Fixed(0))));
-    }
-
-    // These complete inputs need neither relative-date state nor defaults
-    // from today's local calendar. A successful parse still clears diagnostics.
-    let now = format.is_none() && matches!(input, b"" | b"now");
-    let complete = complete_datetime(format, input);
-    if now || complete.is_some() {
-        context.state().slot_or_default::<LastErrors>().0 = None;
-        let zone = timezone?.unwrap_or_else(|| ZoneKind::Identifier(zone::current(context)));
-        let instant = if let Some((civil, micros)) = complete {
-            Instant::from_complete(civil, micros, zone)
-        } else {
-            let (timestamp, micros) = clock();
-            Instant::new(timestamp, micros, zone)
-        };
-        return Ok(Ok(instant));
+    if let Some(complete) = Complete::parse(format, input) {
+        return complete.resolve(context, timezone).map(Ok);
     }
     let parsed = if let Some(format) = format {
         let parsed = parse_format::parse(format, input);
