@@ -362,8 +362,7 @@ impl Vm {
                 let scope = self.classes.for_object(object)?;
                 let receiver = Some(object.clone());
                 crate::closure_binding::bound_state(
-                    &self.code,
-                    &self.classes,
+                    (&self.code, &self.classes, &self.class_states),
                     original,
                     (receiver, Some(scope)),
                 )

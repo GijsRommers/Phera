@@ -6,10 +6,11 @@
 //! if (isset(Facade::$resolved[$key])) { ... } // Fetch, Isset
 //! ```
 //!
-//! Resolves the target class (`Post::`, `self::`, `static::`, `parent::`)
-//! directly against its flat [`StaticPropTable`] indexed by case-sensitive
-//! [`PropKey`], with zero per-instruction site cache, zero `RefCell` borrows,
-//! and borrowed [`KeyRef`](phera_value::KeyRef) lookups for up to [`MOST_KEYS`] index steps.
+//! The first read finds the class (`Post::`, `self::`, `static::`,
+//! `parent::`) and the property in its flat table, and leaves the property's
+//! storage slot in the [`PropSite`] of the path. Later reads go straight to
+//! the slot; `static::$name` looks in the table of the called class only in a
+//! closure, or when some class declares the property again.
 //!
 //! Everything else goes to the VM ([`Step::Slow`]):
 //! - an undeclared class or property, a trait's own static (which deprecates),
@@ -23,6 +24,9 @@ use phera_bytecode::{FetchMode, PathBase, PathId, Reg, Step as PathStep};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::path_reads::static_read_step;
+use crate::calls::prepared_call::CallKind;
+use crate::classes::class_state::StaticSlot;
 use crate::element_writes::MOST_KEYS;
 use crate::unit_caches::PropSite;
 
@@ -61,9 +65,89 @@ impl Machine<'_> {
         self.store_path_read::<GUARDED>(position, destination, mode, value)
     }
 
+    /// `Fetch` of a path that starts at a static property, in a method or a
+    /// closure. `None` leaves the read to the VM.
+    #[inline(never)]
+    pub(super) fn fetch_static_property<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        (destination, path, mode): (Reg, PathId, FetchMode),
+    ) -> Option<Step> {
+        let position = *position;
+        let function = position.frame.function;
+        let body = self.code.function(function).paths.get(path.index())?;
+        let site = self.prop_sites_of(function).get(path.index())?.get();
+        if let Some(slot) = self.site_slot(site, position, body)
+            && let Some(cell) = self.class_states.value(slot)
+            && let Some(next) = static_read_step::<GUARDED, _>(
+                cell,
+                &body.steps,
+                (destination, mode),
+                self.code.instructions(function),
+                self.registers.frame_mut(position.frame.base()),
+                position.ip,
+            )
+        {
+            // The loop looks for a due destructor after every step.
+            return Some(Step::Done(next));
+        }
+        if mode == FetchMode::Destructure {
+            return None;
+        }
+        self.fill_static_site(position, path, body);
+        Some(self.fetch_static_path::<GUARDED>(position, destination, body, mode))
+    }
+
+    /// The slot of the static property that `site`, of the path `body`,
+    /// stands for in this call. A `static::$name` asks the called class when
+    /// it is read in a closure, or when some class declares it again.
+    #[inline(always)]
+    fn site_slot(
+        &self,
+        site: PropSite,
+        position: Position,
+        body: &phera_bytecode::Path,
+    ) -> Option<StaticSlot> {
+        let scope = self.caller_scope_index(position);
+        if site.class != PropSite::CLOSURE_STATIC {
+            if site.scope_flags != PropSite::scope_bits(scope) | PropSite::PROP_READABLE {
+                return None;
+            }
+            if self.class_states.serves(site) {
+                // `ClassStates::note_called` has seen every other pair.
+                debug_assert!(
+                    site.class == PropSite::STATIC
+                        || scope.is_none_or(|scope| {
+                            self.current_context()
+                                .and_then(|context| context.called_index())
+                                .is_none_or(|called| {
+                                    self.classes.class(called).derives_from_index(scope)
+                                })
+                        }),
+                    "static:: names a class that does not have this method"
+                );
+                return Some(StaticSlot(u32::from(site.slot)));
+            }
+            if site.class != PropSite::LATE_STATIC {
+                return None;
+            }
+        }
+        let PathBase::NamedStaticProperty { name, .. } = body.base else {
+            return None;
+        };
+        let called = self.classes.class(self.current_context()?.called_index()?);
+        let packed = called
+            .static_prop_table()
+            .get(self.code.unit_prop_key(position.frame.function, name))?;
+        (called.kind != phera_bytecode::ClassKind::Trait && packed.visible_to(scope, self.classes))
+            .then(|| packed.slot())
+    }
+
     /// Remembers in the site of path `path`, `body`, which static property it
-    /// starts from, for the steps of the innermost loop. Not of
-    /// `static::$name`, which each called class answers.
+    /// starts from, for the steps of the innermost loop. For `static::$name`
+    /// that is the one of the running method's class, unless a class below
+    /// it has its own. The called class of a closure can be any class, so its
+    /// site only says that.
     pub(super) fn fill_static_site(
         &mut self,
         position: Position,
@@ -74,31 +158,46 @@ impl Machine<'_> {
             return;
         };
         let function = position.frame.function;
-        if self.code.unit_symbol_key(function, class) == key_static() {
-            return;
-        }
-        let scope = self.caller_scope_index(position);
-        let bits = PropSite::scope_bits(scope);
         let Some(cell) = self.prop_sites_of(function).get(path.index()) else {
             return;
         };
         let known = cell.get();
+        // Only a method has the first, in the one scope it ever runs in.
+        if matches!(
+            known.class,
+            PropSite::LATE_STATIC | PropSite::CLOSURE_STATIC
+        ) {
+            return;
+        }
+        let late = self.code.unit_symbol_key(function, class) == key_static();
+        if late && position.frame.kind() == CallKind::Closure {
+            cell.set(PropSite {
+                class: PropSite::CLOSURE_STATIC,
+                ..PropSite::EMPTY
+            });
+            return;
+        }
+        let scope = self.caller_scope_index(position);
+        let bits = PropSite::scope_bits(scope);
         if (known.class == PropSite::STATIC && known.scope_flags & PropSite::SCOPE_MASK == bits)
             || (scope.is_some() && bits == PropSite::NO_SCOPE)
         {
             return;
         }
-        if let Some(packed) = self.static_slot(function, body, scope, || None)
+        if let Some(packed) = self.static_slot(function, body, scope, || scope)
             && let Ok(slot) = u16::try_from(packed.slot().0)
         {
             cell.set(PropSite {
-                class: PropSite::STATIC,
+                class: match late {
+                    true => PropSite::LATE_STATIC,
+                    false => PropSite::STATIC,
+                },
                 scope_flags: bits | PropSite::PROP_READABLE,
                 slot,
                 type_mask: packed.direct_types(),
             });
             let class = self
-                .static_class(function, body, scope, || None)
+                .static_class(function, body, scope, || scope)
                 .map(|class| class.index);
             self.code
                 .cache(function)

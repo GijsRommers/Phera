@@ -215,8 +215,7 @@ impl Machine<'_> {
             }
             let scope = self.classes.for_object(&object)?;
             let mut bound = crate::closure_binding::bound_state(
-                self.code,
-                self.classes,
+                (self.code, self.classes, self.class_states),
                 original,
                 (Some(object.clone()), Some(scope)),
             )
@@ -345,8 +344,12 @@ impl Machine<'_> {
             },
             Some(_) => return None,
         };
-        crate::closure_binding::bound_state(self.code, self.classes, state, (this.cloned(), scope))
-            .ok()
+        crate::closure_binding::bound_state(
+            (self.code, self.classes, self.class_states),
+            state,
+            (this.cloned(), scope),
+        )
+        .ok()
     }
 
     /// `InitMethodCall` of a method that `Closure` declares, on the closure

@@ -229,6 +229,7 @@ impl Vm {
                         }
                     }
                     // Each class that uses the trait has its own static.
+                    self.class_states.redeclare_static(name, target);
                     linked.static_storage = property
                         .static_storage
                         .map(|_| self.class_states.new_static());
