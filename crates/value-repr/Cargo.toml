@@ -1,0 +1,9 @@
+[package]
+name = "phera-value-repr"
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-MITNC-1.0"
+publish = false
+
+# Standalone until the runtime and workspace safety policy adopt this crate.
+[workspace]
