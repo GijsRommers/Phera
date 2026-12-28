@@ -2,6 +2,7 @@
 
 mod work;
 
+use phera_extension_api::value::Shared;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use phera_extension_api::{
@@ -16,7 +17,7 @@ type Handle = Rc<RefCell<Multi>>;
 #[derive(Default)]
 pub(crate) struct Multi {
     entries: Vec<Entry>,
-    messages: VecDeque<(Rc<Object>, i64)>,
+    messages: VecDeque<(Shared<Object>, i64)>,
     error: i64,
     max_host: usize,
     max_total: usize,
@@ -52,7 +53,7 @@ impl Multi {
 }
 
 struct Entry {
-    object: Rc<Object>,
+    object: Shared<Object>,
     handle: easy::Handle,
     work: Work,
 }
@@ -183,13 +184,13 @@ fn remove(_: &mut dyn Context, values: &[Value]) -> NativeResult {
     if let Some(index) = state
         .entries
         .iter()
-        .position(|entry| Rc::ptr_eq(&entry.object, object))
+        .position(|entry| Shared::ptr_eq(&entry.object, object))
     {
         let entry = state.entries.remove(index);
         entry.handle.borrow_mut().multi = None;
         state
             .messages
-            .retain(|(candidate, _)| !Rc::ptr_eq(candidate, object));
+            .retain(|(candidate, _)| !Shared::ptr_eq(candidate, object));
     }
     state.error = 0;
     Ok(Value::Int(0))

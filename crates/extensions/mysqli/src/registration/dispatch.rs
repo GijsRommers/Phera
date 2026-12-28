@@ -1,16 +1,16 @@
 //! Procedural calls such as `mysqli_query($db, $sql)` share the method implementation.
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, MethodEnv, NativeError, NativeResult, Object, SyncFn, Value, args,
 };
-use std::rc::Rc;
 
 use crate::connection::{self, commands, escape, properties, query};
 use crate::{errors, options, result};
 
 pub fn connect_method<'a, const REAL: bool>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -28,11 +28,11 @@ pub fn connect_method<'a, const REAL: bool>(
     })
 }
 
-pub fn client_info(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn client_info(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::from(properties::CLIENT_INFO))
 }
 
-pub fn thread_safe(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn thread_safe(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Bool(true))
 }
 
@@ -55,7 +55,11 @@ pub fn connect_function(
     })
 }
 
-pub fn initialize(_: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn initialize(
+    _: &mut dyn Context,
+    object: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     connection::handle(object)?;
     Ok(Value::Null)
 }
@@ -68,7 +72,7 @@ pub const ESCAPE: usize = 4;
 
 pub fn local_method<const OP: usize>(
     c: &mut dyn Context,
-    o: Option<&Rc<Object>>,
+    o: Option<&Shared<Object>>,
     a: &[Value],
 ) -> NativeResult {
     let handle = connection::handle(o)?;
@@ -97,7 +101,7 @@ pub fn local_function<const OP: usize>(c: &mut dyn Context, a: &[Value]) -> Nati
 
 pub fn pending_method<const OP: usize>(
     _c: &mut dyn Context,
-    o: Option<&Rc<Object>>,
+    o: Option<&Shared<Object>>,
     _: &[Value],
 ) -> NativeResult {
     query::more_results(connection::handle(o)?)
@@ -109,7 +113,7 @@ pub fn pending_function<const OP: usize>(c: &mut dyn Context, a: &[Value]) -> Na
 
 pub fn pending_async<'a, const OP: usize>(
     c: &'a mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -127,7 +131,7 @@ pub fn pending_async_proc<const OP: usize>(
 
 pub fn query_call<const OP: usize, const METHOD: bool>(
     c: &mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -155,7 +159,7 @@ pub fn query_proc<const OP: usize>(
 
 pub fn command_call<const OP: usize, const METHOD: bool>(
     c: &mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -192,9 +196,9 @@ pub fn command_proc<const OP: usize>(
 }
 
 pub(super) fn target<'a>(
-    object: Option<&'a Rc<Object>>,
+    object: Option<&'a Shared<Object>>,
     arguments: &'a [Value],
-) -> (Option<&'a Rc<Object>>, &'a [Value]) {
+) -> (Option<&'a Shared<Object>>, &'a [Value]) {
     if object.is_some() {
         (object, arguments)
     } else {
@@ -242,7 +246,7 @@ pub fn property<const OP: usize>(c: &mut dyn Context, a: &[Value]) -> NativeResu
     }
 }
 
-pub fn server_info(c: &mut dyn Context, o: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn server_info(c: &mut dyn Context, o: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     properties::get(
         c,
         o.ok_or_else(|| NativeError::error("mysqli object is missing"))?,
@@ -252,7 +256,7 @@ pub fn server_info(c: &mut dyn Context, o: Option<&Rc<Object>>, _: &[Value]) -> 
 
 pub fn result_method<const OP: usize>(
     c: &mut dyn Context,
-    o: Option<&Rc<Object>>,
+    o: Option<&Shared<Object>>,
     a: &[Value],
 ) -> NativeResult {
     result_dispatch::<OP>(c, o, a, true)
@@ -264,7 +268,7 @@ pub fn result_proc<const OP: usize>(c: &mut dyn Context, a: &[Value]) -> NativeR
 
 fn result_dispatch<const OP: usize>(
     c: &mut dyn Context,
-    o: Option<&Rc<Object>>,
+    o: Option<&Shared<Object>>,
     a: &[Value],
     method: bool,
 ) -> NativeResult {
@@ -275,7 +279,7 @@ fn result_dispatch<const OP: usize>(
 
 pub fn result_async<'a, const OP: usize>(
     c: &'a mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -289,7 +293,7 @@ pub fn result_async<'a, const OP: usize>(
 /// The same for a result whose rows are all in memory.
 pub fn result_now<const OP: usize>(
     c: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     a: &[Value],
 ) -> Option<NativeResult> {
     result::is_received(object).then(|| result::execute::<OP>(c, object, a, METHODS[OP]))
@@ -363,7 +367,7 @@ const fn result_name<const OP: usize>(method: bool) -> &'static str {
 
 pub fn fetch_object<'a>(
     c: &'a mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -381,7 +385,7 @@ pub fn fetch_object<'a>(
 /// `$result->fetch_object()`: no class to load and no constructor to call.
 pub fn fetch_object_now(
     c: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     a: &[Value],
 ) -> Option<NativeResult> {
     (a.is_empty() && result::is_received(object))
@@ -391,7 +395,7 @@ pub fn fetch_object_now(
 /// The same inside the interpreter loop.
 pub fn fetch_object_quietly(
     env: &mut dyn MethodEnv,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     _: &str,
     arguments: &[Option<Value>],
 ) -> Option<Value> {

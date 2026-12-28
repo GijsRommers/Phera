@@ -28,10 +28,12 @@ PHP source ─▶ lexer ─▶ parser ─▶ AST ─▶ compiler ─▶ bytecode
 | `phera-server` | HTTP on Tokio, one worker thread per core | |
 | `phera-cli` | `phera run file.php`, `phera serve` | runtime, server |
 
-**Rust safety.** The workspace sets `unsafe_code = "forbid"`. The only
-exception is the [runtime JIT](../crates/jit/README.md). Its private native
-module handles the generated code address, executable memory release and
-a shared borrow for array reads. The VM, values and server remain safe Rust.
+**Rust safety.** The workspace sets `unsafe_code = "forbid"` outside two
+audited crates. The [runtime JIT](../crates/jit/README.md) handles the
+generated code address, executable memory release and a shared borrow for
+array reads. The [value representation](../crates/value-repr/SAFETY.md)
+owns typed allocation, projection and reference counts. The VM, PHP value
+semantics and server use safe Rust.
 
 **No stack overflows.** A stack overflow cannot be caught. It aborts the process,
 and with it every request on every worker. So nothing may recurse in proportion
@@ -66,9 +68,9 @@ tasks share a few OS threads, and a task that waits for I/O gives its thread awa
   bound with `SO_REUSEPORT`, so the kernel spreads connections over workers.
 - **Tasks.** Each request is `spawn_local`ed on the worker that accepted it and
   stays there. A task owns one `Vm`: its frames, its globals, its objects.
-- **No `Send` values.** Because a task never moves between threads, PHP values use
-  `Rc` and `RefCell`, not `Arc` and locks. This is the main reason for thread per
-  core: reference counting is the hottest operation in a PHP runtime.
+- **No `Send` values.** Each task stays on its worker. PHP values use
+  single-threaded `Shared` handles and `RefCell`, keeping atomic operations
+  out of reference counting.
 - **Suspension.** The interpreter loop is an `async fn`. PHP frames live on the
   heap in a `Vec<Frame>`, never on the Rust stack, so a PHP call is a push and a
   suspended request is just a `Vm` that is not being polled.
@@ -84,24 +86,30 @@ tasks share a few OS threads, and a task that waits for I/O gives its thread awa
 
 ## 3. Values
 
-Defined in `phera-value`.
+`phera-value` defines the 16-byte `Value` enum. It uses the tags from
+`phera-value-repr` and keeps the payload in one machine word. The first
+five variants need no reference count. Each of the remaining five holds
+a pointer to the same header layout, including the `Shared` inside
+`PhpString`. The last release reads the header kind and drops the payload.
 
 ```rust
 pub enum Value {
     Null,
-    Bool(bool),
+    Boolean(Flag),
     Int(i64),
-    Float(f64),
-    String(PhpString),            // byte string, cheap to clone, copy-on-write
-    Array(Rc<PhpArray>),          // ordered hash map, copy-on-write via Rc::make_mut
-    Object(Rc<Object>),           // handle semantics: clones share the object
-    Resource(Rc<Resource>),       // streams and other handles
-    Reference(Rc<RefCell<Value>>),// a PHP `&` reference; only found in variable and array slots
+    Double(Double),
+    InternedStr(&'static InternedStr),
+    String(PhpString),
+    Array(Shared<PhpArray>),
+    Object(Shared<Object>),
+    Resource(Shared<Resource>),
+    Reference(Shared<RefCell<Value>>),
 }
 ```
 
-- **Arrays are values, objects are handles.** Assigning an array copies it in
-  PHP. `Rc<PhpArray>` makes that copy free until someone writes.
+- **Arrays are values, objects are handles.** `Shared<PhpArray>` delays
+  copying an assigned array until someone writes to it. Object handles
+  continue to share the same object after a write.
 - **`PhpArray`** keeps insertion order, uses `int` and string keys with PHP's key
   normalisation (`"5"` becomes `5`), tracks the next free integer key, and has
   an internal cursor for `current()` and `next()`.
@@ -663,7 +671,7 @@ that declares it, as a request from the top would see them.
 
 What is still in the way of the table being the process's rather than each
 worker's: a linked class holds PHP values (default property values,
-constant literals, the class name as a `Value`), and values are `Rc`, which
+constant literals, the class name as a `Value`), and those values
 cannot cross threads. A process table would hold the declaration's literal
 values in the compiled file's own form, and each worker would make its
 `Value`s from them once per entry. Native hooks are `&'static` already.
@@ -1072,7 +1080,7 @@ each with its own fixtures checked against real PHP.
   traits in, and checks what PHP checks: abstract methods implemented,
   signatures compatible, no final overridden. A linked class is an
   `Rc<Class>` and never changes, except for its static properties.
-- **Objects** stay `Rc<Object>` with a class handle and a property table, but
+- **Objects** stay `Shared<Object>` with a class handle and a property table, but
   the table moves behind methods (`get`, `set`, `unset`, `iter`) so its
   representation can change. It starts as the ordered map it is now, which
   gives `var_dump`, `foreach` and `(array)` their order for free. Slots
@@ -1236,13 +1244,13 @@ PHP destroys an object when its reference count reaches zero, and runs
 `__destruct` right then, before the next statement. Phera does the same.
 
 - **The hand-over.** A Rust `Drop` cannot run PHP code (no VM, no await,
-  and the `Rc` is already gone, so there is no `$this`). An object whose
+  and the last strong owner is already gone, so there is no `$this`). An object whose
   class declares `__destruct` is created with `Destruction::Due`; when it
   is dropped, its `Drop` moves its contents (class, properties, native
-  state, the lease on its id) into a new `Rc<Object>` marked `Done` and
+  state, the lease on its id) into a new `Shared<Object>` marked `Done` and
   queues it on the request's id pool (`phera_value::destruction`). An
   object without a destructor pays one comparison when it is freed and
-  nothing while it lives. No `unsafe`; no destructor is lost (the queue owns
+  nothing while it lives. No destructor is lost (the queue owns
   the object) or run twice (only a `Due` object is queued).
 - **Running them** (`vm::destructors`). After each instruction that can
   release a value, the interpreter tests one flag and, if set, awaits the
@@ -1279,7 +1287,7 @@ PHP destroys an object when its reference count reaches zero, and runs
 
 ### 9.7 Cycles
 
-`phera_value::find_garbage` does PHP's trial deletion on `Rc` counts: from
+`phera_value::find_garbage` does PHP's trial deletion on `Shared` counts. From
 every live object it walks properties, arrays and PHP references, counting
 for each value how many owners it met; a value with more owners than that
 is held from outside and alive, with everything it reaches; the rest is

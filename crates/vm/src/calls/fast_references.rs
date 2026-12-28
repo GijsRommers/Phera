@@ -19,8 +19,8 @@
 //! has to check, and everything that warns or throws, answers
 //! [`Step::Slow`] with nothing changed, and the VM does the whole of it.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::{BuiltinUnary, Instruction, IterId, PathBase, PathId, Reg, Target};
 use phera_value::{LiveWalk, Value};
@@ -79,7 +79,7 @@ impl Machine<'_> {
     }
 
     /// The reference in `register` of the running frame.
-    fn reference_in(&self, position: Position, register: Reg) -> Option<&Rc<RefCell<Value>>> {
+    fn reference_in(&self, position: Position, register: Reg) -> Option<&Shared<RefCell<Value>>> {
         match self
             .registers
             .stored_at(position.frame.base() + register.index())?
@@ -103,7 +103,7 @@ impl Machine<'_> {
             && let Some(cell) = self.reference_in(position, source)
             && self
                 .reference_in(position, local)
-                .is_some_and(|list| Rc::ptr_eq(list, cell))
+                .is_some_and(|list| Shared::ptr_eq(list, cell))
         {
             return Step::Slow;
         }
@@ -115,7 +115,7 @@ impl Machine<'_> {
             _ => return Step::Slow,
         };
         let appended = self.registers.update_array(base + local.index(), |array| {
-            Rc::make_mut(array).push(value).is_ok()
+            Shared::make_mut(array).push(value).is_ok()
         });
         match appended {
             Some(true) => Step::Done(position.ip),
@@ -187,7 +187,7 @@ impl Machine<'_> {
         if source
             .filter(|source| *source != local)
             .and_then(|source| self.reference_in(position, source))
-            .is_some_and(|other| Rc::ptr_eq(other, &cell))
+            .is_some_and(|other| Shared::ptr_eq(other, &cell))
         {
             return Step::Slow;
         }
@@ -219,17 +219,17 @@ impl Machine<'_> {
         &self,
         position: Position,
         local: Reg,
-    ) -> Option<Rc<RefCell<Value>>> {
+    ) -> Option<Shared<RefCell<Value>>> {
         let cell = self.reference_in(position, local)?;
         // ReferenceHolders::bind always records a weak handle, including
         // for static properties. No weak handles means no type constraint.
-        if Rc::weak_count(cell) == 0 {
+        if Shared::weak_count(cell) == 0 {
             return Some(cell.clone());
         }
         let holders = self.property_references.borrow();
         (!holders
             .constraints
-            .contains_key(&(Rc::as_ptr(cell) as usize)))
+            .contains_key(&(Shared::as_ptr(cell) as usize)))
         .then(|| cell.clone())
     }
 
@@ -394,7 +394,7 @@ impl Machine<'_> {
             let Value::Array(array) = &mut *held else {
                 return Step::Slow;
             };
-            let array = Rc::make_mut(array);
+            let array = Shared::make_mut(array);
             let next = walk.position_in(array);
             match array.live_from(next) {
                 Some(position) => {

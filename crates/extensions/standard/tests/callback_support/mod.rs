@@ -1,5 +1,6 @@
 //! Local async/native callback harness; extension-api's TestContext rejects callbacks.
 
+use phera_extension_api::value::Shared;
 use std::future::Future;
 use std::task::{Context as TaskContext, Poll, Waker};
 
@@ -187,7 +188,7 @@ impl Context for Harness {
                     if let Some(Value::Reference(target)) = &self.target {
                         let mut target = target.borrow_mut();
                         if let Value::Array(array) = &mut *target {
-                            let array = std::rc::Rc::make_mut(array);
+                            let array = Shared::make_mut(array);
                             if name == "probe_append" {
                                 array.push(Value::Int(1))?;
                             } else {

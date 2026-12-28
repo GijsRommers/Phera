@@ -10,8 +10,8 @@
 //! hash_update($h, 'x'); // TypeError: the context is finalized
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::any::Any;
-use std::rc::Rc;
 
 use digest::DynDigest;
 use phera_extension_api::{
@@ -51,7 +51,7 @@ pub const HASH_CONTEXT: ClassEntry = ClassEntry {
     ..ClassEntry::class("HashContext")
 };
 
-fn clone_hash_context(source: &Rc<Object>, destination: &Object) -> Result<(), NativeError> {
+fn clone_hash_context(source: &Shared<Object>, destination: &Object) -> Result<(), NativeError> {
     let state = source
         .native
         .borrow()
@@ -63,7 +63,7 @@ fn clone_hash_context(source: &Rc<Object>, destination: &Object) -> Result<(), N
     Ok(())
 }
 
-fn construct(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
         "Cannot directly construct HashContext, use hash_init() instead",
     ))

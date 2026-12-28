@@ -2,20 +2,20 @@
 //! foreach positions, the internal pointer, copy-on-write.
 
 use super::{k, ks, vi};
+use crate::Shared;
 use crate::array::{ArrayKey, PhpArray};
 use crate::value::Value;
-use std::rc::Rc;
 
 #[test]
 fn values_list_shares_dense_storage_but_reindexes_trailing_holes() {
-    let mut list = Rc::new(PhpArray::from_values([vi(1), vi(2), vi(3)], 3));
-    Rc::make_mut(&mut list).advance();
-    assert!(Rc::ptr_eq(&list, &list.values_list()));
+    let mut list = Shared::new(PhpArray::from_values([vi(1), vi(2), vi(3)], 3));
+    Shared::make_mut(&mut list).advance();
+    assert!(Shared::ptr_eq(&list, &crate::PhpArray::values_list(&list)));
 
-    Rc::make_mut(&mut list).remove(&k(2));
+    Shared::make_mut(&mut list).remove(&k(2));
     assert!(list.is_list());
-    let values = list.values_list();
-    assert!(!Rc::ptr_eq(&list, &values));
+    let values = crate::PhpArray::values_list(&list);
+    assert!(!Shared::ptr_eq(&list, &values));
     assert_eq!(values.next_free_index(), Some(2));
     assert_eq!(values.key(), Some(k(0)));
     assert_eq!(list.key(), Some(k(1)));
@@ -282,12 +282,12 @@ fn internal_pointer_survives_compaction() {
     assert_eq!((a.current(), a.key()), (Some(&vi(8)), Some(k(8))));
 }
 
-/// Writing through `Rc::make_mut` copies the array and leaves the original alone.
+/// Writing through `Shared::make_mut` copies the array and leaves the original alone.
 #[test]
 fn copy_on_write_arrays() {
-    let original = Rc::new(PhpArray::from_iter([(k(0), vi(1))]));
-    let mut copy = Rc::clone(&original);
-    Rc::make_mut(&mut copy).insert(k(9), vi(9));
+    let original = Shared::new(PhpArray::from_iter([(k(0), vi(1))]));
+    let mut copy = Shared::clone(&original);
+    Shared::make_mut(&mut copy).insert(k(9), vi(9));
     assert_eq!(original.len(), 1);
     assert_eq!(copy.len(), 2);
 }
@@ -325,19 +325,19 @@ fn iter_mut_changes_values_in_place() {
 fn unpacking_copies_what_a_merge_of_two_arrays_may_share() {
     let mut list = PhpArray::from_values([vi(1), vi(2)], 2);
     list.advance();
-    let (list, empty) = (Rc::new(list), PhpArray::empty_rc());
+    let (list, empty) = (Shared::new(list), PhpArray::empty_rc());
     let merged = PhpArray::merged([&list, &empty].into_iter());
-    assert!(Rc::ptr_eq(&merged, &list));
+    assert!(Shared::ptr_eq(&merged, &list));
     let unpacked = PhpArray::unpacked([&list, &empty].into_iter()).unwrap();
-    assert!(!Rc::ptr_eq(&unpacked, &list));
+    assert!(!Shared::ptr_eq(&unpacked, &list));
     assert_eq!((unpacked.key(), list.key()), (Some(k(0)), Some(k(1))));
     assert_eq!(unpacked.next_free_index(), Some(2));
 }
 
 #[test]
 fn a_merge_stops_where_its_arrays_first_end() {
-    let map = Rc::new(PhpArray::from_iter([(ks("x"), vi(1))]));
-    let list = Rc::new(PhpArray::from_values([vi(3)], 1));
+    let map = Shared::new(PhpArray::from_iter([(ks("x"), vi(1))]));
+    let list = Shared::new(PhpArray::from_values([vi(3)], 1));
     let inputs = [Some(&map), None, Some(&list)];
     let arrays = inputs.iter().map_while(|array| *array);
     for joined in [
@@ -353,10 +353,10 @@ fn a_merge_stops_where_its_arrays_first_end() {
 fn small_maps_merge_by_key_in_first_place() {
     // Both sides of the largest map without an index.
     for size in 2..12 {
-        let left = Rc::new(PhpArray::from_iter(
+        let left = Shared::new(PhpArray::from_iter(
             (0..size).map(|i| (ks(&format!("k{i}")), vi(i))),
         ));
-        let right = Rc::new(PhpArray::from_iter([
+        let right = Shared::new(PhpArray::from_iter([
             (ks("k1"), vi(100)),
             (k(7), vi(101)),
             (ks("new"), vi(102)),

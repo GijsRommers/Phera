@@ -23,7 +23,7 @@
 //! without searching, as PHP's ordered hash leaves one; the holes, and the
 //! keys that are gone, are squeezed out when the list would grow.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::value::WeakObject;
 use phera_extension_api::{Object, Value};
@@ -54,7 +54,12 @@ impl Entries {
 
     /// Stores `value` for `key` in the map whose identity is `owner`;
     /// returns the value it replaces, for the caller to drop.
-    pub(super) fn set(&mut self, owner: usize, key: &Rc<Object>, value: Value) -> Option<Value> {
+    pub(super) fn set(
+        &mut self,
+        owner: usize,
+        key: &Shared<Object>,
+        value: Value,
+    ) -> Option<Value> {
         self.owner = owner;
         // An entry that is there keeps its place: no squeeze, no growth.
         let mut value = Some(value);
@@ -87,12 +92,12 @@ impl Entries {
     }
 
     /// The live entries, in order.
-    pub(super) fn live(&self) -> impl Iterator<Item = (Rc<Object>, Value)> + '_ {
+    pub(super) fn live(&self) -> impl Iterator<Item = (Shared<Object>, Value)> + '_ {
         (0..self.keys.len()).filter_map(|index| self.at(index))
     }
 
     /// The entry at `index` of the insertion order, if it is live.
-    pub(super) fn at(&self, index: usize) -> Option<(Rc<Object>, Value)> {
+    pub(super) fn at(&self, index: usize) -> Option<(Shared<Object>, Value)> {
         let key = self.keys.get(index)?.as_ref()?.upgrade()?;
         let value = key.read_attachment(self.owner, |attached| {
             (attached.slot as usize == index).then(|| attached.value.clone())

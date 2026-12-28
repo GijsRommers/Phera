@@ -7,7 +7,7 @@
 //! ```
 
 use phera_value::Flag;
-use std::rc::Rc;
+use phera_value::Shared;
 use std::time::SystemTime;
 
 use phera_extension_api::{ArrayKey, Context, Object, PhpArray, PhpString, Value};
@@ -120,7 +120,7 @@ impl Record {
     pub(super) fn new(
         level: Level,
         message: &[u8],
-        context: &Rc<PhpArray>,
+        context: &Shared<PhpArray>,
         diagnostics: &mut dyn Context,
     ) -> Record {
         let message = interpolate(message, context, diagnostics);

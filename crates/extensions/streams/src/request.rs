@@ -1,11 +1,11 @@
 //! `chdir('/tmp')` changes path resolution for the current request.
 
+use phera_extension_api::value::{Shared, WeakValue};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use phera_extension_api::{Context, RequestState, Value, WorkingDirectory, value::Resource};
@@ -16,11 +16,11 @@ pub struct Files {
     pub(crate) entry_resolved: bool,
     pub(crate) realpaths: Option<crate::RealpathCache>,
     pub mask: u32,
-    pub directory: Option<Rc<Resource>>,
+    pub directory: Option<Shared<Resource>>,
     pub input: RequestInput,
-    pub stream_contexts: HashMap<i64, Rc<Resource>>,
+    pub stream_contexts: HashMap<i64, Shared<Resource>>,
     pub(crate) wrappers: Option<crate::user_wrappers::Wrappers>,
-    resources: Vec<Weak<Resource>>,
+    resources: Vec<WeakValue<Resource>>,
     next_id: i64,
     pub(crate) default_context_id: Option<i64>,
     pub(crate) default_context: Option<Value>,
@@ -48,7 +48,7 @@ impl Drop for Files {
     fn drop(&mut self) {
         // Script values can retain resources in cycles. Close those that outlive
         // ordinary reference counting before the next request runs.
-        for resource in self.resources.iter().filter_map(Weak::upgrade) {
+        for resource in self.resources.iter().filter_map(WeakValue::upgrade) {
             if let Ok(mut data) = resource.data.try_borrow_mut() {
                 data.take();
             }
@@ -111,13 +111,13 @@ impl Files {
                 .retain(|resource| resource.strong_count() > 0);
         }
         if let Value::Resource(resource) = value {
-            self.resources.push(Rc::downgrade(resource));
+            self.resources.push(Shared::downgrade(resource));
         }
     }
 }
 
 pub fn resource(id: i64, label: &'static str, data: impl std::any::Any) -> Value {
-    Value::Resource(Rc::new(Resource::new(id, label, Some(Box::new(data)))))
+    Value::Resource(Shared::new(Resource::new(id, label, Some(Box::new(data)))))
 }
 
 pub fn path(bytes: &[u8]) -> &Path {

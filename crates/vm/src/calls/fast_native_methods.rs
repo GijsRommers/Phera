@@ -6,6 +6,7 @@
 //! $value = $stack->pop(); // empty stacks use the ordinary exception path
 //! ```
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{Instruction, MethodSite, Reg};
@@ -538,7 +539,7 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         self.allocation_class(name).is_some()
     }
 
-    fn allocate(&mut self, name: &str) -> Option<Rc<Object>> {
+    fn allocate(&mut self, name: &str) -> Option<Shared<Object>> {
         let class = self.allocation_class(name)?;
         let template = class.property_template.clone()?;
         Some(self.classes.allocate_with_properties(class, template))
@@ -548,7 +549,7 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
         &mut self,
         kind: phera_extension_api::reflection::ReflectorKind,
         names: &[Value],
-    ) -> Option<Rc<Object>> {
+    ) -> Option<Shared<Object>> {
         self.classes.allocate_reflector(kind, names)
     }
 

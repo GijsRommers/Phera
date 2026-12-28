@@ -1,6 +1,6 @@
 //! Copy an image region with GD's nearest-neighbor and area-weighted resizing.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     FunctionEntry as F, NativeResult, Param as P, ParamType as T, Registry, Value, args,
@@ -88,7 +88,7 @@ fn copy(values: &[Value], sampling: Sampling) -> NativeResult {
         height: number(values, sh),
     };
     let same = matches!((args::object(values, 0), args::object(values, 1)),
-        (Some(destination), Some(source)) if Rc::ptr_eq(destination, source));
+        (Some(destination), Some(source)) if Shared::ptr_eq(destination, source));
     if same {
         with_mut(values, 0, |image| {
             blit(image, None, target, source, sampling);

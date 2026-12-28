@@ -3,7 +3,8 @@
 mod objects;
 pub(crate) mod sequence;
 
-use std::{collections::HashMap, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::collections::HashMap;
 
 use phera_extension_api::value::with_float_repr;
 use phera_extension_api::{
@@ -21,7 +22,7 @@ enum Identity {
 }
 
 struct Frame {
-    entries: Rc<PhpArray>,
+    entries: Shared<PhpArray>,
     position: usize,
     kind: Contents,
 }
@@ -114,15 +115,15 @@ pub async fn encode_value(
 
 struct PendingProperties {
     encoder: Encoder,
-    object: Rc<Object>,
-    names: Option<Rc<PhpArray>>,
+    object: Shared<Object>,
+    names: Option<Shared<PhpArray>>,
 }
 
 impl PropertyViewContinuation for PendingProperties {
     fn resume(
         self: Box<Self>,
         context: &mut dyn Context,
-        properties: Rc<PhpArray>,
+        properties: Shared<PhpArray>,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(async move {
             let Self {
@@ -145,8 +146,8 @@ impl PropertyViewContinuation for PendingProperties {
 }
 
 struct PendingView {
-    object: Rc<Object>,
-    names: Option<Rc<PhpArray>>,
+    object: Shared<Object>,
+    names: Option<Shared<PhpArray>>,
 }
 
 #[derive(Clone, Copy)]
@@ -214,10 +215,10 @@ impl Encoder {
                                 | PropertyView::DebugSlots {
                                     slots: properties, ..
                                 } => properties,
-                                PropertyView::Recursive => Rc::new(PhpArray::new()),
+                                PropertyView::Recursive => Shared::new(PhpArray::new()),
                             }
                         } else {
-                            Rc::new(context.serialization_properties(&object)?)
+                            Shared::new(context.serialization_properties(&object)?)
                         };
                     self.write_object_properties(context, &object, properties, names)
                         .await?;
@@ -269,14 +270,16 @@ impl Encoder {
                     continue;
                 }
                 let value = match value {
-                    Value::Reference(reference) if Rc::strong_count(reference) == 1 => reference
-                        .try_borrow()
-                        .map_or_else(|_| value.clone(), |inner| inner.clone()),
+                    Value::Reference(reference) if Shared::strong_count(reference) == 1 => {
+                        reference
+                            .try_borrow()
+                            .map_or_else(|_| value.clone(), |inner| inner.clone())
+                    }
                     _ => value.clone(),
                 };
                 if let Value::Array(array) = &value
                     && matches!(frame.kind, Contents::Array)
-                    && Rc::ptr_eq(array, &frame.entries)
+                    && Shared::ptr_eq(array, &frame.entries)
                 {
                     return Some(Value::Null);
                 }
@@ -288,7 +291,7 @@ impl Encoder {
         None
     }
 
-    fn entries(&mut self, entries: Rc<PhpArray>, kind: Contents) {
+    fn entries(&mut self, entries: Shared<PhpArray>, kind: Contents) {
         self.frames.push(Frame {
             position: 0,
             entries,
@@ -299,8 +302,10 @@ impl Encoder {
     fn seen(&mut self, value: &Value, resolved: &Value) -> bool {
         let is_reference = value.is_reference();
         let identity = match (resolved, value) {
-            (Value::Object(object), _) => Identity::Object(Rc::as_ptr(object) as usize),
-            (_, Value::Reference(reference)) => Identity::Reference(Rc::as_ptr(reference) as usize),
+            (Value::Object(object), _) => Identity::Object(Shared::as_ptr(object) as usize),
+            (_, Value::Reference(reference)) => {
+                Identity::Reference(Shared::as_ptr(reference) as usize)
+            }
             _ => {
                 self.slots.count += 1;
                 return false;
@@ -335,7 +340,7 @@ impl Encoder {
         &mut self,
         context: &mut dyn NativeEnv,
         value: Value,
-    ) -> Result<Option<Rc<Object>>, NativeError> {
+    ) -> Result<Option<Shared<Object>>, NativeError> {
         let resolved = if matches!(value, Value::Reference(_) | Value::Object(_)) {
             let resolved = value.try_deref()?.clone();
             if self.seen(&value, &resolved) {

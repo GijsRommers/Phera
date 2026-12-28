@@ -5,6 +5,7 @@
 //! // "one, two, and three"
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use icu_list::{
@@ -31,7 +32,7 @@ struct List {
 
 fn construct(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
 ) -> NativeResult {
     const SITE: &str = "IntlListFormatter::__construct";
@@ -99,14 +100,14 @@ fn uninitialized() -> NativeError {
     NativeError::error("Found unconstructed IntlListFormatter")
 }
 
-fn state(object: Option<&Rc<Object>>) -> Option<List> {
+fn state(object: Option<&Shared<Object>>) -> Option<List> {
     let payload = object?.native_payload().ok()?;
     payload.as_ref()?.downcast_ref::<List>().cloned()
 }
 
 fn format(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     values: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

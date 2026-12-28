@@ -2,7 +2,7 @@
 //! the way PHP code makes them, and [`Comparison`], which builds one PHP
 //! script and the matching Rust lines case by case.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::testing::{TestContext, call_method, instantiate, oracle};
 use phera_extension_api::{Extension, NativeResult, Object, Registry, Value};
@@ -21,7 +21,7 @@ pub fn engine(
     context: &mut TestContext,
     class: &str,
     arguments: Vec<Value>,
-) -> Rc<Object> {
+) -> Shared<Object> {
     let engine = instantiate(registry, &format!("Random\\Engine\\{class}")).expect("engine class");
     call_method(registry, context, &engine, "__construct", arguments).expect("engine constructed");
     engine
@@ -31,8 +31,8 @@ pub fn engine(
 pub fn randomizer(
     registry: &Registry,
     context: &mut TestContext,
-    engine: &Rc<Object>,
-) -> Rc<Object> {
+    engine: &Shared<Object>,
+) -> Shared<Object> {
     let randomizer = instantiate(registry, "Random\\Randomizer").expect("Randomizer class");
     let arguments = vec![Value::Object(engine.clone())];
     call_method(registry, context, &randomizer, "__construct", arguments)

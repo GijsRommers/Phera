@@ -45,7 +45,9 @@ const ARRAY_VALUES: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_values(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    Ok(Value::Array(required_array(arguments, 0).values_list()))
+    Ok(Value::Array(
+        phera_extension_api::value::PhpArray::values_list(required_array(arguments, 0)),
+    ))
 }
 
 pub fn values(array: &PhpArray) -> PhpArray {

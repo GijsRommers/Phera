@@ -2,7 +2,7 @@
 //! that is written in place of the call would, with `__isset()` and
 //! `__get()`, hooks, and the private properties of the calling class.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{ColumnProperty, NativeError};
 use phera_value::{Object, Value, to_bool};
@@ -15,7 +15,7 @@ use crate::path_update::property_name;
 impl Vm {
     pub(crate) fn column_property_of(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         name: &phera_value::ArrayKey,
     ) -> ColumnProperty<'_> {
         let plain = self.classes.for_object(object).is_some_and(|class| {
@@ -36,7 +36,7 @@ impl Vm {
 
     async fn read_column_property(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         key: phera_value::ArrayKey,
     ) -> Result<Option<Value>, NativeError> {
         let object = if object.lazy().is_some() {

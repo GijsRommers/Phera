@@ -10,8 +10,8 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{Object, Value};
-use std::rc::Rc;
 
 use crate::{Vm, calls::execution_loop::BatchExit};
 
@@ -50,13 +50,13 @@ enum Pause {
 impl Vm {
     pub(super) async fn run_generator_frame(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         input: Input,
         ancestors: &mut Ancestors,
     ) -> Result<Progress, NativeError> {
         let delegated = !ancestors.is_empty();
         if let Some(site) = self.generator_traces.last_mut() {
-            site.active = Some(Rc::as_ptr(object));
+            site.active = Some(Shared::as_ptr(object));
             if delegated {
                 std::mem::swap(&mut site.ancestors, ancestors);
             }
@@ -73,7 +73,7 @@ impl Vm {
 
     async fn run_traced_generator(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         input: Input,
     ) -> Result<Progress, NativeError> {
         let stop = self.call_stack.depth();
@@ -116,7 +116,7 @@ impl Vm {
 
     async fn run_generator_instructions(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         mut input: Input,
         stop: usize,
     ) -> Result<Pause, NativeError> {
@@ -192,10 +192,10 @@ impl Vm {
 
 /// Checks that `object` can delegate to `delegate`, and notes that it does.
 pub(super) fn accept_delegate(
-    object: &Rc<Object>,
-    delegate: &Rc<Object>,
+    object: &Shared<Object>,
+    delegate: &Shared<Object>,
 ) -> Result<(), NativeError> {
-    if Rc::ptr_eq(object, delegate) {
+    if Shared::ptr_eq(object, delegate) {
         return Err(super::resume::impossible_delegation());
     }
     state(delegate, |delegate| match delegate.state {

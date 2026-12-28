@@ -5,8 +5,9 @@ use crate::traversable_unpack::SpreadTarget;
 use crate::{AccessPath, Vm};
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 /// One entry can be promoted after separating the source's copy-on-write array.
 struct UnpackedEntry {
@@ -51,8 +52,8 @@ impl Vm {
             }
         };
         // A by-reference parameter binds the element of a list of its own.
-        if Rc::strong_count(&array) > 2 && self.spread_binds_references(array.len())? {
-            array = Rc::new((*array).clone());
+        if Shared::strong_count(&array) > 2 && self.spread_binds_references(array.len())? {
+            array = Shared::new((*array).clone());
         }
         let snapshot = array.clone();
         let mut named = false;
@@ -63,7 +64,7 @@ impl Vm {
             };
             let value = self.unpack_entry(&entry, &mut named)?;
             if value.is_reference() {
-                Rc::make_mut(&mut array).insert(entry.key, value);
+                Shared::make_mut(&mut array).insert(entry.key, value);
             }
         }
         if let Value::Reference(reference) = source {
@@ -102,7 +103,7 @@ impl Vm {
             if entry.value.is_reference() {
                 entry.value.clone()
             } else {
-                Value::Reference(Rc::new(RefCell::new(entry.value.deref().clone())))
+                Value::Reference(Shared::new(RefCell::new(entry.value.deref().clone())))
             }
         } else {
             entry.value.deref().clone()

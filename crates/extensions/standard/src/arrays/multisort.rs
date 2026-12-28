@@ -1,7 +1,8 @@
 //! `array_multisort($prices, SORT_ASC, $names)` sorts rows across columns.
 //! The first unequal column decides, and equal rows keep their original order.
 
-use std::{cell::RefCell, cmp::Ordering, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::{cell::RefCell, cmp::Ordering};
 
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray,
@@ -41,15 +42,15 @@ enum Direction {
 }
 
 struct Column {
-    variable: Option<Rc<RefCell<Value>>>,
-    original: Rc<PhpArray>,
+    variable: Option<Shared<RefCell<Value>>>,
+    original: Shared<PhpArray>,
     entries: Vec<(ArrayKey, Value)>,
     direction: Option<Direction>,
     flags: Option<SortFlags>,
 }
 
 impl Column {
-    fn new(argument: &Value, array: &Rc<PhpArray>) -> Self {
+    fn new(argument: &Value, array: &Shared<PhpArray>) -> Self {
         let variable = match argument {
             Value::Reference(reference) => Some(reference.clone()),
             _ => None,
@@ -90,7 +91,7 @@ impl Column {
         let mut target = variable.try_borrow_mut().map_err(|_| variable_in_use())?;
         // A PHP comparison can change the variable. The sort still owns the
         // original array and must not overwrite the new value.
-        if !matches!(&*target, Value::Array(value) if Rc::ptr_eq(value, &self.original)) {
+        if !matches!(&*target, Value::Array(value) if Shared::ptr_eq(value, &self.original)) {
             return Ok(());
         }
         let mut sorted = PhpArray::with_capacity(order.len());

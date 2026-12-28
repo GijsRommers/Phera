@@ -5,7 +5,7 @@
 //! // "d MMM y, HH:mm"
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use icu_locale::Locale;
 use phera_extension_api::{
@@ -56,7 +56,7 @@ pub(super) fn register(registry: &mut Registry) {
 
 fn create(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     site: &str,
 ) -> NativeResult {
@@ -88,7 +88,7 @@ fn create(
 
 fn best_pattern(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
 ) -> NativeResult {
     const SITE: &str = "IntlDatePatternGenerator::getBestPattern";

@@ -20,6 +20,7 @@ mod reflection;
 mod resume;
 pub(crate) use looped::{MethodCall, Resumed};
 pub(crate) use operations::local_observation;
+use phera_value::{Shared, WeakValue};
 pub(crate) mod trace;
 
 use std::rc::{Rc, Weak};
@@ -50,7 +51,7 @@ struct Generator {
     /// Whether its body met an instruction between two yields that needs its
     /// frame on the stack (see [`in_place`]).
     needs_frame: bool,
-    leaf: Option<Weak<Object>>,
+    leaf: Option<WeakValue<Object>>,
     delegator: Delegator,
     releases: cleanup::ReleaseQueue,
     /// The request's object pool: a released generator wakes the
@@ -58,7 +59,7 @@ struct Generator {
     /// variables destructed) before the next instruction.
     pool: Weak<phera_value::ObjectIds>,
     function: crate::code_table::FunctionIndex,
-    closure: Option<Rc<Object>>,
+    closure: Option<Shared<Object>>,
 }
 
 /// Where a generator is. The registers receive what `yield` and `yield from`
@@ -78,7 +79,7 @@ enum State {
 /// it, and then each request walks down from the generator it asked.
 enum Delegator {
     None,
-    One(Weak<Object>),
+    One(WeakValue<Object>),
     Many,
 }
 
@@ -145,8 +146,8 @@ impl Generator {
             leaf: self
                 .leaf
                 .as_ref()
-                .and_then(Weak::upgrade)
-                .map(|leaf| Rc::downgrade(&fork.object(&leaf))),
+                .and_then(WeakValue::upgrade)
+                .map(|leaf| Shared::downgrade(&fork.object(&leaf))),
             delegator: Delegator::Many,
             item: self.item.as_ref().map(|item| Item {
                 key: fork.value(&item.key),
@@ -158,9 +159,9 @@ impl Generator {
     }
 
     /// `parent` delegates to this generator from now on.
-    fn delegated_by(&mut self, parent: &Rc<Object>) {
+    fn delegated_by(&mut self, parent: &Shared<Object>) {
         self.delegator = match self.delegator {
-            Delegator::None => Delegator::One(Rc::downgrade(parent)),
+            Delegator::None => Delegator::One(Shared::downgrade(parent)),
             _ => Delegator::Many,
         };
     }
@@ -183,7 +184,7 @@ impl Generator {
         }
     }
 
-    fn delegation_leaf(&self) -> Option<Rc<Object>> {
+    fn delegation_leaf(&self) -> Option<Shared<Object>> {
         if matches!(self.state, State::Delegating(_, Delegate::Generator(_))) {
             self.leaf.as_ref()?.upgrade()
         } else {
@@ -241,8 +242,8 @@ fn create(
     classes: &mut crate::classes::ClassTable,
     releases: &Rc<cleanup::Releases>,
     activation: Activation,
-    closure: Option<Rc<Object>>,
-) -> Rc<Object> {
+    closure: Option<Shared<Object>>,
+) -> Shared<Object> {
     let function = activation.frame.function;
     let body = code.function(function);
     let has_finally = has_finally(body);

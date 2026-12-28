@@ -1,6 +1,6 @@
 //! URL parsing and form encoding compared byte for byte with PHP.
 
-use std::{cell::RefCell, fmt::Write, rc::Rc};
+use std::{cell::RefCell, fmt::Write};
 
 use phera_ext_standard::Standard;
 use phera_extension_api::{
@@ -40,7 +40,8 @@ fn url_and_query_calls_match_php() {
         }
         labels.push(format!("{name}({})", php_arguments.join(", ")));
         let mut arguments = arguments;
-        let reference = parse.then(|| Rc::new(RefCell::new(arguments[1].clone())));
+        let reference = parse
+            .then(|| phera_extension_api::value::Shared::new(RefCell::new(arguments[1].clone())));
         if let Some(reference) = &reference {
             arguments[1] = Value::Reference(reference.clone());
         }

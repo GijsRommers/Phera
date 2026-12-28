@@ -1,5 +1,6 @@
 //! `ReflectionMethod::invoke()` invokes the selected declaration, including private methods.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{FunctionTarget, MemberInfo};
@@ -15,8 +16,8 @@ use crate::code_table::FunctionIndex;
 use super::exception;
 
 pub(super) fn closure_invoke_receiver(
-    receiver: Option<Rc<Object>>,
-) -> Result<Rc<Object>, NativeError> {
+    receiver: Option<Shared<Object>>,
+) -> Result<Shared<Object>, NativeError> {
     let object = receiver.ok_or_else(|| {
         exception("Trying to invoke non static method Closure::__invoke() without an object")
     })?;
@@ -32,7 +33,7 @@ impl Vm {
     pub(super) fn reflection_function_callee(
         &mut self,
         target: &FunctionTarget,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         for_closure: bool,
     ) -> Result<Callee, NativeError> {
         let named;

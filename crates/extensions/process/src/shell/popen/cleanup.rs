@@ -1,7 +1,7 @@
 //! A CLI script ending with `popen('cat >/dev/null', 'w')` closes stdin and reaps cat.
 
+use phera_extension_api::value::{Shared, WeakValue};
 use std::collections::BTreeMap;
-use std::rc::{Rc, Weak};
 
 use phera_ext_streams::{CloseAttachment, set_attachment, wait_with_execution_limit};
 use phera_extension_api::{
@@ -14,7 +14,7 @@ use super::{ManagedChild, reap};
 struct Children(BTreeMap<i64, OpenChild>);
 
 struct OpenChild {
-    pipe: Weak<Resource>,
+    pipe: WeakValue<Resource>,
     child: ManagedChild,
 }
 
@@ -22,14 +22,14 @@ struct AttachedChild(i64);
 
 pub(super) fn track(
     context: &mut dyn Context,
-    pipe: &Rc<Resource>,
+    pipe: &Shared<Resource>,
     child: ManagedChild,
 ) -> Result<(), NativeError> {
     set_attachment(pipe, Box::new(AttachedChild(pipe.id)))?;
     context.state().get_or_default::<Children>().0.insert(
         pipe.id,
         OpenChild {
-            pipe: Rc::downgrade(pipe),
+            pipe: Shared::downgrade(pipe),
             child,
         },
     );

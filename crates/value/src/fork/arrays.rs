@@ -20,7 +20,7 @@
 //! that still need a visit and remembers whether anything in it must be
 //! copied.
 
-use std::rc::{Rc, Weak};
+use crate::{Shared, WeakValue};
 
 use foldhash::HashMap;
 use smallvec::SmallVec;
@@ -31,8 +31,8 @@ use crate::value::Value;
 
 /// An array being visited, with the nested arrays still to visit.
 struct Visit {
-    array: Rc<PhpArray>,
-    children: SmallVec<[Rc<PhpArray>; 4]>,
+    array: Shared<PhpArray>,
+    children: SmallVec<[Shared<PhpArray>; 4]>,
 }
 
 /// One scan of `array`'s values: the nested arrays that still need a visit
@@ -41,9 +41,9 @@ struct Visit {
 /// an already-copied nested array).
 fn scan(
     array: &PhpArray,
-    pure: Option<&HashMap<usize, Weak<PhpArray>>>,
-    done: &HashMap<usize, Rc<PhpArray>>,
-) -> (SmallVec<[Rc<PhpArray>; 4]>, bool) {
+    pure: Option<&HashMap<usize, WeakValue<PhpArray>>>,
+    done: &HashMap<usize, Shared<PhpArray>>,
+) -> (SmallVec<[Shared<PhpArray>; 4]>, bool) {
     let mut children = SmallVec::new();
     // A loop by reference goes on in the fork's own copy.
     let mut has_identity = array.walked_mark().is_some();
@@ -55,7 +55,7 @@ fn scan(
                     continue;
                 }
                 if let Some(done) = done.get(&addr) {
-                    if !Rc::ptr_eq(done, child) {
+                    if !Shared::ptr_eq(done, child) {
                         has_identity = true;
                     }
                     continue;
@@ -72,9 +72,9 @@ fn scan(
 }
 
 impl Fork<'_> {
-    /// The fork's version of an array: the same `Rc` when nothing inside
+    /// The fork's version of an array: the same `Shared` when nothing inside
     /// needs copying, otherwise a rebuilt clone.
-    pub fn array(&mut self, root: &Rc<PhpArray>) -> Rc<PhpArray> {
+    pub fn array(&mut self, root: &Shared<PhpArray>) -> Shared<PhpArray> {
         let root_addr = address(root);
         let pure = self.pure_arrays;
         if pure.is_some_and(|set| set.contains_key(&root_addr)) {
@@ -123,13 +123,13 @@ impl Fork<'_> {
     }
 
     /// One array whose nested arrays have all been handled.
-    fn copy_array(&mut self, array: &Rc<PhpArray>) -> Rc<PhpArray> {
+    fn copy_array(&mut self, array: &Shared<PhpArray>) -> Shared<PhpArray> {
         let changes = array.walked_mark().is_some()
             || array.values().any(|value| match value {
                 Value::Array(child) => self
                     .arrays
                     .get(&address(child))
-                    .is_some_and(|copy| !Rc::ptr_eq(copy, child)),
+                    .is_some_and(|copy| !Shared::ptr_eq(copy, child)),
                 Value::Object(_) | Value::Reference(_) | Value::Resource(_) => true,
                 _ => false,
             });
@@ -140,7 +140,7 @@ impl Fork<'_> {
     }
 
     /// The array with the fork's version of each element.
-    fn rebuilt(&mut self, array: &Rc<PhpArray>) -> Rc<PhpArray> {
+    fn rebuilt(&mut self, array: &Shared<PhpArray>) -> Shared<PhpArray> {
         let mut copy = array.clone_mapped(|value| {
             if needs_copy(value) {
                 self.value(value)
@@ -151,7 +151,7 @@ impl Fork<'_> {
         if let Some(mark) = array.walked_mark() {
             copy.set_mark(self.mark(mark));
         }
-        Rc::new(copy)
+        Shared::new(copy)
     }
 
     /// The mark that the copy of a walked array has (see `array/walks.rs`):
@@ -179,8 +179,8 @@ pub(super) fn needs_copy(value: &Value) -> bool {
     )
 }
 
-fn address(array: &Rc<PhpArray>) -> usize {
-    Rc::as_ptr(array) as usize
+fn address(array: &Shared<PhpArray>) -> usize {
+    Shared::as_ptr(array) as usize
 }
 
 /// Nested arrays deeper than this are taken to hold something with identity.

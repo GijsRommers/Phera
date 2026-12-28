@@ -1,8 +1,8 @@
 //! Procedural draws from the request's Mt19937 and properties of `uniqid()`.
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use phera_extension_api::testing::{TestContext, call, oracle};
 use phera_extension_api::{ArrayKey, NativeFn, PhpArray, Value, prepare_arguments};
@@ -25,7 +25,7 @@ fn shuffle_and_keys() {
             }
             let literal = oracle::php_literal(&Value::from(array.clone()));
 
-            let variable = Rc::new(RefCell::new(Value::from(array.clone())));
+            let variable = Shared::new(RefCell::new(Value::from(array.clone())));
             let reference = vec![Value::Reference(variable.clone())];
             call(&registry, &mut context, "shuffle", reference).unwrap();
             let shuffled = Ok(variable.borrow().clone());

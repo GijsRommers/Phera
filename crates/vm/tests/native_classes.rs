@@ -1,5 +1,6 @@
 //! Native registration must feed the same constant and Throwable paths as PHP declarations.
 
+use phera_value::Shared;
 use std::sync::Arc;
 
 use phera_ext_core::Core;
@@ -210,7 +211,7 @@ var_dump(constant('Child::LABEL'), defined('NativeChild::MODE'), defined('Native
 async fn native_method_exception_keeps_its_payload() {
     fn method_failure(
         context: &mut dyn Context,
-        _object: Option<&std::rc::Rc<phera_extension_api::Object>>,
+        _object: Option<&Shared<phera_extension_api::Object>>,
         arguments: &[Value],
     ) -> NativeResult {
         failure(context, arguments)

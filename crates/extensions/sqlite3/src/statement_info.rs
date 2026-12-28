@@ -1,9 +1,9 @@
 //! `getSQL(true)` binds current values without executing the statement.
 use crate::statement::{bindings, closed, state};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
-use std::rc::Rc;
 
-pub fn count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn count(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let state = state(this)?;
     Ok(Value::Int(
         state
@@ -17,7 +17,7 @@ pub fn count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nat
     ))
 }
 
-pub fn readonly(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn readonly(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let state = state(this)?;
     Ok(Value::Bool(
         state
@@ -30,12 +30,12 @@ pub fn readonly(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> 
     ))
 }
 
-pub fn busy(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn busy(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let state = state(this)?;
     Ok(Value::Bool(state.borrow().current.borrow().is_some()))
 }
 
-pub fn explain(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn explain(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let state = state(this)?;
     Ok(Value::Int(i64::from(
         state
@@ -50,7 +50,7 @@ pub fn explain(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> N
 
 pub fn sql<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

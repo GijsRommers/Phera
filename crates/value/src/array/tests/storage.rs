@@ -1,6 +1,7 @@
 //! Which storage shape an array has, and when it changes.
 
 use super::{k, ks, vi};
+use crate::Shared;
 use crate::array::PhpArray;
 use crate::array::storage::{SCAN_LIMIT, Storage};
 use crate::value::Value;
@@ -81,17 +82,16 @@ fn storage_sizes() {
 /// Mutating through either mutable API must not bypass the iterative-drop check.
 #[test]
 fn mutable_slots_can_introduce_deep_ownership() {
-    use std::rc::Rc;
     let mut nested = Value::Null;
     for _ in 0..200_000 {
         let mut array = PhpArray::new();
         array.push(nested).unwrap();
-        nested = Value::Array(Rc::new(array));
+        nested = Value::Array(Shared::new(array));
     }
     let mut holder = PhpArray::from_iter([(ks("nested"), Value::Null)]);
     *holder.iter_mut().next().unwrap().1 = nested;
     let mut list = PhpArray::from_iter([(k(0), Value::Null)]);
-    *list.entry_at_mut(0).unwrap().1 = Value::Array(Rc::new(holder));
+    *list.entry_at_mut(0).unwrap().1 = Value::Array(Shared::new(holder));
     drop(list);
 }
 
@@ -248,19 +248,24 @@ fn small_map_union_charges_growth_and_releases_it_on_drop() {
 
 #[test]
 fn small_map_union_retains_aliases_and_unwraps_lone_references() {
-    use std::{cell::RefCell, rc::Rc};
+    use std::cell::RefCell;
 
-    let shared = Rc::new(RefCell::new(vi(2)));
+    let shared = Shared::new(RefCell::new(vi(2)));
     let mut left = PhpArray::new();
     left.insert(ks("keep"), vi(1));
     let mut right = PhpArray::new();
     right.insert(ks("keep"), Value::Reference(shared.clone()));
     right.insert(ks("alias"), Value::Reference(shared.clone()));
-    right.insert(ks("lone"), Value::Reference(Rc::new(RefCell::new(vi(3)))));
+    right.insert(
+        ks("lone"),
+        Value::Reference(Shared::new(RefCell::new(vi(3)))),
+    );
 
     left.merge_missing(&right);
     assert!(matches!(left.get(&ks("keep")), Some(Value::Int(1))));
-    assert!(matches!(left.get(&ks("alias")), Some(Value::Reference(r)) if Rc::ptr_eq(r, &shared)));
+    assert!(
+        matches!(left.get(&ks("alias")), Some(Value::Reference(r)) if Shared::ptr_eq(r, &shared))
+    );
     assert!(matches!(left.get(&ks("lone")), Some(Value::Int(3))));
 }
 

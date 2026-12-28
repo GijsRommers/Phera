@@ -1,9 +1,9 @@
 //! `Pdo\Sqlite` exposes driver constants; SQL callbacks need a reentrant worker bridge.
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, NativeResult, Object, Value};
-use std::rc::Rc;
 
-pub fn load(_: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+pub fn load(_: &mut dyn Context, this: Option<&Shared<Object>>, args: &[Value]) -> NativeResult {
     crate::connection::session(this)?;
     let name = phera_extension_api::args::string(args, 0)
         .map(|s| s.to_string_lossy())
@@ -27,7 +27,7 @@ pub fn load(_: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> N
 
 pub fn statement_attribute(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let state = crate::statement::state(this)?;

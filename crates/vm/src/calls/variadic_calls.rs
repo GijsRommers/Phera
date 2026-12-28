@@ -21,7 +21,7 @@
 //! (`calls::direct_entry`), and the arguments collected so
 //! far go where a prepared call has them (`calls::fast_wide_calls`).
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{CallbackArguments, Instruction, Reg, TypeId, TypeMask};
 use phera_value::{ArrayKey, PhpArray, Value};
@@ -189,7 +189,7 @@ impl Machine<'_> {
                     let sent = fixed + values.len();
                     let list = match values.is_empty() {
                         true => PhpArray::empty_rc(),
-                        false => Rc::new(PhpArray::from_list_slots(values)),
+                        false => Shared::new(PhpArray::from_list_slots(values)),
                     };
                     let entering = (call, function, recorded);
                     return self.start_wide(after(1), dst, entering, sent, Some(list));
@@ -330,7 +330,7 @@ impl Machine<'_> {
             dst,
             entering,
             sent,
-            Some(Rc::new(list)),
+            Some(Shared::new(list)),
         );
         // The trace includes named extras. func_num_args() and
         // func_get_args() see only the positional prefix.
@@ -343,7 +343,7 @@ impl Machine<'_> {
 
     /// The array in register `source`, when each of its elements can be an
     /// argument by position as it is: none has a name or is a reference.
-    pub(super) fn plain_list(&self, source: usize) -> Option<Rc<PhpArray>> {
+    pub(super) fn plain_list(&self, source: usize) -> Option<Shared<PhpArray>> {
         self.list_fitting(source, |_| true)
     }
 
@@ -351,7 +351,7 @@ impl Machine<'_> {
         &self,
         source: usize,
         fits: impl Fn(&Value) -> bool,
-    ) -> Option<Rc<PhpArray>> {
+    ) -> Option<Shared<PhpArray>> {
         let operand = self.registers.slot_at(source);
         let value = operand.as_deref()?.as_ref()?.try_deref().ok()?;
         let Value::Array(array) = &*value else {
@@ -378,7 +378,7 @@ impl Machine<'_> {
         destination: Reg,
         (call, function, recorded): (PreparedCall, FunctionIndex, bool),
         sent: usize,
-        collected: Option<Rc<PhpArray>>,
+        collected: Option<Shared<PhpArray>>,
     ) -> Step {
         let facts = self.code.facts(function);
         let parameters = usize::from(facts.parameters);
@@ -430,6 +430,7 @@ type NamedValues = SmallVec<[(phera_bytecode::NameId, Value); 4]>;
 
 /// Whether `list` is just what a variadic parameter makes of its elements:
 /// `current()` in the function starts at the first one.
-pub(super) fn collects_whole(list: &Rc<PhpArray>) -> bool {
-    list.key() == Some(ArrayKey::Int(0)) && Rc::ptr_eq(&list.values_list(), list)
+pub(super) fn collects_whole(list: &Shared<PhpArray>) -> bool {
+    list.key() == Some(ArrayKey::Int(0))
+        && Shared::ptr_eq(&phera_value::PhpArray::values_list(list), list)
 }

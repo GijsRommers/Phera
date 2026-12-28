@@ -1,6 +1,7 @@
 //! Opening, executing and closing SQLite databases, which can wait for a thread.
 
 use crate::diagnostics::{Session, session};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value, WorkingDirectory, args,
 };
@@ -13,7 +14,7 @@ const CANTOPEN: i32 = 14;
 
 pub fn open<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -69,7 +70,7 @@ pub fn open<'a>(
 
 pub fn close<'a>(
     _: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -99,7 +100,7 @@ pub fn close<'a>(
 
 pub fn exec<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -130,7 +131,7 @@ pub async fn run_all(
 
 pub fn timeout<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -145,7 +146,7 @@ pub fn timeout<'a>(
 
 pub fn last_id<'a>(
     _: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -160,7 +161,7 @@ pub fn last_id<'a>(
 
 pub fn changes<'a>(
     _: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

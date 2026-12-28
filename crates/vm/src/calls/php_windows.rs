@@ -16,7 +16,7 @@
 //! general path resolved) becomes the same record, and turns back into a
 //! [`Callee`] when `f(...)` makes a closure of it instead of calling it.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::NativeError;
 use phera_value::{Object, Value};
@@ -59,7 +59,7 @@ pub(crate) fn push_php_call(
 #[inline]
 pub(crate) fn push_constructed(
     (stack, registers): (&mut CallStack, &mut Registers),
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) {
     let start = registers.len();
     registers.grow_to(start + 2);
@@ -74,7 +74,7 @@ pub(crate) fn push_constructed(
 pub(crate) fn push_closure_call(
     code: &CodeTable,
     (stack, registers): (&mut CallStack, &mut Registers),
-    object: &Rc<Object>,
+    object: &Shared<Object>,
 ) -> bool {
     let native = object.native.borrow();
     let Some(state) = native

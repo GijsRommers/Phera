@@ -9,6 +9,7 @@ mod directories;
 mod file;
 mod information;
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{NativeError, Object, PhpString, Registry};
 use std::rc::Rc;
 
@@ -119,6 +120,6 @@ fn join(path: &[u8], name: &[u8]) -> PhpString {
     PhpString::from(result)
 }
 
-fn clone_state(source: &Rc<Object>, destination: &Object) -> Result<(), NativeError> {
+fn clone_state(source: &Shared<Object>, destination: &Object) -> Result<(), NativeError> {
     crate::store(destination, read(source, Clone::clone)?)
 }

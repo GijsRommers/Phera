@@ -12,6 +12,7 @@ mod registration;
 
 pub(super) use registration::register;
 
+use phera_extension_api::value::WeakValue;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -200,7 +201,7 @@ fn wrap(
                 .borrow()
                 .wrappers
                 .get(&root.id)
-                .and_then(std::rc::Weak::upgrade)
+                .and_then(WeakValue::upgrade)
                 .and_then(|object| native(&object))
         } else {
             None

@@ -2,8 +2,8 @@
 
 mod callback_support;
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use callback_support::{Harness, PHP_CALLBACKS, list, ready};
 use phera_extension_api::testing::oracle;
@@ -63,7 +63,7 @@ fn native_callbacks_match_php() {
             ("array_intersect_uassoc", "strcmp"),
         ] {
             let by_reference = name.ends_with("sort") || name.starts_with("array_walk");
-            let target = Value::Reference(Rc::new(RefCell::new(array.clone())));
+            let target = Value::Reference(Shared::new(RefCell::new(array.clone())));
             let mut arguments = vec![if by_reference {
                 target.clone()
             } else {
@@ -148,13 +148,13 @@ fn references_inside_arrays_match_php() {
         "array_intersect_ukey",
         "array_intersect_uassoc",
     ] {
-        let external = Rc::new(RefCell::new(Value::Int(7)));
+        let external = Shared::new(RefCell::new(Value::Int(7)));
         let array = list([
             Value::Reference(external.clone()),
             Value::Reference(external.clone()),
             Value::Int(1),
         ]);
-        let target = Value::Reference(Rc::new(RefCell::new(array.clone())));
+        let target = Value::Reference(Shared::new(RefCell::new(array.clone())));
         let by_reference = name.ends_with("sort") || name.starts_with("array_walk");
         let callback = if name.starts_with("array_walk") {
             "probe_walk"
@@ -229,13 +229,13 @@ fn callbacks_receive_existing_reference_cells() {
         "array_uintersect_assoc",
         "array_uintersect_uassoc",
     ] {
-        let external = Rc::new(RefCell::new(Value::Int(7)));
+        let external = Shared::new(RefCell::new(Value::Int(7)));
         let array = list([
             Value::Reference(external.clone()),
             Value::Int(2),
             Value::Int(1),
         ]);
-        let target = Value::Reference(Rc::new(RefCell::new(array.clone())));
+        let target = Value::Reference(Shared::new(RefCell::new(array.clone())));
         let by_reference = name.ends_with("sort");
         let callback = if name == "array_reduce" {
             "probe_increment_second"

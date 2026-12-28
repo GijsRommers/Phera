@@ -1,6 +1,7 @@
 //! The open containers of `json_encode([[1], [2]])` stay on an explicit stack.
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::{cell::RefCell, collections::HashSet};
 
 use phera_extension_api::value::{PropertyScope, split_property_key};
 use phera_extension_api::{ArrayKey, Object, PhpArray, Value};
@@ -8,15 +9,15 @@ use phera_extension_api::{ArrayKey, Object, PhpArray, Value};
 use crate::recursion::Serializing;
 
 pub(super) enum Owner {
-    Array(Rc<PhpArray>),
-    Object(Rc<Object>, Rc<PhpArray>),
+    Array(Shared<PhpArray>),
+    Object(Shared<Object>, Shared<PhpArray>),
 }
 
 impl Owner {
     pub(super) fn identity(&self) -> usize {
         match self {
-            Self::Array(array) => Rc::as_ptr(array) as usize,
-            Self::Object(object, _) => Rc::as_ptr(object) as usize,
+            Self::Array(array) => Shared::as_ptr(array) as usize,
+            Self::Object(object, _) => Shared::as_ptr(object) as usize,
         }
     }
 
@@ -71,7 +72,7 @@ impl Container {
 pub(super) enum Work {
     Value(Value, usize),
     Container(Container),
-    ReleaseReference(Rc<RefCell<Value>>),
+    ReleaseReference(Shared<RefCell<Value>>),
     ReleaseSerializer(Serializing),
 }
 
@@ -83,7 +84,7 @@ impl Work {
     fn identity(&self) -> Option<usize> {
         match self {
             Self::Container(container) => Some(container.identity()),
-            Self::ReleaseReference(reference) => Some(Rc::as_ptr(reference) as usize),
+            Self::ReleaseReference(reference) => Some(Shared::as_ptr(reference) as usize),
             _ => None,
         }
     }

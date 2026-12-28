@@ -11,12 +11,12 @@ mod registration;
 
 pub(super) use registration::register;
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
     traversal::IteratorStep,
     value::{to_bool, to_php_string},
 };
-use std::rc::Rc;
 
 use super::{Wrapper, fetch, inner, new_wrapper, read, rewind, step, update};
 use crate::{This, receiver};
@@ -90,7 +90,7 @@ fn change<T>(object: &Object, f: impl FnOnce(&mut Cache) -> T) -> Result<T, Nati
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -198,7 +198,7 @@ pub(crate) async fn stringify(context: &mut dyn Context, value: &Value) -> Nativ
 
 fn on_rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -211,7 +211,7 @@ fn on_rewind(
 
 fn on_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { capture(context, receiver(this.as_ref())?).await })
@@ -219,7 +219,7 @@ fn on_next(
 
 fn has_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -230,7 +230,7 @@ fn has_next(
 
 fn as_string(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

@@ -2,15 +2,15 @@
 
 use crate::exception_traces::Field;
 use crate::exceptions::throwable_root;
+use phera_value::Shared;
 use phera_value::{ArrayKey, Object, Value};
-use std::rc::Rc;
 
 /// PHP prints previous exceptions oldest first, separated by Next blocks.
-pub(crate) fn describe_chain(object: &Rc<Object>, string_limit: usize) -> String {
+pub(crate) fn describe_chain(object: &Shared<Object>, string_limit: usize) -> String {
     let mut chain = Vec::new();
     let mut current = Some(object.clone());
     while let Some(object) = current {
-        if chain.iter().any(|seen| Rc::ptr_eq(seen, &object)) {
+        if chain.iter().any(|seen| Shared::ptr_eq(seen, &object)) {
             break;
         }
         current = match object.get(&Object::private_key(throwable_root(&object), "previous")) {

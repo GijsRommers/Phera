@@ -5,8 +5,8 @@
 //! $elements = $xml->xpath('//p:item');
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use phera_ext_dom::tree::{Arena, Kind, Name, NodeId};
 use phera_ext_dom::xpath;
@@ -14,12 +14,12 @@ use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, 
 
 use crate::selection::{Filter, Selected, Selection, data, wrap};
 
-type This<'a> = Option<&'a Rc<Object>>;
+type This<'a> = Option<&'a Shared<Object>>;
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 
 fn receiver(this: This<'_>) -> Result<&Object, NativeError> {
-    this.map(Rc::as_ref)
+    this.map(Shared::as_ref)
         .ok_or_else(|| NativeError::error("SimpleXMLElement is not properly initialized"))
 }
 

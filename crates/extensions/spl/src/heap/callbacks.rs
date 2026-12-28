@@ -1,7 +1,7 @@
 //! An explicit heap method is visible in compare()'s trace. A foreach
 //! advance invokes the comparator directly, without a call to next().
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, NativeError, Object, Value};
 
@@ -48,7 +48,7 @@ impl Method<'_> {
     pub(super) async fn apply(
         self,
         context: &mut dyn Context,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
     ) -> Result<Option<Entry>, NativeError> {
         if !context.is_user_method(object, "compare") {
             return sift::apply_native(context, object, self.change());

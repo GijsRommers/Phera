@@ -4,6 +4,7 @@ pub mod binding;
 pub mod methods;
 pub mod properties;
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, 
 use crate::{connection, errors};
 
 pub type Handle = Rc<RefCell<State>>;
-type Reference = Rc<RefCell<Value>>;
+type Reference = Shared<RefCell<Value>>;
 
 pub struct State {
     pub connection: connection::Handle,

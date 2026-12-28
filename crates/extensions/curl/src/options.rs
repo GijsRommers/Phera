@@ -3,6 +3,7 @@
 mod set;
 mod transport;
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -35,7 +36,7 @@ impl Method {
 #[derive(Clone)]
 pub(crate) enum Body {
     Text(Vec<u8>),
-    Multipart(Rc<PhpArray>),
+    Multipart(Shared<PhpArray>),
 }
 
 #[derive(Clone, Default)]
@@ -43,7 +44,7 @@ pub(crate) enum Output {
     #[default]
     Print,
     Return,
-    Stream(Rc<Resource>),
+    Stream(Shared<Resource>),
     Callback(Value),
 }
 
@@ -88,7 +89,7 @@ pub(crate) struct Settings {
     pub(crate) custom_method: Option<String>,
     pub(crate) headers: Vec<Vec<u8>>,
     pub(crate) body: Option<Body>,
-    pub(crate) input: Option<Rc<Resource>>,
+    pub(crate) input: Option<Shared<Resource>>,
     pub(crate) input_size: Option<u64>,
     pub(crate) read: Option<Value>,
     pub(crate) output: Output,
@@ -128,7 +129,7 @@ pub(crate) struct Settings {
     pub(crate) protocols: Protocols,
     pub(crate) redirect_protocols: Protocols,
     default_protocol: &'static str,
-    pub(crate) stderr: Option<Rc<Resource>>,
+    pub(crate) stderr: Option<Shared<Resource>>,
     pub(crate) verbose: bool,
     pub(crate) header_out: bool,
     pub(crate) pool_idle: usize,
@@ -236,7 +237,7 @@ impl Settings {
         context: &mut dyn phera_extension_api::Context,
         function: &str,
     ) {
-        let closed = |stream: &Rc<Resource>| stream.is_closed();
+        let closed = |stream: &Shared<Resource>| stream.is_closed();
         let mut warn = |option: &str, fallback: &str| {
             context.warning(format!(
                 "{function}(): {option} resource has gone away, resetting to {fallback}"

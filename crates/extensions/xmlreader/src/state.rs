@@ -6,6 +6,7 @@
 //! $reader->read();
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,7 +25,7 @@ pub type Reader = Rc<RefCell<State>>;
 #[derive(Clone)]
 pub enum Input {
     Bytes(Vec<u8>),
-    Stream(Rc<Resource>),
+    Stream(Shared<Resource>),
 }
 
 impl Input {
@@ -56,7 +57,7 @@ pub struct State {
     encoding: Option<String>,
     pub uri: String,
     flags: i64,
-    stream: Option<Rc<Resource>>,
+    stream: Option<Shared<Resource>>,
     pub tree: Option<SharedNode>,
     pub position: Position,
     pub load_dtd: bool,

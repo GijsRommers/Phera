@@ -1,12 +1,12 @@
 //! `backup()` uses the shared engine's page snapshot; destination statements must be closed.
 
 use crate::diagnostics::session;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
-use std::rc::Rc;
 
 pub fn backup<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

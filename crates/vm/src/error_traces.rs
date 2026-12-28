@@ -1,6 +1,7 @@
 //! Render uncaught PHP errors from heap frames, including failed parameter binding.
 
 use crate::{Vm, calls::frame::FrameView};
+use phera_value::Shared;
 use phera_value::Value;
 
 /// Native calls have no bytecode frame, so capture only their cold error path.
@@ -326,7 +327,7 @@ pub(crate) enum NativeCaller {
     },
     Method {
         name: &'static str,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         arguments: Vec<Value>,
         declaration: Option<std::rc::Rc<phera_extension_api::reflection::AttributeSite>>,
     },
@@ -340,7 +341,7 @@ pub(crate) enum NativeCaller {
 pub(crate) struct EnteredFunction {
     pub(crate) name: String,
     pub(crate) scope: Option<String>,
-    pub(crate) object: Option<std::rc::Rc<phera_value::Object>>,
+    pub(crate) object: Option<Shared<phera_value::Object>>,
     pub(crate) arguments: Value,
     /// Where its parameters are.
     pub(crate) location: crate::diagnostics::SourceLocation,
@@ -373,7 +374,7 @@ impl NativeCaller {
         }
     }
 
-    pub(crate) fn object(&self) -> Option<&std::rc::Rc<phera_value::Object>> {
+    pub(crate) fn object(&self) -> Option<&Shared<phera_value::Object>> {
         match self {
             Self::Method { object, .. } => Some(object),
             Self::Entering(function) => function.object.as_ref(),

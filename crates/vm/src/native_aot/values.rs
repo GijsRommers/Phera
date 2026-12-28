@@ -28,7 +28,7 @@
 //! the interpreter, `CompiledExit::Interpret { ip }`, whose general handler
 //! applies every PHP rule.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CastKind, ConstId, FetchMode, IncDec, PathId, Reg, UnaryOp,
@@ -760,7 +760,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         else {
             return self.general(ip);
         };
-        match Rc::make_mut(array).push(value) {
+        match Shared::make_mut(array).push(value) {
             Ok(_) => Ok(()),
             Err(_) => self.general(ip),
         }

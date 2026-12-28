@@ -4,8 +4,8 @@
 //! $root->C14NFile('canonical.xml', withComments: true);
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, Value, args,
@@ -23,7 +23,7 @@ pub(super) fn c14n(context: &mut dyn Context, this: This<'_>, arguments: &[Value
 
 pub(super) fn c14n_file<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

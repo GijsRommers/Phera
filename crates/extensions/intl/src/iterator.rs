@@ -1,6 +1,6 @@
 //! Iterate over native intl enumeration and break part results.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ConstantValue, Context, MethodEntry, NativeError, NativeResult, Object, PhpArray,
@@ -15,7 +15,7 @@ pub type Entry = (Value, Value, i64);
 struct State {
     entries: Vec<Entry>,
     index: usize,
-    source: Option<Rc<Object>>,
+    source: Option<Shared<Object>>,
 }
 
 pub fn values(context: &mut dyn Context, entries: impl Iterator<Item = Value>) -> NativeResult {
@@ -26,7 +26,11 @@ pub fn values(context: &mut dyn Context, entries: impl Iterator<Item = Value>) -
     make(context, CLASS, entries, None)
 }
 
-pub fn parts(context: &mut dyn Context, entries: Vec<Entry>, source: Rc<Object>) -> NativeResult {
+pub fn parts(
+    context: &mut dyn Context,
+    entries: Vec<Entry>,
+    source: Shared<Object>,
+) -> NativeResult {
     make(context, PARTS, entries, Some(source))
 }
 
@@ -34,7 +38,7 @@ fn make(
     context: &mut dyn Context,
     class: &str,
     entries: Vec<Entry>,
-    source: Option<Rc<Object>>,
+    source: Option<Shared<Object>>,
 ) -> NativeResult {
     let result = context.create_object(class, PhpArray::new())?;
     if let Value::Object(object) = &result {
@@ -47,7 +51,10 @@ fn make(
     Ok(result)
 }
 
-fn apply(object: Option<&Rc<Object>>, action: impl FnOnce(&mut State) -> Value) -> NativeResult {
+fn apply(
+    object: Option<&Shared<Object>>,
+    action: impl FnOnce(&mut State) -> Value,
+) -> NativeResult {
     let mut payload = object
         .ok_or_else(missing)?
         .native_payload_mut()

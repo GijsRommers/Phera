@@ -1,5 +1,6 @@
 //! Closure methods create or rebind callable objects: `$f->bindTo($object, $object)`.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{NativeError, NativeResult, Param, ParamType};
@@ -69,7 +70,7 @@ impl Vm {
     pub(crate) async fn closure_method_named(
         &mut self,
         operation: ClosureMethod,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         mut arguments: Vec<Value>,
         named_start: usize,
         named_keys: Vec<phera_value::PhpString>,
@@ -129,7 +130,7 @@ impl Vm {
     /// Temporary call binding shares static cells and forwards the original argument keys.
     async fn call_bound_closure(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         mut state: ClosureState,
         arguments: Vec<Value>,
         named_start: usize,
@@ -208,9 +209,9 @@ impl Vm {
     fn closure_receiver(
         &self,
         operation: ClosureMethod,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         arguments: &mut Vec<Value>,
-    ) -> Result<Rc<Object>, NativeError> {
+    ) -> Result<Shared<Object>, NativeError> {
         let object = if matches!(operation, ClosureMethod::Bind) {
             let Value::Object(object) = arguments.remove(0) else {
                 return Err(internal_error!("closure bind argument"));
@@ -251,7 +252,7 @@ impl Vm {
     pub(crate) fn closure_from_callee(
         &mut self,
         mut callee: crate::calls::call_state::Callee,
-    ) -> Result<Rc<Object>, NativeError> {
+    ) -> Result<Shared<Object>, NativeError> {
         if let crate::calls::call_state::CallTarget::Closure(object) = &callee.target {
             return Ok(object.clone());
         }
@@ -289,7 +290,7 @@ pub(crate) fn callable_state(callee: crate::calls::call_state::Callee) -> Closur
 }
 
 /// PHP treats a Closure's synthetic __invoke method as the original closure object.
-fn existing_closure(value: &Value) -> Option<Rc<Object>> {
+fn existing_closure(value: &Value) -> Option<Shared<Object>> {
     let value = value.deref();
     let object = match &*value {
         Value::Object(object) => object.clone(),

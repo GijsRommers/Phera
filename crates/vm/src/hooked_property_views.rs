@@ -1,6 +1,7 @@
 //! `get_object_vars($row)` reads visible getters in declaration order.
 //! Array casts and debug views can instead use the unmodified backing slots.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::Reg;
@@ -24,7 +25,7 @@ pub(crate) struct ObjectVars {
 impl Vm {
     pub(crate) async fn suspend_object_vars(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         class: Rc<Class>,
         destination: Reg,
     ) -> Result<(), NativeError> {
@@ -74,7 +75,7 @@ impl Vm {
 
     pub(crate) async fn enumerate_hooked_native(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         class: Rc<Class>,
         purpose: PropertyPurpose,
         native: crate::error_traces::NativeTrace,
@@ -91,7 +92,7 @@ impl Vm {
 
     async fn enumerate_hooked_properties(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         class: Rc<Class>,
         purpose: PropertyPurpose,
     ) -> Result<PhpArray, NativeError> {
@@ -156,7 +157,7 @@ impl Vm {
             }
         }
         phera_extension_api::PropertyView::DebugSlots {
-            slots: Rc::new(slots),
+            slots: Shared::new(slots),
             uninitialized,
         }
     }

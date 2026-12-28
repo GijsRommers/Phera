@@ -21,12 +21,13 @@ use crate::iteration::element_value;
 use crate::{Vm, path_update::property_name};
 use phera_bytecode::{IterId, Reg, Target, Visibility};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, LiveWalk, Object, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 /// A `foreach` by value over an object without property hooks.
 pub(crate) struct ObjectWalk {
-    object: Rc<Object>,
+    object: Shared<Object>,
     /// The position among the undeclared properties, for a loop that is
     /// past the declared ones.
     others: Option<LiveWalk>,
@@ -124,7 +125,7 @@ impl Visible {
 impl ObjectWalk {
     /// The loop over `object`, unless its class supplies the properties
     /// itself or has hooks that a loop calls.
-    fn over(object: &Rc<Object>, viewer: Viewer<'_>) -> Option<Walked> {
+    fn over(object: &Shared<Object>, viewer: Viewer<'_>) -> Option<Walked> {
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let supplies = class
             .hooks
@@ -386,7 +387,7 @@ impl Machine<'_> {
 
 impl Vm {
     /// The state of a loop by value over a plain object.
-    pub(crate) fn object_walk(&self, object: &Rc<Object>) -> Option<IteratorState> {
+    pub(crate) fn object_walk(&self, object: &Shared<Object>) -> Option<IteratorState> {
         let frame = self.current();
         let viewer = Viewer {
             classes: &self.classes,
@@ -432,7 +433,7 @@ impl Vm {
     pub(crate) fn next_object_reference(
         &mut self,
         state: &mut IteratorState,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         key: Option<Reg>,
         destination: Reg,
         end: Target,
@@ -475,14 +476,14 @@ impl Vm {
 
     pub(crate) fn object_iteration_cell(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         key: &ArrayKey,
         value: Value,
     ) -> Result<Value, NativeError> {
         self.check_iteration_reference(object, key)?;
         let reference = match value {
             Value::Reference(cell) => cell,
-            value => Rc::new(RefCell::new(value)),
+            value => Shared::new(RefCell::new(value)),
         };
         crate::reference_holders::ReferenceHolders::track_object(
             &self.property_references,

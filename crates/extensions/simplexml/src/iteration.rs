@@ -6,6 +6,7 @@
 //! }
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_ext_dom::shared::SharedNode;
@@ -14,11 +15,11 @@ use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Ob
 
 use crate::selection::{Selection, State, children, data, wrap};
 
-type This<'a> = Option<&'a Rc<Object>>;
+type This<'a> = Option<&'a Shared<Object>>;
 
 pub fn iterator(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     let state = data(&object)?;
     Ok(Box::new(Iter {
@@ -29,7 +30,7 @@ pub fn iterator(
 
 pub fn refuse_by_reference(
     _: &mut dyn Context,
-    _: Rc<Object>,
+    _: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Err(NativeError::error(
         "An iterator cannot be used with foreach by reference",
@@ -100,7 +101,7 @@ fn wrap_current(
 }
 
 fn receiver(this: This<'_>) -> Result<&Object, NativeError> {
-    this.map(Rc::as_ref).ok_or_else(inactive)
+    this.map(Shared::as_ref).ok_or_else(inactive)
 }
 
 pub fn rewind(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {

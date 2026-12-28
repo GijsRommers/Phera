@@ -1,10 +1,9 @@
 //! A PHP filter takes over the chain when its first callback stage is attached.
 
 use phera_extension_api::Flag;
-use std::{
-    cell::RefCell,
-    rc::{Rc, Weak},
-};
+use phera_extension_api::value::Shared;
+use phera_extension_api::value::WeakValue;
+use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::{
     ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, value::Resource,
@@ -27,7 +26,7 @@ pub(in crate::filters) enum Placement {
     Uri,
 }
 
-fn mixed(context: &mut dyn Context, stream: &Rc<Resource>) -> Rc<Chains> {
+fn mixed(context: &mut dyn Context, stream: &Shared<Resource>) -> Rc<Chains> {
     let chains = context
         .state()
         .get_or_default::<Streams>()
@@ -35,14 +34,14 @@ fn mixed(context: &mut dyn Context, stream: &Rc<Resource>) -> Rc<Chains> {
         .entry(stream.id)
         .or_default()
         .clone();
-    *chains.stream.borrow_mut() = Rc::downgrade(stream);
+    *chains.stream.borrow_mut() = Shared::downgrade(stream);
     context.register_resource_finalizer("user stream filters", finish);
     chains
 }
 
 pub(in crate::filters) async fn attach(
     context: &mut dyn Context,
-    stream: &Rc<Resource>,
+    stream: &Shared<Resource>,
     function: &str,
     name: &[u8],
     class: &str,
@@ -94,12 +93,12 @@ pub(in crate::filters) async fn attach(
         new_resource(
             context.state(),
             "stream filter",
-            Attachment(Rc::downgrade(stream)),
+            Attachment(Shared::downgrade(stream)),
         )
     };
     let (id, weak_attachment) = match &attachment {
-        Value::Resource(resource) => (resource.id, Rc::downgrade(resource)),
-        _ => (0, Weak::new()),
+        Value::Resource(resource) => (resource.id, Shared::downgrade(resource)),
+        _ => (0, WeakValue::new()),
     };
     chains.promote(stream)?;
     if let Some(backing) = retain_filtered(context, stream, class_handle.name()) {
@@ -120,7 +119,7 @@ pub(in crate::filters) async fn attach(
 
 pub(in crate::filters) fn attach_native(
     context: &mut dyn Context,
-    stream: &Rc<Resource>,
+    stream: &Shared<Resource>,
     read: Option<Filter>,
     write: Option<Filter>,
     placement: Placement,

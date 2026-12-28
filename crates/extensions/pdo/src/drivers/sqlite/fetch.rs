@@ -7,16 +7,16 @@ use crate::fetch_class::Caller;
 use crate::statement::{Statement, state};
 use crate::stream_fetch::Reader;
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value,
 };
 use phera_sqlite::{Batch, Progress};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 async fn fill(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     all: bool,
     reader: Reader,
 ) -> NativeResult {
@@ -115,7 +115,7 @@ pub fn keep(
 
 pub fn fetch<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -140,7 +140,7 @@ pub fn fetch<'a>(
 /// `fetch()` cannot tell that end from a column that holds `false`.
 pub async fn next_row(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
 ) -> Result<Option<Value>, NativeError> {
     if matches!(
         fill(context, Some(this), false, Reader::Loop).await?,
@@ -156,7 +156,7 @@ const FETCH_LATE: i64 = FETCH_CLASS | FETCH_PROPS_LATE;
 
 async fn filled(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
     method: Option<&'static str>,
 ) -> NativeResult {
@@ -190,7 +190,7 @@ async fn filled(
 
 pub fn column<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -208,7 +208,7 @@ pub fn column<'a>(
 
 pub fn object<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -226,7 +226,7 @@ pub fn object<'a>(
 
 pub fn all<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -261,7 +261,7 @@ pub fn all<'a>(
 
 pub fn set_mode<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move { crate::fetch::set_mode(context, this.as_ref(), &arguments).await })
@@ -269,7 +269,7 @@ pub fn set_mode<'a>(
 
 pub fn close<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

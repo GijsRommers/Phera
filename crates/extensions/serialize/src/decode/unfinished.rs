@@ -12,7 +12,7 @@
 //! (`php_var_unserialize_destroy`, bug 72663). Objects without such a
 //! method, and those whose call ran, are freed with their destructor.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, Object};
 
@@ -38,7 +38,7 @@ impl Decoder<'_> {
 
 impl Delayed {
     /// The object this hook wakes, if it is `__wakeup` or `__unserialize`.
-    pub(super) fn object(&self) -> Option<Rc<Object>> {
+    pub(super) fn object(&self) -> Option<Shared<Object>> {
         match self {
             Delayed::Wakeup(object) | Delayed::Unserialize(object, _) => Some(object.clone()),
             Delayed::Legacy(_) => None,

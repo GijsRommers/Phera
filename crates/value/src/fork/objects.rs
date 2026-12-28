@@ -15,8 +15,8 @@
 //! fork's request destroys its own copies. A weak handle follows its
 //! object into the fork if the object is copied, and is dead otherwise.
 
+use crate::{Shared, WeakValue};
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
 
 use super::Fork;
 use crate::destruction::Destruction;
@@ -25,14 +25,14 @@ use crate::weak_object::WeakObject;
 
 impl Fork<'_> {
     /// The copy of an object, made empty and filled later.
-    pub fn object(&mut self, original: &Rc<Object>) -> Rc<Object> {
-        let address = Rc::as_ptr(original) as usize;
+    pub fn object(&mut self, original: &Shared<Object>) -> Shared<Object> {
+        let address = Shared::as_ptr(original) as usize;
         let index = original.id.saturating_sub(1) as usize;
         let dense = self
             .layout
             .and_then(|layout| layout.indexed_objects.get(index))
             .and_then(Option::as_ref)
-            .is_some_and(|source| source.as_ptr() == Rc::as_ptr(original));
+            .is_some_and(|source| source.as_ptr() == Shared::as_ptr(original));
         let existing = if dense {
             self.object_copies[index].as_ref()
         } else {
@@ -41,7 +41,7 @@ impl Fork<'_> {
         if let Some(copy) = existing {
             return copy.clone();
         }
-        let copy = Rc::new(Object {
+        let copy = Shared::new(Object {
             id: original.id,
             class: original.class.clone(),
             properties: RefCell::new(crate::Properties::default()),
@@ -71,11 +71,11 @@ impl Fork<'_> {
     }
 
     /// The copy of the object at `address` in the original, if it was copied.
-    pub fn copy_at(&self, address: usize) -> Option<Rc<Object>> {
+    pub fn copy_at(&self, address: usize) -> Option<Shared<Object>> {
         self.copy_by_address(address).cloned()
     }
 
-    fn copy_by_address(&self, address: usize) -> Option<&Rc<Object>> {
+    fn copy_by_address(&self, address: usize) -> Option<&Shared<Object>> {
         if let Some(index) = self
             .layout
             .and_then(|layout| layout.object_slots.get(&address))
@@ -85,7 +85,7 @@ impl Fork<'_> {
         self.objects.get(&address)
     }
 
-    pub(super) fn copies(&self) -> impl Iterator<Item = &Rc<Object>> {
+    pub(super) fn copies(&self) -> impl Iterator<Item = &Shared<Object>> {
         self.object_copies
             .iter()
             .flatten()
@@ -120,7 +120,7 @@ impl Fork<'_> {
             .or_else(|| self.identities.get(&original).copied())
     }
 
-    pub(super) fn fill_object(&mut self, original: &Rc<Object>, copy: &Rc<Object>) {
+    pub(super) fn fill_object(&mut self, original: &Shared<Object>, copy: &Shared<Object>) {
         let properties = original
             .properties
             .try_borrow()
@@ -134,7 +134,7 @@ impl Fork<'_> {
         }
     }
 
-    pub(super) fn fill_native(&mut self, original: &Rc<Object>, copy: &Rc<Object>) {
+    pub(super) fn fill_native(&mut self, original: &Shared<Object>, copy: &Shared<Object>) {
         let native = match original.native.try_borrow() {
             Ok(native) => native.as_deref().map(|state| {
                 crate::lazy_object::fork_storage(original, state, self)
@@ -153,7 +153,7 @@ impl Fork<'_> {
     /// The values `WeakMap`s keep on `original`, under the copies of those
     /// maps. A value whose map was not copied belongs to a map no fork can
     /// reach, and is left out.
-    pub(super) fn fill_attachments(&mut self, original: &Rc<Object>, copy: &Rc<Object>) {
+    pub(super) fn fill_attachments(&mut self, original: &Shared<Object>, copy: &Shared<Object>) {
         let attached: Vec<_> = original.with_attachments(|list| {
             list.iter()
                 .map(|attached| (attached.owner, attached.slot, attached.value.clone()))
@@ -180,37 +180,37 @@ impl Fork<'_> {
     /// Every copy. A copy that only a weak handle reached is freed now (its
     /// original was not reachable from the snapshot's roots), without its
     /// destructor, which belongs to the request that made it.
-    pub(super) fn into_copies(self) -> Vec<Rc<Object>> {
-        let copies: Vec<Rc<Object>> = self
+    pub(super) fn into_copies(self) -> Vec<Shared<Object>> {
+        let copies: Vec<Shared<Object>> = self
             .object_copies
             .into_iter()
             .flatten()
             .chain(self.objects.into_values())
             .collect();
         for copy in &copies {
-            if Rc::strong_count(copy) == 1 {
+            if Shared::strong_count(copy) == 1 {
                 copy.mark_destructed();
             }
         }
         copies
             .into_iter()
-            .filter(|copy| Rc::strong_count(copy) > 1)
+            .filter(|copy| Shared::strong_count(copy) > 1)
             .collect()
     }
 
     /// Build the VM's weak registry indexed by id, so tracking a new
     /// object never replaces a live object at an unrelated slot.
-    pub(super) fn into_weak_copies(self, tracked_slots: usize) -> Vec<Weak<Object>> {
+    pub(super) fn into_weak_copies(self, tracked_slots: usize) -> Vec<WeakValue<Object>> {
         // A dense copy's place is its id, and one from an earlier request has
         // its handle there.
         let mut weak = self.registry;
-        weak.resize_with(tracked_slots.max(self.object_copies.len()), Weak::new);
+        weak.resize_with(tracked_slots.max(self.object_copies.len()), WeakValue::new);
         for (slot, copy) in weak.iter_mut().zip(self.object_copies) {
             let Some(copy) = copy else { continue };
             if !is_owned(&copy) {
-                *slot = Weak::new();
-            } else if slot.as_ptr() != Rc::as_ptr(&copy) {
-                *slot = Rc::downgrade(&copy);
+                *slot = WeakValue::new();
+            } else if slot.as_ptr() != Shared::as_ptr(&copy) {
+                *slot = Shared::downgrade(&copy);
             }
         }
         let mut overflow = Vec::new();
@@ -218,7 +218,7 @@ impl Fork<'_> {
             if !is_owned(&copy) {
                 continue;
             }
-            let handle = Rc::downgrade(&copy);
+            let handle = Shared::downgrade(&copy);
             let index = copy.id.saturating_sub(1) as usize;
             if let Some(slot) = weak.get_mut(index)
                 && slot.strong_count() == 0
@@ -236,8 +236,8 @@ impl Fork<'_> {
 /// Whether a finished copy has another owner than the copier. One that only
 /// a weak handle reached goes away without its destructor.
 #[inline]
-fn is_owned(copy: &Rc<Object>) -> bool {
-    let owned = Rc::strong_count(copy) > 1;
+fn is_owned(copy: &Shared<Object>) -> bool {
+    let owned = Shared::strong_count(copy) > 1;
     if owned {
         copy.intact.set(true);
     } else {

@@ -1,6 +1,6 @@
 //! A `C:` token resolves its class and runs the Serializable method immediately.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::serialization::{
     ActiveLegacyUnserialize, ActiveUnserializePolicy, INCOMPLETE_CLASS, INCOMPLETE_CLASS_NAME,
@@ -17,7 +17,7 @@ pub(super) async fn custom_object(
     context: &mut dyn Context,
     references: &mut LegacyUnserializeState,
     custom: &Custom<'_>,
-) -> Result<(Rc<Object>, Option<PayloadKind>), NativeError> {
+) -> Result<(Shared<Object>, Option<PayloadKind>), NativeError> {
     let info = resolve_unserialize_class(context, custom.class, &custom.policy).await?;
     let name = info
         .as_ref()

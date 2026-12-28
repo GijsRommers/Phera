@@ -7,7 +7,8 @@
 //! echo $queue->extract(); // first
 //! ```
 
-use std::{cmp::Ordering, convert::Infallible, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::{cmp::Ordering, convert::Infallible};
 
 use phera_extension_api::{Context, NativeError, Object, Value, value};
 
@@ -272,7 +273,7 @@ fn sift_integers(items: &mut [Entry], sift: Sift, reverse: bool) {
 
 pub(super) async fn apply_user(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     change: Change,
 ) -> Result<Option<Entry>, NativeError> {
     let (mut sift, removed) = update(object, |heap| change.begin(heap))??;

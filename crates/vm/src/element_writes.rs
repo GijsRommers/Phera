@@ -16,7 +16,7 @@
 //! references, `ArrayAccess`, strings and the warnings. A level is only
 //! added below which nothing can be refused.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{Reg, Step};
 use phera_value::{KeyRef, PhpArray, Value};
@@ -108,10 +108,10 @@ impl<'a> Keys<'a> {
         }
         in_array(root, |array| {
             let (last, levels) = self.keys.split_last()?;
-            let mut current = array.separate();
+            let mut current = phera_value::PhpArray::separate(array);
             for key in levels {
                 current = match key.get_mut(current)? {
-                    Value::Array(inner) => inner.separate(),
+                    Value::Array(inner) => phera_value::PhpArray::separate(inner),
                     _ => return None,
                 };
             }
@@ -128,7 +128,7 @@ impl<'a> Keys<'a> {
 #[inline(always)]
 pub(crate) fn in_array<T>(
     slot: &mut Value,
-    change: impl FnOnce(&mut Rc<PhpArray>) -> Option<T>,
+    change: impl FnOnce(&mut Shared<PhpArray>) -> Option<T>,
 ) -> Option<T> {
     match slot {
         Value::Array(array) => change(array),
@@ -141,12 +141,12 @@ pub(crate) fn in_array<T>(
 }
 
 fn write(
-    array: &mut Rc<PhpArray>,
+    array: &mut Shared<PhpArray>,
     keys: &[KeyRef<'_>],
     appends: bool,
     value: &mut Option<Value>,
 ) -> Option<Value> {
-    let mut current = array.separate();
+    let mut current = phera_value::PhpArray::separate(array);
     let mut keys = keys.iter();
     while let Some(key) = keys.next() {
         if keys.as_slice().is_empty() && !appends {
@@ -156,10 +156,10 @@ fn write(
         // Not `is_null`, which looks into a reference: this can be the one
         // the walk came through, in an array that contains itself.
         if matches!(element, Value::Null) {
-            *element = Value::Array(Rc::new(PhpArray::new()));
+            *element = Value::Array(Shared::new(PhpArray::new()));
         }
         current = match element {
-            Value::Array(inner) => inner.separate(),
+            Value::Array(inner) => phera_value::PhpArray::separate(inner),
             Value::Reference(cell) => {
                 let Value::Array(inner) = &mut *cell.try_borrow_mut().ok()? else {
                     return None;

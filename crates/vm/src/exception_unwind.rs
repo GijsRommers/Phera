@@ -16,8 +16,8 @@ use crate::{
 };
 use phera_bytecode::{Handler, Instruction};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, Object, Value};
-use std::rc::Rc;
 
 impl Vm {
     /// Goes on in the `catch` or `finally` for an exception, when that is
@@ -245,7 +245,7 @@ impl Vm {
     }
 
     /// A throw escaping finally appends its saved exception to the new previous chain.
-    fn replace_finally_exceptions(&mut self, object: &Rc<Object>, target: Option<usize>) {
+    fn replace_finally_exceptions(&mut self, object: &Shared<Object>, target: Option<usize>) {
         if self.finally_stack.is_empty() {
             return;
         }
@@ -283,7 +283,7 @@ pub(crate) fn handler_at(function: &phera_bytecode::Function, ip: usize) -> Opti
 
 /// Append at the tail, avoiding self-links and cycles as Zend does on replacement throws.
 /// `held` is how often the caller itself holds `object`.
-pub(crate) fn append_previous(object: &Rc<Object>, held: usize, previous: Rc<Object>) {
+pub(crate) fn append_previous(object: &Shared<Object>, held: usize, previous: Shared<Object>) {
     let chain = PreviousKeys::new();
     let Some(last) = chain.last(object) else {
         return;
@@ -291,11 +291,15 @@ pub(crate) fn append_previous(object: &Rc<Object>, held: usize, previous: Rc<Obj
     // Chains that share an exception end in the same one. The chain of
     // `previous` can be as long as exceptions are nested, so it is not
     // walked when nothing else holds the end of the other.
-    let owners = if Rc::ptr_eq(&last, object) { held } else { 1 };
-    if Rc::strong_count(&last) > owners + 1
+    let owners = if Shared::ptr_eq(&last, object) {
+        held
+    } else {
+        1
+    };
+    if Shared::strong_count(&last) > owners + 1
         && chain
             .last(&previous)
-            .is_none_or(|shared| Rc::ptr_eq(&shared, &last))
+            .is_none_or(|shared| Shared::ptr_eq(&shared, &last))
     {
         return;
     }
@@ -311,7 +315,7 @@ impl PreviousKeys {
         Self(["Exception", "Error"].map(|root| Object::private_key(root, "previous")))
     }
 
-    fn previous(&self, exception: &Object) -> Option<Rc<Object>> {
+    fn previous(&self, exception: &Object) -> Option<Shared<Object>> {
         match self.0.iter().find_map(|key| exception.get(key)) {
             Some(Value::Object(previous)) => Some(previous),
             _ => None,
@@ -319,12 +323,12 @@ impl PreviousKeys {
     }
 
     /// The end of the chain from `first`; none when code made it a circle.
-    fn last(&self, first: &Rc<Object>) -> Option<Rc<Object>> {
+    fn last(&self, first: &Shared<Object>) -> Option<Shared<Object>> {
         let mut last = first.clone();
         let mut mark = first.clone();
         let (mut steps, mut until_mark) = (0usize, 16);
         while let Some(next) = self.previous(&last) {
-            if Rc::ptr_eq(&next, &mark) {
+            if Shared::ptr_eq(&next, &mark) {
                 return None;
             }
             steps += 1;

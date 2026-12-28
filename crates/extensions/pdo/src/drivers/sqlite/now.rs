@@ -4,6 +4,7 @@
 //! Each function here does what its method does, or returns `None`. The
 //! method then starts again, so nothing before that may show in PHP.
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -29,7 +30,7 @@ fn handle(statement: &RefCell<Statement>) -> Option<Rc<phera_sqlite::Statement>>
 
 pub fn execute(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
@@ -152,7 +153,7 @@ fn fill(
 
 pub fn fetch(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
@@ -169,7 +170,7 @@ pub fn fetch(
 /// `fetchObject(Row::class)` for a class that runs no code of its own.
 pub fn object(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let class = match arguments {
@@ -190,7 +191,7 @@ pub fn object(
 
 pub fn column(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
@@ -205,7 +206,7 @@ pub fn column(
 /// one column it reads no other cells.
 pub fn all(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
@@ -288,7 +289,7 @@ fn makes_plain_rows(state: &RefCell<Statement>, arguments: &[Value]) -> bool {
 
 pub fn close(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let state = state(Some(this)).ok()?;
@@ -303,7 +304,7 @@ pub fn close(
 
 pub fn exec(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let session = session(Some(this)).ok()?;
@@ -322,14 +323,18 @@ pub fn exec(
     })
 }
 
-pub fn last_id(_: &mut dyn Context, this: &Rc<Object>, _: &[Value]) -> Option<NativeResult> {
+pub fn last_id(_: &mut dyn Context, this: &Shared<Object>, _: &[Value]) -> Option<NativeResult> {
     let session = session(Some(this)).ok()?;
     let id = session.driver.sqlite()?.try_last_id()?;
     session.success();
     Some(Ok(Value::from(id.to_string())))
 }
 
-pub fn in_transaction(_: &mut dyn Context, this: &Rc<Object>, _: &[Value]) -> Option<NativeResult> {
+pub fn in_transaction(
+    _: &mut dyn Context,
+    this: &Shared<Object>,
+    _: &[Value],
+) -> Option<NativeResult> {
     let session = session(Some(this)).ok()?;
     let active = session.driver.sqlite()?.try_transaction()?;
     session.transaction.set(active);
@@ -339,7 +344,7 @@ pub fn in_transaction(_: &mut dyn Context, this: &Rc<Object>, _: &[Value]) -> Op
 /// `beginTransaction()`, `commit()` and `rollBack()` with their SQL.
 pub fn transaction(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     starts: bool,
     sql: &str,
     method: &str,

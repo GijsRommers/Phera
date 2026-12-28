@@ -1,8 +1,8 @@
 //! Run a batch through PHP and the same registered bindings in Rust.
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
 use std::fmt::Write;
-use std::rc::Rc;
 
 use phera_ext_intl::Intl;
 use phera_extension_api::testing::{TestContext, call, call_method, instantiate, oracle};
@@ -125,9 +125,9 @@ impl Matrix {
 
         let mut context = TestContext::default();
         let mut arguments = arguments.to_vec();
-        let next = next.map(|initial| Rc::new(RefCell::new(initial)));
+        let next = next.map(|initial| Shared::new(RefCell::new(initial)));
         if let Some(next) = &next {
-            arguments.push(Value::Reference(Rc::clone(next)));
+            arguments.push(Value::Reference(Shared::clone(next)));
         }
         let result = if let Some((class, constructor)) = instance {
             let object = instantiate(&self.registry, class).unwrap();

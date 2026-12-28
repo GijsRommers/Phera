@@ -179,7 +179,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn r(v: Value) -> Value {
-        Value::Reference(std::rc::Rc::new(RefCell::new(v)))
+        Value::Reference(crate::Shared::new(RefCell::new(v)))
     }
 
     #[test]
@@ -328,12 +328,12 @@ mod tests {
     fn deep_nesting_does_not_overflow_the_stack() {
         // 50_000 nested arrays, compare and identity through them.
         let mut d = CollectDiagnostics::default();
-        let inner = Value::Array(std::rc::Rc::new(PhpArray::new()));
+        let inner = Value::Array(crate::Shared::new(PhpArray::new()));
         let mut v = inner.clone();
         for _ in 0..50_000 {
             let mut a = PhpArray::new();
             a.push(v).unwrap();
-            v = Value::Array(std::rc::Rc::new(a));
+            v = Value::Array(crate::Shared::new(a));
         }
         let w = v.clone();
         assert_eq!(compare(&v, &w, &mut d), Ok(0));

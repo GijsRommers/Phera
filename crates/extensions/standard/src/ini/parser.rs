@@ -1,6 +1,6 @@
 //! `parse_ini_string("[db]\nport = 3306", true)` returns a nested section array.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{ArrayKey, Context, PhpArray, Value};
 
@@ -131,7 +131,7 @@ fn insert(table: &mut PhpArray, name: &[u8], offset: Option<Vec<u8>>, value: Val
         table.insert(array_key.clone(), Value::from(PhpArray::new()));
     }
     if let Some(Value::Array(items)) = table.get_mut(&array_key) {
-        let items = Rc::make_mut(items);
+        let items = Shared::make_mut(items);
         if offset.is_empty() {
             let _ = items.push(value);
         } else {

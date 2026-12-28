@@ -1,5 +1,6 @@
 //! `unserialize('O:7:"Example":0:{}')` resolves `Example` before reading its properties.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::serialization::{
@@ -89,7 +90,7 @@ impl<'a> Decoder<'a> {
     async fn decode_custom_payload(
         &mut self,
         context: &mut dyn Context,
-        object: Rc<Object>,
+        object: Shared<Object>,
         payload: &[u8],
         native: Option<NativeLegacyUnserialize>,
     ) -> Result<(), NativeError> {
@@ -173,7 +174,7 @@ impl<'a> Decoder<'a> {
     }
 }
 
-fn allocate(context: &mut dyn Context, name: &str) -> BuildResult<Rc<Object>> {
+fn allocate(context: &mut dyn Context, name: &str) -> BuildResult<Shared<Object>> {
     match context.create_unserialized_object(name)? {
         Value::Object(object) => Ok(object),
         _ => Err(NativeError::error("Unserialization requires a constructed object").into()),

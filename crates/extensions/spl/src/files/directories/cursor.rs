@@ -4,11 +4,11 @@
 //! foreach (new FilesystemIterator('src') as $pathname => $info) {}
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeIterator, NativeResult, Object, PhpString, Value,
     args, traversal::IteratorStep, value::to_bool,
 };
-use std::rc::Rc;
 
 use super::{
     Current, Entries, FILESYSTEM, KEY_FILENAME, KEY_MASK, SKIP_DOTS, change, dot, get, information,
@@ -18,7 +18,7 @@ use crate::{This, receiver};
 
 pub(in crate::files) fn rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -39,7 +39,7 @@ fn rewind_at(object: &Object) -> Result<(), NativeError> {
 
 pub(in crate::files) fn next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -137,7 +137,7 @@ pub(in crate::files) fn identity(_: &mut dyn Context, this: This<'_>, _: &[Value
 
 pub(in crate::files) fn current(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -162,7 +162,7 @@ pub(in crate::files) fn current(
 
 pub(in crate::files) fn seek(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -215,14 +215,14 @@ pub(in crate::files) fn seek(
 }
 
 struct Cursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     filesystem: bool,
     wrapped: bool,
 }
 
 pub(in crate::files) fn create(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     let wrapped = get(&object, |dir| {
         matches!(dir.entries, Entries::Wrapped { .. })

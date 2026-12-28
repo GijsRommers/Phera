@@ -5,7 +5,7 @@
 
 mod parameters;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, NativeError, NativeResult, Param, ParamType, PhpArray,
@@ -146,10 +146,10 @@ fn invalid(function: &str) -> NativeError {
 
 fn attached(
     context: &mut dyn Context,
-    resource: &Rc<Resource>,
+    resource: &Shared<Resource>,
     function: &str,
     parameter: &str,
-) -> Result<Option<Rc<Resource>>, NativeError> {
+) -> Result<Option<Shared<Resource>>, NativeError> {
     if resource.kind == "stream-context" && !resource.is_closed() {
         return Ok(Some(resource.clone()));
     }
@@ -206,7 +206,7 @@ fn writable_context(
     context: &mut dyn Context,
     value: &Value,
     function: &str,
-) -> Result<Rc<Resource>, NativeError> {
+) -> Result<Shared<Resource>, NativeError> {
     let resource = argument_resource(value, function, "#1 ($context)")?;
     if let Some(target) = attached(context, resource, function, "context")? {
         return Ok(target);
@@ -231,7 +231,7 @@ pub(crate) fn attach(context: &mut dyn Context, stream: &Value, options: &Value)
 }
 
 fn update_options<T>(
-    target: &Rc<Resource>,
+    target: &Shared<Resource>,
     function: &str,
     update: impl FnOnce(&mut Options) -> Result<T, NativeError>,
 ) -> Result<T, NativeError> {

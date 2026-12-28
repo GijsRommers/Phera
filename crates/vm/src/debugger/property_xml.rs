@@ -1,7 +1,7 @@
 //! DBGp properties encode byte strings in base64 and send a bounded page of children.
 
+use phera_value::Shared;
 use std::fmt::Write;
-use std::rc::Rc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -51,7 +51,7 @@ pub(super) fn render(
                 .and_then(|value| value.try_deref().ok());
             match value.as_deref() {
                 Some(Value::Array(array)) => (
-                    Some(Identity::Array(Rc::as_ptr(array) as usize)),
+                    Some(Identity::Array(Shared::as_ptr(array) as usize)),
                     None,
                     None,
                 ),

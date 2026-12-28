@@ -8,7 +8,7 @@
 mod registration;
 mod transform;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, Object, PhpArray};
 use phera_extension_api::{Registry, Value, args};
@@ -118,7 +118,7 @@ enum Op {
 
 fn dispatch(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     site: &str,
     op: Op,

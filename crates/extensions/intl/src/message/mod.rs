@@ -10,7 +10,7 @@ mod parse;
 mod pattern;
 mod registration;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use icu_locale::Locale;
 use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Registry};
@@ -57,7 +57,7 @@ impl State {
 
 fn create(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     site: &str,
 ) -> NativeResult {
@@ -111,7 +111,7 @@ enum Op {
 
 fn dispatch(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     site: &str,
     op: Op,

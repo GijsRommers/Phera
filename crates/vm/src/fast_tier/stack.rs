@@ -1,7 +1,7 @@
 //! Zero-drop `Copy` raw `(tags: Vec<u8>, bits: Vec<u64>)` register stack +
 //! out-of-line heap side table + reusable raw-`i64` recursion buffers.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_value::{Object, Value};
 
@@ -227,7 +227,7 @@ pub(crate) struct FastStack<const DUE: bool = false> {
     pub(crate) free_heap: FreeSlots<DUE>,
     pub(crate) frames: Vec<FastFrame>,
     /// The closures of the frames that keep theirs, the innermost last.
-    pub(crate) closures: Vec<Rc<Object>>,
+    pub(crate) closures: Vec<Shared<Object>>,
     /// Reusable flat raw-`i64` register stack for `int_rec::run_int_rec`.
     pub(crate) rec_regs: Vec<i64>,
     /// Reusable compact 8-byte call frames for `int_rec::run_int_rec`.

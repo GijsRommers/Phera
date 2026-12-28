@@ -7,6 +7,7 @@
 //! property site whose entry has matched the object's class: its slot is
 //! the property's, and it is used as it is.
 
+use phera_value::Shared;
 use phera_value::{ArrayKey, Object, Value};
 
 /// The value of the property stored under `key`.
@@ -81,7 +82,7 @@ pub(crate) fn append_at(
                 return None;
             };
             Some(
-                std::rc::Rc::make_mut(array)
+                Shared::make_mut(array)
                     .push(value.clone())
                     .map(|_| ())
                     .map_err(Into::into),

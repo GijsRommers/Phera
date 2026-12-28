@@ -1,6 +1,6 @@
 //! `dir('src')->read()` reads an entry through PHP's Directory object.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, LocalFuture, MethodEntry,
@@ -33,7 +33,10 @@ pub fn register(registry: &mut Registry) {
     });
 }
 
-fn object_handle(object: Option<&Rc<Object>>, action: &str) -> Result<Rc<Resource>, NativeError> {
+fn object_handle(
+    object: Option<&Shared<Object>>,
+    action: &str,
+) -> Result<Shared<Resource>, NativeError> {
     if let Some(Value::Resource(handle)) = object.and_then(|o| o.get(&ArrayKey::str("handle")))
         && is_open(&handle)
     {
@@ -46,7 +49,7 @@ fn object_handle(object: Option<&Rc<Object>>, action: &str) -> Result<Rc<Resourc
 
 fn object_read(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -61,7 +64,7 @@ fn object_read(
 
 fn object_rewind(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(
@@ -71,7 +74,7 @@ fn object_rewind(
 
 fn object_close(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { close(context, object_handle(object.as_ref(), "close")?.as_ref()).await })

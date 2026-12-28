@@ -4,15 +4,15 @@
 //! foreach (new SplFixedArray(2) as $index => $value) {}
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
-use std::rc::Rc;
 
 use super::read;
 use crate::{This, receiver};
 
 pub(super) fn cursor(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         object,
@@ -27,7 +27,7 @@ pub(super) fn get_iterator(context: &mut dyn Context, this: This<'_>, _: &[Value
 }
 
 struct Cursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     index: usize,
     started: bool,
 }

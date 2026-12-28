@@ -6,6 +6,7 @@
 //! $writer->endDocument();
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
@@ -23,7 +24,7 @@ pub const CLASS: &str = "XMLWriter";
 
 pub fn open_memory(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(open(context, this, Target::Memory))
@@ -38,7 +39,7 @@ pub fn procedural_open_memory(
 
 pub fn to_memory(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(create(context, Target::Memory))
@@ -46,7 +47,7 @@ pub fn to_memory(
 
 pub fn open_uri(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(legacy_uri(context, this, arguments, "XMLWriter::openUri"))
@@ -61,7 +62,7 @@ pub fn procedural_open_uri(
 
 pub fn to_uri(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -78,7 +79,7 @@ pub fn to_uri(
 
 pub fn to_stream(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -102,7 +103,11 @@ pub fn to_stream(
     })
 }
 
-async fn open(context: &mut dyn Context, this: Option<Rc<Object>>, target: Target) -> NativeResult {
+async fn open(
+    context: &mut dyn Context,
+    this: Option<Shared<Object>>,
+    target: Target,
+) -> NativeResult {
     if let Some(object) = this {
         if let Ok(previous) = output::state(&object) {
             output::publish(context, &previous, "XMLWriter").await;
@@ -136,7 +141,7 @@ async fn create(context: &mut dyn Context, target: Target) -> NativeResult {
 
 async fn legacy_uri(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     function: &str,
 ) -> NativeResult {

@@ -14,6 +14,7 @@
 //! from the [`Stage`] it left. So nothing waits on the Rust stack while a
 //! method runs, and any step can also be the VM's ([`Vm::next_iterated`]).
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{IterId, Reg, Target};
@@ -169,10 +170,10 @@ impl Round {
 
 /// A running loop over an object with PHP iterator methods.
 pub(crate) struct IteratorLoop {
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     /// What `getIterator()` was called on. PHP lets go of it after the first
     /// `valid()`.
-    aggregate: Option<Rc<Object>>,
+    aggregate: Option<Shared<Object>>,
     pub(crate) plan: Rc<IteratorPlan>,
     pub(crate) stage: Stage,
     /// The element, held while `key()` runs: PHP assigns both after it.
@@ -186,7 +187,7 @@ impl IteratorLoop {
     /// still to be initialized (a lazy object).
     pub(crate) fn start(
         (code, classes): (&CodeTable, &ClassTable),
-        object: &Rc<Object>,
+        object: &Shared<Object>,
     ) -> Option<Box<Self>> {
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let plan = class
@@ -357,7 +358,7 @@ impl Vm {
 
     /// Starts a loop over `object` when its iterator methods are PHP code.
     /// The first `IterNext` calls them.
-    pub(crate) fn start_iterated(&mut self, iterator: IterId, object: &Rc<Object>) -> bool {
+    pub(crate) fn start_iterated(&mut self, iterator: IterId, object: &Shared<Object>) -> bool {
         let Some(walk) = IteratorLoop::start((&self.code, &self.classes), object) else {
             return false;
         };

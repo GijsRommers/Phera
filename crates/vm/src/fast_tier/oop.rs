@@ -4,6 +4,7 @@
 //! promoted-property constructors), static calls, and method frame entry out of
 //! `exec::run_fast`'s hot dispatch loop so scalar/array kernels stay compact.
 
+use phera_value::Shared;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -655,7 +656,7 @@ pub(crate) fn prop_getter_other_fast<const DUE: bool>(
 }
 
 /// Read `$arr[$idx]->prop` (`Op::ArrPropGet`) without cloning the intermediate
-/// `Rc<Object>`! Directly indexes `PhpArray::list_slots()` and reads the
+/// `Shared<Object>`! Directly indexes `PhpArray::list_slots()` and reads the
 /// object's declared slot using `read_slot_copy_fast`.
 ///
 /// The op's registers: `a` the destination, `b` the array, `c` the index;
@@ -868,7 +869,7 @@ pub(crate) fn prop_arr_push_fast(
             let Some(Value::Array(array)) = properties.slot_mut(slot) else {
                 return None;
             };
-            Rc::make_mut(array).push(val).ok()?;
+            Shared::make_mut(array).push(val).ok()?;
             Some(())
         })
         .flatten()
@@ -1627,7 +1628,7 @@ fn call_in_place<const DUE: bool>(
             return true;
         }
         Some(Operand::This) => {
-            let object = Value::Object(Rc::clone(object));
+            let object = Value::Object(Shared::clone(object));
             return window.write_heap(dst, object);
         }
         Some(Operand::Unset) | None => return false,
@@ -1954,7 +1955,10 @@ fn resolve_plain_new_class_index_cold(
 /// Allocate or recycle an instance of `class_idx` initialized from its
 /// `property_template` (zero `malloc`, zero `Rc::clone(Class)` on recycle hit!).
 #[inline(always)]
-fn allocate_plain_template(classes: &mut ClassTable, class_idx: ClassIndex) -> Option<Rc<Object>> {
+fn allocate_plain_template(
+    classes: &mut ClassTable,
+    class_idx: ClassIndex,
+) -> Option<Shared<Object>> {
     if let Some(object) = classes.try_take_recycled(class_idx) {
         let ok = classes
             .class(class_idx)

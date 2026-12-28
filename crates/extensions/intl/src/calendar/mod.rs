@@ -4,7 +4,7 @@ mod fields;
 mod methods;
 mod registration;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use icu_calendar::{AnyCalendarKind, types::Weekday, week::WeekInformation};
 use phera_ext_date::{DateTimeValue, ZoneKind, zone};
@@ -137,7 +137,7 @@ pub fn for_formatter(
     make(context, None, state)
 }
 
-fn make(context: &mut dyn Context, object: Option<&Rc<Object>>, state: State) -> NativeResult {
+fn make(context: &mut dyn Context, object: Option<&Shared<Object>>, state: State) -> NativeResult {
     if let Some(object) = object {
         *object.native_payload_mut().map_err(|_| missing())? = Some(Box::new(state));
         return Ok(Value::Null);
@@ -165,7 +165,7 @@ enum Factory {
 
 fn create(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     site: &str,
     op: Factory,

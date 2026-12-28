@@ -5,7 +5,8 @@
 //! $it->replacement = '$1';
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value,
@@ -19,7 +20,7 @@ use crate::{
 
 pub(super) fn accept(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -44,7 +45,7 @@ pub(super) fn accept(
                 phera_ext_pcre::simple_match(regex.pattern.as_bytes(), subject)
             }),
             Mode::GetMatch | Mode::AllMatches => {
-                let captures = Rc::new(RefCell::new(Value::Null));
+                let captures = Shared::new(RefCell::new(Value::Null));
                 let name = if matches!(regex.mode, Mode::GetMatch) {
                     "preg_match"
                 } else {
@@ -82,7 +83,7 @@ pub(super) fn accept(
                 matched
             }
             Mode::Replace => {
-                let count = Rc::new(RefCell::new(Value::Null));
+                let count = Shared::new(RefCell::new(Value::Null));
                 let replacement = object
                     .get(&ArrayKey::str("replacement"))
                     .unwrap_or(Value::Null);
@@ -118,7 +119,7 @@ pub(super) fn accept(
 
 pub(super) fn children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

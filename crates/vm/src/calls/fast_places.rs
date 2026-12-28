@@ -22,8 +22,8 @@
 //! answer `None` with nothing changed that PHP code could see, and the VM's
 //! handler does the whole of it.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::{Path, PathBase, PathId, Reg, Step as PathStep};
 use phera_value::{KeyRef, Object, PhpArray, Value};
@@ -40,7 +40,7 @@ use crate::reference_holders::ReferenceHolders;
 /// What holds the value a path starts at, past its last property.
 enum Root {
     Local(Reg),
-    Property(Rc<Object>, PackedProp),
+    Property(Shared<Object>, PackedProp),
     Static(PackedStaticProp),
 }
 
@@ -222,7 +222,7 @@ impl Machine<'_> {
         let remove = |root: &mut Value, keys: &Keys<'_>| {
             let (last, levels) = keys.split_last()?;
             array_at(root, levels, |array| {
-                Some(Rc::make_mut(array).remove_ref(last))
+                Some(Shared::make_mut(array).remove_ref(last))
             })
         };
         let removed = self.in_property(position, path, body, remove).or_else(|| {
@@ -291,7 +291,7 @@ impl Machine<'_> {
                         return array_at(root, levels, |array| {
                             let mut element = Value::Null;
                             let reference = as_reference(&mut element);
-                            Rc::make_mut(array).push(element).ok()?;
+                            Shared::make_mut(array).push(element).ok()?;
                             Some(reference)
                         });
                     }
@@ -300,7 +300,7 @@ impl Machine<'_> {
                         if creation == Creation::Existing {
                             last.get(array)?;
                         }
-                        let (element, _) = Rc::make_mut(array).element_or_null(last);
+                        let (element, _) = Shared::make_mut(array).element_or_null(last);
                         Some(as_reference(element))
                     })
                 })
@@ -320,7 +320,11 @@ impl Machine<'_> {
     /// A reference to a typed property carries the property's type, which
     /// the side table of references keeps.
     #[inline(never)]
-    fn typed_property_reference(&self, object: &Rc<Object>, packed: PackedProp) -> Option<Value> {
+    fn typed_property_reference(
+        &self,
+        object: &Shared<Object>,
+        packed: PackedProp,
+    ) -> Option<Value> {
         let class = object.class.as_any().downcast_ref::<Class>()?;
         let property = class.defaults.get(packed.slot())?;
         let storable = || ReferenceHolders::check_object_storage(object, &property.key);
@@ -387,7 +391,7 @@ pub(super) fn as_reference(slot: &mut Value) -> Value {
     if let Value::Reference(cell) = slot {
         return Value::Reference(cell.clone());
     }
-    let reference = Value::Reference(Rc::new(RefCell::new(std::mem::take(slot))));
+    let reference = Value::Reference(Shared::new(RefCell::new(std::mem::take(slot))));
     *slot = reference.clone();
     reference
 }
@@ -398,7 +402,7 @@ pub(super) fn as_reference(slot: &mut Value) -> Value {
 fn array_at<T>(
     slot: &mut Value,
     keys: &[KeyRef<'_>],
-    change: impl FnOnce(&mut Rc<PhpArray>) -> Option<T>,
+    change: impl FnOnce(&mut Shared<PhpArray>) -> Option<T>,
 ) -> Option<Option<T>> {
     let (mut cell, mut keys) = match walk(slot, keys)? {
         Reached::Array(array) => return change(array).map(Some),
@@ -421,10 +425,10 @@ fn array_at<T>(
 
 /// How far [`walk`] comes.
 enum Reached<'a, 'k> {
-    Array(&'a mut Rc<PhpArray>),
+    Array(&'a mut Shared<PhpArray>),
     Nothing,
     /// A reference, and the keys below it.
-    Reference(Rc<RefCell<Value>>, &'k [KeyRef<'k>]),
+    Reference(Shared<RefCell<Value>>, &'k [KeyRef<'k>]),
 }
 
 /// Follows `keys` through arrays up to the first reference, and separates each
@@ -441,7 +445,7 @@ fn walk<'a, 'k>(mut slot: &'a mut Value, mut keys: &'k [KeyRef<'k>]) -> Option<R
         let Some((first, rest)) = keys.split_first() else {
             return Some(Reached::Array(array));
         };
-        let Some(element) = first.get_mut(Rc::make_mut(array)) else {
+        let Some(element) = first.get_mut(Shared::make_mut(array)) else {
             return Some(Reached::Nothing);
         };
         slot = element;

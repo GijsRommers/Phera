@@ -1,6 +1,6 @@
 //! Native scope intrinsics copy values while preserving the caller's variable names.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::{ArrayKey, PhpArray, Value};
@@ -47,7 +47,7 @@ impl Vm {
                 {
                     // The global table holds the cell of a global as well.
                     let value = match value {
-                        Value::Reference(cell) if !global && Rc::strong_count(cell) > 1 => {
+                        Value::Reference(cell) if !global && Shared::strong_count(cell) > 1 => {
                             value.clone()
                         }
                         value => value.deref().clone(),
@@ -61,7 +61,7 @@ impl Vm {
                 self.state.track_cycle_reference(cell);
             }
         }
-        Ok(Value::Array(Rc::new(array)))
+        Ok(Value::Array(Shared::new(array)))
     }
 
     /// Walk compact names iteratively so nested arrays do not consume the Rust stack.
@@ -90,7 +90,7 @@ impl Vm {
                 argument => self.compact_nested(position, argument, global, &mut array)?,
             }
         }
-        Ok(Value::Array(Rc::new(array)))
+        Ok(Value::Array(Shared::new(array)))
     }
 
     /// Adds the variable that the string `name` names to `array`.
@@ -136,7 +136,7 @@ impl Vm {
         // What is left to read: a value, or the end of the innermost array
         // in `open`.
         let mut names = vec![Some(value)];
-        let mut open: Vec<Rc<PhpArray>> = Vec::new();
+        let mut open: Vec<Shared<PhpArray>> = Vec::new();
         while let Some(value) = names.pop() {
             let Some(value) = value else {
                 open.pop();
@@ -148,7 +148,7 @@ impl Vm {
             };
             match value {
                 Value::Array(values) => {
-                    if open.iter().any(|outer| Rc::ptr_eq(outer, &values)) {
+                    if open.iter().any(|outer| Shared::ptr_eq(outer, &values)) {
                         return Err(NativeError::error("Recursion detected"));
                     }
                     names.push(None);

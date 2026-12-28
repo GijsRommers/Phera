@@ -5,6 +5,7 @@ use crate::reply::Shape;
 use crate::resp::{DirectReply, RespValue, WireCmd};
 use crate::transaction::{Batch, ReplyMeta};
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{NativeError, NativeResult, Object, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -43,7 +44,7 @@ impl Default for Session {
     }
 }
 
-pub fn session(object: &Rc<Object>) -> Rc<Session> {
+pub fn session(object: &Shared<Object>) -> Rc<Session> {
     if let Some(session) = object
         .native
         .borrow()
@@ -60,7 +61,7 @@ pub fn session(object: &Rc<Object>) -> Rc<Session> {
 
 /// Fast non-initializing lookup for ready-method pipeline queueing.
 #[inline]
-pub fn existing_session(object: &Rc<Object>) -> Option<Rc<Session>> {
+pub fn existing_session(object: &Shared<Object>) -> Option<Rc<Session>> {
     object
         .native
         .borrow()

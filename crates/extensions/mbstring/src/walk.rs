@@ -10,8 +10,8 @@
 //! The walk keeps its own stack instead of recursing, so the depth of PHP
 //! data cannot overflow Rust's stack.
 
+use phera_extension_api::value::Shared;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use phera_extension_api::{ArrayKey, PhpString, Value};
 
@@ -49,7 +49,7 @@ pub fn strings(value: Value) -> Result<Strings, Recursive> {
             Value::InternedStr(string) => strings.values.push(string.to_php_string()),
             Value::String(string) => strings.values.push(string),
             Value::Reference(cell) => {
-                let address = Rc::as_ptr(&cell) as usize;
+                let address = Shared::as_ptr(&cell) as usize;
                 if !open.insert(address) {
                     return Err(Recursive);
                 }
@@ -57,7 +57,7 @@ pub fn strings(value: Value) -> Result<Strings, Recursive> {
                 pending.push(Step::Visit(cell.borrow().clone()));
             }
             Value::Array(array) => {
-                let address = Rc::as_ptr(&array) as usize;
+                let address = Shared::as_ptr(&array) as usize;
                 if !open.insert(address) {
                     return Err(Recursive);
                 }

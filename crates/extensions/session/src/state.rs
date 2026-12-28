@@ -1,6 +1,7 @@
 //! `session_id('example')` sets the ID for this request alone.
 
-use std::{collections::HashMap, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::collections::HashMap;
 
 use phera_extension_api::{Context, Object, PhpString, Value};
 
@@ -14,7 +15,7 @@ pub struct SessionState {
     pub variables: Option<Value>,
     pub before: Option<Vec<u8>>,
     pub files: Option<Files>,
-    pub user: Option<Rc<Object>>,
+    pub user: Option<Shared<Object>>,
     pub user_open: bool,
     pub in_handler: bool,
     pub started: Option<(String, usize)>,

@@ -102,7 +102,7 @@ impl Vm {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
+
     use std::sync::Arc;
 
     use phera_extension_api::{
@@ -114,7 +114,7 @@ mod tests {
 
     fn message(
         _context: &mut dyn Context,
-        object: Option<&Rc<Object>>,
+        object: Option<&phera_value::Shared<Object>>,
         _arguments: &[Value],
     ) -> NativeResult {
         Ok(object

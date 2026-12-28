@@ -5,6 +5,7 @@ use super::parser::parse;
 use crate::flags::DecodeFlags;
 use phera_extension_api::testing::oracle;
 use phera_extension_api::value::ClassHandle;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Object, PhpArray, Value};
 use std::{any::Any, rc::Rc};
 
@@ -24,7 +25,7 @@ fn factory(properties: PhpArray) -> Value {
     for (key, value) in properties.iter() {
         object.set(key, value.clone());
     }
-    Value::Object(Rc::new(object))
+    Value::Object(Shared::new(object))
 }
 
 #[test]

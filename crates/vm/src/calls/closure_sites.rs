@@ -16,7 +16,7 @@
 //! Whatever PHP converts, warns about or refuses is left to the instructions
 //! after the site, which make the call the general way.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{MethodSite, Reg, SiteArgument};
 use phera_value::{Object, PhpArray, Value};
@@ -59,8 +59,8 @@ struct Entry<'a> {
     function: FunctionIndex,
     kind: CallKind,
     /// The closure that a closure's window keeps.
-    closure: Option<&'a Rc<Object>>,
-    this: Option<Rc<Object>>,
+    closure: Option<&'a Shared<Object>>,
+    this: Option<Shared<Object>>,
     called: Option<crate::classes::ClassIndex>,
     captures: Option<&'a ClosureState>,
     /// Whether this is `$f->call()`, whose first argument is the object.
@@ -107,7 +107,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (site_arguments, site): (&[SiteArgument], &MethodSite),
-        closure: &Rc<Object>,
+        closure: &Shared<Object>,
         destination: Reg,
     ) -> Option<Step> {
         let base = position.frame.base();
@@ -136,7 +136,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         site: (&[SiteArgument], &MethodSite),
-        closure: &Rc<Object>,
+        closure: &Shared<Object>,
         destination: Reg,
     ) -> Option<Step> {
         let native = closure.native.try_borrow().ok()?;
@@ -188,7 +188,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         site: (&[SiteArgument], &MethodSite),
-        closure: &Rc<Object>,
+        closure: &Shared<Object>,
         destination: Reg,
     ) -> Option<Step> {
         let base = position.frame.base();
@@ -243,7 +243,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (site_arguments, site): (&[SiteArgument], &MethodSite),
-        (entry, called): (Entry<'_>, &Rc<Object>),
+        (entry, called): (Entry<'_>, &Shared<Object>),
         destination: Reg,
     ) -> Option<Step> {
         let all = site_arguments.get(site.argument_range())?;
@@ -303,7 +303,7 @@ impl Machine<'_> {
             self.stack.set_called(called);
         }
         self.stack.current_extras_mut().invoked = Some(Box::new(Invoked {
-            arguments: Rc::new(given),
+            arguments: Shared::new(given),
             bound: entry.bound,
             closure: match entry.closure {
                 Some(_) if !entry.bound => None,
@@ -356,7 +356,7 @@ impl Machine<'_> {
     pub(super) fn prepare_closure_method(
         &mut self,
         position: Position,
-        object: Rc<Object>,
+        object: Shared<Object>,
         extra: Option<&MethodExtra>,
     ) -> Step {
         let class = object.class.as_any().downcast_ref::<Class>();

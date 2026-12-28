@@ -1,6 +1,7 @@
 //! `$value =& $_SESSION['key']` aliases an entry in the live session array.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
@@ -26,7 +27,7 @@ pub const FUNCTIONS: &[FunctionEntry] = &[
 ];
 
 pub fn publish(context: &mut dyn Context, value: Value) {
-    let reference = Value::Reference(Rc::new(RefCell::new(value)));
+    let reference = Value::Reference(Shared::new(RefCell::new(value)));
     state(context).variables = Some(reference.clone());
     context.replace_request_global("_SESSION", reference);
 }
@@ -108,7 +109,7 @@ fn merge_entries(context: &mut dyn Context, decoded: Value) -> Result<(), Native
             .try_borrow_mut()
             .map_err(|_| NativeError::error("Cannot update borrowed session data"))?;
         if let Value::Array(current) = &mut *value {
-            let current = Rc::make_mut(current);
+            let current = Shared::make_mut(current);
             for (key, value) in entries.iter() {
                 current.insert(key, value.clone());
             }

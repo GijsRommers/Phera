@@ -5,7 +5,7 @@
 //! var_dump($heap->isEmpty()); // true
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeIterator, NativeResult, Object, Value, args,
@@ -23,7 +23,7 @@ use crate::{This, receiver};
 
 pub(super) fn insert(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -40,7 +40,7 @@ pub(super) fn insert(
 
 pub(super) fn extract(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -125,7 +125,7 @@ pub(super) fn rewind(_: &mut dyn Context, _: This<'_>, _: &[Value]) -> NativeRes
 
 pub(super) fn next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -199,7 +199,7 @@ pub(super) fn compare_min(context: &mut dyn Context, _: This<'_>, args: &[Value]
 
 pub(super) fn cursor(
     context: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         reverse: native_order(&object),
@@ -210,7 +210,7 @@ pub(super) fn cursor(
 }
 
 struct Cursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     reverse: Option<bool>,
     user_compare: bool,
     started: bool,

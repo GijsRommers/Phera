@@ -1,7 +1,7 @@
 //! `Fiber::getCurrent()` returns null on the main stack. `new Fiber($callback)`
 //! prepares a callback and leaves it in the unstarted state.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::fiber::{FiberOperation, fiber_error};
 use phera_extension_api::{
@@ -64,7 +64,7 @@ pub(super) const FIBER_ERROR: ClassEntry = ClassEntry {
     ..ClassEntry::class("FiberError")
 };
 
-fn reserved(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn reserved(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
         "The \"FiberError\" class is reserved for internal use and cannot be manually instantiated",
     ))
@@ -72,7 +72,7 @@ fn reserved(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeR
 
 fn construct(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     mut values: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operate(
@@ -84,7 +84,7 @@ fn construct(
 
 fn start<'a>(
     context: &'a mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     arguments: Vec<Value>,
     names: &'a [(usize, PhpString)],
 ) -> LocalFuture<'a, NativeResult> {
@@ -105,7 +105,7 @@ fn start<'a>(
 
 fn resume(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     mut args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operate(context, object, FiberOperation::Resume(args.pop()))
@@ -113,7 +113,7 @@ fn resume(
 
 fn throw(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     mut args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operate(
@@ -125,7 +125,7 @@ fn throw(
 
 fn suspend(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     mut args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     context.suspend_fiber(args.pop())
@@ -133,7 +133,7 @@ fn suspend(
 
 fn operate(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     operation: FiberOperation,
 ) -> LocalFuture<'_, NativeResult> {
     match object {
@@ -144,16 +144,20 @@ fn operate(
     }
 }
 
-fn get_current(context: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn get_current(context: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(context.current_fiber().map_or(Value::Null, Value::Object))
 }
 
-fn status(object: Option<&Rc<Object>>, test: impl FnOnce(&State) -> bool) -> NativeResult {
+fn status(object: Option<&Shared<Object>>, test: impl FnOnce(&State) -> bool) -> NativeResult {
     let object = object.ok_or_else(|| internal_error!("fiber status receiver"))?;
     Ok(Value::Bool(with_state(object, |fiber| test(&fiber.state))?))
 }
 
-fn get_return(context: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn get_return(
+    context: &mut dyn Context,
+    object: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let object = object.ok_or_else(|| internal_error!("fiber return receiver"))?;
     with_state(object, |fiber| {
         let message = match &fiber.state {

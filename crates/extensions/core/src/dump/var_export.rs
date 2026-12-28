@@ -1,6 +1,6 @@
 //! `var_export(1.0)` preserves the float type and honors `serialize_precision`.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::value::{float_repr_with_precision, split_property_key};
 use phera_extension_api::{
@@ -94,7 +94,7 @@ impl PropertyViewContinuation for PendingExport {
     fn resume(
         self: Box<Self>,
         context: &mut dyn Context,
-        properties: Rc<PhpArray>,
+        properties: Shared<PhpArray>,
     ) -> LocalFuture<'_, NativeResult> {
         let Self { mut export, view } = *self;
         export

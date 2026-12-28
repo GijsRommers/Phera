@@ -289,7 +289,7 @@ pub enum FramelessId {
     MbCheckEncoding,
     /// Mbstring `mb_convert_encoding_utf8(&[u8]) -> Option<&[u8]>` for UTF-8 to UTF-8.
     MbConvertEncoding,
-    /// PCRE `preg_match(&[u8], &[u8], Option<&mut Rc<PhpArray>>, Settings) -> Result<bool, Failure>`
+    /// PCRE `preg_match(&[u8], &[u8], Option<&mut Shared<PhpArray>>, Settings) -> Result<bool, Failure>`
     PregMatch,
     /// PCRE `preg_replace(&[u8], &[u8], &[u8], i64, &mut usize, Settings) -> Result<Option<PhpString>, Failure>`
     PregReplace,

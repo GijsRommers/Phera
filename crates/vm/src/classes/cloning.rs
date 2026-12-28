@@ -1,6 +1,7 @@
 //! `clone($original, ['name' => $name])` copies the object, invokes __clone,
 //! then applies the supplied property updates in order.
 
+use phera_value::Shared;
 use std::{cell::RefCell, rc::Rc};
 
 use foldhash::HashMap;
@@ -43,10 +44,10 @@ impl Drop for CloneScope {
 }
 
 pub(crate) struct CloneUpdates {
-    object: Rc<Object>,
+    object: Shared<Object>,
     /// The properties `clone($object, [...])` sets; `None` for a plain
     /// `clone`, which allocates no empty array for them.
-    properties: Option<Rc<PhpArray>>,
+    properties: Option<Shared<PhpArray>>,
     next: Option<usize>,
     _scope: Option<CloneScope>,
 }
@@ -121,7 +122,7 @@ impl Vm {
         &mut self,
         value: Value,
         with: Option<Value>,
-    ) -> Result<(Rc<Object>, Option<Rc<PhpArray>>), NativeError> {
+    ) -> Result<(Shared<Object>, Option<Shared<PhpArray>>), NativeError> {
         let Value::Object(original) = value.deref().clone() else {
             return Err(NativeError::type_error(format!(
                 "clone(): Argument #1 ($object) must be of type object, {} given",
@@ -199,7 +200,7 @@ impl Vm {
             // The two holders are the old and new slots. With no PHP alias,
             // assigning the new slot must leave the old property alone.
             if let Value::Reference(cell) = value
-                && Rc::strong_count(cell) == 2
+                && Shared::strong_count(cell) == 2
             {
                 let detached = cell.borrow().clone();
                 *value = detached;
@@ -283,7 +284,11 @@ impl Vm {
         }
     }
 
-    fn clone_updates(&self, object: Rc<Object>, properties: Option<Rc<PhpArray>>) -> CloneUpdates {
+    fn clone_updates(
+        &self,
+        object: Shared<Object>,
+        properties: Option<Shared<PhpArray>>,
+    ) -> CloneUpdates {
         let properties = properties.filter(|properties| !properties.is_empty());
         CloneUpdates {
             next: properties
@@ -332,7 +337,7 @@ impl CloneUpdates {
             .ok_or_else(|| internal_error!("clone property cursor"))?;
         self.next = properties.next_position(position);
         if let Value::Reference(cell) = value
-            && Rc::strong_count(cell) > 1
+            && Shared::strong_count(cell) > 1
         {
             return Err(NativeError::error(
                 "Cannot assign by reference when cloning with updated properties",

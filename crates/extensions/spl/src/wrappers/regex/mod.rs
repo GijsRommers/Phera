@@ -9,10 +9,10 @@ mod registration;
 
 pub(in crate::wrappers) use registration::register;
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpString, Value, args,
 };
-use std::rc::Rc;
 
 use super::{Wrapper, new_wrapper, read, update};
 use crate::{This, receiver};
@@ -74,7 +74,7 @@ fn change<T>(object: &Object, f: impl FnOnce(&mut Regex) -> T) -> Result<T, Nati
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

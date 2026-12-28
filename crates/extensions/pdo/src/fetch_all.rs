@@ -6,10 +6,10 @@ use crate::drivers::sqlite::statement::{take_rows, value};
 use crate::fetch::{FetchMode, ValueOptions, convert, group_key, object_shape, stringify};
 use crate::fetch_options::Configuration;
 use crate::statement::{Statement, state};
+use phera_extension_api::value::Shared;
 use phera_sqlite::Batch;
 
 use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value};
-use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 enum Grouping {
@@ -20,7 +20,7 @@ enum Grouping {
 
 pub fn all(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let state = state(this)?;
@@ -204,7 +204,7 @@ fn collect(
                 } else if let Some(Value::Array(values)) = result.get_mut(&key) {
                     // The group already exists; append in place through the
                     // Rc instead of cloning the whole array on every row.
-                    Rc::make_mut(values).push(value)?;
+                    Shared::make_mut(values).push(value)?;
                 } else {
                     let mut group = PhpArray::new();
                     group.push(value)?;

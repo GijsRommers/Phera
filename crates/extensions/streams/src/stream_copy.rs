@@ -1,7 +1,7 @@
 //! `stream_copy_to_stream($input, $output, 16)` copies up to sixteen bytes.
 
+use phera_extension_api::value::Shared;
 use std::io::SeekFrom;
-use std::rc::Rc;
 
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Registry,
@@ -89,7 +89,7 @@ fn copy_to_stream(
             return Ok(Value::Bool(false));
         }
         let length = args::int(&arguments, 2).unwrap_or(-1) as u64;
-        if Rc::ptr_eq(from, to) {
+        if Shared::ptr_eq(from, to) {
             return if length == 0 {
                 Ok(Value::Int(0))
             } else {

@@ -5,7 +5,8 @@
 //! $i = $a->getIterator(); // reads and writes the same storage
 //! ```
 
-use std::{collections::HashSet, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::collections::HashSet;
 
 use phera_extension_api::{ArrayKey, NativeError, Object, PhpArray, Value};
 
@@ -13,15 +14,15 @@ use super::{ITERATOR, OBJECT};
 
 #[derive(Clone)]
 pub(super) enum Storage {
-    Array(Rc<PhpArray>),
-    Properties(Rc<Object>),
-    Alias(Rc<Object>),
+    Array(Shared<PhpArray>),
+    Properties(Shared<Object>),
+    Alias(Shared<Object>),
     OwnProperties,
 }
 
 impl Default for Storage {
     fn default() -> Self {
-        Self::Array(Rc::default())
+        Self::Array(Shared::default())
     }
 }
 
@@ -104,8 +105,8 @@ fn redirect(object: &Object) -> Result<Option<Storage>, NativeError> {
 
 pub(super) enum Target<'a> {
     Local(&'a Object),
-    Shared(Rc<Object>),
-    Properties(Rc<Object>),
+    Shared(Shared<Object>),
+    Properties(Shared<Object>),
     OwnProperties(&'a Object),
 }
 
@@ -168,13 +169,13 @@ impl<'a> Target<'a> {
         })
     }
 
-    pub fn copy(&self) -> Result<Rc<PhpArray>, NativeError> {
+    pub fn copy(&self) -> Result<Shared<PhpArray>, NativeError> {
         if self.is_properties() {
-            return Ok(Rc::new(self.owner().to_array()));
+            return Ok(Shared::new(self.owner().to_array()));
         }
         read(self.owner(), |state| match &state.storage {
             Storage::Array(array) => array.clone(),
-            _ => Rc::default(),
+            _ => Shared::default(),
         })
     }
 
@@ -201,7 +202,7 @@ impl<'a> Target<'a> {
                     "SPL array storage changed during mutation",
                 ));
             };
-            change(Rc::make_mut(array))
+            change(Shared::make_mut(array))
         })
     }
 }

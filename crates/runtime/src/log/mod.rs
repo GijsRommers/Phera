@@ -20,6 +20,7 @@
 mod record;
 mod sink;
 
+use phera_value::Shared as Owner;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -202,11 +203,11 @@ fn trace_logger(state: &dyn std::any::Any, visit: &mut dyn FnMut(&Value)) -> boo
     true
 }
 
-fn nothing(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn nothing(_: &mut dyn Context, _: Option<&Owner<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Null)
 }
 
-fn this_object(this: Option<&Rc<Object>>) -> Result<&Rc<Object>, NativeError> {
+fn this_object(this: Option<&Owner<Object>>) -> Result<&Owner<Object>, NativeError> {
     this.ok_or_else(|| NativeError::error("Phera\\Log\\Logger method called without an object"))
 }
 
@@ -287,7 +288,7 @@ fn install(object: &Object, state: LoggerState) -> Result<(), NativeError> {
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Owner<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let object = this_object(this)?;
@@ -315,7 +316,11 @@ fn construct(
 }
 
 /// `Logger::memory()`: a logger that keeps its records for `records()`.
-fn memory(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn memory(
+    context: &mut dyn Context,
+    _: Option<&Owner<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let state = LoggerState {
         shared: Rc::new(Shared {
             channel: string_or(arguments, 0, "app"),
@@ -361,7 +366,7 @@ fn call_parts(arguments: &[Value], level: Option<Level>) -> Result<(Level, usize
 /// PHP to run. A level below the minimum returns before anything else.
 fn log_ready(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Owner<Object>,
     arguments: &[Value],
     level: Option<Level>,
 ) -> Option<NativeResult> {
@@ -392,7 +397,7 @@ fn log_ready(
 /// `JsonSerializable` objects: PHP turns them into plain values first.
 async fn log_async(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Owner<Object>>,
     arguments: Vec<Value>,
     level: Option<Level>,
 ) -> NativeResult {
@@ -464,7 +469,7 @@ fn write(
     state: &LoggerState,
     level: Level,
     message: &[u8],
-    extra: Option<&Rc<PhpArray>>,
+    extra: Option<&Owner<PhpArray>>,
 ) {
     let merged = merge(&state.context, extra);
     let record = Record::new(level, message, &merged, context);
@@ -487,10 +492,10 @@ fn write(
 }
 
 /// The default context with the call's context over it.
-fn merge(default: &Value, extra: Option<&Rc<PhpArray>>) -> Rc<PhpArray> {
+fn merge(default: &Value, extra: Option<&Owner<PhpArray>>) -> Owner<PhpArray> {
     let default = match default {
         Value::Array(default) => default.clone(),
-        _ => Rc::new(PhpArray::new()),
+        _ => Owner::new(PhpArray::new()),
     };
     match extra {
         None => default,
@@ -501,14 +506,14 @@ fn merge(default: &Value, extra: Option<&Rc<PhpArray>>) -> Rc<PhpArray> {
             for (key, value) in extra.iter() {
                 merged.insert(key, value.deref().clone());
             }
-            Rc::new(merged)
+            Owner::new(merged)
         }
     }
 }
 
 fn is_handling(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Owner<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let level = level_argument(args::bytes(arguments, 0))?;
@@ -520,7 +525,7 @@ fn is_handling(
 /// A logger writing to the same place with `$context` added to its own.
 fn with_context(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Owner<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let state = with_state(this_object(this)?, LoggerState::clone)?;
@@ -535,14 +540,14 @@ fn with_context(
 }
 
 /// Waits until every line so far is written.
-fn flush(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn flush(_: &mut dyn Context, this: Option<&Owner<Object>>, _: &[Value]) -> NativeResult {
     with_state(this_object(this)?, |state| state.shared.sink.flush())?;
     Ok(Value::Null)
 }
 
 /// The records of a memory logger, oldest first:
 /// `[['ts' => ..., 'level' => 'info', 'channel' => 'app', 'message' => ..., 'context' => [...], 'formatted' => ...]]`.
-fn records(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn records(_: &mut dyn Context, this: Option<&Owner<Object>>, _: &[Value]) -> NativeResult {
     with_state(this_object(this)?, |state| {
         let Sink::Memory(records) = &state.shared.sink else {
             return Err(NativeError::throw(

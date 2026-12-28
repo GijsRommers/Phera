@@ -4,7 +4,7 @@
 //! foreach ($aggregate as $key => $value) { /* getIterator() first */ }
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{
     Context, NativeError, NativeIterator, NativeResult,
@@ -15,7 +15,7 @@ use phera_value::{Object, Value};
 use crate::{Vm, classes::operations::ClassOperations};
 
 enum Cursor {
-    Php(Rc<Object>, Option<AdvanceEntry>),
+    Php(Shared<Object>, Option<AdvanceEntry>),
     Native(Box<dyn NativeIterator>),
 }
 
@@ -109,12 +109,12 @@ pub(crate) fn reference_error() -> NativeError {
 
 /// The iterator that `getIterator()` of `aggregate` returned.
 pub(crate) fn aggregated(
-    aggregate: &Rc<Object>,
+    aggregate: &Shared<Object>,
     returned: &Value,
-) -> Result<Rc<Object>, NativeError> {
+) -> Result<Shared<Object>, NativeError> {
     match &*returned.deref() {
         Value::Object(iterator)
-            if iterator.class.is_traversable() && !Rc::ptr_eq(iterator, aggregate) =>
+            if iterator.class.is_traversable() && !Shared::ptr_eq(iterator, aggregate) =>
         {
             Ok(iterator.clone())
         }
@@ -142,7 +142,7 @@ impl Vm {
     /// Aggregate chains resolve without growing a Rust stack.
     pub(crate) async fn make_traversal(
         &mut self,
-        mut object: Rc<Object>,
+        mut object: Shared<Object>,
         by_reference: bool,
     ) -> TraversalResult {
         for level in 0.. {

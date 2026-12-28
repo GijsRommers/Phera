@@ -5,7 +5,7 @@
 //! var_dump($queue->current()); // unchanged by foreach
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
 
@@ -81,7 +81,7 @@ impl Position {
 
 pub(super) fn create(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     let mode = read(&object, |list| list.mode(&object))?;
     Ok(Box::new(Cursor {
@@ -93,7 +93,7 @@ pub(super) fn create(
 }
 
 struct Cursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     mode: Mode,
     position: Position,
     started: bool,

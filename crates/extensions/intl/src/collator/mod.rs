@@ -9,6 +9,7 @@ mod options;
 mod registration;
 mod sort;
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use icu_collator::options::CollatorOptions;
@@ -24,7 +25,7 @@ pub fn register(registry: &mut Registry) {
     registration::register(registry);
 }
 
-type This<'a> = Option<&'a Rc<Object>>;
+type This<'a> = Option<&'a Shared<Object>>;
 
 #[derive(Clone)]
 struct Collator {

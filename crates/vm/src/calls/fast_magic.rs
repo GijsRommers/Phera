@@ -36,7 +36,7 @@
 //! destructor, references among the properties) stays with the VM, which
 //! does the same thing the general way.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{
     ClassKind, FetchMode, Instruction, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask,
@@ -161,9 +161,9 @@ pub(crate) fn copy_plain(
         &mut ClassTable,
         &foldhash::HashMap<u32, crate::magic_properties::UnsetProperties>,
     ),
-    original: &Rc<Object>,
+    original: &Shared<Object>,
     allows: impl FnOnce(Option<FunctionIndex>) -> bool,
-) -> Option<(Rc<Object>, Option<FunctionIndex>)> {
+) -> Option<(Shared<Object>, Option<FunctionIndex>)> {
     if (classes.has_lazy_objects && original.lazy().is_some())
         || crate::magic_properties::has_unset_properties(unset_typed_properties, original)
     {
@@ -234,7 +234,11 @@ impl Machine<'_> {
     /// the object that step reads (`$object` itself, or what the steps
     /// before reach, read plainly), and the name. `None` for any other
     /// shape, or when a step before needs more than a plain read.
-    fn magic_get_receiver(&self, position: Position, path: PathId) -> Option<(Rc<Object>, NameId)> {
+    fn magic_get_receiver(
+        &self,
+        position: Position,
+        path: PathId,
+    ) -> Option<(Shared<Object>, NameId)> {
         let path_body = self
             .code
             .function(position.frame.function)
@@ -405,7 +409,7 @@ impl Machine<'_> {
         position: Position,
         path: PathId,
         hook: PropertyHook,
-    ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
+    ) -> Option<(Shared<Object>, ArrayKey, FunctionIndex)> {
         let function = position.frame.function;
         let site = self.prop_sites_of(function).get(path.index())?.get();
         if site.scope_flags & !PropSite::SCOPE_MASK != PropSite::magic_bits(hook) {
@@ -442,7 +446,7 @@ impl Machine<'_> {
         &self,
         position: Position,
         path: PathId,
-    ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
+    ) -> Option<(Shared<Object>, ArrayKey, FunctionIndex)> {
         let path = self
             .code
             .function(position.frame.function)
@@ -798,7 +802,7 @@ impl Machine<'_> {
                 return Err(());
             };
             // A shared array is copied, which must not happen in vain.
-            if (due || Rc::strong_count(array) > 1)
+            if (due || Shared::strong_count(array) > 1)
                 && let Some(old) = array.get(name)
                 && (old.is_reference()
                     || (due
@@ -806,7 +810,7 @@ impl Machine<'_> {
             {
                 return Err(());
             }
-            Rc::make_mut(array)
+            Shared::make_mut(array)
                 .insert_if_not_ref(name.clone(), value.clone())
                 .map_err(drop)
         });
@@ -845,7 +849,7 @@ impl Machine<'_> {
                 Some(
                     Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_),
                 ) if due => Err(()),
-                Some(_) => Ok(Rc::make_mut(array).remove(name)),
+                Some(_) => Ok(Shared::make_mut(array).remove(name)),
             }
         });
         // The properties are no longer lent when the old value goes.
@@ -889,12 +893,12 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (callee, hook, isset): (FunctionIndex, PropertyHook, IssetEntry),
-        (object, name): (Rc<Object>, ArrayKey),
+        (object, name): (Shared<Object>, ArrayKey),
         destination: Reg,
     ) -> Step {
         let argument = name.to_name_value();
         self.property_guards.push(PropertyGuard {
-            object: Rc::downgrade(&object),
+            object: Shared::downgrade(&object),
             name,
             hook,
         });
@@ -915,7 +919,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         callee: FunctionIndex,
-        (object, argument, second): (Rc<Object>, Value, Option<Value>),
+        (object, argument, second): (Shared<Object>, Value, Option<Value>),
         kind: MagicFrame,
         destination: Option<Reg>,
     ) -> Step {
@@ -999,7 +1003,7 @@ impl Machine<'_> {
         position: Position,
         path: PathId,
         hook: PropertyHook,
-    ) -> Option<(Rc<Object>, ArrayKey, FunctionIndex)> {
+    ) -> Option<(Shared<Object>, ArrayKey, FunctionIndex)> {
         let target = match self.magic_site_target(position, path, hook) {
             Some(target) => target,
             None if self.fill_magic_site(position, path, hook) => {
@@ -1021,13 +1025,13 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         callee: FunctionIndex,
-        (object, name): (Rc<Object>, ArrayKey),
+        (object, name): (Shared<Object>, ArrayKey),
         hook: PropertyHook,
         value: Option<Value>,
     ) -> Step {
         let argument = name.to_name_value();
         self.property_guards.push(PropertyGuard {
-            object: Rc::downgrade(&object),
+            object: Shared::downgrade(&object),
             name,
             hook,
         });
@@ -1111,7 +1115,7 @@ impl Machine<'_> {
     fn enter_get_after_isset(
         &mut self,
         position: Position,
-        (object, name): (Rc<Object>, ArrayKey),
+        (object, name): (Shared<Object>, ArrayKey),
         kept: usize,
         destination: Reg,
     ) -> Option<Step> {
@@ -1128,7 +1132,7 @@ impl Machine<'_> {
         }
         let argument = name.to_name_value();
         self.property_guards.push(PropertyGuard {
-            object: Rc::downgrade(&object),
+            object: Shared::downgrade(&object),
             name,
             hook: PropertyHook::Get,
         });

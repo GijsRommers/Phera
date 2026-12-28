@@ -2,8 +2,8 @@
 //! minimal RESP2 mock server so serializer parity is verified even without an
 //! external Redis daemon.
 
+use phera_extension_api::value::Shared;
 use std::collections::{HashMap, VecDeque};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use phera_ext_redis::Redis;
@@ -193,7 +193,7 @@ fn registry() -> Registry {
 async fn call_method(
     registry: &Registry,
     ctx: &mut TestContext,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     name: &str,
     mut args: Vec<Value>,
 ) -> phera_extension_api::NativeResult {
@@ -209,7 +209,7 @@ async fn call_method(
     prepare_call(&full_name, entry.params, &mut args, ctx)?;
     match entry.handler {
         NativeMethod::Sync(function) => function(ctx, Some(object), &args),
-        NativeMethod::Async(function) => function(ctx, Some(Rc::clone(object)), args).await,
+        NativeMethod::Async(function) => function(ctx, Some(Shared::clone(object)), args).await,
         _ => panic!("unsupported handler kind for {full_name}"),
     }
 }

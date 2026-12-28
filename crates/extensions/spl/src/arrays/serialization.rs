@@ -5,10 +5,10 @@
 //! var_dump($a->__serialize()); // [0, [7], [], null]
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, Value, args,
 };
-use std::rc::Rc;
 
 use super::{
     methods::storage,
@@ -54,7 +54,7 @@ pub(super) fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> Nat
 
 pub(super) fn unserialize(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -154,7 +154,7 @@ pub(super) fn legacy_serialize(_: &mut dyn Context, this: This<'_>, _: &[Value])
 
 pub(super) fn legacy_unserialize(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -166,7 +166,7 @@ pub(super) fn legacy_unserialize(
 
 pub(super) fn decode_legacy_payload<'a>(
     context: &'a mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     bytes: &'a [u8],
 ) -> LocalFuture<'a, NativeResult> {
     let kind = if object.class.is_instance_of("ArrayObject") {
@@ -187,7 +187,7 @@ pub(crate) fn legacy_uses_properties(flags: i64) -> bool {
 
 pub(crate) fn legacy_set_storage(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     flags: i64,
     value: Option<Value>,
 ) -> Result<(), NativeError> {

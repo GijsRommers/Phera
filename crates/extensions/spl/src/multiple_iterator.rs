@@ -7,7 +7,7 @@
 //! ```
 
 use phera_extension_api::Flag;
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use indexmap::IndexMap;
 use phera_extension_api::{
@@ -50,7 +50,7 @@ fn update<T>(object: &Object, f: impl FnOnce(&mut Multiple) -> T) -> Result<T, N
     update_state(object, f)
 }
 
-fn iterator(arguments: &[Value]) -> Result<&Rc<Object>, NativeError> {
+fn iterator(arguments: &[Value]) -> Result<&Shared<Object>, NativeError> {
     args::object(arguments, 0).ok_or_else(|| NativeError::error("Missing sub-iterator"))
 }
 
@@ -132,7 +132,7 @@ enum Operation {
 
 fn run<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     operation: Operation,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -157,7 +157,7 @@ fn run<'a>(
             let Value::Object(iterator) = &entry.iterator else {
                 continue;
             };
-            if Rc::ptr_eq(iterator, object) {
+            if Shared::ptr_eq(iterator, object) {
                 return Err(runtime(
                     "Cannot iterate a MultipleIterator attached to itself",
                 ));
@@ -219,7 +219,10 @@ fn run<'a>(
     })
 }
 
-async fn is_valid(context: &mut dyn Context, iterator: Rc<Object>) -> Result<bool, NativeError> {
+async fn is_valid(
+    context: &mut dyn Context,
+    iterator: Shared<Object>,
+) -> Result<bool, NativeError> {
     let result = context.call_method(iterator, "valid", Vec::new()).await?;
     Ok(matches!(&*result.deref(), Value::Boolean(Flag::True)))
 }
@@ -228,7 +231,7 @@ fn runtime(message: impl Into<String>) -> NativeError {
     NativeError::throw("RuntimeException", message)
 }
 
-fn clone_iterators(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+fn clone_iterators(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     store(copy, read(original, Clone::clone)?)
 }
 

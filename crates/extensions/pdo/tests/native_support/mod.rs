@@ -2,10 +2,10 @@
 
 use phera_ext_pdo::Pdo;
 use phera_extension_api::testing::{TestContext, instantiate};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ClassEntry, NativeMethod, NativeResult, Object, Registry, Value, prepare_call,
 };
-use std::rc::Rc;
 
 pub struct Harness {
     registry: Registry,
@@ -26,7 +26,7 @@ impl Harness {
 
     pub async fn call(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         name: &str,
         mut args: Vec<Value>,
     ) -> NativeResult {
@@ -57,7 +57,7 @@ impl Harness {
         }
     }
 
-    pub async fn connect(&mut self, driver: &str) -> Rc<Object> {
+    pub async fn connect(&mut self, driver: &str) -> Shared<Object> {
         self.connect_options(driver, phera_extension_api::PhpArray::new())
             .await
             .unwrap()
@@ -67,7 +67,7 @@ impl Harness {
         &mut self,
         driver: &str,
         options: phera_extension_api::PhpArray,
-    ) -> Result<Rc<Object>, phera_extension_api::NativeError> {
+    ) -> Result<Shared<Object>, phera_extension_api::NativeError> {
         let object = instantiate(&self.registry, "PDO").unwrap();
         self.call(
             &object,
@@ -84,7 +84,7 @@ impl Harness {
     }
 }
 
-pub fn object(value: Value) -> Rc<Object> {
+pub fn object(value: Value) -> Shared<Object> {
     let Value::Object(object) = value else {
         panic!("Expected object: {value:?}");
     };

@@ -6,8 +6,8 @@
 //! echo $xml['id'];
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use percent_encoding::percent_decode;
 use phera_ext_dom::shared::{SharedNode, publish_xml_file_error, publish_xml_source_errors};
@@ -39,7 +39,7 @@ fn install_recovered_document(object: &Object) {
 
 pub fn construct(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

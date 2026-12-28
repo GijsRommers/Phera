@@ -1,6 +1,6 @@
 //! Immutable decimals. `(new BcMath\Number('12.00'))->value` preserves two places.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use num_traits::Zero;
 
@@ -53,7 +53,7 @@ pub(super) fn value(object: &Object) -> Option<Decimal> {
         .cloned()
 }
 
-pub(super) fn receiver(receiver: Option<&Rc<Object>>) -> Result<Decimal> {
+pub(super) fn receiver(receiver: Option<&Shared<Object>>) -> Result<Decimal> {
     receiver
         .and_then(|object| value(object))
         .ok_or_else(|| NativeError::error("BcMath\\Number is not initialized"))

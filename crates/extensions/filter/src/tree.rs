@@ -5,8 +5,8 @@
 //! // ['x' => [1, 2]]
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use phera_extension_api::{ArrayKey, Context, NativeResult, PhpArray, Value};
 
@@ -14,14 +14,14 @@ use crate::apply::{self, Leaf};
 use crate::{exceptions, options::Options};
 
 struct Frame {
-    source: Rc<PhpArray>,
+    source: Shared<PhpArray>,
     output: PhpArray,
     position: Option<usize>,
     parent: Option<(ArrayKey, Value)>,
 }
 
 impl Frame {
-    fn new(source: Rc<PhpArray>, parent: Option<(ArrayKey, Value)>) -> Self {
+    fn new(source: Shared<PhpArray>, parent: Option<(ArrayKey, Value)>) -> Self {
         Self {
             output: (*source).clone(),
             position: source.first_position(),
@@ -49,17 +49,17 @@ impl Frame {
 
 pub async fn apply(
     context: &mut dyn Context,
-    array: Rc<PhpArray>,
+    array: Shared<PhpArray>,
     options: &Options,
 ) -> NativeResult {
-    let mut active = HashSet::from([Rc::as_ptr(&array)]);
+    let mut active = HashSet::from([Shared::as_ptr(&array)]);
     let mut frames = vec![Frame::new(array, None)];
     let mut exception = None;
     while let Some(frame) = frames.last_mut() {
         if let Some((key, original)) = frame.next() {
             let item = original.deref().clone();
             if let Value::Array(nested) = item {
-                if active.insert(Rc::as_ptr(&nested)) {
+                if active.insert(Shared::as_ptr(&nested)) {
                     frames.push(Frame::new(nested, Some((key, original))));
                 }
             } else {
@@ -75,7 +75,7 @@ pub async fn apply(
                 }
             }
         } else if let Some(done) = frames.pop() {
-            active.remove(&Rc::as_ptr(&done.source));
+            active.remove(&Shared::as_ptr(&done.source));
             let result = Value::from(done.output);
             if let Some((key, original)) = done.parent
                 && let Some(parent) = frames.last_mut()

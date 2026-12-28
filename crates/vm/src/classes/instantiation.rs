@@ -2,6 +2,7 @@
 
 use phera_bytecode::{ClassKind, Reg, SymbolId, Target};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{Object, Value};
 
 use crate::Vm;
@@ -175,7 +176,7 @@ impl Vm {
     /// built-in constructor on them and goes on after its `Call`. `false`
     /// with nothing changed when the arguments have to be evaluated or
     /// converted first.
-    fn construct_directly(&mut self, constructor: &super::Method, object: &Rc<Object>) -> bool {
+    fn construct_directly(&mut self, constructor: &super::Method, object: &Shared<Object>) -> bool {
         use crate::calls::native_signature::{DIRECT_SITE_ARGUMENTS, direct_site, run_direct};
         use phera_bytecode::Instruction as I;
         let super::MethodBody::Native(entry) = constructor.body else {

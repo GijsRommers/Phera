@@ -19,10 +19,10 @@
 //! Lazy-capable classes use their existing native-state field, which keeps
 //! the ordinary object layout and allocation path intact.
 
+use crate::Shared;
 use std::any::Any;
 use std::cell::{BorrowError, BorrowMutError, Ref, RefMut};
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use crate::{ArrayKey, Object, PhpArray, Value};
 
@@ -42,7 +42,7 @@ pub enum LazyObject {
         skip_serialization: bool,
     },
     Initializing,
-    Proxy(Rc<Object>),
+    Proxy(Shared<Object>),
 }
 
 impl LazyObject {
@@ -208,7 +208,7 @@ impl Object {
         object.class.order_lazy_properties(object.to_array())
     }
 
-    pub fn lazy_instance(&self) -> Option<Rc<Object>> {
+    pub fn lazy_instance(&self) -> Option<Shared<Object>> {
         match self.lazy().as_deref() {
             Some(LazyObject::Proxy(instance)) => Some(instance.clone()),
             _ => None,

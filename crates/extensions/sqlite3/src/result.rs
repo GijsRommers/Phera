@@ -2,6 +2,7 @@
 
 use crate::statement::{State, rewind};
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
 };
@@ -30,7 +31,7 @@ pub fn create(
     Ok(value)
 }
 
-fn state(this: Option<&Rc<Object>>) -> Result<Rc<ResultState>, NativeError> {
+fn state(this: Option<&Shared<Object>>) -> Result<Rc<ResultState>, NativeError> {
     let state = this
         .and_then(|object| {
             object
@@ -81,7 +82,7 @@ pub fn value(cell: Cell) -> Value {
 
 pub fn fetch<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -136,7 +137,7 @@ pub fn fetch<'a>(
 
 pub fn all<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -152,7 +153,7 @@ pub fn all<'a>(
     })
 }
 
-pub fn count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn count(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let state = state(this)?;
     let s = state.statement.borrow();
     Ok(Value::Int(
@@ -165,7 +166,11 @@ pub fn count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nat
     ))
 }
 
-pub fn name(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+pub fn name(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let state = state(this)?;
     let s = state.statement.borrow();
     Ok(usize::try_from(args::int(arguments, 0).unwrap_or(0))
@@ -174,7 +179,11 @@ pub fn name(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value])
         .map_or(Value::Bool(false), |c| Value::from(&*c.name)))
 }
 
-pub fn kind(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+pub fn kind(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let state = state(this)?;
     let s = state.statement.borrow();
     let current = s.current.borrow();
@@ -191,7 +200,7 @@ pub fn kind(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value])
 
 pub fn reset<'a>(
     _: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -202,7 +211,7 @@ pub fn reset<'a>(
 
 pub fn finalize<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

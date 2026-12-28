@@ -3,7 +3,7 @@
 //! The VM fills in `file`, `line` and `trace` when it creates one of these,
 //! because only it knows where execution is. Everything else is here.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::value::{
     Properties, class_display_name, float_to_string_precision14, to_php_string,
@@ -183,7 +183,7 @@ pub(crate) fn register(registry: &mut Registry) {
 }
 
 /// PHP checks the historical untyped fields after deserialization.
-fn wakeup(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn wakeup(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     if let Some(object) = this {
         let message = Object::protected_key("message");
         if object.get(&message).is_some_and(|value| {
@@ -304,14 +304,18 @@ fn construct_direct(object: &Object, arguments: &[Option<Value>]) -> Option<Valu
 }
 
 /// Reads a field that is not private.
-fn field(this: Option<&Rc<Object>>, name: &str) -> Value {
+fn field(this: Option<&Shared<Object>>, name: &str) -> Value {
     this.and_then(|object| object.get(&field_key(object, name)))
         .unwrap_or(Value::Null)
 }
 
 /// Reads such a field for its getter: PHP reports one that was unset, and
 /// throws for a typed one.
-fn read_field(context: &mut dyn Context, this: Option<&Rc<Object>>, name: &str) -> NativeResult {
+fn read_field(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    name: &str,
+) -> NativeResult {
     let Some(object) = this else {
         return Ok(Value::Null);
     };
@@ -337,7 +341,7 @@ fn read_field(context: &mut dyn Context, this: Option<&Rc<Object>>, name: &str) 
 
 /// Reads a private property, stored under the key of the class that
 /// declares it.
-fn private(this: Option<&Rc<Object>>, name: &str) -> Value {
+fn private(this: Option<&Shared<Object>>, name: &str) -> Value {
     let Some(object) = this else {
         return Value::Null;
     };
@@ -371,7 +375,7 @@ fn is_code(argument: &Value) -> bool {
 /// own default for `$message` or `$code`.
 fn construct(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let Some(object) = this else {
@@ -391,7 +395,7 @@ fn construct(
 
 fn construct_error_exception(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let Some(object) = this else {
@@ -432,7 +436,11 @@ fn is_text(value: &Value) -> bool {
 /// class Failure extends Exception { protected $message = ['a']; }
 /// (new Failure)->getMessage(); // "Array", with a warning
 /// ```
-fn text_field(context: &mut dyn Context, this: Option<&Rc<Object>>, name: &str) -> NativeResult {
+fn text_field(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    name: &str,
+) -> NativeResult {
     let value = read_field(context, this, name)?;
     if is_text(&value) || value.is_object() {
         return Ok(value);
@@ -443,7 +451,7 @@ fn text_field(context: &mut dyn Context, this: Option<&Rc<Object>>, name: &str) 
 /// The message of a subclass can be an object with a `__toString()`.
 fn get_message(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -465,7 +473,7 @@ fn get_message(
 /// PDO can store a SQLSTATE string: `$exception->getCode()` must preserve `"42P01"`.
 fn get_code(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     read_field(context, this, "code")
@@ -473,7 +481,7 @@ fn get_code(
 
 fn get_file(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     text_field(context, this, "file")
@@ -481,7 +489,7 @@ fn get_file(
 
 fn get_line(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     read_field(context, this, "line")
@@ -489,7 +497,7 @@ fn get_line(
 
 fn get_severity(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     Ok(field(this, "severity"))
@@ -497,7 +505,7 @@ fn get_severity(
 
 fn get_trace(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     Ok(private(this, "trace"))
@@ -505,7 +513,7 @@ fn get_trace(
 
 fn get_previous(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     Ok(private(this, "previous"))
@@ -513,7 +521,7 @@ fn get_previous(
 
 fn get_trace_as_string(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     Ok(Value::from(trace_as_string(&private(this, "trace"))))
@@ -523,14 +531,14 @@ fn get_trace_as_string(
 /// by every earlier one in its `previous` chain, oldest first.
 fn to_string(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
-    let mut chain: Vec<Rc<Object>> = Vec::new();
+    let mut chain: Vec<Shared<Object>> = Vec::new();
     let mut current = this.cloned();
     while let Some(object) = current {
         // A cycle in the chain would otherwise never end.
-        if chain.iter().any(|seen| Rc::ptr_eq(seen, &object)) {
+        if chain.iter().any(|seen| Shared::ptr_eq(seen, &object)) {
             break;
         }
         current = match private(Some(&object), "previous") {
@@ -556,7 +564,7 @@ fn to_string(
 
 /// `Class: message in file:line`, then the stack trace. PHP leaves out the
 /// colon when there is no message.
-fn describe(object: &Rc<Object>) -> Vec<u8> {
+fn describe(object: &Shared<Object>) -> Vec<u8> {
     let this = Some(object);
     let mut text = object.class.name().as_bytes().to_vec();
     let message = display(&field(this, "message"));
@@ -583,7 +591,7 @@ fn display(value: &Value) -> Vec<u8> {
 
 /// One line per frame, `#0 file.php(12): name(arguments)`, then `{main}`.
 fn trace_as_string(trace: &Value) -> Vec<u8> {
-    let empty = Rc::new(PhpArray::new());
+    let empty = Shared::new(PhpArray::new());
     let frames = match trace {
         Value::Array(frames) => frames,
         _ => &empty,

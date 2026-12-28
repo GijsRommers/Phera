@@ -5,7 +5,7 @@
 //! $writer->endElement();
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
 
@@ -62,7 +62,7 @@ pub enum Operation {
 
 pub fn method<const INDEX: usize>(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

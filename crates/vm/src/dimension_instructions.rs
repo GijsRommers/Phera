@@ -5,7 +5,8 @@
 //! $store[$key]['x'] = 3; // only the returned reference or object can change
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_bytecode::{BinaryOp, IncDec, Instruction, Step};
 use phera_extension_api::{
@@ -571,6 +572,6 @@ fn make_cell(value: Value) -> Value {
     if value.is_reference() {
         value
     } else {
-        Value::Reference(Rc::new(RefCell::new(value)))
+        Value::Reference(Shared::new(RefCell::new(value)))
     }
 }

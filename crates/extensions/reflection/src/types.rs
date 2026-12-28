@@ -1,5 +1,6 @@
 //! `ReflectionNamedType` preserves `?int`; union members report their own names.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{DeclaredType, ReflectedType, ReflectorKind};
@@ -117,7 +118,7 @@ fn describe(declared: &str) -> ReflectedType {
     }
 }
 
-fn members(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn members(context: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let ty: Rc<ReflectedType> = load(this)?;
     let separator = match ty.kind {
         ReflectorKind::UnionType => '|',

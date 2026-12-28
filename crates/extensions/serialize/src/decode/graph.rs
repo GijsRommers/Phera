@@ -3,7 +3,8 @@
 //! PHP numbers locations, including overwritten keys. Values and their locations
 //! are stored separately so overwriting a key can leave earlier aliases alive.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use phera_extension_api::{
     ArrayKey, Context, NativeError, Object, PhpArray, Value, serialization::LegacyUnserializeState,
@@ -29,7 +30,7 @@ impl Binding {
     }
 }
 
-type Reference = Rc<RefCell<Value>>;
+type Reference = Shared<RefCell<Value>>;
 
 struct Stored {
     value: Value,
@@ -52,7 +53,7 @@ pub(super) struct Graph {
     values: Vec<Stored>,
     slots: Vec<Place>,
     arrays: Vec<(Content, Members)>,
-    objects: Vec<(Rc<Object>, Members)>,
+    objects: Vec<(Shared<Object>, Members)>,
     cyclic_references: Vec<Reference>,
 }
 
@@ -92,7 +93,7 @@ impl Graph {
         self.arrays.push((content, members));
     }
 
-    pub(super) fn finish_object(&mut self, object: Rc<Object>, members: Members) {
+    pub(super) fn finish_object(&mut self, object: Shared<Object>, members: Members) {
         self.objects.push((object, members));
     }
 
@@ -158,7 +159,7 @@ impl Graph {
         let stored = &mut self.values[content.0];
         if by_ref {
             if stored.cell.is_none() {
-                let cell = Rc::new(RefCell::new(stored.value.clone()));
+                let cell = Shared::new(RefCell::new(stored.value.clone()));
                 if stored.pending_array {
                     self.cyclic_references.push(cell.clone());
                 }
@@ -200,7 +201,7 @@ impl Graph {
 
     pub(super) fn materialize(&mut self, context: &mut dyn Context) -> Result<(), NativeError> {
         for (content, members) in std::mem::take(&mut self.arrays) {
-            let array = Value::Array(Rc::new(self.array(members)));
+            let array = Value::Array(Shared::new(self.array(members)));
             let stored = &mut self.values[content.0];
             if let Some(cell) = &stored.cell {
                 *cell

@@ -15,6 +15,7 @@
 //! first register holds `$this`. Everything else answers [`Step::Slow`]
 //! without having changed anything, and `Vm::execute` applies every rule.
 
+use phera_value::Shared;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -1759,7 +1760,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (site_arguments, site): (&[SiteArgument], &MethodSite),
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         destination: Reg,
     ) -> Step {
         let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
@@ -1857,7 +1858,7 @@ impl Machine<'_> {
         position: Position,
         (site_arguments, site): (&[SiteArgument], &MethodSite),
         function: FunctionIndex,
-        (receiver, keep): (usize, Option<Rc<Object>>),
+        (receiver, keep): (usize, Option<Shared<Object>>),
         destination: Reg,
     ) -> Step {
         // The sends, after the `InitMethodCall` that follows `CallMethod`.
@@ -1947,7 +1948,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         handler: &crate::classes::Method,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         called: Option<ClassIndex>,
         written: Value,
     ) -> Step {
@@ -2087,7 +2088,7 @@ impl Machine<'_> {
         self.registers.put(start, Value::Object(object));
         self.registers.put(first, Value::String(method_name));
         self.registers
-            .put(first + 1, Value::Array(Rc::new(args_array)));
+            .put(first + 1, Value::Array(Shared::new(args_array)));
         self.publish(site.after.index());
         let frame = Frame::of_kind(function, CallKind::Method, first, Some(destination));
         self.stack.push(frame);
@@ -2122,7 +2123,7 @@ impl Machine<'_> {
     fn prepare_native_site(
         &mut self,
         sends: Position,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         (class, key, (packed, extra)): (&Class, NameKey, FoundParts),
     ) -> Step {
         self.prepare_found_native(sends, object, (class, key), (packed, &extra))
@@ -2134,7 +2135,7 @@ impl Machine<'_> {
     fn prepare_found_native(
         &mut self,
         position: Position,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         (class, key): (&Class, NameKey),
         (packed, extra): (PackedMethod, &MethodExtra),
     ) -> Step {
@@ -2253,7 +2254,7 @@ impl Machine<'_> {
     fn run_direct_method(
         &self,
         position: Position,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         (packed, extra, key): (PackedMethod, &MethodExtra, NameKey),
     ) -> Option<(usize, Reg, Value)> {
         let MethodBody::Native(entry) = &extra.method.body else {
@@ -2335,7 +2336,7 @@ impl Machine<'_> {
     #[inline(never)]
     fn native_class_method(
         &self,
-        (object, class): (&Rc<Object>, &Class),
+        (object, class): (&Shared<Object>, &Class),
         (packed, extra): (PackedMethod, &MethodExtra),
         key: NameKey,
     ) -> Option<(crate::classes::MethodContext, Rc<crate::classes::Method>)> {
@@ -3022,7 +3023,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         function: FunctionIndex,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         called: Option<ClassIndex>,
     ) -> Step {
         let code = self.code;

@@ -1,6 +1,7 @@
 //! `$store[$key]` uses native state and returns a reference for indirect writes.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassHooks, Context, MethodEntry, NativeDimensions, NativeError,
@@ -35,7 +36,7 @@ fn missing() -> NativeError {
     NativeError::error("Native store state unavailable")
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let object = this.ok_or_else(missing)?;
     *object.native.try_borrow_mut().map_err(|_| missing())? = Some(Box::new(PhpArray::new()));
     Ok(Value::Null)
@@ -60,7 +61,7 @@ fn get(context: &mut dyn Context, object: &Object, offset: Value) -> NativeResul
             return Ok(Value::Null);
         };
         if !value.is_reference() {
-            *value = Value::Reference(Rc::new(RefCell::new(std::mem::take(value))));
+            *value = Value::Reference(Shared::new(RefCell::new(std::mem::take(value))));
         }
         Ok(value.clone())
     })

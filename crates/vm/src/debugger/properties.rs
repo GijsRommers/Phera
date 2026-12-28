@@ -1,7 +1,7 @@
 //! `property_get -i 8 -n "$items" -p 1` reads a page of an array or object's children.
 
+use phera_value::Shared;
 use std::fmt::Write;
-use std::rc::Rc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -99,7 +99,12 @@ impl Property {
         }
     }
 
-    fn object_children(&self, vm: &mut Vm, object: &Rc<Object>, show_hidden: bool) -> Vec<Self> {
+    fn object_children(
+        &self,
+        vm: &mut Vm,
+        object: &Shared<Object>,
+        show_hidden: bool,
+    ) -> Vec<Self> {
         if object.class.name() == "Closure" {
             return super::closure::children(vm, object, &self.full);
         }
@@ -112,7 +117,7 @@ impl Property {
             let Ok(slots) = Context::object_properties(vm, object, PropertyPurpose::Debug) else {
                 return Vec::new();
             };
-            (Rc::new(slots), Default::default())
+            (Shared::new(slots), Default::default())
         } else if let Some(class) = &class
             && let PropertyView::DebugSlots {
                 slots,
@@ -121,7 +126,7 @@ impl Property {
         {
             (slots, uninitialized)
         } else {
-            (Rc::new(object.to_array()), Default::default())
+            (Shared::new(object.to_array()), Default::default())
         };
         let mut members: Vec<_> = slots
             .iter()

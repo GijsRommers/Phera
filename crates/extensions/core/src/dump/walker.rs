@@ -1,6 +1,7 @@
 //! The dump walker can hold its place while `var_export($object)` reads a hook.
 
-use std::{collections::HashSet, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::collections::HashSet;
 
 use phera_extension_api::{ArrayKey, Context, NativeError, Object, PhpArray, PropertyView, Value};
 
@@ -11,7 +12,7 @@ struct Frame {
     container: Container,
     /// The entries: the array itself, or a copy of an object's properties so
     /// no borrow of the object is held while printing.
-    entries: Rc<PhpArray>,
+    entries: Shared<PhpArray>,
     source: EntrySource,
     uninitialized: Option<std::collections::HashMap<ArrayKey, String>>,
     next: Option<usize>,
@@ -30,14 +31,14 @@ impl Frame {
             (self.source, &self.container, value)
             && let Some(Value::Reference(original)) = object.get(key)
         {
-            return usize::from(Rc::ptr_eq(&original, cell));
+            return usize::from(Shared::ptr_eq(&original, cell));
         }
         0
     }
 }
 
 pub(super) struct WalkView {
-    pub(super) object: Rc<Object>,
+    pub(super) object: Shared<Object>,
     place: Place,
 }
 
@@ -76,7 +77,7 @@ impl Walker {
         style: &mut dyn Style,
         out: &mut Vec<u8>,
         view: WalkView,
-        properties: Rc<PhpArray>,
+        properties: Shared<PhpArray>,
     ) {
         self.frames.push(open_frame(
             style,
@@ -168,7 +169,7 @@ async fn enter(
     // PHP marks a reference only while a second holder exists. A variable
     // that was the last one bound to it prints like a plain value.
     let is_reference =
-        matches!(value, Value::Reference(cell) if Rc::strong_count(cell) > 1 + duplicate_owner);
+        matches!(value, Value::Reference(cell) if Shared::strong_count(cell) > 1 + duplicate_owner);
     let mut place = Place {
         depth,
         is_reference,
@@ -250,7 +251,7 @@ fn open_frame(
     out: &mut Vec<u8>,
     container: Container,
     place: Place,
-    entries: Rc<PhpArray>,
+    entries: Shared<PhpArray>,
     source: EntrySource,
     uninitialized: Option<std::collections::HashMap<ArrayKey, String>>,
 ) -> Frame {

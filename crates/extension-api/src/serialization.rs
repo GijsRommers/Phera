@@ -1,5 +1,6 @@
 //! `unserialize()` allocates objects without running their constructors.
 
+use phera_value::Shared;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -101,14 +102,14 @@ impl ActiveUnserializePolicy {
 #[derive(Default)]
 pub struct LegacyUnserializeState {
     pub count: usize,
-    pub objects: HashMap<usize, Rc<crate::Object>>,
+    pub objects: HashMap<usize, Shared<crate::Object>>,
     pub hooks: Vec<UnserializeHook>,
 }
 
 /// Modern object hooks wait until the surrounding decoder finishes reading.
 pub enum UnserializeHook {
-    Wakeup(Rc<crate::Object>),
-    Unserialize(Rc<crate::Object>, crate::PhpArray),
+    Wakeup(Shared<crate::Object>),
+    Unserialize(Shared<crate::Object>, crate::PhpArray),
 }
 
 impl UnserializeHook {
@@ -162,13 +163,13 @@ pub async fn resolve_unserialize_class(
 /// Receives an allocated native object and a validated, length-delimited C: payload.
 pub type NativeLegacyUnserialize = for<'a> fn(
     &'a mut dyn crate::Context,
-    Rc<crate::Object>,
+    Shared<crate::Object>,
     &'a [u8],
 ) -> crate::LocalFuture<'a, crate::NativeResult>;
 
 pub async fn invoke_legacy_payload(
     context: &mut dyn crate::Context,
-    object: Rc<crate::Object>,
+    object: Shared<crate::Object>,
     payload: &[u8],
     native: Option<NativeLegacyUnserialize>,
 ) -> crate::NativeResult {

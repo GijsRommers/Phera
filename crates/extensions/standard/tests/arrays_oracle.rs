@@ -5,6 +5,7 @@ mod oracle_table;
 use oracle_table::OracleTable;
 use phera_ext_standard::Standard;
 use phera_extension_api::testing::{TestContext, call};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Extension, Registry, Value};
 
 #[test]
@@ -414,7 +415,7 @@ fn arrays_match_php() {
     }
     // Recursion must fail without changing the input.
     for name in ["array_merge_recursive", "array_replace_recursive"] {
-        let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Null));
+        let cell = Shared::new(std::cell::RefCell::new(Value::Null));
         let value = Value::from(
             [(
                 phera_extension_api::ArrayKey::str("x"),

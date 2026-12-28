@@ -1,7 +1,7 @@
 //! `var_dump($object)` and `print_r($object)` show the array returned by
 //! __debugInfo. `var_export($object)` exports actual properties as __set_state input.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{LocalFuture, NativeError, PropertyView};
 use phera_value::{Object, Value};
@@ -23,7 +23,7 @@ impl Vm {
 
     pub(crate) fn debug_properties(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         function: &'static str,
         arguments: &[Value],
     ) -> LocalFuture<'_, Result<PropertyView, NativeError>> {
@@ -33,21 +33,21 @@ impl Vm {
 
     async fn inspect_properties(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         native: crate::error_traces::NativeTrace,
     ) -> Result<PropertyView, NativeError> {
         if self.debug_objects.contains(&object.id) {
             return Ok(PropertyView::Recursive);
         }
         let Some(class) = self.classes.for_object(&object) else {
-            return Ok(PropertyView::Snapshot(Rc::new(object.to_array())));
+            return Ok(PropertyView::Snapshot(Shared::new(object.to_array())));
         };
         let Some(method) = class
             .magic
             .as_ref()
             .and_then(|magic| magic.debug_info.clone())
         else {
-            return Ok(PropertyView::Snapshot(Rc::new(object.to_array())));
+            return Ok(PropertyView::Snapshot(Shared::new(object.to_array())));
         };
         let qualified = format!("{}::{}()", method.declaring, method.name);
         self.debug_objects.push(object.id);

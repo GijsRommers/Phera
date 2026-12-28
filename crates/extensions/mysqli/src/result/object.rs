@@ -1,6 +1,6 @@
 //! `$result->fetch_object()` hydrates one row and calls the chosen constructor.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, MethodEnv, NativeError, NativeResult, Object, PhpArray, Value, args,
@@ -40,7 +40,7 @@ pub fn fetch_plain_object_quietly(env: &mut dyn MethodEnv, object: &Object) -> O
 
 pub async fn fetch_object(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     arguments: &[Value],
     call: &str,
 ) -> NativeResult {
@@ -117,9 +117,9 @@ pub async fn fetch_object(
 /// Sets the columns that are left and calls the constructor, if there is one.
 async fn fill(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     columns: Vec<(ArrayKey, Value)>,
-    params: Option<&Rc<PhpArray>>,
+    params: Option<&Shared<PhpArray>>,
 ) -> Result<bool, NativeError> {
     for (name, value) in columns {
         context.set_row_column(object, name, value).await?;

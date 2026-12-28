@@ -1,9 +1,9 @@
 //! `get_headers($url, true)` retains the spelling and order sent by the server.
 
+use phera_extension_api::value::Shared;
 use std::{
     io,
     pin::Pin,
-    rc::Rc,
     sync::{Arc, Mutex},
     task::{Context as TaskContext, Poll},
 };
@@ -14,7 +14,7 @@ use phera_extension_api::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 #[derive(Default)]
-struct LastHeaders(Option<Rc<PhpArray>>);
+struct LastHeaders(Option<Shared<PhpArray>>);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.fork_state::<LastHeaders>(phera_extension_api::fresh_state);
@@ -51,7 +51,7 @@ pub(super) fn save(
     context: &mut dyn Context,
     lines: &[Vec<u8>],
 ) -> Result<(), phera_extension_api::NativeError> {
-    let headers = Rc::new(values(lines, false)?);
+    let headers = Shared::new(values(lines, false)?);
     context.state().get_or_default::<LastHeaders>().0 = Some(headers.clone());
     context.replace_caller_variable("http_response_header", Value::Array(headers))
 }
@@ -69,7 +69,7 @@ pub(super) fn values(
             let value = Value::from(value.to_vec());
             match result.get_mut(&key) {
                 Some(Value::Array(list)) => {
-                    Rc::make_mut(list).push(value)?;
+                    Shared::make_mut(list).push(value)?;
                 }
                 Some(first) => {
                     *first = Value::from(PhpArray::from_values([first.clone(), value], 2));

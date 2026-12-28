@@ -11,7 +11,7 @@
 //! The engine is shared, not copied: drawing from the Randomizer moves the
 //! engine object on too.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, MethodEntry, NativeError,
@@ -109,12 +109,12 @@ pub const RANDOMIZER: ClassEntry = ClassEntry {
 
 /// What a Randomizer object holds natively: its engine object.
 struct Randomizer {
-    engine: Rc<Object>,
+    engine: Shared<Object>,
 }
 
 /// Runs `run` on the engine of the Randomizer `this`.
 fn with_engine(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     run: impl FnOnce(&mut Engine) -> NativeResult,
 ) -> NativeResult {
     let object = this.expect("Randomizer methods are instance methods");
@@ -129,7 +129,7 @@ fn with_engine(
 /// `__construct(?Random\Engine $engine = null)`
 fn construct(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     // Declared `mixed`, because a parameter type cannot name an interface;
@@ -160,17 +160,17 @@ fn construct(
     Ok(Value::Null)
 }
 
-fn serialize(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn serialize(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let object = this.ok_or_else(|| NativeError::error("Randomizer method needs a receiver"))?;
-    let members = Value::Array(Rc::new(object.to_array()));
-    Ok(Value::Array(Rc::new(
+    let members = Value::Array(Shared::new(object.to_array()));
+    Ok(Value::Array(Shared::new(
         [(ArrayKey::Int(0), members)].into_iter().collect(),
     )))
 }
 
 fn unserialize(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     fn invalid() -> NativeError {
@@ -200,7 +200,7 @@ fn unserialize(
 }
 
 /// `nextInt(): int`, one draw shifted down to 63 bits.
-fn next_int(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn next_int(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_engine(this, |engine| {
         let (draw, _) = engine.generate()?;
         Ok(Value::Int((draw >> 1) as i64))
@@ -208,7 +208,7 @@ fn next_int(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nati
 }
 
 /// `nextFloat(): float`, in `[0, 1)`.
-fn next_float(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn next_float(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_engine(this, |engine| {
         let bits = engine.word64()? >> 11;
         Ok(Value::Float(bits as f64 / TWO_TO_53))
@@ -216,7 +216,11 @@ fn next_float(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Na
 }
 
 /// `getInt(int $min, int $max): int`
-fn get_int(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn get_int(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let min = args::int(arguments, 0).unwrap_or_default();
     let max = args::int(arguments, 1).unwrap_or_default();
     if min > max {
@@ -230,7 +234,11 @@ fn get_int(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) 
 
 /// `getFloat(float $min, float $max, Random\IntervalBoundary $boundary =
 /// IntervalBoundary::ClosedOpen): float`.
-fn get_float(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn get_float(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let min = args::float(arguments, 0).unwrap_or_default();
     let max = args::float(arguments, 1).unwrap_or_default();
     for (number, name, value) in [(1, "min", min), (2, "max", max)] {
@@ -258,7 +266,11 @@ fn get_float(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
 
 /// `getBytes(int $length): string`: whole draws, little-endian, the last
 /// one cut to fit.
-fn get_bytes(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn get_bytes(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let length = args::int(arguments, 0).unwrap_or_default();
     if length < 1 {
         return Err(NativeError::value_error(
@@ -281,7 +293,7 @@ fn get_bytes(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
 /// `getBytesFromString(string $string, int $length): string`
 fn get_bytes_from_string(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let source = args::bytes(arguments, 0);
@@ -348,7 +360,7 @@ fn pick_bytes(engine: &mut Engine, source: &[u8], result: &mut [u8]) -> Result<(
 /// `shuffleArray(array $array): array`, a list.
 fn shuffle_array(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let array = args::array(arguments, 0).expect("argument preparation checked for an array");
@@ -358,7 +370,7 @@ fn shuffle_array(
 /// `shuffleBytes(string $bytes): string`
 fn shuffle_bytes(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let mut bytes = args::bytes(arguments, 0).to_vec();
@@ -371,7 +383,7 @@ fn shuffle_bytes(
 /// `pickArrayKeys(array $array, int $num): array`, even for one key.
 fn pick_array_keys(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let array = args::array(arguments, 0).expect("argument preparation checked for an array");

@@ -12,6 +12,7 @@
 //! [`ClassEntry`] declares members, [`MethodEntry`] describes call preparation,
 //! and [`ClassHooks`] groups optional object operations inherited by subclasses.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_value::{Object, PhpString, Value};
@@ -31,12 +32,12 @@ pub type PrepareMethod =
 
 /// A method that finishes without waiting. `this` is `None` when the method
 /// is static.
-pub type SyncMethod = fn(&mut dyn Context, Option<&Rc<Object>>, &[Value]) -> NativeResult;
+pub type SyncMethod = fn(&mut dyn Context, Option<&Shared<Object>>, &[Value]) -> NativeResult;
 
 /// Try an already typed positional call, for example `new ReflectionClass(Foo::class)`.
 /// Return `None` without changing the receiver or running PHP to use the ordinary
 /// handler. Only accept shapes for which the method's preparation is unnecessary.
-pub type ReadyMethod = fn(&mut dyn Context, &Rc<Object>, &[Value]) -> Option<NativeResult>;
+pub type ReadyMethod = fn(&mut dyn Context, &Shared<Object>, &[Value]) -> Option<NativeResult>;
 
 /// Which attribute a call without arguments makes an instance of, and the
 /// number of its class: `$attribute->newInstance()`. The VM binds the
@@ -44,7 +45,7 @@ pub type ReadyMethod = fn(&mut dyn Context, &Rc<Object>, &[Value]) -> Option<Nat
 /// Return `None`, with nothing changed, to use the ordinary handler: for a
 /// class the autoloader has yet to load, or an attribute PHP refuses.
 pub type AttributeMethod =
-    fn(&mut dyn Context, &Rc<Object>) -> Option<(u32, Rc<crate::reflection::AttributeInfo>)>;
+    fn(&mut dyn Context, &Shared<Object>) -> Option<(u32, Rc<crate::reflection::AttributeInfo>)>;
 
 /// An optional no-context handler for a public method with plain positional arguments.
 /// A declined call leaves state untouched and is handled by the usual method.
@@ -54,7 +55,7 @@ pub type DirectMethod = fn(&Object, &[Option<Value>]) -> Option<Value>;
 pub trait MethodEnv {
     fn native(&mut self) -> &mut dyn crate::NativeEnv;
     fn can_allocate(&self, class: &str) -> bool;
-    fn allocate(&mut self, class: &str) -> Option<Rc<Object>>;
+    fn allocate(&mut self, class: &str) -> Option<Shared<Object>>;
     /// A new reflector with its properties' values (see [`ReflectorKind`]).
     ///
     /// [`ReflectorKind`]: crate::reflection::ReflectorKind
@@ -62,7 +63,7 @@ pub trait MethodEnv {
         &mut self,
         kind: crate::reflection::ReflectorKind,
         names: &[Value],
-    ) -> Option<Rc<Object>>;
+    ) -> Option<Shared<Object>>;
     /// A function reflected before in this request.
     fn reflected_function(
         &self,
@@ -106,13 +107,13 @@ pub trait MethodEnv {
 /// Arguments are positional, but the handler must check their types before
 /// use. Decline before any observable change when normal binding is needed.
 pub type QuietMethod =
-    fn(&mut dyn MethodEnv, Option<&Rc<Object>>, &str, &[Option<Value>]) -> Option<Value>;
+    fn(&mut dyn MethodEnv, Option<&Shared<Object>>, &str, &[Option<Value>]) -> Option<Value>;
 
 /// A method that may wait, for I/O or for a PHP callback. See
 /// [`crate::AsyncFn`] for why it must never block instead.
 pub type AsyncMethod = for<'a> fn(
     &'a mut dyn Context,
-    Option<Rc<Object>>,
+    Option<Shared<Object>>,
     Vec<Value>,
 ) -> LocalFuture<'a, NativeResult>;
 
@@ -125,7 +126,7 @@ pub struct WindowMethod {
 /// An async method that forwards names from its variadic arguments into a PHP call.
 pub type AsyncNamedMethod = for<'a> fn(
     &'a mut dyn Context,
-    Option<Rc<Object>>,
+    Option<Shared<Object>>,
     Vec<Value>,
     &'a [(usize, PhpString)],
 ) -> LocalFuture<'a, NativeResult>;

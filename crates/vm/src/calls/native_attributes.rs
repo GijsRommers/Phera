@@ -17,6 +17,7 @@
 //! parameters take as they are. Whatever PHP converts, evaluates, loads or
 //! refuses goes through the method's async handler, with nothing changed.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{ClassKind, Reg, Visibility};
@@ -196,7 +197,7 @@ impl Vm {
 
     /// Pushes the constructor's frame, as a prepared call with the same
     /// arguments does (`Vm::enter_prepared_call`).
-    fn enter_constructor(&mut self, function: FunctionIndex, object: Rc<Object>, bound: Bound) {
+    fn enter_constructor(&mut self, function: FunctionIndex, object: Shared<Object>, bound: Bound) {
         let facts = self.code.facts(function);
         let parameters = usize::from(facts.parameters);
         let start = self.registers.len();

@@ -1,7 +1,7 @@
 //! `parent::$name::set($value)` either enters the parent's function or
 //! addresses the receiver's backing property through PHP's raw fallback.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Visibility;
 use phera_extension_api::{NativeError, NativeResult};
@@ -146,7 +146,7 @@ impl Vm {
                 let mut path = crate::inline_stack::InlineStack::new();
                 path.push(crate::path_update::PathKey::Property(key));
                 self.write_detached_place(
-                    Value::Object(Rc::clone(&object)),
+                    Value::Object(Shared::clone(&object)),
                     &path,
                     value.clone(),
                     crate::access_mode::Mutation::Assign,

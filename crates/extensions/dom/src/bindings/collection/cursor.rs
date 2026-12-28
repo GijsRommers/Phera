@@ -4,8 +4,8 @@
 //! foreach ($root->childNodes as $child) echo $child->nodeName;
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
-use std::rc::Rc;
 
 use super::{Collection, Location, Selection, This, collection, receiver};
 use crate::tree::{Kind, NodeId};
@@ -116,7 +116,7 @@ impl NativeIterator for Cursor {
 
 pub(super) fn iterator(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     let collection = collection(&object)?;
     Ok(Box::new(Cursor {

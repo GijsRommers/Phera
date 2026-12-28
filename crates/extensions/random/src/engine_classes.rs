@@ -8,7 +8,7 @@
 //! (new Random\Engine\Secure())->generate();
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, ClassKind, Context, MethodEntry, NativeClone, NativeError,
@@ -42,7 +42,7 @@ const CRYPTO_SAFE_ENGINE: ClassEntry = ClassEntry {
 /// `generate(): string`, shared by every engine.
 const GENERATE: MethodEntry = MethodEntry::public("generate", &[], generate);
 
-fn generate(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn generate(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_engine(this, |engine| {
         let (value, size) = engine.generate()?;
         Ok(Value::from(&value.to_le_bytes()[..size]))
@@ -52,7 +52,7 @@ fn generate(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nati
 /// Runs `run` on the engine inside `this`. A `Secure` engine has no
 /// constructor, so its state is made on first use.
 pub fn with_engine(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     run: impl FnOnce(&mut Engine) -> NativeResult,
 ) -> NativeResult {
     let object = this.expect("engine methods are instance methods");
@@ -67,7 +67,7 @@ pub fn with_engine(
     run(engine)
 }
 
-fn store(this: Option<&Rc<Object>>, engine: Engine) -> NativeResult {
+fn store(this: Option<&Shared<Object>>, engine: Engine) -> NativeResult {
     let object = this.expect("constructors are instance methods");
     *object.native.borrow_mut() = Some(Box::new(engine));
     Ok(Value::Null)
@@ -104,7 +104,7 @@ const MT19937: ClassEntry = ClassEntry {
 /// seed is random. Only the low 32 bits of the seed count.
 fn mt19937_construct(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let mode = args::int(arguments, 1).unwrap_or_default();
@@ -147,7 +147,7 @@ const PCG_ONESEQ_128_XSL_RR_64: ClassEntry = ClassEntry {
 /// random when null.
 fn pcg_construct(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let seed = match arguments.first() {
@@ -180,7 +180,11 @@ fn pcg_construct(
 }
 
 /// `jump(int $advance): void`
-fn pcg_jump(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn pcg_jump(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let advance = args::int(arguments, 0).unwrap_or_default();
     if advance < 0 {
         return Err(NativeError::value_error(
@@ -222,7 +226,7 @@ const XOSHIRO_256_STAR_STAR: ClassEntry = ClassEntry {
 /// zero, an int, or random when null.
 fn xoshiro_construct(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     if let Some(Value::Int(seed)) = arguments.first() {
@@ -258,16 +262,20 @@ fn xoshiro_construct(
 }
 
 /// `jump(): void`, 2^128 draws ahead.
-fn xoshiro_jump(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn xoshiro_jump(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_xoshiro(this, XOSHIRO_JUMP)
 }
 
 /// `jumpLong(): void`, 2^192 draws ahead.
-fn xoshiro_jump_long(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn xoshiro_jump_long(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     with_xoshiro(this, XOSHIRO_LONG_JUMP)
 }
 
-fn with_xoshiro(this: Option<&Rc<Object>>, polynomial: [u64; 4]) -> NativeResult {
+fn with_xoshiro(this: Option<&Shared<Object>>, polynomial: [u64; 4]) -> NativeResult {
     with_engine(this, |engine| {
         if let Engine::Xoshiro(state) = engine {
             engines::xoshiro_jump(state, polynomial);

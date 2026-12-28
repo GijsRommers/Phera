@@ -15,7 +15,7 @@
 //! The run ends before the first instruction that is not one of these, or
 //! that could warn. When it ends at once, nothing has been done.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{Instruction, Reg, UNRESERVED_ARRAY_CAPACITY};
 use phera_value::{ArrayKey, DistinctEntries, KeyRef, PhpArray, Value};
@@ -166,10 +166,12 @@ pub(super) fn unpack<const FIXED: bool>(
     let Some(Value::Array(source)) = slots.stored(source) else {
         return false;
     };
-    let source = Rc::clone(source);
-    slots
-        .array_mut(target)
-        .is_some_and(|array| array.separate().unpack(&source).is_ok())
+    let source = Shared::clone(source);
+    slots.array_mut(target).is_some_and(|array| {
+        phera_value::PhpArray::separate(array)
+            .unpack(&source)
+            .is_ok()
+    })
 }
 
 /// A literal such as `['id' => $id, 'active' => true]` reuses the same
@@ -261,7 +263,14 @@ fn extend<const FIXED: bool>(
     at: usize,
 ) -> usize {
     let next = match &mut held {
-        Value::Array(array) => fill(register, array.separate(), constants, code, &mut slots, at),
+        Value::Array(array) => fill(
+            register,
+            phera_value::PhpArray::separate(array),
+            constants,
+            code,
+            &mut slots,
+            at,
+        ),
         _ => at,
     };
     if let Some(slot) = slots.slot_mut(register) {
@@ -328,7 +337,7 @@ fn push<const FIXED: bool>(
     // An array that is full would refuse the value, and with it gone.
     match slots.array_mut(target) {
         Some(array) if array.next_free_index() != Some(i64::MAX) => {
-            array.separate().push(value).is_ok()
+            phera_value::PhpArray::separate(array).push(value).is_ok()
         }
         _ => {
             if moves && let Some(slot) = slots.slot_mut(source) {
@@ -364,7 +373,7 @@ fn set<const FIXED: bool>(
     let (Some(value), Some(array)) = (value, slots.array_mut(target)) else {
         return false;
     };
-    let replaced = array.separate().insert(key, value);
+    let replaced = phera_value::PhpArray::separate(array).insert(key, value);
     drop(replaced);
     true
 }

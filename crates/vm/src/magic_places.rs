@@ -3,8 +3,8 @@
 
 use phera_bytecode::{FetchMode, Reg, Step};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, Object, Value};
-use std::rc::Rc;
 
 use crate::access_mode::{Creation, Missing, Mutation};
 use crate::classes::property_hooks::HookRead;
@@ -30,10 +30,10 @@ pub(crate) enum UpdateTarget {
         keys: Box<InlineStack<PathKey>>,
     },
     Property {
-        object: Rc<Object>,
+        object: Shared<Object>,
         key: ArrayKey,
     },
-    Dimension(Rc<Object>, Value),
+    Dimension(Shared<Object>, Value),
 }
 
 struct IndirectPath {
@@ -43,10 +43,10 @@ struct IndirectPath {
 
 pub(crate) enum PathReadStep {
     Complete(ReadPlace),
-    Lazy(Rc<Object>),
+    Lazy(Shared<Object>),
     Getter {
         function: FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         indirect: Option<String>,
     },
 }
@@ -214,7 +214,7 @@ impl Vm {
                     path.next -= 1;
                     return Ok(PathReadStep::Lazy(effective));
                 }
-                if !Rc::ptr_eq(object, &effective) {
+                if !Shared::ptr_eq(object, &effective) {
                     value = Value::Object(effective);
                     if update {
                         path.indirect = Some(Box::new(IndirectPath {
@@ -389,7 +389,7 @@ impl Vm {
         &mut self,
         path: &mut PathRead,
         value: Value,
-        indirect: Option<(Rc<Object>, String)>,
+        indirect: Option<(Shared<Object>, String)>,
     ) -> Result<(), NativeError> {
         path.value = if let Some((object, name)) = indirect {
             if !value.is_reference() && !value.is_object() {

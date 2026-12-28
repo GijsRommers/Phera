@@ -2,8 +2,8 @@
 
 use phera_db_drivers::drivers::mysql::values::Cells;
 use phera_db_drivers::drivers::mysql::{Malformed, StoredRows};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, args};
-use std::rc::Rc;
 
 use super::{State, Status, binding, handle};
 use crate::result;
@@ -24,7 +24,7 @@ pub const NEXT: usize = 12;
 
 pub fn execute<const OP: usize>(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     arguments: &[Value],
     call: &str,
 ) -> NativeResult {

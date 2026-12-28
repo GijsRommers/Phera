@@ -6,7 +6,8 @@
 //! preg_match('/\d+/', 'ab 12 cd 34', $m, 0, -2);  // 1, $m = ['34']
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use crate::errors::Error;
 use crate::flags::{self, CaptureFlags, Order};
@@ -124,7 +125,7 @@ fn run(
 struct MatchArguments<'a> {
     pattern: &'a Value,
     subject: StrRef<'a>,
-    captures: Option<&'a Rc<RefCell<Value>>>,
+    captures: Option<&'a Shared<RefCell<Value>>>,
     flags: i64,
     offset: i64,
 }

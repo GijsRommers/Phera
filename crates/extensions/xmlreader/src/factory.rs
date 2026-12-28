@@ -5,8 +5,8 @@
 //! $reader->read();
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::path::Path;
-use std::rc::Rc;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value, WorkingDirectory, args,
@@ -18,7 +18,7 @@ pub const CLASS: &str = "XMLReader";
 
 pub fn xml(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(string(context, this, args, "XML", true))
@@ -26,7 +26,7 @@ pub fn xml(
 
 pub fn from_string(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(string(context, None, args, "fromString", false))
@@ -34,7 +34,7 @@ pub fn from_string(
 
 async fn string(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     method: &str,
     legacy: bool,
@@ -59,7 +59,7 @@ async fn string(
 
 pub fn open(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(uri(context, this, args, "open", true))
@@ -67,7 +67,7 @@ pub fn open(
 
 pub fn from_uri(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(uri(context, None, args, "fromUri", false))
@@ -75,7 +75,7 @@ pub fn from_uri(
 
 async fn uri(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     method: &str,
     legacy: bool,
@@ -129,7 +129,7 @@ async fn uri(
 
 pub fn from_stream(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -180,7 +180,7 @@ struct Initialization<'a> {
 
 async fn install(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     input: state::Input,
     configuration: Initialization<'_>,
 ) -> NativeResult {

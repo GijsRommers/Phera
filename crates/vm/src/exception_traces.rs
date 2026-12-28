@@ -1,6 +1,6 @@
 //! `debug_backtrace()` and `$exception->getTrace()` read the same heap frames.
 
-use std::rc::Rc;
+use phera_value::Shared;
 use std::sync::LazyLock;
 
 use phera_value::{ArrayKey, DistinctEntries, InternedStr, PhpArray, Value};
@@ -97,14 +97,14 @@ impl Vm {
             if arguments && !redact {
                 entry.insert(Field::Args.key(), native.arguments);
             }
-            let _ = trace.push(Value::Array(Rc::new(entry)));
+            let _ = trace.push(Value::Array(Shared::new(entry)));
         }
         let mut trace = self.capture_trace(trace, false, arguments && !redact, 0);
         if arguments && redact {
             let empty = Value::from(PhpArray::new());
             for (_, frame) in trace.iter_mut() {
                 if let Value::Array(frame) = frame {
-                    Rc::make_mut(frame).insert(Field::Args.key(), empty.clone());
+                    Shared::make_mut(frame).insert(Field::Args.key(), empty.clone());
                 }
             }
         }
@@ -520,12 +520,12 @@ fn add_function(entry: &mut impl FrameFields, callee: FrameView<'_>, objects: bo
 fn add_class(
     entry: &mut impl FrameFields,
     class: Value,
-    object: Option<&Rc<phera_value::Object>>,
+    object: Option<&Shared<phera_value::Object>>,
     objects: bool,
 ) {
     entry.put(Field::Class, class);
     if objects && let Some(object) = object {
-        entry.put(Field::Object, Value::Object(Rc::clone(object)));
+        entry.put(Field::Object, Value::Object(Shared::clone(object)));
     }
     entry.put(Field::Type, call_operator(object.is_some()));
 }
@@ -543,7 +543,7 @@ pub(crate) fn add_trace_function(
     entry: &mut impl FrameFields,
     function: &str,
     scope: Option<&str>,
-    object: Option<&Rc<phera_value::Object>>,
+    object: Option<&Shared<phera_value::Object>>,
     objects: bool,
 ) {
     let (name, class) = if function.starts_with("{closure:") {
@@ -566,7 +566,7 @@ fn append_native(
     name: &str,
     location: Option<(&str, usize)>,
     arguments: Option<Value>,
-    object: Option<&Rc<phera_value::Object>>,
+    object: Option<&Shared<phera_value::Object>>,
 ) {
     let mut entry = Fields::default();
     if let Some((file, line)) = location {

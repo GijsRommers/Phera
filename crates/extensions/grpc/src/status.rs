@@ -4,7 +4,7 @@
 //! throw new StatusException(Status::NOT_FOUND, 'no user 42', ['retry-after' => '5']);
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, MethodEntry, NativeError,
@@ -146,12 +146,12 @@ pub fn register(registry: &mut Registry) {
     });
 }
 
-fn nothing(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn nothing(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Null)
 }
 
 /// `Status::name(5)` is `"NOT_FOUND"`; an unknown code gives `"UNKNOWN"`.
-fn name(_: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn name(_: &mut dyn Context, _: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let code = args::int(arguments, 0).unwrap_or(-1);
     let name = usize::try_from(code)
         .ok()
@@ -161,7 +161,11 @@ fn name(_: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> Nat
 }
 
 /// The message of the exception is the gRPC message, its code the status.
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn construct(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let Some(object) = this else {
         return Ok(Value::Null);
     };
@@ -189,20 +193,20 @@ fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
     Ok(Value::Null)
 }
 
-fn status_code(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn status_code(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(this
         .and_then(|object| object.get(&Object::protected_key("code")))
         .filter(|code| matches!(code, Value::Int(_)))
         .unwrap_or(Value::Int(i64::from(UNKNOWN))))
 }
 
-fn grpc_message(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn grpc_message(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(this
         .and_then(|object| object.get(&ArrayKey::str("grpcMessage")))
         .unwrap_or_else(|| Value::interned(b"")))
 }
 
-fn metadata(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn metadata(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(this
         .and_then(|object| object.get(&ArrayKey::str("metadata")))
         .unwrap_or_else(|| Value::from(PhpArray::new())))

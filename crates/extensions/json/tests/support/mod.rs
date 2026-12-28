@@ -1,6 +1,7 @@
 //! Shared differential harness and setup-dependent encoder cases.
 use phera_ext_json::Json;
 use phera_extension_api::testing::{TestContext, call, oracle};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Extension, PhpArray, Registry, Value};
 /// Deterministic xorshift samples cover flags, IEEE bit patterns and mutations.
 pub fn random(seed: &mut u64) -> u64 {
@@ -85,11 +86,11 @@ pub fn extra_cases(matrix: &mut Matrix) {
             self
         }
     }
-    let object = Rc::new(Object::new(1, Rc::new(Class)));
+    let object = Shared::new(Object::new(1, Rc::new(Class)));
     object.set(ArrayKey::str("a"), Value::Int(1));
     object.set(Object::protected_key("hidden"), Value::Int(2));
     object.set(Object::private_key("Sample", "secret"), Value::Int(3));
-    let reference = Rc::new(RefCell::new(Value::Null));
+    let reference = Shared::new(RefCell::new(Value::Null));
     let cyclic = list(vec![Value::Reference(reference.clone())]);
     *reference.borrow_mut() = cyclic.clone();
     for flags in [0, 16, 128, 512, 4194304, 4194816] {

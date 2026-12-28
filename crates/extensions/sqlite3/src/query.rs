@@ -5,6 +5,7 @@
 
 use crate::diagnostics::session;
 use crate::statement::State;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, PhpArray, Value, args};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use std::rc::Rc;
 
 async fn run(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     single: bool,
     unused: bool,
@@ -74,7 +75,7 @@ async fn run(
 
 pub fn query<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     let unused = context.result_is_unused();
@@ -82,7 +83,7 @@ pub fn query<'a>(
 }
 pub fn single<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     let unused = context.result_is_unused();

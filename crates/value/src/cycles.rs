@@ -9,12 +9,12 @@
 //!
 //! Reference counting frees a value when its count reaches zero, which
 //! never happens inside a cycle. PHP's collector finds such cycles by "trial
-//! deletion", and so does this module, on the `Rc` counts:
+//! deletion", and so does this module, on the `Shared` counts:
 //!
 //! 1. Starting from every live object, it walks what each object, array and
 //!    PHP reference holds, and counts for each of them how many of its
 //!    owners it met on the way (its internal count).
-//! 2. A value whose `Rc` count is larger than its internal count is held
+//! 2. A value whose `Shared` count is larger than its internal count is held
 //!    from outside the walked graph: by a variable, a register, a static, a
 //!    native handle. It is alive, and so is everything it holds.
 //! 3. Whatever is not reached from such a value is garbage: it is only held
@@ -33,10 +33,10 @@
 //! So a cycle that passes through native state is not found; it is freed at
 //! the end of the request.
 
+use crate::Shared;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::rc::Rc;
 
 use crate::array::PhpArray;
 use crate::object::Object;
@@ -49,21 +49,21 @@ use weak_edges::{Dependencies, WeakEdge};
 #[derive(Default)]
 pub struct Garbage {
     /// Objects held only by garbage, by id.
-    pub objects: Vec<Rc<Object>>,
+    pub objects: Vec<Shared<Object>>,
     /// Arrays held only by garbage.
-    pub arrays: Vec<Rc<PhpArray>>,
+    pub arrays: Vec<Shared<PhpArray>>,
     /// PHP references held only by garbage.
-    pub references: Vec<Rc<RefCell<Value>>>,
+    pub references: Vec<Shared<RefCell<Value>>>,
     /// Attachments on reachable keys whose maps are garbage.
-    pub inactive_attachments: Vec<(Rc<Object>, usize)>,
+    pub inactive_attachments: Vec<(Shared<Object>, usize)>,
 }
 
 /// One value that can own others.
 #[derive(Clone)]
 enum Node {
-    Object(Rc<Object>),
-    Array(Rc<PhpArray>),
-    Reference(Rc<RefCell<Value>>),
+    Object(Shared<Object>),
+    Array(Shared<PhpArray>),
+    Reference(Shared<RefCell<Value>>),
 }
 
 impl Node {
@@ -79,17 +79,17 @@ impl Node {
     /// Identity: the address of the shared allocation.
     fn key(&self) -> usize {
         match self {
-            Node::Object(object) => Rc::as_ptr(object) as *const () as usize,
-            Node::Array(array) => Rc::as_ptr(array) as *const () as usize,
-            Node::Reference(cell) => Rc::as_ptr(cell) as *const () as usize,
+            Node::Object(object) => Shared::as_ptr(object) as *const () as usize,
+            Node::Array(array) => Shared::as_ptr(array) as *const () as usize,
+            Node::Reference(cell) => Shared::as_ptr(cell) as *const () as usize,
         }
     }
 
     fn strong_count(&self) -> usize {
         match self {
-            Node::Object(object) => Rc::strong_count(object),
-            Node::Array(array) => Rc::strong_count(array),
-            Node::Reference(cell) => Rc::strong_count(cell),
+            Node::Object(object) => Shared::strong_count(object),
+            Node::Array(array) => Shared::strong_count(array),
+            Node::Reference(cell) => Shared::strong_count(cell),
         }
     }
 
@@ -130,9 +130,9 @@ impl Node {
 /// The identity of a value that can own others, without a handle on it.
 fn key_of(value: &Value) -> Option<usize> {
     match value {
-        Value::Object(object) => Some(Rc::as_ptr(object) as *const () as usize),
-        Value::Array(array) => Some(Rc::as_ptr(array) as *const () as usize),
-        Value::Reference(cell) => Some(Rc::as_ptr(cell) as *const () as usize),
+        Value::Object(object) => Some(Shared::as_ptr(object) as *const () as usize),
+        Value::Array(array) => Some(Shared::as_ptr(array) as *const () as usize),
+        Value::Reference(cell) => Some(Shared::as_ptr(cell) as *const () as usize),
         _ => None,
     }
 }
@@ -217,7 +217,7 @@ impl Walk {
 /// each object without keeping another handle on it (upgrading the weak
 /// handles of a list of live objects one by one, for example), since every
 /// handle outside the walk counts as an owner.
-pub fn find_garbage(objects: impl IntoIterator<Item = Rc<Object>>) -> Garbage {
+pub fn find_garbage(objects: impl IntoIterator<Item = Shared<Object>>) -> Garbage {
     let mut walk = Walk::default();
     // An object that holds no array, object or reference cannot be part of
     // a cycle: it stays out of the walk, which keeps a large heap of plain
@@ -331,8 +331,8 @@ fn is_leaf(object: &Object) -> bool {
 fn held_leaves(
     garbage: &Garbage,
     known: &HashMap<usize, usize, BuildHasherDefault<AddressHasher>>,
-) -> Vec<Rc<Object>> {
-    let mut held: HashMap<usize, (Rc<Object>, usize), BuildHasherDefault<AddressHasher>> =
+) -> Vec<Shared<Object>> {
+    let mut held: HashMap<usize, (Shared<Object>, usize), BuildHasherDefault<AddressHasher>> =
         HashMap::default();
     let mut tally = |value: &Value| {
         if let Value::Object(object) = value
@@ -340,7 +340,7 @@ fn held_leaves(
             && is_leaf(object)
         {
             let entry = held
-                .entry(Rc::as_ptr(object) as *const () as usize)
+                .entry(Shared::as_ptr(object) as *const () as usize)
                 .or_insert_with(|| (object.clone(), 0));
             entry.1 += 1;
         }
@@ -365,7 +365,7 @@ fn held_leaves(
         }
     }
     held.into_values()
-        .filter(|(object, owners)| Rc::strong_count(object) == owners + 1)
+        .filter(|(object, owners)| Shared::strong_count(object) == owners + 1)
         .map(|(object, _)| object)
         .collect()
 }
@@ -391,8 +391,8 @@ mod tests {
         }
     }
 
-    fn object(id: u32) -> Rc<Object> {
-        Rc::new(Object::new(id, Rc::new(Node)))
+    fn object(id: u32) -> crate::Shared<Object> {
+        crate::Shared::new(Object::new(id, Rc::new(Node)))
     }
 
     #[test]
@@ -404,7 +404,7 @@ mod tests {
         drop((a, b));
         let garbage = find_garbage(all.iter().cloned());
         assert_eq!(garbage.objects.len(), 0, "the list itself holds them");
-        let weak: Vec<_> = all.iter().map(Rc::downgrade).collect();
+        let weak: Vec<_> = all.iter().map(crate::Shared::downgrade).collect();
         drop(all);
         let garbage = find_garbage(weak.iter().filter_map(|object| object.upgrade()));
         assert_eq!(garbage.objects.len(), 2);
@@ -415,7 +415,7 @@ mod tests {
         let (a, b) = (object(1), object(2));
         a.set(ArrayKey::str("other"), Value::Object(b.clone()));
         b.set(ArrayKey::str("other"), Value::Object(a.clone()));
-        let weak = [Rc::downgrade(&a), Rc::downgrade(&b)];
+        let weak = [crate::Shared::downgrade(&a), crate::Shared::downgrade(&b)];
         drop(b);
         let garbage = find_garbage(weak.iter().filter_map(|object| object.upgrade()));
         assert!(garbage.objects.is_empty());
@@ -427,8 +427,11 @@ mod tests {
         let a = object(1);
         let mut list = PhpArray::new();
         let _ = list.push(Value::Object(a.clone()));
-        a.set(ArrayKey::str("list"), Value::Array(Rc::new(list)));
-        let weak = Rc::downgrade(&a);
+        a.set(
+            ArrayKey::str("list"),
+            Value::Array(crate::Shared::new(list)),
+        );
+        let weak = crate::Shared::downgrade(&a);
         drop(a);
         let garbage = find_garbage(weak.upgrade());
         assert_eq!(garbage.objects.len(), 1);

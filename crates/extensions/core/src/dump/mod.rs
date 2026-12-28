@@ -9,9 +9,8 @@ mod print_r;
 mod var_dump;
 mod var_export;
 mod walker;
+use phera_extension_api::value::Shared;
 use walker::walk;
-
-use std::rc::Rc;
 
 use phera_extension_api::value::Object;
 use phera_extension_api::{ArrayKey, Context, PhpArray, PropertyPurpose, Registry, Value};
@@ -24,8 +23,8 @@ pub(crate) fn register(registry: &mut Registry) {
 
 /// An array or object whose entries are being printed.
 pub(crate) enum Container {
-    Array(Rc<PhpArray>),
-    Object(Rc<Object>),
+    Array(Shared<PhpArray>),
+    Object(Shared<Object>),
 }
 
 impl Container {
@@ -34,8 +33,8 @@ impl Container {
     /// noticed. Two containers alive at the same time never share an address.
     fn identity(&self) -> usize {
         match self {
-            Container::Array(array) => Rc::as_ptr(array) as usize,
-            Container::Object(object) => Rc::as_ptr(object) as usize,
+            Container::Array(array) => Shared::as_ptr(array) as usize,
+            Container::Object(object) => Shared::as_ptr(object) as usize,
         }
     }
 }

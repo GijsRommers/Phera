@@ -1,6 +1,7 @@
 //! Prepared statements retain their PDO connection: `$stmt = $pdo->prepare('SELECT :id')`.
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use phera_extension_api::value::to_bool;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -148,7 +149,7 @@ impl Iterator for NextRow<'_> {
 
 impl ExactSizeIterator for NextRow<'_> {}
 
-pub fn state(this: Option<&Rc<Object>>) -> Result<Rc<RefCell<Statement>>, NativeError> {
+pub fn state(this: Option<&Shared<Object>>) -> Result<Rc<RefCell<Statement>>, NativeError> {
     let object = this.ok_or_else(|| NativeError::error("PDOStatement object is missing"))?;
     object
         .native
@@ -161,7 +162,7 @@ pub fn state(this: Option<&Rc<Object>>) -> Result<Rc<RefCell<Statement>>, Native
 
 pub fn prepare<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -175,7 +176,7 @@ pub fn prepare<'a>(
 
 pub fn query<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -188,7 +189,7 @@ pub fn query<'a>(
     })
 }
 
-async fn initialize(context: &mut dyn Context, object: &Rc<Object>) -> Result<(), NativeError> {
+async fn initialize(context: &mut dyn Context, object: &Shared<Object>) -> Result<(), NativeError> {
     let connection = state(Some(object))?.borrow().connection.clone();
     let class = connection.attributes.borrow().statement_class.clone();
     class.initialize(context, object.clone()).await
@@ -196,7 +197,7 @@ async fn initialize(context: &mut dyn Context, object: &Rc<Object>) -> Result<()
 
 async fn create(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
     query: bool,
 ) -> NativeResult {
@@ -355,7 +356,7 @@ fn publish(
 
 pub fn prepare_now(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     create_now(context, this, arguments, false)
@@ -363,7 +364,7 @@ pub fn prepare_now(
 
 pub fn query_now(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     create_now(context, this, arguments, true)
@@ -372,7 +373,7 @@ pub fn query_now(
 /// `prepare($sql)` and `query($sql)` for SQLite, if they can finish at once.
 fn create_now(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
     query: bool,
 ) -> Option<NativeResult> {
@@ -421,7 +422,7 @@ fn create_now(
 
 pub fn bind_value(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     bind(context, this, arguments, BIND_VALUE)
@@ -429,7 +430,7 @@ pub fn bind_value(
 
 pub fn bind_param(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     bind(context, this, arguments, BIND_PARAM)
@@ -441,7 +442,7 @@ const BIND_PARAM: &str = "PDOStatement::bindParam";
 /// Only an object has to wait, for its `__toString()`.
 pub fn bind_value_now(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let bound = requested(arguments, BIND_VALUE).and_then(|(key, mut binding)| {
@@ -455,7 +456,7 @@ pub fn bind_value_now(
 
 fn bind<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     method: &'static str,
 ) -> LocalFuture<'a, NativeResult> {
@@ -480,7 +481,7 @@ fn requested(arguments: &[Value], method: &str) -> Result<(Key, Binding), Native
 
 fn insert(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
     key: Key,
     binding: Binding,
@@ -609,15 +610,19 @@ pub fn set_mode_directly(this: &Object, arguments: &[Option<Value>]) -> Option<V
     Some(Value::Bool(true))
 }
 
-pub fn row_count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn row_count(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Int(state(this)?.borrow().rows.affected as i64))
 }
 
-pub fn column_count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn column_count(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     Ok(Value::Int(state(this)?.borrow().rows.columns.len() as i64))
 }
 
-pub fn close(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn close(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let state = state(this)?;
     let mut statement = state.borrow_mut();
     statement.forget_error();
@@ -625,17 +630,17 @@ pub fn close(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nat
     Ok(Value::Bool(true))
 }
 
-pub fn error_code(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn error_code(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(state(this)?.borrow().error.code())
 }
 
-pub fn error_info(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn error_info(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     state(this)?.borrow().error.info()
 }
 
 pub fn unsupported_method(
     _: &mut dyn Context,
-    _: Option<&Rc<Object>>,
+    _: Option<&Shared<Object>>,
     _: &[Value],
 ) -> NativeResult {
     Err(unsupported("This PDOStatement operation"))

@@ -4,7 +4,7 @@
 //! var_dump((array) simplexml_load_string('<r id="1"><label>text</label></r>'));
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use indexmap::IndexMap;
 use phera_ext_dom::document::Document;
@@ -205,7 +205,7 @@ pub fn debug(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeRe
     )?))
 }
 
-pub fn clone(source: &Rc<Object>, destination: &Object) -> Result<(), NativeError> {
+pub fn clone(source: &Shared<Object>, destination: &Object) -> Result<(), NativeError> {
     let state = data(source)?;
     let mut selection = state.selection.clone();
     let copied = selection.anchor.document(|doc| Document {

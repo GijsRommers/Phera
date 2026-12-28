@@ -1,6 +1,6 @@
 //! PDO objects and retained statements borrow the same exclusive pool lease.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 use std::time::Duration;
 
 use phera_extension_api::{ArrayKey, Object, PhpArray, Value};
@@ -17,7 +17,7 @@ fn options(enabled: bool) -> PhpArray {
     options
 }
 
-async fn identity(harness: &mut Harness, pdo: &Rc<Object>, driver: &str) -> Value {
+async fn identity(harness: &mut Harness, pdo: &Shared<Object>, driver: &str) -> Value {
     let sql = if driver == "pgsql" {
         "SELECT pg_backend_pid()"
     } else {

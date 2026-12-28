@@ -2,10 +2,10 @@
 //! `$r->subscribe(["news"], function ($r, $channel, $message) { $r->unsubscribe(["news"]); });`
 use crate::connection::{Session, exception, string};
 use crate::pool::PubSubSocket;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, NativeResult, Object, PhpArray, Value};
 use redis::{PushKind, Value as Reply};
 use std::collections::HashSet;
-use std::rc::Rc;
 use std::time::Duration;
 
 pub struct Subscription {
@@ -16,7 +16,7 @@ pub struct Subscription {
 pub async fn subscribe(
     name: &str,
     c: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     s: &Session,
     a: &[Value],
 ) -> NativeResult {

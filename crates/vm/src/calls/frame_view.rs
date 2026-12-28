@@ -10,6 +10,7 @@
 //! it answers which function runs, at which line, with which arguments,
 //! and in which class context.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{CompiledUnit, Function, Reg};
@@ -115,12 +116,12 @@ impl<'a> FrameView<'a> {
     }
 
     /// `$this` of a method or closure frame.
-    pub(crate) fn this(&self) -> Option<&'a Rc<phera_value::Object>> {
+    pub(crate) fn this(&self) -> Option<&'a Shared<phera_value::Object>> {
         self.context().this()
     }
 
     /// The closure object a closure frame runs.
-    pub(crate) fn closure(&self) -> Option<&'a Rc<phera_value::Object>> {
+    pub(crate) fn closure(&self) -> Option<&'a Shared<phera_value::Object>> {
         self.context().closure()
     }
 
@@ -188,7 +189,7 @@ impl<'a> FrameView<'a> {
     /// The arguments that a variadic parameter collected, as they came: PHP
     /// keeps them when the variable is changed or unset. `None` when there
     /// were none.
-    pub(crate) fn collected(&self) -> Option<&'a Rc<phera_value::PhpArray>> {
+    pub(crate) fn collected(&self) -> Option<&'a Shared<phera_value::PhpArray>> {
         if !self.is_variadic() {
             return None;
         }
@@ -318,7 +319,7 @@ impl<'a> FrameView<'a> {
 
 /// Whether `array` is a list that can stand for a new array of its elements:
 /// none is a reference, and `current()` starts at the first.
-fn is_plain_list(array: &Rc<phera_value::PhpArray>) -> bool {
+fn is_plain_list(array: &Shared<phera_value::PhpArray>) -> bool {
     array.key() == Some(phera_value::ArrayKey::Int(0))
         && array.list_slots().is_some_and(|(_, elements)| {
             !elements

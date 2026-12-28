@@ -10,9 +10,9 @@ pub use callbacks::Harness;
 pub use corpus::{patterns, subjects};
 pub use edges::cases as edge_cases;
 use phera_extension_api::testing::oracle;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, NativeError, PhpArray, Value};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 pub fn list(values: impl IntoIterator<Item = Value>) -> Value {
     Value::from(
@@ -24,7 +24,7 @@ pub fn list(values: impl IntoIterator<Item = Value>) -> Value {
     )
 }
 pub fn reference() -> Value {
-    Value::Reference(Rc::new(RefCell::new(Value::from("untouched"))))
+    Value::Reference(Shared::new(RefCell::new(Value::from("untouched"))))
 }
 
 pub struct Matrix {

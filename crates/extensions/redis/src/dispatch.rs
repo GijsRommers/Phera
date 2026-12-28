@@ -4,6 +4,7 @@ use crate::commands::{Command, Plan};
 use crate::connection::{Session, exception, existing_session, number, session};
 use crate::options::ReplyOptions;
 use crate::resp::{RespValue, WireCmd, can_decode_direct};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
 use std::rc::Rc;
 
@@ -18,7 +19,7 @@ const RESET_WIRE: &[u8] = b"*1\r\n$5\r\nRESET\r\n";
 pub fn ready_pipeline_command(
     command: Command,
     _context: &mut dyn Context,
-    receiver: &Rc<Object>,
+    receiver: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let session = existing_session(receiver)?;
@@ -40,7 +41,7 @@ pub fn ready_pipeline_command(
 pub fn dispatch_control<'a>(
     name: &'static str,
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -178,7 +179,7 @@ pub fn dispatch_control<'a>(
 pub fn dispatch_command<'a>(
     command: Command,
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     let Some(object) = this else {
@@ -286,7 +287,7 @@ pub fn dispatch_command<'a>(
 
 fn finish_plan<'a>(
     context: &'a mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     session: Rc<Session>,
     plan: Plan,
     options: ReplyOptions,
@@ -316,7 +317,7 @@ fn finish_plan<'a>(
 #[inline(never)]
 fn send_plan<'a>(
     context: &'a mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     session: Rc<Session>,
     plan: Plan,
     options: ReplyOptions,
@@ -354,7 +355,7 @@ fn send_plan<'a>(
 pub fn dispatch_local(
     name: &'static str,
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     a: &[Value],
 ) -> NativeResult {
     let object = this.ok_or_else(|| exception("Redis object is missing"))?;

@@ -2,6 +2,7 @@
 
 use phera_bytecode::{Reg, TypeMask};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ObjectIds, Value};
 
 use crate::Vm;
@@ -37,7 +38,7 @@ impl Vm {
         one == other
             || matches!(
                 (self.raw_local(one), self.raw_local(other)),
-                (Value::Reference(one), Value::Reference(other)) if std::rc::Rc::ptr_eq(&one, &other)
+                (Value::Reference(one), Value::Reference(other)) if Shared::ptr_eq(&one, &other)
             )
     }
 
@@ -551,7 +552,7 @@ impl Registers {
     pub(super) fn array_mut_at(
         &mut self,
         index: usize,
-    ) -> Option<&mut std::rc::Rc<phera_value::PhpArray>> {
+    ) -> Option<&mut Shared<phera_value::PhpArray>> {
         storage::array_mut(self.slots.get_mut(index)?)
     }
 
@@ -561,7 +562,7 @@ impl Registers {
     pub(super) fn update_array<R>(
         &mut self,
         index: usize,
-        update: impl FnOnce(&mut std::rc::Rc<phera_value::PhpArray>) -> R,
+        update: impl FnOnce(&mut Shared<phera_value::PhpArray>) -> R,
     ) -> Option<R> {
         if let Some(Some(Value::Reference(cell))) = self.stored_at(index) {
             let mut value = cell.try_borrow_mut().ok()?;
@@ -748,7 +749,7 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
     pub(crate) fn array_mut(
         &mut self,
         register: Reg,
-    ) -> Option<&mut std::rc::Rc<phera_value::PhpArray>> {
+    ) -> Option<&mut Shared<phera_value::PhpArray>> {
         storage::array_mut(self.slots.get_mut(Self::index(register))?)
     }
 
@@ -935,10 +936,10 @@ mod tests {
 
         let mut regs = Registers::new();
         regs.grow_to(5);
-        let array = Rc::new(PhpArray::from_values([Value::Int(7)], 1));
+        let array = phera_value::Shared::new(PhpArray::from_values([Value::Int(7)], 1));
         regs.put(1, Value::Array(array.clone()));
         *regs.slot_mut_at(2).unwrap() = Some(Value::Int(9));
-        let reference = Rc::new(std::cell::RefCell::new(Value::Int(9)));
+        let reference = phera_value::Shared::new(std::cell::RefCell::new(Value::Int(9)));
         regs.put(3, Value::Reference(reference.clone()));
         let _held = reference.borrow_mut();
         let masks = [TypeMask::ARRAY, TypeMask::INT];
@@ -950,9 +951,9 @@ mod tests {
                 SiteArgument::Value(Reg(second)),
             ];
             assert!(!regs.copy_site_window(1, 6, &args, Some(masks[0]), &masks));
-            assert_eq!(Rc::strong_count(&array), 3);
+            assert_eq!(phera_value::Shared::strong_count(&array), 3);
             regs.truncate(5);
-            assert_eq!(Rc::strong_count(&array), 2);
+            assert_eq!(phera_value::Shared::strong_count(&array), 2);
         }
         regs.grow_to(9);
         let args = [
@@ -961,12 +962,12 @@ mod tests {
             SiteArgument::Local(Reg(0)),
         ];
         assert!(regs.copy_site_window(1, 6, &args, Some(masks[0]), &masks));
-        assert_eq!(Rc::strong_count(&array), 4);
+        assert_eq!(phera_value::Shared::strong_count(&array), 4);
         assert_eq!(regs.take(7), Value::Int(9));
         regs.release_returned(5, 6);
-        assert_eq!(Rc::strong_count(&array), 2);
+        assert_eq!(phera_value::Shared::strong_count(&array), 2);
         assert_eq!(regs.take(2), Value::Int(9));
-        assert_eq!(Rc::strong_count(&reference), 2);
+        assert_eq!(phera_value::Shared::strong_count(&reference), 2);
     }
 
     #[test]
@@ -977,8 +978,8 @@ mod tests {
         use phera_value::PhpArray;
 
         let ids = ObjectIds::default();
-        let array = Rc::new(PhpArray::from_values([Value::Int(7)], 1));
-        let reference = Rc::new(std::cell::RefCell::new(Value::Int(3)));
+        let array = phera_value::Shared::new(PhpArray::from_values([Value::Int(7)], 1));
+        let reference = phera_value::Shared::new(std::cell::RefCell::new(Value::Int(3)));
         let mut regs = Registers::new();
         regs.grow_to(9);
         regs.put(0, Value::Int(1));
@@ -999,9 +1000,9 @@ mod tests {
         assert!(!leave(Some(0), 0, TypeMask::INT));
         assert!(!leave(None, 0, TypeMask::ARRAY));
         assert!(!leave(Some(0), 1, ANY_KIND));
-        assert_eq!(Rc::strong_count(&array), 3);
+        assert_eq!(phera_value::Shared::strong_count(&array), 3);
         assert!(leave(Some(0), 0, TypeMask::ARRAY));
-        assert_eq!(Rc::strong_count(&array), 3);
+        assert_eq!(phera_value::Shared::strong_count(&array), 3);
         // The receiver's register went with the window.
         assert_eq!(regs.len(), 2);
         assert!(regs.slots[2..].iter().all(Option::is_none));
@@ -1014,7 +1015,7 @@ mod tests {
         regs.grow_to(4);
         regs.put(0, Value::Int(i64::MAX));
         regs.put(1, Value::Null);
-        let reference = Rc::new(std::cell::RefCell::new(Value::Int(3)));
+        let reference = phera_value::Shared::new(std::cell::RefCell::new(Value::Int(3)));
         regs.put(2, Value::Reference(reference.clone()));
         let _borrow = reference.borrow_mut();
         assert!(regs.plain_value(0));

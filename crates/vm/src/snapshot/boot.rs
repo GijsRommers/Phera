@@ -14,6 +14,7 @@
 //! the end of the script without the call tells the runtime that this
 //! application does not snapshot.
 
+use phera_value::WeakValue;
 use std::cell::{Cell, RefCell};
 use std::pin::pin;
 use std::rc::{Rc, Weak};
@@ -60,7 +61,7 @@ pub(crate) struct RecycledTables {
 pub(crate) struct CodeRecycle {
     plan: Option<Rc<phera_value::RecyclePlan>>,
     pub(super) graph: Option<GraphSlot>,
-    pub(super) arrays: Vec<Weak<phera_value::PhpArray>>,
+    pub(super) arrays: Vec<WeakValue<phera_value::PhpArray>>,
     pool: Weak<RefCell<Vec<RecycledTables>>>,
     units_len: usize,
     functions_len: usize,
@@ -498,7 +499,10 @@ mod tests {
         let Some(Value::Object(head)) = list.values().next() else {
             panic!()
         };
-        assert_ne!(Rc::as_ptr(head), third.classes.objects[0].as_ptr());
+        assert_ne!(
+            phera_value::Shared::as_ptr(head),
+            third.classes.objects[0].as_ptr()
+        );
         let weak = third.classes.objects[0].clone();
         assert_eq!(third.resume().await, 0);
         assert_eq!(third.output, b"2");
@@ -521,7 +525,7 @@ mod tests {
     }
 
     fn pointers(vm: &Vm) -> Vec<*const phera_value::Object> {
-        vm.classes.objects.iter().map(Weak::as_ptr).collect()
+        vm.classes.objects.iter().map(WeakValue::as_ptr).collect()
     }
 
     fn holds_graph(snapshot: &Snapshot) -> bool {
@@ -632,6 +636,6 @@ mod tests {
             panic!()
         };
         let next = snapshot.fork().unwrap();
-        assert!(!pointers(&next).contains(&Rc::as_ptr(row)));
+        assert!(!pointers(&next).contains(&phera_value::Shared::as_ptr(row)));
     }
 }

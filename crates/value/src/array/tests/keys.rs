@@ -1,6 +1,7 @@
 //! `$a[$key]` normalises the key: `$a["5"]` and `$a[5]` are the same entry.
 
 use super::{k, ks};
+use crate::Shared;
 use crate::array::{ArrayKey, KeyRef, PhpArray};
 use crate::error::CollectDiagnostics;
 use crate::intern::InternedStr;
@@ -39,7 +40,7 @@ fn key_normalisation() {
     assert_eq!(ArrayKey::from_value(&Value::Null).unwrap(), ks(""));
     assert_eq!(ArrayKey::from_value(&Value::Float(5.0)).unwrap(), k(5));
     assert_eq!(ArrayKey::from_value(&Value::Float(-5.9)).unwrap(), k(-5));
-    let arr = Value::Array(Rc::new(PhpArray::new()));
+    let arr = Value::Array(Shared::new(PhpArray::new()));
     assert_eq!(
         ArrayKey::from_value(&arr).unwrap_err().message,
         "Cannot access offset of type array on array"
@@ -47,7 +48,7 @@ fn key_normalisation() {
     let class: Rc<dyn ClassHandle> = Rc::new(DummyClass {
         name: "stdClass".into(),
     });
-    let obj = Value::Object(Rc::new(Object::new(1, class)));
+    let obj = Value::Object(Shared::new(Object::new(1, class)));
     assert_eq!(
         ArrayKey::from_value(&obj).unwrap_err().message,
         "Cannot access offset of type stdClass on array"

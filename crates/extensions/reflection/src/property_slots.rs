@@ -21,6 +21,7 @@
 //! Every other case answers `None`, and the method runs as before, with
 //! PHP's errors, conversions, hooks and lazy initialization.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{MemberInfo, SlotAccess};
@@ -37,7 +38,7 @@ fn with_slot<R>(reflection: &Object, run: impl FnOnce(&SlotAccess) -> Option<R>)
 
 /// The object a call is about: its first argument, when it is one that is
 /// not lazy.
-fn target(arguments: &[Option<Value>]) -> Option<&Rc<Object>> {
+fn target(arguments: &[Option<Value>]) -> Option<&Shared<Object>> {
     match arguments.first()? {
         Some(Value::Object(object)) if object.lazy().is_none() => Some(object),
         _ => None,

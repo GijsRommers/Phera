@@ -1,5 +1,6 @@
 //! `spl_autoload_register($loader, prepend: true)` inserts a callable at the front of this request's list.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{NativeError, NativeResult, Param, ParamType};
@@ -198,12 +199,12 @@ fn same_loader(left: &RegisteredLoader, right: &Callee, original: &Value) -> boo
         _ => None,
     };
     match (closure(&left.display), closure(original)) {
-        (Some(left), Some(right)) => return Rc::ptr_eq(&left, &right),
+        (Some(left), Some(right)) => return Shared::ptr_eq(&left, &right),
         (Some(_), _) | (_, Some(_)) => return false,
         _ => {}
     }
     match (&left.callee.target, &right.target) {
-        (CallTarget::Closure(left), CallTarget::Closure(right)) => Rc::ptr_eq(left, right),
+        (CallTarget::Closure(left), CallTarget::Closure(right)) => Shared::ptr_eq(left, right),
         (
             CallTarget::Method {
                 method: left,
@@ -218,7 +219,7 @@ fn same_loader(left: &RegisteredLoader, right: &Callee, original: &Value) -> boo
                 && Rc::ptr_eq(&lc.called, &rc.called)
                 && match (&lc.receiver, &rc.receiver) {
                     (None, None) => true,
-                    (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+                    (Some(left), Some(right)) => Shared::ptr_eq(left, right),
                     _ => false,
                 }
         }

@@ -21,7 +21,7 @@
 //! the body of `$scale` above is one operation, which reads `$factor` where
 //! the closure keeps it.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{CallbackArguments, Instruction, Reg, Visibility};
 use phera_value::{Object, Value};
@@ -73,7 +73,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         callee: Reg,
-        object: Rc<Object>,
+        object: Shared<Object>,
     ) -> Step {
         let Ok(native) = object.native.try_borrow() else {
             return self.prepare_callable::<GUARDED>(position, callee);
@@ -147,7 +147,7 @@ impl Machine<'_> {
     fn call_wrapped<const GUARDED: bool>(
         &mut self,
         (position, callee): (Position, Reg),
-        object: Rc<Object>,
+        object: Shared<Object>,
         entry: Option<(ClosureEntry, Option<MethodCall>)>,
     ) -> Step {
         let code = self.code.instructions(position.frame.function);
@@ -294,7 +294,7 @@ impl Machine<'_> {
 const LEAF_ARGUMENTS: usize = 3;
 
 /// The `$this` of a call of a method, or its called class without one.
-pub(crate) type MethodCall = (Option<Rc<Object>>, Option<ClassIndex>);
+pub(crate) type MethodCall = (Option<Shared<Object>>, Option<ClassIndex>);
 
 /// The `__invoke` written in PHP that a call of `object` runs.
 pub(crate) fn invoke_method(classes: &ClassTable, object: &Object) -> Option<FunctionIndex> {

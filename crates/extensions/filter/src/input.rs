@@ -1,6 +1,6 @@
 //! `filter_input(INPUT_GET, 'count')` reads the original request values.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param,
@@ -21,11 +21,11 @@ use crate::{
 // in the usual way, so an assignment to $_GET cannot replace the input data.
 #[derive(Clone, Default)]
 struct Inputs {
-    post: Option<Rc<PhpArray>>,
-    get: Option<Rc<PhpArray>>,
-    cookie: Option<Rc<PhpArray>>,
-    env: Option<Rc<PhpArray>>,
-    server: Option<Rc<PhpArray>>,
+    post: Option<Shared<PhpArray>>,
+    get: Option<Shared<PhpArray>>,
+    cookie: Option<Shared<PhpArray>>,
+    env: Option<Shared<PhpArray>>,
+    server: Option<Shared<PhpArray>>,
     server_mode: ServerMode,
 }
 
@@ -51,11 +51,11 @@ impl ServerMode {
     }
 }
 
-pub fn capture_environment(state: &mut RequestState, env: &Rc<PhpArray>) {
+pub fn capture_environment(state: &mut RequestState, env: &Shared<PhpArray>) {
     state.get_or_default::<Inputs>().env = nonempty(env);
 }
 
-pub fn capture_server(state: &mut RequestState, server: &Rc<PhpArray>) {
+pub fn capture_server(state: &mut RequestState, server: &Shared<PhpArray>) {
     let inputs = state.get_or_default::<Inputs>();
     inputs.server = nonempty(server);
     inputs.server_mode = ServerMode::Cli;
@@ -63,10 +63,10 @@ pub fn capture_server(state: &mut RequestState, server: &Rc<PhpArray>) {
 
 pub fn capture_http_inputs(
     state: &mut RequestState,
-    get: &Rc<PhpArray>,
-    post: &Rc<PhpArray>,
-    cookie: &Rc<PhpArray>,
-    server: &Rc<PhpArray>,
+    get: &Shared<PhpArray>,
+    post: &Shared<PhpArray>,
+    cookie: &Shared<PhpArray>,
+    server: &Shared<PhpArray>,
 ) {
     let inputs = state.get_or_default::<Inputs>();
     inputs.get = nonempty(get);
@@ -76,7 +76,7 @@ pub fn capture_http_inputs(
     inputs.server_mode = ServerMode::Http;
 }
 
-fn nonempty(value: &Rc<PhpArray>) -> Option<Rc<PhpArray>> {
+fn nonempty(value: &Shared<PhpArray>) -> Option<Shared<PhpArray>> {
     (!value.is_empty()).then(|| value.clone())
 }
 
@@ -116,7 +116,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 struct Source<'a> {
-    values: Option<&'a Rc<PhpArray>>,
+    values: Option<&'a Shared<PhpArray>>,
     server: Option<ServerMode>,
 }
 
@@ -128,7 +128,7 @@ impl Source<'_> {
         self.values?.get(key)
     }
 
-    fn array(self) -> Option<Rc<PhpArray>> {
+    fn array(self) -> Option<Shared<PhpArray>> {
         let values = self.values?;
         let Some(mode) = self.server else {
             return Some(values.clone());
@@ -139,7 +139,7 @@ impl Source<'_> {
                 .filter(|(key, _)| mode.exposes(key))
                 .map(|(key, value)| (key, value.clone())),
         );
-        (!filtered.is_empty()).then(|| Rc::new(filtered))
+        (!filtered.is_empty()).then(|| Shared::new(filtered))
     }
 }
 

@@ -36,6 +36,7 @@ mod turn;
 mod websocket;
 mod worker_code_cache;
 
+use phera_value::Shared;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -123,7 +124,7 @@ pub struct WebWorker {
     /// The worker's number, for its log lines.
     index: usize,
     native: Rc<NativeTables>,
-    environment: Rc<PhpArray>,
+    environment: Shared<PhpArray>,
     server_storage: Rc<std::cell::Cell<http::ServerStorage>>,
     snapshots: Rc<snapshots::WorkerSnapshots>,
     realpaths: phera_ext_streams::RealpathCache,
@@ -467,7 +468,7 @@ impl Runtime {
         };
         vm.set_args(arguments);
         phera_ext_standard::set_cli_arguments(vm.state_mut(), arguments);
-        let server = Rc::new(environment::cli_server(
+        let server = Shared::new(environment::cli_server(
             php_array(self.environment.iter()),
             path,
             arguments,
@@ -869,8 +870,8 @@ impl Runtime {
         vm.output
     }
 
-    fn inherited_environment(&self) -> Rc<PhpArray> {
-        Rc::new(php_array(self.environment.iter()))
+    fn inherited_environment(&self) -> Shared<PhpArray> {
+        Shared::new(php_array(self.environment.iter()))
     }
 
     /// A request VM that runs its script from the top.
@@ -880,7 +881,7 @@ impl Runtime {
         vm
     }
 
-    fn new_vm(&self, native: &NativeTables, sapi: Sapi, environment: Rc<PhpArray>) -> Vm {
+    fn new_vm(&self, native: &NativeTables, sapi: Sapi, environment: Shared<PhpArray>) -> Vm {
         let mut vm = Vm::with_native_tables(native);
         if let Some(native_registry) = &self.native_registry {
             let target = match sapi {

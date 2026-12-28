@@ -6,7 +6,7 @@
 //! // $result === ['a' => ['1', '2'], 'b_c' => 'é']
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray, Registry, Value,
@@ -124,7 +124,7 @@ fn insert(root: &mut PhpArray, path: Vec<Option<ArrayKey>>, value: Value) {
         };
     }
     while let Some((mut parent, key)) = parents.pop() {
-        store(&mut parent, key, Value::Array(Rc::new(current)));
+        store(&mut parent, key, Value::Array(Shared::new(current)));
         current = parent;
     }
     *root = current;

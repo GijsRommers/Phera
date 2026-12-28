@@ -1,9 +1,7 @@
 //! After `$file = null`, the last owner of a user handle queues `stream_close()`.
 
-use std::{
-    collections::BTreeMap,
-    rc::{Rc, Weak},
-};
+use phera_extension_api::value::{Shared, WeakValue};
+use std::{collections::BTreeMap, rc::Rc};
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Registry, Value,
@@ -35,7 +33,7 @@ enum Handle {
 }
 
 #[derive(Default)]
-struct OpenHandles(BTreeMap<i64, (Weak<Resource>, Handle)>);
+struct OpenHandles(BTreeMap<i64, (WeakValue<Resource>, Handle)>);
 
 pub(crate) fn register(registry: &mut Registry) {
     registry.register_resource_release("stream", close_released);
@@ -73,7 +71,7 @@ fn make<T: 'static>(context: &mut dyn Context, value: Rc<T>, handle: Handle) -> 
             .state()
             .get_or_default::<OpenHandles>()
             .0
-            .insert(resource.id, (Rc::downgrade(resource), handle));
+            .insert(resource.id, (Shared::downgrade(resource), handle));
         context.register_resource_finalizer("user streams", finish);
     }
     resource
@@ -123,7 +121,7 @@ async fn close_handle(
     context: &mut dyn Context,
     id: i64,
     handle: Handle,
-    resource: Option<Rc<Resource>>,
+    resource: Option<Shared<Resource>>,
 ) -> Result<(), NativeError> {
     match handle {
         Handle::File(value) => {
@@ -133,7 +131,7 @@ async fn close_handle(
                     retire(&resource);
                     result
                 } else {
-                    let resource = Rc::new(Resource::new(
+                    let resource = Shared::new(Resource::new(
                         id,
                         "stream",
                         Some(Box::new(UserHandle::new(value.clone(), None))),

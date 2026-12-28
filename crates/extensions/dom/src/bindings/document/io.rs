@@ -5,8 +5,8 @@
 //! $document->save('output.xml');
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value, WorkingDirectory, args,
@@ -84,7 +84,7 @@ struct ParseInput<'a> {
 
 fn install(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     bytes: &[u8],
     input: ParseInput<'_>,
 ) -> NativeResult {
@@ -162,7 +162,7 @@ fn parse(
 
 pub(super) fn load_file<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     load_from_file(context, this, args, Format::Xml, "DOMDocument::load")
@@ -170,7 +170,7 @@ pub(super) fn load_file<'a>(
 
 pub(super) fn load_html_file<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     load_from_file(
@@ -184,7 +184,7 @@ pub(super) fn load_html_file<'a>(
 
 fn load_from_file<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     format: Format,
     function: &'static str,
@@ -257,7 +257,7 @@ pub(in crate::bindings) fn save_html(
 
 fn serialized(
     this: This<'_>,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     flags: i64,
     format: Format,
 ) -> Result<Vec<u8>, NativeError> {
@@ -282,7 +282,7 @@ fn serialized(
 
 pub(in crate::bindings) fn save_file<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     save_to_file(context, this, args, Format::Xml, "DOMDocument::save")
@@ -290,7 +290,7 @@ pub(in crate::bindings) fn save_file<'a>(
 
 pub(in crate::bindings) fn save_html_file<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     save_to_file(
@@ -304,7 +304,7 @@ pub(in crate::bindings) fn save_html_file<'a>(
 
 fn save_to_file<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     format: Format,
     function: &'static str,

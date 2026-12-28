@@ -8,8 +8,10 @@
 mod cursor;
 mod offsets;
 
+use phera_extension_api::value::Shared;
+use phera_extension_api::value::WeakValue;
 use std::collections::HashSet;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, ClassKind, ConstantValue as C, Context, MethodEntry as M, NativeClone,
@@ -36,7 +38,7 @@ pub(super) fn wrap(context: &mut dyn Context, root: Location) -> NativeResult {
         .borrow()
         .class_lists
         .get(&root.id)
-        .and_then(Weak::upgrade)
+        .and_then(WeakValue::upgrade)
     {
         return Ok(Value::Object(object));
     }
@@ -44,7 +46,7 @@ pub(super) fn wrap(context: &mut dyn Context, root: Location) -> NativeResult {
     if let Value::Object(object) = &value {
         let pin = {
             let mut state = root.shared.borrow_mut();
-            state.class_lists.insert(root.id, Rc::downgrade(object));
+            state.class_lists.insert(root.id, Shared::downgrade(object));
             state.pin(root.id)
         };
         *object.native.borrow_mut() = Some(Box::new(Tokens { root, _pin: pin }));

@@ -1,6 +1,6 @@
 //! `(new PhpToken(T_STRING, "name"))->is([T_STRING, "other"])` returns true.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ConstantValue, Context, MethodEntry, NativeError, NativeResult, Object,
@@ -45,7 +45,7 @@ pub(crate) fn register(registry: &mut Registry) {
     });
 }
 
-fn tokenize(context: &mut dyn Context, _: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn tokenize(context: &mut dyn Context, _: Option<&Shared<Object>>, args: &[Value]) -> NativeResult {
     let class = context.called_class().unwrap_or(CLASS).to_owned();
     context.ensure_instantiable(&class)?;
     stream::tokenize(
@@ -79,7 +79,7 @@ fn properties(id: i64, text: Value, line: i64, pos: i64) -> PhpArray {
     properties
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn construct(_: &mut dyn Context, this: Option<&Shared<Object>>, args: &[Value]) -> NativeResult {
     let this = receiver(this)?;
     let values = properties(
         args::int(args, 0).ok_or_else(|| NativeError::error("Missing PhpToken ID"))?,
@@ -112,11 +112,11 @@ fn id(this: &Object) -> Result<i64, NativeError> {
     }
 }
 
-fn to_string(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn to_string(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     property(receiver(this)?, "text").map(|value| value.deref().clone())
 }
 
-fn get_token_name(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn get_token_name(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let id = id(receiver(this)?)?;
     Ok(if id < 256 {
         Value::from(&[id as u8][..])
@@ -125,11 +125,11 @@ fn get_token_name(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -
     })
 }
 
-fn is_ignorable(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn is_ignorable(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Bool(token::ignorable(id(receiver(this)?)?)))
 }
 
-fn is(_: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn is(_: &mut dyn Context, this: Option<&Shared<Object>>, args: &[Value]) -> NativeResult {
     let this = receiver(this)?;
     let kind = args::value(args, 0).deref();
     if let Value::Array(kinds) = &*kind {
@@ -174,7 +174,7 @@ fn matches_kind(this: &Object, kind: &Value, array_entry: bool) -> Result<bool, 
     }
 }
 
-fn receiver(this: Option<&Rc<Object>>) -> Result<&Object, NativeError> {
-    this.map(Rc::as_ref)
+fn receiver(this: Option<&Shared<Object>>) -> Result<&Object, NativeError> {
+    this.map(Shared::as_ref)
         .ok_or_else(|| NativeError::error("Missing PhpToken receiver"))
 }

@@ -2,7 +2,7 @@
 //! `$_POST` and `$_COOKIE`. The rules are those of `php_register_variable_ex`
 //! in php-src's `main/php_variables.c`.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, NativeResult, Param, ParamType, PhpArray, Value, args,
@@ -262,7 +262,7 @@ fn descend<'a>(array: &'a mut PhpArray, key: Option<&[u8]>) -> Option<&'a mut Ph
         array.insert(key.clone(), Value::from(PhpArray::new()));
     }
     match array.get_mut(&key) {
-        Some(Value::Array(inner)) => Some(Rc::make_mut(inner)),
+        Some(Value::Array(inner)) => Some(Shared::make_mut(inner)),
         _ => None,
     }
 }

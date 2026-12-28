@@ -17,6 +17,7 @@
 //! (`crate::callables`). A closure has its own, shorter way
 //! (`calls::closure_calls`).
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{CallbackArguments, ClassKind, Instruction, Reg, Visibility};
@@ -42,12 +43,12 @@ pub(crate) enum Found {
     Function(FunctionIndex),
     Method {
         function: FunctionIndex,
-        this: Option<Rc<Object>>,
+        this: Option<Shared<Object>>,
         /// The called class of a static method.
         called: Option<ClassIndex>,
     },
     /// A closure whose window keeps the closure object.
-    Closure(Rc<Object>),
+    Closure(Shared<Object>),
     Native(NativeId),
     General(Callee),
 }
@@ -229,7 +230,7 @@ impl Machine<'_> {
         matches!(entry.handler, NativeFn::Sync(_) | NativeFn::Lean(_)).then_some(Found::Native(id))
     }
 
-    fn find_callable_object(&self, object: &Rc<Object>) -> Option<Found> {
+    fn find_callable_object(&self, object: &Shared<Object>) -> Option<Found> {
         let class = object.class.as_any().downcast_ref::<Class>()?;
         if class.origin == ClassOrigin::Closure {
             let native = object.native.try_borrow().ok()?;
@@ -438,7 +439,7 @@ impl Machine<'_> {
         position: Position,
         class: &Class,
         name: &str,
-        object: Option<&Rc<Object>>,
+        object: Option<&Shared<Object>>,
     ) -> Option<Found> {
         let caller = self.caller_scope(position).map(Rc::as_ref);
         find_public_method(class, name, object, caller)
@@ -465,7 +466,7 @@ pub(crate) fn find_object_method(
 fn find_public_method(
     class: &Class,
     name: &str,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     caller: Option<&Class>,
 ) -> Option<Found> {
     if class.kind == ClassKind::Trait || name.contains(':') {
@@ -486,7 +487,7 @@ fn is_closure(object: &Object) -> bool {
 
 /// `method` of `class`, called on `object` or without one, when any caller
 /// may call it so and it is written in PHP.
-fn public_method(class: &Class, method: &Method, object: Option<&Rc<Object>>) -> Option<Found> {
+fn public_method(class: &Class, method: &Method, object: Option<&Shared<Object>>) -> Option<Found> {
     let MethodBody::User(function) = method.body else {
         return None;
     };

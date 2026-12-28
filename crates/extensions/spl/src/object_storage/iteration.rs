@@ -4,7 +4,7 @@
 //! foreach ($storage as $index => $object) echo $storage->getInfo();
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeIterator, NativeResult, Object, Value, args,
@@ -47,7 +47,7 @@ fn current_key(object: &Object) -> NativeResult {
 
 pub(super) fn create(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         object,
@@ -56,7 +56,7 @@ pub(super) fn create(
 }
 
 struct Cursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     started: bool,
 }
 
@@ -168,7 +168,7 @@ pub(super) fn get_hash(_: &mut dyn Context, _: This<'_>, args: &[Value]) -> Nati
     )))
 }
 
-pub(super) fn clone_storage(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+pub(super) fn clone_storage(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     let entries = read(original, |state| state.entries.clone())?;
     crate::store(
         copy,
@@ -240,7 +240,7 @@ fn bulk_handles(
                     if dest
                         .entries
                         .iter()
-                        .any(|entry| may_release(entry) || Rc::strong_count(&entry.object) == 1)
+                        .any(|entry| may_release(entry) || Shared::strong_count(&entry.object) == 1)
                     {
                         return None;
                     }
@@ -256,7 +256,7 @@ fn bulk_handles(
 
 fn bulk<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     operation: Bulk,
 ) -> LocalFuture<'a, NativeResult> {
@@ -290,7 +290,7 @@ fn bulk<'a>(
                             break;
                         }
                         detach(object, &key, false)?;
-                        if Rc::ptr_eq(object, other) || matches!(key, super::Key::Handle(_)) {
+                        if Shared::ptr_eq(object, other) || matches!(key, super::Key::Handle(_)) {
                             break;
                         }
                     }
@@ -316,7 +316,7 @@ fn bulk<'a>(
 
 pub(super) fn add_all(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     bulk(context, this, args, Bulk::Add)
@@ -324,7 +324,7 @@ pub(super) fn add_all(
 
 pub(super) fn remove_all(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     bulk(context, this, args, Bulk::Remove)
@@ -332,7 +332,7 @@ pub(super) fn remove_all(
 
 pub(super) fn remove_all_except(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     bulk(context, this, args, Bulk::Keep)

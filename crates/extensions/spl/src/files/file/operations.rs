@@ -6,15 +6,15 @@
 //! ```
 
 use phera_ext_streams::native;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
-use std::rc::Rc;
 
 use super::{change, get, lines, stream_call};
 use crate::{This, receiver};
 
 fn operation<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     name: &'static str,
 ) -> LocalFuture<'a, NativeResult> {
@@ -26,7 +26,7 @@ fn operation<'a>(
 
 pub(super) fn tell(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operation(context, this, arguments, "ftell")
@@ -34,7 +34,7 @@ pub(super) fn tell(
 
 pub(super) fn flush(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operation(context, this, arguments, "fflush")
@@ -42,7 +42,7 @@ pub(super) fn flush(
 
 pub(super) fn stat(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operation(context, this, arguments, "fstat")
@@ -50,7 +50,7 @@ pub(super) fn stat(
 
 pub(super) fn lock(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operation(context, this, arguments, "flock")
@@ -58,7 +58,7 @@ pub(super) fn lock(
 
 pub(super) fn passthru(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     operation(context, this, arguments, "fpassthru")
@@ -66,7 +66,7 @@ pub(super) fn passthru(
 
 pub(super) fn seek(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -81,7 +81,7 @@ pub(super) fn seek(
 
 pub(super) fn character(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -108,7 +108,7 @@ pub(super) fn character(
 
 pub(super) fn read(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -128,7 +128,7 @@ pub(super) fn read(
 
 pub(super) fn write(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -148,7 +148,7 @@ pub(super) fn write(
 
 pub(super) fn truncate(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -180,7 +180,7 @@ pub(super) fn truncate(
 
 pub(super) fn scan(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

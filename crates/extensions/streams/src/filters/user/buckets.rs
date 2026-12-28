@@ -1,6 +1,7 @@
 //! A user filter takes a mutable `StreamBucket` from its input brigade.
 
-use std::{cell::RefCell, collections::VecDeque, rc::Weak};
+use phera_extension_api::value::{Shared, WeakValue};
+use std::{cell::RefCell, collections::VecDeque};
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, FunctionEntry, NativeError,
@@ -29,7 +30,7 @@ struct Bucket {
 }
 
 #[derive(Default)]
-struct BucketLink(RefCell<Weak<Resource>>);
+struct BucketLink(RefCell<WeakValue<Resource>>);
 
 pub(super) fn brigade(context: &mut dyn Context, input: Vec<u8>) -> Value {
     let size = input.len();
@@ -138,7 +139,7 @@ fn make_bucket(context: &mut dyn Context, data: PhpString) -> NativeResult {
 fn brigade_argument<'a>(
     arguments: &'a [Value],
     function: &str,
-) -> Result<&'a std::rc::Rc<Resource>, NativeError> {
+) -> Result<&'a Shared<Resource>, NativeError> {
     argument_resource(args::value(arguments, 0), function, "#1 ($brigade)")
 }
 
@@ -227,6 +228,6 @@ fn insert(arguments: &[Value], function: &str, prepend: bool) -> NativeResult {
         Ok::<_, std::io::Error>(())
     })?
     .map_err(|error| NativeError::error(error.to_string()))?;
-    *link.0.borrow_mut() = std::rc::Rc::downgrade(target);
+    *link.0.borrow_mut() = Shared::downgrade(target);
     Ok(Value::Null)
 }

@@ -10,10 +10,8 @@ mod cursor;
 mod entries;
 mod references;
 
-use std::{
-    collections::HashMap,
-    rc::{Rc, Weak},
-};
+use phera_extension_api::value::{Shared, WeakValue};
+use std::collections::HashMap;
 
 use phera_extension_api::value::WeakObject;
 use phera_extension_api::{
@@ -28,7 +26,7 @@ use crate::{This, make, read_state, receiver, store, update_state};
 /// (which stay the same while it waits for its destructor; see
 /// `WeakObject`): `WeakReference::create()` twice gives the same reference.
 #[derive(Default)]
-struct References(HashMap<(u32, usize), Weak<Object>>);
+struct References(HashMap<(u32, usize), WeakValue<Object>>);
 
 fn construct(_: &mut dyn Context, _: This<'_>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
@@ -45,7 +43,7 @@ fn create(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> Native
         .get_or_default::<References>()
         .0
         .get(&key)
-        .and_then(Weak::upgrade)
+        .and_then(WeakValue::upgrade)
     {
         return Ok(Value::Object(existing));
     }
@@ -54,7 +52,7 @@ fn create(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> Native
         .state()
         .get_or_default::<References>()
         .0
-        .insert(key, Rc::downgrade(&reference));
+        .insert(key, Shared::downgrade(&reference));
     Ok(Value::Object(reference))
 }
 
@@ -84,7 +82,7 @@ fn reference_view(
 
 type Map = entries::Entries;
 
-fn key(offset: Value, append: bool) -> Result<Rc<Object>, NativeError> {
+fn key(offset: Value, append: bool) -> Result<Shared<Object>, NativeError> {
     match &*offset.deref() {
         Value::Object(object) => Ok(object.clone()),
         Value::Null if append => Err(NativeError::error("Cannot append to WeakMap")),
@@ -228,7 +226,7 @@ fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult
     native_count(context, receiver(this)?).map(Value::Int)
 }
 
-fn clone_map(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+fn clone_map(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     let owner = copy.identity();
     store(
         copy,
@@ -385,7 +383,7 @@ fn fork_references(
         else {
             continue;
         };
-        copies.insert((*id, identity), Rc::downgrade(&fork.object(&reference)));
+        copies.insert((*id, identity), Shared::downgrade(&fork.object(&reference)));
     }
     Some(Box::new(References(copies)))
 }

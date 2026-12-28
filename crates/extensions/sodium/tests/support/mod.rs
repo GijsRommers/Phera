@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::fmt::Write;
-use std::rc::Rc;
 
 use phera_ext_sodium::Sodium;
 use phera_extension_api::{
@@ -40,7 +39,8 @@ impl Matrix {
             .collect::<Vec<_>>();
         let reference = is_ref.then(|| {
             params[0] = "$ref".to_owned();
-            let reference = Rc::new(RefCell::new(arguments[0].clone()));
+            let reference =
+                phera_extension_api::value::Shared::new(RefCell::new(arguments[0].clone()));
             arguments[0] = Value::Reference(reference.clone());
             reference
         });

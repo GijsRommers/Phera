@@ -1,6 +1,7 @@
 //! PHP global instructions instruction handlers, separate from dispatch.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_bytecode::{NameId, Reg, StaticId, Target};
 use phera_extension_api::NativeError;
@@ -117,7 +118,7 @@ impl Vm {
         variable: StaticId,
         source: Reg,
     ) -> Result<(), NativeError> {
-        let initialize = || Value::Reference(Rc::new(RefCell::new(self.get(source))));
+        let initialize = || Value::Reference(Shared::new(RefCell::new(self.get(source))));
         // A recursive call may have initialized this slot while the current
         // initializer was evaluating. Keep the first cell and bind to it.
         if let Some(object) = self.lexical_closure() {

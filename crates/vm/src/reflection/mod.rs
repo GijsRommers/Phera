@@ -1,5 +1,6 @@
 //! `new ReflectionClass(Foo::class)` queries linked classes and immutable source metadata.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::Visibility;
@@ -63,7 +64,7 @@ fn flags(enabled: bool, bits: i64) -> i64 {
 }
 
 impl ReflectionContext for Vm {
-    fn reflect_allocate(&mut self, kind: ReflectorKind, names: &[Value]) -> Option<Rc<Object>> {
+    fn reflect_allocate(&mut self, kind: ReflectorKind, names: &[Value]) -> Option<Shared<Object>> {
         self.classes.allocate_reflector(kind, names)
     }
 
@@ -83,7 +84,11 @@ impl ReflectionContext for Vm {
         self.generator_function(object)
     }
 
-    fn reflect_generator(&mut self, object: &Rc<Object>, query: GeneratorQuery) -> NativeResult {
+    fn reflect_generator(
+        &mut self,
+        object: &Shared<Object>,
+        query: GeneratorQuery,
+    ) -> NativeResult {
         self.inspect_generator(object, query)
     }
 
@@ -111,7 +116,7 @@ impl ReflectionContext for Vm {
     fn reflect_invoke(
         &mut self,
         target: phera_extension_api::reflection::FunctionTarget,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         args: PhpArray,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(async move {
@@ -126,7 +131,7 @@ impl ReflectionContext for Vm {
     fn reflect_closure(
         &mut self,
         target: phera_extension_api::reflection::FunctionTarget,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
     ) -> NativeResult {
         use phera_extension_api::reflection::FunctionTarget;
         match &target {
@@ -201,7 +206,7 @@ impl ReflectionContext for Vm {
 
     fn reflect_dynamic_property_write(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         mut value: Value,
     ) -> NativeResult {
@@ -253,13 +258,17 @@ impl ReflectionContext for Vm {
 
     fn reflect_after_initialization(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         read: phera_extension_api::reflection::LazyReflectionRead,
     ) -> NativeResult {
         self.reflection_after_initialization(object, read)
     }
 
-    fn reflect_instance_has_property(&mut self, object: Rc<Object>, name: String) -> NativeResult {
+    fn reflect_instance_has_property(
+        &mut self,
+        object: Shared<Object>,
+        name: String,
+    ) -> NativeResult {
         self.reflection_instance_has_property(object, name)
     }
 
@@ -329,7 +338,7 @@ impl ReflectionContext for Vm {
 
     fn reflect_lazy_object(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         query: phera_extension_api::reflection::lazy::LazyClassQuery,
     ) -> NativeResult {
         self.reflection_lazy_object(object, query)
@@ -338,7 +347,7 @@ impl ReflectionContext for Vm {
     fn reflect_lazy_property(
         &mut self,
         member: &MemberInfo,
-        object: Rc<Object>,
+        object: Shared<Object>,
         operation: phera_extension_api::reflection::lazy::LazyPropertyOperation,
     ) -> NativeResult {
         self.reflection_lazy_property(member, object, operation)
@@ -347,7 +356,7 @@ impl ReflectionContext for Vm {
     fn reflect_write_lazy_property(
         &mut self,
         member: Rc<MemberInfo>,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: Value,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(self.reflection_write_lazy_property(member, object, value))
@@ -417,7 +426,7 @@ impl ReflectionContext for Vm {
     fn reflect_property_read(
         &mut self,
         member: &MemberInfo,
-        object: Option<Rc<Object>>,
+        object: Option<Shared<Object>>,
         mode: PropertyRead,
     ) -> NativeResult {
         self.reflection_property_read(member, object, mode)
@@ -426,7 +435,7 @@ impl ReflectionContext for Vm {
     fn reflect_property_write(
         &mut self,
         member: &MemberInfo,
-        object: Option<Rc<Object>>,
+        object: Option<Shared<Object>>,
         value: Value,
         mode: PropertyWrite,
     ) -> NativeResult {
@@ -665,7 +674,7 @@ impl Vm {
         called: Rc<Class>,
         scope: Rc<Class>,
         method: Rc<Method>,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
     ) -> Callee {
         let signature = method.signature(&self.code);
         Callee {

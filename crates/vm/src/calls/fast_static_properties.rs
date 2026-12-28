@@ -21,6 +21,7 @@
 
 use phera_bytecode::name_keys::{key_parent, key_self, key_static};
 use phera_bytecode::{FetchMode, PathBase, PathId, Reg, Step as PathStep};
+use phera_value::Shared;
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -308,11 +309,11 @@ impl Machine<'_> {
         // instruction. Nothing reads it later.
         let scratch = base + scratch.index();
         if let Some(Some(Value::Reference(held))) = self.registers.stored_at(scratch)
-            && std::rc::Rc::ptr_eq(held, &cell)
+            && Shared::ptr_eq(held, &cell)
         {
             drop(self.registers.take(scratch));
         }
-        if std::rc::Rc::strong_count(&cell) != 1 {
+        if Shared::strong_count(&cell) != 1 {
             return None;
         }
         let mut current = cell.try_borrow_mut().ok()?;

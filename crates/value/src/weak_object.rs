@@ -10,33 +10,34 @@
 //!
 //! PHP clears weak references when it frees an object, which is after its
 //! destructor, and not at all if the destructor stored `$this` somewhere.
-//! In Phera the last `Rc` of an object with a destructor is gone when the
-//! destructor is due: the object's contents move into a new `Rc` that waits
-//! for the destructor (see `crate::destruction`). A plain `Weak` would then
+//! In Phera the last `Shared` of an object with a destructor is gone when the
+//! destructor is due: the object's contents move into a new `Shared` that waits
+//! for the destructor (see `crate::destruction`). A plain `WeakValue` would then
 //! report the object as gone too early.
 //!
-//! So a `WeakObject` keeps the object's id and identity beside the `Weak`.
-//! When the `Weak` is dead, it asks the request's id pool which object now
-//! carries that id; the hand-over registered the new `Rc` there, with the
+//! So a `WeakObject` keeps the object's id and identity beside the `WeakValue`.
+//! When the `WeakValue` is dead, it asks the request's id pool which object now
+//! carries that id; the hand-over registered the new `Shared` there, with the
 //! identity of the object it took over from, and the registration goes
-//! when the new `Rc` is freed.
+//! when the new `Shared` is freed.
 //!
 //! An object's identity is the address of the allocation it was created
-//! in. The handle's `Weak` keeps that allocation reserved (an `Rc`'s memory
-//! is only given back when its last `Weak` goes), so no later object can
+//! in. The handle's `WeakValue` keeps that allocation reserved (a `Shared`'s memory
+//! is only given back when its last `WeakValue` goes), so no later object can
 //! have the same identity while the handle exists.
 
+use crate::{Shared, WeakValue};
 use std::rc::{Rc, Weak};
 
 use crate::object::{Object, ObjectIds};
 
-pub(crate) type Incarnation = (usize, Weak<Object>);
+pub(crate) type Incarnation = (usize, WeakValue<Object>);
 
 /// A weak handle on a PHP object; see the module documentation. The
 /// default handle refers to nothing.
 #[derive(Clone, Debug, Default)]
 pub struct WeakObject {
-    object: Weak<Object>,
+    object: WeakValue<Object>,
     id: u32,
     /// The object's [`Object::identity`].
     origin: usize,
@@ -44,9 +45,9 @@ pub struct WeakObject {
 }
 
 impl WeakObject {
-    pub fn new(object: &Rc<Object>) -> Self {
+    pub fn new(object: &Shared<Object>) -> Self {
         WeakObject {
-            object: Rc::downgrade(object),
+            object: Shared::downgrade(object),
             id: object.id,
             origin: object.identity(),
             pool: object.pool.as_deref().map_or_else(Weak::new, Rc::downgrade),
@@ -61,11 +62,11 @@ impl WeakObject {
 
     /// Whether this handle never referred to an object.
     pub(crate) fn is_empty(&self) -> bool {
-        self.pool.ptr_eq(&Weak::new()) && self.object.ptr_eq(&Weak::new())
+        self.pool.ptr_eq(&Weak::new()) && self.object.ptr_eq(&WeakValue::new())
     }
 
     /// The object, while PHP still considers it alive.
-    pub fn upgrade(&self) -> Option<Rc<Object>> {
+    pub fn upgrade(&self) -> Option<Shared<Object>> {
         if let Some(object) = self.object.upgrade() {
             return Some(object);
         }
@@ -83,7 +84,7 @@ impl WeakObject {
     }
 
     /// Whether this handle is on `object` (in any of its incarnations).
-    pub fn refers_to(&self, object: &Rc<Object>) -> bool {
+    pub fn refers_to(&self, object: &Shared<Object>) -> bool {
         object.identity() == self.origin
     }
 }
@@ -131,12 +132,12 @@ mod tests {
         }
     }
 
-    fn object(ids: &Rc<ObjectIds>, destructor: bool) -> Rc<Object> {
+    fn object(ids: &Rc<ObjectIds>, destructor: bool) -> crate::Shared<Object> {
         let object = Object::allocate(ids, Rc::new(Guard));
         if destructor {
             object.expect_destructor();
         }
-        Rc::new(object)
+        crate::Shared::new(object)
     }
 
     #[test]
@@ -147,7 +148,7 @@ mod tests {
         drop(target);
         let doomed = ids.take_doomed();
         let seen = weak.upgrade().expect("still alive while queued");
-        assert!(Rc::ptr_eq(&seen, doomed[0].object()));
+        assert!(crate::Shared::ptr_eq(&seen, doomed[0].object()));
         assert!(weak.refers_to(doomed[0].object()));
         drop((seen, doomed));
         assert!(!weak.is_alive());

@@ -17,8 +17,8 @@
 //! lent. The guarded loop (some object has a destructor due) looks for a
 //! destructor that became due after each of these steps.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::{Path, PathBase, PathId, Reg, Step as PathStep};
 use phera_value::{KeyRef, PhpArray, Value};
@@ -33,7 +33,12 @@ impl Machine<'_> {
     /// reference `cell`: `$a['k'] = $b` with `$b = &$a` puts the array in
     /// itself, which is for the VM.
     #[cold]
-    fn changes_array_of(&self, position: Position, path: &Path, cell: &Rc<RefCell<Value>>) -> bool {
+    fn changes_array_of(
+        &self,
+        position: Position,
+        path: &Path,
+        cell: &Shared<RefCell<Value>>,
+    ) -> bool {
         let PathBase::Register(root) = path.base else {
             return false;
         };
@@ -134,10 +139,10 @@ impl Machine<'_> {
 
 /// Whether `value`, or an array found in it at the first of `levels`, at the
 /// second in that one and so on, is held by the reference `cell`.
-fn leads_through(value: &Value, levels: &[KeyRef<'_>], cell: &Rc<RefCell<Value>>) -> bool {
+fn leads_through(value: &Value, levels: &[KeyRef<'_>], cell: &Shared<RefCell<Value>>) -> bool {
     match value {
         Value::Reference(held) => {
-            Rc::ptr_eq(held, cell)
+            Shared::ptr_eq(held, cell)
                 || held
                     .try_borrow()
                     .is_ok_and(|value| leads_through(&value, levels, cell))
@@ -157,14 +162,14 @@ fn leads_through(value: &Value, levels: &[KeyRef<'_>], cell: &Rc<RefCell<Value>>
 /// `phera-native-gen`, which write arrays only in their own locals.
 #[inline(always)]
 pub(crate) fn write_local_index(
-    array: &mut Rc<PhpArray>,
+    array: &mut Shared<PhpArray>,
     key: &Value,
     value: Value,
 ) -> Result<Option<Value>, Value> {
     let Some(key) = KeyRef::of(key) else {
         return Err(value);
     };
-    let (element, _) = array.separate().element_or_null(key);
+    let (element, _) = phera_value::PhpArray::separate(array).element_or_null(key);
     if element.is_reference() {
         return Err(value);
     }

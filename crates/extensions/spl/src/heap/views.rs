@@ -4,7 +4,7 @@
 //! var_dump($queue->__serialize());
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, PropertyPurpose,
@@ -58,7 +58,7 @@ pub(super) fn debug_info(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> Na
     debug(receiver(this)?).map(Value::from)
 }
 
-pub(super) fn clone_heap(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+pub(super) fn clone_heap(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     store(copy, read(original, Clone::clone)?)
 }
 
@@ -84,7 +84,7 @@ pub(super) fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> Nat
 
 pub(super) fn unserialize(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

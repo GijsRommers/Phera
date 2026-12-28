@@ -29,11 +29,12 @@
 mod arrays;
 mod objects;
 mod recycle;
+use crate::{Shared, WeakValue};
 pub use recycle::{PreparedGraph, RecyclePlan};
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use foldhash::HashMap;
 use smallvec::SmallVec;
@@ -102,7 +103,7 @@ pub struct Refusal {
 }
 
 /// A PHP reference cell.
-type Cell = Rc<RefCell<Value>>;
+type Cell = Shared<RefCell<Value>>;
 
 struct NativeCopy {
     _source: Rc<dyn Any>,
@@ -115,10 +116,10 @@ pub struct SnapshotLayout {
     pub recycle: Option<Rc<RecyclePlan>>,
     // A weak handle prevents address reuse if a native hook visited an
     // array that was ultimately absent from the frozen graph.
-    pure_arrays: HashMap<usize, Weak<PhpArray>>,
+    pure_arrays: HashMap<usize, WeakValue<PhpArray>>,
     /// Addresses indexed by PHP object id minus one. Untracked objects,
     /// including any with a conflicting id, use the usual address map.
-    indexed_objects: Box<[Option<Weak<Object>>]>,
+    indexed_objects: Box<[Option<WeakValue<Object>>]>,
     object_slots: HashMap<usize, usize>,
     other_objects: usize,
     arrays: usize,
@@ -142,30 +143,30 @@ pub struct Fork<'n> {
     pub(crate) ids: Rc<ObjectIds>,
     natives: &'n dyn NativeFork,
     layout: Option<&'n SnapshotLayout>,
-    object_copies: Vec<Option<Rc<Object>>>,
+    object_copies: Vec<Option<Shared<Object>>>,
     /// Copies of objects without a dense slot, by original address.
-    pub(crate) objects: HashMap<usize, Rc<Object>>,
+    pub(crate) objects: HashMap<usize, Shared<Object>>,
     /// The identity (see `Object::identity`) of each copy, by the identity
     /// of its original: `WeakMap` entries are tagged with identities.
     pub(crate) identities: HashMap<usize, usize>,
-    references: HashMap<usize, Rc<RefCell<Value>>>,
-    resources: HashMap<usize, Rc<Resource>>,
-    pub(crate) arrays: HashMap<usize, Rc<crate::PhpArray>>,
+    references: HashMap<usize, Shared<RefCell<Value>>>,
+    resources: HashMap<usize, Shared<Resource>>,
+    pub(crate) arrays: HashMap<usize, Shared<crate::PhpArray>>,
     /// The marks of arrays that loops by reference walk, with their copies'.
     marks: SmallVec<[(u32, u32); 1]>,
     native_copies: Option<HashMap<(TypeId, usize), NativeCopy>>,
     /// Copies made but not filled yet.
-    pub(crate) unfilled_objects: Vec<(Rc<Object>, Rc<Object>)>,
+    pub(crate) unfilled_objects: Vec<(Shared<Object>, Shared<Object>)>,
     unfilled_references: Vec<(Cell, Cell)>,
     /// Copies whose originals carry `WeakMap` values; filled once every
     /// map has its copy.
-    pub(crate) unfilled_attachments: Vec<(Rc<Object>, Rc<Object>)>,
-    /// Optional snapshot-wide set of `Rc<PhpArray>` addresses already proven
+    pub(crate) unfilled_attachments: Vec<(Shared<Object>, Shared<Object>)>,
+    /// Optional snapshot-wide set of `Shared<PhpArray>` addresses already proven
     /// transitively free of objects, references, and resources.
-    pub(crate) pure_arrays: Option<&'n HashMap<usize, Weak<PhpArray>>>,
+    pub(crate) pure_arrays: Option<&'n HashMap<usize, WeakValue<PhpArray>>>,
     refusal: Option<Refusal>,
     /// The VM's weak handles by id, from the graph that is used again.
-    registry: Vec<Weak<Object>>,
+    registry: Vec<WeakValue<Object>>,
 }
 
 impl<'n> Fork<'n> {
@@ -224,7 +225,7 @@ impl<'n> Fork<'n> {
 
     fn over(
         ids: Rc<ObjectIds>,
-        object_copies: Vec<Option<Rc<Object>>>,
+        object_copies: Vec<Option<Shared<Object>>>,
         natives: &'n dyn NativeFork,
         object_hint: usize,
         layout: Option<&'n SnapshotLayout>,
@@ -273,11 +274,11 @@ impl<'n> Fork<'n> {
         for copy in self
             .objects
             .values()
-            .filter(|copy| Rc::strong_count(copy) > 1)
+            .filter(|copy| Shared::strong_count(copy) > 1)
         {
             let index = copy.id.saturating_sub(1) as usize;
             if let Some(slot @ None) = indexed_objects.get_mut(index) {
-                *slot = Some(Rc::downgrade(copy));
+                *slot = Some(Shared::downgrade(copy));
                 object_slots.insert(copy.address(), index);
             } else {
                 other_objects += 1;
@@ -311,13 +312,13 @@ impl<'n> Fork<'n> {
         match value {
             Value::Object(_) | Value::Reference(_) | Value::Resource(_) => false,
             Value::Array(array) => {
-                let addr = Rc::as_ptr(array) as usize;
+                let addr = Shared::as_ptr(array) as usize;
                 self.pure_arrays
                     .is_some_and(|pure| pure.contains_key(&addr))
                     || self
                         .arrays
                         .get(&addr)
-                        .is_some_and(|copy| Rc::ptr_eq(copy, array))
+                        .is_some_and(|copy| Shared::ptr_eq(copy, array))
             }
             _ => true,
         }
@@ -333,14 +334,14 @@ impl<'n> Fork<'n> {
     /// foreach ($options as &$option) { $option = trim($option); }
     /// unset($option);      // each $options[...] is a reference of one owner
     /// ```
-    fn pure_arrays_seen(&self) -> HashMap<usize, Weak<PhpArray>> {
+    fn pure_arrays_seen(&self) -> HashMap<usize, WeakValue<PhpArray>> {
         let mut known = HashMap::default();
         self.arrays
             .iter()
             .filter(|&(&address, copy)| {
-                Rc::as_ptr(copy) as usize == address || arrays::is_pure(copy, &mut known, 0)
+                Shared::as_ptr(copy) as usize == address || arrays::is_pure(copy, &mut known, 0)
             })
-            .map(|(_, copy)| (Rc::as_ptr(copy) as usize, Rc::downgrade(copy)))
+            .map(|(_, copy)| (Shared::as_ptr(copy) as usize, Shared::downgrade(copy)))
             .collect()
     }
 
@@ -352,10 +353,8 @@ impl<'n> Fork<'n> {
     /// (strings are shared, not copied).
     pub fn footprint(&self) -> Vec<(&'static str, usize)> {
         use std::mem::size_of;
-        // An Rc allocation holds two counters before the value.
-        let rc = 2 * size_of::<usize>();
         let map = |entries: usize, entry: usize| entries * (entry + 1);
-        let objects = self.copies().count() * (rc + size_of::<Object>())
+        let objects = self.copies().count() * Shared::<Object>::allocation_size()
             + self
                 .copies()
                 .map(|copy| {
@@ -363,24 +362,27 @@ impl<'n> Fork<'n> {
                         .unwrap_or(0)
                 })
                 .sum::<usize>();
-        let arrays = self.arrays.len() * (rc + size_of::<crate::PhpArray>())
+        let arrays = self.arrays.len() * Shared::<crate::PhpArray>::allocation_size()
             + self
                 .arrays
                 .values()
                 .map(|copy| copy.heap_bytes())
                 .sum::<usize>();
-        let references = self.references.len() * (rc + size_of::<RefCell<Value>>());
-        let maps = self.object_copies.capacity() * size_of::<Option<Rc<Object>>>()
-            + map(self.objects.capacity(), size_of::<(usize, Rc<Object>)>())
+        let references = self.references.len() * Shared::<RefCell<Value>>::allocation_size();
+        let maps = self.object_copies.capacity() * size_of::<Option<Shared<Object>>>()
+            + map(
+                self.objects.capacity(),
+                size_of::<(usize, Shared<Object>)>(),
+            )
             + map(self.identities.capacity(), size_of::<(usize, usize)>())
             + map(self.references.capacity(), size_of::<(usize, Cell)>())
             + map(
                 self.resources.capacity(),
-                size_of::<(usize, Rc<Resource>)>(),
+                size_of::<(usize, Shared<Resource>)>(),
             )
             + map(
                 self.arrays.capacity(),
-                size_of::<(usize, Rc<crate::PhpArray>)>(),
+                size_of::<(usize, Shared<crate::PhpArray>)>(),
             );
         vec![
             ("objects copied (with property tables)", objects),
@@ -441,17 +443,17 @@ impl<'n> Fork<'n> {
 
     /// The copy of a resource: a closed one is shared (it can no longer
     /// change), an open one is copied by its extension, once.
-    pub fn resource(&mut self, resource: &Rc<Resource>) -> Rc<Resource> {
+    pub fn resource(&mut self, resource: &Shared<Resource>) -> Shared<Resource> {
         if resource.is_closed() {
             return resource.clone();
         }
-        let address = Rc::as_ptr(resource) as usize;
+        let address = Shared::as_ptr(resource) as usize;
         if let Some(copy) = self.resources.get(&address) {
             return copy.clone();
         }
         let natives = self.natives;
         let copy = match natives.fork_resource(resource, self) {
-            Ok(copy) => Rc::new(copy),
+            Ok(copy) => Shared::new(copy),
             Err(reason) => {
                 self.refuse_address(address, resource.kind, reason);
                 resource.clone()
@@ -462,12 +464,12 @@ impl<'n> Fork<'n> {
     }
 
     /// The copy of a reference cell, made empty and filled later.
-    pub fn reference(&mut self, cell: &Rc<RefCell<Value>>) -> Rc<RefCell<Value>> {
-        let address = Rc::as_ptr(cell) as usize;
+    pub fn reference(&mut self, cell: &Shared<RefCell<Value>>) -> Shared<RefCell<Value>> {
+        let address = Shared::as_ptr(cell) as usize;
         if let Some(copy) = self.references.get(&address) {
             return copy.clone();
         }
-        let copy = Rc::new(RefCell::new(Value::Null));
+        let copy = Shared::new(RefCell::new(Value::Null));
         self.references.insert(address, copy.clone());
         self.unfilled_references.push((cell.clone(), copy.clone()));
         copy
@@ -499,7 +501,7 @@ impl<'n> Fork<'n> {
 
     /// Fills every copy made so far, and every copy that filling makes.
     /// Returns the copies of all objects, or the first refusal.
-    pub fn finish(mut self) -> Result<Vec<Rc<Object>>, Refusal> {
+    pub fn finish(mut self) -> Result<Vec<Shared<Object>>, Refusal> {
         self.drain();
         if let Some(refusal) = self.refusal.take() {
             self.discard();
@@ -509,8 +511,8 @@ impl<'n> Fork<'n> {
     }
 
     /// Like [`Fork::finish`], returning weak handles directly in one pass so
-    /// the caller avoids allocating intermediate `Vec<Rc<Object>>` buffers.
-    pub fn finish_weak(mut self, tracked_slots: usize) -> Result<Vec<Weak<Object>>, Refusal> {
+    /// the caller avoids allocating intermediate `Vec<Shared<Object>>` buffers.
+    pub fn finish_weak(mut self, tracked_slots: usize) -> Result<Vec<WeakValue<Object>>, Refusal> {
         self.drain();
         if let Some(refusal) = self.refusal.take() {
             self.discard();

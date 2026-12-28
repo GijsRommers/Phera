@@ -8,8 +8,8 @@
 //! widths, which the processor cannot forward from its store buffer. So
 //! [`Value`](crate::Value) keeps both as a word.
 
+use crate::Shared;
 use std::fmt;
-use std::rc::Rc;
 
 use crate::PhpString;
 
@@ -36,6 +36,7 @@ impl Flag {
 /// An `f64` held as its bits. It has no comparison of its own, so that
 /// nothing compares bits where PHP compares numbers.
 #[derive(Clone, Copy)]
+#[repr(transparent)]
 pub struct Double(u64);
 
 impl Double {
@@ -59,7 +60,7 @@ impl Word for Flag {}
 impl Word for Double {}
 impl Word for i64 {}
 impl Word for PhpString {}
-impl<T> Word for Rc<T> {}
+impl<T: phera_value_repr::Payload<crate::shared::Php>> Word for Shared<T> {}
 impl<T> Word for &T {}
 
 const _: () = assert!(size_of::<Flag>() == 8);

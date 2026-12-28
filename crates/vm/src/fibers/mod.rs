@@ -26,8 +26,9 @@ mod stack;
 mod switch;
 mod trace;
 
+use phera_value::{Shared, WeakValue};
 use std::collections::BTreeMap;
-use std::rc::{Rc, Weak};
+use std::rc::Weak;
 
 use phera_extension_api::{NativeError, Registry, fiber::fiber_error};
 use phera_value::{Object, Value};
@@ -40,7 +41,7 @@ pub(crate) use switch::GracefulClose;
 /// The suspended fibers, by object id. They are held weakly: a fiber whose
 /// last reference goes is destroyed at that moment, like an object with a
 /// destructor (see `Vm::close_fiber`).
-pub(crate) type SuspendedFibers = BTreeMap<u32, Weak<Object>>;
+pub(crate) type SuspendedFibers = BTreeMap<u32, WeakValue<Object>>;
 
 pub(crate) fn register(registry: &mut Registry) {
     registry.class_in_module("Core", class::FIBER);
@@ -92,7 +93,7 @@ pub(crate) fn fork_fiber(
     })))
 }
 
-fn current(active: &Option<Box<Active>>) -> Option<Rc<Object>> {
+fn current(active: &Option<Box<Active>>) -> Option<Shared<Object>> {
     active.as_ref().and_then(|active| active.object.upgrade())
 }
 
@@ -109,7 +110,7 @@ fn with_state<T>(object: &Object, read: impl FnOnce(&mut Fiber) -> T) -> Result<
 }
 
 impl crate::Vm {
-    pub(crate) fn current_fiber(&self) -> Option<Rc<Object>> {
+    pub(crate) fn current_fiber(&self) -> Option<Shared<Object>> {
         current(&self.active_fiber)
     }
 }

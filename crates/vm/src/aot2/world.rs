@@ -6,6 +6,7 @@
 //! when a file adds declarations ([`Vm::aot2_world_holds`]). When one fails,
 //! the VM stops entering compiled bodies; everything still runs, interpreted.
 
+use phera_value::Shared;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -262,7 +263,7 @@ pub(crate) struct Aot2State {
     pub(super) params: Vec<Aot2Val>,
     /// The closure objects whose functions run compiled, outermost first,
     /// each with the place its frame has in `shadows` while it waits.
-    pub(super) closures: Vec<(usize, Rc<phera_value::Object>)>,
+    pub(super) closures: Vec<(usize, Shared<phera_value::Object>)>,
     /// How many of `shadows` have a frame on the call stack.
     pub(super) flushed: usize,
     /// How many of `shadows` were there when the interpreter last entered a

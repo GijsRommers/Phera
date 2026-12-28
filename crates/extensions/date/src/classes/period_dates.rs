@@ -2,7 +2,7 @@
 //! Each traversal keeps an index. DatePeriod itself keeps the current instant,
 //! which is also visible through its readonly `current` property.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
 
@@ -12,7 +12,7 @@ use super::{instant::Instant, interval_arithmetic::apply_relative, period::Perio
 
 pub(super) fn cursor(
     _: &mut dyn Context,
-    period: Rc<Object>,
+    period: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(PeriodCursor { period, index: 0 }))
 }
@@ -23,7 +23,7 @@ pub(super) fn get_iterator(context: &mut dyn Context, this: This<'_>, _: &[Value
 }
 
 struct PeriodCursor {
-    period: Rc<Object>,
+    period: Shared<Object>,
     index: i64,
 }
 

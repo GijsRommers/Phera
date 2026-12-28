@@ -2,8 +2,8 @@
 
 mod callback_support;
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use callback_support::{Harness, PHP_CALLBACKS, list, ready};
@@ -39,7 +39,7 @@ fn walk_objects_and_mutation_match_php() {
                     } else {
                         array.clone()
                     };
-                    let target = Value::Reference(Rc::new(RefCell::new(input)));
+                    let target = Value::Reference(Shared::new(RefCell::new(input)));
                     context.target = Some(target.clone());
                     let mut arguments = vec![target.clone(), Value::from("probe_walk")];
                     arguments.extend(extra.clone());
@@ -88,7 +88,7 @@ fn walk_objects_and_mutation_match_php() {
 
 #[test]
 fn recursive_walk_detects_reference_cycles() {
-    let target = Rc::new(RefCell::new(Value::Null));
+    let target = Shared::new(RefCell::new(Value::Null));
     *target.borrow_mut() = list([Value::Reference(target.clone())]);
     let mut context = Harness::default();
     let result = ready(context.invoke(
@@ -109,7 +109,10 @@ fn recursive_walk_detects_reference_cycles() {
 
 #[test]
 fn appending_walk_callback_has_a_bounded_visit_set() {
-    let target = Value::Reference(Rc::new(RefCell::new(list([Value::Int(1), Value::Int(2)]))));
+    let target = Value::Reference(Shared::new(RefCell::new(list([
+        Value::Int(1),
+        Value::Int(2),
+    ]))));
     let mut context = Harness {
         target: Some(target.clone()),
         ..Harness::default()
@@ -129,7 +132,10 @@ fn appending_walk_callback_has_a_bounded_visit_set() {
 
 #[test]
 fn callbacks_can_suspend_without_holding_array_borrows() {
-    let target = Value::Reference(Rc::new(RefCell::new(list([Value::Int(2), Value::Int(1)]))));
+    let target = Value::Reference(Shared::new(RefCell::new(list([
+        Value::Int(2),
+        Value::Int(1),
+    ]))));
     for (name, callback) in [("array_walk", "probe_walk"), ("usort", "probe_compare")] {
         let mut context = Harness {
             yield_callbacks: true,
@@ -166,7 +172,7 @@ fn callback_sorts_rewind_the_internal_pointer() {
     let mut labels = Vec::new();
     let mut rust = Vec::new();
     for name in ["usort", "uasort", "uksort"] {
-        let target = Value::Reference(Rc::new(RefCell::new(list([
+        let target = Value::Reference(Shared::new(RefCell::new(list([
             Value::Int(3),
             Value::Int(1),
             Value::Int(2),

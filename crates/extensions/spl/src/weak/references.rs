@@ -6,7 +6,8 @@
 //! $number++; // reading the map entry sees the new value
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use phera_extension_api::{
     Context, DimensionReferenceMode, NativeError, NativeResult, Object, Value,
@@ -16,7 +17,7 @@ use super::{Map, key, missing_key};
 
 fn modify(
     map: &Object,
-    key: &Rc<Object>,
+    key: &Shared<Object>,
     change: impl FnOnce(&mut Value) -> Value,
 ) -> NativeResult {
     crate::native_state::update_present_state(map, |state: &mut Map| state.update(key, change))?
@@ -24,10 +25,10 @@ fn modify(
         .ok_or_else(|| missing_key(key))
 }
 
-pub(super) fn current_reference(map: &Object, key: &Rc<Object>) -> NativeResult {
+pub(super) fn current_reference(map: &Object, key: &Shared<Object>) -> NativeResult {
     modify(map, key, |value| {
         if !value.is_reference() {
-            *value = Value::Reference(Rc::new(RefCell::new(std::mem::take(value))));
+            *value = Value::Reference(Shared::new(RefCell::new(std::mem::take(value))));
         }
         value.clone()
     })

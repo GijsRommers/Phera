@@ -11,6 +11,7 @@
 //! closure in a closure takes some stack, and one that is nested deeper than
 //! [`MAX_NESTED`] is freed by a walk that looks into closures as well.
 
+use phera_value::Shared;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -74,11 +75,11 @@ impl ClosureState {
             .statics
             .as_ref()
             .is_none_or(|statics| Rc::strong_count(statics) > 1)
-            && receiver.is_none_or(|receiver| Rc::strong_count(receiver) > handles)
+            && receiver.is_none_or(|receiver| Shared::strong_count(receiver) > handles)
             && self.captures.iter().flatten().all(|value| match value {
-                Value::Reference(shared) => Rc::strong_count(shared) > handles,
-                Value::Object(shared) => Rc::strong_count(shared) > handles,
-                Value::Array(shared) => Rc::strong_count(shared) > handles,
+                Value::Reference(shared) => Shared::strong_count(shared) > handles,
+                Value::Object(shared) => Shared::strong_count(shared) > handles,
+                Value::Array(shared) => Shared::strong_count(shared) > handles,
                 value => !is_owner(value),
             })
     }
@@ -105,11 +106,11 @@ fn release_deep(mut pending: Vec<Value>) {
     while let Some(value) = pending.pop() {
         match value {
             Value::Reference(reference) => {
-                if let Ok(reference) = Rc::try_unwrap(reference) {
+                if let Ok(reference) = Shared::try_unwrap(reference) {
                     pending.push(reference.into_inner());
                 }
             }
-            Value::Array(array) if Rc::strong_count(&array) == 1 => {
+            Value::Array(array) if Shared::strong_count(&array) == 1 => {
                 push_last_first(&mut pending, array.values().cloned());
                 // Pending owners prevent the array's own drop from freeing native payloads.
             }
@@ -125,7 +126,7 @@ fn release_deep(mut pending: Vec<Value>) {
             // An object with a due destructor is handed to the
             // interpreter whole when it drops (see `crate::destructors`).
             Value::Object(object)
-                if Rc::strong_count(&object) == 1
+                if Shared::strong_count(&object) == 1
                     && object.destruction() != phera_value::Destruction::Due =>
             {
                 // The object goes below what it holds, whose ids come
@@ -165,8 +166,8 @@ fn drain_state(state: &mut ClosureState, pending: &mut Vec<Value>) {
     // A captured value can be the last other owner of `$this`. Without one,
     // an object that has other owners needs no place in the list.
     let (captures, statics) = (&state.captures, &state.statics);
-    let waits = |receiver: &Rc<Object>| {
-        Rc::strong_count(receiver) == 1
+    let waits = |receiver: &Shared<Object>| {
+        Shared::strong_count(receiver) == 1
             || captures.iter().flatten().any(is_owner)
             || statics
                 .as_ref()

@@ -1,7 +1,7 @@
 //! Compare results and warnings with PHP 8.5 over a deterministic input matrix.
 
+use phera_extension_api::value::Shared;
 use std::fmt::Write;
-use std::rc::Rc;
 
 use phera_ext_serialize::Serialize;
 use phera_extension_api::testing::{TestContext, call, oracle};
@@ -293,7 +293,7 @@ fn options<const N: usize>(entries: [(&str, Value); N]) -> Value {
         .into_iter()
         .map(|(key, value)| (ArrayKey::str(key), value))
         .collect();
-    Value::Array(Rc::new(array))
+    Value::Array(Shared::new(array))
 }
 
 fn list<const N: usize>(entries: [Value; N]) -> Value {
@@ -302,7 +302,7 @@ fn list<const N: usize>(entries: [Value; N]) -> Value {
         .enumerate()
         .map(|(key, value)| (ArrayKey::Int(key as i64), value))
         .collect();
-    Value::Array(Rc::new(array))
+    Value::Array(Shared::new(array))
 }
 
 fn to_hex(input: &[u8]) -> String {

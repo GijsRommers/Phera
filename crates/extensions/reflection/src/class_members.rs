@@ -1,6 +1,8 @@
 //! `ReflectionClass::getMethods(ReflectionMethod::IS_PUBLIC)` applies a union of modifiers.
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
+use phera_extension_api::value::WeakValue;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
@@ -134,7 +136,7 @@ pub(crate) fn members(
 ) -> Result<Members, phera_extension_api::NativeError> {
     let mut result = engine(context)?.reflect_members(ClassSelector::Linked(class.info.id), kind);
     if matches!(kind, MemberKind::Property)
-        && let Some(object) = class.object.as_ref().and_then(std::rc::Weak::upgrade)
+        && let Some(object) = class.object.as_ref().and_then(WeakValue::upgrade)
     {
         append_instance_members(&mut result, &class.info.name, &object);
     }
@@ -143,7 +145,7 @@ pub(crate) fn members(
 
 fn has(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
     kind: MemberKind,
 ) -> NativeResult {
@@ -173,7 +175,7 @@ fn has(
 
 fn one(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
     kind: MemberKind,
 ) -> NativeResult {
@@ -226,7 +228,7 @@ pub(crate) fn find(members: Members, name: &str, kind: MemberKind) -> Option<Rc<
 
 fn all(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
     kind: MemberKind,
 ) -> NativeResult {
@@ -245,7 +247,11 @@ fn matches_filter(member: &MemberInfo, arguments: &[Value]) -> bool {
     args::int(arguments, 0).is_none_or(|filter| member.modifiers & filter != 0)
 }
 
-fn constants(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn constants(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    args: &[Value],
+) -> NativeResult {
     let class = reflected_class(this)?;
     let mut result = PhpArray::new();
     for member in members(context, &class, MemberKind::Constant)?.iter() {
@@ -257,7 +263,11 @@ fn constants(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value
     Ok(Value::from(result))
 }
 
-fn constant(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn constant(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    args: &[Value],
+) -> NativeResult {
     let name = argument_name(args);
     let class = reflected_class(this)?;
     let member = find(
@@ -276,7 +286,11 @@ fn constant(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]
     }
 }
 
-fn constructor(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn constructor(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let class = inspect_class(this, crate::frameless::get_constructor)?;
     let Some(class) = class else {
         return Ok(Value::Null);
@@ -336,7 +350,7 @@ fn property_object(context: &mut dyn Context, member: Rc<MemberInfo>) -> NativeR
 
 fn property_values(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     mode: PropertyRead,
 ) -> NativeResult {
     let class = reflected_class(this)?;
@@ -367,7 +381,7 @@ fn property_values(
 
 fn static_value(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
 ) -> NativeResult {
     let name = argument_name(args);
@@ -385,7 +399,7 @@ fn static_value(
 
 fn set_static_value(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
 ) -> NativeResult {
     let name = argument_name(args);
@@ -446,7 +460,7 @@ fn quiet_filter(args: &[Option<Value>]) -> Option<Option<i64>> {
 /// `getProperties()` of a class whose properties were reflected before.
 fn quiet_properties(
     env: &mut dyn phera_extension_api::MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     args: &[Option<Value>],
 ) -> Option<Value> {

@@ -1,16 +1,16 @@
 //! `foreach ($result as $row)` traverses an associative cursor.
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeIterator, NativeResult, Object, Value,
     traversal::IteratorStep,
 };
-use std::rc::Rc;
 
 use super::{Fetch, Fetched, Handle, closed, handle, malformed};
 
 pub fn iterator(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         handle: handle(&object)?,
@@ -24,7 +24,7 @@ pub fn iterator(
 
 struct Cursor {
     handle: Handle,
-    object: Rc<Object>,
+    object: Shared<Object>,
     current: Option<Value>,
     /// The loop has the current row, and asks for the one after it next.
     given: bool,
@@ -135,7 +135,7 @@ impl NativeIterator for Cursor {
 
 pub fn get_iterator(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &[Value],
 ) -> NativeResult {
     let object = this.cloned().ok_or_else(closed)?;

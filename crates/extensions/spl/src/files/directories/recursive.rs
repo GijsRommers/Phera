@@ -6,17 +6,17 @@
 //! ```
 
 use phera_ext_streams::native::FileStatus;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args, value::to_bool,
 };
-use std::rc::Rc;
 
 use super::{FOLLOW_LINKS, change, dot, get, join, read, update};
 use crate::{This, receiver};
 
 pub(in crate::files) fn has_children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -50,7 +50,7 @@ pub(in crate::files) fn has_children(
 
 pub(in crate::files) fn children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

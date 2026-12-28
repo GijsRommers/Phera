@@ -1,6 +1,6 @@
 //! `$pdo->getAttribute(PDO::ATTR_SERVER_INFO)` may query the database asynchronously.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, PHP_VERSION, Value, args};
 
@@ -12,7 +12,7 @@ use crate::errors::{DbError, ErrorMode};
 
 pub fn get<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

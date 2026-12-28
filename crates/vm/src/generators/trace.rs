@@ -5,7 +5,7 @@
 //! outer()->current(); // inner(), outer(), Generator->current()
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{GeneratorOperation, NativeError, traversal::IteratorStep};
 use phera_value::{ArrayKey, Object, PhpArray, Value};
@@ -29,14 +29,14 @@ pub(crate) struct Site {
 struct Method {
     name: &'static str,
     argument: Option<Value>,
-    receiver: Rc<Object>,
+    receiver: Shared<Object>,
 }
 
 impl Site {
     pub(crate) fn new(
         boundary: usize,
         operation: &GeneratorOperation,
-        receiver: &Rc<Object>,
+        receiver: &Shared<Object>,
     ) -> Self {
         let method = match operation {
             GeneratorOperation::Cursor { .. } | GeneratorOperation::Name => None,

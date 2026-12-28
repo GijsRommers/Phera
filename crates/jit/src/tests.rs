@@ -147,7 +147,7 @@ fn invalid_offsets_and_heap_overwrites_decline() {
     ]
     .into();
     let layout = Plan::new(&code, 0).unwrap().layout;
-    let reference = Value::Reference(std::rc::Rc::new(RefCell::new(Value::Int(1))));
+    let reference = Value::Reference(phera_value::Shared::new(RefCell::new(Value::Int(1))));
     assert!(layout.load(&[Some(reference)], &[], &|_| None).is_none());
     assert!(layout.load(&[], &[], &|_| None).is_none());
 }

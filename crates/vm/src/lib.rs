@@ -1,5 +1,6 @@
 //! Request-local async interpreter. PHP calls push detachable heap frames.
 
+use phera_value::Shared;
 use std::{pin::pin, rc::Rc, sync::Arc};
 
 use phera_bytecode::{CompiledUnit, Reg};
@@ -516,7 +517,8 @@ impl Vm {
         for argument in arguments {
             let _ = array.push(Value::from(argument.clone()));
         }
-        self.globals.insert("argv", Value::Array(Rc::new(array)));
+        self.globals
+            .insert("argv", Value::Array(Shared::new(array)));
         self.globals
             .insert("argc", Value::Int(arguments.len() as i64));
     }

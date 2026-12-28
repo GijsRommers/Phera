@@ -21,7 +21,7 @@ use crate::{Vm, exceptions::Thrown};
 use phera_bytecode::{FinallyEntry, Instruction, Reg, Target};
 use phera_extension_api::NativeError;
 use phera_value::Object;
-use std::rc::Rc;
+use phera_value::Shared;
 
 /// The register identifies the compiler-reserved continuation slot, not a PHP value.
 pub(crate) struct SavedFinally {
@@ -49,7 +49,7 @@ pub(crate) enum Continuation {
     GeneratorClose,
     FiberClose,
     Resume { target: usize, reason: FinallyEntry },
-    Throw { object: Rc<Object> },
+    Throw { object: Shared<Object> },
 }
 
 impl Vm {

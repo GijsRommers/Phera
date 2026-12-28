@@ -5,7 +5,7 @@
 //! $rows = (array) $date;    // projects the date fields for an array cast
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use crate::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value,
@@ -36,16 +36,16 @@ pub enum PropertyPurpose {
 /// Copies native state while allowing the class to call into PHP.
 pub type NativeAsyncClone = for<'a> fn(
     &'a mut dyn Context,
-    &'a Rc<Object>,
-    &'a Rc<Object>,
+    &'a Shared<Object>,
+    &'a Shared<Object>,
 ) -> LocalFuture<'a, Result<(), NativeError>>;
 
 /// Native classes may copy their state or explicitly forbid cloning.
 #[derive(Clone, Copy)]
 pub enum NativeClone {
-    Copy(fn(&Rc<Object>, &Object) -> Result<(), NativeError>),
+    Copy(fn(&Shared<Object>, &Object) -> Result<(), NativeError>),
     /// Copy state that must keep a weak reference to the destination object.
-    CopyWithHandle(fn(&Rc<Object>, &Rc<Object>) -> Result<(), NativeError>),
+    CopyWithHandle(fn(&Shared<Object>, &Shared<Object>) -> Result<(), NativeError>),
     /// Recreate native state through operations that may call into PHP.
     AsyncCopy(NativeAsyncClone),
     Forbidden,
@@ -59,7 +59,7 @@ impl NativeClone {
 }
 
 fn copy_state<T: Clone + 'static>(
-    source: &Rc<Object>,
+    source: &Shared<Object>,
     destination: &Object,
 ) -> Result<(), NativeError> {
     let state = source
@@ -108,7 +108,7 @@ pub trait NativeIterator {
 }
 
 pub type IteratorFactory =
-    fn(&mut dyn Context, Rc<Object>) -> Result<Box<dyn NativeIterator>, NativeError>;
+    fn(&mut dyn Context, Shared<Object>) -> Result<Box<dyn NativeIterator>, NativeError>;
 
 /// Whether an indirect write may initialize a missing element.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,7 +170,7 @@ pub type NativeCompare = fn(
 pub type PropertyProjection =
     fn(&mut dyn Context, &Object, PropertyPurpose) -> Result<PhpArray, NativeError>;
 pub type NativeCount = fn(&mut dyn Context, &Object) -> Result<i64, NativeError>;
-pub type MethodForwarder = fn(&Object) -> Result<Option<Rc<Object>>, NativeError>;
+pub type MethodForwarder = fn(&Object) -> Result<Option<Shared<Object>>, NativeError>;
 
 /// A native operand can handle an operator or decline ordinary PHP dispatch.
 pub type NativeBinary = fn(

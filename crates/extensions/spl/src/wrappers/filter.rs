@@ -4,7 +4,7 @@
 //! $even = new CallbackFilterIterator($numbers, fn($n) => $n % 2 === 0);
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args, value::to_bool,
@@ -15,7 +15,7 @@ use crate::receiver;
 
 pub(super) fn construct_callback(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -27,7 +27,7 @@ pub(super) fn construct_callback(
 
 pub(super) fn accept(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -53,7 +53,7 @@ pub(super) fn accept(
 
 pub(super) async fn advance_to_match(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
 ) -> NativeResult {
     while fetch(context, object).await? {
         let accepted = context
@@ -74,7 +74,7 @@ pub(super) async fn advance_to_match(
 
 pub(super) fn on_rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -92,7 +92,7 @@ pub(super) fn on_rewind(
 
 pub(super) fn on_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -110,7 +110,7 @@ pub(super) fn on_next(
 
 pub(super) fn has_children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -123,7 +123,7 @@ pub(super) fn has_children(
 
 pub(super) fn children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

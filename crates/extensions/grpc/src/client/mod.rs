@@ -14,6 +14,7 @@
 
 mod channel;
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -146,7 +147,7 @@ fn fork_client(
     })))
 }
 
-fn client_state(this: Option<&Rc<Object>>) -> Result<Rc<ClientState>, NativeError> {
+fn client_state(this: Option<&Shared<Object>>) -> Result<Rc<ClientState>, NativeError> {
     this.and_then(|object| {
         object
             .native
@@ -158,11 +159,15 @@ fn client_state(this: Option<&Rc<Object>>) -> Result<Rc<ClientState>, NativeErro
     .ok_or_else(|| NativeError::error("Phera\\Grpc\\Client is not initialized"))
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn construct(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let Some(object) = this else {
         return Ok(Value::Null);
     };
-    let empty = Rc::new(PhpArray::new());
+    let empty = Shared::new(PhpArray::new());
     let options = args::array(arguments, 2).unwrap_or(&empty);
     let config = configure(
         &String::from_utf8_lossy(args::bytes(arguments, 0)),
@@ -300,7 +305,7 @@ enum Shape {
 
 fn unary<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(invoke(context, this, arguments, Shape::Unary))
@@ -308,7 +313,7 @@ fn unary<'a>(
 
 fn server_stream<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(invoke(context, this, arguments, Shape::ServerStream))
@@ -316,7 +321,7 @@ fn server_stream<'a>(
 
 fn client_stream<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(invoke(context, this, arguments, Shape::ClientStream))
@@ -324,7 +329,7 @@ fn client_stream<'a>(
 
 async fn invoke(
     _context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     shape: Shape,
 ) -> NativeResult {
@@ -340,7 +345,7 @@ async fn invoke(
     };
     let frames = match shape {
         Shape::ClientStream => {
-            let empty = Rc::new(PhpArray::new());
+            let empty = Shared::new(PhpArray::new());
             let requests = args::array(&arguments, 1).unwrap_or(&empty);
             requests
                 .values()
@@ -455,20 +460,20 @@ fn request_frame(
     Ok(framing::finish(frame, encoding))
 }
 
-fn last_headers(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn last_headers(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::from(
         client_state(this)?.last_headers.borrow().clone(),
     ))
 }
 
-fn last_trailers(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn last_trailers(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::from(
         client_state(this)?.last_trailers.borrow().clone(),
     ))
 }
 
 /// Closes this endpoint's pooled channel; the next call opens a new one.
-fn close(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn close(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     channel::forget(&client_state(this)?.config.pool_key);
     Ok(Value::Null)
 }

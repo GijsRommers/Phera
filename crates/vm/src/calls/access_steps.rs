@@ -12,8 +12,8 @@
 //! whole access in one walk. An access they decline has done nothing: the
 //! handlers behind them run it.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::{Instruction, PathBase, PathId, Reg};
 use phera_value::{ArrayKey, Object, Value};
@@ -63,7 +63,7 @@ impl Running<'_> {
         &self,
         slots: &'s Tail<'_, FIXED>,
         base: PathBase,
-    ) -> Option<&'s Rc<Object>> {
+    ) -> Option<&'s Shared<Object>> {
         let object = match base {
             PathBase::Register(register) => slots.stored(register),
             PathBase::This { .. } if self.frame.kind() != CallKind::Function => slots.receiver(),
@@ -83,7 +83,7 @@ impl Running<'_> {
         slots: &'s Tail<'_, FIXED>,
         base: PathBase,
         name: Reg,
-    ) -> Option<(&'s Rc<Object>, Named)> {
+    ) -> Option<(&'s Shared<Object>, Named)> {
         let object = self.object(slots, base)?;
         let key = match slots.stored(name)? {
             Value::InternedStr(name) => ArrayKey::Interned(name),
@@ -134,7 +134,7 @@ impl Running<'_> {
         base: PathBase,
         path: PathId,
         access: u32,
-    ) -> Option<(&'s Rc<Object>, PropSite)> {
+    ) -> Option<(&'s Shared<Object>, PropSite)> {
         let object = self.object(slots, base)?;
         let scope = self.scope()?;
         let site = self.sites.get(path.index())?.get();
@@ -169,7 +169,7 @@ impl Running<'_> {
 
     /// The value of the static property of `site`, once it has one.
     #[inline(always)]
-    pub(super) fn static_cell(&self, site: PropSite) -> Option<&RefCell<Rc<RefCell<Value>>>> {
+    pub(super) fn static_cell(&self, site: PropSite) -> Option<&RefCell<Shared<RefCell<Value>>>> {
         self.statics.value(StaticSlot(u32::from(site.slot)))
     }
 }
@@ -186,7 +186,7 @@ impl ClassStates {
 
     /// The value of the static property in `slot`, once it has one.
     #[inline(always)]
-    pub(super) fn value(&self, slot: StaticSlot) -> Option<&RefCell<Rc<RefCell<Value>>>> {
+    pub(super) fn value(&self, slot: StaticSlot) -> Option<&RefCell<Shared<RefCell<Value>>>> {
         let property = self.existing_slot(slot)?;
         (property.initialized.get() && property.value_initialized.get())
             .then_some(&property.reference)

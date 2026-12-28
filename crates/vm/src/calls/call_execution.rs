@@ -6,6 +6,7 @@
 //! a frame of the call's kind; `$this` and a closure are in the window
 //! already. User code never recurses through the Rust stack.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{FunctionId, Instruction, Reg};
@@ -45,7 +46,7 @@ impl Vm {
     pub(crate) fn enter_exact_method(
         &mut self,
         function: FunctionIndex,
-        receiver: &Rc<Object>,
+        receiver: &Shared<Object>,
         argument: Option<&Value>,
         destination: Option<Reg>,
     ) -> Result<bool, NativeError> {
@@ -234,7 +235,7 @@ impl Vm {
                 // Binding stopped before the list was made. The trace still
                 // shows what the call passed: `f(zz: 1)`.
                 let passed = self.passed_variadic(&call, slots, index, &extra_named);
-                Some(Rc::new(passed))
+                Some(Shared::new(passed))
             } else {
                 match self.registers.value_at(slots.base + index) {
                     Some(Value::Array(collected)) => Some(collected.clone()),
@@ -260,7 +261,7 @@ impl Vm {
         call: &PreparedCall,
         slots: ArgumentSlots,
         extra_named: &[(usize, PhpString)],
-    ) -> Rc<PhpArray> {
+    ) -> Shared<PhpArray> {
         let sent = call.sent as usize;
         let value = |index| {
             self.registers
@@ -276,7 +277,7 @@ impl Vm {
                 values.insert(ArrayKey::String(name.clone()), value);
             }
         }
-        Rc::new(values)
+        Shared::new(values)
     }
 
     /// The window of a prepared call to PHP code, to read its `$this`,

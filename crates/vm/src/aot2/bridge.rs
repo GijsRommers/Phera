@@ -11,9 +11,9 @@
 //! hand over their registers, and [`Vm::rebuild`] puts F where it stopped.
 
 use phera_bytecode::Reg;
+use phera_value::Shared;
 use phera_value::Value;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use super::abi::{Aot2Exit, Aot2Val, CELL};
 use super::calls::LEFT;
@@ -66,7 +66,7 @@ impl Vm {
             *word = match self.registers.take_defined(base + register) {
                 None => Aot2Val::UNDEF,
                 Some(Value::Reference(cell)) => {
-                    match Rc::try_unwrap(cell).map(RefCell::into_inner) {
+                    match Shared::try_unwrap(cell).map(RefCell::into_inner) {
                         Ok(value) => self.request_heap_mut().import(value),
                         Err(cell) => {
                             shared |= slot & CELL == 0;

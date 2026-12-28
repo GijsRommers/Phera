@@ -1,5 +1,6 @@
 //! Slot-owned leases keep the reference index exact without retaining PHP values or objects.
 
+use phera_value::{Shared, WeakValue};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, rc::Weak};
 
 use foldhash::{HashMap, HashMapExt};
@@ -11,12 +12,12 @@ use crate::classes::class::PropertyDefault;
 
 /// The weak cell also keeps its allocation identity reserved until the last slot leaves.
 struct ReferenceEntry {
-    reference: Weak<RefCell<Value>>,
+    reference: WeakValue<RefCell<Value>>,
     holders: HashMap<u64, ReferenceHolder>,
 }
 
 struct ReferenceHolder {
-    object: Option<Weak<Object>>,
+    object: Option<WeakValue<Object>>,
     key: ArrayKey,
 }
 
@@ -44,7 +45,7 @@ struct ObjectReferences {
 
 /// Inherited static declarations share this mutable slot, including reference rebinding.
 pub(crate) struct StaticProperty {
-    pub(crate) reference: RefCell<Rc<RefCell<Value>>>,
+    pub(crate) reference: RefCell<Shared<RefCell<Value>>>,
     binding: RefCell<Option<PropertyBinding>>,
     /// Whether the default's initializer expression has run in this request.
     pub(crate) initialized: std::cell::Cell<bool>,
@@ -56,7 +57,7 @@ pub(crate) struct StaticProperty {
 impl StaticProperty {
     pub(crate) fn new(value: Value, initialized: bool, value_initialized: bool) -> Rc<Self> {
         Rc::new(Self {
-            reference: RefCell::new(Rc::new(RefCell::new(value))),
+            reference: RefCell::new(Shared::new(RefCell::new(value))),
             binding: RefCell::new(None),
             initialized: std::cell::Cell::new(initialized),
             value_initialized: std::cell::Cell::new(value_initialized),
@@ -66,7 +67,7 @@ impl StaticProperty {
     /// The fork's storage of a static property: its own cell, the same
     /// flags. A typed static's reference bookkeeping is made again when the
     /// fork first binds a reference to it.
-    pub(crate) fn forked(reference: Rc<RefCell<Value>>, original: &StaticProperty) -> Rc<Self> {
+    pub(crate) fn forked(reference: Shared<RefCell<Value>>, original: &StaticProperty) -> Rc<Self> {
         Rc::new(Self {
             reference: RefCell::new(reference),
             binding: RefCell::new(None),
@@ -95,11 +96,11 @@ impl StaticProperty {
 
     pub(crate) fn rebind(
         &self,
-        reference: Rc<RefCell<Value>>,
+        reference: Shared<RefCell<Value>>,
         table: &Rc<RefCell<ReferenceHolders>>,
         property: &PropertyDefault,
     ) {
-        if Rc::ptr_eq(&self.reference.borrow(), &reference) {
+        if Shared::ptr_eq(&self.reference.borrow(), &reference) {
             self.track(table, property);
             return;
         }
@@ -147,24 +148,24 @@ impl ReferenceHolders {
 
     fn bind(
         table: &Rc<RefCell<Self>>,
-        reference: &Rc<RefCell<Value>>,
-        object: Option<&Rc<Object>>,
+        reference: &Shared<RefCell<Value>>,
+        object: Option<&Shared<Object>>,
         key: &ArrayKey,
         property: Option<&PropertyDefault>,
     ) -> PropertyBinding {
-        let address = Rc::as_ptr(reference) as usize;
+        let address = Shared::as_ptr(reference) as usize;
         let mut index = table.borrow_mut();
         let identity = index.next_identity;
         index.next_identity += 1;
         let holder = ReferenceHolder {
-            object: object.map(Rc::downgrade),
+            object: object.map(Shared::downgrade),
             key: key.clone(),
         };
         index
             .entries
             .entry(address)
             .or_insert_with(|| ReferenceEntry {
-                reference: Rc::downgrade(reference),
+                reference: Shared::downgrade(reference),
                 holders: HashMap::new(),
             })
             .holders
@@ -225,9 +226,9 @@ impl ReferenceHolders {
     /// Called only where a property slot acquires a reference, never for ordinary value writes.
     pub(crate) fn track_object(
         table: &Rc<RefCell<Self>>,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         key: &ArrayKey,
-        reference: &Rc<RefCell<Value>>,
+        reference: &Shared<RefCell<Value>>,
     ) -> Result<(), NativeError> {
         if !Self::check_object_storage(object, key)? {
             return Ok(());
@@ -246,9 +247,9 @@ impl ReferenceHolders {
     /// [`Self::track_object`] for a caller that has looked up the declaration.
     pub(crate) fn track_declared(
         table: &Rc<RefCell<Self>>,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         key: &ArrayKey,
-        reference: &Rc<RefCell<Value>>,
+        reference: &Shared<RefCell<Value>>,
         property: Option<&PropertyDefault>,
     ) -> Result<(), NativeError> {
         if !Self::check_object_storage(object, key)? {
@@ -259,9 +260,9 @@ impl ReferenceHolders {
 
     fn bind_object_property(
         table: &Rc<RefCell<Self>>,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         key: &ArrayKey,
-        reference: &Rc<RefCell<Value>>,
+        reference: &Shared<RefCell<Value>>,
         property: Option<&PropertyDefault>,
     ) -> Result<(), NativeError> {
         let mut native = object
@@ -275,7 +276,7 @@ impl ReferenceHolders {
             .and_then(|native| native.downcast_mut::<ObjectReferences>())
             .ok_or_else(|| internal_error!("property reference conflicts with native payload"))?;
         if let Some(binding) = slots.slots.get(key)
-            && binding.reference == Rc::as_ptr(reference) as usize
+            && binding.reference == Shared::as_ptr(reference) as usize
         {
             return Ok(());
         }
@@ -297,8 +298,8 @@ impl ReferenceHolders {
 
     /// Ends the bindings of `object` to one reference, whatever property it
     /// is in.
-    pub(crate) fn untrack_reference(object: &Object, reference: &Rc<RefCell<Value>>) {
-        let address = Rc::as_ptr(reference) as usize;
+    pub(crate) fn untrack_reference(object: &Object, reference: &Shared<RefCell<Value>>) {
+        let address = Shared::as_ptr(reference) as usize;
         if let Ok(mut payload) = object.native_payload_mut()
             && let Some(references) = payload
                 .as_mut()
@@ -312,10 +313,10 @@ impl ReferenceHolders {
 
     pub(crate) fn sole_object_holder(
         &self,
-        reference: &Rc<RefCell<Value>>,
-    ) -> Option<(Rc<Object>, ArrayKey)> {
-        let entry = self.entries.get(&(Rc::as_ptr(reference) as usize))?;
-        if entry.holders.len() != 1 || !entry.reference.ptr_eq(&Rc::downgrade(reference)) {
+        reference: &Shared<RefCell<Value>>,
+    ) -> Option<(Shared<Object>, ArrayKey)> {
+        let entry = self.entries.get(&(Shared::as_ptr(reference) as usize))?;
+        if entry.holders.len() != 1 || !entry.reference.ptr_eq(&Shared::downgrade(reference)) {
             return None;
         }
         let holder = entry.holders.values().next()?;

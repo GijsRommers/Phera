@@ -27,7 +27,8 @@
 //! 4. [`Fork::reuse`] gives the graph to the next request and fills the
 //!    emptied objects from the originals.
 
-use std::rc::{Rc, Weak};
+use crate::{Shared, WeakValue};
+use std::rc::Rc;
 
 use foldhash::{HashMap, HashMapExt};
 
@@ -90,7 +91,7 @@ pub struct RecyclePlan {
     /// How many edges lead to each node when every node keeps its contents.
     owners: Box<[u32]>,
     /// The arrays with a node, in the frozen graph.
-    arrays: Box<[Weak<PhpArray>]>,
+    arrays: Box<[WeakValue<PhpArray>]>,
     /// Arrays without a node, each after its holder.
     inner: Box<[Inner]>,
     /// Objects whose class has a destructor, with where they stand.
@@ -121,8 +122,8 @@ pub struct PreparedGraph {
     ids: Rc<ObjectIds>,
     plan: Rc<RecyclePlan>,
     exclusive: bool,
-    objects: Vec<Option<Rc<Object>>>,
-    arrays: Vec<Option<Rc<PhpArray>>>,
+    objects: Vec<Option<Shared<Object>>>,
+    arrays: Vec<Option<Shared<PhpArray>>>,
     /// The objects in `objects` without contents.
     emptied: Vec<u32>,
     /// The edges left to each node.
@@ -131,7 +132,7 @@ pub struct PreparedGraph {
     observers: Vec<u32>,
     id_observers: usize,
     /// The VM's weak handles by id, for the next VM.
-    registry: Vec<Weak<Object>>,
+    registry: Vec<WeakValue<Object>>,
     /// Parked while the old maps are dropped, which detach their values.
     /// Keep each list in its existing allocation.
     #[allow(clippy::vec_box)]
@@ -140,9 +141,9 @@ pub struct PreparedGraph {
 
 /// What a plan has found out about the arrays of the frozen graph.
 struct Arrays<'a> {
-    pure: &'a HashMap<usize, Weak<PhpArray>>,
+    pure: &'a HashMap<usize, WeakValue<PhpArray>>,
     /// The frozen arrays that a fork copies, with one handle in the map.
-    copied: HashMap<usize, Rc<PhpArray>>,
+    copied: HashMap<usize, Shared<PhpArray>>,
     /// Whether an array's contents can stay, by address.
     keeps: HashMap<usize, bool>,
     /// The nodes of arrays, by address.
@@ -151,8 +152,8 @@ struct Arrays<'a> {
 
 impl Arrays<'_> {
     /// Whether every fork shares this array with the snapshot.
-    fn is_shared(&self, array: &Rc<PhpArray>) -> bool {
-        let address = Rc::as_ptr(array) as usize;
+    fn is_shared(&self, array: &Shared<PhpArray>) -> bool {
+        let address = Shared::as_ptr(array) as usize;
         self.pure.contains_key(&address) || !self.copied.contains_key(&address)
     }
 
@@ -168,11 +169,11 @@ impl Arrays<'_> {
 
     fn array_keeps(
         &mut self,
-        array: &Rc<PhpArray>,
+        array: &Shared<PhpArray>,
         slots: &HashMap<usize, usize>,
         depth: usize,
     ) -> bool {
-        let address = Rc::as_ptr(array) as usize;
+        let address = Shared::as_ptr(array) as usize;
         if let Some(&known) = self.keeps.get(&address) {
             return known;
         }
@@ -213,11 +214,11 @@ impl Edges<'_> {
         }
     }
 
-    fn array(&mut self, array: &Rc<PhpArray>, holder: u32, position: u32) {
+    fn array(&mut self, array: &Shared<PhpArray>, holder: u32, position: u32) {
         if self.arrays.is_shared(array) {
             return;
         }
-        let address = Rc::as_ptr(array) as usize;
+        let address = Shared::as_ptr(array) as usize;
         if let Some(&node) = self.arrays.nodes.get(&address) {
             self.edges.push(node);
             return;
@@ -227,7 +228,7 @@ impl Edges<'_> {
         self.contents(array, holder_of_nested);
     }
 
-    fn contents(&mut self, array: &Rc<PhpArray>, holder: u32) {
+    fn contents(&mut self, array: &Shared<PhpArray>, holder: u32) {
         let mut position = array.first_position();
         while let Some(at) = position {
             if let Some(value) = array.value_at(at) {
@@ -244,30 +245,30 @@ impl RecyclePlan {
     ///
     /// An array of the graph gets a node when it has several owners or its
     /// owner is not kept: it is then found by a weak handle, which follows
-    /// it only until its first write (`Rc::make_mut` leaves the handle
+    /// it only until its first write (`Shared::make_mut` leaves the handle
     /// behind). An array with one owner that is kept needs neither: writing
     /// to it goes through its owner, which is then no longer intact.
     pub(super) fn new(
-        indexed: &[Option<Weak<Object>>],
+        indexed: &[Option<WeakValue<Object>>],
         slots: &HashMap<usize, usize>,
-        pure: &HashMap<usize, Weak<PhpArray>>,
+        pure: &HashMap<usize, WeakValue<PhpArray>>,
         overflow: usize,
-        copies: &HashMap<usize, Rc<PhpArray>>,
+        copies: &HashMap<usize, Shared<PhpArray>>,
         natives: &dyn NativeFork,
     ) -> Option<Rc<Self>> {
         let objects = indexed.len();
         if overflow != 0 || slots.is_empty() || objects + copies.len() >= NESTED as usize {
             return None;
         }
-        let sources: Vec<Option<Rc<Object>>> = indexed
+        let sources: Vec<Option<Shared<Object>>> = indexed
             .iter()
-            .map(|slot| slot.as_ref().and_then(Weak::upgrade))
+            .map(|slot| slot.as_ref().and_then(WeakValue::upgrade))
             .collect();
         let mut arrays = Arrays {
             pure,
             copied: copies
                 .values()
-                .map(|copy| (Rc::as_ptr(copy) as usize, copy.clone()))
+                .map(|copy| (Shared::as_ptr(copy) as usize, copy.clone()))
                 .filter(|(address, _)| !pure.contains_key(address))
                 .collect(),
             keeps: HashMap::new(),
@@ -302,7 +303,7 @@ impl RecyclePlan {
                     && natives.trace_kept(source, state, &mut |held| match held {
                         Held::Value(value) => {
                             if let Value::Array(array) = value {
-                                native_arrays.insert(Rc::as_ptr(array) as usize);
+                                native_arrays.insert(Shared::as_ptr(array) as usize);
                             }
                             arrays.value_keeps(value, slots, 0)
                         }
@@ -352,7 +353,7 @@ impl RecyclePlan {
         let mut contained = foldhash::HashSet::default();
         let mut contain = |value: &Value| {
             if let Value::Array(array) = value {
-                contained.insert(Rc::as_ptr(array) as usize);
+                contained.insert(Shared::as_ptr(array) as usize);
             }
         };
         for (source, flags) in sources.iter().zip(&flags) {
@@ -374,7 +375,7 @@ impl RecyclePlan {
         let mut noded = Vec::new();
         for address in addresses {
             // One handle is the copier's and one is `copied`'s.
-            let owners = Rc::strong_count(&arrays.copied[&address]) - 2;
+            let owners = Shared::strong_count(&arrays.copied[&address]) - 2;
             if arrays.keeps[&address]
                 && (owners > 1 || !contained.contains(&address) || native_arrays.contains(&address))
             {
@@ -462,7 +463,7 @@ impl RecyclePlan {
             spans: spans.into(),
             edges: list.edges.into(),
             owners,
-            arrays: noded.iter().map(Rc::downgrade).collect(),
+            arrays: noded.iter().map(Shared::downgrade).collect(),
             inner: list.inner.into(),
             destructors: destructors.into(),
             identities: identities.into(),
@@ -479,9 +480,9 @@ impl RecyclePlan {
     /// VM's end does not empty it.
     pub fn collect(
         self: &Rc<Self>,
-        registry: &mut Vec<Weak<Object>>,
+        registry: &mut Vec<WeakValue<Object>>,
         ids: Rc<ObjectIds>,
-        arrays: Vec<Weak<PhpArray>>,
+        arrays: Vec<WeakValue<PhpArray>>,
     ) -> Option<PreparedGraph> {
         if registry.len() < self.flags.len() || arrays.len() != self.arrays.len() {
             return None;
@@ -538,7 +539,7 @@ impl RecyclePlan {
                 observers[target as usize] -= 1;
             }
         }
-        let arrays: Vec<_> = arrays.iter().map(Weak::upgrade).collect();
+        let arrays: Vec<_> = arrays.iter().map(WeakValue::upgrade).collect();
         for (index, array) in arrays.iter().enumerate() {
             if array.is_none() {
                 self.forget_edges(self.flags.len() + index, &mut owners);
@@ -649,7 +650,10 @@ impl PreparedGraph {
     }
 
     /// The ids, which start again where the snapshot's are, and the objects.
-    pub(super) fn start(&mut self, ids: &ObjectIds) -> (Rc<ObjectIds>, Vec<Option<Rc<Object>>>) {
+    pub(super) fn start(
+        &mut self,
+        ids: &ObjectIds,
+    ) -> (Rc<ObjectIds>, Vec<Option<Shared<Object>>>) {
         self.ids.restart(ids);
         (self.ids.clone(), std::mem::take(&mut self.objects))
     }
@@ -669,15 +673,16 @@ impl PreparedGraph {
             && self.objects.iter().zip(objects).zip(&self.observers).all(
                 |((slot, &owners), &observers)| {
                     slot.as_ref().is_none_or(|object| {
-                        Rc::strong_count(object) == owners as usize + 1
-                            && Rc::weak_count(object) == observers as usize
+                        Shared::strong_count(object) == owners as usize + 1
+                            && Shared::weak_count(object) == observers as usize
                             && object.intact.get()
                     })
                 },
             )
             && self.arrays.iter().zip(arrays).all(|(slot, &owners)| {
                 slot.as_ref().is_none_or(|array| {
-                    Rc::strong_count(array) == owners as usize + 1 && Rc::weak_count(array) == 0
+                    Shared::strong_count(array) == owners as usize + 1
+                        && Shared::weak_count(array) == 0
                 })
             })
             && self.inner_arrays_are_exclusive()
@@ -685,7 +690,7 @@ impl PreparedGraph {
 
     /// Every array without a node has its container as its only owner.
     fn inner_arrays_are_exclusive(&self) -> bool {
-        let mut found: Vec<Option<Rc<PhpArray>>> = Vec::with_capacity(self.plan.inner.len());
+        let mut found: Vec<Option<Shared<PhpArray>>> = Vec::with_capacity(self.plan.inner.len());
         for &Inner { holder, position } in &self.plan.inner {
             let array = if holder >= NESTED {
                 match &found[(holder - NESTED) as usize] {
@@ -712,10 +717,9 @@ impl PreparedGraph {
             };
             // One handle is the container's and one is `array`. A changed
             // container is empty.
-            if array
-                .as_ref()
-                .is_some_and(|array| Rc::strong_count(array) != 2 || Rc::weak_count(array) != 0)
-            {
+            if array.as_ref().is_some_and(|array| {
+                Shared::strong_count(array) != 2 || Shared::weak_count(array) != 0
+            }) {
                 return false;
             }
             found.push(array);
@@ -724,7 +728,7 @@ impl PreparedGraph {
     }
 }
 
-fn nested_array(array: &PhpArray, position: u32) -> Option<Rc<PhpArray>> {
+fn nested_array(array: &PhpArray, position: u32) -> Option<Shared<PhpArray>> {
     match array.value_at(position as usize)? {
         Value::Array(array) => Some(array.clone()),
         _ => None,
@@ -754,7 +758,7 @@ impl Drop for PreparedGraph {
 impl Fork<'_> {
     /// Weak handles on this copy's arrays that have a node, which add no
     /// owner while PHP runs.
-    pub fn recycle_arrays(&self) -> Vec<Weak<PhpArray>> {
+    pub fn recycle_arrays(&self) -> Vec<WeakValue<PhpArray>> {
         let Some(plan) = self.layout.and_then(|l| l.recycle.as_ref()) else {
             return Vec::new();
         };
@@ -763,7 +767,7 @@ impl Fork<'_> {
             .map(|source| {
                 self.arrays
                     .get(&(source.as_ptr() as usize))
-                    .map_or_else(Weak::new, Rc::downgrade)
+                    .map_or_else(WeakValue::new, Shared::downgrade)
             })
             .collect()
     }

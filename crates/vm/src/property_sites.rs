@@ -8,6 +8,7 @@ use crate::{
 };
 use phera_bytecode::{NameId, Reg, Step, TypeMask};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, ClassHandle, Object, Value};
 use std::rc::Rc;
 
@@ -325,7 +326,7 @@ impl Vm {
     fn enter_cached_magic_get(
         &mut self,
         entry: &PropertyEntry,
-        object: Rc<Object>,
+        object: Shared<Object>,
         destination: Reg,
     ) -> Result<bool, NativeError> {
         let Some(function) = entry.magic_get else {
@@ -352,7 +353,7 @@ impl Vm {
     /// property reads as null.
     pub(crate) fn enter_get_after_isset(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: ArrayKey,
         destination: Reg,
         kept_guards: usize,
@@ -381,7 +382,7 @@ impl Vm {
     pub(crate) fn enter_offset_get(
         &mut self,
         function: crate::code_table::FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         offset: Value,
         destination: Reg,
     ) -> Result<(), NativeError> {
@@ -412,7 +413,7 @@ impl Vm {
     fn push_magic_get_frame(
         &mut self,
         function: crate::code_table::FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: ArrayKey,
         destination: Reg,
         kept_guards: u8,
@@ -431,7 +432,7 @@ impl Vm {
         self.registers.put(base, name_value);
         self.property_guards
             .push(crate::magic_properties::PropertyGuard {
-                object: Rc::downgrade(&object),
+                object: Shared::downgrade(&object),
                 name,
                 hook: crate::magic_properties::PropertyHook::Get,
             });
@@ -452,7 +453,7 @@ impl Vm {
     fn enter_cached_magic_set(
         &mut self,
         entry: &PropertyEntry,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: &Value,
         assignment: Option<(Reg, Reg)>,
     ) -> Result<bool, NativeError> {
@@ -502,7 +503,7 @@ impl Vm {
         self.registers.put(base + 1, value.clone());
         self.property_guards
             .push(crate::magic_properties::PropertyGuard {
-                object: Rc::downgrade(&object),
+                object: Shared::downgrade(&object),
                 name: entry.key.clone(),
                 hook: crate::magic_properties::PropertyHook::Set,
             });

@@ -17,7 +17,7 @@
 //! it only weakly, so the interpreter's destructor dispatch reaches it at
 //! the same moments and calls [`Vm::close_fiber`].
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{NativeResult, fiber::FiberInspection};
 use phera_value::Object;
@@ -29,12 +29,12 @@ use super::{State, stack::Input, switch::take_suspended, trace::TraceEntry, with
 impl Vm {
     pub(crate) async fn fiber_inspect(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         inspection: FiberInspection,
     ) -> NativeResult {
         if self
             .current_fiber()
-            .is_some_and(|current| Rc::ptr_eq(&object, &current))
+            .is_some_and(|current| Shared::ptr_eq(&object, &current))
         {
             return self.fiber_snapshot(inspection, TraceEntry::Reflection);
         }
@@ -59,10 +59,10 @@ impl Vm {
     }
 
     /// The fiber suspended: it is destroyed (unwound) when it goes.
-    pub(super) fn park_suspended(&mut self, object: Rc<Object>) {
+    pub(super) fn park_suspended(&mut self, object: Shared<Object>) {
         object.expect_destructor();
         self.suspended_fibers
-            .insert(object.id, Rc::downgrade(&object));
+            .insert(object.id, Shared::downgrade(&object));
     }
 
     /// Whether `object` is a fiber that is suspended.
@@ -72,7 +72,7 @@ impl Vm {
 
     /// Destroys a suspended fiber: unwinds it gracefully. An exception its
     /// finally blocks throw goes on from where the fiber was released.
-    pub(crate) async fn close_fiber(&mut self, object: Rc<Object>) -> NativeResult {
+    pub(crate) async fn close_fiber(&mut self, object: Shared<Object>) -> NativeResult {
         self.suspended_fibers.remove(&object.id);
         if self.fiber_bailout {
             return Ok(phera_value::Value::Null);

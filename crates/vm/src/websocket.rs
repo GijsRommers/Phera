@@ -6,8 +6,8 @@
 //! `Phera\WebSocket\resolveUsing(...)` resolver (or `new $handlerClass()`) and
 //! invokes the handler method directly.
 
+use phera_value::Shared;
 use std::pin::pin;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use phera_bytecode::{CompiledUnit, Visibility};
@@ -224,7 +224,7 @@ impl Vm {
     async fn instantiate_websocket_handler(
         &mut self,
         handler_class: &str,
-    ) -> Result<Rc<Object>, NativeError> {
+    ) -> Result<Shared<Object>, NativeError> {
         if let Some(resolver) = self.websocket_resolver.clone() {
             self.autoload_callable(&resolver).await?;
             let callee = self.resolve_callable(&resolver)?;
@@ -319,7 +319,7 @@ fn is_exit(error: &NativeError) -> bool {
     matches!(error, NativeError::Unwind(payload) if payload.0.is::<Exit>())
 }
 
-fn thrown_object(error: &NativeError) -> Option<Rc<Object>> {
+fn thrown_object(error: &NativeError) -> Option<Shared<Object>> {
     match error {
         NativeError::Unwind(payload) => payload
             .0

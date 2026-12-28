@@ -1,7 +1,7 @@
 //! Exchange PKCS#8 encrypted keys and RSA messages in both directions.
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_extension_api::Value;
 use phera_extension_api::testing::{call, oracle};
@@ -25,7 +25,7 @@ fn exchange_rsa_messages_and_password_protected_keys() {
         (4, Value::from("sha256")),
     ];
     for (padding, algorithm) in &padding_options {
-        let reference = Rc::new(RefCell::new(Value::Null));
+        let reference = Shared::new(RefCell::new(Value::Null));
         let call_result = call(
             &registry,
             &mut context,
@@ -60,7 +60,7 @@ fn exchange_rsa_messages_and_password_protected_keys() {
         .unwrap();
     }
     for (private, _) in &keys {
-        let reference = Rc::new(RefCell::new(Value::Null));
+        let reference = Shared::new(RefCell::new(Value::Null));
         let password = Value::from("encryption passphrase");
         let exported = call(
             &registry,
@@ -97,7 +97,7 @@ fn exchange_rsa_messages_and_password_protected_keys() {
     let rows = oracle::run_php("openssl_rsa_and_encrypted_keys", &script).unwrap();
     assert_eq!(rows.len(), 9);
     for ((padding, algorithm), ciphertext) in padding_options.into_iter().zip(&rows) {
-        let reference = Rc::new(RefCell::new(Value::Null));
+        let reference = Shared::new(RefCell::new(Value::Null));
         let result = call(
             &registry,
             &mut context,

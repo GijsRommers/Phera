@@ -12,8 +12,8 @@
 //! variables of every running function), which gives the shortest path.
 //! Each object and array is visited once.
 
+use phera_value::Shared;
 use std::collections::{HashSet, VecDeque};
-use std::rc::Rc;
 
 use phera_value::{ArrayKey, Value, split_property_key};
 
@@ -30,7 +30,7 @@ impl Vm {
         while let Some((value, path)) = queue.pop_front() {
             match value {
                 Value::Object(object) => {
-                    let here = Rc::as_ptr(&object) as usize;
+                    let here = Shared::as_ptr(&object) as usize;
                     if here == address {
                         return Some(path);
                     }
@@ -47,11 +47,11 @@ impl Vm {
                         queue.push_back((value, format!("{path} (captured variable {index})")));
                     }
                 }
-                Value::Resource(resource) if Rc::as_ptr(&resource) as usize == address => {
+                Value::Resource(resource) if Shared::as_ptr(&resource) as usize == address => {
                     return Some(path);
                 }
                 Value::Array(array) => {
-                    if seen.insert(Rc::as_ptr(&array) as usize) {
+                    if seen.insert(Shared::as_ptr(&array) as usize) {
                         for (key, value) in array.iter() {
                             queue.push_back((value.clone(), format!("{path}[{}]", element(&key))));
                         }

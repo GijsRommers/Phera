@@ -1,6 +1,6 @@
 //! Closing or removing a filter drains staged writes and releases PHP objects.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Value, value::Resource,
@@ -13,10 +13,10 @@ use super::{Chains, StageOutput, Streams, lookup};
 
 pub(crate) async fn close_released(
     context: &mut dyn Context,
-    resource: &Rc<Resource>,
+    resource: &Shared<Resource>,
 ) -> Result<(), NativeError> {
     if let Some(chains) = lookup(context, resource.id) {
-        *chains.stream.borrow_mut() = Rc::downgrade(resource);
+        *chains.stream.borrow_mut() = Shared::downgrade(resource);
         chains.released.set(true);
     }
     close(context, resource).await
@@ -36,7 +36,7 @@ pub(crate) async fn close_last_native_owner(
     let Some(stream) = stream else {
         return Ok(());
     };
-    let resource = Rc::new(Resource::new(id, "stream", Some(stream)));
+    let resource = Shared::new(Resource::new(id, "stream", Some(stream)));
     let filtered = close_released(context, &resource).await;
     let closed = finish_native(context, &resource, "fclose").await;
     filtered.and(closed.map(drop))

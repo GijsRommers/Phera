@@ -7,6 +7,7 @@ use crate::{
 };
 use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Shared;
 use phera_value::{ArrayKey, Value};
 use std::rc::Rc;
 
@@ -273,7 +274,7 @@ impl Vm {
                     let Some(Some(Value::Array(array))) = slots.slot_mut_at(array.index()) else {
                         return Err(internal_error!("initializer array"));
                     };
-                    Rc::make_mut(array).push(value)?;
+                    Shared::make_mut(array).push(value)?;
                     continue;
                 }
                 Instruction::ArraySet {
@@ -291,7 +292,7 @@ impl Vm {
                     let Some(Some(Value::Array(array))) = slots.slot_mut_at(array.index()) else {
                         return Err(internal_error!("initializer array"));
                     };
-                    Rc::make_mut(array).insert(key, value);
+                    Shared::make_mut(array).insert(key, value);
                     continue;
                 }
                 Instruction::Clear { reg } => {

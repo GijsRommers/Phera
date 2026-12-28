@@ -23,6 +23,7 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::{NativeEnv, NativeError, NativeId, NativeResult, RequestState};
+use phera_value::Shared;
 use phera_value::{Diagnostics, PhpString, Value};
 
 use super::callback_binding::ArgumentBinding;
@@ -115,7 +116,7 @@ impl Diagnostics for LoopEnv<'_> {
 impl NativeEnv for LoopEnv<'_> {
     fn check_array_output(
         &self,
-        cell: &std::rc::Rc<std::cell::RefCell<Value>>,
+        cell: &Shared<std::cell::RefCell<Value>>,
     ) -> Result<(), phera_extension_api::NativeError> {
         crate::typed_references::check_array_output(cell, self.property_references)
     }

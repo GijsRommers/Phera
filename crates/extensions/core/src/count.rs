@@ -1,7 +1,7 @@
 //! `count` and its alias `sizeof`.
 
+use phera_extension_api::value::Shared;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
@@ -88,7 +88,7 @@ fn count_as(name: &str, context: &mut dyn Context, arguments: &[Value]) -> Nativ
 
 /// Counts the elements of an array and of every array inside it. An explicit
 /// stack instead of recursion, so nesting depth is limited by memory only.
-fn count_recursive(array: &Rc<PhpArray>, context: &mut dyn Context) -> i64 {
+fn count_recursive(array: &Shared<PhpArray>, context: &mut dyn Context) -> i64 {
     let mut walk = Walk::default();
     walk.enter(array, context);
     while let Some((array, next)) = walk.pending.last_mut() {
@@ -112,20 +112,20 @@ fn count_recursive(array: &Rc<PhpArray>, context: &mut dyn Context) -> i64 {
     walk.total
 }
 
-fn identity(array: &Rc<PhpArray>) -> usize {
-    Rc::as_ptr(array) as usize
+fn identity(array: &Shared<PhpArray>) -> usize {
+    Shared::as_ptr(array) as usize
 }
 
 #[derive(Default)]
 struct Walk {
     total: i64,
     /// Arrays whose elements are being counted, with the next position in each.
-    pending: Vec<(Rc<PhpArray>, Option<usize>)>,
+    pending: Vec<(Shared<PhpArray>, Option<usize>)>,
     active: HashSet<usize>,
 }
 
 impl Walk {
-    fn enter(&mut self, array: &Rc<PhpArray>, context: &mut dyn Context) {
+    fn enter(&mut self, array: &Shared<PhpArray>, context: &mut dyn Context) {
         // An array reached again while it is still being counted contains
         // itself through a reference.
         if !self.active.insert(identity(array)) {

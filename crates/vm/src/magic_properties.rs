@@ -1,7 +1,8 @@
 //! `$object->name` calls __get only when normal lookup cannot read the slot.
 //! A hook can access the same name again without calling itself recursively.
 
-use std::rc::{Rc, Weak};
+use phera_value::{Shared, WeakValue};
+use std::rc::Rc;
 
 use foldhash::{HashSet, HashSetExt};
 
@@ -25,12 +26,12 @@ pub(crate) enum PropertyHook {
 }
 
 pub(crate) struct UnsetProperties {
-    object: Weak<Object>,
+    object: WeakValue<Object>,
     keys: HashSet<ArrayKey>,
 }
 
 pub(crate) struct PropertyGuard {
-    pub(crate) object: Weak<Object>,
+    pub(crate) object: WeakValue<Object>,
     pub(crate) name: ArrayKey,
     pub(crate) hook: PropertyHook,
 }
@@ -77,11 +78,11 @@ pub(crate) fn guarded(
 /// (see [`Vm::copy_unset_properties`]).
 pub(crate) fn has_unset_properties(
     unset: &foldhash::HashMap<u32, UnsetProperties>,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
 ) -> bool {
     unset
         .get(&object.id)
-        .is_some_and(|entry| std::ptr::eq(entry.object.as_ptr(), Rc::as_ptr(object)))
+        .is_some_and(|entry| std::ptr::eq(entry.object.as_ptr(), Shared::as_ptr(object)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,7 +101,7 @@ pub(crate) struct ReadProperty {
 
 pub(crate) enum PropertyReadStep {
     Value(ReadProperty),
-    Hook(FunctionIndex, Rc<Object>),
+    Hook(FunctionIndex, Shared<Object>),
 }
 
 impl From<ReadProperty> for PropertyReadStep {
@@ -163,27 +164,31 @@ impl Vm {
                 })
     }
 
-    pub(crate) fn mark_typed_property_unset(&mut self, object: &Rc<Object>, key: ArrayKey) {
+    pub(crate) fn mark_typed_property_unset(&mut self, object: &Shared<Object>, key: ArrayKey) {
         let entry = self
             .unset_typed_properties
             .entry(object.id)
             .or_insert_with(|| UnsetProperties {
-                object: Rc::downgrade(object),
+                object: Shared::downgrade(object),
                 keys: HashSet::new(),
             });
         if !std::ptr::eq(entry.object.as_ptr(), &**object) {
-            entry.object = Rc::downgrade(object);
+            entry.object = Shared::downgrade(object);
             entry.keys.clear();
         }
         entry.keys.insert(key);
     }
 
-    pub(crate) fn copy_unset_properties(&mut self, original: &Rc<Object>, cloned: &Rc<Object>) {
+    pub(crate) fn copy_unset_properties(
+        &mut self,
+        original: &Shared<Object>,
+        cloned: &Shared<Object>,
+    ) {
         if let Some(entry) = self.unset_typed_properties.get(&original.id)
             && std::ptr::eq(entry.object.as_ptr(), &**original)
         {
             let copy = UnsetProperties {
-                object: Rc::downgrade(cloned),
+                object: Shared::downgrade(cloned),
                 keys: entry.keys.clone(),
             };
             self.unset_typed_properties.insert(cloned.id, copy);
@@ -207,12 +212,12 @@ impl Vm {
 
     pub(crate) fn property_guarded_locally(
         &self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         name: &ArrayKey,
         hook: PropertyHook,
     ) -> bool {
         self.property_guards.iter().any(|guard| {
-            std::ptr::eq(guard.object.as_ptr(), Rc::as_ptr(object))
+            std::ptr::eq(guard.object.as_ptr(), Shared::as_ptr(object))
                 && guard.hook == hook
                 && guard.name == *name
         })
@@ -241,7 +246,7 @@ impl Vm {
     pub(crate) async fn invoke_property_hook(
         &mut self,
         class: Rc<Class>,
-        object: Rc<Object>,
+        object: Shared<Object>,
         hook: PropertyHook,
         key: ArrayKey,
         method: Rc<Method>,
@@ -253,7 +258,7 @@ impl Vm {
             ArrayKey::Int(index) => Value::from(index.to_string()),
         };
         self.property_guards.push(PropertyGuard {
-            object: Rc::downgrade(&object),
+            object: Shared::downgrade(&object),
             name: key,
             hook,
         });
@@ -282,7 +287,7 @@ impl Vm {
     /// `offsetGet()`.
     pub(crate) async fn element_for_update(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         name: &str,
     ) -> NativeResult {
         let offset = Value::from(name);
@@ -430,7 +435,7 @@ impl Vm {
         let held = asked_isset && mode == PropertyRead::Empty;
         if held {
             self.property_guards.push(PropertyGuard {
-                object: Rc::downgrade(object),
+                object: Shared::downgrade(object),
                 name: key.clone(),
                 hook: PropertyHook::Isset,
             });
@@ -459,10 +464,9 @@ impl Vm {
 impl crate::snapshot::ForkCopy for UnsetProperties {
     fn fork_copy(&self, fork: &mut phera_value::Fork<'_>) -> Self {
         UnsetProperties {
-            object: self
-                .object
-                .upgrade()
-                .map_or_else(Weak::new, |object| Rc::downgrade(&fork.object(&object))),
+            object: self.object.upgrade().map_or_else(WeakValue::new, |object| {
+                Shared::downgrade(&fork.object(&object))
+            }),
             keys: self.keys.clone(),
         }
     }

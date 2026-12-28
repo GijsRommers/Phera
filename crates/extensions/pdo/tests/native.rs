@@ -1,8 +1,8 @@
 //! Native API integration: `$stmt->bindParam(1, $id); $id = 2; $stmt->execute()`.
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{PhpArray, Value};
 use std::cell::RefCell;
-use std::rc::Rc;
 mod native_support;
 mod support;
 use native_support::{Harness, object};
@@ -45,7 +45,7 @@ async fn both_drivers_bind_fetch_and_rollback() {
                         .await
                         .unwrap(),
                 );
-                let id = Rc::new(RefCell::new(Value::Int(1)));
+                let id = Shared::new(RefCell::new(Value::Int(1)));
                 harness
                     .call(
                         &insert,

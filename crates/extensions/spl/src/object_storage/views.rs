@@ -4,7 +4,7 @@
 //! var_dump($storage->__serialize(), $storage->__debugInfo());
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeComparison, NativeError, NativeResult, Object, PhpArray,
@@ -93,7 +93,7 @@ pub(super) fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> Nat
 
 pub(super) fn unserialize(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -151,7 +151,7 @@ pub(super) fn legacy_serialize(_: &mut dyn Context, this: This<'_>, _: &[Value])
 
 pub(super) fn legacy_unserialize(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -164,7 +164,7 @@ pub(super) fn legacy_unserialize(
 
 pub(super) fn decode_legacy_payload<'a>(
     context: &'a mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     bytes: &'a [u8],
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(legacy::decode(

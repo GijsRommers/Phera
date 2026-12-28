@@ -1,5 +1,6 @@
 //! `get_resource_type($file)` reports "stream", and "Unknown" after closing it.
 
+use phera_extension_api::value::Shared;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::{Context, NativeError, NativeResult, Registry, Value, args};
@@ -30,7 +31,7 @@ pub fn argument_resource<'a>(
     value: &'a Value,
     function: &str,
     argument: &str,
-) -> Result<&'a Rc<Resource>, NativeError> {
+) -> Result<&'a Shared<Resource>, NativeError> {
     match value {
         Value::Resource(resource) => Ok(resource),
         other => Err(NativeError::type_error(format!(
@@ -58,7 +59,7 @@ pub fn stream_argument<'a>(
     value: &'a Value,
     function: &str,
     argument: &str,
-) -> Result<&'a Rc<Resource>, NativeError> {
+) -> Result<&'a Shared<Resource>, NativeError> {
     let resource = argument_resource(value, function, argument)?;
     if resource.is_closed() || resource.kind != "stream" {
         return Err(NativeError::type_error(format!(
@@ -79,7 +80,10 @@ pub fn stream_argument<'a>(
     Ok(resource)
 }
 
-pub fn stream_arg<'a>(args: &'a [Value], function: &str) -> Result<&'a Rc<Resource>, NativeError> {
+pub fn stream_arg<'a>(
+    args: &'a [Value],
+    function: &str,
+) -> Result<&'a Shared<Resource>, NativeError> {
     stream_argument(args::value(args, 0), function, "#1 ($stream)")
 }
 

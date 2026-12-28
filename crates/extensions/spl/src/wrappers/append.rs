@@ -6,18 +6,18 @@
 //! $chain->append(new ArrayIterator([2]));
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ClassEntry, Context, LocalFuture, MethodEntry as Method, NativeError, NativeResult, Object,
     Param, ParamType, Registry,
 };
-use std::rc::Rc;
 
 use super::{Wrapper, fetch, methods, next, read, rewind, update};
 use crate::{This, arrays, receiver, store};
 use phera_extension_api::Value;
 
 pub(super) struct Append {
-    sources: Rc<Object>,
+    sources: Shared<Object>,
     slot: Option<usize>,
 }
 
@@ -43,7 +43,7 @@ fn construct(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeRe
     Ok(Value::Null)
 }
 
-fn sources(object: &Object) -> Result<Rc<Object>, NativeError> {
+fn sources(object: &Object) -> Result<Shared<Object>, NativeError> {
     read(object, |state| {
         state.append.as_ref().map(|state| state.sources.clone())
     })?
@@ -60,7 +60,7 @@ fn select_slot(object: &Object, slot: Option<usize>) -> Result<(), NativeError> 
 
 async fn activate(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     after: Option<usize>,
 ) -> NativeResult {
     let sources = arrays::backing(sources(object)?.as_ref())?;
@@ -78,7 +78,7 @@ async fn activate(
                 "Iterator is not an Iterator",
             ));
         };
-        if Rc::ptr_eq(inner, object) || !inner.class.is_instance_of("Iterator") {
+        if Shared::ptr_eq(inner, object) || !inner.class.is_instance_of("Iterator") {
             return Err(NativeError::throw(
                 "LogicException",
                 "Iterator is not an Iterator",
@@ -102,7 +102,7 @@ async fn activate(
 
 fn append(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -125,7 +125,7 @@ fn append(
 
 fn on_rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { activate(context, receiver(this.as_ref())?, None).await })
@@ -133,7 +133,7 @@ fn on_rewind(
 
 fn on_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

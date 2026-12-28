@@ -1,6 +1,6 @@
 //! A virtual getter can return without touching the ghost: `public int $n { get => 1; }`.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use crate::{Vm, magic_properties::PropertyHook};
 use phera_value::{ArrayKey, LazyObject, Object};
@@ -31,10 +31,10 @@ impl Vm {
     /// still intercept a missing property with its own magic method.
     pub(crate) fn lazy_property_receiver(
         &self,
-        original: &Rc<Object>,
+        original: &Shared<Object>,
         name: &ArrayKey,
         access: LazyAccess,
-    ) -> Rc<Object> {
+    ) -> Shared<Object> {
         let Some(instance) = original.lazy_instance() else {
             return original.clone();
         };

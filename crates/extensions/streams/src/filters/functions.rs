@@ -1,6 +1,7 @@
 //! `stream_filter_remove($filter)` flushes that filter before detaching it.
 
-use std::rc::{Rc, Weak};
+use phera_extension_api::value::Shared;
+use phera_extension_api::value::WeakValue;
 
 use phera_extension_api::{
     ConstantValue, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param,
@@ -59,7 +60,7 @@ pub fn register(registry: &mut Registry) {
     }
 }
 
-pub(super) struct Attachment(pub(super) Weak<Resource>);
+pub(super) struct Attachment(pub(super) WeakValue<Resource>);
 
 fn get_filters(context: &mut dyn Context, _: &[Value]) -> NativeResult {
     let mut names = PhpArray::new();
@@ -148,7 +149,7 @@ async fn attach(
     let value = new_resource(
         context.state(),
         "stream filter",
-        Attachment(Rc::downgrade(stream)),
+        Attachment(Shared::downgrade(stream)),
     );
     let Value::Resource(filter) = &value else {
         return Err(NativeError::error(

@@ -23,7 +23,7 @@
 //! append or pop finds more holes than values, and by shift, which also
 //! numbers the integer keys again and can turn a map back into a list. A
 //! foreach by reference is then moved along (`walks.rs`).
-//! Copy-on-write is `Rc::make_mut` on the `Rc<PhpArray>` inside a `Value`.
+//! Copy-on-write is `Shared::make_mut` on the `Shared<PhpArray>` inside a `Value`.
 
 mod bulk;
 mod drop;
@@ -40,6 +40,7 @@ mod storage;
 mod tests;
 mod walks;
 
+use crate::Shared;
 use crate::value::Value;
 pub(crate) use drop::{is_inert, push_owners};
 pub(crate) use key::numeric_string_key;
@@ -47,14 +48,13 @@ pub use key::{ArrayKey, KeyRef};
 pub use mutation::{DistinctEntries, MapAddOutcome};
 pub use shape::RowShape;
 use std::fmt;
-use std::rc::Rc;
 use storage::Storage;
 pub(crate) use storage::{hash_int_key, hash_str_bytes, hash_string_key, string_index_hash};
 pub use walks::LiveWalk;
 pub(crate) use walks::new_mark;
 
 thread_local! {
-    static EMPTY_ARRAY: Rc<PhpArray> = Rc::new(PhpArray::new());
+    static EMPTY_ARRAY: Shared<PhpArray> = Shared::new(PhpArray::new());
 }
 
 #[derive(Default)]
@@ -197,8 +197,8 @@ impl PhpArray {
 
     /// The pristine PHP empty array. A writer separates it through COW.
     #[inline]
-    pub fn empty_rc() -> Rc<Self> {
-        EMPTY_ARRAY.with(Rc::clone)
+    pub fn empty_rc() -> Shared<Self> {
+        EMPTY_ARRAY.with(Shared::clone)
     }
 
     pub fn is_shared_empty(&self) -> bool {

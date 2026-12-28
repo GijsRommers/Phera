@@ -4,8 +4,8 @@
 //! $document->schemaValidateSource($schema, LIBXML_SCHEMA_CREATE);
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value, WorkingDirectory, args,
@@ -16,7 +16,7 @@ use crate::schema::loader::{self, Input};
 
 pub(super) fn file(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(validate(context, this, arguments, true))
@@ -24,7 +24,7 @@ pub(super) fn file(
 
 pub(super) fn source(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(validate(context, this, arguments, false))
@@ -32,7 +32,7 @@ pub(super) fn source(
 
 async fn validate(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     is_file: bool,
 ) -> NativeResult {

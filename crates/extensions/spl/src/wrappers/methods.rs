@@ -5,7 +5,7 @@
 //! $it->rewind(); // leaves the inner cursor in place
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value, args, traversal::IteratorStep,
@@ -16,7 +16,7 @@ use crate::{This, receiver};
 
 pub(super) fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { source(context, receiver(this.as_ref())?, &arguments, None).await })
@@ -24,7 +24,7 @@ pub(super) fn construct(
 
 pub(super) fn construct_base(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -65,7 +65,7 @@ pub(super) fn valid(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeR
 
 pub(super) fn on_rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     super::forward_step(
@@ -83,7 +83,7 @@ pub(super) fn on_rewind(
 
 pub(super) fn on_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     super::forward_step(
@@ -101,7 +101,7 @@ pub(super) fn on_next(
 
 pub(super) fn infinite_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -139,7 +139,7 @@ pub(super) fn empty_valid(_: &mut dyn Context, _: This<'_>, _: &[Value]) -> Nati
 
 pub(super) fn no_rewind_valid(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -150,7 +150,7 @@ pub(super) fn no_rewind_valid(
 
 pub(super) fn no_rewind_current(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { step(context, receiver(this.as_ref())?, IteratorStep::Current).await })
@@ -158,7 +158,7 @@ pub(super) fn no_rewind_current(
 
 pub(super) fn no_rewind_key(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { step(context, receiver(this.as_ref())?, IteratorStep::Key).await })
@@ -166,7 +166,7 @@ pub(super) fn no_rewind_key(
 
 pub(super) fn no_rewind_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

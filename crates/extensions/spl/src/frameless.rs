@@ -1,7 +1,7 @@
 //! The VM resolves classes, autoloads and supplies linked names in PHP order.
 //! Traversable objects still require the callback-capable iterator path.
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, Object, PhpArray, Value};
-use std::rc::Rc;
 
 /// Shared byte IDs follow standard (0–49), date (50–59), SPL (60–65),
 /// reflection (66–79), ctype (80–90) and hash (91–93).
@@ -56,15 +56,15 @@ pub fn class_parents<'a>(names: impl IntoIterator<Item = &'a Value>) -> Option<P
 
 pub use class_parents as class_implements;
 
-pub fn class_uses(direct_traits: &Rc<PhpArray>) -> Rc<PhpArray> {
+pub fn class_uses(direct_traits: &Shared<PhpArray>) -> Shared<PhpArray> {
     direct_traits.clone()
 }
 
-pub fn iterator_to_array(items: &Rc<PhpArray>, preserve_keys: bool) -> Rc<PhpArray> {
+pub fn iterator_to_array(items: &Shared<PhpArray>, preserve_keys: bool) -> Shared<PhpArray> {
     if preserve_keys {
         return items.clone();
     }
-    Rc::new(phera_ext_standard::frameless::array_values(items))
+    Shared::new(phera_ext_standard::frameless::array_values(items))
 }
 
 #[cfg(test)]
@@ -80,9 +80,12 @@ mod tests {
     #[test]
     fn relation_order_and_reindexing() {
         let names = [Value::from("B"), Value::from("A"), Value::from("B")];
-        let map = Rc::new(class_implements(&names).unwrap());
+        let map = phera_extension_api::value::Shared::new(class_implements(&names).unwrap());
         assert_eq!(map.len(), 2);
-        assert!(Rc::ptr_eq(&map, &iterator_to_array(&map, true)));
+        assert!(phera_extension_api::value::Shared::ptr_eq(
+            &map,
+            &iterator_to_array(&map, true)
+        ));
         let list = iterator_to_array(&map, false);
         assert!(list.is_list());
         assert_eq!(

@@ -4,7 +4,7 @@
 //! isset($storage[$object]); // true even when the stored value is null
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeDimensions, NativeError, NativeResult, Object, Value,
@@ -63,7 +63,7 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
     },
 };
 
-fn object(value: Value, method: &str) -> Result<Rc<Object>, NativeError> {
+fn object(value: Value, method: &str) -> Result<Shared<Object>, NativeError> {
     let value = value.deref();
     match &*value {
         Value::Object(object) => Ok(object.clone()),
@@ -100,7 +100,7 @@ enum Operation {
 
 fn invoke<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     operation: Operation,
     method: &'static str,
@@ -132,7 +132,7 @@ fn invoke<'a>(
 
 pub(super) fn offset_set(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     invoke(context, this, args, Operation::Set, "offsetSet")
@@ -140,7 +140,7 @@ pub(super) fn offset_set(
 
 pub(super) fn offset_get(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     invoke(context, this, args, Operation::Get, "offsetGet")
@@ -148,7 +148,7 @@ pub(super) fn offset_get(
 
 pub(super) fn offset_exists(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     invoke(context, this, args, Operation::Exists, "offsetExists")
@@ -156,7 +156,7 @@ pub(super) fn offset_exists(
 
 pub(super) fn offset_unset(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     invoke(context, this, args, Operation::Unset, "offsetUnset")
@@ -164,7 +164,7 @@ pub(super) fn offset_unset(
 
 pub(super) fn attach_old(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     invoke(context, this, args, Operation::Set, "attach")
@@ -172,7 +172,7 @@ pub(super) fn attach_old(
 
 pub(super) fn detach_old(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     invoke(context, this, args, Operation::Unset, "detach")
@@ -180,7 +180,7 @@ pub(super) fn detach_old(
 
 pub(super) fn contains_old(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     invoke(context, this, args, Operation::Exists, "contains")

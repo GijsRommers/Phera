@@ -3,6 +3,7 @@
 mod construct;
 
 pub use construct::construct;
+use phera_extension_api::value::Shared;
 
 #[cfg(test)]
 mod tls_tests;
@@ -125,7 +126,7 @@ pub fn fork_session(
     Ok(Box::new(Rc::new(copy)) as Box<dyn std::any::Any>)
 }
 
-pub fn session(this: Option<&Rc<Object>>) -> Result<Rc<Session>, NativeError> {
+pub fn session(this: Option<&Shared<Object>>) -> Result<Rc<Session>, NativeError> {
     let object = this.ok_or_else(|| NativeError::error("PDO object is missing"))?;
     object
         .native
@@ -136,7 +137,7 @@ pub fn session(this: Option<&Rc<Object>>) -> Result<Rc<Session>, NativeError> {
         .ok_or_else(|| NativeError::error("PDO object is uninitialized"))
 }
 
-pub fn available(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn available(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let mut drivers = PhpArray::new();
     drivers.push(Value::from("mysql"))?;
     drivers.push(Value::from("pgsql"))?;
@@ -150,7 +151,7 @@ pub fn drivers(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 
 pub fn exec<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -188,7 +189,7 @@ pub fn exec<'a>(
 
 pub fn quote<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -235,7 +236,7 @@ pub fn quote<'a>(
 
 pub fn last_id<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -252,18 +253,18 @@ pub fn last_id<'a>(
     })
 }
 
-pub fn error_code(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn error_code(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(session(this)?.error.borrow().code())
 }
 
-pub fn error_info(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn error_info(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     session(this)?.error.borrow().info()
 }
 
 /// PHP 8.4's static factory uses exactly the same constructor path.
 pub fn connect<'a>(
     context: &'a mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

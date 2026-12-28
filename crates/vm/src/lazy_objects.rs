@@ -2,6 +2,7 @@
 //! Reading `$ghost->name` inside the initializer uses the ordinary object.
 //! A failing ghost restores its property table when the initializer frame unwinds.
 
+use phera_value::Shared;
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use phera_extension_api::reflection::lazy::{
@@ -17,7 +18,7 @@ use crate::classes::{Class, class::ClassOrigin};
 use crate::property_hook_continuation::HookContinuation;
 
 pub(crate) struct Initialization {
-    object: Rc<Object>,
+    object: Shared<Object>,
     pending: Option<Box<LazyObject>>,
     snapshot: Option<PhpArray>,
     strategy: LazyStrategy,
@@ -54,7 +55,7 @@ impl Initialization {
                         self.object.class.display_name(),
                     )));
                 }
-                if Rc::ptr_eq(&self.object, instance) || instance.lazy().is_some() {
+                if Shared::ptr_eq(&self.object, instance) || instance.lazy().is_some() {
                     return Err(NativeError::error(
                         "Lazy proxy factory must return a non-lazy object",
                     ));
@@ -228,7 +229,7 @@ impl Vm {
 
     pub(crate) fn begin_lazy_initialization(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
     ) -> Result<(Initialization, Callee), NativeError> {
         let pending = object.replace_lazy(Some(Box::new(LazyObject::Initializing)));
         let Some(LazyObject::Pending {
@@ -263,8 +264,8 @@ impl Vm {
     /// Native callbacks without a destination use the VM's callback boundary.
     pub(crate) async fn initialize_lazy_via_callback(
         &mut self,
-        mut object: Rc<Object>,
-    ) -> Result<Rc<Object>, NativeError> {
+        mut object: Shared<Object>,
+    ) -> Result<Shared<Object>, NativeError> {
         loop {
             if let Some(instance) = object.lazy_instance() {
                 object = instance;
@@ -287,7 +288,7 @@ impl Vm {
     /// Ordinary property access suspends on a PHP frame just like a property hook.
     pub(crate) async fn suspend_lazy_initialization(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         continuation: crate::lazy_continuation::LazyContinuation,
     ) -> Result<(), NativeError> {
         let (initialization, callee) = self.begin_lazy_initialization(object.clone())?;
@@ -349,7 +350,7 @@ fn reflection_error(message: impl Into<String>) -> NativeError {
     NativeError::throw("ReflectionException", message)
 }
 
-pub(crate) fn resolved_lazy_instance(mut object: Rc<Object>) -> Rc<Object> {
+pub(crate) fn resolved_lazy_instance(mut object: Shared<Object>) -> Shared<Object> {
     while let Some(instance) = object.lazy_instance() {
         object = instance;
     }

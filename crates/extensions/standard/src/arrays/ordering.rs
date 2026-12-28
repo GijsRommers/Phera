@@ -1,8 +1,8 @@
 //! How `sort`, `array_unique` and the set functions compare two values:
 //! the comparison that a `SORT_*` flag selects.
 
+use phera_extension_api::value::Shared;
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 use phera_extension_api::value::{compare, to_float, to_php_string};
 use phera_extension_api::{Context, Diagnostics, NativeError, Value};
@@ -51,7 +51,7 @@ impl SortFlags {
         {
             return Ok(match &*left.deref() {
                 Value::Object(left) if left.class.is_enum() => {
-                    Rc::as_ptr(left).cmp(&Rc::as_ptr(right))
+                    Shared::as_ptr(left).cmp(&Shared::as_ptr(right))
                 }
                 _ => Ordering::Less,
             });

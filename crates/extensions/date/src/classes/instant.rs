@@ -1,6 +1,7 @@
 //! `$date->setTimezone($zone)` preserves the instant and changes its civil representation.
 
-use std::{borrow::Cow, cell::Ref, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::{borrow::Cow, cell::Ref};
 
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value};
 
@@ -235,7 +236,7 @@ impl Instant {
         self.micros = parsed_micros(parsed);
     }
 
-    pub fn changed(self, context: &mut dyn Context, object: &Rc<Object>) -> NativeResult {
+    pub fn changed(self, context: &mut dyn Context, object: &Shared<Object>) -> NativeResult {
         if self.immutable {
             make_with_properties(context, object.class.name(), self, object.to_array())
         } else {

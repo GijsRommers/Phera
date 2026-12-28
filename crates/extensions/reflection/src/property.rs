@@ -1,5 +1,6 @@
 //! `ReflectionProperty::setValue($object, $value)` bypasses ordinary property visibility.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::lazy::LazyPropertyOperation;
@@ -249,7 +250,7 @@ pub(crate) fn register(registry: &mut Registry) {
 
 fn read(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
     mode: PropertyRead,
     method: &str,
@@ -292,7 +293,7 @@ fn read(
 fn read_dynamic(
     context: &mut dyn Context,
     member: &MemberInfo,
-    object: Rc<Object>,
+    object: Shared<Object>,
     mode: PropertyRead,
 ) -> NativeResult {
     if let Some(actual) = declared_property(context, &object, &member.name)? {
@@ -321,7 +322,7 @@ fn read_dynamic(
 
 fn default_value(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &[Value],
 ) -> NativeResult {
     let member = reflected(this)?;
@@ -383,7 +384,11 @@ fn set_raw(context: &mut dyn Context, member: Rc<MemberInfo>, args: &[Value]) ->
     engine(context)?.reflect_property_write(&member, object, value, PropertyWrite::Raw)
 }
 
-fn set_value(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn set_value(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    args: &[Value],
+) -> NativeResult {
     let member = reflected(this)?;
     let (object, value) = write_arguments(context, &member, args)?;
     if member.dynamic
@@ -399,7 +404,7 @@ fn write_arguments(
     context: &mut dyn Context,
     member: &MemberInfo,
     args: &[Value],
-) -> Result<(Option<Rc<Object>>, Value), NativeError> {
+) -> Result<(Option<Shared<Object>>, Value), NativeError> {
     let (object, value) = match args {
         [value] if member.modifiers & 16 != 0 => {
             context.deprecated(

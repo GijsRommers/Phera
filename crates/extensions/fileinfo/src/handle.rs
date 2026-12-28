@@ -1,7 +1,7 @@
 //! `finfo_open(FILEINFO_MIME_TYPE)` and `new finfo(FILEINFO_MIME_TYPE)` keep flags per object.
 
+use phera_extension_api::value::Shared;
 use std::cell::Cell;
-use std::rc::Rc;
 
 use phera_ext_streams::native::{
     StreamContents, inspect_path, inspect_resource, validate_stream_context,
@@ -105,7 +105,7 @@ fn install(object: &Object, arguments: &[Value]) {
 
 fn construct(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -192,7 +192,7 @@ async fn invalid_database(
 }
 
 fn setting<T>(
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     f: impl FnOnce(&Cell<i32>) -> T,
 ) -> Result<T, NativeError> {
     let state = object.ok_or_else(object_error)?.native.borrow();
@@ -212,7 +212,7 @@ fn set_flags(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 
 fn method_set_flags(
     _: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     args: &[Value],
 ) -> NativeResult {
     setting(object, |cell| cell.set(flags(args, 0)))?;
@@ -223,7 +223,7 @@ fn flags(arguments: &[Value], index: usize) -> i32 {
     args::int(arguments, index).unwrap_or_default() as i32
 }
 
-fn format(object: Option<&Rc<Object>>, arguments: &[Value]) -> Result<Format, NativeError> {
+fn format(object: Option<&Shared<Object>>, arguments: &[Value]) -> Result<Format, NativeError> {
     let stored = setting(object, Cell::get)?;
     Ok(Format::new(match flags(arguments, 1) {
         0 => stored,
@@ -243,7 +243,7 @@ fn buffer(context: &mut dyn Context, args: &[Value]) -> NativeResult {
 
 fn method_buffer(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     args: &[Value],
 ) -> NativeResult {
     inspect_buffer(context, object, args, "finfo::buffer", 3)
@@ -251,7 +251,7 @@ fn method_buffer(
 
 fn inspect_buffer(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     arguments: &[Value],
     name: &str,
     index: usize,
@@ -283,7 +283,7 @@ fn file(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, NativeRe
 
 fn method_file(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { inspect_file(context, object.as_ref(), &args, "finfo::file", 3).await })
@@ -291,7 +291,7 @@ fn method_file(
 
 async fn inspect_file(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     arguments: &[Value],
     name: &str,
     index: usize,

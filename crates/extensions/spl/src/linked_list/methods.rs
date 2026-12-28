@@ -5,11 +5,11 @@
 //! $job = $queue->dequeue();
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, PropertyPurpose,
     Value, args,
 };
-use std::rc::Rc;
 
 use super::{CLASS, List, Mode, dimensions::arg, range, read, update};
 use crate::{
@@ -145,7 +145,7 @@ pub(super) fn set_mode(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> N
     })?
 }
 
-pub(super) fn clone_list(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+pub(super) fn clone_list(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     let list = read(original, |list| List {
         entries: list.entries.clone(),
         mode: list.mode,
@@ -241,7 +241,7 @@ pub(super) fn legacy_serialize(_: &mut dyn Context, this: This<'_>, _: &[Value])
 
 pub(super) fn legacy_unserialize(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -254,7 +254,7 @@ pub(super) fn legacy_unserialize(
 
 pub(super) fn decode_legacy_payload<'a>(
     context: &'a mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     bytes: &'a [u8],
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(legacy::decode(

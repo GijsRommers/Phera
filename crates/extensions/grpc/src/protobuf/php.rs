@@ -5,6 +5,7 @@
 //! $schema->decode('echo.Req', $schema->encode('echo.Req', ['message' => 'hi']));
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -84,7 +85,7 @@ pub fn schema_argument(arguments: &[Value], index: usize) -> Option<Rc<Schema>> 
     args::object(arguments, index).and_then(|object| schema_of(object))
 }
 
-fn this_schema(this: Option<&Rc<Object>>) -> Result<Rc<Schema>, NativeError> {
+fn this_schema(this: Option<&Shared<Object>>) -> Result<Rc<Schema>, NativeError> {
     this.and_then(|object| schema_of(object))
         .ok_or_else(|| NativeError::error("Phera\\Protobuf\\Schema is not initialized"))
 }
@@ -106,32 +107,36 @@ fn wrap(context: &mut dyn Context, schema: Schema) -> NativeResult {
 
 fn from_descriptor(
     context: &mut dyn Context,
-    _: Option<&Rc<Object>>,
+    _: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let schema = super::descriptor::parse(args::bytes(arguments, 0)).map_err(exception)?;
     wrap(context, schema)
 }
 
-fn define(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
-    let empty = Rc::new(PhpArray::new());
+fn define(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
+    let empty = Shared::new(PhpArray::new());
     let messages = args::array(arguments, 0).unwrap_or(&empty);
     let services = args::array(arguments, 1).unwrap_or(&empty);
     let schema = super::define::parse(messages, services).map_err(exception)?;
     wrap(context, schema)
 }
 
-fn encode(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn encode(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let schema = this_schema(this)?;
     let id = message_id(&schema, args::bytes(arguments, 0))?;
-    let empty = Rc::new(PhpArray::new());
+    let empty = Shared::new(PhpArray::new());
     let data = args::array(arguments, 1).unwrap_or(&empty);
     let mut out = Vec::with_capacity(64);
     super::encode(&schema, id, data, &mut out).map_err(|error| exception(error.to_string()))?;
     Ok(Value::from(out))
 }
 
-fn decode(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn decode(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let schema = this_schema(this)?;
     let id = message_id(&schema, args::bytes(arguments, 0))?;
     let array = super::decode(&schema, id, args::bytes(arguments, 1))
@@ -139,7 +144,7 @@ fn decode(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -
     Ok(Value::from(array))
 }
 
-fn messages(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn messages(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let schema = this_schema(this)?;
     let names: Vec<Value> = schema.message_names().map(Value::from).collect();
     let len = names.len();
@@ -147,7 +152,7 @@ fn messages(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nati
 }
 
 /// `['/pkg.Service/Method' => ['input' => ..., 'output' => ..., ...]]`.
-fn methods(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn methods(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let schema = this_schema(this)?;
     let mut array = PhpArray::new();
     for method in schema.methods() {

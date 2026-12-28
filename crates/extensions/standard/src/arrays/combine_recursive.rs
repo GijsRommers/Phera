@@ -3,7 +3,7 @@
 //! array being combined, does the same without Rust recursion, so deep
 //! input cannot overflow the stack.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{ArrayKey, Context, NativeError, PhpArray, Value};
 
@@ -11,7 +11,7 @@ use super::combine::Collision;
 
 struct Frame {
     result: PhpArray,
-    source: Rc<PhpArray>,
+    source: Shared<PhpArray>,
     position: Option<usize>,
     parent_key: Option<ArrayKey>,
     identities: Vec<*const PhpArray>,
@@ -20,7 +20,7 @@ struct Frame {
 impl Frame {
     fn new(
         result: PhpArray,
-        source: Rc<PhpArray>,
+        source: Shared<PhpArray>,
         parent_key: Option<ArrayKey>,
         identities: Vec<*const PhpArray>,
     ) -> Self {
@@ -52,7 +52,7 @@ enum Resolution {
 pub(super) fn combine_pair(
     context: &mut dyn Context,
     result: PhpArray,
-    source: Rc<PhpArray>,
+    source: Shared<PhpArray>,
     collision: Collision,
 ) -> Result<PhpArray, NativeError> {
     let mut frames = vec![Frame::new(result, source, None, Vec::new())];
@@ -115,7 +115,7 @@ fn resolve(
     }
     if let (Value::Reference(left_reference), Value::Reference(right_reference)) =
         (&previous, &value)
-        && Rc::ptr_eq(left_reference, right_reference)
+        && Shared::ptr_eq(left_reference, right_reference)
     {
         return Err(NativeError::error("Recursion detected"));
     }
@@ -123,10 +123,10 @@ fn resolve(
     if let Value::Array(source) = right {
         let mut identities = Vec::new();
         if let Value::Array(array) = &left {
-            identities.push(Rc::as_ptr(array));
+            identities.push(Shared::as_ptr(array));
         }
         if matches!(collision, Collision::Replace) {
-            identities.push(Rc::as_ptr(&source));
+            identities.push(Shared::as_ptr(&source));
         }
         return Ok(Resolution::Descend(Frame::new(
             destination,

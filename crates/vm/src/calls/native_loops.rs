@@ -41,7 +41,7 @@
 //! `calls::native_extension_loops`): the state is the extension's, and the
 //! VM enters the callbacks it asks for.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
@@ -66,12 +66,12 @@ pub(crate) struct NativeLoop {
     pub(super) kind: Kind,
     pub(super) callee: Callee,
     pub(super) origin: ArgumentOrigin,
-    pub(super) input: Rc<PhpArray>,
+    pub(super) input: Shared<PhpArray>,
     /// The slot of the element whose callback runs (`None` once `input` is
     /// exhausted in a two-array `array_map`).
     pub(super) position: Option<usize>,
     /// Second array and cursor for two-array `array_map($fn, $a, $b)`.
-    pub(super) second: Option<(Rc<PhpArray>, Option<usize>)>,
+    pub(super) second: Option<(Shared<PhpArray>, Option<usize>)>,
     /// What `array_map` and `array_filter` build, sized from the input.
     pub(super) result: PhpArray,
     /// What `array_reduce` carries from one callback to the next, and what
@@ -436,8 +436,8 @@ impl Vm {
     pub(super) fn try_sync_native_array_map(
         &mut self,
         callee: &Callee,
-        first: &Rc<PhpArray>,
-        second: Option<&Rc<PhpArray>>,
+        first: &Shared<PhpArray>,
+        second: Option<&Shared<PhpArray>>,
         destination: Reg,
         call: crate::calls::prepared_call::PreparedCall,
     ) -> Result<Option<Option<BatchExit>>, NativeError> {
@@ -587,7 +587,7 @@ impl Vm {
             self.call_stack.recycle_native_arguments(arguments);
         }
         outcome?;
-        self.set(destination, Value::Array(Rc::new(result)));
+        self.set(destination, Value::Array(Shared::new(result)));
         Ok(Some(None))
     }
 

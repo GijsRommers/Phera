@@ -16,7 +16,7 @@
 //! cannot be iterated. Its handle is `TAG_NULL` here, and each op that needs
 //! it leaves Tier 2 with nothing changed.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_value::{ArrayKey, PhpArray, Value};
 
@@ -53,9 +53,9 @@ pub(crate) fn start<const DUE: bool>(
         _ => None,
     };
     let array = match value {
-        Some(Value::Array(array)) => Rc::clone(array),
+        Some(Value::Array(array)) => Shared::clone(array),
         Some(Value::Reference(cell)) => match cell.try_borrow().as_deref() {
-            Ok(Value::Array(array)) => Rc::clone(array),
+            Ok(Value::Array(array)) => Shared::clone(array),
             _ => return false,
         },
         _ => return false,
@@ -388,7 +388,7 @@ pub(crate) fn finish<const DUE: bool>(
 pub(crate) struct Waiting {
     number: u8,
     /// Its array and where it goes on; `None` when Tier 2 does not run it.
-    walked: Option<(Rc<PhpArray>, usize)>,
+    walked: Option<(Shared<PhpArray>, usize)>,
 }
 
 /// Takes the loops that run in `frame`, the innermost one, for
@@ -471,7 +471,7 @@ pub(crate) fn put_loops<const DUE: bool>(
 }
 
 /// The interpreter's state of a loop over `array`.
-fn running(array: Rc<PhpArray>, next: usize) -> IteratorState {
+fn running(array: Shared<PhpArray>, next: usize) -> IteratorState {
     IteratorState {
         walked: Walked::Array {
             array,

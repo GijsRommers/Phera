@@ -10,7 +10,7 @@
 //! ```
 
 use crate::Flag;
-use std::rc::Rc;
+use crate::Shared;
 
 use crate::array::PhpArray;
 use crate::convert::{NumVal, parse_numeric};
@@ -42,7 +42,7 @@ pub fn strict_equals(a: &Value, b: &Value, d: &mut dyn Diagnostics) -> Result<Va
     let a = a.try_deref()?;
     let b = b.try_deref()?;
     let equal = match (&*a, &*b) {
-        (Value::Array(a), Value::Array(b)) if !Rc::ptr_eq(a, b) => {
+        (Value::Array(a), Value::Array(b)) if !Shared::ptr_eq(a, b) => {
             compare_tables(
                 Table::Array(a.clone()),
                 Table::Array(b.clone()),
@@ -127,7 +127,7 @@ fn compare_resolved(
 ) -> Result<i8, OpError> {
     match (a, b) {
         (Value::Array(a), Value::Array(b)) => {
-            if Rc::ptr_eq(a, b) {
+            if Shared::ptr_eq(a, b) {
                 Ok(0)
             } else {
                 compare_tables(
@@ -509,7 +509,7 @@ fn double_to_string_cmp(d: f64, s: &[u8]) -> i8 {
 pub fn try_identical_leaf(a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
         (Value::Reference(_), _) | (_, Value::Reference(_)) => None,
-        (Value::Array(a), Value::Array(b)) if !Rc::ptr_eq(a, b) => None,
+        (Value::Array(a), Value::Array(b)) if !Shared::ptr_eq(a, b) => None,
         _ => Some(identical_leaf(a, b)),
     }
 }
@@ -526,9 +526,9 @@ fn identical_leaf(a: &Value, b: &Value) -> bool {
             b.eq_interned(a)
         }
         (Value::String(a), Value::String(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => Rc::ptr_eq(a, b),
-        (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
-        (Value::Resource(a), Value::Resource(b)) => Rc::ptr_eq(a, b),
+        (Value::Array(a), Value::Array(b)) => Shared::ptr_eq(a, b),
+        (Value::Object(a), Value::Object(b)) => Shared::ptr_eq(a, b),
+        (Value::Resource(a), Value::Resource(b)) => Shared::ptr_eq(a, b),
         _ => false,
     }
 }

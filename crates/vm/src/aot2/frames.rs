@@ -22,6 +22,7 @@
 
 use phera_bytecode::{ArgumentLayout, Instruction, Reg};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{Object, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -70,7 +71,7 @@ pub(super) type Leave = Result<BatchExit, NativeError>;
 /// A register window a body handed over.
 pub(super) struct Recorded {
     frame: ShadowFrame,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     regs: Vec<(u16, Held)>,
     result: Value,
     pending: &'static [PendingCall],
@@ -854,14 +855,20 @@ impl Vm {
         }
     }
 
-    pub(super) fn class_of_object(&self, object: &Rc<Object>) -> Result<Rc<Class>, NativeError> {
+    pub(super) fn class_of_object(
+        &self,
+        object: &Shared<Object>,
+    ) -> Result<Rc<Class>, NativeError> {
         self.classes
             .for_object(object)
             .ok_or_else(|| internal_error!("receiver class"))
     }
 
     /// Prepares the constructor call of an object that exists already.
-    pub(super) fn prepare_constructor(&mut self, object: Rc<Object>) -> Result<(), NativeError> {
+    pub(super) fn prepare_constructor(
+        &mut self,
+        object: Shared<Object>,
+    ) -> Result<(), NativeError> {
         let class = self.class_of_object(&object)?;
         self.prepare_method(class, Some(object), "__construct", Invocation::Constructor)
     }
@@ -1029,7 +1036,7 @@ impl Vm {
                 let value = match value {
                     // Passed without a variable, so nobody shares it.
                     value if references >> index & 1 != 0 && !value.is_reference() => {
-                        Value::Reference(Rc::new(RefCell::new(value)))
+                        Value::Reference(Shared::new(RefCell::new(value)))
                     }
                     value => value,
                 };
@@ -1243,7 +1250,7 @@ impl Vm {
     pub(super) fn entered_closure(
         &mut self,
         function: FunctionIndex,
-        closure: &Rc<Object>,
+        closure: &Shared<Object>,
     ) -> Option<Entered> {
         let row = self.code.aot2()?.entry(function)?.1.closure?;
         let native = closure.native.borrow();
@@ -1277,7 +1284,7 @@ impl Vm {
     }
 
     /// Notes that the function of a closure is entered next.
-    pub(super) fn enter_closure(&mut self, closure: Rc<Object>) {
+    pub(super) fn enter_closure(&mut self, closure: Shared<Object>) {
         let place = self.aot2.shadows.len();
         self.aot2.closures.push((place, closure));
     }

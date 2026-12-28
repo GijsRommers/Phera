@@ -15,6 +15,7 @@ use crate::unit_caches::{
 use phera_bytecode::{
     BinaryOp, FetchMode, Instruction as I, MethodSite, PathBase, SiteArgument, Step, TypeMask,
 };
+use phera_value::Shared;
 use phera_value::{Object, SlotRead, Value};
 
 const SLOTS: usize = 8;
@@ -348,7 +349,7 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn method_expression(
         &self,
-        object: &std::rc::Rc<Object>,
+        object: &Shared<Object>,
         function: FunctionIndex,
         expression: Expr,
         base: usize,

@@ -1,6 +1,7 @@
 //! `Fiber::suspend('ready')` parks an owned interpreter future. It can
 //! receive a value, an exception, or a graceful close at the same call site.
 
+use phera_value::Shared;
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::Poll;
@@ -37,7 +38,7 @@ pub(super) enum Progress {
 impl Vm {
     pub(crate) async fn fiber_operation(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         operation: FiberOperation,
     ) -> NativeResult {
         if let FiberOperation::Construct(callable) = operation {
@@ -195,7 +196,7 @@ impl Vm {
 
     pub(super) fn finish_fiber_progress(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         suspended: Suspended,
         progress: Progress,
     ) -> NativeResult {
@@ -297,7 +298,7 @@ impl Vm {
 
     fn take_resumable(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         method: &str,
         arguments: &[Value],
     ) -> Result<Suspended, NativeError> {

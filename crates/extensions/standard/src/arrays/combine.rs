@@ -2,7 +2,7 @@
 //! forms. Merging appends integer keys and overwrites string keys;
 //! replacing overwrites both.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
@@ -57,7 +57,7 @@ fn array_merge(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeRe
 }
 
 /// The checked array arguments.
-fn arrays(arguments: &[impl args::Slot]) -> impl Iterator<Item = &Rc<PhpArray>> + Clone {
+fn arrays(arguments: &[impl args::Slot]) -> impl Iterator<Item = &Shared<PhpArray>> + Clone {
     arguments
         .iter()
         .filter_map(|argument| match argument.argument() {

@@ -9,37 +9,34 @@
 //! The request remembers weak handles to such cells. After PHP shutdown,
 //! dropping the request state severs the remaining edges.
 
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    rc::{Rc, Weak},
-};
+use phera_value::{Shared, WeakValue};
+use std::{cell::RefCell, collections::HashMap};
 
 use crate::{RequestState, Value};
 
 type Cell = RefCell<Value>;
 
 #[derive(Default)]
-struct CycleReferences(HashMap<*const Cell, Weak<Cell>>);
+struct CycleReferences(HashMap<*const Cell, WeakValue<Cell>>);
 crate::state_slot!(CycleReferences);
 
 impl RequestState {
     /// Remember a reference cell that can keep an array alive by pointing
     /// back into it. Ordinary unreachable cells remain free to drop.
-    pub fn track_cycle_reference(&mut self, cell: &Rc<RefCell<Value>>) {
+    pub fn track_cycle_reference(&mut self, cell: &Shared<RefCell<Value>>) {
         let references = &mut self.slot_or_default::<CycleReferences>().0;
         if references.len() == references.capacity() {
             references.retain(|_, entry| entry.strong_count() != 0);
         }
         references
-            .entry(Rc::as_ptr(cell))
-            .or_insert_with(|| Rc::downgrade(cell));
+            .entry(Shared::as_ptr(cell))
+            .or_insert_with(|| Shared::downgrade(cell));
     }
 }
 
 impl Drop for CycleReferences {
     fn drop(&mut self) {
-        for cell in self.0.values().filter_map(Weak::upgrade) {
+        for cell in self.0.values().filter_map(WeakValue::upgrade) {
             let value = cell
                 .try_borrow_mut()
                 .ok()
@@ -57,9 +54,9 @@ pub fn fork_cycle_references(
 ) -> Option<Box<dyn std::any::Any>> {
     let references = state.downcast_ref::<CycleReferences>()?;
     let mut copies = HashMap::new();
-    for cell in references.0.values().filter_map(Weak::upgrade) {
+    for cell in references.0.values().filter_map(WeakValue::upgrade) {
         let copy = fork.reference(&cell);
-        copies.insert(Rc::as_ptr(&copy), Rc::downgrade(&copy));
+        copies.insert(Shared::as_ptr(&copy), Shared::downgrade(&copy));
     }
     Some(Box::new(CycleReferences(copies)))
 }

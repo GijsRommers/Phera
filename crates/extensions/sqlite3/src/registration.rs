@@ -1,5 +1,6 @@
 //! PHP signatures: `$stmt->bindParam(param: ':id', var: $id, type: SQLITE3_INTEGER)`.
 use crate::{connection, query, result, statement, utility};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ClassEntry, ConstantValue, MethodEntry, Param, ParamType, Registry};
 
 pub fn register(registry: &mut Registry) {
@@ -189,7 +190,7 @@ const RESULT: &[MethodEntry] = &[
 
 fn private_constructor(
     _: &mut dyn phera_extension_api::Context,
-    _: Option<&std::rc::Rc<phera_extension_api::Object>>,
+    _: Option<&Shared<phera_extension_api::Object>>,
     _: &[phera_extension_api::Value],
 ) -> phera_extension_api::NativeResult {
     Ok(phera_extension_api::Value::Null)

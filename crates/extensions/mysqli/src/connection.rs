@@ -6,6 +6,7 @@ pub mod fork;
 pub mod properties;
 pub mod query;
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -117,7 +118,7 @@ pub fn initialize(object: &Object) -> Handle {
     state
 }
 
-pub fn handle(object: Option<&Rc<Object>>) -> Result<Handle, NativeError> {
+pub fn handle(object: Option<&Shared<Object>>) -> Result<Handle, NativeError> {
     let object = object.ok_or_else(|| NativeError::error("mysqli object is missing"))?;
     let state = initialize(object);
     state.borrow().ensure_not_closed()?;
@@ -193,7 +194,7 @@ where
 
 pub fn construct<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

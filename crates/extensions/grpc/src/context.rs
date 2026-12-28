@@ -8,6 +8,7 @@
 //! }, 'users.GetRequest', 'users.User');
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::cell::{Cell, RefCell};
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -75,7 +76,7 @@ pub fn create(context: &mut dyn Context, state: Rc<CallState>) -> NativeResult {
     Ok(object)
 }
 
-fn state(this: Option<&Rc<Object>>) -> Result<Rc<CallState>, NativeError> {
+fn state(this: Option<&Shared<Object>>) -> Result<Rc<CallState>, NativeError> {
     this.and_then(|object| {
         object
             .native
@@ -87,11 +88,11 @@ fn state(this: Option<&Rc<Object>>) -> Result<Rc<CallState>, NativeError> {
     .ok_or_else(|| NativeError::error("Phera\\Grpc\\Context is not initialized"))
 }
 
-fn method(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn method(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::from(&*state(this)?.method))
 }
 
-fn metadata(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn metadata(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::from(headers::to_array(
         &state(this)?.request_headers,
     )))
@@ -99,7 +100,7 @@ fn metadata(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nati
 
 /// Any request header by name, including reserved ones such as
 /// `grpc-timeout`; `-bin` values decoded; several values joined by `,`.
-fn header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn header(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let state = state(this)?;
     let name = String::from_utf8_lossy(args::bytes(arguments, 0)).to_ascii_lowercase();
     let mut values = state
@@ -120,7 +121,11 @@ fn header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -
     Ok(Value::from(joined))
 }
 
-fn set_header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn set_header(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let state = state(this)?;
     if state.headers_sent.get() {
         return Err(NativeError::throw(
@@ -133,7 +138,7 @@ fn set_header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value
 
 fn set_trailer(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     add(&mut state(this)?.trailers.borrow_mut(), arguments)
@@ -147,7 +152,7 @@ fn add(target: &mut HeaderMap, arguments: &[Value]) -> NativeResult {
 
 /// Milliseconds left before the client's deadline (0 once it has passed),
 /// or null when the client set none.
-fn deadline_ms(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn deadline_ms(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(match state(this)?.deadline {
         Some(deadline) => {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -157,7 +162,7 @@ fn deadline_ms(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> N
     })
 }
 
-fn peer(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn peer(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::from(
         state(this)?
             .peer

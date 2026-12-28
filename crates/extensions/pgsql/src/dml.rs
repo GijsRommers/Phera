@@ -3,7 +3,7 @@
 mod conversion;
 mod metadata;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, PhpArray, Value, args,
@@ -66,8 +66,13 @@ pub fn execute<const OP: usize>(
                 args::bool(&a, 2).unwrap_or_default(),
             ));
         }
-        let Some(fields) =
-            conversion::convert(c, args::array(&a, 2).map(Rc::as_ref), &columns, flags, call)?
+        let Some(fields) = conversion::convert(
+            c,
+            args::array(&a, 2).map(Shared::as_ref),
+            &columns,
+            flags,
+            call,
+        )?
         else {
             return Ok(Value::Bool(false));
         };
@@ -79,8 +84,13 @@ pub fn execute<const OP: usize>(
             return Ok(Value::from(converted));
         }
         let conditions = if OP == UPDATE {
-            let Some(conditions) =
-                conversion::convert(c, args::array(&a, 3).map(Rc::as_ref), &columns, flags, call)?
+            let Some(conditions) = conversion::convert(
+                c,
+                args::array(&a, 3).map(Shared::as_ref),
+                &columns,
+                flags,
+                call,
+            )?
             else {
                 return Ok(Value::Bool(false));
             };

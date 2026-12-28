@@ -1,6 +1,6 @@
 //! Number methods retain operand precision unless given an explicit scale.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, MethodEntry, NativeError, NativeNumericParameter,
@@ -70,7 +70,7 @@ pub(super) const METHODS: &[MethodEntry] = &[
     .returning("void"),
 ];
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn construct(_: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     let this =
         this.ok_or_else(|| NativeError::error("BcMath\\Number constructor needs an object"))?;
     if this.native.borrow().is_some() {
@@ -103,7 +103,7 @@ fn scale(values: &[Value], argument: Argument) -> Result<Option<u32>> {
 }
 
 fn two(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     values: &[Value],
     function: &'static str,
     parameter: &'static str,
@@ -116,7 +116,7 @@ fn two(
 
 fn binary(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     values: &[Value],
     function: &'static str,
     operation: Operation,
@@ -137,31 +137,35 @@ fn binary(
     create(context, number)
 }
 
-fn add(ctx: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn add(ctx: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     binary(ctx, this, values, "BcMath\\Number::add", Operation::Add)
 }
 
-fn sub(ctx: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn sub(ctx: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     binary(ctx, this, values, "BcMath\\Number::sub", Operation::Sub)
 }
 
-fn mul(ctx: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn mul(ctx: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     binary(ctx, this, values, "BcMath\\Number::mul", Operation::Mul)
 }
 
-fn div(ctx: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn div(ctx: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     binary(ctx, this, values, "BcMath\\Number::div", Operation::Div)
 }
 
-fn modulo(ctx: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn modulo(ctx: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     binary(ctx, this, values, "BcMath\\Number::mod", Operation::Mod)
 }
 
-fn pow(ctx: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn pow(ctx: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     binary(ctx, this, values, "BcMath\\Number::pow", Operation::Pow)
 }
 
-fn divmod(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn divmod(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let (left, right, scale) = two(this, values, "BcMath\\Number::divmod", "num")?;
     arithmetic::nonzero(&right, "Division")?;
     arithmetic::check_scale_storage(scale.unwrap_or(left.scale.max(right.scale)))?;
@@ -170,7 +174,11 @@ fn divmod(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]
     Ok(pair(quotient, create(context, remainder)?))
 }
 
-fn powmod(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn powmod(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let function = "BcMath\\Number::powmod";
     let exponent_arg = Argument(function, 1, "exponent");
     let modulus_arg = Argument(function, 2, "modulus");
@@ -187,14 +195,18 @@ fn powmod(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]
     create(context, number)
 }
 
-fn compare(_: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn compare(_: &mut dyn Context, this: Option<&Shared<Object>>, values: &[Value]) -> NativeResult {
     let (left, right, scale) = two(this, values, "BcMath\\Number::compare", "num")?;
     Ok(Value::Int(
         left.compare(&right, scale.unwrap_or(left.scale.max(right.scale))) as i64,
     ))
 }
 
-fn sqrt(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn sqrt(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let scale = scale(values, Argument("BcMath\\Number::sqrt", 1, "scale"))?;
     let negative = NativeError::value_error("Base number must be greater than or equal to 0");
     create(
@@ -203,15 +215,19 @@ fn sqrt(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) 
     )
 }
 
-fn ceil(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn ceil(context: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     create(context, receiver(this)?.round(0, Rounding::Ceiling))
 }
 
-fn floor(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn floor(context: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     create(context, receiver(this)?.round(0, Rounding::Floor))
 }
 
-fn round(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn round(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let function = "BcMath\\Number::round";
     let precision =
         Argument(function, 1, "precision").precision(args::int(values, 0).unwrap_or(0))?;
@@ -222,11 +238,11 @@ fn round(context: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value])
     )
 }
 
-fn to_string(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn to_string(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::from(receiver(this)?.render()))
 }
 
-fn serialize(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn serialize(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let mut properties = PhpArray::new();
     properties.insert(
         ArrayKey::str("value"),
@@ -235,7 +251,11 @@ fn serialize(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nat
     Ok(Value::from(properties))
 }
 
-fn unserialize(_: &mut dyn Context, this: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn unserialize(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let invalid = || {
         NativeError::throw(
             "Exception",

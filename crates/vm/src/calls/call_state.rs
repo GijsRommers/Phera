@@ -10,6 +10,7 @@
 //! functions, intrinsics, methods, callables resolved from values, and the
 //! function a closure object wraps.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::NativeId;
@@ -48,7 +49,7 @@ pub(crate) enum CallTarget {
         method: Rc<crate::classes::Method>,
         context: crate::classes::MethodContext,
     },
-    Closure(Rc<phera_value::Object>),
+    Closure(Shared<phera_value::Object>),
     Magic(Rc<super::magic_dispatch::MagicCall>),
     /// A declared PHP function.
     User(crate::code_table::FunctionIndex),

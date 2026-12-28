@@ -1,6 +1,7 @@
 //! Every function of this extension, run over a matrix of values in real PHP
 //! and here, and compared line by line.
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -39,13 +40,13 @@ fn map(entries: Vec<(ArrayKey, Value)>) -> Value {
     Value::from(entries.into_iter().collect::<PhpArray>())
 }
 
-fn object(properties: Vec<(&str, Value)>) -> Rc<Object> {
+fn object(properties: Vec<(&str, Value)>) -> Shared<Object> {
     // PHP's ids depend on what else is alive; the PHP side rewrites them to 1.
     let object = Object::new(1, Rc::new(StdClass));
     for (name, value) in properties {
         object.set(ArrayKey::str(name), value);
     }
-    Rc::new(object)
+    Shared::new(object)
 }
 
 /// A value to test with: PHP statements that leave it in `$v`, and the same
@@ -55,7 +56,7 @@ struct Case {
     value: Value,
     /// Other holders of references inside the value, which PHP keeps alive
     /// in variables. Dropping them would change what `var_dump` marks as `&`.
-    _alive: Vec<Rc<RefCell<Value>>>,
+    _alive: Vec<Shared<RefCell<Value>>>,
     /// The value contains itself, so it cannot be encoded as a result.
     cyclic: bool,
 }
@@ -178,7 +179,7 @@ fn cases() -> Vec<Case> {
     ])));
 
     // A reference that a variable still shares, and one nobody else holds.
-    let shared = Rc::new(RefCell::new(Value::Int(1)));
+    let shared = Shared::new(RefCell::new(Value::Int(1)));
     cases.push(Case {
         php: "$x = 1; $v = [1, 'k' => &$x, 'n' => [2]];".to_string(),
         value: map(vec![
@@ -192,7 +193,7 @@ fn cases() -> Vec<Case> {
     cases.push(Case {
         php: "$v = [1, 2]; $y = &$v[0]; unset($y);".to_string(),
         value: list(vec![
-            Value::Reference(Rc::new(RefCell::new(Value::Int(1)))),
+            Value::Reference(Shared::new(RefCell::new(Value::Int(1)))),
             Value::Int(2),
         ]),
         _alive: Vec::new(),
@@ -200,7 +201,7 @@ fn cases() -> Vec<Case> {
     });
 
     // Two elements bound to the same array.
-    let inner = Rc::new(RefCell::new(list(vec![Value::Int(1)])));
+    let inner = phera_extension_api::value::Shared::new(RefCell::new(list(vec![Value::Int(1)])));
     cases.push(Case {
         php: "$v = [[1]]; $v[1] = &$v[0];".to_string(),
         value: list(vec![
@@ -212,7 +213,7 @@ fn cases() -> Vec<Case> {
     });
 
     // An array that contains itself through a reference.
-    let cell = Rc::new(RefCell::new(Value::Null));
+    let cell = Shared::new(RefCell::new(Value::Null));
     let cyclic = list(vec![Value::Int(1), Value::Reference(cell.clone())]);
     *cell.borrow_mut() = cyclic.clone();
     cases.push(Case {
@@ -403,7 +404,8 @@ fn settype_matches_php() {
             ));
             labels.push(format!("settype($v, '{target}') after {}", case.php));
 
-            let variable = Rc::new(RefCell::new(case.value.clone()));
+            let variable =
+                phera_extension_api::value::Shared::new(RefCell::new(case.value.clone()));
             let mut context = TestContext::default();
             let result: NativeResult = call(
                 &registry,

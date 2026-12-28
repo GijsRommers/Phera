@@ -5,7 +5,8 @@
 //! $generator->send($value); // delivers the value, then runs to the next yield
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_extension_api::{GeneratorOperation, NativeError, NativeResult, traversal::IteratorStep};
 use phera_value::{Object, Value};
@@ -69,7 +70,7 @@ fn observe(generator: &mut Generator, step: IteratorStep, by_reference: bool) ->
 impl Vm {
     pub(crate) async fn operate_generator(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         operation: GeneratorOperation,
     ) -> NativeResult {
         let (step, by_reference) = match operation {
@@ -154,7 +155,7 @@ fn current_value(generator: &mut Generator, by_reference: bool) -> Value {
         return item.value.deref().clone();
     }
     if !item.value.is_reference() {
-        item.value = Value::Reference(Rc::new(RefCell::new(std::mem::take(&mut item.value))));
+        item.value = Value::Reference(Shared::new(RefCell::new(std::mem::take(&mut item.value))));
     }
     item.value.clone()
 }

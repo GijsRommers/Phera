@@ -1,4 +1,5 @@
-use std::{hash::Hash, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::hash::Hash;
 
 use indexmap::{IndexMap, map};
 use phera_extension_api::{ArrayKey, Object, PhpString, Value};
@@ -23,13 +24,13 @@ impl Default for Entries {
 
 impl Entries {
     #[inline]
-    pub(super) fn attach_handle(&mut self, object: &Rc<Object>, info: Value) {
+    pub(super) fn attach_handle(&mut self, object: &Shared<Object>, info: Value) {
         if let Self::Handles(entries) = self {
             entries.attach(object, info);
         }
     }
 
-    pub(super) fn attach(&mut self, key: Key, object: Rc<Object>, info: Value) {
+    pub(super) fn attach(&mut self, key: Key, object: Shared<Object>, info: Value) {
         match key {
             Key::Handle(_) => self.attach_handle(&object, info),
             Key::Custom(key) => {
@@ -133,7 +134,7 @@ impl Entries {
     }
 }
 
-fn attach<K: Eq + Hash>(entry: map::Entry<'_, K, Entry>, object: Rc<Object>, info: Value) {
+fn attach<K: Eq + Hash>(entry: map::Entry<'_, K, Entry>, object: Shared<Object>, info: Value) {
     match entry {
         map::Entry::Occupied(mut entry) => entry.get_mut().info = info,
         map::Entry::Vacant(entry) => {

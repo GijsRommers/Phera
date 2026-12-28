@@ -1,6 +1,6 @@
 //! Inspect native failures as PHP objects without starting a VM or inventing a call-site trace.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_value::{ArrayKey, Object, Value};
 
@@ -13,7 +13,7 @@ use crate::{NativeError, Registry, Visibility};
 pub fn materialize_exception(
     registry: &Registry,
     error: NativeError,
-) -> Result<Rc<Object>, NativeError> {
+) -> Result<Shared<Object>, NativeError> {
     let (class, message, code, properties) = error.into_exception_parts()?;
     let object = super::instantiate(registry, class).ok_or_else(|| {
         NativeError::error(format!(

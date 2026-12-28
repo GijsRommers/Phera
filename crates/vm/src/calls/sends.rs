@@ -1,7 +1,7 @@
 //! Sends place values in the callee's reserved window, in source evaluation order.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
@@ -91,7 +91,7 @@ impl Vm {
                             self,
                             "Only variables should be passed by reference".into(),
                         );
-                        Value::Reference(Rc::new(RefCell::new(value)))
+                        Value::Reference(Shared::new(RefCell::new(value)))
                     }
                 }
             }

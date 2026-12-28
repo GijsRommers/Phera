@@ -1,6 +1,7 @@
 //! `openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_ED25519])`
 //! returns an opaque key object.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -114,15 +115,19 @@ const CONSTRUCT_CERTIFICATE: &[MethodEntry] = &[MethodEntry::public(
 )];
 const CONSTRUCT_CSR: &[MethodEntry] = &[MethodEntry::public("__construct", &[], construct_csr)];
 
-fn construct_key(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct_key(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     denied_constructor(CLASS, "openssl_pkey_new")
 }
 
-fn construct_certificate(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct_certificate(
+    _: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     denied_constructor("OpenSSLCertificate", "openssl_x509_read")
 }
 
-fn construct_csr(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct_csr(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     denied_constructor("OpenSSLCertificateSigningRequest", "openssl_csr_new")
 }
 

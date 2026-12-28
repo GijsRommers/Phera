@@ -161,8 +161,8 @@ mod tests {
 
     #[test]
     fn releasing_a_small_array_does_not_keep_nested_owners_alive() {
-        let child = Rc::new(PhpArray::new());
-        let weak = Rc::downgrade(&child);
+        let child = crate::Shared::new(PhpArray::new());
+        let weak = crate::Shared::downgrade(&child);
         let mut parent = PhpArray::with_map_capacity(1);
         parent.push(Value::Array(child)).unwrap();
         drop(parent);

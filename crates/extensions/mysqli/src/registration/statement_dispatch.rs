@@ -1,8 +1,8 @@
 //! `mysqli_stmt_execute($stmt)` and `$stmt->execute()` share the same prepared handle.
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
-use std::rc::Rc;
 
 use super::dispatch::target;
 use crate::{connection, result, statements};
@@ -11,7 +11,7 @@ pub const PREPARE: usize = 0;
 pub const EXECUTE: usize = 1;
 pub const QUERY: usize = 2;
 
-pub fn init_method(c: &mut dyn Context, o: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn init_method(c: &mut dyn Context, o: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     statements::init(c, connection::handle(o)?)
 }
 
@@ -21,7 +21,7 @@ pub fn init_proc(c: &mut dyn Context, a: &[Value]) -> NativeResult {
 
 pub fn construct(
     c: &mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -44,7 +44,7 @@ pub fn construct(
 
 pub fn connection_call<const OP: usize, const METHOD: bool>(
     c: &mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -69,8 +69,13 @@ pub fn connection_call<const OP: usize, const METHOD: bool>(
         if OP == PREPARE {
             return Ok(value);
         }
-        let result =
-            statements::execute(c, state.clone(), args::array(a, 1).map(Rc::as_ref), call).await?;
+        let result = statements::execute(
+            c,
+            state.clone(),
+            args::array(a, 1).map(Shared::as_ref),
+            call,
+        )
+        .await?;
         if !matches!(result, Value::Boolean(Flag::True)) {
             return Ok(result);
         }
@@ -91,7 +96,7 @@ pub fn connection_proc<const OP: usize>(
 
 pub fn execute<const OP: usize, const METHOD: bool>(
     c: &mut dyn Context,
-    o: Option<Rc<Object>>,
+    o: Option<Shared<Object>>,
     a: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -115,7 +120,7 @@ pub fn execute<const OP: usize, const METHOD: bool>(
                 statements::execute(
                     c,
                     state,
-                    args::array(a, 0).map(Rc::as_ref),
+                    args::array(a, 0).map(Shared::as_ref),
                     if METHOD {
                         "mysqli_stmt::execute"
                     } else {
@@ -137,7 +142,7 @@ pub fn execute_proc<const OP: usize>(
 
 pub fn method<const OP: usize>(
     c: &mut dyn Context,
-    o: Option<&Rc<Object>>,
+    o: Option<&Shared<Object>>,
     a: &[Value],
 ) -> NativeResult {
     local::<OP>(c, o.ok_or_else(missing)?, a, true)
@@ -154,7 +159,7 @@ pub fn procedure<const OP: usize>(c: &mut dyn Context, a: &[Value]) -> NativeRes
 
 fn local<const OP: usize>(
     c: &mut dyn Context,
-    o: &Rc<Object>,
+    o: &Shared<Object>,
     a: &[Value],
     method: bool,
 ) -> NativeResult {
@@ -189,13 +194,13 @@ pub fn property<const OP: usize>(_: &mut dyn Context, a: &[Value]) -> NativeResu
     statements::properties::value(args::object(a, 0).ok_or_else(missing)?, OP)
 }
 
-pub fn num_rows(_: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn num_rows(_: &mut dyn Context, object: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     statements::properties::value(object.ok_or_else(missing)?, 2)
 }
 
 pub fn warnings<'a>(
     context: &'a mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

@@ -1,7 +1,7 @@
 //! Oracle assembly shared by the callback matrices in this test binary.
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use crate::callback_support::{Harness, PHP_CALLBACKS, list, ready};
 use phera_extension_api::testing::oracle;
@@ -32,7 +32,7 @@ impl Matrix {
     ) {
         let reference = name.ends_with("sort") || name.starts_with("array_walk");
         let array = arguments.first().cloned().unwrap_or(Value::Null);
-        let target = Value::Reference(Rc::new(RefCell::new(array.clone())));
+        let target = Value::Reference(Shared::new(RefCell::new(array.clone())));
         let mut parameters = arguments.clone();
         if reference && !parameters.is_empty() {
             parameters[0] = target.clone();

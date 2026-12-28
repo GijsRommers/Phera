@@ -1,6 +1,7 @@
 //! `foreach ($object as $name => $value)` calls each visible getter as its
 //! turn arrives. Array casts and debug inspection use the object's raw slots.
 
+use phera_value::Shared;
 use std::{collections::HashSet, rc::Rc};
 
 use phera_bytecode::{IterId, Reg, Target, Visibility};
@@ -19,7 +20,7 @@ use crate::path_update::property_name;
 use crate::property_hook_continuation::HookContinuation;
 
 pub(crate) struct HookedPropertyIterator {
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     class: Rc<Class>,
     next_declaration: usize,
     next_dynamic: Option<usize>,
@@ -47,7 +48,7 @@ pub(crate) struct IterationGetter {
 }
 
 impl HookedPropertyIterator {
-    pub(crate) fn new(object: Rc<Object>, class: Rc<Class>, binding: Binding) -> Self {
+    pub(crate) fn new(object: Shared<Object>, class: Rc<Class>, binding: Binding) -> Self {
         let declared = class
             .defaults
             .iter()
@@ -194,7 +195,7 @@ impl Vm {
     pub(crate) fn start_hooked_property_iteration(
         &mut self,
         iterator: IterId,
-        object: Rc<Object>,
+        object: Shared<Object>,
         class: Rc<Class>,
         binding: Binding,
     ) {

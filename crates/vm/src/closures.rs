@@ -1,5 +1,6 @@
 //! Native closure objects retain lexical bindings: `$f = function () use (&$x) { ++$x; };`.
 
+use phera_value::Shared;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -97,7 +98,9 @@ pub(crate) struct ClosureState {
 }
 
 /// The PHP function a closure object runs.
-pub(crate) fn closure_function(object: &Rc<Object>) -> Option<crate::code_table::FunctionIndex> {
+pub(crate) fn closure_function(
+    object: &Shared<Object>,
+) -> Option<crate::code_table::FunctionIndex> {
     let native = object.native.borrow();
     let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
     state.user_function()
@@ -263,7 +266,7 @@ impl Vm {
     pub(crate) fn allocate_closure(
         &mut self,
         state: ClosureState,
-    ) -> Result<Rc<Object>, NativeError> {
+    ) -> Result<Shared<Object>, NativeError> {
         let class = self
             .classes
             .closure_class()
@@ -276,7 +279,7 @@ pub(crate) fn allocate(
     classes: &mut crate::classes::ClassTable,
     class: Rc<crate::classes::Class>,
     state: Box<ClosureState>,
-) -> Rc<Object> {
+) -> Shared<Object> {
     classes.allocate_with_native(class, state)
 }
 
@@ -285,10 +288,10 @@ pub(crate) fn allocate(
 pub(crate) fn unnumbered(
     classes: &crate::classes::ClassTable,
     state: ClosureState,
-) -> Option<Rc<Object>> {
+) -> Option<Shared<Object>> {
     let mut closure = Object::new(0, classes.closure_class()?);
     *closure.native.get_mut() = Some(Box::new(state));
-    Some(Rc::new(closure))
+    Some(Shared::new(closure))
 }
 
 /// Takes the last `count` captures, which are the new closure's.
@@ -381,10 +384,10 @@ impl ClosureState {
                 .iter()
                 .map(|(key, value)| {
                     let cloned = match value {
-                        Value::Reference(reference) if Rc::strong_count(reference) > 1 => {
+                        Value::Reference(reference) if Shared::strong_count(reference) > 1 => {
                             value.clone()
                         }
-                        _ => Value::Reference(Rc::new(RefCell::new(value.deref().clone()))),
+                        _ => Value::Reference(Shared::new(RefCell::new(value.deref().clone()))),
                     };
                     (*key, cloned)
                 })
@@ -405,7 +408,7 @@ impl ClosureState {
 
 impl Vm {
     /// Function-derived closures share the original named function's statics.
-    pub(crate) fn lexical_closure(&self) -> Option<Rc<Object>> {
+    pub(crate) fn lexical_closure(&self) -> Option<Shared<Object>> {
         let object = self.current()?.closure()?;
         let lexical = object
             .native
@@ -452,7 +455,7 @@ pub(crate) fn closure_callee(
 pub(crate) fn captured_reference(slot: &mut Option<Value>) -> Option<Value> {
     if !slot.as_ref().is_some_and(Value::is_reference) {
         let value = slot.take().unwrap_or_default();
-        *slot = Some(Value::Reference(Rc::new(RefCell::new(value))));
+        *slot = Some(Value::Reference(Shared::new(RefCell::new(value))));
     }
     slot.clone()
 }

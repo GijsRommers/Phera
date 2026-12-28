@@ -1,6 +1,7 @@
 //! `$object->missing(1, second: 2)` calls __call with the written name and
 //! an array that preserves positional and named arguments.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::NativeError;
@@ -66,6 +67,6 @@ impl Vm {
             },
         })?;
         self.store_sent_value(0, Value::from(magic.written.as_str()))?;
-        self.store_sent_value(1, Value::Array(Rc::new(arguments)))
+        self.store_sent_value(1, Value::Array(Shared::new(arguments)))
     }
 }

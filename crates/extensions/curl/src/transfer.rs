@@ -8,11 +8,11 @@ mod request;
 mod upload;
 
 pub(crate) use body::RequestBody;
+use phera_extension_api::value::Shared;
 
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
-    rc::Rc,
     task::{Context as TaskContext, Poll},
     time::Instant,
 };
@@ -58,7 +58,7 @@ impl Default for PoolOptions {
 }
 
 pub(crate) struct Transfer {
-    object: Rc<Object>,
+    object: Shared<Object>,
     handle: Handle,
     settings: Settings,
     cookies: CookieJar,
@@ -72,7 +72,7 @@ pub(crate) struct Transfer {
 impl Transfer {
     pub(crate) async fn start(
         context: &mut dyn Context,
-        object: Rc<Object>,
+        object: Shared<Object>,
         handle: Handle,
         pool: PoolOptions,
     ) -> Result<Self, NativeError> {

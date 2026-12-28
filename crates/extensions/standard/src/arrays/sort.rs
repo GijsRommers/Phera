@@ -5,8 +5,8 @@
 //! are observable. Entries that compare equal retain their order even
 //! when sorting in reverse.
 
+use phera_extension_api::value::Shared;
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 use phera_extension_api::value::compare_after_error;
 use phera_extension_api::{
@@ -295,7 +295,7 @@ pub(super) fn register_quiet(registry: &mut Registry) {
 /// integer and string keys, or values without arrays, objects, references,
 /// resources and NAN. False, with nothing changed, for any other array.
 fn sort_plain(
-    array: &mut Rc<PhpArray>,
+    array: &mut Shared<PhpArray>,
     sort: Sort,
     flags: SortFlags,
     diagnostics: &mut dyn Diagnostics,
@@ -361,11 +361,11 @@ fn sort_plain(
     };
     let order = order.iter().map(|&position| position as usize);
     let renumber = sort.keys == IntegerKeys::Renumber;
-    if let Some(array) = Rc::get_mut(array) {
+    if let Some(array) = Shared::get_mut(array) {
         array.reorder(order, renumber);
     } else if array.values().any(Value::is_reference) {
         // The copy separates the references that only this array holds.
-        Rc::make_mut(array).reorder(order, renumber);
+        Shared::make_mut(array).reorder(order, renumber);
     } else {
         let sorted = if renumber {
             let values = order.map(|position| {
@@ -376,7 +376,7 @@ fn sort_plain(
         } else {
             array.reordered(order)
         };
-        *array = Rc::new(array.sorted_into(sorted));
+        *array = Shared::new(array.sorted_into(sorted));
     }
     true
 }
@@ -385,7 +385,7 @@ fn sort_plain(
 /// indistinguishable, so neither the original positions nor a permutation
 /// need to travel through the sort. Keep the general path for numeric
 /// comparisons outside the exact integer range of a double.
-fn sort_integer_list(array: &mut Rc<PhpArray>, reverse: bool, numeric: bool) -> bool {
+fn sort_integer_list(array: &mut Shared<PhpArray>, reverse: bool, numeric: bool) -> bool {
     let Some((0, slots)) = array.dense_slots() else {
         return false;
     };
@@ -407,7 +407,7 @@ fn sort_integer_list(array: &mut Rc<PhpArray>, reverse: bool, numeric: bool) -> 
         numbers.reverse();
     }
 
-    if let Some(unique) = Rc::get_mut(array) {
+    if let Some(unique) = Shared::get_mut(array) {
         // Dense slots keep their positions and append index. A by-reference
         // walk can keep its mark, but the internal pointer returns to zero.
         let (_, slots) = unique.list_slots_mut().expect("dense integer list");
@@ -417,7 +417,7 @@ fn sort_integer_list(array: &mut Rc<PhpArray>, reverse: bool, numeric: bool) -> 
         unique.reset();
     } else {
         let sorted = PhpArray::from_values(numbers.iter().copied().map(Value::Int), numbers.len());
-        *array = Rc::new(array.sorted_into(sorted));
+        *array = Shared::new(array.sorted_into(sorted));
     }
     true
 }

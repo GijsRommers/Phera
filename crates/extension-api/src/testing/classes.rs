@@ -4,6 +4,7 @@
 //! under their mangled key, and a method is looked up from the object's
 //! class upwards.
 
+use phera_value::Shared;
 use std::any::Any;
 use std::rc::Rc;
 
@@ -41,7 +42,7 @@ fn lineage<'a>(registry: &'a Registry, class: &str) -> Vec<&'a ClassEntry> {
 
 /// A new object with every declared property at its default. The constructor
 /// is not called; use [`call_method`] with `__construct` for that.
-pub fn instantiate(registry: &Registry, class: &str) -> Option<Rc<Object>> {
+pub fn instantiate(registry: &Registry, class: &str) -> Option<Shared<Object>> {
     let chain = lineage(registry, class);
     let entry = chain.first()?;
     let object = Object::new(1, Rc::new(NamedClass(entry.name.to_string())));
@@ -61,7 +62,7 @@ pub fn instantiate(registry: &Registry, class: &str) -> Option<Rc<Object>> {
             }
         }
     }
-    Some(Rc::new(object))
+    Some(Shared::new(object))
 }
 
 /// Calls a method that completes immediately, with native arguments prepared
@@ -69,7 +70,7 @@ pub fn instantiate(registry: &Registry, class: &str) -> Option<Rc<Object>> {
 pub fn call_method(
     registry: &Registry,
     context: &mut TestContext,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     method: &str,
     mut arguments: Vec<Value>,
 ) -> NativeResult {
@@ -92,7 +93,7 @@ pub fn call_method(
     match entry.handler {
         NativeMethod::Sync(function) => function(context, Some(object), &arguments),
         NativeMethod::Async(function) => {
-            let mut call = function(context, Some(Rc::clone(object)), arguments);
+            let mut call = function(context, Some(Shared::clone(object)), arguments);
             match call
                 .as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))

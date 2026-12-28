@@ -1,5 +1,6 @@
 //! Request globals keep their symbol order while their values live in registers.
 
+use phera_value::Shared;
 use std::{cell::RefCell, rc::Rc};
 
 use foldhash::fast::RandomState;
@@ -76,7 +77,11 @@ impl Globals {
     /// The PHP reference that global `name` holds, when it is still at
     /// `index` and its value is in the table, not in a frame.
     #[inline]
-    pub(crate) fn reference_at(&self, index: usize, name: &[u8]) -> Option<&Rc<RefCell<Value>>> {
+    pub(crate) fn reference_at(
+        &self,
+        index: usize,
+        name: &[u8],
+    ) -> Option<&Shared<RefCell<Value>>> {
         match self.values.get_index(index)? {
             (key, Some(Value::Reference(cell))) if key.as_bytes() == name => Some(cell),
             _ => None,
@@ -91,7 +96,7 @@ impl Globals {
         };
         let value = self.values[index].get_or_insert(Value::Null);
         if !value.is_reference() {
-            *value = Value::Reference(Rc::new(RefCell::new(std::mem::take(value))));
+            *value = Value::Reference(Shared::new(RefCell::new(std::mem::take(value))));
         }
         value.clone()
     }
@@ -99,7 +104,7 @@ impl Globals {
 
 /// PHP leaves aliases, arrays and shared objects for the object-store pass.
 fn sole_object_owner(value: &Value) -> bool {
-    matches!(value, Value::Object(object) if Rc::strong_count(object) == 1)
+    matches!(value, Value::Object(object) if Shared::strong_count(object) == 1)
 }
 
 impl crate::snapshot::ForkCopy for Globals {

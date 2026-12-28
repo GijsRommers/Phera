@@ -1,6 +1,7 @@
 //! Generated PHP executable oracle cases, including diagnostics and output.
 
 use phera_ext_standard::Standard;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, NativeError, PhpArray, PhpString, Registry, Value,
     testing::{TestContext, call, oracle},
@@ -168,7 +169,7 @@ fn php_oracle() {
                     name,
                     vec![
                         Value::from(format),
-                        Value::Array(std::rc::Rc::new(array.clone())),
+                        Value::Array(Shared::new(array.clone())),
                     ],
                 ));
             }
@@ -217,7 +218,7 @@ fn php_oracle() {
         ],
         vec![Value::Int(i64::MAX), Value::Int(i64::MAX)],
         vec![
-            Value::Array(std::rc::Rc::new(PhpArray::new())),
+            Value::Array(Shared::new(PhpArray::new())),
             Value::Float(-0.0),
         ],
     ] {
@@ -225,14 +226,14 @@ fn php_oracle() {
         for value in values {
             array.push(value).unwrap();
         }
-        let array = Value::Array(std::rc::Rc::new(array));
+        let array = Value::Array(Shared::new(array));
         for name in ["array_sum", "array_product", "current", "pos", "key"] {
             cases.push((name, vec![array.clone()]));
         }
         for name in ["next", "prev", "reset", "end"] {
             cases.push((
                 name,
-                vec![Value::Reference(std::rc::Rc::new(std::cell::RefCell::new(
+                vec![Value::Reference(Shared::new(std::cell::RefCell::new(
                     array.clone(),
                 )))],
             ));
@@ -270,7 +271,7 @@ fn php_oracle() {
             }
             cases.push((
                 "vsprintf",
-                vec![Value::from(format), Value::Array(std::rc::Rc::new(array))],
+                vec![Value::from(format), Value::Array(Shared::new(array))],
             ));
         }
     }
@@ -414,7 +415,7 @@ fn php_oracle() {
         for v in [Value::Null, Value::Bool(false), s(b"\xff"), Value::Int(123)] {
             a.push(v).expect("push");
         }
-        cases.push((name, vec![s(b"-"), Value::Array(std::rc::Rc::new(a))]));
+        cases.push((name, vec![s(b"-"), Value::Array(Shared::new(a))]));
     }
     for size in 0..25 {
         let mut arr = PhpArray::new();
@@ -435,7 +436,7 @@ fn php_oracle() {
                 },
             );
         }
-        let arr = Value::Array(std::rc::Rc::new(arr));
+        let arr = Value::Array(Shared::new(arr));
         for name in [
             "array_keys",
             "array_values",
@@ -502,7 +503,7 @@ fn php_oracle() {
     }
     for name in ["implode", "join"] {
         cases.push((name, vec![s(b"x")]));
-        let empty = Value::Array(std::rc::Rc::new(PhpArray::new()));
+        let empty = Value::Array(Shared::new(PhpArray::new()));
         cases.push((name, vec![empty.clone(), empty.clone()]));
         cases.push((name, vec![empty, Value::Null]));
     }
@@ -522,7 +523,7 @@ fn php_oracle() {
                 cases.push((name, vec![a.clone(), b.clone()]));
             }
         }
-        cases.push((name, vec![Value::Array(std::rc::Rc::new(PhpArray::new()))]));
+        cases.push((name, vec![Value::Array(Shared::new(PhpArray::new()))]));
     }
     for name in ["str_replace", "str_ireplace"] {
         for search_array in [false, true] {
@@ -532,7 +533,7 @@ fn php_oracle() {
                         let mut a = PhpArray::new();
                         a.insert(ArrayKey::String(PhpString::from("key")), v);
                         a.push(Value::from("A")).expect("push");
-                        Value::Array(std::rc::Rc::new(a))
+                        Value::Array(Shared::new(a))
                     };
                     let search = if search_array {
                         array(Value::from("a"))
@@ -555,9 +556,7 @@ fn php_oracle() {
                             search,
                             replacement,
                             subject,
-                            Value::Reference(std::rc::Rc::new(std::cell::RefCell::new(
-                                Value::Int(99),
-                            ))),
+                            Value::Reference(Shared::new(std::cell::RefCell::new(Value::Int(99)))),
                         ],
                     ));
                 }
@@ -585,7 +584,7 @@ fn php_oracle() {
             Value::Float(-0.0),
             Value::Float(f64::NAN),
             Value::Float(f64::INFINITY),
-            Value::Array(std::rc::Rc::new(PhpArray::new())),
+            Value::Array(Shared::new(PhpArray::new())),
         ] {
             cases.push((name, vec![v]));
         }

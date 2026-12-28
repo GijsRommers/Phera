@@ -12,9 +12,8 @@ mod iteration;
 mod registration;
 mod views;
 
+use phera_extension_api::value::Shared;
 pub(crate) use registration::register;
-
-use std::rc::Rc;
 
 use phera_extension_api::{Context, NativeError, Object, PhpString, Value};
 
@@ -29,7 +28,7 @@ enum Key {
 
 #[derive(Clone)]
 struct Entry {
-    object: Rc<Object>,
+    object: Shared<Object>,
     info: Value,
 }
 
@@ -50,8 +49,8 @@ fn update<T>(object: &Object, f: impl FnOnce(&mut Storage) -> T) -> Result<T, Na
 
 async fn hash(
     context: &mut dyn Context,
-    storage: &Rc<Object>,
-    object: &Rc<Object>,
+    storage: &Shared<Object>,
+    object: &Shared<Object>,
 ) -> Result<Key, NativeError> {
     if !context.is_user_method(storage, "getHash") {
         return Ok(Key::Handle(object.id));
@@ -76,7 +75,12 @@ async fn hash(
     )))
 }
 
-fn attach(storage: &Object, key: Key, object: Rc<Object>, info: Value) -> Result<(), NativeError> {
+fn attach(
+    storage: &Object,
+    key: Key,
+    object: Shared<Object>,
+    info: Value,
+) -> Result<(), NativeError> {
     update(storage, |storage| storage.entries.attach(key, object, info))
 }
 
@@ -97,8 +101,8 @@ fn detach(storage: &Object, key: &Key, rewind: bool) -> Result<(), NativeError> 
 
 pub(crate) async fn legacy_attach(
     context: &mut dyn Context,
-    storage: &Rc<Object>,
-    item: Rc<Object>,
+    storage: &Shared<Object>,
+    item: Shared<Object>,
     info: Value,
 ) -> Result<(), NativeError> {
     let key = hash(context, storage, &item).await?;

@@ -1,6 +1,7 @@
 //! `$object->name` calls the linked getter. The current hook frame can use
 //! its own receiver and property prototype to bypass dispatch to backing storage.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{FunctionId, PropertyHook, PropertyHooks};
@@ -101,7 +102,7 @@ impl Vm {
     pub(crate) fn prepare_declared_hook(
         &mut self,
         function: FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: Option<Value>,
     ) -> Result<(), NativeError> {
         crate::calls::php_windows::push_php_call(
@@ -120,7 +121,7 @@ impl Vm {
     pub(crate) async fn invoke_declared_hook(
         &mut self,
         function: FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         argument: Option<Value>,
     ) -> NativeResult {
         let base = self.registers.len();

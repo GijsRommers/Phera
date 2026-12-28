@@ -1,6 +1,7 @@
 //! Executing bound parameters releases all statement borrows before awaiting I/O.
 
 use crate::errors::PdoError;
+use phera_extension_api::value::Shared;
 
 use crate::drivers::{Execution, Prepared, Rows};
 use crate::dsn::DriverName;
@@ -10,11 +11,10 @@ use crate::placeholders::Parameter;
 use crate::statement::{Statement, state};
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 pub fn execute<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     execute_named(context, this, arguments, "PDOStatement::execute")
@@ -22,7 +22,7 @@ pub fn execute<'a>(
 
 pub fn execute_named<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     method: &'static str,
 ) -> LocalFuture<'a, NativeResult> {

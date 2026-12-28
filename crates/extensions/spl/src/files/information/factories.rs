@@ -5,6 +5,7 @@
 //! ```
 
 use phera_ext_streams::native;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, MethodPreparation, NativeError, NativeResult, Object, Param, PhpArray,
     Value, args, value::to_php_string,
@@ -45,7 +46,7 @@ async fn resolve_class(
 
 fn set_class<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     file: bool,
 ) -> LocalFuture<'a, NativeResult> {
@@ -87,7 +88,7 @@ pub(super) fn prepare_class_name(
 
 pub(super) fn set_info(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     set_class(context, this, arguments, false)
@@ -95,7 +96,7 @@ pub(super) fn set_info(
 
 pub(super) fn set_file(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     set_class(context, this, arguments, true)
@@ -103,7 +104,7 @@ pub(super) fn set_file(
 
 pub(super) fn file_info(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     make_info(context, this, arguments, false)
@@ -111,7 +112,7 @@ pub(super) fn file_info(
 
 pub(super) fn path_info(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     make_info(context, this, arguments, true)
@@ -119,7 +120,7 @@ pub(super) fn path_info(
 
 fn make_info(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     parent: bool,
 ) -> LocalFuture<'_, NativeResult> {

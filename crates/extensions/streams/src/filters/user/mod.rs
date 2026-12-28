@@ -6,6 +6,7 @@ mod stage;
 
 pub(super) use chain::{Placement, attach, attach_native, remove};
 pub(crate) use chain::{close, close_last_native_owner, close_released, lookup};
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ConstantValue, Context, FunctionEntry, MethodEntry, NativeError, NativeResult,
@@ -72,7 +73,7 @@ pub(super) fn register(registry: &mut Registry) {
     }
 }
 
-fn base_filter(_: &mut dyn Context, _: Option<&std::rc::Rc<Object>>, _: &[Value]) -> NativeResult {
+fn base_filter(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Int(ERROR))
 }
 

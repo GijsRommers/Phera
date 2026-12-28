@@ -31,6 +31,7 @@ mod natives;
 mod paths;
 
 use phera_value::Fork;
+use phera_value::Shared;
 
 use crate::Vm;
 
@@ -123,13 +124,13 @@ impl ForkCopy for phera_value::Value {
     }
 }
 
-impl ForkCopy for std::rc::Rc<phera_value::Object> {
+impl ForkCopy for Shared<phera_value::Object> {
     fn fork_copy(&self, fork: &mut Fork<'_>) -> Self {
         fork.object(self)
     }
 }
 
-impl ForkCopy for std::rc::Rc<phera_value::PhpArray> {
+impl ForkCopy for Shared<phera_value::PhpArray> {
     fn fork_copy(&self, fork: &mut Fork<'_>) -> Self {
         fork.array(self)
     }

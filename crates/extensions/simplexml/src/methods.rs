@@ -6,7 +6,7 @@
 //! echo $node->asXML();
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_ext_dom::serialize::{self, Options};
 use phera_ext_dom::shared::SharedNode;
@@ -17,10 +17,10 @@ use crate::load::{resolve_file, selection_filter};
 use crate::properties;
 use crate::selection::{Filter, Selected, Selection, data, wrap};
 
-pub type This<'a> = Option<&'a Rc<Object>>;
+pub type This<'a> = Option<&'a Shared<Object>>;
 
 pub fn receiver(this: This<'_>) -> Result<&Object, NativeError> {
-    this.map(Rc::as_ref)
+    this.map(Shared::as_ref)
         .ok_or_else(|| NativeError::error("SimpleXMLElement is not properly initialized"))
 }
 
@@ -83,7 +83,7 @@ fn select(
 
 pub fn save(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

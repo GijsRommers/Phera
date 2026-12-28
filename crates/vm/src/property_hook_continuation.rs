@@ -1,7 +1,7 @@
 //! A getter in `$object->{$name}->child` leaves its cursor on a PHP frame.
 //! Its return resumes the walk from that cursor, with no nested VM call.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{BinaryOp, FetchMode, IncDec, IterId, Reg};
 use phera_extension_api::NativeError;
@@ -81,7 +81,7 @@ pub(crate) enum HookContinuation {
     Read {
         path: PathRead,
         completion: ReadCompletion,
-        indirect: Option<(Rc<Object>, String)>,
+        indirect: Option<(Shared<Object>, String)>,
     },
     Mutation {
         path: MutationPath,
@@ -123,7 +123,7 @@ impl HookContinuation {
 }
 
 pub(crate) struct MutationGetter {
-    object: Rc<Object>,
+    object: Shared<Object>,
     name: String,
     last: bool,
     indirect: bool,
@@ -430,7 +430,7 @@ impl Vm {
     pub(crate) async fn suspend_for_hook(
         &mut self,
         function: FunctionIndex,
-        receiver: Rc<Object>,
+        receiver: Shared<Object>,
         argument: Option<Value>,
         continuation: HookContinuation,
     ) -> Result<(), NativeError> {

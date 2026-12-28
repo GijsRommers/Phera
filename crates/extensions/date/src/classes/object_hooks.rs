@@ -5,6 +5,7 @@
 //! json_encode($copy); // date, timezone_type and timezone
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::cmp::Ordering;
 
 use phera_extension_api::value::{Diagnostics, ErrorKind, OpError};
@@ -71,7 +72,7 @@ fn fork_state<T: Clone + 'static>(
 }
 
 fn clone_state<T: Clone + 'static>(
-    original: &std::rc::Rc<Object>,
+    original: &Shared<Object>,
     copy: &Object,
 ) -> Result<(), NativeError> {
     let state = original

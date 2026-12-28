@@ -7,6 +7,7 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::{NativeError, NativeMethod};
+use phera_value::Shared;
 use phera_value::Value;
 
 use super::{
@@ -305,7 +306,7 @@ struct TakenMethodCall {
     name: std::rc::Rc<str>,
     parameters: std::rc::Rc<[super::call_state::ParameterSpec]>,
     method: std::rc::Rc<crate::classes::Method>,
-    receiver: Option<std::rc::Rc<phera_value::Object>>,
+    receiver: Option<Shared<phera_value::Object>>,
     scope: std::rc::Rc<crate::classes::Class>,
     /// `None` while a static method's class is lent to the handler.
     called: Option<std::rc::Rc<crate::classes::Class>>,

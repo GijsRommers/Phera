@@ -1,5 +1,6 @@
 //! Binding changes the receiver and private scope: `Closure::bind($f, $object, Foo::class)`.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::ClosureBinding;
@@ -24,7 +25,7 @@ impl Vm {
     pub(crate) fn rebind_closure(
         &mut self,
         object: &Object,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         scope: &Value,
     ) -> Result<Option<ClosureState>, NativeError> {
         let native = object.native.borrow();
@@ -92,7 +93,7 @@ impl Vm {
 pub(crate) fn bound_state(
     (code, classes, states): (&CodeTable, &ClassTable, &ClassStates),
     original: &ClosureState,
-    (receiver, scope): (Option<Rc<Object>>, Option<Rc<Class>>),
+    (receiver, scope): (Option<Shared<Object>>, Option<Rc<Class>>),
 ) -> Result<ClosureState, String> {
     let tables = (code, classes);
     if let Some(message) = invalid_closure_binding(tables, original, receiver.as_deref(), &scope) {

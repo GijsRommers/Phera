@@ -1,5 +1,6 @@
 //! `getAttributes()` reveals declaration names before any argument or attribute class runs.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
@@ -72,7 +73,7 @@ pub(crate) fn register(registry: &mut Registry) {
     });
 }
 
-fn attribute(this: Option<&Rc<Object>>) -> Result<Rc<AttributeInfo>, NativeError> {
+fn attribute(this: Option<&Shared<Object>>) -> Result<Rc<AttributeInfo>, NativeError> {
     load(this)
 }
 
@@ -258,7 +259,7 @@ async fn is_instance_of(
 
 fn instantiate(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -307,7 +308,7 @@ fn instantiate(
 /// The attribute `newInstance()` makes an instance of, when its class is
 /// loaded and PHP accepts it where it is.
 #[inline(never)]
-fn accepted(context: &mut dyn Context, this: &Rc<Object>) -> Option<(u32, Rc<AttributeInfo>)> {
+fn accepted(context: &mut dyn Context, this: &Shared<Object>) -> Option<(u32, Rc<AttributeInfo>)> {
     let attr = attribute(Some(this)).ok()?;
     let reflection = engine(context).ok()?;
     let class = reflection.reflect_loaded_class(&attr.name)?;
@@ -322,7 +323,7 @@ fn accepted(context: &mut dyn Context, this: &Rc<Object>) -> Option<(u32, Rc<Att
 /// arguments.
 fn instantiate_quietly(
     env: &mut dyn MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     _: &[Option<Value>],
 ) -> Option<Value> {
@@ -448,7 +449,7 @@ fn literal_arguments(object: &Object, args: &[Option<Value>]) -> Option<Value> {
 /// The same with the expressions that this request found to be literals.
 fn quiet_arguments(
     env: &mut dyn MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     _: &[Option<Value>],
 ) -> Option<Value> {
@@ -460,7 +461,7 @@ fn quiet_arguments(
 /// The same the first time a request reads them.
 fn ready_arguments(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     _: &[Value],
 ) -> Option<NativeResult> {
     let reflection = engine(context).ok()?;

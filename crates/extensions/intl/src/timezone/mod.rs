@@ -7,7 +7,7 @@
 mod ids;
 mod registration;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_ext_date::{ZoneKind, calendar::Civil, create_timezone, read_timezone, zone};
 use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Registry};
@@ -109,7 +109,7 @@ enum Op {
 
 fn dispatch(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     site: &str,
     op: Op,

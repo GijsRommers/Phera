@@ -1,5 +1,6 @@
 //! Request-injected superglobals remain visible across function and include boundaries.
 
+use phera_value::Shared;
 use std::{path::PathBuf, sync::Arc};
 
 use phera_bytecode::CompiledUnit;
@@ -33,7 +34,7 @@ async fn injected_arrays_in_all_scopes() {
         let mut vm = Vm::new(Arc::new(Registry::new()));
         let mut array = PhpArray::new();
         array.insert(ArrayKey::str("x"), Value::Int(4));
-        vm.set_global(name, Value::Array(std::rc::Rc::new(array)));
+        vm.set_global(name, Value::Array(Shared::new(array)));
         assert_eq!(vm.run(unit).await, 0, "{name}");
         assert_eq!(vm.output, b"449", "{name}");
     }
@@ -47,8 +48,8 @@ async fn included_file_shares_superglobals() {
     let mut vm = Vm::new(Arc::new(Registry::new()));
     let mut array = PhpArray::new();
     array.insert(ArrayKey::str("x"), Value::Int(4));
-    vm.set_global("_GET", Value::Array(std::rc::Rc::new(array)));
-    vm.set_global("_SESSION", Value::Array(std::rc::Rc::new(PhpArray::new())));
+    vm.set_global("_GET", Value::Array(Shared::new(array)));
+    vm.set_global("_SESSION", Value::Array(Shared::new(PhpArray::new())));
     vm.set_loader(Arc::new(IncludeLoader));
     assert_eq!(vm.run(unit).await, 0);
     assert_eq!(vm.output, b"477");

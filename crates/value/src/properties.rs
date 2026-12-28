@@ -25,6 +25,7 @@
 //! uses the key, with the methods `PhpArray` has, so that code which
 //! looked up a property in the old table reads the same here.
 
+use crate::Shared;
 use std::rc::Rc;
 
 use crate::array::{ArrayKey, PhpArray, is_inert, push_owners};
@@ -371,7 +372,7 @@ pub struct Properties {
     slots: PropertySlots,
     /// Properties the class does not declare, in insertion order; shared
     /// copy-on-write across clones and leaf snapshot forks.
-    others: Option<Rc<PhpArray>>,
+    others: Option<Shared<PhpArray>>,
 }
 
 impl Properties {
@@ -487,7 +488,7 @@ impl Properties {
         Self {
             layout: None,
             slots: PropertySlots::Empty,
-            others: Some(Rc::new(others)),
+            others: Some(Shared::new(others)),
         }
     }
 
@@ -501,7 +502,7 @@ impl Properties {
     }
 
     fn others_or_new(&mut self) -> &mut PhpArray {
-        Rc::make_mut(self.others.get_or_insert_with(Rc::default))
+        Shared::make_mut(self.others.get_or_insert_with(Shared::default))
     }
 
     // ----- By slot number -------------------------------------------------
@@ -729,7 +730,7 @@ impl Properties {
     pub fn heap_bytes(&self) -> usize {
         self.slots.heap_bytes()
             + self.others.as_ref().map_or(0, |others| {
-                if Rc::strong_count(others) == 1 {
+                if Shared::strong_count(others) == 1 {
                     std::mem::size_of::<PhpArray>() + others.heap_bytes()
                 } else {
                     0
@@ -841,7 +842,7 @@ impl Properties {
 
     /// The same, writable.
     pub fn others_mut(&mut self) -> Option<&mut PhpArray> {
-        self.others.as_mut().map(Rc::make_mut)
+        self.others.as_mut().map(Shared::make_mut)
     }
 
     /// The undeclared property `key`, a string, and its position among the
@@ -855,11 +856,11 @@ impl Properties {
     /// [`Properties::other_near`], to write the value.
     #[inline(always)]
     pub fn other_near_mut(&mut self, key: &ArrayKey, near: usize) -> Option<(usize, &mut Value)> {
-        Rc::make_mut(self.others.as_mut()?).get_near_mut(key, near)
+        Shared::make_mut(self.others.as_mut()?).get_near_mut(key, near)
     }
 
     /// The table of the properties that are not declared.
-    pub(crate) fn others_rc(&self) -> Option<&Rc<PhpArray>> {
+    pub(crate) fn others_rc(&self) -> Option<&Shared<PhpArray>> {
         self.others.as_ref()
     }
 
@@ -915,7 +916,7 @@ impl Properties {
     }
 
     /// One-pass fork copy of an object's properties: shares leaf heap
-    /// slabs and leaf dynamic `others` arrays in O(1) via `Rc::clone`, and
+    /// slabs and leaf dynamic `others` arrays in O(1) via `Shared::clone`, and
     /// maps non-leaf slots directly without cloning-then-overwriting.
     pub(crate) fn fork_with(&self, fork: &mut crate::Fork<'_>) -> Self {
         let slots = match &self.slots {
@@ -960,7 +961,7 @@ impl Properties {
                         None => None,
                         Some(Value::Array(array)) => {
                             let copied = fork.array(array);
-                            if !Rc::ptr_eq(&copied, array) {
+                            if !Shared::ptr_eq(&copied, array) {
                                 is_leaf = false;
                             }
                             Some(Value::Array(copied))
@@ -999,13 +1000,13 @@ impl Properties {
     /// take the general path for this object.
     pub fn replace_all(&mut self, array: PhpArray) {
         let Some(layout) = self.layout.clone() else {
-            self.others = (!array.is_empty()).then(|| Rc::new(array));
+            self.others = (!array.is_empty()).then(|| Shared::new(array));
             return;
         };
         if !in_layout_order(&layout, &array) {
             self.layout = None;
             self.slots = PropertySlots::Empty;
-            self.others = (!array.is_empty()).then(|| Rc::new(array));
+            self.others = (!array.is_empty()).then(|| Shared::new(array));
             return;
         }
         self.slots
@@ -1097,7 +1098,7 @@ impl Properties {
             }
         }
         if let Some(others) = self.others.take()
-            && let Ok(mut others) = Rc::try_unwrap(others)
+            && let Ok(mut others) = Shared::try_unwrap(others)
         {
             others.take_values(work);
         }
@@ -1131,7 +1132,7 @@ fn in_layout_order(layout: &PropertyLayout, array: &PhpArray) -> bool {
 /// array's copy does (`PhpArray`'s `Clone`).
 fn copy_element(value: &Value) -> Value {
     if let Value::Reference(reference) = value
-        && Rc::strong_count(reference) == 1
+        && Shared::strong_count(reference) == 1
         && let Ok(inner) = reference.try_borrow()
     {
         return inner.clone();
@@ -1242,7 +1243,7 @@ mod tests {
             vec![
                 Some(Value::Int(1)),
                 None,
-                Some(Value::Reference(Rc::new(std::cell::RefCell::new(
+                Some(Value::Reference(Shared::new(std::cell::RefCell::new(
                     Value::Int(2),
                 )))),
             ]

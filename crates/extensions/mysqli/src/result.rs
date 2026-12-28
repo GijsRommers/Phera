@@ -8,6 +8,7 @@ pub(crate) mod stream;
 
 pub use iteration::{get_iterator, iterator};
 pub use object::{fetch_object, fetch_plain_object, fetch_plain_object_quietly};
+use phera_extension_api::value::Shared;
 pub use properties::ACCESS;
 
 use std::cell::{OnceCell, RefCell};
@@ -167,7 +168,7 @@ fn closed() -> NativeError {
 
 pub fn construct(
     _: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

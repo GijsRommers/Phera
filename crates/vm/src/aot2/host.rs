@@ -6,6 +6,7 @@
 //! enter it then, and a call that made one does not return to it. Releasing
 //! a value therefore never runs PHP code.
 
+use phera_value::Shared;
 use std::cell::Cell;
 
 use phera_bytecode::{BinaryOp, BuiltinUnary, CastKind, SymbolId, TypeMask, UnaryOp};
@@ -594,7 +595,7 @@ impl Vm {
         (this, slot): (u32, u32),
         write: impl FnOnce(
             &super::heap::Heap,
-            &mut std::rc::Rc<phera_value::PhpArray>,
+            &mut Shared<phera_value::PhpArray>,
         ) -> Option<Option<Value>>,
     ) -> bool {
         self.request_heap_mut().settle();
@@ -960,7 +961,7 @@ impl Aot2Runtime for Vm {
                     return None;
                 }
                 let cell = storage.reference.try_borrow().ok()?;
-                if std::rc::Rc::strong_count(&cell) != 1 {
+                if Shared::strong_count(&cell) != 1 {
                     return None;
                 }
                 let mut current = cell.try_borrow_mut().ok()?;
@@ -1116,7 +1117,7 @@ impl Aot2Runtime for Vm {
     }
     fn new_cell(&mut self, value: Aot2Val) -> Aot2Val {
         let value = self.request_heap_mut().take(value);
-        let cell = std::rc::Rc::new(std::cell::RefCell::new(value));
+        let cell = phera_value::Shared::new(std::cell::RefCell::new(value));
         self.request_heap_mut().import_reference(cell)
     }
     #[inline]

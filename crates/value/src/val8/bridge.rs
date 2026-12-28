@@ -18,9 +18,9 @@
 //!
 //! Both directions keep a work list, so nesting depth costs no stack.
 
+use crate::Shared;
 use std::cell::RefCell;
 use std::mem::take;
-use std::rc::Rc;
 
 use foldhash::fast::FixedState;
 use hashbrown::HashMap;
@@ -149,9 +149,9 @@ impl Bridge {
 
     fn register(&mut self, val: Val, value: &Value) {
         let address = match value {
-            Value::Array(array) => Rc::as_ptr(array).addr(),
-            Value::Object(object) => Rc::as_ptr(object).addr(),
-            Value::Reference(cell) => Rc::as_ptr(cell).addr(),
+            Value::Array(array) => Shared::as_ptr(array).addr(),
+            Value::Object(object) => Shared::as_ptr(object).addr(),
+            Value::Reference(cell) => Shared::as_ptr(cell).addr(),
             _ => return,
         };
         self.vals.insert(address, val);
@@ -215,13 +215,13 @@ impl Bridge {
             return self.array_of(val, heap);
         }
         let value = if val.is_ref() {
-            Value::Reference(Rc::new(RefCell::new(Value::Null)))
+            Value::Reference(Shared::new(RefCell::new(Value::Null)))
         } else {
             let object = heap.object(val.handle());
             let class = heap
                 .class(object.class_id)
                 .expect("the class of an exported object is registered");
-            Value::Object(Rc::new(Object::new(object.object_id, class.clone())))
+            Value::Object(Shared::new(Object::new(object.object_id, class.clone())))
         };
         self.register(val, &value);
         self.exported.push(val);
@@ -268,7 +268,7 @@ impl Bridge {
                 continue;
             }
             finish_array(&mut current.built, array);
-            let value = Value::Array(Rc::new(current.built));
+            let value = Value::Array(Shared::new(current.built));
             self.register(current.source, &value);
             match outer.pop() {
                 Some(next) => current = next,
@@ -354,9 +354,9 @@ impl Bridge {
             Value::Array(array) if array.is_empty() && array.next_free_index().is_none() => {
                 return Val::EMPTY_ARR;
             }
-            Value::Array(array) => Rc::as_ptr(array).addr(),
-            Value::Object(object) => Rc::as_ptr(object).addr(),
-            Value::Reference(cell) => Rc::as_ptr(cell).addr(),
+            Value::Array(array) => Shared::as_ptr(array).addr(),
+            Value::Object(object) => Shared::as_ptr(object).addr(),
+            Value::Reference(cell) => Shared::as_ptr(cell).addr(),
         };
         if let Some(&val) = self.vals.get(&address) {
             return heap.retain(val);

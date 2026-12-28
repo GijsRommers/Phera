@@ -7,6 +7,7 @@
 //! With `VAL8_CASE=<name>` and `VAL8_SIDE=legacy|val8|none` it runs one side
 //! of one case a fixed number of times, for `perf stat`; `none` only sets up.
 
+use phera_value::Shared;
 use std::any::Any;
 use std::hint::black_box;
 use std::rc::Rc;
@@ -51,7 +52,7 @@ fn interned(text: &str) -> &'static InternedStr {
 
 fn array_of(value: &mut Value) -> &mut PhpArray {
     match value {
-        Value::Array(array) => Rc::make_mut(array),
+        Value::Array(array) => Shared::make_mut(array),
         _ => unreachable!("an array"),
     }
 }
@@ -332,8 +333,8 @@ impl LegacyClass {
         }
     }
 
-    fn instantiate(&self) -> Rc<Object> {
-        Rc::new(Object::allocate_with(
+    fn instantiate(&self) -> Shared<Object> {
+        Shared::new(Object::allocate_with(
             &self.ids,
             self.class.clone(),
             self.template.clone(),

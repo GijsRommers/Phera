@@ -17,7 +17,7 @@
 //! in the same state, so each step can go either way. These functions change
 //! nothing before they decline a step with [`Step::Slow`].
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{Instruction, IterId, MethodSite, Reg, SiteArgument, Target};
 use phera_extension_api::{GeneratorOperation, NativeError, traversal::IteratorStep};
@@ -43,10 +43,10 @@ use crate::unit_caches::SiteOutcome;
 pub(crate) struct Resumed {
     /// The depth of its frame.
     frame: usize,
-    generator: Rc<Object>,
+    generator: Shared<Object>,
     /// The generator that was asked for the element, when it delegates to
     /// `generator` with `yield from`.
-    root: Option<Rc<Object>>,
+    root: Option<Shared<Object>>,
     /// How many `@` were open around the caller.
     silence: usize,
     landing: Landing,
@@ -240,7 +240,7 @@ impl CallStack {
         self.resumed
             .iter()
             .rev()
-            .find(|resumed| std::ptr::eq(Rc::as_ptr(&resumed.generator), generator))
+            .find(|resumed| std::ptr::eq(Shared::as_ptr(&resumed.generator), generator))
             .map(|resumed| resumed.frame)
     }
 
@@ -283,7 +283,7 @@ impl Resumed {
         self.root.is_some() || matches!(self.landing, Landing::Method { .. })
     }
 
-    fn asked(&self) -> &Rc<Object> {
+    fn asked(&self) -> &Shared<Object> {
         self.root.as_ref().unwrap_or(&self.generator)
     }
 
@@ -304,7 +304,7 @@ impl Resumed {
     fn site(&self) -> Site {
         let mut site = Site::new(self.frame, &self.operation(), self.asked());
         let mut next = self.root.clone();
-        while let Some(delegator) = next.take_if(|next| !Rc::ptr_eq(next, &self.generator)) {
+        while let Some(delegator) = next.take_if(|next| !Shared::ptr_eq(next, &self.generator)) {
             next = delegate_of(&delegator);
             site.ancestors.push(delegator);
         }
@@ -313,7 +313,7 @@ impl Resumed {
 }
 
 /// The generator that `object` delegates to with `yield from`.
-fn delegate_of(object: &Object) -> Option<Rc<Object>> {
+fn delegate_of(object: &Object) -> Option<Shared<Object>> {
     state(object, |generator| match &generator.state {
         State::Delegating(_, Delegate::Generator(delegate)) => Some(delegate.clone()),
         _ => None,
@@ -323,7 +323,7 @@ fn delegate_of(object: &Object) -> Option<Rc<Object>> {
 }
 
 /// The generator that delegates to `child` on behalf of `root`.
-fn parent_of(root: &Rc<Object>, child: &Rc<Object>) -> Option<Rc<Object>> {
+fn parent_of(root: &Shared<Object>, child: &Shared<Object>) -> Option<Shared<Object>> {
     let only = state(child, |child| match &child.delegator {
         Delegator::One(parent) => parent.upgrade(),
         _ => None,
@@ -334,7 +334,7 @@ fn parent_of(root: &Rc<Object>, child: &Rc<Object>) -> Option<Rc<Object>> {
     let mut parent = root.clone();
     loop {
         let delegate = delegate_of(&parent)?;
-        if Rc::ptr_eq(&delegate, child) {
+        if Shared::ptr_eq(&delegate, child) {
             return Some(parent);
         }
         parent = delegate;
@@ -518,7 +518,7 @@ impl Machine<'_> {
     }
 
     /// Runs a generator that has not started, for a frame that goes on at `ip`.
-    fn run_to_first_yield(&mut self, ip: usize, object: Rc<Object>, landing: Landing) -> Step {
+    fn run_to_first_yield(&mut self, ip: usize, object: Shared<Object>, landing: Landing) -> Step {
         self.publish(ip);
         let started = state(&object, |generator| {
             generator.first_yield = true;
@@ -537,8 +537,8 @@ impl Machine<'_> {
     fn enter_resumed(
         &mut self,
         ip: usize,
-        generator: Rc<Object>,
-        root: Option<Rc<Object>>,
+        generator: Shared<Object>,
+        root: Option<Shared<Object>>,
         landing: Landing,
     ) -> Step {
         let resumed = Resumed {
@@ -661,7 +661,7 @@ impl Machine<'_> {
     fn advance<const GUARDED: bool>(
         &mut self,
         ip: usize,
-        object: Rc<Object>,
+        object: Shared<Object>,
         sent: &Value,
         landing: Landing,
     ) -> Step {
@@ -924,7 +924,7 @@ impl Machine<'_> {
         };
         // The first `yield` of the delegate is the element.
         let root = resumed.asked().clone();
-        let _ = state(&root, |root| root.leaf = Some(Rc::downgrade(&child)));
+        let _ = state(&root, |root| root.leaf = Some(Shared::downgrade(&child)));
         let ip = state(&child, |generator| {
             generator.delegated_by(&resumed.generator);
             // Starting a fresh child through yield from does not count
@@ -1120,7 +1120,7 @@ impl Machine<'_> {
     fn go_on<const GUARDED: bool>(
         &mut self,
         after: usize,
-        object: Rc<Object>,
+        object: Shared<Object>,
         taken: Option<usize>,
         sent: Option<Value>,
         landing: Landing,
@@ -1194,10 +1194,10 @@ impl Generator {
 
 impl Resumed {
     /// The same request, now that `parent` runs for it.
-    fn on_behalf(self, parent: Rc<Object>) -> Self {
-        let root = self.root.filter(|root| !Rc::ptr_eq(root, &parent));
+    fn on_behalf(self, parent: Shared<Object>) -> Self {
+        let root = self.root.filter(|root| !Shared::ptr_eq(root, &parent));
         if let Some(root) = &root {
-            let _ = state(root, |root| root.leaf = Some(Rc::downgrade(&parent)));
+            let _ = state(root, |root| root.leaf = Some(Shared::downgrade(&parent)));
         }
         Self {
             generator: parent,
@@ -1284,7 +1284,7 @@ impl Vm {
     fn resume_parent(
         &mut self,
         resumed: Resumed,
-        parent: Rc<Object>,
+        parent: Shared<Object>,
         result: Option<Value>,
     ) -> Result<(), NativeError> {
         state(&parent, |generator| {

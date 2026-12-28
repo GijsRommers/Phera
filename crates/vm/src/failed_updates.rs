@@ -10,6 +10,7 @@
 //! try { $list['key'] += []; } catch (TypeError) { }   // ['key' => null]
 //! ```
 
+use phera_value::Shared;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_bytecode::{BinaryOp, Reg, Type, TypeMask};
@@ -153,7 +154,7 @@ impl Vm {
 
     fn failed_property_update(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         name: &str,
         operator: BinaryOp,
         error: NativeError,
@@ -192,12 +193,12 @@ impl Vm {
     /// Every property that holds the reference has to take the value.
     fn failed_reference_update(
         &mut self,
-        cell: &Rc<RefCell<Value>>,
+        cell: &Shared<RefCell<Value>>,
         error: NativeError,
     ) -> NativeError {
         let holders: Vec<Rc<PropertyDefault>> = {
             let index = self.property_references.borrow();
-            match index.constraints.get(&(Rc::as_ptr(cell) as usize)) {
+            match index.constraints.get(&(Shared::as_ptr(cell) as usize)) {
                 Some(holders) => holders.values().cloned().collect(),
                 None => return error,
             }
@@ -269,7 +270,7 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn refused_update(
         &mut self,
-        held: &Rc<RefCell<Value>>,
+        held: &Shared<RefCell<Value>>,
         value: Value,
         error: NativeError,
     ) -> NativeError {
@@ -289,14 +290,14 @@ impl Vm {
     }
 
     /// The reference in a slot, when a typed property holds it.
-    pub(crate) fn held_by_type(&self, stored: &Value) -> Option<Rc<RefCell<Value>>> {
+    pub(crate) fn held_by_type(&self, stored: &Value) -> Option<Shared<RefCell<Value>>> {
         let Value::Reference(cell) = stored else {
             return None;
         };
         let holders = self.property_references.borrow();
         holders
             .constraints
-            .contains_key(&(Rc::as_ptr(cell) as usize))
+            .contains_key(&(Shared::as_ptr(cell) as usize))
             .then(|| cell.clone())
     }
 

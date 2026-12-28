@@ -1,5 +1,6 @@
 //! Format with the PHP objects across locales and check number and date parsing.
 
+use phera_extension_api::value::Shared;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{any::Any, rc::Rc};
 
@@ -411,7 +412,7 @@ fn format_gregorian_calendar_object() {
     );
     let registry = registry();
     let mut context = TestContext::default();
-    let calendar = Rc::new(Object::new(1, Rc::new(GregorianCalendar)));
+    let calendar = Shared::new(Object::new(1, Rc::new(GregorianCalendar)));
     call_method(
         &registry,
         &mut context,
