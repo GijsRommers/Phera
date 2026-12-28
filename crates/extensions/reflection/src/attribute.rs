@@ -191,24 +191,18 @@ pub(crate) fn quiet_list(
         }
         _ => return None,
     };
-    let mut result = Vec::new();
-    for (index, info) in attributes.iter().enumerate() {
-        if mask.is_some_and(|bits| bits & (1 << index) == 0)
-            || name.is_some_and(|name| !name.eq_ignore_ascii_case(info.name.as_bytes()))
-        {
-            continue;
-        }
-        if result.is_empty() {
-            result.reserve_exact(attributes.len() - index);
-        }
-        result.push(Some(crate::quiet_reflector(
+    let matches = attributes.iter().enumerate().filter(|(index, info)| {
+        mask.is_none_or(|bits| bits & (1 << index) != 0)
+            && name.is_none_or(|name| name.eq_ignore_ascii_case(info.name.as_bytes()))
+    });
+    crate::collect_reflectors(matches, |(_, info)| {
+        crate::quiet_reflector(
             env,
             ReflectorKind::Attribute,
             std::slice::from_ref(&info.name_value),
             Rc::clone(info),
-        )?));
-    }
-    Some(crate::reflector_list(result))
+        )
+    })
 }
 
 fn matches_class(info: &ClassInfo, target: &str) -> bool {

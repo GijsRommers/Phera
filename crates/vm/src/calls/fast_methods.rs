@@ -627,13 +627,13 @@ impl Machine<'_> {
                         self.registers.put_fast(base + destination.index(), value);
                         return Step::Done(site.after.index());
                     }
-                    SiteOutcome::Quiet(handler) => {
+                    SiteOutcome::Quiet(handler, indexed) => {
                         let object = object.clone();
                         return self.call_site_quiet(
                             position,
                             (site_arguments, site),
                             &object,
-                            handler,
+                            (handler, indexed),
                             destination,
                         );
                     }
@@ -1149,7 +1149,7 @@ impl Machine<'_> {
             let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
                 return Step::Done(position.ip);
             };
-            let outcome = self.resolve_site(position, site, class);
+            let outcome = self.resolve_site(position, site, class, destination);
             if let Some(record) = cache.site_record(facts, body.method_sites.len(), site_id) {
                 let previous = record.get();
                 if previous.class != 0 {
@@ -1214,13 +1214,13 @@ impl Machine<'_> {
                 (handler, &masks),
                 destination,
             ),
-            SiteOutcome::Quiet(handler) => {
+            SiteOutcome::Quiet(handler, indexed) => {
                 let object = object.clone();
                 self.call_site_quiet(
                     position,
                     (&body.site_arguments, site),
                     &object,
-                    handler,
+                    (handler, indexed),
                     destination,
                 )
             }
@@ -1313,7 +1313,13 @@ impl Machine<'_> {
     /// depends on nothing else, so the site records it.
     #[cold]
     #[inline(never)]
-    fn resolve_site(&self, position: Position, site: &MethodSite, class: &Class) -> SiteOutcome {
+    fn resolve_site(
+        &self,
+        position: Position,
+        site: &MethodSite,
+        class: &Class,
+        destination: Reg,
+    ) -> SiteOutcome {
         let key = self
             .code
             .unit_name_key(position.frame.function, site.method);
@@ -1485,9 +1491,18 @@ impl Machine<'_> {
                 let scope = self.caller_scope(position);
                 if packed.visibility() == Visibility::Public
                     && !Self::shadowed_by_private(self.classes, scope, key, packed)
-                    && let Some(outcome) =
+                    && let Some(mut outcome) =
                         site_outcome(&extra.method, entry, site.arguments as usize)
                 {
+                    if let SiteOutcome::Quiet(_, indexed) = &mut outcome {
+                        *indexed = crate::reflection::Indexed::resolve(
+                            &extra.method.declaring,
+                            entry.name,
+                            site,
+                            destination,
+                            self.code.instructions(position.frame.function),
+                        );
+                    }
                     return outcome;
                 }
                 SiteOutcome::Native
@@ -1916,25 +1931,24 @@ impl Machine<'_> {
         context: MethodContext,
         method: Rc<crate::classes::Method>,
     ) -> Step {
-        let MethodBody::Native(entry) = method.body else {
+        let MethodBody::Native(entry) = &method.body else {
             return Step::Slow;
         };
-        if self.runs_lean()
-            && matches!(
-                context.scope.name.as_str(),
-                "ReflectionClass" | "ReflectionProperty"
-            )
-            && let Some(after) = crate::reflection::call_with_literal(
+        if entry.quiet.is_some()
+            && entry.name == "newInstanceArgs"
+            && context.scope.name == "ReflectionClass"
+            && self.runs_lean()
+            && let Some(after) = crate::reflection::new_instance_args(
                 position,
                 self.code,
                 self.classes,
                 self.registers,
                 &context,
-                entry,
             )
         {
             return Step::Done(after);
         }
+        let entry = *entry;
         match entry.direct {
             Some(_) => self.prepare_direct_method(position, context, method, entry),
             None => self.prepare_native_method(position, context, method),
@@ -2014,6 +2028,12 @@ impl Machine<'_> {
             .code
             .instructions(position.frame.function)
             .get(position.ip..)?;
+        if packed.visibility() != Visibility::Public
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+            || Self::shadowed_by_private(self.classes, self.caller_scope(position), key, packed)
+        {
+            return None;
+        }
         let (after, destination, argument) = match *code {
             [Instruction::Call { dst, .. }, ..] if entry.params.is_empty() => {
                 (position.ip + 1, dst, None)
@@ -2050,14 +2070,21 @@ impl Machine<'_> {
                 }
                 (position.ip + 2, dst, Some(slot))
             }
+            [
+                Instruction::SendLocal { .. },
+                Instruction::BinaryInt { .. },
+                ..,
+            ] if extra.method.declaring == "ReflectionProperty" && self.runs_lean() => {
+                return crate::reflection::write_computed(
+                    position,
+                    self.code,
+                    self.registers,
+                    object,
+                    entry,
+                );
+            }
             _ => return None,
         };
-        if packed.visibility() != Visibility::Public
-            || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || Self::shadowed_by_private(self.classes, self.caller_scope(position), key, packed)
-        {
-            return None;
-        }
         let arguments = argument.map_or(&[][..], std::slice::from_ref);
         let value = handler(object, arguments)?;
         Some((after, destination, value))
