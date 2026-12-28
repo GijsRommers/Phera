@@ -351,6 +351,64 @@ fn binary_scoped_and_callback_edges() {
 }
 
 #[test]
+fn split_and_replace_greedy_classes() {
+    let mut matrix = Matrix::new();
+    for pattern in [
+        r"/\s+/",
+        r"/[\s,]+/",
+        r"/[^,;\s]+/",
+        r"/[A-Z\s0-9]+/",
+        r"/[a-z]+/u",
+        r"/[\s,]+/u",
+        r"/\s+/u",
+        r"/\W+/u",
+        r"/\d+/u",
+        // General matcher: captures, unsupported escapes and modifiers.
+        r"/([\s,]+)/",
+        r"/[\\s]+/",
+        r"/[\s\x20]+/",
+        r"/[\s,]+/A",
+        r"/[\s,]+/U",
+        r"/[\s,a]+/i",
+    ] {
+        for subject in [
+            b"".as_slice(),
+            b"nothing",
+            b" ,\t \n,",
+            b"\0A, ,\tB;\nC,,0 9\r\nD\x0b\x0c ",
+            b"\\ss, 12, 34",
+            "A\u{a0}B\u{2003}C café ١२".as_bytes(),
+            b"\xffa ,b\xc3",
+        ] {
+            for limit in [-2, -1, 0, 1, 2, 3, 10] {
+                for flags in 0..=7 {
+                    matrix.case(
+                        "preg_split",
+                        vec![
+                            Value::from(pattern),
+                            Value::from(subject),
+                            Value::Int(limit),
+                            Value::Int(flags),
+                        ],
+                    );
+                }
+                matrix.case(
+                    "preg_replace",
+                    vec![
+                        Value::from(pattern),
+                        Value::from("<$0>"),
+                        Value::from(subject),
+                        Value::Int(limit),
+                        reference(),
+                    ],
+                );
+            }
+        }
+    }
+    matrix.compare("split and replace greedy classes");
+}
+
+#[test]
 fn literal_replacements_over_byte_runs() {
     let mut matrix = Matrix::new();
     let bytes = Value::from((0..=255u8).collect::<Vec<_>>());

@@ -69,7 +69,7 @@ impl Matcher {
 
 pub(crate) struct Compiled {
     pub matcher: Matcher,
-    pub runs: Option<Box<crate::runs::Runs>>,
+    runs: Option<Box<crate::runs::Runs>>,
     pub anchored: Option<crate::anchored::Anchored>,
     /// The `$matches` key of each named group, by group number, made once
     /// here rather than for every match.
@@ -86,6 +86,19 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
+    /// On a UTF pattern the byte classes are equivalent only on ASCII
+    /// subjects. Leave all other input, including malformed UTF-8, to PCRE2.
+    pub(crate) fn run_spans<'a>(
+        &'a self,
+        subject: &'a [u8],
+    ) -> Option<impl Iterator<Item = (usize, usize)> + 'a> {
+        let runs = self.runs.as_deref()?;
+        if self.utf && !subject.is_ascii() {
+            return None;
+        }
+        Some(runs.spans(subject))
+    }
+
     pub(crate) fn retry(&self) -> Result<&Matcher, pcre2::Error> {
         self.retry_regex
             .get_or_init(|| {
