@@ -46,10 +46,13 @@
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("phera-value-repr requires 64-bit pointers");
 
+mod shared;
+pub use shared::{Payload, Shared, Weak};
+
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::mem::{self, MaybeUninit, offset_of};
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 /// The payload types of one runtime. No user-supplied code implements
 /// allocation, projection, counting, or destruction of the backing storage.
@@ -162,9 +165,10 @@ const _: () = {
 
 #[inline(always)]
 fn retain(count: &Cell<u32>) {
-    let Some(next) = count.get().checked_add(1) else {
+    let next = count.get().wrapping_add(1);
+    if next == 0 {
         std::process::abort();
-    };
+    }
     count.set(next);
 }
 
@@ -223,17 +227,23 @@ impl<F: Family> TaggedWord<F> {
 
     /// Allocate a new value with one strong owner.
     pub fn new<T>(kind: Kind<F, T>, value: T) -> Self {
+        let mut block = Self::reserve(kind);
+        block.value.write(value);
+        Self::word(kind.0, Box::into_raw(block).cast())
+    }
+
+    fn reserve<T>(kind: Kind<F, T>) -> Box<Allocation<T>> {
         let block = Box::new(Allocation {
             header: Header {
                 strong: Cell::new(1),
                 kind: kind.0 as u32,
                 weak: Cell::new(1),
             },
-            value: MaybeUninit::new(value),
+            value: MaybeUninit::uninit(),
         });
         #[cfg(test)]
         tests::allocated();
-        Self::word(kind.0, Box::into_raw(block).cast())
+        block
     }
 
     /// Read the immutable kind.
@@ -259,8 +269,7 @@ impl<F: Family> TaggedWord<F> {
     /// Recover the original static string record.
     pub fn as_interned(&self) -> Option<&'static F::Interned> {
         (self.tag == Tag::InternedStr).then(|| {
-            // SAFETY: I1 and I2. Only interned() creates this tag, from a
-            // static shared reference of precisely this family's type.
+            // SAFETY: I1 and I2. Only interned() creates this tag, from a static shared reference of precisely this family's type.
             unsafe { &*self.data.cast::<F::Interned>() }
         })
     }
@@ -270,8 +279,7 @@ impl<F: Family> TaggedWord<F> {
         if (self.tag as u64) < FIRST_RC {
             return None;
         }
-        // SAFETY: I1–I3. Every counted word owns a live allocation whose
-        // first field is Header. Borrow only that field.
+        // SAFETY: I1–I3. Every counted word owns a live allocation whose first field is Header. Borrow only that field.
         Some(unsafe { &*self.data })
     }
 
@@ -325,8 +333,7 @@ impl<F: Family> TaggedWord<F> {
         if self.tag != kind.0 {
             return None;
         }
-        // SAFETY: I1–I4. The typed tag proves the allocation type. This
-        // strong borrow keeps the initialized payload shared for its lifetime.
+        // SAFETY: I1–I4. The typed tag proves the allocation type. This strong borrow keeps the initialized payload shared for its lifetime.
         Some(unsafe { &*payload::<T>(self.data) })
     }
 
@@ -335,8 +342,7 @@ impl<F: Family> TaggedWord<F> {
         if self.tag != kind.0 || self.strong_count() != Some(1) || self.weak_count() != Some(0) {
             return None;
         }
-        // SAFETY: I1 and I4. Exclusive word borrow and both uniqueness
-        // tests preclude another strong borrow or a concurrent upgrade.
+        // SAFETY: I1 and I4. Exclusive word borrow and both uniqueness tests preclude another strong borrow or a concurrent upgrade.
         Some(unsafe { &mut *payload::<T>(self.data) })
     }
 
@@ -346,15 +352,45 @@ impl<F: Family> TaggedWord<F> {
         if self.tag != kind.0 {
             return None;
         }
-        if self.strong_count() != Some(1) {
-            let copy = self.get(kind)?.clone();
-            drop(mem::replace(self, Self::new(kind, copy)));
-        } else if self.weak_count() != Some(0) {
-            let old = mem::replace(self, Self::null());
-            let moved = old.try_unwrap(kind).ok()?;
-            *self = Self::new(kind, moved);
+        if self.strong_count() == Some(1) {
+            if self.weak_count() == Some(0) {
+                return self.get_mut(kind);
+            }
+            if let Some((fresh, guard)) = Self::detach(kind, self.data) {
+                self.data = fresh.as_ptr();
+                drop(guard);
+                return self.get_mut(kind);
+            }
         }
+        let copy = self.get(kind)?.clone();
+        drop(mem::replace(self, Self::new(kind, copy)));
         self.get_mut(kind)
+    }
+
+    // Both callers exclusively borrow the owner of the matching kind. Publish
+    // the replacement before releasing the old implicit weak on their behalf.
+    fn detach<T>(kind: Kind<F, T>, data: *mut Header) -> Option<(NonNull<Header>, WeakWord<F>)> {
+        let mut block = Self::reserve(kind);
+        // An allocator can reenter through a weak observer. Check *after*
+        // allocation, with no callbacks between the check and closing upgrades.
+        // SAFETY: I1–I3. The caller still owns one strong count on data.
+        let strong = &unsafe { &*data }.strong;
+        if strong.get() != 1 {
+            #[cfg(test)]
+            tests::deallocated();
+            return None;
+        }
+        strong.set(0);
+        let guard = WeakWord {
+            tag: kind.0,
+            data,
+            family: PhantomData,
+        };
+        // SAFETY: I1, I4 and I5. Move the only live T after closing upgrades.
+        let moved = unsafe { payload::<T>(guard.data).read() };
+        block.value.write(moved);
+        let fresh = NonNull::new(Box::into_raw(block).cast()).expect("Box is non-null");
+        Some((fresh, guard))
     }
 
     /// Move the matching payload out of a sole owner, invalidating observers.
@@ -366,8 +402,7 @@ impl<F: Family> TaggedWord<F> {
         let guard = self.observer();
         mem::forget(self);
         guard.header().strong.set(0);
-        // SAFETY: I1, I3–I5. The sole owner was consumed and can't drop.
-        // Upgrade is closed. The guard keeps the allocation until after read.
+        // SAFETY: I1, I3–I5. The sole owner was consumed and can't drop. Upgrade is closed. The guard keeps the allocation until after read.
         Ok(unsafe { payload::<T>(guard.data).read() })
     }
 }
@@ -386,31 +421,41 @@ impl<F: Family> Drop for TaggedWord<F> {
             let next = h.strong.get() - 1;
             h.strong.set(next);
             if next == 0 {
-                self.observer().destroy();
+                destroy_last::<F>(self.data);
             }
         }
     }
 }
 
-// SAFETY contract: data is the base of a live Allocation<T>. Project only
-// the payload, never an exclusive borrow of the whole allocation.
-unsafe fn payload<T>(data: *mut Header) -> *mut T {
-    // SAFETY: I2. The caller established the allocation type and lifetime.
-    unsafe { (&raw mut (*data.cast::<Allocation<T>>()).value).cast() }
+// Address calculation alone needs no dereference. The caller proves the
+// type and lifetime before using the resulting pointer.
+fn payload<T>(data: *mut Header) -> *mut T {
+    data.cast::<u8>()
+        .wrapping_add(offset_of!(Allocation<T>, value))
+        .cast()
 }
 
-// Keep the only erased dispatch in one place. Both teardown stages use it.
-macro_rules! dispatch {
-    ($tag:expr, $action:ident, $data:expr) => {
-        match $tag {
-            Tag::String => $action::<F::String>($data),
-            Tag::Array => $action::<F::Array>($data),
-            Tag::Object => $action::<F::Object>($data),
-            Tag::Resource => $action::<F::Resource>($data),
-            Tag::Reference => $action::<F::Reference>($data),
-            _ => unreachable!("only counted words have weak owners"),
-        }
+// Only instantiated at the last strong release. A single cold entry keeps
+// the typed owner drops identical even when inlined into a larger enum.
+#[cold]
+#[inline(never)]
+fn destroy_last<F: Family>(data: *mut Header) {
+    // SAFETY: I2, I5. The transferred implicit weak keeps the header live.
+    let kind = unsafe { (*data).kind } & 0xff;
+    let tag = match kind {
+        5 => Tag::String,
+        6 => Tag::Array,
+        7 => Tag::Object,
+        8 => Tag::Resource,
+        9 => Tag::Reference,
+        _ => unreachable!("only counted words have a header"),
     };
+    WeakWord::<F> {
+        tag,
+        data,
+        family: PhantomData,
+    }
+    .dispose(true);
 }
 
 impl<F: Family> WeakWord<F> {
@@ -435,12 +480,29 @@ impl<F: Family> WeakWord<F> {
     }
 
     #[cold]
-    #[inline(never)]
-    fn destroy(self) {
-        // SAFETY: I1 and I5. Only the last strong Drop transfers the
-        // implicit weak here. T is still initialized and no upgrade can
-        // succeed. Dropping self releases the guard, even during unwind.
-        unsafe { dispatch!(self.tag, destroy_payload, self.data) }
+    fn dispose(&self, destroy: bool) {
+        type Word<F> = TaggedWord<F>;
+        match self.tag {
+            Tag::String => self.dispose_as(Word::STRING, destroy),
+            Tag::Array => self.dispose_as(Word::ARRAY, destroy),
+            Tag::Object => self.dispose_as(Word::OBJECT, destroy),
+            Tag::Resource => self.dispose_as(Word::RESOURCE, destroy),
+            Tag::Reference => self.dispose_as(Word::REFERENCE, destroy),
+            _ => unreachable!("only counted words have weak owners"),
+        }
+    }
+
+    fn dispose_as<T>(&self, kind: Kind<F, T>, destroy: bool) {
+        assert_eq!(self.tag, kind.0);
+        if destroy {
+            // SAFETY: I1, I5. Zero strong, implicit weak held through unwind, T still initialized.
+            unsafe { ptr::drop_in_place(payload::<T>(self.data)) }
+        } else {
+            // SAFETY: I1–I5. The final weak recovers the original Box once, with a dead MaybeUninit payload.
+            drop(unsafe { Box::from_raw(self.data.cast::<Allocation<T>>()) });
+            #[cfg(test)]
+            tests::deallocated();
+        }
     }
 }
 
@@ -463,24 +525,9 @@ impl<F: Family> Drop for WeakWord<F> {
         if next == 0 {
             debug_assert_eq!(h.strong.get(), 0);
             debug_assert_eq!(h.kind, self.tag as u32);
-            // SAFETY: I1, I3 and I5. Last weak, including the implicit
-            // one, is gone. Nothing can access the storage again.
-            unsafe { dispatch!(self.tag, deallocate, self.data) }
+            self.dispose(false);
         }
     }
-}
-
-unsafe fn destroy_payload<T>(data: *mut Header) {
-    // SAFETY: I5. The caller owns teardown of this initialized T.
-    unsafe { ptr::drop_in_place(payload::<T>(data)) }
-}
-
-unsafe fn deallocate<T>(data: *mut Header) {
-    // SAFETY: I1, I2 and I5. Recover the exact Box type and original
-    // pointer once. MaybeUninit never drops a moved or destroyed T.
-    drop(unsafe { Box::from_raw(data.cast::<Allocation<T>>()) });
-    #[cfg(test)]
-    tests::deallocated();
 }
 
 #[cfg(test)]

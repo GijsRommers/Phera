@@ -12,6 +12,7 @@ members = [
     "crates/ast",
     "crates/source",
     "crates/value",
+    "crates/value-repr",
     "crates/bytecode",
     "crates/compiler",
     "crates/vm",
@@ -72,6 +73,7 @@ phera-packages = { path = "crates/packages" }
 phera-parser = { path = "crates/parser" }
 phera-ast = { path = "crates/ast" }
 phera-source = { path = "crates/source" }
+phera-value-repr = { path = "crates/value-repr" }
 phera-value = { path = "crates/value" }
 phera-bytecode = { path = "crates/bytecode" }
 phera-aot = { path = "crates/aot" }

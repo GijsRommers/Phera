@@ -367,3 +367,96 @@ fn trial_deletion_can_break_a_cycle_before_final_release() {
     });
     assert_eq!(n, 1);
 }
+
+impl Payload<Runtime> for String {
+    const KIND: Kind<Runtime, Self> = V::STRING;
+}
+impl Payload<Runtime> for Probe {
+    const KIND: Kind<Runtime, Self> = V::OBJECT;
+}
+
+#[test]
+fn typed_handles_share_counts_and_transfer_ownership() {
+    type S = Shared<Runtime, String>;
+    type W = Weak<Runtime, String>;
+    assert_eq!(size_of::<S>(), 8);
+    assert_eq!(size_of::<W>(), 8);
+    assert!(W::new().upgrade().is_none());
+    assert_eq!(
+        counted(|| {
+            let mut s = S::new("one".into());
+            let observer = S::downgrade(&s);
+            assert!(S::get_mut(&mut s).is_none());
+            let word = S::into_word(s.clone());
+            assert_eq!(word.strong_count(), Some(2));
+            let word = Shared::<Runtime, Probe>::from_word(word).err().unwrap();
+            let other = S::from_word(word).ok().unwrap();
+            assert!(S::ptr_eq(&other, &s));
+            assert_eq!(S::as_ptr(&other), observer.as_ptr());
+            S::make_mut(&mut s).push('!');
+            assert_eq!(s.as_str(), "one!");
+            assert_eq!(other.as_str(), "one");
+            assert!(S::ptr_eq(&other, &observer.upgrade().unwrap()));
+            let failed = S::try_unwrap(other.clone()).unwrap_err();
+            assert_eq!(observer.strong_count(), 2);
+            drop(failed);
+            drop(other);
+            drop(s);
+        }),
+        2
+    );
+}
+
+#[test]
+fn typed_move_dissociates_weak_and_cannot_resurrect() {
+    type S = Shared<Runtime, String>;
+    assert_eq!(
+        counted(|| {
+            let mut s = S::new("one".into());
+            let buffer = s.as_bytes().as_ptr();
+            let observer = S::downgrade(&s);
+            let another = observer.clone();
+            assert!(observer.ptr_eq(&another));
+            assert_eq!(S::weak_count(&s), 2);
+            assert_eq!(S::make_mut(&mut s).as_bytes().as_ptr(), buffer);
+            assert!(another.upgrade().is_none());
+            assert_eq!(observer.strong_count(), 0);
+            let last = S::downgrade(&s);
+            assert_eq!(S::try_unwrap(s).unwrap(), "one");
+            assert!(last.upgrade().is_none());
+        }),
+        2
+    );
+    type O = Shared<Runtime, Probe>;
+    let watch = Rc::new(RefCell::new(Weak::<Runtime, Probe>::new()));
+    let own = watch.clone();
+    assert_eq!(
+        counted(|| {
+            let obj = O::new(Probe(Some(Box::new(move || {
+                assert!(own.borrow().upgrade().is_none());
+                panic!("typed destructor");
+            }))));
+            *watch.borrow_mut() = O::downgrade(&obj);
+            assert!(catch_unwind(AssertUnwindSafe(|| drop(obj))).is_err());
+            assert!(watch.borrow().upgrade().is_none());
+            drop(watch);
+        }),
+        1
+    );
+}
+
+#[test]
+fn detaching_rechecks_ownership_after_reserving_storage() {
+    assert_eq!(
+        counted(|| {
+            let v = V::new(V::STRING, "live".into());
+            let observer = v.downgrade().unwrap();
+            // Model an upgrade between the first uniqueness check and the move.
+            let other = observer.upgrade().unwrap();
+            assert!(V::detach(V::STRING, v.data).is_none());
+            assert_eq!(other.get(V::STRING).unwrap(), "live");
+            assert_eq!(v.strong_count(), Some(2));
+        }),
+        2
+    );
+}
