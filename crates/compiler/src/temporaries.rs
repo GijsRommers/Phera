@@ -35,6 +35,14 @@ pub(crate) struct TemporaryMark {
     reach: usize,
 }
 
+impl TemporaryMark {
+    /// Keep a guarded expression's result live across both arms.
+    pub(crate) fn keeping(mut self, result: Reg) -> Self {
+        self.next = self.next.max(result.index() + 1);
+        self
+    }
+}
+
 impl Compiler<'_> {
     /// Remembers which registers are in use before a step.
     pub(crate) fn mark_temporaries(&self) -> TemporaryMark {
