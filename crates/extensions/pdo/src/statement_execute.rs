@@ -59,7 +59,7 @@ pub fn execute_named<'a>(
             };
             statement.bindings = match bindings {
                 Some(bindings) => bindings,
-                None => Bindings::from_execute(params)?,
+                None => Bindings::from_execute_as_text(context, params)?,
             };
         }
         let keeps_text = matches!(
@@ -138,7 +138,7 @@ pub fn execute_named<'a>(
                                 if omit {
                                     Ok(parameters::BoundValue::Null)
                                 } else {
-                                    binding.read(context)
+                                    binding.read_for(context, &statement.prepared)
                                 }
                             })
                             .collect::<Result<Vec<_>, _>>()?),
@@ -158,7 +158,7 @@ pub fn execute_named<'a>(
             Err(error) => return fail(&state, context, error, method),
         };
         for binding in objects.iter().flatten() {
-            values.push(binding.resolve(context).await?);
+            values.push(binding.resolve(context, &prepared).await?);
         }
         let stream_owner = state.borrow_mut().stream_owner.take();
         let execution = {

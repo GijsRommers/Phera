@@ -8,6 +8,8 @@ use crate::drivers::mysql::Quoting;
 pub enum BoundValue {
     Null,
     Int(i64),
+    /// Only MySQL's prepared statements take a number like this.
+    Double(f64),
     String(Vec<u8>),
     Blob(Vec<u8>),
     Bool(bool),
@@ -24,6 +26,9 @@ pub fn push_literal(output: &mut Vec<u8>, value: &BoundValue, mysql: Option<Quot
     match (value, mysql) {
         (BoundValue::Null, _) => output.extend_from_slice(b"NULL"),
         (BoundValue::Int(value), _) => {
+            let _ = write!(output, "{value}");
+        }
+        (BoundValue::Double(value), _) => {
             let _ = write!(output, "{value}");
         }
         (BoundValue::Bool(value), Some(_)) => output.push(if *value { b'1' } else { b'0' }),

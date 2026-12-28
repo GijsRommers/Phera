@@ -9,6 +9,7 @@ use phera_extension_api::value::{integer_digits, to_bool, to_int, to_php_string}
 use phera_extension_api::{ArrayKey, Context, NativeError, PhpArray, PhpString, Value};
 
 use crate::constants::{PARAM_BOOL, PARAM_INT, PARAM_LOB, PARAM_NULL, PARAM_STR};
+use crate::drivers::Prepared;
 use crate::errors::{DbError, unsupported};
 use crate::placeholders::{Parameter, Sql};
 
@@ -110,6 +111,19 @@ impl Bindings {
 
     pub fn from_execute(params: &Value) -> Result<Self, NativeError> {
         execute_bindings(params).map(Self::Keyed)
+    }
+
+    /// The same with the text of every value, which is what a server gets for
+    /// them. `params` holds no objects and no variables.
+    pub fn from_execute_as_text(
+        context: &mut dyn Context,
+        params: &Value,
+    ) -> Result<Self, NativeError> {
+        let mut bindings = execute_bindings(params)?;
+        for binding in bindings.values_mut() {
+            binding.register_now(context)?;
+        }
+        Ok(Self::Keyed(bindings))
     }
 
     pub fn insert(&mut self, key: Key, binding: Binding) {
@@ -225,18 +239,63 @@ impl Binding {
     }
 
     /// The value to send, after `__toString()` if it needs that.
-    pub async fn resolve(&self, context: &mut dyn Context) -> Result<BoundValue, NativeError> {
+    pub async fn resolve(
+        &self,
+        context: &mut dyn Context,
+        statement: &Prepared,
+    ) -> Result<BoundValue, NativeError> {
         if !self.runs_php() {
-            return self.read(context);
+            return self.read_for(context, statement);
         }
         let bytes = self.stringify(context).await?.into_bytes();
-        Ok(match self.kind {
-            ParameterType::Blob => BoundValue::Blob(bytes),
-            _ => BoundValue::String(bytes),
-        })
+        Ok(self.bytes(bytes))
     }
 
-    pub fn read(&self, context: &mut dyn Context) -> Result<BoundValue, NativeError> {
+    /// The value to send. For a statement that the server prepared, it goes by
+    /// the value and not by the type it was bound with:
+    /// `bindValue(1, '12abc', PDO::PARAM_INT)` sends `12abc`.
+    pub fn read_for(
+        &self,
+        context: &mut dyn Context,
+        statement: &Prepared,
+    ) -> Result<BoundValue, NativeError> {
+        let by_text = match statement {
+            Prepared::Mysql(_) => false,
+            Prepared::Postgres { .. }
+            | Prepared::PostgresDeferred { .. }
+            | Prepared::PostgresUnnamed => true,
+            _ => return self.read(context),
+        };
+        let value = self.value.deref();
+        let text = match &*value {
+            _ if self.kind == ParameterType::Null => return Ok(BoundValue::Null),
+            Value::Null => return Ok(BoundValue::Null),
+            Value::Boolean(value) => return Ok(BoundValue::Bool(value.get())),
+            Value::Int(value) if !by_text => return Ok(BoundValue::Int(*value)),
+            Value::Double(value) if !by_text => return Ok(BoundValue::Double(value.get())),
+            Value::Int(_) | Value::Double(_) => to_php_string(&value, context.diagnostics())?,
+            value => match value.as_str_bytes() {
+                Some(bytes) => return Ok(self.bytes(bytes.to_vec())),
+                None => return self.read(context),
+            },
+        };
+        drop(value);
+        let sent = self.bytes(text.as_bytes().to_vec());
+        // PostgreSQL's driver leaves the text in the bound variable.
+        if let Value::Reference(reference) = &self.value {
+            *reference.borrow_mut() = Value::String(text);
+        }
+        Ok(sent)
+    }
+
+    fn bytes(&self, bytes: Vec<u8>) -> BoundValue {
+        match self.kind {
+            ParameterType::Blob => BoundValue::Blob(bytes),
+            _ => BoundValue::String(bytes),
+        }
+    }
+
+    fn read(&self, context: &mut dyn Context) -> Result<BoundValue, NativeError> {
         let value = self.value.deref();
         if value.is_null() {
             return Ok(BoundValue::Null);
