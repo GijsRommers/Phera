@@ -13,7 +13,7 @@ usage() {
 Usage: build-pgo.sh [--target TRIPLE] [--no-locked] [--neon] [--borrowed-string-calls] [--borrowed-output-calls] [--compiled-sequences] [--train-with PATH] [--bolt-output PATH]
 
 Builds a PGO-optimized `phera` release binary in the workspace target directory.
-  --neon             Enable optional call optimizations and AOT class queries.
+  --neon             Enable optional call optimizations.
   --borrowed-string-calls, --borrowed-output-calls, --compiled-sequences
                      Accepted for compatibility. The interpreter uses
                      borrowed calls and compiled sequences by default.

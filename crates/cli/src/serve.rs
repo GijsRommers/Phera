@@ -38,14 +38,7 @@ use forwarded::TrustedProxies;
 use site::{Resolved, Site};
 use static_file::Conditions;
 
-pub(crate) fn serve(
-    options: ServeOptions,
-    native_registry: crate::LinkedRegistry,
-    embedded: Option<&'static [u8]>,
-) -> ExitCode {
-    let native_registry = native_registry
-        .for_target(phera_aot::ImageTarget::Web)
-        .cloned();
+pub(crate) fn serve(options: ServeOptions) -> ExitCode {
     let image = if options.dev {
         if let Some(image_path) = &options.image {
             eprintln!(
@@ -55,9 +48,7 @@ pub(crate) fn serve(
         }
         None
     } else {
-        match crate::ImageSource::new(options.image.as_deref(), embedded)
-            .load(phera_aot::ImageTarget::Web)
-        {
+        match crate::load_image(options.image.as_deref(), phera_aot::ImageTarget::Web) {
             Ok(image) => image,
             Err(error) => {
                 eprintln!("{error}");
@@ -279,9 +270,6 @@ pub(crate) fn serve(
     if let Some(image) = &image {
         runtime = runtime.with_image(image.clone());
     }
-    if let Some(registry) = native_registry {
-        runtime = runtime.with_native_registry(registry);
-    }
     if let Some(limit) = options.max_active_requests.or(settings.max_active_requests) {
         runtime = runtime.with_max_concurrent_requests_per_worker(Some(limit));
     }
@@ -294,14 +282,10 @@ pub(crate) fn serve(
             phera_runtime::adapters::LARAVEL_ENTRY,
         );
     }
-    let preload = if let Some(image) = &image {
+    let preload = if let (Some(image), Some(path)) = (&image, &options.image) {
         format!(
             ", image {} ({} files, {} mode)",
-            options
-                .image
-                .as_deref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(embedded)".to_owned()),
+            path.display(),
             image.files().len(),
             match image.mode() {
                 phera_bytecode::facts::BuildMode::Hybrid => "hybrid",

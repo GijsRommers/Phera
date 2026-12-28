@@ -2832,7 +2832,6 @@ dependencies = [
  "phera-dotenv",
  "phera-extension-api",
  "phera-io-pool",
- "phera-native-gen",
  "phera-packages",
  "phera-phpt",
  "phera-runtime",
@@ -3502,23 +3501,6 @@ name = "phera-lexer"
 version = "0.1.0"
 dependencies = [
  "phera-source",
-]
-
-[[package]]
-name = "phera-native-gen"
-version = "0.1.0"
-dependencies = [
- "phera-analyzer",
- "phera-aot",
- "phera-bytecode",
- "phera-compiler",
- "phera-extension-api",
- "phera-runtime",
- "phera-value",
- "phera-vm",
- "regex",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

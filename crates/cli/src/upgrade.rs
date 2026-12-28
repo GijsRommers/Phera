@@ -15,8 +15,6 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::build::profile::is_stock_profile;
-
 const RELEASES: &str = "https://github.com/GijsRommers/Phera/releases/";
 const LATEST: &str = "https://api.github.com/repos/GijsRommers/Phera/releases/latest";
 const METADATA_LIMIT: usize = 1024 * 1024;
@@ -142,9 +140,6 @@ async fn upgrade(options: Options) -> Result<()> {
         .await?;
     verify_checksum(str::from_utf8(&sums)?, &archive_name, &archive)?;
     replace_executable(&executable, directory, &archive)?;
-    if let Err(error) = replace_profile(directory, &archive) {
-        eprintln!("Could not install the profile for `phera build`: {error}");
-    }
     println!("Updated Phera {current} to {target}.");
     Ok(())
 }
@@ -298,81 +293,9 @@ fn extract_binary(archive: &[u8], file: &mut File) -> Result<()> {
     Err("The release archive has no Phera binary.".into())
 }
 
-/// Installs the runtime profile of `phera build` next to the binary, in place
-/// of the one of the previous version. Older releases have none.
-fn replace_profile(directory: &Path, archive: &[u8]) -> Result<()> {
-    let decoder = GzDecoder::new(archive).take(2 * ARCHIVE_LIMIT as u64);
-    let mut tar = tar::Archive::new(decoder);
-    let mut found = None;
-    for entry in tar.entries()?.raw(true) {
-        let mut entry = entry?;
-        let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
-        if is_stock_profile(&name) && entry.header().entry_type().is_file() {
-            let mut file = tempfile::NamedTempFile::new_in(directory)?;
-            io::copy(&mut entry, &mut file)?;
-            file.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o644))?;
-            found = Some((file, name));
-            break;
-        }
-    }
-    for old in fs::read_dir(directory)? {
-        let old = old?;
-        if is_stock_profile(&old.file_name().to_string_lossy()) {
-            fs::remove_file(old.path())?;
-        }
-    }
-    if let Some((file, name)) = found {
-        file.persist(directory.join(name))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_upgrade_replaces_the_runtime_profile() {
-        let archive = |files: &[(&str, &str)]| {
-            let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            let mut tar = tar::Builder::new(encoder);
-            for (name, content) in files {
-                let mut header = tar::Header::new_gnu();
-                header.set_size(content.len() as u64);
-                header.set_mode(0o600);
-                header.set_cksum();
-                tar.append_data(&mut header, name, content.as_bytes())
-                    .unwrap();
-            }
-            tar.into_inner().unwrap().finish().unwrap()
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let names = || {
-            let mut names: Vec<_> = fs::read_dir(directory.path())
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect();
-            names.sort();
-            names
-        };
-        fs::write(directory.path().join("phera"), "").unwrap();
-        let (first, second) = (
-            "phera-runtime-0123456789abcdef.profdata",
-            "phera-runtime-fedcba9876543210.profdata",
-        );
-        for (files, expected) in [
-            (&[("phera", "a"), (first, "b")][..], &["phera", first][..]),
-            (&[(second, "c"), ("phera", "a")], &["phera", second]),
-            (
-                &[("phera", "a"), ("phera-runtime-x.profdata", "")],
-                &["phera"],
-            ),
-        ] {
-            replace_profile(directory.path(), &archive(files)).unwrap();
-            assert_eq!(names(), expected);
-        }
-    }
 
     #[test]
     fn versions_use_semver_precedence_unless_explicit() {
