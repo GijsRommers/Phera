@@ -817,8 +817,8 @@ pub(crate) fn array_index_step<const GUARDED: bool, const FIXED: bool>(
     store::<GUARDED, _>(slots, destination, value)
 }
 
-/// `[$first] = $list`: [`array_index_step`], but a string gives null here
-/// instead of its character.
+/// `[$first] = $list`: [`array_index_step`], but a string gives a warning and
+/// null here instead of its character.
 #[inline(never)]
 pub(crate) fn list_index_step<const GUARDED: bool, const FIXED: bool>(
     destination: Reg,

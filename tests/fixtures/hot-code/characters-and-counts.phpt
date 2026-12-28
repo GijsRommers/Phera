@@ -25,6 +25,19 @@ foreach ([[], [1, 2], $hole, ['a' => 1], 'strlen', '12', '', 5, 1.5, true, null,
 function has(mixed $k, mixed $in): void { try { var_dump(array_key_exists($k, $in)); } catch (Throwable $e) { echo $e->getMessage(), "\n"; } }
 foreach ([0, '1', 'k', 1.7, null, true, 'none', []] as $k) { has($k, ['zero', 'one', 'k' => null, '' => 1]); } has('k', 'text');
 $row = ['k' => 1]; $also = &$row; has('k', $also); $u = &$row['k']; var_dump(array_key_exists('k', $row), count($also), is_int($u));
+
+// A string gives its characters to a read, but not to a list.
+function lists(array $values): void {
+    foreach ($values as $value) {
+        for ($i = 0; $i < 3; $i++) {
+            [$first, $second] = $value;
+            ['a' => $named] = $value;
+            var_dump($first, $second, $named);
+        }
+    }
+}
+set_error_handler(function (int $level, string $message): bool { echo "  [$message]\n"; return true; });
+lists([[1, 2, 'a' => 3], 'text', str_repeat('ab', 2), '', null, 5, new ArrayObject(['x', 'y', 'a' => 'z'])]);
 --EXPECT--
 h|h!e|Ee!o|o!o|o!hello
 long
@@ -258,3 +271,102 @@ bool(true)
 bool(true)
 int(1)
 bool(true)
+int(1)
+int(2)
+int(3)
+int(1)
+int(2)
+int(3)
+int(1)
+int(2)
+int(3)
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+  [Cannot use string as array]
+  [Cannot use string as array]
+  [Cannot use string as array]
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+  [Cannot use int as array]
+  [Cannot use int as array]
+  [Cannot use int as array]
+NULL
+NULL
+NULL
+  [Cannot use int as array]
+  [Cannot use int as array]
+  [Cannot use int as array]
+NULL
+NULL
+NULL
+  [Cannot use int as array]
+  [Cannot use int as array]
+  [Cannot use int as array]
+NULL
+NULL
+NULL
+string(1) "x"
+string(1) "y"
+string(1) "z"
+string(1) "x"
+string(1) "y"
+string(1) "z"
+string(1) "x"
+string(1) "y"
+string(1) "z"
