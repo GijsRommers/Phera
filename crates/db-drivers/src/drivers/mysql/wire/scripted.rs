@@ -3,6 +3,7 @@
 use super::*;
 use crate::connect_options::MysqlOptions;
 use crate::drivers::RowBuffer;
+use crate::drivers::mysql::charsets::Charset;
 use crate::drivers::mysql::columns::{Columns, kind};
 use crate::drivers::mysql::values::{Decoder, Parameter};
 use crate::errors::DbError;
@@ -162,7 +163,7 @@ async fn text_results_come_with_every_way_to_end_them() {
             };
             let (mut client, mut peer) = connected(capabilities, &options).await;
             assert_eq!((client.id(), client.version()), (42, "11.4.2-MariaDB"));
-            assert_eq!(client.charset(), 45);
+            assert_eq!(client.charset().number, 45);
             assert_eq!(client.in_transaction(), Some(false));
             let serve = async {
                 peer.expect(b"\x03SELECT a, b FROM t").await;
@@ -211,6 +212,115 @@ async fn an_error_ends_the_command_and_not_the_connection() {
         client.ping().await.expect("it goes on");
     };
     tokio::join!(serve, query);
+}
+
+/// Two columns, and the packet after them, of which `sent` arrive before the
+/// error.
+async fn stopped_after(peer: &mut Peer, sent: usize) {
+    let mut answers = peer.result(&["a", "b"], &[], 2);
+    answers.truncate(sent);
+    answers.push(error(1317, "Query execution was interrupted"));
+    peer.send(&answers).await;
+}
+
+#[tokio::test]
+async fn no_command_follows_an_error_between_the_columns() {
+    for capabilities in [ALL, ALL & !DEPRECATE_EOF] {
+        for sent in 1..=2 {
+            for prepared in [false, true] {
+                let (mut client, mut peer) =
+                    connected(capabilities, &MysqlOptions::default()).await;
+                let serve = async {
+                    if prepared {
+                        peer.transport.sequence = 0;
+                        let packet = peer.transport.receive().await.expect("a command");
+                        assert_eq!(peer.transport.content(packet)[0], 0x17);
+                    } else {
+                        peer.expect(b"\x03SELECT a, b FROM t").await;
+                    }
+                    stopped_after(&mut peer, sent).await;
+                    // Not even that the session ends.
+                    assert!(peer.transport.receive().await.is_err());
+                };
+                let query = async {
+                    let result = if prepared {
+                        let none: [Parameter<&[u8]>; 0] = [];
+                        client.execute(9, &none, &Columns::default()).await
+                    } else {
+                        client.query(b"SELECT a, b FROM t").await
+                    };
+                    assert_eq!(result.err().expect("an error").code, Some(1317));
+                    let error = client.query(b"SELECT 1").await.err();
+                    assert_eq!(error.expect("a refusal").code, Some(2014));
+                    let error = client.reset().await.expect_err("a refusal");
+                    assert_eq!(error.code, Some(2014));
+                    assert!(client.next().await.expect("no error").is_none());
+                    client.close_statement(9).await.expect("no error");
+                    // `quote()` needs no answer of the server.
+                    assert_eq!(client.backslash_escapes(), Some(true));
+                    let account = client.session.account.clone();
+                    for _ in 0..2 {
+                        let error = client.change_user(account.clone()).await;
+                        assert_eq!(error.expect_err("it is over").code, Some(2006));
+                    }
+                    client.close().await;
+                };
+                let both = async { tokio::join!(serve, query) };
+                let both = tokio::time::timeout(std::time::Duration::from_secs(5), both);
+                both.await.expect("nobody waits for the rest");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_statement_with_an_error_between_its_columns_is_closed() {
+    for capabilities in [ALL, ALL & !DEPRECATE_EOF] {
+        // Among the parameters, and among the columns after them.
+        for (parameters, columns, sent) in [(2, 0, 1), (0, 2, 1), (1, 2, 2), (1, 2, 3)] {
+            let (mut client, mut peer) = connected(capabilities, &MysqlOptions::default()).await;
+            let serve = async {
+                peer.expect(b"\x16SELECT a, b FROM t").await;
+                let mut answers = vec![vec![0, 9, 0, 0, 0, columns, 0, parameters, 0, 0, 0, 0]];
+                for count in [parameters, columns] {
+                    answers.extend((0..count).map(|_| column("a", 253)));
+                    if count > 0 && capabilities & DEPRECATE_EOF == 0 {
+                        answers.push(vec![0xfe, 0, 0, 2, 0]);
+                    }
+                }
+                answers.truncate(sent);
+                answers.push(error(1317, "Query execution was interrupted"));
+                peer.send(&answers).await;
+                peer.expect(b"\x19\x09\0\0\0").await;
+                peer.expect(b"\x0e").await;
+                peer.send(&[ok(0, 0, 0, 2, "")]).await;
+            };
+            let query = async {
+                let error = client.prepare(b"SELECT a, b FROM t").await.err();
+                assert_eq!(error.expect("an error").code, Some(1317));
+                client.ping().await.expect("it goes on");
+            };
+            let both = async { tokio::join!(serve, query) };
+            let both = tokio::time::timeout(std::time::Duration::from_secs(5), both);
+            both.await.expect("nobody waits for the rest");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_collation_that_php_does_not_know_becomes_utf8mb4() {
+    // 76 and 152 are of no character set. MariaDB 11.8 greets with 0.
+    for (greeted, taken) in [(0, 45), (76, 45), (152, 45), (8, 8), (255, 255)] {
+        let mut greeting = greeting(ALL, "mysql_native_password");
+        let start = greeting
+            .iter()
+            .position(|&byte| byte == 0)
+            .expect("a version");
+        greeting[start + 16] = greeted;
+        let (result, heard) = login_with(None, &[greeting, ok(0, 0, 0, 2, "")], false).await;
+        assert!(result.is_ok());
+        assert_eq!(heard[0][8], taken, "{greeted}");
+    }
 }
 
 #[tokio::test]
@@ -317,6 +427,14 @@ async fn an_answer_that_nobody_read_ends_the_connection() {
 
 /// The outcome of a login with a server that sends these packets.
 async fn login(packets: &[Vec<u8>], private: bool) -> (Result<(), DbError>, Vec<Vec<u8>>) {
+    login_with(Charset::named("utf8"), packets, private).await
+}
+
+async fn login_with(
+    charset: Option<Charset>,
+    packets: &[Vec<u8>],
+    private: bool,
+) -> (Result<(), DbError>, Vec<Vec<u8>>) {
     let (client, server) = tokio::io::duplex(1 << 16);
     let mut server = Transport::new(Box::new(server));
     let mut heard = Vec::new();
@@ -341,7 +459,7 @@ async fn login(packets: &[Vec<u8>], private: bool) -> (Result<(), DbError>, Vec<
         },
         host: "db",
         options: &options,
-        charset: Some(33),
+        charset,
         private,
     };
     let connect = async {

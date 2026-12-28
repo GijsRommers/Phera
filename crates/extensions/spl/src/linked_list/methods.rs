@@ -25,8 +25,7 @@ pub(super) fn push(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Nativ
 #[inline]
 pub(super) fn push_value(object: &Object, value: Value) -> NativeResult {
     update(object, |list| {
-        let entry = list.entry(value);
-        list.entries.push_back(entry);
+        list.push(value);
         Value::Null
     })
 }
@@ -36,7 +35,10 @@ pub(super) fn push_direct(object: &Object, args: &[Option<Value>]) -> Option<Val
     let [Some(value)] = args else {
         return None;
     };
-    push_value(object, value.clone()).ok()
+    crate::native_state::update_present(object, |list: &mut List| {
+        list.push(value.duplicate());
+        Some(Value::Null)
+    })
 }
 
 pub(super) fn pop_direct(object: &Object, _: &[Option<Value>]) -> Option<Value> {
@@ -55,20 +57,18 @@ enum End {
 
 #[inline]
 fn take(object: &Object, end: End) -> Result<Option<Value>, NativeError> {
-    let value = crate::native_state::update_present_state(object, |list: &mut List| {
-        match end {
-            End::Front => list.entries.pop_front(),
-            End::Back => list.entries.pop_back(),
-        }
-        .map(|entry| entry.value)
+    let value = crate::native_state::update_present_state(object, |list: &mut List| match end {
+        End::Front if list.ids.is_none() => list.entries.pop_front(),
+        End::Back if list.ids.is_none() => list.entries.pop_back(),
+        End::Front => list.remove(0),
+        End::Back => list.remove(list.entries.len().checked_sub(1)?),
     })?;
     Ok(value.flatten())
 }
 
 pub(super) fn unshift(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> NativeResult {
     update(receiver(this)?, |list| {
-        let entry = list.entry(arg(args, 0));
-        list.entries.push_front(entry);
+        list.insert(0, arg(args, 0));
         Value::Null
     })
 }
@@ -82,17 +82,11 @@ pub(super) fn shift(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeR
 }
 
 pub(super) fn top(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |list| {
-        list.entries.back().map(|entry| entry.value.clone())
-    })?
-    .ok_or_else(|| empty("peek at"))
+    read(receiver(this)?, |list| list.entries.back().cloned())?.ok_or_else(|| empty("peek at"))
 }
 
 pub(super) fn bottom(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |list| {
-        list.entries.front().map(|entry| entry.value.clone())
-    })?
-    .ok_or_else(|| empty("peek at"))
+    read(receiver(this)?, |list| list.entries.front().cloned())?.ok_or_else(|| empty("peek at"))
 }
 
 fn empty(action: &str) -> NativeError {
@@ -112,8 +106,7 @@ pub(super) fn add(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Native
             list.slot(index, list.mode(object).order)
                 .ok_or_else(|| range("add"))?
         };
-        let value = list.entry(arg(args, 1));
-        list.entries.insert(slot, value);
+        list.insert(slot, arg(args, 1));
         Ok(Value::Null)
     })?
 }
@@ -153,13 +146,17 @@ pub(super) fn set_mode(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> N
 }
 
 pub(super) fn clone_list(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
-    let mut list = read(original, Clone::clone)?;
-    list.cursor = super::Position::default();
+    let list = read(original, |list| List {
+        entries: list.entries.clone(),
+        mode: list.mode,
+        cursor: super::Position::default(),
+        ids: None,
+    })?;
     crate::store(copy, list)
 }
 
 fn elements(list: &List) -> Value {
-    crate::list(list.entries.iter().map(|entry| entry.value.clone()))
+    crate::list(list.entries.iter().cloned())
 }
 
 fn debug(object: &Object) -> Result<PhpArray, NativeError> {
@@ -215,8 +212,7 @@ pub(super) fn unserialize(_: &mut dyn Context, this: This<'_>, args: &[Value]) -
     update(object, |list| {
         list.mode = Some(Mode::parse(i64::from(*flags as i32)));
         for value in items.values() {
-            let entry = list.entry(value.clone());
-            list.entries.push_back(entry);
+            list.push(value.clone());
         }
     })?;
     object
@@ -236,7 +232,7 @@ pub(super) fn legacy_serialize(_: &mut dyn Context, this: This<'_>, _: &[Value])
         writer.value(Value::Int(list.mode(object).raw()))?;
         for entry in &list.entries {
             writer.bytes(b":");
-            writer.value(entry.value.clone())?;
+            writer.value(entry.clone())?;
         }
         Ok::<_, NativeError>(())
     })??;
@@ -270,7 +266,13 @@ pub(super) fn decode_legacy_payload<'a>(
 }
 
 pub(crate) fn legacy_clear(object: &Object) -> Result<(), NativeError> {
-    update(object, |list| list.entries.clear())
+    update(object, |list| {
+        list.entries.clear();
+        if let Some(ids) = &mut list.ids {
+            ids.explicit = None;
+            ids.first = ids.next;
+        }
+    })
 }
 
 pub(crate) fn legacy_set_mode(object: &Object, flags: i64) -> Result<(), NativeError> {

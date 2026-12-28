@@ -331,6 +331,13 @@ fn sort_plain(
             }
         }
     }
+    if integers
+        && sort.keys == IntegerKeys::Renumber
+        && matches!(flags, SortFlags::Regular | SortFlags::Numeric)
+        && sort_integer_list(array, sort.reverse, matches!(flags, SortFlags::Numeric))
+    {
+        return true;
+    }
     let array_order = match flags {
         SortFlags::Regular if integers => integer_order(array, sort, |number| number),
         // PHP compares integer keys as they are, but values as floats, which
@@ -369,6 +376,47 @@ fn sort_plain(
         } else {
             array.reordered(order)
         };
+        *array = Rc::new(array.sorted_into(sorted));
+    }
+    true
+}
+
+/// Renumbering discards keys. Without references, equal integers are
+/// indistinguishable, so neither the original positions nor a permutation
+/// need to travel through the sort. Keep the general path for numeric
+/// comparisons outside the exact integer range of a double.
+fn sort_integer_list(array: &mut Rc<PhpArray>, reverse: bool, numeric: bool) -> bool {
+    let Some((0, slots)) = array.dense_slots() else {
+        return false;
+    };
+    if array.next_free_index() != Some(slots.len() as i64) {
+        return false;
+    }
+    let mut numbers = SmallVec::<[i64; 16]>::with_capacity(slots.len());
+    for slot in slots {
+        let Some(Value::Int(number)) = slot else {
+            return false;
+        };
+        if numeric && number.unsigned_abs() > 1 << 53 {
+            return false;
+        }
+        numbers.push(*number);
+    }
+    numbers.sort_unstable();
+    if reverse {
+        numbers.reverse();
+    }
+
+    if let Some(unique) = Rc::get_mut(array) {
+        // Dense slots keep their positions and append index. A by-reference
+        // walk can keep its mark, but the internal pointer returns to zero.
+        let (_, slots) = unique.list_slots_mut().expect("dense integer list");
+        for (slot, &number) in slots.iter_mut().zip(&numbers) {
+            *slot = Some(Value::Int(number));
+        }
+        unique.reset();
+    } else {
+        let sorted = PhpArray::from_values(numbers.iter().copied().map(Value::Int), numbers.len());
         *array = Rc::new(array.sorted_into(sorted));
     }
     true

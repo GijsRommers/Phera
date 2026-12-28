@@ -48,11 +48,10 @@ impl Machine<'_> {
         method: Reg,
     ) -> Step {
         let base = position.frame.base();
-        let operand = self.registers.one(base + receiver.index());
-        let [Some(receiver)] = operand.as_slice() else {
-            return Step::Slow;
+        let operand = |reg: Reg| {
+            super::registers::borrow_operand(self.registers.value_at(base + reg.index())?)
         };
-        let Ok(receiver) = receiver.try_deref() else {
+        let Some(receiver) = operand(receiver) else {
             return Step::Slow;
         };
         let Value::Object(object) = &*receiver else {
@@ -66,24 +65,28 @@ impl Machine<'_> {
         {
             return Step::Slow;
         }
-        let operand = self.registers.one(base + method.index());
-        let [Some(name)] = operand.as_slice() else {
-            return Step::Slow;
-        };
-        let Ok(name_value) = name.try_deref() else {
+        let Some(name_value) = operand(method) else {
             return Step::Slow;
         };
         let Some(bytes) = name_value.as_str_bytes() else {
             return Step::Slow;
         };
-        let mut buffer = [0; 64];
-        let Some(lower) = crate::class_member_queries::lowercase_method_bytes(bytes, &mut buffer)
-        else {
-            return Step::Slow;
-        };
         let scope = self.caller_scope(position).map(Rc::as_ref);
-        let Some(method) = crate::classes::method_lookup::instance_method(class, lower, scope)
-        else {
+        // A different lexical class may have a private method of its own.
+        let method = if scope.is_none_or(|owner| std::ptr::eq(owner, class))
+            && let Some(method) = class.methods.short_lookup(bytes)
+        {
+            Some(method)
+        } else {
+            let mut buffer = [0; 64];
+            let Some(lower) =
+                crate::class_member_queries::lowercase_method_bytes(bytes, &mut buffer)
+            else {
+                return Step::Slow;
+            };
+            crate::classes::method_lookup::instance_method(class, lower, scope)
+        };
+        let Some(method) = method else {
             let Some(handler) = class.magic.as_ref().and_then(|magic| magic.call.as_ref()) else {
                 return Step::Slow;
             };
@@ -131,7 +134,157 @@ impl Machine<'_> {
         };
         drop(name_value);
         drop(receiver);
+        if !GUARDED
+            && self.runs_lean()
+            && let Some(step) = self.dynamic_leaf(position, function)
+        {
+            return step;
+        }
         self.prepare_php_method::<GUARDED>(position, function, this, called)
+    }
+
+    /// Once the method is resolved, a plain leaf can borrow its argument
+    /// without preparing an argument window. Only commit the index loads
+    /// and clears after both the send and the return have succeeded.
+    fn dynamic_leaf(&mut self, at: Position, function: FunctionIndex) -> Option<Step> {
+        use Instruction as I;
+        let facts = self.code.facts(function);
+        if facts.call_flags.get() & FunctionFacts::CALL_DIRECT_LEAF == 0
+            || facts.parameters != 1
+            || facts.shape != FunctionShape::Plain
+            || self.stack.depth() >= self.frame_limit
+        {
+            return None;
+        }
+        let code = self.code.instructions(at.frame.function);
+        let base = at.frame.base();
+        let mut send = at.ip;
+        let literal = if let I::LoadInt { dst, value } = *code.get(send)? {
+            send += 1;
+            Some((dst, i64::from(value)))
+        } else {
+            None
+        };
+        let moved = if let I::Move { dst, src } = *code.get(send)? {
+            send += 1;
+            Some((dst, src))
+        } else {
+            None
+        };
+        let mut next = send + 1;
+        let clear = match *code.get(next)? {
+            I::Clear { reg } => Some(phera_bytecode::RegisterSet::new(reg)),
+            I::ClearSet { registers } => Some(registers),
+            _ => None,
+        };
+        next += usize::from(clear.is_some());
+        let I::Call { dst, .. } = *code.get(next)? else {
+            return None;
+        };
+        let argument = if send != at.ip {
+            let I::SendPath { path } = *code.get(send)? else {
+                return None;
+            };
+            // A move into a temporary that dies at the send can read its
+            // source in place. Otherwise retain the ordinary move.
+            if let Some((temp, _)) = moved
+                && !clear?.contains(temp)
+            {
+                return None;
+            }
+            self.indexed_argument(at, path, literal, moved)?
+        } else {
+            match *code.get(send)? {
+                I::SendPath { path } => self.path_value(Position { ip: send + 1, ..at }, path)?,
+                I::SendLocal { local } | I::SendValue { src: local, .. } => self
+                    .registers
+                    .value_at(base + local.index())?
+                    .try_deref()
+                    .ok()?
+                    .duplicate(),
+                I::SendConst { constant } => self
+                    .code
+                    .cache(at.frame.function)
+                    .constants
+                    .get(constant.index())?
+                    .clone(),
+                _ => return None,
+            }
+        };
+        if !self.accepts_argument(function, 0, &argument) {
+            return None;
+        }
+        let value = self.leaf_value(function, facts, 1, |_| Some(&argument), &[])?;
+        if let Some((reg, integer)) = literal {
+            self.registers.put(base + reg.index(), Value::Int(integer));
+        }
+        if let Some(clear) = clear {
+            let slots = &mut self.registers.tail_mut(base);
+            for register in clear.iter() {
+                slots.clear::<false>(register);
+            }
+        }
+        Some(self.finish_leaf::<false>(Position { ip: next + 1, ..at }, dst, value, function))
+    }
+
+    /// Walk array indexes using the operands of the pending loads. A
+    /// missing key, reference conflict, or non-array leaves every register
+    /// untouched for the general path (including any PHP diagnostic).
+    #[inline(always)]
+    fn indexed_argument(
+        &self,
+        at: Position,
+        path: phera_bytecode::PathId,
+        literal: Option<(Reg, i64)>,
+        moved: Option<(Reg, Reg)>,
+    ) -> Option<Value> {
+        use phera_bytecode::PathBase;
+        let function = at.frame.function;
+        let caller = self.code.function(function);
+        let body = caller.paths.get(path.index())?;
+        let key = |reg| match literal {
+            Some((temp, integer)) if reg == temp => Some(KeyRef::Int(integer)),
+            _ => self.array_key_ref(at, reg),
+        };
+        // Check the move even if its destination is never read. An
+        // undefined variable must issue its warning before the lookup.
+        let moved = match moved {
+            Some((dst, src)) => Some((dst, key(src)?)),
+            None => None,
+        };
+        let read = |root: &Value| {
+            let mut element = root;
+            for step in &body.steps {
+                let (PathStep::Index(reg), Value::Array(array)) = (*step, element) else {
+                    return None;
+                };
+                let index = match moved {
+                    Some((temp, index)) if temp == reg => index,
+                    _ => key(reg)?,
+                };
+                element = index.get(array)?;
+            }
+            Some(super::registers::borrow_operand(element)?.duplicate())
+        };
+        match body.base {
+            PathBase::Register(reg)
+                if !caller.dynamic_scope
+                    && literal.is_none_or(|(dst, _)| dst != reg)
+                    && moved.is_none_or(|(dst, _)| dst != reg) =>
+            {
+                let root = self.registers.value_at(at.frame.base() + reg.index())?;
+                let root = super::registers::borrow_operand(root)?;
+                read(&root)
+            }
+            PathBase::NamedStaticProperty { .. } => self.with_static_property(
+                function,
+                body,
+                self.caller_scope_index(at),
+                || self.current_context()?.called_index(),
+                read,
+            ),
+            _ => None,
+        }
     }
 
     /// `InitMethodCall` of a public instance method written in PHP: reserve
@@ -473,6 +626,16 @@ impl Machine<'_> {
                         }
                         self.registers.put_fast(base + destination.index(), value);
                         return Step::Done(site.after.index());
+                    }
+                    SiteOutcome::Quiet(handler, indexed) => {
+                        let object = object.clone();
+                        return self.call_site_quiet(
+                            position,
+                            (site_arguments, site),
+                            &object,
+                            (handler, indexed),
+                            destination,
+                        );
                     }
                     SiteOutcome::Direct(handler, masks) => {
                         return self.call_site_direct(
@@ -986,7 +1149,7 @@ impl Machine<'_> {
             let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
                 return Step::Done(position.ip);
             };
-            let outcome = self.resolve_site(position, site, class);
+            let outcome = self.resolve_site(position, site, class, destination);
             if let Some(record) = cache.site_record(facts, body.method_sites.len(), site_id) {
                 let previous = record.get();
                 if previous.class != 0 {
@@ -1051,9 +1214,15 @@ impl Machine<'_> {
                 (handler, &masks),
                 destination,
             ),
-            SiteOutcome::Quiet(handler) => {
+            SiteOutcome::Quiet(handler, indexed) => {
                 let object = object.clone();
-                self.call_site_quiet(position, (body, site), &object, handler, destination)
+                self.call_site_quiet(
+                    position,
+                    (&body.site_arguments, site),
+                    &object,
+                    (handler, indexed),
+                    destination,
+                )
             }
             SiteOutcome::Sync => {
                 let object = object.clone();
@@ -1144,7 +1313,13 @@ impl Machine<'_> {
     /// depends on nothing else, so the site records it.
     #[cold]
     #[inline(never)]
-    fn resolve_site(&self, position: Position, site: &MethodSite, class: &Class) -> SiteOutcome {
+    fn resolve_site(
+        &self,
+        position: Position,
+        site: &MethodSite,
+        class: &Class,
+        destination: Reg,
+    ) -> SiteOutcome {
         let key = self
             .code
             .unit_name_key(position.frame.function, site.method);
@@ -1316,9 +1491,18 @@ impl Machine<'_> {
                 let scope = self.caller_scope(position);
                 if packed.visibility() == Visibility::Public
                     && !Self::shadowed_by_private(self.classes, scope, key, packed)
-                    && let Some(outcome) =
+                    && let Some(mut outcome) =
                         site_outcome(&extra.method, entry, site.arguments as usize)
                 {
+                    if let SiteOutcome::Quiet(_, indexed) = &mut outcome {
+                        *indexed = crate::reflection::Indexed::resolve(
+                            &extra.method.declaring,
+                            entry.name,
+                            site,
+                            destination,
+                            self.code.instructions(position.frame.function),
+                        );
+                    }
                     return outcome;
                 }
                 SiteOutcome::Native
@@ -1747,9 +1931,24 @@ impl Machine<'_> {
         context: MethodContext,
         method: Rc<crate::classes::Method>,
     ) -> Step {
-        let MethodBody::Native(entry) = method.body else {
+        let MethodBody::Native(entry) = &method.body else {
             return Step::Slow;
         };
+        if entry.quiet.is_some()
+            && entry.name == "newInstanceArgs"
+            && context.scope.name == "ReflectionClass"
+            && self.runs_lean()
+            && let Some(after) = crate::reflection::new_instance_args(
+                position,
+                self.code,
+                self.classes,
+                self.registers,
+                &context,
+            )
+        {
+            return Step::Done(after);
+        }
+        let entry = *entry;
         match entry.direct {
             Some(_) => self.prepare_direct_method(position, context, method, entry),
             None => self.prepare_native_method(position, context, method),
@@ -1814,7 +2013,7 @@ impl Machine<'_> {
     /// Complete a direct native getter or a call with one borrowed
     /// argument. In particular `$map->offsetGet($this)` needs neither a
     /// prepared call nor a copy of the object in a new argument window.
-    #[inline(never)]
+    #[inline(always)]
     fn run_direct_method(
         &self,
         position: Position,
@@ -1829,6 +2028,12 @@ impl Machine<'_> {
             .code
             .instructions(position.frame.function)
             .get(position.ip..)?;
+        if packed.visibility() != Visibility::Public
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+            || Self::shadowed_by_private(self.classes, self.caller_scope(position), key, packed)
+        {
+            return None;
+        }
         let (after, destination, argument) = match *code {
             [Instruction::Call { dst, .. }, ..] if entry.params.is_empty() => {
                 (position.ip + 1, dst, None)
@@ -1847,14 +2052,39 @@ impl Machine<'_> {
                     Some(self.this_argument(position, path)?),
                 )
             }
+            [
+                Instruction::SendLocal { local },
+                Instruction::Call { dst, .. },
+                ..,
+            ] if packed.direct_argument.intersects(TypeMask::OBJECT)
+                && self.echo.is_some()
+                && !self.ids.has_doomed() =>
+            {
+                // A by-value object local can be lent just like $this.
+                // References and conversions still need the prepared call.
+                let slot = self
+                    .registers
+                    .stored_at(position.frame.base() + local.index())?;
+                if !matches!(slot, Some(Value::Object(_))) {
+                    return None;
+                }
+                (position.ip + 2, dst, Some(slot))
+            }
+            [
+                Instruction::SendLocal { .. },
+                Instruction::BinaryInt { .. },
+                ..,
+            ] if extra.method.declaring == "ReflectionProperty" && self.runs_lean() => {
+                return crate::reflection::write_computed(
+                    position,
+                    self.code,
+                    self.registers,
+                    object,
+                    entry,
+                );
+            }
             _ => return None,
         };
-        if packed.visibility() != Visibility::Public
-            || (self.classes.has_lazy_objects && object.lazy().is_some())
-            || Self::shadowed_by_private(self.classes, self.caller_scope(position), key, packed)
-        {
-            return None;
-        }
         let arguments = argument.map_or(&[][..], std::slice::from_ref);
         let value = handler(object, arguments)?;
         Some((after, destination, value))
@@ -1907,26 +2137,10 @@ impl Machine<'_> {
             let (receiver, called) = match cached.mode {
                 StaticCallMode::Static => (None, Some(cached.called)),
                 StaticCallMode::Forward => {
-                    let called = if !position.frame.has_extras()
-                        && matches!(
-                            position.frame.kind(),
-                            CallKind::Method | CallKind::Constructor
-                        )
-                        && let Some(Some(Value::Object(this))) =
-                            self.registers.stored_at(position.frame.base() - 1)
-                        && SiteRecord::address(&this.class)
-                            == Rc::as_ptr(self.classes.class(cached.called)).cast::<()>() as usize
-                    {
-                        Some(cached.called)
-                    } else {
-                        match self.current_context() {
-                            Some(context) => context
-                                .called_index()
-                                .or_else(|| context.called().map(|called| called.index)),
-                            None => Some(cached.called),
-                        }
+                    let Some(called) = self.method_called_index(position.frame) else {
+                        return self.resolve_static_call::<GUARDED>(position, symbols, binding);
                     };
-                    (None, called)
+                    (None, Some(called))
                 }
                 StaticCallMode::Instance => {
                     // Check `$this` exists; if this is a 0-arg leaf constant call,
@@ -1997,16 +2211,46 @@ impl Machine<'_> {
     /// called class (see [`StaticSite`]).
     #[inline(always)]
     fn known_static_call(&self, position: Position) -> Option<StaticCallCache> {
-        let (_, cache, facts) = self.code.function_parts(position.frame.function);
+        let facts = self.code.facts(position.frame.function);
+        let cache = self.code.unit_cache(facts);
         let at = cache.site_position(facts, position.ip)?;
-        let scope = PropSite::scope_bits(self.caller_scope_index(position));
+        let scope = self.static_site_scope(position.frame, facts);
         let (last, before) = cache.static_sites_at(at)?;
-        if self.static_site_holds(&last, scope) {
+        if last.scope == scope {
             return Some(last.call);
         }
-        let before = before?.get();
-        self.static_site_holds(&before, scope)
-            .then_some(before.call)
+        // Both records describe the same instruction. Only a late-bound
+        // call depends on the receiver, even when two classes alternate.
+        let late = last.scope & StaticSite::LATE;
+        let called = if late != 0 {
+            Some(self.method_called_index(position.frame)?)
+        } else {
+            None
+        };
+        let holds = |site: StaticSite| {
+            site.scope == (scope | late) && called.is_none_or(|class| class == site.call.called)
+        };
+        if holds(last) {
+            return Some(last.call);
+        }
+        let other = before?.get();
+        holds(other).then_some(other.call)
+    }
+
+    /// The called class of a non-closure method, without assembling a
+    /// context or looking up the class by name. A foreign object leaves
+    /// resolution to the ordinary path.
+    #[inline(always)]
+    fn method_called_index(&self, frame: Frame) -> Option<ClassIndex> {
+        if !matches!(frame.kind(), CallKind::Method | CallKind::Constructor) {
+            return None;
+        }
+        if let Some(Some(Value::Object(this))) = self.registers.stored_at(frame.base() - 1) {
+            return Some(this.class.as_any().downcast_ref::<Class>()?.index);
+        }
+        self.stack
+            .called(self.stack.depth() - 1)
+            .or_else(|| self.code.facts(frame.function).class())
     }
 
     /// The class scope of `frame`, the running one, as a [`StaticSite`] has
@@ -2111,7 +2355,7 @@ impl Machine<'_> {
             else {
                 return Step::Slow;
             };
-            return self.prepare_native_method(position, context, extra.method.clone());
+            return self.prepare_static_native::<GUARDED>(position, context, extra.method.clone());
         }
         if packed.kind() == MethodKind::Enum
             && let Some(extra) = table.extra(packed)
@@ -2137,9 +2381,6 @@ impl Machine<'_> {
             let Some(extra) = table.extra(packed) else {
                 return Step::Slow;
             };
-            let MethodBody::Native(entry) = &extra.method.body else {
-                return Step::Slow;
-            };
             // The general native window needs the same visibility, receiver
             // and forwarding checks as a direct parent call.
             if Self::shadowed_by_private(self.classes, scope, key, packed) {
@@ -2150,7 +2391,7 @@ impl Machine<'_> {
             else {
                 return Step::Slow;
             };
-            return self.prepare_direct_method(position, context, extra.method.clone(), *entry);
+            return self.prepare_static_native::<GUARDED>(position, context, extra.method.clone());
         }
         let Some(target_function) = packed.user_function() else {
             return Step::Slow;

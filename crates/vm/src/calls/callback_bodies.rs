@@ -203,6 +203,7 @@ impl<'a> Machine<'a> {
                                     self.classes,
                                     facts,
                                     instruction,
+                                    None,
                                     &mut slots.lent(),
                                 )
                             }

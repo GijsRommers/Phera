@@ -89,6 +89,7 @@ impl Vm {
                     Rc::new(LinkedConstant {
                         deprecated: constant.deprecated.clone(),
                         declaring: class.clone(),
+                        from_trait: true,
                         visibility: constant.visibility,
                         is_final: constant.is_final,
                         initializer,
@@ -228,6 +229,7 @@ impl Vm {
                         }
                     }
                     // Each class that uses the trait has its own static.
+                    self.class_states.redeclare_static(name, target);
                     linked.static_storage = property
                         .static_storage
                         .map(|_| self.class_states.new_static());

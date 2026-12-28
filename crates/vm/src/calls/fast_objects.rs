@@ -107,7 +107,6 @@ impl Machine<'_> {
             || class.kind != ClassKind::Class
             || crate::Vm::check_script_construction(&class).is_err()
             || class.is_abstract
-            || class.is_throwable
             || (!GUARDED
                 && class
                     .magic
@@ -115,6 +114,11 @@ impl Machine<'_> {
                     .is_some_and(|magic| magic.destruct.is_some()))
         {
             return Step::Slow;
+        }
+        if class.is_throwable {
+            return self
+                .construct_throwable::<GUARDED>(position, class)
+                .unwrap_or(Step::Slow);
         }
         let constructor = match &class.constructor {
             None => None,
@@ -135,6 +139,19 @@ impl Machine<'_> {
                         && !method.is_abstract
                         && !method.is_static =>
                 {
+                    if entry.quiet.is_some()
+                        && self.runs_lean()
+                        && let Some(after) = crate::reflection::new_reflector(
+                            &class.name,
+                            position,
+                            self.code,
+                            self.classes,
+                            self.registers,
+                            self.natives.reflection,
+                        )
+                    {
+                        return Step::Done(after);
+                    }
                     let Some(template) = self.classes.template(&class).cloned() else {
                         return Step::Slow;
                     };

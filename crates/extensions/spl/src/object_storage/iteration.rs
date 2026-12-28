@@ -80,7 +80,7 @@ impl NativeIterator for Cursor {
     }
 
     fn next_entry(&mut self, with_key: bool) -> Option<(Value, Option<Value>)> {
-        let result = update(&self.object, |storage| {
+        let result = crate::native_state::update_present(&self.object, |storage: &mut Storage| {
             let slot = storage.slot.saturating_add(usize::from(self.started));
             let entry = storage.entries.at(slot)?;
             let value = Value::Object(entry.object.clone());
@@ -88,8 +88,7 @@ impl NativeIterator for Cursor {
             storage.index = storage.index.saturating_add(i64::from(self.started));
             let key = with_key.then_some(Value::Int(storage.index));
             Some((value, key))
-        })
-        .ok()??;
+        })?;
         self.started = true;
         Some(result)
     }

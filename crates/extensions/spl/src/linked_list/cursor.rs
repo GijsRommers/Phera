@@ -13,28 +13,34 @@ use super::{Consumption, List, Mode, Order, Position, read, update};
 use crate::{This, receiver};
 
 impl Position {
-    fn rewind(list: &List, order: Order) -> Self {
+    fn rewind(list: &mut List, order: Order) -> Self {
         let len = list.entries.len();
+        list.ids
+            .get_or_insert_with(|| Box::new(super::Identities::new(len)));
         let (index, key) = match order {
             Order::Fifo => (Some(0), 0),
             Order::Lifo => (len.checked_sub(1), len as i64 - 1),
         };
-        let entry = index.and_then(|slot| Some((slot, list.entries.get(slot)?.identity)));
+        let entry = index.and_then(|slot| Self::entry(list, slot));
         Self { entry, key }
+    }
+
+    fn entry(list: &List, slot: usize) -> Option<(usize, u64)> {
+        list.entries.get(slot)?;
+        Some((slot, list.ids.as_ref()?.at(slot)))
     }
 
     fn locate(self, list: &List) -> Option<usize> {
         let (hint, identity) = self.entry?;
-        if list
-            .entries
-            .get(hint)
-            .is_some_and(|entry| entry.identity == identity)
-        {
-            return Some(hint);
+        let ids = list.ids.as_ref()?;
+        if let Some(explicit) = &ids.explicit {
+            if explicit.get(hint) == Some(&identity) {
+                return Some(hint);
+            }
+            return explicit.iter().position(|&id| id == identity);
         }
-        list.entries
-            .iter()
-            .position(|entry| entry.identity == identity)
+        let slot = usize::try_from(identity.wrapping_sub(ids.first)).ok()?;
+        (slot < list.entries.len()).then_some(slot)
     }
 
     fn advance(&mut self, list: &mut List, mode: Mode) {
@@ -46,10 +52,10 @@ impl Position {
             Order::Fifo => position.checked_add(1),
             Order::Lifo => position.checked_sub(1),
         };
-        let entry = next.and_then(|slot| Some((slot, list.entries.get(slot)?.identity)));
+        let entry = next.and_then(|slot| Self::entry(list, slot));
         self.entry = match (mode.order, mode.consumption) {
             (Order::Fifo, Consumption::Delete) => {
-                list.entries.pop_front();
+                list.remove(0);
                 entry.map(|(slot, id)| (slot.saturating_sub(1), id))
             }
             (Order::Fifo, Consumption::Keep) => {
@@ -59,7 +65,7 @@ impl Position {
             (Order::Lifo, consumption) => {
                 self.key = self.key.saturating_sub(1);
                 if matches!(consumption, Consumption::Delete) {
-                    list.entries.pop_back();
+                    list.remove(list.entries.len() - 1);
                 }
                 entry
             }
@@ -69,7 +75,7 @@ impl Position {
     fn value(self, list: &List) -> Value {
         self.locate(list)
             .and_then(|slot| list.entries.get(slot))
-            .map_or(Value::Null, |entry| entry.value.deref().clone())
+            .map_or(Value::Null, crate::native_state::copy_value)
     }
 }
 
@@ -96,7 +102,7 @@ struct Cursor {
 impl NativeIterator for Cursor {
     fn rewind(&mut self, _: &mut dyn Context) -> Result<(), NativeError> {
         self.started = false;
-        self.position = read(&self.object, |list| Position::rewind(list, self.mode.order))?;
+        self.position = update(&self.object, |list| Position::rewind(list, self.mode.order))?;
         Ok(())
     }
     fn advance(&mut self, _: &mut dyn Context) -> Result<(), NativeError> {
@@ -130,10 +136,10 @@ impl NativeIterator for Cursor {
             let entry = list.entries.get(slot)?;
             Some((
                 Position {
-                    entry: Some((slot, entry.identity)),
+                    entry: Position::entry(list, slot),
                     key,
                 },
-                entry.value.deref().clone(),
+                crate::native_state::copy_value(entry),
             ))
         })
         .ok()??;
@@ -146,7 +152,8 @@ impl NativeIterator for Cursor {
 pub(super) fn rewind(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     update(object, |list| {
-        list.cursor = Position::rewind(list, list.mode(object).order);
+        let order = list.mode(object).order;
+        list.cursor = Position::rewind(list, order);
         Value::Null
     })
 }

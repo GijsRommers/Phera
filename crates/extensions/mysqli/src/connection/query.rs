@@ -48,7 +48,10 @@ pub async fn execute<const OP: usize>(
                 Ok(Value::Bool(true))
             }
             Some(Err(error)) => failure(context, &mut state, error, call),
-            None => Ok(Value::Bool(false)),
+            None => {
+                state.error = None;
+                Ok(Value::Bool(false))
+            }
         };
     }
     let sql = args::bytes(arguments, 0).to_vec();
@@ -202,12 +205,9 @@ impl Connection {
 pub fn failure(
     context: &mut dyn Context,
     state: &mut Connection,
-    mut error: DbError,
+    error: DbError,
     call: &str,
 ) -> NativeResult {
-    if error.code == Some(2014) {
-        error = errors::out_of_sync();
-    }
     state.error = Some(error.clone());
     state.reply.affected = result::stream::UNKNOWN;
     errors::report(context, &error, call, false)

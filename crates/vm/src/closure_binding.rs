@@ -8,6 +8,7 @@ use phera_value::{Object, Value};
 
 use crate::Vm;
 use crate::calls::call_state::{CallTarget, Callee};
+use crate::classes::class_state::ClassStates;
 use crate::classes::{Class, ClassTable, Invocation, MethodContext};
 use crate::closures::{ClosureEntry, ClosureOrigin, ClosureState};
 use crate::code_table::CodeTable;
@@ -34,7 +35,11 @@ impl Vm {
         let BindingScope::Present(scope) = self.binding_scope(scope, original)? else {
             return Ok(None);
         };
-        match bound_state(&self.code, &self.classes, original, (receiver, scope)) {
+        match bound_state(
+            (&self.code, &self.classes, &self.class_states),
+            original,
+            (receiver, scope),
+        ) {
             Ok(state) => Ok(Some(state)),
             Err(message) => {
                 self.warn(format!("{message}, this will be an error in PHP 9"));
@@ -85,8 +90,7 @@ impl Vm {
 /// The state of `original` bound to `receiver`, in class `scope`; or why PHP
 /// does not bind it.
 pub(crate) fn bound_state(
-    code: &CodeTable,
-    classes: &ClassTable,
+    (code, classes, states): (&CodeTable, &ClassTable, &ClassStates),
     original: &ClosureState,
     (receiver, scope): (Option<Rc<Object>>, Option<Rc<Class>>),
 ) -> Result<ClosureState, String> {
@@ -99,11 +103,15 @@ pub(crate) fn bound_state(
         .as_ref()
         .and_then(|object| classes.for_object(object));
     let effective_scope = scope.or_else(|| receiver.as_ref().and_then(|_| classes.get("Closure")));
-    state.context = effective_scope.map(|scope| MethodContext {
-        called: receiver_class.unwrap_or_else(|| scope.clone()),
-        scope,
-        receiver,
-        invocation: Invocation::Method,
+    state.context = effective_scope.map(|scope| {
+        let called = receiver_class.unwrap_or_else(|| scope.clone());
+        states.note_called(&called, &scope);
+        MethodContext {
+            called,
+            scope,
+            receiver,
+            invocation: Invocation::Method,
+        }
     });
     if let Some(callee) = &mut state.described {
         if let CallTarget::Method { method, context } = &callee.target {

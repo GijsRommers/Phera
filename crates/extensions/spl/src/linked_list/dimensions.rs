@@ -40,7 +40,7 @@ pub(super) fn direct_get(object: &Object, key: &Value) -> Option<Value> {
     let index = direct_index(key)?;
     read(object, |list| {
         let slot = list.slot(index, list.mode(object).order)?;
-        Some(list.entries.get(slot)?.value.deref().duplicate())
+        Some(list.entries.get(slot)?.deref().duplicate())
     })
     .ok()?
 }
@@ -62,7 +62,7 @@ fn direct_set(object: &Object, key: &Value, value: &Value) -> bool {
         let Some(slot) = list.slot(index, list.mode(object).order) else {
             return false;
         };
-        list.entries[slot].value = value.deref().duplicate();
+        list.entries[slot] = value.deref().duplicate();
         true
     })
     .unwrap_or(false)
@@ -95,9 +95,7 @@ fn get(context: &mut dyn Context, object: &Object, index: Value) -> NativeResult
     let index = offset(context, index, "offsetGet")?;
     read(object, |list| {
         let slot = list.slot(usize::try_from(index).ok()?, list.mode(object).order)?;
-        list.entries
-            .get(slot)
-            .map(|entry| entry.value.deref().clone())
+        list.entries.get(slot).map(|entry| entry.deref().clone())
     })?
     .ok_or_else(|| super::range("offsetGet"))
 }
@@ -128,10 +126,9 @@ fn set(
             let entry = slot
                 .and_then(|slot| list.entries.get_mut(slot))
                 .ok_or_else(|| super::range("offsetSet"))?;
-            entry.value = value;
+            *entry = value;
         } else {
-            let entry = list.entry(value);
-            list.entries.push_back(entry);
+            list.push(value);
         }
         Ok(())
     })?
@@ -144,7 +141,7 @@ fn unset(context: &mut dyn Context, object: &Object, index: Value) -> Result<(),
             .ok()
             .and_then(|index| list.slot(index, list.mode(object).order))
             .ok_or_else(|| super::range("offsetUnset"))?;
-        list.entries.remove(slot);
+        list.remove(slot);
         Ok(())
     })?
 }

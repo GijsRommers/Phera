@@ -127,6 +127,10 @@ impl Aot2Exit {
 /// The most slots a function can have.
 pub const MAX_SLOTS: usize = 256;
 
+/// The most arguments a call from a body has: [`Aot2Site::take`] has a bit
+/// for each.
+pub const MAX_ARGUMENTS: usize = u16::BITS as usize;
+
 /// A set of compact slots, one bit for each.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SlotMask([u64; MAX_SLOTS / 64]);

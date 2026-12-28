@@ -894,10 +894,12 @@ impl Machine<'_> {
                 let answer = self.is_a(self.get(frame, src), name);
                 self.set(frame, dst, Aot2Val::bool(answer));
             }
-            I::InstanceOfBranch { src, class, target } => {
+            I::InstanceOfBranch { src, class, target }
+            | I::InstanceOfBranchIf { src, class, target } => {
                 let name = &self.unit.symbols[class.index()].name;
                 let answer = self.is_a(self.get(frame, src), name);
-                return Ok(Self::jump_if(!answer, target));
+                let when = matches!(op, I::InstanceOfBranchIf { .. });
+                return Ok(Self::jump_if(answer == when, target));
             }
             I::InitCall { .. } | I::InitStaticCall { .. } => {
                 let call = self.prepare(frame, op, Aot2Val::UNDEF, Vec::new());

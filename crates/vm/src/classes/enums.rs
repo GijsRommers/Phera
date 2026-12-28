@@ -213,6 +213,7 @@ impl Vm {
                 Rc::new(LinkedConstant {
                     deprecated,
                     declaring: class.clone(),
+                    from_trait: false,
                     visibility: Visibility::Public,
                     is_final: false,
                     initializer: ConstantInitializer::EnumCase {
@@ -258,6 +259,7 @@ pub(super) fn native_unit_enum(
             Rc::new(LinkedConstant {
                 deprecated: None,
                 declaring: class.into(),
+                from_trait: false,
                 visibility: Visibility::Public,
                 is_final: false,
                 initializer: ConstantInitializer::EnumCase {

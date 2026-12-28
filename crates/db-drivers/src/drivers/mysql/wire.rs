@@ -25,7 +25,7 @@ mod patience;
 #[cfg(test)]
 mod scripted;
 
-pub(super) use client::{Client, Format, Head, Server};
+pub(super) use client::{Client, Format, Head, Server, out_of_sync};
 pub(super) use login::{Account, Login, log_in};
 pub(super) use packet::{Reader, malformed, push_text};
 

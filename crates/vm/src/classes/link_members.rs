@@ -117,6 +117,7 @@ impl Vm {
                 Rc::new(LinkedConstant {
                     deprecated,
                     declaring: name.clone(),
+                    from_trait: false,
                     visibility: constant.visibility,
                     is_final: constant.is_final,
                     initializer,
@@ -228,6 +229,8 @@ impl Vm {
                 self.check_property_override(&linked, inherited, unit)?;
             }
             let target = if property.is_static {
+                self.class_states
+                    .redeclare_static(property_name, &static_properties);
                 &mut static_properties
             } else {
                 &mut defaults
