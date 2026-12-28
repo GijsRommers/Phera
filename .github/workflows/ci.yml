@@ -12,7 +12,11 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A new push to a pull request replaces its run. A run on main is never
+  # cancelled half way: only main saves the build caches, and pull requests
+  # that merge soon after one another would otherwise cancel each run before
+  # it saved them. The next run on main waits for the one in progress.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
