@@ -391,10 +391,12 @@ pub(super) fn emit(
                 let v = l.get(src);
                 let defined = l.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, v.tag, 0);
                 l.guard(defined);
-                let scalar =
-                    l.b.ins()
-                        .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, v.tag, FLOAT as i64);
-                l.guard(scalar);
+                if !plan.layout.return_only {
+                    let scalar =
+                        l.b.ins()
+                            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, v.tag, FLOAT as i64);
+                    l.guard(scalar);
+                }
                 l.put(dst, v, l.hints[src.index()]);
                 if matches!(op, I::AssignTake { .. }) {
                     l.literal(src, UNDEF, 0)

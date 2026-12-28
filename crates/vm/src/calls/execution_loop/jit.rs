@@ -37,6 +37,7 @@ impl Machine<'_> {
             request,
             |op, slot| self.jit_property(position, op, slot),
             |site, target| self.jit_method(position, site, target),
+            |op, target| self.jit_forward(position, op, target).is_some(),
         )?;
         let (ip, work) = (exit.ip, exit.work);
         if ip == position.ip && work == 0 {
@@ -137,14 +138,63 @@ impl Machine<'_> {
         }
     }
 
-    /// Revalidate the live class, scope and exact method semantics. Neither
-    /// code cache stores a receiver, a class address or a getter result.
-    fn jit_method(
+    /// A sealed target can still be undefined in this request (UNIT_LOADED).
+    /// Resolve only live declarations. Any diagnostic, coercion or hook must
+    /// execute the original call with the original sends and PHP frame.
+    fn jit_forward(
+        &self,
+        position: Position,
+        op: Instruction,
+        target: &phera_bytecode::Code,
+    ) -> Option<()> {
+        if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
+            return None;
+        }
+        let caller = position.frame.function;
+        let index = match op {
+            Instruction::InitCall { function } => {
+                let symbol = self.code.unit(caller).symbols.get(function.index())?;
+                if symbol.fallback.is_some() {
+                    return None;
+                }
+                // Function symbols are already folded by the compiler.
+                self.code.names.get(symbol.name.as_bytes())?
+            }
+            Instruction::CallDirect { function, .. } => {
+                self.code
+                    .declared_facts(self.code.facts(caller).unit_first, function.index())?
+                    .0
+            }
+            Instruction::CallMethod { site, .. } => match self.jit_site(position, site)?.0 {
+                SiteOutcome::EnterPlain { function, .. }
+                | SiteOutcome::Expression { function, .. } => function,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let facts = self.code.facts(index);
+        let masks = self.code.parameter_masks(index);
+        (facts.instructions.as_ptr() == target.as_ptr()
+            && facts.takes_values_only()
+            && masks
+                .get(..usize::from(facts.parameters))?
+                .iter()
+                .all(|m| m.intersects(TypeMask::INT))
+            && facts
+                .return_mask
+                .is_none_or(|m| m.intersects(TypeMask::INT)))
+        .then_some(())
+    }
+
+    fn jit_site(
         &self,
         position: Position,
         id: phera_bytecode::MethodSiteId,
-        target: Option<&phera_bytecode::Code>,
-    ) -> Option<(Method, Option<Value>)> {
+    ) -> Option<(
+        SiteOutcome,
+        &phera_value::Object,
+        &phera_bytecode::MethodSite,
+    )> {
         if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
             return None;
         }
@@ -171,19 +221,39 @@ impl Machine<'_> {
         {
             return None;
         }
+        Some((record.outcome, object, site))
+    }
+
+    /// Revalidate the live class, scope and exact method semantics. Neither
+    /// code cache stores a receiver, a class address or a getter result.
+    fn jit_method(
+        &self,
+        position: Position,
+        id: phera_bytecode::MethodSiteId,
+        target: Option<&phera_bytecode::Code>,
+    ) -> Option<(Method, Option<Value>)> {
+        let (outcome, object, site) = self.jit_site(position, id)?;
+        let cache = self
+            .code
+            .unit_cache(self.code.facts(position.frame.function));
         let mut shape = Method {
             receiver: (!site.this).then_some(site.receiver),
             after: site.after.index(),
             kind: MethodKind::Getter,
         };
-        match record.outcome {
+        match outcome {
             SiteOutcome::PropGetter {
+                function,
                 slot,
                 parameters: 0,
                 return_mask,
                 flags,
                 ..
-            } if site.arguments == 0 && target.is_none() => {
+            } if site.arguments == 0
+                && target.is_none_or(|t| {
+                    self.code.facts(function).instructions.as_ptr() == t.as_ptr()
+                }) =>
+            {
                 let value = Self::jit_slot(object, slot)?;
                 if flags & SiteOutcome::LEAF_UNTYPED_RETURN == 0
                     && !return_mask.intersects(crate::types::own_type(&value))
@@ -214,7 +284,7 @@ impl Machine<'_> {
     }
 
     /// The same site guards as fetch_prop_fast. A region writes no objects
-    /// and never calls PHP, so a plain scalar slot is invariant until exit.
+    /// and never calls PHP, so a plain slot is invariant until exit.
     fn jit_property(
         &self,
         position: Position,
@@ -262,13 +332,10 @@ impl Machine<'_> {
     }
 
     fn jit_slot(object: &phera_value::Object, slot: u16) -> Option<Value> {
-        match object.read_slot_copy_fast(slot as usize) {
-            (1, _) => Some(Value::Null),
-            (2, b) => Some(Value::Bool(b != 0)),
-            (3, n) => Some(Value::Int(n as i64)),
-            (4, b) => Some(Value::Float(f64::from_bits(b))),
-            _ => None,
-        }
+        object.with_properties(|properties| {
+            let value = properties.slot_entry_fast(slot as usize)?.as_ref()?;
+            phera_jit::duplicate_for_return(value)
+        })?
     }
 }
 

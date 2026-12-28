@@ -11,10 +11,10 @@ use std::sync::Arc;
 
 const SELF: &str = "/proc/self/exe";
 const MAGIC: &[u8; 8] = b"PHERA-AO";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const ARCH: u32 = if cfg!(target_arch = "x86_64") { 1 } else { 2 };
 const FOOTER: usize = 56;
-const ROW: usize = 16;
+const ROW: usize = 24 + 2 * super::INPUTS;
 
 fn footer(image: &[u8], index: &[u8], text: &[u8]) -> [u8; FOOTER] {
     let mut footer = [0; FOOTER];
@@ -42,11 +42,18 @@ fn read_footer(file: &mut File) -> io::Result<Option<[u8; FOOTER]>> {
 pub fn write(
     dst: &mut File,
     input: &ImageInput,
+    projection: &super::Projection,
     image: &[u8],
     order: impl Fn([u8; 16], u32) -> u64,
     explain: bool,
 ) -> Result<Stats, String> {
-    let output = compile(&super::codegen::Cranelift::new()?, input, order, explain)?;
+    let output = compile(
+        &super::codegen::Cranelift::new()?,
+        input,
+        projection,
+        order,
+        explain,
+    )?;
     let mut install = || -> io::Result<()> {
         let mut file = File::open(SELF)?;
         if read_footer(&mut file)?.is_some() {
@@ -154,9 +161,20 @@ fn bind(
         let method = super::specialize(image.files(), &unit, id, ordinal, |target| {
             image.load_unit(target).ok()
         });
-        let plan = plan(f, ip, targets, method.as_ref())
+        let target = if number(20) != 0 {
+            let other = image.load_unit(number(16)).map_err(|e| e.to_string())?;
+            Some((other, number(20) as usize))
+        } else {
+            None
+        };
+        let callee = target
+            .as_ref()
+            .map(|(u, n)| body(u, *n).ok_or("invalid sealed target"))
+            .transpose()?;
+        let rewritten = callee.and_then(|t| super::strict::inline(f, t));
+        let plan = plan(f, ip, targets, method.as_ref(), rewritten.as_ref())
             .map_err(|(_, reason)| format!("invalid native plan: {reason}"))?;
-        let slots = super::fixed_slots(&unit, ordinal, &plan);
+        let slots = std::array::from_fn(|i| u16::from_le_bytes([row[24 + 2 * i], row[25 + 2 * i]]));
         let method_guard = method
             .as_ref()
             .filter(|m| plan.layout.method.is_some_and(|(id, _)| id == m.site))
@@ -167,7 +185,8 @@ fn bind(
             offset,
             layout: plan.layout,
             slots,
-            target: method_guard,
+            target: callee.map(|f| f.instructions.clone()).or(method_guard),
+            inlined: rewritten.is_some(),
         };
         if entries.insert(key(&f.instructions, ip), entry).is_some() {
             return Err("duplicate native entry".into());

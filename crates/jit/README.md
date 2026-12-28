@@ -26,10 +26,18 @@ Each invocation checks the current class and scope, lazy state, frame
 budget and the resolved method. For an arithmetic method the complete
 body must be one checked integer operation on a local argument. A
 zero-argument getter needs the VM’s plain property getter record and a
-fresh scalar slot value that satisfies its return type. References, hooks
+fresh slot value that satisfies its return type. References, hooks
 and missing or uninitialized slots stay in the VM. Ordinary property reads
 also check the slot offset chosen at compilation against the live site.
 A change of receiver can use a body only if the new site's guards pass.
+
+A single load, move or getter immediately returned by value can also
+produce a counted string, array, object or resource. Rust checks the
+strong count before retaining through the typed shared owner. The Header
+uses a u32 count and aborts on overflow. A maximum count declines the
+region. The machine code copies only a tag and zero bits. A request-local
+owner moves into one empty or scalar destination on commit and drops
+automatically on a guard miss. References stay with the VM.
 
 One bit per instruction marks the general send and call sequence. A
 branch into that sequence rejects the region. The native call consumes
@@ -73,6 +81,15 @@ These checks preserve lazy initialization, visibility, warnings and PHP
 return coercions. Arrays requiring the JIT's external helper stay in the
 VM. No application or framework name participates in selection.
 
+Strict builds project fixed reads and sealed forwarding targets from
+each analyzed world before assembly. A complete forward to one checked
+integer add, subtract or multiply can inline its callee. The actual
+send registers determine argument order and duplication. Other sends
+use ordinary VM argument handling. Cross-file forwards resolve the live
+declaration on every entry, including calls made before the first include.
+The original PHP return remains in the VM. Hybrid builds omit this
+projection and retain their live site checks.
+
 ### Packaging and publication
 
 A relocatable object linked with a runtime archive would require shipping
@@ -84,8 +101,9 @@ the group's entry and Tail callees, resolving every local reference before
 any bytes are written. Unexpected external relocations fail the build.
 A temporary file in the output directory is installed with an atomic rename.
 
-The file contains the runtime, PHB, 16-byte rows (unit, ordinal, bytecode
-IP and text offset as little-endian u32), aligned code groups and a 56-byte
+The file contains the runtime, PHB, 40-byte version 2 rows (unit, ordinal,
+bytecode IP, text offset, target unit and ordinal as little-endian u32,
+then eight little-endian u16 slot predictions), aligned code groups and a 56-byte
 footer. The footer records magic, version, architecture, three lengths and
 a BLAKE2b-128 digest over the three section digests. Checksums detect
 corruption. They do not authenticate an executable. Only the executable
@@ -121,10 +139,11 @@ documented blocks in `src/native.rs`.
    three 64-bit words and returns one 64-bit word. The internal Tail ABI
    never crosses the Rust boundary. Local callees live in the same module.
 2. **Memory.** The only IR loads and stores use the original exclusive
-   pointer to a fully initialized C-layout window of two arrays of u64.
+   pointer to the two initialized u64 arrays at the start of a C-layout
+   window. The optional Rust owner that follows is outside those arrays.
    Each offset comes from `slot`, which bounds the index to 0 through 39
    before computing a constant byte offset. No register supplies an address.
-   All bit patterns are valid. The scalar copy is disjoint from the VM slots.
+   All bit patterns in the arrays are valid. The scalar copy is disjoint from the VM slots.
    The helper argument points to an aligned local shared slice descriptor
    kept live by the call. The helper borrows it only for that call and checks
    both the register and array index. It cannot write to PHP memory. Neither
