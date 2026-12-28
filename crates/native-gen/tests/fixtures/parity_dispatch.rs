@@ -2190,7 +2190,7 @@ fn fast_u0_f12_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 // PHP: Model::fail
 pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U0_F13.off() {
-        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(13, &RESTARTS_U0_F13, fast_u0_f13_body::<G>); }
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(11, &RESTARTS_U0_F13, fast_u0_f13_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -2199,25 +2199,25 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         let value = fast_u0_f13::<G>(ctx, f, this.get(), called, depth, l0.get());
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(13, value); }
+        if let Some(value) = value { return ctx.direct_entered(11, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b13: {    'b12: {    'b11: {    'b10: {    'b9: {    'b4: {    'b3: {    'b2: {    'b0: {
+    'b11: {    'b10: {    'b9: {    'b8: {    'b7: {    'b4: {    'b3: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
         2 => break 'b2,
         3 => break 'b3,
         4 => break 'b4,
+        7 => break 'b7,
+        8 => break 'b8,
         9 => break 'b9,
         10 => break 'b10,
         11 => break 'b11,
-        12 => break 'b12,
-        13 => break 'b13,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
     match ctx.compare_int_branch(0, BinaryOp::Greater, Reg(0), 2i32) {
-        Ok(false) => { break 'b12; }
+        Ok(false) => { break 'b10; }
         Ok(true) => {}
         Err(exit) => return exit,
     }
@@ -2229,25 +2229,23 @@ pub fn phera_aot_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         Err(exit) => return exit,
     }
     }
-    if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(6)) { return exit; }
+    if let Err(exit) = ctx.load_const(2, Reg(1), ConstId(45)) { return exit; }
     }
-    if let Err(exit) = ctx.load_const(3, Reg(2), ConstId(45)) { return exit; }
+    if let Err(exit) = ctx.move_reg(3, Reg(2), Reg(0)) { return exit; }
     }
     if let Err(exit) = ctx.concat(4, Reg(1), Reg(1), Reg(2)) { return exit; }
-    if let Err(exit) = ctx.move_reg(5, Reg(2), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.concat(6, Reg(1), Reg(1), Reg(2)) { return exit; }
-    if let Err(exit) = ctx.send_take(7, Reg(1)) { return exit; }
-    if let Err(exit) = ctx.call_prepared(8, Reg(1)) { return exit; }
+    if let Err(exit) = ctx.send_take(5, Reg(1)) { return exit; }
+    if let Err(exit) = ctx.call_prepared(6, Reg(1)) { return exit; }
     }
-    return ctx.interpret_at(9);
+    return ctx.interpret_at(7);
     }
-    if let Err(exit) = ctx.clear_set(10, phera_bytecode::RegisterSet { first: Reg(1), others: 1 }) { return exit; }
+    if let Err(exit) = ctx.clear_set(8, phera_bytecode::RegisterSet { first: Reg(1), others: 1 }) { return exit; }
     }
-    break 'b12;
+    break 'b10;
     }
-    return ctx.return_at(12, Some(Reg(0)));
+    return ctx.return_at(10, Some(Reg(0)));
     }
-    return ctx.return_at(13, None);
+    return ctx.return_at(11, None);
 }
 
 pub(crate) static RESTARTS_U0_F13: Restarts = Restarts::new();
@@ -2267,8 +2265,8 @@ pub fn fast_u0_f13<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
 fn fast_u0_f13_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn, this: Option<&Value>, called: DirectClass, depth: u32, a0: Option<&Value>) -> Option<Value> {
     let mut r0: Option<&Value> = a0;
     if let Some(value) = r0 { if !ctx.direct_param_ref(f, 0, value) { return None; } }
-    'b12: {
-    if !direct::holds(BinaryOp::Greater, r0?, &Value::Int(2i64))? { break 'b12; }
+    'b10: {
+    if !direct::holds(BinaryOp::Greater, r0?, &Value::Int(2i64))? { break 'b10; }
     return None;
     }
     { let mut value = direct::copy(r0?); if !ctx.direct_return(f, &mut value) { return None; } return Some(value); }
@@ -2756,7 +2754,7 @@ fn fast_u0_f20_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 // PHP: Magic::__call
 pub fn phera_aot_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U0_F21.off() {
-        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_2(13, &RESTARTS_U0_F21, fast_u0_f21_body::<G>); }
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_2(11, &RESTARTS_U0_F21, fast_u0_f21_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -2767,33 +2765,31 @@ pub fn phera_aot_u0_f21<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend(Reg(1), l1);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(13, value); }
+        if let Some(value) = value { return ctx.direct_entered(11, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b13: {    'b9: {    'b0: {
+    'b11: {    'b7: {    'b0: {
     match resume {
         0 => break 'b0,
-        9 => break 'b9,
-        13 => break 'b13,
+        7 => break 'b7,
+        11 => break 'b11,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
-    if let Err(exit) = ctx.load_const(0, Reg(2), ConstId(6)) { return exit; }
-    if let Err(exit) = ctx.load_const(1, Reg(3), ConstId(55)) { return exit; }
-    if let Err(exit) = ctx.concat(2, Reg(2), Reg(2), Reg(3)) { return exit; }
-    if let Err(exit) = ctx.concat(3, Reg(2), Reg(2), Reg(0)) { return exit; }
-    if let Err(exit) = ctx.load_const(4, Reg(3), ConstId(56)) { return exit; }
-    if let Err(exit) = ctx.concat(5, Reg(2), Reg(2), Reg(3)) { return exit; }
-    if let Err(exit) = ctx.load_const(6, Reg(4), ConstId(57)) { return exit; }
-    if let Err(exit) = ctx.move_reg(7, Reg(5), Reg(1)) { return exit; }
-    if let Err(exit) = ctx.call_native_direct(8, SymbolId(18), (Reg(4), 2), Reg(3), CallResult::Used) { return exit; }
+    if let Err(exit) = ctx.load_const(0, Reg(2), ConstId(55)) { return exit; }
+    if let Err(exit) = ctx.concat(1, Reg(2), Reg(2), Reg(0)) { return exit; }
+    if let Err(exit) = ctx.load_const(2, Reg(3), ConstId(56)) { return exit; }
+    if let Err(exit) = ctx.concat(3, Reg(2), Reg(2), Reg(3)) { return exit; }
+    if let Err(exit) = ctx.load_const(4, Reg(4), ConstId(57)) { return exit; }
+    if let Err(exit) = ctx.move_reg(5, Reg(5), Reg(1)) { return exit; }
+    if let Err(exit) = ctx.call_native_direct(6, SymbolId(18), (Reg(4), 2), Reg(3), CallResult::Used) { return exit; }
     }
+    if let Err(exit) = ctx.concat(7, Reg(2), Reg(2), Reg(3)) { return exit; }
+    if let Err(exit) = ctx.load_const(8, Reg(3), ConstId(58)) { return exit; }
     if let Err(exit) = ctx.concat(9, Reg(2), Reg(2), Reg(3)) { return exit; }
-    if let Err(exit) = ctx.load_const(10, Reg(3), ConstId(58)) { return exit; }
-    if let Err(exit) = ctx.concat(11, Reg(2), Reg(2), Reg(3)) { return exit; }
-    return ctx.return_at(12, Some(Reg(2)));
+    return ctx.return_at(10, Some(Reg(2)));
     }
-    return ctx.return_at(13, None);
+    return ctx.return_at(11, None);
 }
 
 pub(crate) static RESTARTS_U0_F21: Restarts = Restarts::new();
@@ -2819,9 +2815,7 @@ fn fast_u0_f21_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
     let mut r3: Option<Value> = None;
     let mut r4: Option<Value> = None;
     let mut r5: Option<Value> = None;
-    { let value = ctx.direct_const(f, ConstId(6))?; direct::set(&mut r2, value); }
-    { let value = ctx.direct_const(f, ConstId(55))?; direct::set(&mut r3, value); }
-    { let value = direct::binary(BinaryOp::Concat, r2.as_ref()?, r3.as_ref()?)?; direct::set(&mut r2, value); }
+    { let value = ctx.direct_const(f, ConstId(55))?; direct::set(&mut r2, value); }
     { let value = direct::binary(BinaryOp::Concat, r2.as_ref()?, r0?)?; direct::set(&mut r2, value); }
     { let value = ctx.direct_const(f, ConstId(56))?; direct::set(&mut r3, value); }
     { let value = direct::binary(BinaryOp::Concat, r2.as_ref()?, r3.as_ref()?)?; direct::set(&mut r2, value); }

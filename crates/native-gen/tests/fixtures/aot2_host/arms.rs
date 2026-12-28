@@ -616,27 +616,20 @@ pub fn aot2_u0_f10<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> A
 pub fn aot2_u0_f11_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64) -> Aot2Exit {
     let mut i0 = a0;
     let mut r1 = Aot2Val::UNDEF;
-    let mut r2 = Aot2Val::UNDEF;
     let site: u32 = 'd: {
         {
-            r1 = Aot2Val(0xfffb800000000000);
-            r2 = Aot2Val(0xfffb852074696e75);
-            let t4 = rt.append(r1, r2);
+            r1 = Aot2Val(0xfffb852074696e75);
+            let t3 = box_int(rt, i0);
+            let t4 = rt.append(r1, t3);
+            drop_ref(rt, t3);
             if t4.declined() {
                 break 'd 0;
             }
             r1 = t4.val();
-            let t5 = box_int(rt, i0);
-            let t6 = rt.append(r1, t5);
-            drop_ref(rt, t5);
-            if t6.declined() {
-                break 'd 1;
-            }
-            r1 = t6.val();
             return Aot2Exit::Return(r1);
         }
     };
-    deopt(rt, &AOT2_U0_F11, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), r1, r2])
+    deopt(rt, &AOT2_U0_F11, site, this, Aot2Exit::DECLINED, &[Aot2Val::raw_int(i0), r1])
 }
 pub fn aot2_u0_f11<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
     let &[a0] = args else { return Aot2Exit::DECLINED };
@@ -647,13 +640,12 @@ static AOT2_U0_F11: Aot2Fn = Aot2Fn {
     func_id: 11,
     frame_flags: 0,
     params: 1,
-    slots: &[0, 1, 2],
+    slots: &[0, 1],
     sites: &[
-        Aot2Site::new(2, 0, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
-        Aot2Site::new(3, 0, 0, 0, 0, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x6), int: SlotMask::low(0x1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x2), int: SlotMask::low(0x1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -1396,7 +1388,7 @@ static AOT2_U0_F16: Aot2Fn = Aot2Fn {
 #[inline(never)]
 pub fn aot2_u0_f17_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
-            r0 = rt.constant(11);
+            r0 = rt.constant(10);
             return Aot2Exit::Return(r0);
 }
 pub fn aot2_u0_f17<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
@@ -1501,7 +1493,7 @@ static AOT2_U0_F19: Aot2Fn = Aot2Fn {
 #[inline(never)]
 pub fn aot2_u0_f20_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut r0 = Aot2Val::UNDEF;
-            r0 = rt.constant(13);
+            r0 = rt.constant(12);
             return Aot2Exit::Return(r0);
 }
 pub fn aot2_u0_f20<R: Aot2Runtime>(rt: &mut R, this: u32, args: &[Aot2Val]) -> Aot2Exit {
@@ -1724,7 +1716,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     units: &[
         UnitRow { hash: [199, 209, 53, 224, 239, 144, 128, 4, 198, 34, 247, 245, 168, 161, 9, 155], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
     ],
-    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 14, names: 19, symbols: 25, types: 4, functions: 21, sites: 0 },
+    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 13, names: 19, symbols: 25, types: 4, functions: 21, sites: 0 },
     sites: 0,
     classes: &[
         ClassRow { name: "a", unit: 0, class: 2, layout: 15334591044996679667 },
