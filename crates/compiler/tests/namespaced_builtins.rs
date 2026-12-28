@@ -297,6 +297,7 @@ fn namespaced_direct_native_calls_are_guarded() {
         code.iter()
             .any(|i| matches!(i, Instruction::InLiteralArray { .. }))
     );
+    assert_shared_result(code);
 
     let unit = phera_compiler::compile_bytes_with_natives(
         b"<?php namespace App; function f($k, $a) { return array_key_exists($k, $a); }",
@@ -315,6 +316,7 @@ fn namespaced_direct_native_calls_are_guarded() {
         code.iter()
             .any(|i| matches!(i, Instruction::ArrayKeyExists { .. }))
     );
+    assert_shared_result(code);
 }
 
 #[test]
@@ -430,4 +432,56 @@ fn moved_calls_keep_their_lines_and_leave_later_method_and_handler_targets_intac
         matches!(code[h.catch.unwrap().index()], I::InstanceOfBranchIf { src, target, .. } if src == h.exception && target.index() < hot_end)
     );
     assert!(h.start.index() < h.end.index() && h.end.index() <= hot_end);
+}
+
+#[test]
+fn guarded_unary_builtins_consume_nested_call_results_but_never_locals() {
+    use Instruction as I;
+    for name in ["strlen", "is_array", "count", "strtolower"] {
+        let code = function_instructions(&format!(
+            "<?php namespace App; function f($repo) {{ return {name}($repo->get('key')); }}"
+        ));
+        let I::GuardBuiltin { call, .. } = code[0] else {
+            panic!("{name} {code:?}")
+        };
+        let [
+            ..,
+            I::Call { dst: result, .. },
+            I::NamespacedBuiltin { dst, src, .. },
+            I::Jump { target },
+        ] = &code[..call.index()]
+        else {
+            panic!("{name} {code:?}")
+        };
+        assert_eq!(src, result);
+        assert_eq!(dst, src);
+        assert_eq!(code[target.index()], I::Return { src: *dst });
+    }
+    for params in ["$value", ""] {
+        let code = function_instructions(&format!(
+            "<?php namespace App; function f({params}) {{ echo is_string($value); return $value; }}"
+        ));
+        assert!(
+            code.iter()
+                .any(|op| matches!(op, I::NamespacedBuiltin { dst, src, .. } if dst != src)),
+            "{code:?}"
+        );
+    }
+}
+
+fn assert_shared_result(code: &[Instruction]) {
+    use Instruction as I;
+    let [
+        I::GuardBuiltin { call, .. },
+        I::ArrayKeyExists { dst, .. } | I::InLiteralArray { dst, .. },
+        I::Jump { target },
+        I::InitCall { .. },
+        ..,
+    ] = code
+    else {
+        panic!("{code:?}")
+    };
+    assert_eq!(call.index(), 3);
+    assert!(matches!(code[target.index() - 1], I::Call {dst: result, ..} if result == *dst));
+    assert_eq!(code[target.index()], I::Return { src: *dst });
 }

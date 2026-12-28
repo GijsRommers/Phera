@@ -60,13 +60,26 @@ impl Compiler<'_> {
             fallback,
             std::slice::from_ref(argument),
             line,
-            |this, destination| {
+            |this| {
+                let first = this.next;
+                let locals = this.function.locals.len();
                 let source = if operator == BuiltinUnary::Defined {
                     let name = defined_literal(&argument.value)
                         .ok_or_else(|| this.error("defined() without a literal name", line))?;
                     this.literal(name, line)?
                 } else {
                     this.builtin_operand(&argument.value, line)?
+                };
+                // Overwriting the first argument temporary releases it in
+                // the same order as the usual post-call clears. A local
+                // first seen here can have that number too.
+                let destination = if source.index() == first
+                    && first < this.next
+                    && this.function.locals.len() == locals
+                {
+                    source
+                } else {
+                    this.allocate_register()?
                 };
                 this.emit(
                     Instruction::NamespacedBuiltin {
@@ -76,7 +89,7 @@ impl Compiler<'_> {
                     },
                     line,
                 );
-                Ok(())
+                Ok(destination)
             },
         )
         .map(Some)
@@ -121,26 +134,23 @@ impl Compiler<'_> {
         {
             return Ok(None);
         }
-        self.compile_guarded_call(resolved, fallback, args, line, |this, destination| {
-            if let Some(source) = this.compile_builtin_call(fallback, arguments, line)? {
-                this.emit(
-                    Instruction::Move {
-                        destination,
-                        source,
-                    },
-                    line,
-                );
-            } else {
-                this.emit(
-                    Instruction::StartCall {
-                        name: this.called_name(fallback.to_owned(), arguments),
-                        fallback: None,
-                    },
-                    line,
-                );
-                this.compile_arguments_to(args, destination, line)?;
+        self.compile_guarded_call(resolved, fallback, args, line, |this| {
+            // A specialized instruction already produces a private result.
+            // Let the fallback call write that same slot instead of copying
+            // the fast result just to join the two paths.
+            if let Some(result) = this.compile_builtin_call(fallback, arguments, line)? {
+                return Ok(result);
             }
-            Ok(())
+            let destination = this.allocate_register()?;
+            this.emit(
+                Instruction::StartCall {
+                    name: this.called_name(fallback.to_owned(), arguments),
+                    fallback: None,
+                },
+                line,
+            );
+            this.compile_arguments_to(args, destination, line)?;
+            Ok(destination)
         })
         .map(Some)
     }
@@ -151,9 +161,8 @@ impl Compiler<'_> {
         fallback: &str,
         arguments: &[Argument],
         line: usize,
-        fast: impl FnOnce(&mut Self, Reg) -> Result<(), CompileError>,
+        fast: impl FnOnce(&mut Self) -> Result<Reg, CompileError>,
     ) -> Result<Reg, CompileError> {
-        let destination = self.allocate_register()?;
         let guard = self.emit(
             Instruction::GuardBuiltin {
                 name: resolved.to_owned(),
@@ -167,9 +176,9 @@ impl Compiler<'_> {
         let start = self.temporaries_start();
         let diagnostic_start = self.compile_diagnostics.borrow().len();
         let warning_start = self.declaration_warnings.len();
-        fast(self, destination)?;
+        let destination = fast(self)?;
         self.release_guarded_call_operands(start, destination, line);
-        self.release_scalar_temporaries(mark);
+        self.release_scalar_temporaries(mark.keeping(destination));
         let done = self.emit(Instruction::Jump(Target(0)), line);
         self.patch(guard, self.position());
 
