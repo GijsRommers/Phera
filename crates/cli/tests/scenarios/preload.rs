@@ -80,14 +80,27 @@ fn preload_flag_accepts_a_site_without_composer() {
     let served = Served::start_in(
         "no-composer-preload",
         1,
-        &[("index.php", "<?php echo 'ready';")],
+        &[
+            (
+                "index.php",
+                "<?php echo require __DIR__ . '/lib/value.php';",
+            ),
+            (
+                "lib/value.php",
+                "<?php file_put_contents(__DIR__ . '/ran', 'yes'); return 'ready';",
+            ),
+            (".hidden/skip.php", "<?php echo 'hidden';"),
+            ("lib/text.txt", "<?php echo 'text';"),
+        ],
         ".",
         &["--preload"],
     );
     assert!(
-        served.banner.contains("preloaded 0 Composer files in"),
+        served.banner.contains("preloaded 2 PHP files in"),
         "{}",
         served.banner
     );
+    assert!(!served.root.join("lib/ran").exists());
     assert_eq!(served.get("/"), (200, "ready".into()));
+    assert!(served.root.join("lib/ran").exists());
 }

@@ -24,9 +24,9 @@ use std::sync::{Arc, Weak};
 
 use phera_bytecode::CompiledUnit;
 
-/// Cached per-function Tier-2 eligibility flags for one compiled unit revision,
-/// computed once when the worker first numbers that revision so subsequent web
-/// requests pay zero bytecode scanning cost in `CodeTable::load`.
+use crate::code_table::{FunctionIndex, LoadParts};
+
+/// Tier-2 eligibility for a new revision, folded into the worker template.
 ///
 /// Packs 4 bits per function (`FastCandidate`, 16 functions per `u64`).
 #[derive(Clone, Default)]
@@ -43,7 +43,7 @@ pub(crate) enum FastCandidates {
 impl FastCandidates {
     #[cold]
     #[inline(never)]
-    fn scan(unit: &CompiledUnit) -> Self {
+    pub(crate) fn scan(unit: &CompiledUnit) -> Self {
         use crate::function_facts::FastCandidate;
         let total = 1 + unit.functions.len();
         let mut words = vec![0u64; total.div_ceil(16)];
@@ -100,11 +100,8 @@ pub(crate) struct WorkerCode {
 
 #[derive(Default)]
 struct Numbering {
-    /// The first number of each numbered file revision plus one, by the
-    /// revision's process number (`UnitMetadata::id`); 0: not numbered.
-    firsts: Vec<u32>,
-    /// Cached Tier-2 eligibility flags per `UnitMetadata::id`.
-    fast_candidates: Vec<FastCandidates>,
+    /// One template per live file revision, indexed by UnitMetadata::id.
+    templates: Vec<Option<Rc<LoadParts>>>,
     /// The numbered revisions, to give back the numbers of those nothing
     /// holds any more.
     revisions: Vec<Revision>,
@@ -174,53 +171,44 @@ impl WorkerCode {
             .clone()
     }
 
-    /// The first number of `unit`'s `count` functions. A file revision from
-    /// the code cache keeps its numbers for every request; other code leases
-    /// them into `leases`.
-    #[cfg(test)]
-    pub(crate) fn number(&self, unit: &Arc<CompiledUnit>, count: u32, leases: &Leases) -> u32 {
-        self.number_with_fast(unit, count, leases).0
-    }
-
-    /// Like `number`, also returning cached per-function Tier-2 eligibility
-    /// flags computed once per file revision.
-    pub(crate) fn number_with_fast(
-        &self,
-        unit: &Arc<CompiledUnit>,
-        count: u32,
-        leases: &Leases,
-    ) -> (u32, FastCandidates) {
+    /// A file keeps its numbers and unbound facts together. Its template
+    /// holds no unit, so a dead revision can give both back on the next load.
+    pub(crate) fn load(&self, unit: &Arc<CompiledUnit>, leases: &Leases) -> Rc<LoadParts> {
+        let count = 1 + unit.functions.len() as u32;
         let mut numbering = self.numbering.borrow_mut();
         let Some(metadata) = &unit.metadata else {
             let first = numbering.take(count);
             leases.ranges.borrow_mut().push((first, count));
-            return (first, FastCandidates::None);
+            return Rc::new(LoadParts::make(unit, FunctionIndex(first)));
         };
         let id = metadata.id as usize;
-        if let Some(first) = numbering
-            .firsts
-            .get(id)
-            .and_then(|first| first.checked_sub(1))
-        {
-            return (first, numbering.fast_candidates[id].clone());
+        if let Some(Some(parts)) = numbering.templates.get(id) {
+            if std::ptr::eq(parts.source.as_ptr(), Arc::as_ptr(unit)) {
+                return parts.clone();
+            }
+            // A copied unit may still carry the original metadata ID. Its
+            // instructions can differ, so give it request-local numbers.
+            let first = numbering.take(count);
+            leases.ranges.borrow_mut().push((first, count));
+            return Rc::new(LoadParts::make(unit, FunctionIndex(first)));
         }
         numbering.give_back_dead_revisions();
         let first = numbering.take(count);
-        if numbering.firsts.len() <= id {
-            numbering.firsts.resize(id + 1, 0);
-            numbering
-                .fast_candidates
-                .resize(id + 1, FastCandidates::None);
+        if numbering.templates.len() <= id {
+            numbering.templates.resize_with(id + 1, || None);
         }
-        let candidates = FastCandidates::scan(unit);
-        numbering.firsts[id] = first + 1;
-        numbering.fast_candidates[id] = candidates.clone();
+        let parts = Rc::new(LoadParts::make(unit, FunctionIndex(first)));
+        numbering.templates[id] = Some(parts.clone());
         numbering.revisions.push(Revision {
             id: metadata.id,
             unit: Arc::downgrade(unit),
             range: (first, count),
         });
-        (first, candidates)
+        parts
+    }
+
+    pub(crate) fn template(&self, id: u32) -> Option<Rc<LoadParts>> {
+        self.numbering.borrow().templates.get(id as usize)?.clone()
     }
 
     /// One number for a request's own function (a method composed from a
@@ -259,12 +247,7 @@ impl Numbering {
                 continue;
             }
             let dead = self.revisions.swap_remove(position);
-            if let Some(first) = self.firsts.get_mut(dead.id as usize) {
-                *first = 0;
-            }
-            if let Some(candidates) = self.fast_candidates.get_mut(dead.id as usize) {
-                *candidates = FastCandidates::None;
-            }
+            self.templates[dead.id as usize] = None;
             self.free.push(dead.range);
         }
     }
@@ -289,15 +272,15 @@ mod tests {
         let worker = Rc::new(WorkerCode::default());
         let (a, b) = (unit("<?php function a() {}"), unit("<?php function b() {}"));
         let first = Leases::new(&worker);
-        let a_first = worker.number(&a, 2, &first);
-        let b_first = worker.number(&b, 2, &first);
+        let a_first = worker.load(&a, &first).first.0;
+        let b_first = worker.load(&b, &first).first.0;
         let second = Leases::new(&worker);
         assert_eq!(
-            worker.number(&b, 2, &second),
+            worker.load(&b, &second).first.0,
             b_first,
             "the same in every request"
         );
-        assert_eq!(worker.number(&a, 2, &second), a_first);
+        assert_eq!(worker.load(&a, &second).first.0, a_first);
         let leased = worker.lease_one(&second);
         drop(second);
         let third = Leases::new(&worker);
@@ -313,10 +296,10 @@ mod tests {
         let worker = Rc::new(WorkerCode::default());
         let leases = Leases::new(&worker);
         let old = unit("<?php function f() {} function g() {}");
-        let old_first = worker.number(&old, 3, &leases);
+        let old_first = worker.load(&old, &leases).first.0;
         drop(old);
         let new = unit("<?php function f() {} function g() {}");
-        assert_eq!(worker.number(&new, 3, &leases), old_first);
+        assert_eq!(worker.load(&new, &leases).first.0, old_first);
     }
 
     #[test]
@@ -324,21 +307,24 @@ mod tests {
         let worker = Rc::new(WorkerCode::default());
         let leases = Leases::new(&worker);
         let plain = unit("<?php function f() { return 1; }");
-        let (first, fc1) = worker.number_with_fast(&plain, 2, &leases);
-        assert!(fc1.is_none());
-        let (second, fc2) = worker.number_with_fast(&plain, 2, &leases);
-        assert_eq!(first, second);
-        assert!(fc2.is_none());
-
+        let first = worker.load(&plain, &leases);
+        assert!(super::FastCandidates::scan(&plain).is_none());
+        assert!(Rc::ptr_eq(&first, &worker.load(&plain, &leases)));
         let hot = unit(
             "<?php function sum($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $i; } return $s; }",
         );
-        let (hot_first, hot_fc1) = worker.number_with_fast(&hot, 2, &leases);
-        assert_eq!(hot_fc1.get(0), crate::function_facts::FastCandidate::None);
-        assert_eq!(hot_fc1.get(1), crate::function_facts::FastCandidate::All);
-        let (hot_second, hot_fc2) = worker.number_with_fast(&hot, 2, &leases);
-        assert_eq!(hot_first, hot_second);
-        assert_eq!(hot_fc2.get(0), crate::function_facts::FastCandidate::None);
-        assert_eq!(hot_fc2.get(1), crate::function_facts::FastCandidate::All);
+        let other = worker.load(&hot, &leases);
+        let candidates = super::FastCandidates::scan(&hot);
+        assert_eq!(
+            candidates.get(0),
+            crate::function_facts::FastCandidate::None
+        );
+        assert_eq!(candidates.get(1), crate::function_facts::FastCandidate::All);
+        assert!(!Rc::ptr_eq(&first, &other));
+        assert!(Rc::ptr_eq(&other, &worker.load(&hot, &leases)));
+        let id = hot.metadata.as_ref().unwrap().id;
+        drop(hot);
+        worker.load(&unit("<?php"), &leases);
+        assert!(worker.template(id).is_none());
     }
 }
