@@ -1166,6 +1166,7 @@ fn bytecode_entries_match_source_and_php() {
 
         let oracle = Command::new(&php)
             .current_dir(&root)
+            .env("LC_ALL", "C")
             .arg("-n")
             .arg(&script)
             .output()
