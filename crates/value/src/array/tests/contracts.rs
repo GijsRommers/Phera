@@ -320,3 +320,60 @@ fn iter_mut_changes_values_in_place() {
     assert_eq!(a.len(), 2);
     assert!(!a.is_empty());
 }
+
+#[test]
+fn unpacking_copies_what_a_merge_of_two_arrays_may_share() {
+    let mut list = PhpArray::from_values([vi(1), vi(2)], 2);
+    list.advance();
+    let (list, empty) = (Rc::new(list), PhpArray::empty_rc());
+    let merged = PhpArray::merged([&list, &empty].into_iter());
+    assert!(Rc::ptr_eq(&merged, &list));
+    let unpacked = PhpArray::unpacked([&list, &empty].into_iter()).unwrap();
+    assert!(!Rc::ptr_eq(&unpacked, &list));
+    assert_eq!((unpacked.key(), list.key()), (Some(k(0)), Some(k(1))));
+    assert_eq!(unpacked.next_free_index(), Some(2));
+}
+
+#[test]
+fn a_merge_stops_where_its_arrays_first_end() {
+    let map = Rc::new(PhpArray::from_iter([(ks("x"), vi(1))]));
+    let list = Rc::new(PhpArray::from_values([vi(3)], 1));
+    let inputs = [Some(&map), None, Some(&list)];
+    let arrays = inputs.iter().map_while(|array| *array);
+    for joined in [
+        PhpArray::merged(arrays.clone()),
+        PhpArray::unpacked(arrays).unwrap(),
+    ] {
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined.get(&ks("x")), Some(&vi(1)));
+    }
+}
+
+#[test]
+fn small_maps_merge_by_key_in_first_place() {
+    // Both sides of the largest map without an index.
+    for size in 2..12 {
+        let left = Rc::new(PhpArray::from_iter(
+            (0..size).map(|i| (ks(&format!("k{i}")), vi(i))),
+        ));
+        let right = Rc::new(PhpArray::from_iter([
+            (ks("k1"), vi(100)),
+            (k(7), vi(101)),
+            (ks("new"), vi(102)),
+        ]));
+        let merged = PhpArray::merged([&left, &right].into_iter());
+        let mut expected: Vec<_> = (0..size).map(|i| (ks(&format!("k{i}")), vi(i))).collect();
+        expected[1].1 = vi(100);
+        expected.extend([(k(0), vi(101)), (ks("new"), vi(102))]);
+        let entries: Vec<_> = merged
+            .iter()
+            .map(|(key, value)| (key, value.clone()))
+            .collect();
+        assert_eq!(entries, expected);
+        assert_eq!(merged.next_free_index(), Some(1));
+        let mut built = (*left).clone();
+        built.unpack(&right).unwrap();
+        assert_eq!(built.iter().count(), entries.len());
+        assert_eq!(built.get(&ks("k1")), Some(&vi(100)));
+    }
+}

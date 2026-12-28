@@ -15,6 +15,8 @@
 //! The run ends before the first instruction that is not one of these, or
 //! that could warn. When it ends at once, nothing has been done.
 
+use std::rc::Rc;
+
 use phera_bytecode::{Instruction, Reg};
 use phera_value::{ArrayKey, KeyRef, PhpArray, Value};
 
@@ -54,7 +56,8 @@ type Loads<'a> = [Option<(Reg, Source<'a>)>; 2];
 /// Runs `instruction`, a `NewArray`, `ArraySet` or `ArrayPush`, and what
 /// follows it while that builds the same array, with the code of the running
 /// function and the constants of its file. Says where the loop goes on, `None`
-/// when nothing is done; `ip` is the next instruction.
+/// when nothing is done, as for a `NewArray` before an `ArraySpread`; `ip` is
+/// the next instruction.
 #[inline(always)]
 pub(super) fn array_literal_step<const GUARDED: bool, const FIXED: bool>(
     instruction: &Instruction,
@@ -64,13 +67,16 @@ pub(super) fn array_literal_step<const GUARDED: bool, const FIXED: bool>(
 ) -> Option<usize> {
     match *instruction {
         Instruction::NewArray { dst, capacity } => {
-            let array = crate::arrays::new_array(capacity);
             // In the guarded loop the register's old value may have a
             // destructor.
             if capacity < 2 || GUARDED || !elements_follow(code, ip, dst, 2) {
-                store::<GUARDED, _>(&mut slots, dst, array);
+                if matches!(code.get(ip), Some(Instruction::ArraySpread { .. })) {
+                    return None;
+                }
+                store::<GUARDED, _>(&mut slots, dst, crate::arrays::new_array(capacity));
                 return Some(ip);
             }
+            let array = crate::arrays::new_array(capacity);
             store::<false, _>(&mut slots, dst, Value::Null);
             Some(extend(dst, array, (code, constants), slots, ip))
         }
@@ -92,6 +98,57 @@ pub(super) fn array_literal_step<const GUARDED: bool, const FIXED: bool>(
         }
         _ => None,
     }
+}
+
+/// `[...$first, ...$second]`: runs the `ArraySpread`s that follow the
+/// `NewArray` of `target`, up to one that needs more than a copy of an array,
+/// and answers where the loop goes on. `None` has done nothing.
+#[inline(never)]
+pub(super) fn unpack_all<const FIXED: bool>(
+    target: Reg,
+    code: &[Instruction],
+    mut slots: Tail<'_, FIXED>,
+    at: usize,
+) -> Option<usize> {
+    // What the register still holds goes before the arrays are read.
+    if slots.stored(target).is_some_and(|held| !held.is_null()) {
+        return None;
+    }
+    let sources = code
+        .get(at..)?
+        .iter()
+        .map_while(|instruction| match *instruction {
+            Instruction::ArraySpread { array, src } if array == target => match slots.stored(src) {
+                Some(Value::Array(source)) => Some(source),
+                _ => None,
+            },
+            _ => None,
+        });
+    let count = sources.clone().count();
+    if count == 0 {
+        return None;
+    }
+    let array = PhpArray::unpacked(sources)?;
+    store::<false, _>(&mut slots, target, Value::Array(array));
+    Some(at + count)
+}
+
+/// `['id' => 1, ...$source]`: adds the array in register `source` to the one
+/// in register `target`. `false` leaves the instruction to the VM: nothing
+/// is done, or the next key is taken, which it finds and reports again.
+#[inline(never)]
+pub(super) fn unpack<const FIXED: bool>(
+    mut slots: Tail<'_, FIXED>,
+    target: Reg,
+    source: Reg,
+) -> bool {
+    let Some(Value::Array(source)) = slots.stored(source) else {
+        return false;
+    };
+    let source = Rc::clone(source);
+    slots
+        .array_mut(target)
+        .is_some_and(|array| array.separate().unpack(&source).is_ok())
 }
 
 /// Runs the instructions from `at` on that add elements to `held`, an array
