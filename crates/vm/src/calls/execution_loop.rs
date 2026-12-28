@@ -999,15 +999,21 @@ impl<'a> Machine<'a> {
                                         slots.lent(),
                                     ),
                                     Instruction::CallNativeDirect { .. } => {
-                                        super::window_natives::call_in_window::<GUARDED, _>(
-                                            &mut self.natives,
-                                            self.code,
-                                            self.classes,
-                                            facts,
-                                            instruction,
-                                            (!self.count_instructions).then_some(&mut ip),
-                                            &mut slots.lent(),
-                                        )
+                                        // Not `&mut ip`: lending it would keep it in
+                                        // memory, with a write at every instruction.
+                                        let mut next = ip;
+                                        let step =
+                                            super::window_natives::call_in_window::<GUARDED, _>(
+                                                &mut self.natives,
+                                                self.code,
+                                                self.classes,
+                                                facts,
+                                                instruction,
+                                                (!self.count_instructions).then_some(&mut next),
+                                                &mut slots.lent(),
+                                            );
+                                        ip = next;
+                                        step
                                     }
                                     _ => ScalarStep::Fallback,
                                 },
