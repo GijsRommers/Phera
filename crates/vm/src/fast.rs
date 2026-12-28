@@ -793,12 +793,15 @@ pub(crate) fn array_index_step<const GUARDED: bool, const FIXED: bool>(
 ) -> ScalarStep {
     let slots = &mut slots;
     let operand = slots.slot(base);
-    let array = match operand.as_deref() {
-        Some(Some(Value::Array(array))) => array,
-        Some(Some(Value::String(_) | Value::InternedStr(_))) => {
-            return character_step::<GUARDED, _>(destination, base, index, slots);
-        }
-        _ => return ScalarStep::Fallback,
+    let Some(Some(Value::Array(array))) = operand.as_deref() else {
+        // Not rare, but an array must not pay for asking first.
+        std::hint::cold_path();
+        return match operand.as_deref() {
+            Some(Some(Value::String(_) | Value::InternedStr(_))) => {
+                character_step::<GUARDED, _>(destination, base, index, slots)
+            }
+            _ => ScalarStep::Fallback,
+        };
     };
     let element = match slots.slot(index).as_deref() {
         Some(Some(Value::Int(index))) => crate::array_slots::read_integer(array, *index),
