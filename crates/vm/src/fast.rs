@@ -299,11 +299,23 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             };
             store::<GUARDED, _>(slots, dst, value)
         }
-        Instruction::LoadConst { dst, constant } => {
+        // One step for both: only a variable can hold a reference to write
+        // through, and that is for the general handler.
+        Instruction::LoadConst {
+            dst: register,
+            constant,
+        }
+        | Instruction::AssignConst {
+            local: register,
+            constant,
+        } => {
+            if slots.holds_reference(register) {
+                return ScalarStep::Fallback;
+            }
             let Some(value) = literal(constant) else {
                 return ScalarStep::Fallback;
             };
-            store::<GUARDED, _>(slots, dst, value)
+            store::<GUARDED, _>(slots, register, value)
         }
         Instruction::Nop => ScalarStep::Complete,
         Instruction::LoadInt { dst, value } => {

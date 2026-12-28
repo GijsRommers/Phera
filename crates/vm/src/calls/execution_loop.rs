@@ -869,6 +869,9 @@ impl<'a> Machine<'a> {
             // A non-scalar step can reallocate the register stack, but the
             // instruction slice stays valid until we switch functions.
             let mut stream: &'a [Instruction] = &facts.instructions;
+            // The literals of the function's file, looked up as seldom.
+            let code = self.code;
+            let mut constants: &'a [Value] = &code.unit_cache(facts).constants;
             if facts.registers as usize > WINDOW {
                 self.work = work;
                 match self.run_wide::<GUARDED>(Position { ip, ..position }) {
@@ -902,11 +905,7 @@ impl<'a> Machine<'a> {
                             Some(Value::Object(this.clone()))
                         };
                         let literal = |constant: phera_bytecode::ConstId| {
-                            self.code
-                                .unit_cache(facts)
-                                .constants
-                                .get(constant.index())
-                                .cloned()
+                            constants.get(constant.index()).cloned()
                         };
                         // A closure here loads the registry, state, code and
                         // reference holders before *every* opcode dispatch.
@@ -1051,6 +1050,7 @@ impl<'a> Machine<'a> {
                                     }
                                 }
                                 stream = &facts.instructions;
+                                constants = &code.unit_cache(facts).constants;
                                 continue 'frames;
                             }
                         }
@@ -1133,6 +1133,7 @@ impl<'a> Machine<'a> {
                                 }
                             }
                             stream = &facts.instructions;
+                            constants = &code.unit_cache(facts).constants;
                         }
                     }
                     Step::Slow => {
