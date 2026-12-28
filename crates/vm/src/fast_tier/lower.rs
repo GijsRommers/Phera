@@ -572,8 +572,10 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
     }
 }
 
-/// Lower `function_idx` into a [`FastFunction`], returning any `CallDirect`
-/// callees to transitively compile.
+/// Lower `function_idx` into a [`FastFunction`], returning only known direct
+/// and bound named callees for transitive compilation. Methods and constructors
+/// resolve at runtime. The first call can request compilation of the resolved
+/// function via `compile_callee`, even when it lives in the same unit.
 pub(crate) fn lower_function(
     code: &CodeTable,
     function_idx: FunctionIndex,
@@ -677,7 +679,6 @@ fn lower_body(
     let mut f64_consts: Vec<f64> = Vec::new();
     let mut direct_callees: Vec<FunctionIndex> = Vec::new();
     let mut patch_jumps: Vec<(usize, usize, JumpPatch)> = Vec::new();
-    let mut has_oop_calls = false;
     let mut new_depth: usize = 0;
     let mut argument_registers: Vec<u8> = function
         .site_arguments
@@ -1439,7 +1440,6 @@ fn lower_body(
                     && site.index() <= i32::MAX as usize
                     && !is_target[i + 1..site_def.after.index()].iter().any(|&t| t)
                 {
-                    has_oop_calls = true;
                     let after = site_def.after.index();
                     let (final_dst, fused_assign, next_i) =
                         if let Some(&I::AssignTake { local, src }) = instructions.get(after)
@@ -1490,7 +1490,6 @@ fn lower_body(
                     && !is_target[i + 1..end].iter().any(|&t| t)
                 {
                     let callee = called_value(inst).map(|callee| callee.0 as u8);
-                    has_oop_calls |= callee.is_none() && end == i + 2;
                     open_static = Some(OpenStaticCall {
                         callee,
                         copy: 0,
@@ -1654,7 +1653,6 @@ fn lower_body(
                 if let Some(I::Call { dst, .. }) = next
                     && class.index() <= i32::MAX as usize
                 {
-                    has_oop_calls = true;
                     let (final_dst, fused_assign, next_i) =
                         if let Some(&I::AssignTake { local, src }) = instructions.get(i + 2)
                             && !is_target[i + 2]
@@ -1680,7 +1678,6 @@ fn lower_body(
                 if let Some(end) = match_new_span(function, instructions, i, len)
                     && !is_target[i + 1..end].iter().any(|&t| t)
                 {
-                    has_oop_calls = true;
                     new_depth += 1;
                     ops.push(FastOp::new(Op::BeginNew, 0, 0, 0, class.0 as i32));
                     bc_ip.push(i as u32);
@@ -1872,29 +1869,6 @@ fn lower_body(
             }
         }
         i += 1;
-    }
-
-    if has_oop_calls {
-        // Pre-compile same-unit plain methods/constructors (capped at 64 so
-        // large files stay lazy) to eliminate cold first-call deopts.
-        let mut added = 0usize;
-        for (idx, func) in unit.functions.iter().enumerate() {
-            if added >= 64 {
-                break;
-            }
-            let callee_idx = FunctionIndex(facts.unit_first.0 + 1 + idx as u32);
-            if callee_idx != self_idx
-                && (func.registers as usize) <= MAX_FAST_REGS
-                && !func.instructions.is_empty()
-                && func.handlers.is_empty()
-                && !func.is_generator
-                && !func.returns_reference
-                && !direct_callees.contains(&callee_idx)
-            {
-                direct_callees.push(callee_idx);
-                added += 1;
-            }
-        }
     }
 
     // Patch all branch targets from bytecode IPs to FastOp indices.
@@ -4501,6 +4475,114 @@ echo run('function', 100000), ':', run('noop', 100000), ':', run('property', 100
         assert_eq!(status, 0);
         let out = String::from_utf8_lossy(&vm.output);
         assert_eq!(out, "4999950000:4999950000:100000\n");
+    }
+
+    async fn boot_snapshot(src: &str) -> Box<crate::Snapshot> {
+        let unit = Arc::new(phera_compiler::compile(src, "calls.php").unwrap());
+        let mut boot = crate::Vm::new(Arc::new(phera_extension_api::Registry::new()));
+        let crate::BootOutcome::Snapshot(snapshot) = boot.boot(unit).await else {
+            panic!("expected snapshot");
+        };
+        snapshot
+    }
+
+    /// Lower the loop in run() and inspect which functions it has pulled in.
+    fn compiled_for_run(vm: &crate::Vm) -> Vec<Arc<FastFunction>> {
+        use crate::fast_tier::FastEntry;
+
+        let run = vm.code.names.get(b"run").unwrap();
+        vm.code
+            .ensure_fast(run)
+            .unwrap()
+            .iter()
+            .filter_map(|entry| match entry {
+                FastEntry::Compiled(fast) => Some(Arc::clone(fast)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn snapshot_compiles_only_resolved_methods_and_reuses_their_code() {
+        let src = r#"<?php
+            class First {
+                public int $calls = 0;
+                function step($x) { $this->calls++; return $x + $this->calls; }
+            }
+            class Second {
+                public int $calls = 0;
+                function step($x) { $this->calls++; return $x - $this->calls; }
+            }
+            function unrelated() { return 7; }
+            function run($obj) {
+                $sum = 0;
+                for ($i = 0; $i < 200; $i++) $sum += $obj->step($i);
+                return $sum;
+            }
+            $a = new First;
+            $b = new Second;
+            Phera\snapshot();
+            echo run($GLOBALS['second'] ? $b : $a), ':', $a->calls, ':', $b->calls;
+        "#;
+        let snapshot = boot_snapshot(src).await;
+        let mut previous = Vec::new();
+        for (second, expected, count) in [
+            (false, "40000:200:0", 2),
+            (true, "-200:0:200", 3),
+            (false, "40000:200:0", 3),
+        ] {
+            let mut vm = snapshot.fork().unwrap();
+            let before = compiled_for_run(&vm);
+            if previous.is_empty() {
+                assert_eq!(before.len(), 1, "only the caller is known");
+                assert!(before[0].ops.iter().any(|op| op.op == Op::CallMethod));
+            } else {
+                assert_eq!(before.len(), previous.len());
+                for (old, new) in previous.iter().zip(&before) {
+                    assert!(Arc::ptr_eq(old, new));
+                }
+            }
+            vm.set_global("second", phera_value::Value::Bool(second));
+            assert_eq!(vm.resume().await, 0);
+            assert_eq!(vm.output, expected.as_bytes());
+            previous = compiled_for_run(&vm);
+            assert_eq!(previous.len(), count);
+            vm.recycle();
+        }
+    }
+
+    #[tokio::test]
+    async fn first_constructor_call_preserves_evaluated_arguments_across_forks() {
+        let src = r#"<?php
+            class Item {
+                public int $value;
+                function __construct($x) { $this->value = $x + 1; }
+            }
+            function run() {
+                $n = 0;
+                $sum = 0;
+                for ($i = 0; $i < 200; $i++) {
+                    $item = new Item($n++);
+                    $sum += $item->value;
+                }
+                echo $n, ':', $sum;
+            }
+            Phera\snapshot();
+            run();
+        "#;
+        let snapshot = boot_snapshot(src).await;
+        for count in [1, 2] {
+            let mut vm = snapshot.fork().unwrap();
+            let before = compiled_for_run(&vm);
+            assert_eq!(before.len(), count);
+            if count == 1 {
+                assert!(before[0].ops.iter().any(|op| op.op == Op::BeginNew));
+            }
+            assert_eq!(vm.resume().await, 0);
+            assert_eq!(vm.output, b"200:20100");
+            assert_eq!(compiled_for_run(&vm).len(), 2);
+            vm.recycle();
+        }
     }
 
     #[tokio::test]
