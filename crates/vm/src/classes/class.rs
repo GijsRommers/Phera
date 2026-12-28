@@ -554,11 +554,19 @@ pub(crate) struct PromotedField {
 }
 
 impl PromotedField {
-    pub(crate) const PARAM_UNTYPED: u8 = 1 << 0;
-    pub(crate) const PROP_UNTYPED: u8 = 1 << 1;
+    /// Both declarations are absent. Even a resource, which has no type
+    /// mask bit, passes.
+    pub(crate) const UNTYPED: u8 = 1 << 0;
+    /// An integer reaches this slot as a float, widened at either boundary.
+    pub(crate) const WIDEN_INT: u8 = 1 << 1;
     /// The parameter and the property are declared with the same class type:
     /// an object that the property takes is one that the parameter takes.
     pub(crate) const CLASS_TYPED: u8 = 1 << 2;
+
+    /// Built-in types that pass both declarations unchanged.
+    pub(crate) fn direct_mask(self) -> phera_bytecode::TypeMask {
+        phera_bytecode::TypeMask(self.param_mask.0 & self.prop_mask.0)
+    }
 }
 
 /// The value of a parameter that a call leaves out.
@@ -737,7 +745,6 @@ fn detect_promoted_ctor(
             flags |= PromotedField::CLASS_TYPED;
         }
         let param_mask = if !facts.is_typed(p) {
-            flags |= PromotedField::PARAM_UNTYPED;
             TypeMask::MIXED
         } else {
             let mask = code
@@ -753,11 +760,22 @@ fn detect_promoted_ctor(
             mask
         };
         let prop_mask = if packed.is_untyped() {
-            flags |= PromotedField::PROP_UNTYPED;
             TypeMask::MIXED
         } else {
             packed.type_mask()
         };
+        if !facts.is_typed(p) && packed.is_untyped() {
+            flags |= PromotedField::UNTYPED;
+        }
+        // An int stays an int wherever possible, including int|float.
+        // Otherwise it must pass the parameter as int or float and the
+        // property as float. Any other coercion needs the actual call.
+        if param_mask.intersects(TypeMask::INT.union(TypeMask::FLOAT))
+            && prop_mask.intersects(TypeMask::FLOAT)
+            && !(param_mask.intersects(TypeMask::INT) && prop_mask.intersects(TypeMask::INT))
+        {
+            flags |= PromotedField::WIDEN_INT;
+        }
         fields.push(PromotedField {
             slot: packed.slot() as u16,
             param: p as u8,

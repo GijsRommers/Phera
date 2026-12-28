@@ -21,7 +21,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{Instruction, Reg, TypeMask};
+use phera_bytecode::{Instruction, Reg};
 use phera_value::{Properties, Value};
 use smallvec::SmallVec;
 
@@ -35,11 +35,10 @@ impl PromotedField {
     /// and the property take it without a conversion that PHP code can see.
     #[inline]
     fn accept(self, value: Value, class: &Class, classes: &ClassTable) -> Option<Value> {
-        let takes = |untyped: u8, mask: TypeMask, value: &Value| {
-            self.flags & untyped != 0 || mask.intersects(crate::types::own_type(value))
-        };
-        if takes(Self::PARAM_UNTYPED, self.param_mask, &value)
-            && takes(Self::PROP_UNTYPED, self.prop_mask, &value)
+        if self.flags & Self::UNTYPED != 0
+            || self
+                .direct_mask()
+                .intersects(crate::types::own_type(&value))
         {
             return Some(value);
         }
@@ -52,14 +51,8 @@ impl PromotedField {
                     .then_some(value)
             }
             // An integer for a `float` parameter or property.
-            Value::Int(integer) => {
-                let float = Value::Float(integer as f64);
-                let widens = |untyped: u8, mask: TypeMask| {
-                    self.flags & untyped != 0 || mask.intersects(TypeMask::FLOAT)
-                };
-                (widens(Self::PARAM_UNTYPED, self.param_mask)
-                    && widens(Self::PROP_UNTYPED, self.prop_mask))
-                .then_some(float)
+            Value::Int(integer) if self.flags & Self::WIDEN_INT != 0 => {
+                Some(Value::Float(integer as f64))
             }
             _ => None,
         }

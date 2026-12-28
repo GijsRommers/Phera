@@ -1929,13 +1929,13 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     dst: usize,
     max_fast_frames: usize,
 ) -> NewResult<'a> {
-    let Some(&(mut pending)) = fast_stack.scratch.pending_news.last() else {
-        return NewResult::Bail;
-    };
     let (base, cur_local_count) = (caller.base, caller_fast.local_count);
     if dst_is_kept(fast_stack, base, dst, cur_local_count) {
         return NewResult::Bail;
     }
+    let Some((pending, outer)) = fast_stack.scratch.pending_news.split_last_mut() else {
+        return NewResult::Bail;
+    };
     let class_idx = pending.class;
     let count = pending.arg_count as usize;
     let class = classes.class(class_idx);
@@ -1974,7 +1974,9 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         && fast_stack.frames.len() < max_fast_frames
     {
         if count < promoted.param_count as usize {
-            pass_defaults(&mut pending, promoted, count);
+            // Only fill the unused tail. A bailout materializes exactly
+            // arg_count original arguments, never these default values.
+            pass_defaults(pending, promoted, count);
         }
         let values = PromotedValues {
             heap: &fast_stack.heap,
@@ -1989,13 +1991,8 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         let covers_inline = promoted.covers_inline;
         if covers_inline > 0 {
             let mut slots = [const { None }; 4];
-            if populate_promoted_inline(&mut slots, promoted, &pending, values) {
-                fast_stack.scratch.pending_news.pop();
-                for j in 0..count {
-                    if pending.arg_tags[j] == TAG_HEAP {
-                        fast_stack.free_heap_slot_recycling(pending.arg_bits[j] as u32, classes);
-                    }
-                }
+            if populate_promoted_inline(&mut slots, promoted, pending, values) {
+                release_new_arguments(fast_stack, classes);
                 let object = if let Some(recycled) = classes.try_take_recycled(class_idx) {
                     let ok = recycled.init_recycled_inline(covers_inline, slots);
                     debug_assert!(ok);
@@ -2020,14 +2017,9 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
                 return NewResult::Bail;
             }
         } else if let Some(mut properties) = class.property_template.clone()
-            && populate_promoted_properties(&mut properties, promoted, &pending, values)
+            && populate_promoted_properties(&mut properties, promoted, pending, values)
         {
-            fast_stack.scratch.pending_news.pop();
-            for j in 0..count {
-                if pending.arg_tags[j] == TAG_HEAP {
-                    fast_stack.free_heap_slot_recycling(pending.arg_bits[j] as u32, classes);
-                }
-            }
+            release_new_arguments(fast_stack, classes);
             let class = Rc::clone(classes.class(class_idx));
             let object = classes.allocate_with_properties(class, properties);
             if write_heap_fast(
@@ -2048,7 +2040,7 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     // General Tier-2 constructor frame entry (only when no outer PendingNew is
     // still open on `scratch.pending_news`, so deopt never attaches an outer
     // `PreparedCall` to the inner constructor frame).
-    if fast_stack.scratch.pending_news.len() != 1 {
+    if !outer.is_empty() {
         return NewResult::Bail;
     }
     let ctor_fn = {
@@ -2094,12 +2086,7 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         *arg = passed;
         has_heap |= passed.0 == TAG_HEAP;
     }
-    fast_stack.scratch.pending_news.pop();
-    for j in 0..count {
-        if pending.arg_tags[j] == TAG_HEAP {
-            fast_stack.free_heap_slot_recycling(pending.arg_bits[j] as u32, classes);
-        }
-    }
+    release_new_arguments(fast_stack, classes);
     let Some(object) = allocate_plain_template(classes, class_idx) else {
         return NewResult::Bail;
     };
@@ -2122,6 +2109,40 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         callee,
         has_heap,
         this_slot: obj_slot,
+    }
+}
+
+/// Consume the pending call only after all of its arguments passed.
+#[inline]
+fn release_new_arguments<const DUE: bool>(stack: &mut FastStack<DUE>, classes: &mut ClassTable) {
+    // Unused entries are uninitialized or literal defaults. Look at the
+    // four tags together before loading any heap indices.
+    if stack
+        .scratch
+        .pending_news
+        .last()
+        .is_some_and(|call| call.arg_tags.contains(&TAG_HEAP))
+    {
+        release_new_heap_arguments(stack, classes);
+    } else {
+        stack.scratch.pending_news.pop();
+    }
+}
+
+#[inline(never)]
+fn release_new_heap_arguments<const DUE: bool>(
+    stack: &mut FastStack<DUE>,
+    classes: &mut ClassTable,
+) {
+    let pending = stack
+        .scratch
+        .pending_news
+        .pop()
+        .expect("pending constructor");
+    for j in 0..usize::from(pending.arg_count) {
+        if pending.arg_tags[j] == TAG_HEAP {
+            stack.free_heap_slot_recycling(pending.arg_bits[j] as u32, classes);
+        }
     }
 }
 
@@ -2169,66 +2190,34 @@ fn convert_promoted_field(
     let p = field.param as usize;
     let tag = pending.arg_tags[p];
     let bit = pending.arg_bits[p];
-    let mut val = match tag {
-        TAG_INT => {
-            let i = bit as i64;
-            if (field.flags & PromotedField::PARAM_UNTYPED) != 0
-                || field.param_mask.intersects(TypeMask::INT)
-            {
-                Value::Int(i)
-            } else if field.param_mask.intersects(TypeMask::FLOAT) {
-                Value::Float(i as f64)
-            } else {
-                return None;
-            }
+    let mask = field.direct_mask();
+    match tag {
+        TAG_INT if mask.intersects(TypeMask::INT) => Some(Value::Int(bit as i64)),
+        TAG_INT if field.flags & PromotedField::WIDEN_INT != 0 => {
+            Some(Value::Float(bit as i64 as f64))
         }
-        TAG_FLOAT => {
-            if (field.flags & PromotedField::PARAM_UNTYPED) != 0
-                || field.param_mask.intersects(TypeMask::FLOAT)
-            {
-                Value::Float(f64::from_bits(bit))
-            } else {
-                return None;
-            }
-        }
+        TAG_FLOAT if mask.intersects(TypeMask::FLOAT) => Some(Value::Float(f64::from_bits(bit))),
         TAG_BOOL => {
             let b = bit != 0;
             let own = if b { TypeMask::TRUE } else { TypeMask::FALSE };
-            if (field.flags & PromotedField::PARAM_UNTYPED) != 0 || field.param_mask.intersects(own)
-            {
-                Value::Bool(b)
-            } else {
-                return None;
-            }
+            mask.intersects(own).then_some(Value::Bool(b))
         }
-        TAG_NULL => {
-            if (field.flags & PromotedField::PARAM_UNTYPED) != 0
-                || field.param_mask.intersects(TypeMask::NULL)
-            {
-                Value::Null
+        TAG_NULL if mask.intersects(TypeMask::NULL) => Some(Value::Null),
+        TAG_CONST | TAG_HEAP => {
+            let v = if tag == TAG_CONST {
+                let consts = if p < values.sent.0 {
+                    values.sent.1
+                } else {
+                    values.left_out
+                };
+                consts.get(bit as usize)?
             } else {
-                return None;
-            }
-        }
-        TAG_CONST => {
-            let consts = match p < values.sent.0 {
-                true => values.sent.1,
-                false => values.left_out,
+                heap.get(bit as usize)?.as_ref()?
             };
-            let v = consts.get(bit as usize)?;
-            if (field.flags & PromotedField::PARAM_UNTYPED) == 0
-                && !field.param_mask.intersects(crate::types::own_type(v))
-            {
-                return None;
-            }
-            v.clone()
-        }
-        TAG_HEAP => {
-            let v = heap.get(bit as usize)?.as_ref()?;
             if v.is_reference() {
                 return None;
             }
-            if (field.flags & PromotedField::CLASS_TYPED) != 0
+            if field.flags & PromotedField::CLASS_TYPED != 0
                 && let Value::Object(object) = v
             {
                 let class = object.class.as_any().downcast_ref::<Class>()?;
@@ -2237,28 +2226,17 @@ fn convert_promoted_field(
                     .allows_object_class(field.slot as usize, class, values.classes)
                     .then(|| crate::fast::duplicate(v));
             }
-            if (field.flags & PromotedField::PARAM_UNTYPED) == 0
-                && !field.param_mask.intersects(crate::types::own_type(v))
+            if let Value::Int(i) = v
+                && field.flags & PromotedField::WIDEN_INT != 0
             {
-                return None;
+                return Some(Value::Float(*i as f64));
             }
-            crate::fast::duplicate(v)
+            (field.flags & PromotedField::UNTYPED != 0
+                || mask.intersects(crate::types::own_type(v)))
+            .then(|| crate::fast::duplicate(v))
         }
-        _ => return None,
-    };
-    if (field.flags & PromotedField::PROP_UNTYPED) == 0 {
-        let own = crate::types::own_type(&val);
-        if !field.prop_mask.intersects(own) {
-            if let Value::Int(i) = val
-                && field.prop_mask.intersects(TypeMask::FLOAT)
-            {
-                val = Value::Float(i as f64);
-            } else {
-                return None;
-            }
-        }
+        _ => None,
     }
-    Some(val)
 }
 
 #[inline(always)]
