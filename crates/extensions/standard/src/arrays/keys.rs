@@ -51,7 +51,7 @@ fn array_values(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
 }
 
 pub fn values(array: &PhpArray) -> PhpArray {
-    PhpArray::from_values(array.values().cloned(), array.len())
+    PhpArray::from_values(array.copied_values(), array.len())
 }
 
 /// `array_keys(array $array, mixed $filter_value, bool $strict = false):
@@ -148,8 +148,10 @@ const ARRAY_FIRST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_first(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let first = required_array(arguments, 0).first();
-    Ok(first.map_or(Value::Null, |(_, value)| value.clone()))
+    match required_array(arguments, 0).first() {
+        Some((_, value)) => Ok(value.try_deref()?.clone()),
+        None => Ok(Value::Null),
+    }
 }
 
 /// `array_last(array $array): mixed`, new in PHP 8.5; null for `[]`.
@@ -160,8 +162,10 @@ const ARRAY_LAST: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_last(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
-    let last = required_array(arguments, 0).last();
-    Ok(last.map_or(Value::Null, |(_, value)| value.clone()))
+    match required_array(arguments, 0).last() {
+        Some((_, value)) => Ok(value.try_deref()?.clone()),
+        None => Ok(Value::Null),
+    }
 }
 
 /// `array_is_list(array $array): bool`, whether the keys are 0, 1, 2… in
@@ -265,7 +269,8 @@ fn array_change_key_case(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -
     // CASE_LOWER is 0; PHP takes every other number as CASE_UPPER.
     let upper = args::int(arguments, 1).is_some_and(|case| case != 0);
     let mut result = PhpArray::new();
-    for (key, value) in required_array(arguments, 0).iter() {
+    let array = required_array(arguments, 0);
+    for (key, value) in array.iter() {
         let key = match key {
             ArrayKey::Interned(name) if upper => {
                 ArrayKey::String(PhpString::from(name.as_bytes().to_ascii_uppercase()))
@@ -279,9 +284,9 @@ fn array_change_key_case(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -
             ArrayKey::String(name) => {
                 ArrayKey::String(PhpString::from(name.as_bytes().to_ascii_lowercase()))
             }
-            ArrayKey::Int(_) => key.clone(),
+            ArrayKey::Int(_) => key,
         };
-        result.insert(key, value.clone());
+        result.insert(key, array.copy_element(value));
     }
     Ok(Value::from(result))
 }

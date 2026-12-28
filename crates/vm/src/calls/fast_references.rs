@@ -23,10 +23,9 @@ use phera_value::Shared;
 use std::cell::RefCell;
 
 use phera_bytecode::{BuiltinUnary, Instruction, IterId, PathBase, PathId, Reg, Target};
-use phera_value::{LiveWalk, Value};
+use phera_value::{LiveRound, LiveWalk, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::fast_places::as_reference;
 use crate::calls::frame::{Frame, IteratorState, Walked};
 use crate::fast::{ScalarStep, duplicate, scalar_step};
 use crate::fast_values::value_step_on_window;
@@ -312,6 +311,7 @@ impl Machine<'_> {
         position: Position,
         (iterator, subject): (IterId, Reg),
         path: PathId,
+        copied: bool,
     ) -> Step {
         let Some(path) = self
             .code
@@ -346,12 +346,13 @@ impl Machine<'_> {
         }
         self.registers
             .put(position.frame.base() + subject.index(), reference);
+        let walk = LiveWalk::start();
+        if copied {
+            walk.copied();
+        }
         self.stack.current_iterators_mut().insert(
             iterator.0,
-            IteratorState::over(Walked::Reference {
-                subject,
-                walk: LiveWalk::start(),
-            }),
+            IteratorState::over(Walked::Reference { subject, walk }),
         );
         Step::Switched(position.ip)
     }
@@ -384,7 +385,7 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let subject = base + subject.index();
-        let entry = {
+        let round = {
             let Some(Some(Value::Reference(cell))) = self.registers.stored_at(subject) else {
                 return Step::Slow;
             };
@@ -394,26 +395,17 @@ impl Machine<'_> {
             let Value::Array(array) = &mut *held else {
                 return Step::Slow;
             };
-            let array = Shared::make_mut(array);
-            let next = walk.position_in(array);
-            match array.live_from(next) {
-                Some(position) => {
-                    walk.go_to(position + 1);
-                    array
-                        .entry_at_mut(position)
-                        .map(|(key, element)| (key, as_reference(element)))
-                }
-                None => {
-                    if let Walked::Reference { walk, .. } =
-                        std::mem::replace(&mut state.walked, Walked::Nothing)
-                    {
-                        walk.leave(array);
-                    }
-                    None
-                }
-            }
+            walk.next_element(array)
         };
-        let Some((element_key, element)) = entry else {
+        let round = match round {
+            LiveRound::Shared => match self.next_in_copy(position, (iterator, subject), value) {
+                Some(round) => round,
+                None => return Step::Slow,
+            },
+            round => round,
+        };
+        let LiveRound::Element(element_key, element) = round else {
+            self.leave_reference_iteration(iterator, subject);
             self.release_register(subject);
             return Step::Done(end.index());
         };
@@ -426,6 +418,63 @@ impl Machine<'_> {
         }
         self.registers.put(base + value.index(), element);
         Step::Done(position.ip)
+    }
+
+    /// The round of a loop whose array got other owners before all of its
+    /// elements were references: the loop goes on in a copy. The variable
+    /// lets go of the last element first, as it does in this round anyway.
+    /// Its reference would else tie that element of both arrays together.
+    #[cold]
+    #[inline(never)]
+    fn next_in_copy(
+        &mut self,
+        position: Position,
+        (iterator, subject): (IterId, usize),
+        value: Reg,
+    ) -> Option<LiveRound> {
+        let locals = self.code.function(position.frame.function).locals.len();
+        if let Some(slot) = self.reference_target(position, value, locals)
+            && let Some(Some(Value::Reference(cell))) = self.registers.stored_at(slot)
+            && Shared::strong_count(cell) == 2
+            && Shared::weak_count(cell) == 0
+        {
+            self.release_register(slot);
+        }
+        let state = self
+            .stack
+            .current_iterators_present()?
+            .get_mut(iterator.0)?;
+        let Walked::Reference { walk, .. } = &state.walked else {
+            return None;
+        };
+        let Some(Value::Reference(cell)) = self.registers.stored_at(subject)? else {
+            return None;
+        };
+        match &mut *cell.try_borrow_mut().ok()? {
+            Value::Array(array) => Some(walk.next_in_copy(array)),
+            _ => None,
+        }
+    }
+
+    /// After the last element. The array stays as it is: one with other
+    /// owners is not separated for a loop that has ended.
+    fn leave_reference_iteration(&mut self, iterator: IterId, subject: usize) {
+        let Some(state) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|iterators| iterators.get_mut(iterator.0))
+        else {
+            return;
+        };
+        if let Walked::Reference { walk, .. } =
+            std::mem::replace(&mut state.walked, Walked::Nothing)
+            && let Some(Some(Value::Reference(cell))) = self.registers.stored_at(subject)
+            && let Ok(mut held) = cell.try_borrow_mut()
+            && let Value::Array(array) = &mut *held
+            && let Some(array) = Shared::get_mut(array)
+        {
+            walk.leave(array);
+        }
     }
 
     /// A plain `foreach ($items as &$value)` immediately binds the
@@ -482,15 +531,21 @@ impl Machine<'_> {
         let Some(iterators) = self.stack.current_iterators_present() else {
             return Step::Slow;
         };
-        let Some(&mut IteratorState {
-            walked: Walked::Reference { subject, .. },
-            ..
-        }) = iterators.get_mut(iterator.0)
-        else {
+        let Some(state) = iterators.get_mut(iterator.0) else {
             return Step::Slow;
         };
+        let Walked::Reference { subject, .. } = state.walked else {
+            return Step::Slow;
+        };
+        let walked = std::mem::replace(&mut state.walked, Walked::Nothing);
         iterators.remove(&iterator.0);
-        self.release_register(position.frame.base() + subject.index());
+        let subject = position.frame.base() + subject.index();
+        if let Walked::Reference { walk, .. } = walked
+            && let Some(Some(array)) = self.registers.stored_at(subject)
+        {
+            crate::iteration::end_walk(walk, array);
+        }
+        self.release_register(subject);
         self.stack.settle_iterators();
         if let Some(frame) = self.stack.current_mut() {
             frame.set_ip(position.ip);

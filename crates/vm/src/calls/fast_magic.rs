@@ -844,8 +844,12 @@ impl Machine<'_> {
                 return Err(());
             };
             match array.get(name) {
-                // A shared array is not copied to take nothing from it.
-                None => Ok(None),
+                // A shared array is not copied to take nothing from it,
+                // unless PHP code can tell.
+                None => {
+                    phera_value::PhpArray::separate_for_nothing(array);
+                    Ok(None)
+                }
                 Some(
                     Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_),
                 ) if due => Err(()),

@@ -104,6 +104,9 @@ impl Compiler<'_> {
                     },
                     *line,
                 );
+                // PHP frees the reference with the assignment. A handle left
+                // here would make a copy of the array share the element.
+                self.emit(Instruction::Clear { register: dst }, *line);
             } else {
                 if matches!(item.value.kind, ast::ExpressionKind::Variable(_)) {
                     *line = self.lines.line(item.value.span.start);

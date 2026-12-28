@@ -134,6 +134,7 @@ impl Vm {
         self.release_shutdown_callbacks();
         self.call_stack.clear();
         self.registers.truncate(0);
+        phera_value::forget_dead_references();
     }
 
     /// A fatal error: PHP marks every object alive as destructed, and those

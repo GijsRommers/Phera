@@ -417,6 +417,68 @@ fn restore(current: &mut Value, parents: &mut InlineStack<Parent>) {
     }
 }
 
+/// Separates the arrays that an `unset` or a write walked through, by the
+/// `keys` it has got to, when it ends there: the next level is not there, or
+/// refuses its key. PHP separates each array as it gets to it.
+///
+/// ```php
+/// $copy = $list;
+/// unset($list['no such key']['name']);   // $list is no longer the array of $copy
+/// ```
+///
+/// The caller must not hold the values on the way: they would count as
+/// other owners.
+pub(crate) fn separate_walked<'k>(root: &mut Value, mut keys: impl Iterator<Item = &'k PathKey>) {
+    let mut next = separate_arrays(root, &mut keys);
+    // Only one cell or object is lent at a time: the next can be the same.
+    while let Some(owner) = next {
+        next = match &owner {
+            Value::Reference(cell) => match cell.try_borrow_mut() {
+                Ok(mut value) => separate_arrays(&mut value, &mut keys),
+                Err(_) => return,
+            },
+            Value::Object(object) => {
+                let Some(PathKey::Property(key)) = keys.next() else {
+                    return;
+                };
+                object
+                    .update(|properties| separate_arrays(properties.get_mut(key)?, &mut keys))
+                    .flatten()
+            }
+            _ => return,
+        };
+    }
+}
+
+/// [`separate_walked`] through arrays, up to the first reference or object.
+fn separate_arrays<'k>(
+    mut slot: &mut Value,
+    keys: &mut impl Iterator<Item = &'k PathKey>,
+) -> Option<Value> {
+    loop {
+        let array = match slot {
+            Value::Reference(_) | Value::Object(_) => return Some(slot.clone()),
+            Value::Array(array) => array,
+            _ => return None,
+        };
+        let key = match keys.next() {
+            Some(PathKey::Index(Some(key))) => Some(key),
+            _ => None,
+        };
+        let further = key.filter(|key| {
+            matches!(
+                array.get(key),
+                Some(Value::Array(_) | Value::Reference(_) | Value::Object(_))
+            )
+        });
+        let Some(key) = further else {
+            PhpArray::separate_for_nothing(array);
+            return None;
+        };
+        slot = PhpArray::separate(array).get_mut(key)?;
+    }
+}
+
 /// Property steps must never be confused with array offsets on scalar values.
 #[derive(Clone)]
 pub(crate) enum PathKey {

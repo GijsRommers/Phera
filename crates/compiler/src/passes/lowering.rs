@@ -575,6 +575,8 @@ impl Tables<'_> {
                         iter: IterId(id.0),
                         path: path(self, function, place),
                         end: Target(0),
+                        // See `walked_copies`.
+                        copied: false,
                     }
                 } else {
                     Instruction::IterStart {

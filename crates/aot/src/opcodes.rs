@@ -442,9 +442,9 @@ opcode_table! {
         encode => |w| { w.a = iter.0; w.b = src.0; w.d = end.0; },
         decode(w) => Ok(Instruction::IterStart { iter: IterId(w.a), src: Reg(w.b), end: Target(w.d) }),
     },
-    68 => IterStartReference { subject, iter, path, end } : "subject:R,iter:It,path:P,end:T" {
-        encode => |w| { w.a = subject.0; w.b = iter.0; w.d = path.0; w.e = end.0; },
-        decode(w) => Ok(Instruction::IterStartReference { subject: Reg(w.a), iter: IterId(w.b), path: PathId(w.d), end: Target(w.e) }),
+    68 => IterStartReference { subject, iter, path, end, copied } : "subject:R,iter:It,path:P,end:T,copied:B" {
+        encode => |w| { w.x = u8::from(copied); w.a = subject.0; w.b = iter.0; w.d = path.0; w.e = end.0; },
+        decode(w) => Ok(Instruction::IterStartReference { subject: Reg(w.a), iter: IterId(w.b), path: PathId(w.d), end: Target(w.e), copied: decode_bool(w.x, "IterStartReference::copied")? }),
     },
     69 => IterNext { iter, value, end } : "iter:It,value:R,end:T" {
         encode => |w| { w.a = iter.0; w.b = value.0; w.d = end.0; },

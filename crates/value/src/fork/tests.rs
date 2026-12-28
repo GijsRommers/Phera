@@ -350,3 +350,34 @@ fn a_loop_by_reference_goes_on_in_the_copy() {
     }
     assert_eq!(round(&walk, &mut array), Some(ArrayKey::Int(8)));
 }
+
+/// The elements that the loop still has to come to are references for every
+/// owner of the array, also in the fork, and still plain to PHP code.
+#[test]
+fn a_loop_over_a_shared_array_goes_on_in_the_copy() {
+    let ids = ObjectIds::new();
+    let mut array: Shared<PhpArray> =
+        Shared::new((0..3).map(|n| (ArrayKey::Int(n), Value::Int(n))).collect());
+    let walk = crate::LiveWalk::start();
+    walk.copied();
+    assert!(matches!(
+        walk.next_element(&mut array),
+        crate::LiveRound::Element(..)
+    ));
+    let owner = array.clone();
+    let mut fork = Fork::new(&ids, &Natives);
+    let (mut copy, other) = (fork.array(&array), fork.array(&owner));
+    let copied_walk = fork.live_walk(&walk);
+    fork.finish().unwrap();
+    assert!(Shared::ptr_eq(&copy, &other));
+    let raw = |at| PhpArray::raw_element(other.value_at(at).unwrap()).is_reference();
+    assert!(!raw(1));
+    let crate::LiveRound::Element(_, Value::Reference(cell)) = copied_walk.next_element(&mut copy)
+    else {
+        panic!()
+    };
+    *cell.borrow_mut() = Value::Int(42);
+    assert_eq!(*other.value_at(1).unwrap().deref(), Value::Int(42));
+    assert_eq!(*array.value_at(1).unwrap().deref(), Value::Int(1));
+    assert!(raw(1) && !raw(2));
+}

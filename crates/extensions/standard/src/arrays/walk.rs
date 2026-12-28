@@ -33,7 +33,7 @@ const ARRAY_WALK: FunctionEntry = FunctionEntry::asynchronous(
     "array_walk",
     &[
         // array|object, which a parameter list cannot declare; walk() checks it.
-        Param::new("array", ParamType::Mixed).by_ref(),
+        Param::new("array", ParamType::Mixed).by_ref().separated(),
         Param::new("callback", ParamType::Callable),
         Param::new("arg", ParamType::Mixed).optional(),
     ],
@@ -54,7 +54,7 @@ fn array_walk(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'
 const ARRAY_WALK_RECURSIVE: FunctionEntry = FunctionEntry::asynchronous(
     "array_walk_recursive",
     &[
-        Param::new("array", ParamType::Mixed).by_ref(),
+        Param::new("array", ParamType::Mixed).by_ref().separated(),
         Param::new("callback", ParamType::Callable),
         Param::new("arg", ParamType::Mixed).optional(),
     ],

@@ -33,12 +33,32 @@
 //!
 //! In any other array the variable gets, the loop starts at that array's
 //! internal pointer.
+//!
+//! PHP makes each element a reference when the loop gets to it, also in an
+//! array that has other owners by then: they all see what the loop writes.
+//!
+//! ```php
+//! $list = [1, 2, 3];
+//! foreach ($list as &$entry) {
+//!     $copy ??= $list;                  // shares the array with $list
+//!     $entry *= 10;                     // $copy is [10, 20, 30] too
+//! }
+//! ```
+//!
+//! A shared [`PhpArray`] does not change here. The compiler finds the loops
+//! whose body can copy the array, and [`LiveWalk::copied`] makes the elements
+//! such a loop still has to visit references before its body runs. PHP code
+//! may not notice: to it, an element is a reference only once the loop got
+//! there. `ahead.rs` lists those it did not get to. Every other loop makes a
+//! reference of the element it is at and of no other.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::PhpArray;
+use super::ahead::{end_ahead, make_ahead, reference_taken};
 use super::storage::Storage;
+use super::{ArrayKey, PhpArray};
+use crate::{Shared, Value};
 
 thread_local! {
     /// Every loop by reference that runs in this thread, oldest first.
@@ -133,6 +153,7 @@ impl Mark {
             for walk in running {
                 if walk.stands_in.get() == mark {
                     walk.next.set(moved(walk.next.get()));
+                    walk.prepared.set(false);
                 }
                 for (copy, next) in walk.copies.borrow_mut().iter_mut() {
                     if *copy == mark {
@@ -149,6 +170,20 @@ fn with_running<R>(read: impl FnOnce(&[Rc<Walk>]) -> R) -> Option<R> {
     RUNNING.try_with(|running| read(&running.borrow())).ok()
 }
 
+/// Makes the values in `slots` references. When all but the last ones are,
+/// `some_are` says so.
+fn make_references<'a>(
+    slots: impl DoubleEndedIterator<Item = &'a mut Option<Value>>,
+    some_are: bool,
+) {
+    let is_reference = |slot: &Value| matches!(slot, Value::Reference(_));
+    if some_are {
+        return make_ahead(slots.rev().flatten().take_while(|slot| !is_reference(slot)));
+    }
+    // A loop over the same array before this one can have made them all.
+    make_ahead(slots.flatten().filter(|slot| !is_reference(slot)));
+}
+
 /// Where one loop stands.
 #[derive(Default)]
 pub(super) struct Walk {
@@ -160,6 +195,24 @@ pub(super) struct Walk {
     /// The mark of each copy made of the array since the loop entered it,
     /// with the loop's position there.
     copies: RefCell<Vec<(u32, usize)>>,
+    /// Whether the body can copy the array: see [`LiveWalk::copied`].
+    copied: Cell<bool>,
+    /// Whether the elements from `next` on were made references. Some that
+    /// came at the end since can still be plain.
+    prepared: Cell<bool>,
+}
+
+/// What a round of a loop by reference finds.
+pub enum LiveRound {
+    /// The key of the next element, and another handle on its reference.
+    Element(ArrayKey, Value),
+    /// The array has no more elements.
+    End,
+    /// The next element is no reference yet and the array has other owners,
+    /// which PHP would let see the loop's writes: the body replaced elements
+    /// before it shared the array, or it was not expected to share it.
+    /// [`LiveWalk::next_in_copy`] goes on.
+    Shared,
 }
 
 impl Walk {
@@ -172,8 +225,26 @@ impl Walk {
         Some(*next)
     }
 
+    fn stand_in(&self, mark: u32, next: usize) {
+        self.copies.borrow_mut().clear();
+        self.stands_in.set(mark);
+        self.next.set(next);
+        self.prepared.set(false);
+    }
+
     fn knows(&self, mark: u32) -> bool {
         self.position_in(mark).is_some()
+    }
+
+    /// Whether another loop still has to come to elements that this one made
+    /// references, in the array with `mark`.
+    fn leaves_to_another(&self, mark: u32) -> bool {
+        with_running(|running| {
+            running
+                .iter()
+                .any(|walk| walk.copied.get() && !std::ptr::eq(&**walk, self) && walk.knows(mark))
+        })
+        .unwrap_or(true)
     }
 }
 
@@ -194,8 +265,8 @@ impl LiveWalk {
         Self(walk)
     }
 
-    /// The slot at which this round looks for an element of `array`, the
-    /// one that the subject holds now, and alone.
+    /// The slot at which a loop over the undeclared properties in `array`
+    /// looks for the next one. The loop is their only owner.
     #[inline(always)]
     pub fn position_in(&self, array: &mut PhpArray) -> usize {
         let mark = array.mark.number();
@@ -203,6 +274,98 @@ impl LiveWalk {
             return self.0.next.get();
         }
         self.enter(array)
+    }
+
+    /// One round of the loop over `array`, which its subject holds now. The
+    /// array is separated only when the loop does not stand in it yet, so
+    /// not when there are no more elements either.
+    #[inline]
+    pub fn next_element(&self, array: &mut Shared<PhpArray>) -> LiveRound {
+        let next = match self.position_known(array) {
+            Some(next) => next,
+            None => self.enter(PhpArray::separate(array)),
+        };
+        let Some(position) = array.live_from(next) else {
+            // It left nothing behind.
+            self.0.copied.set(false);
+            return LiveRound::End;
+        };
+        if let Some(array) = Shared::get_mut(array) {
+            match self.0.copied.get() {
+                true => self.prepare(array, next),
+                false => array.make_reference_at(position),
+            }
+        }
+        match array.entry_at(position) {
+            Some((key, Value::Reference(cell))) => {
+                reference_taken(cell);
+                self.go_to(position + 1);
+                LiveRound::Element(key, Value::Reference(cell.clone()))
+            }
+            _ => LiveRound::Shared,
+        }
+    }
+
+    /// The same round after [`LiveRound::Shared`], in an array of its own.
+    #[cold]
+    #[inline(never)]
+    pub fn next_in_copy(&self, array: &mut Shared<PhpArray>) -> LiveRound {
+        self.enter(PhpArray::separate(array));
+        self.next_element(array)
+    }
+
+    /// The loop's position in `array`, when it stands in it or in the array
+    /// that this one is a copy of.
+    #[inline(always)]
+    fn position_known(&self, array: &PhpArray) -> Option<usize> {
+        let mark = array.mark.number();
+        if mark != 0 && mark == self.0.stands_in.get() {
+            return Some(self.0.next.get());
+        }
+        self.enter_copy(mark)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn enter_copy(&self, mark: u32) -> Option<usize> {
+        let walk = &*self.0;
+        let next = match mark {
+            0 => return None,
+            mark => walk.position_in(mark)?,
+        };
+        walk.stand_in(mark, next);
+        Some(next)
+    }
+
+    /// Makes the elements from slot `next` on references.
+    #[inline(always)]
+    fn prepare(&self, array: &mut PhpArray, next: usize) {
+        let last = array.storage.len().checked_sub(1);
+        let done = self.0.prepared.get()
+            && last.is_none_or(|last| {
+                matches!(array.value_at(last), Some(Value::Reference(_))) || last < next
+            });
+        if !done {
+            self.prepare_elements(array, next);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare_elements(&self, array: &mut PhpArray, next: usize) {
+        let prepared = self.0.prepared.replace(true);
+        match &mut array.storage {
+            Storage::List(values) => {
+                make_references(
+                    values.get_mut(next..).unwrap_or_default().iter_mut(),
+                    prepared,
+                );
+            }
+            Storage::Map(map) => {
+                let entries = map.entries.get_mut(next..).unwrap_or_default();
+                make_references(entries.iter_mut().map(|entry| &mut entry.value), prepared);
+            }
+        }
     }
 
     /// Finds the position in an array the loop did not stand in before.
@@ -221,10 +384,32 @@ impl LiveWalk {
         if array.mark == Mark::NONE {
             array.mark = with_running(Mark::new).unwrap_or_default();
         }
-        walk.copies.borrow_mut().clear();
-        walk.stands_in.set(array.mark.number());
-        walk.next.set(next);
+        walk.stand_in(array.mark.number(), next);
         next
+    }
+
+    /// The body of this loop can copy the array. PHP makes an element a
+    /// reference in all owners of the array, so here they are references
+    /// before there are other owners.
+    pub fn copied(&self) {
+        self.0.copied.set(true);
+    }
+
+    /// Ends the loop before the last element of `array`. The elements it did
+    /// not get to are plain again, as they always were in PHP. In an array
+    /// with other owners they cannot be, and a loop that is only dropped, as
+    /// by a `return`, has no array at hand: they stay on the list of
+    /// `ahead.rs`.
+    pub fn end(self, array: &mut Shared<PhpArray>) {
+        let walk = &*self.0;
+        let mark = array.mark.number();
+        if walk.copied.get()
+            && let Some(next) = walk.position_in(mark)
+            && !walk.leaves_to_another(mark)
+            && let Some(array) = Shared::get_mut(array)
+        {
+            array.end_ahead_from(next);
+        }
     }
 
     /// Takes the mark off an array in which the loop found no more elements,
@@ -264,6 +449,8 @@ impl LiveWalk {
         };
         let copies = walk.copies.borrow();
         Self::running(Walk {
+            copied: Cell::new(walk.copied.get()),
+            prepared: Cell::new(walk.prepared.get()),
             stands_in: Cell::new(stands_in),
             next: Cell::new(walk.next.get()),
             copies: RefCell::new(
@@ -289,6 +476,37 @@ impl Drop for LiveWalk {
 }
 
 impl PhpArray {
+    /// Makes the elements from slot `next` on plain that are no references in
+    /// PHP.
+    fn end_ahead_from(&mut self, next: usize) {
+        match &mut self.storage {
+            Storage::List(values) => {
+                let slots = values.get_mut(next..).unwrap_or_default();
+                slots.iter_mut().flatten().for_each(end_ahead);
+            }
+            Storage::Map(map) => {
+                let entries = map.entries.get_mut(next..).unwrap_or_default();
+                let slots = entries.iter_mut().filter_map(|entry| entry.value.as_mut());
+                slots.for_each(end_ahead);
+            }
+        }
+    }
+
+    /// Makes the element at `position` a reference.
+    #[inline(always)]
+    fn make_reference_at(&mut self, position: usize) {
+        let slot = match &mut self.storage {
+            Storage::List(values) => values.get_mut(position),
+            Storage::Map(map) => map.entries.get_mut(position).map(|entry| &mut entry.value),
+        };
+        if let Some(Some(slot)) = slot
+            && !matches!(slot, Value::Reference(_))
+        {
+            let value = std::mem::take(slot);
+            *slot = Value::Reference(Shared::new(RefCell::new(value)));
+        }
+    }
+
     /// Moves the loops along when the holes go: each keeps the number of
     /// elements it has behind it.
     pub(super) fn move_loops_past_holes(&self) {

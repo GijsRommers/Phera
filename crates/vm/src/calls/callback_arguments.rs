@@ -93,7 +93,7 @@ impl Vm {
             let parameters = CallView::on(&self.code, call, &self.call_stack).parameters();
             for value in array.values() {
                 let index = call.sent as usize;
-                let mut value = parameters.callback_argument(index, value.clone());
+                let mut value = parameters.callback_argument(index, PhpArray::raw_element(value));
                 if let Some(declaration) = parameters
                     .receiving(index)
                     .and_then(|parameter| parameters.ty(parameter))
@@ -207,7 +207,7 @@ impl Vm {
                     }
                 }
             };
-            let mut value = value.clone();
+            let mut value = PhpArray::raw_element(value);
             {
                 let parameters = CallView::on(&self.code, call, &self.call_stack).parameters();
                 value = parameters.callback_argument(index, value);

@@ -14,7 +14,7 @@ use crate::{
     exceptions::{Thrown, throwable_root},
     finally::Continuation,
 };
-use phera_bytecode::{Handler, Instruction};
+use phera_bytecode::{Handler, Instruction, IterId};
 use phera_extension_api::NativeError;
 use phera_value::Shared;
 use phera_value::{ArrayKey, Object, Value};
@@ -158,6 +158,7 @@ impl Vm {
         } else {
             Vec::new()
         };
+        self.end_reference_loops(iterators.iter().copied());
         self.abandon_calls_unconstructed(end);
         self.closure_captures.retain(|capture| capture.base < base);
         self.registers.truncate(end);
@@ -203,6 +204,12 @@ impl Vm {
 
     /// Include symbol-table changes survive exceptional exit just as normal return.
     fn discard_exception_frame(&mut self) -> Result<(), NativeError> {
+        if self.call_stack.current_iterates()
+            && let Some(frame) = self.current()
+        {
+            let loops = frame.function().iterators;
+            self.end_reference_loops((0..loops).map(IterId));
+        }
         self.finish_include_scope()?;
         self.abandon_native_view();
         if let Some(frame) = self.call_stack.current().copied()

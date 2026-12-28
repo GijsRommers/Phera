@@ -8,9 +8,12 @@
 //! mb_detect_order();                                 // ["ASCII", "UTF-8"]
 //! ```
 
+use std::{cell::RefCell, collections::HashSet};
+
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args,
+    PhpString, Registry, Value, args,
 };
 
 use crate::codec::{self, BAD, Substitute, decode};
@@ -112,77 +115,134 @@ fn mb_convert_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
         let bytes = decode(args::bytes(a, 0), from);
         return Ok(Value::from(encode_result(ctx, &bytes, Encoding::EightBit)));
     }
-    convert_value(ctx, subject.clone(), to, &from)
+    Ok(match subject {
+        Value::Array(array) => convert_array(ctx, array.clone(), to, &from),
+        text => string_bytes(text)
+            .and_then(|bytes| convert_text(ctx, bytes, to, &from))
+            .map_or(Value::Bool(false), Value::from),
+    })
 }
 
-/// What remains to do while converting a value, kept on a stack so that
-/// nested arrays need no recursion.
-enum Work {
-    Convert(Value),
-    /// Build an array from these keys and the last converted values.
-    Collect(Vec<ArrayKey>),
-}
-
-/// Converts a string, or the strings inside an array at any depth; other
-/// values stay as they are.
-fn convert_value(
+/// `bytes` in `to`, from the likeliest of the encodings in `from`. None, with
+/// PHP's warning, when no candidate fits.
+fn convert_text(
     ctx: &mut dyn NativeEnv,
-    value: Value,
+    bytes: &[u8],
     to: Encoding,
     from: &[Encoding],
-) -> NativeResult {
-    let mut pending = vec![Work::Convert(value)];
-    let mut converted = Vec::new();
-    while let Some(work) = pending.pop() {
-        match work {
-            Work::Convert(Value::Array(array)) => {
-                pending.push(Work::Collect(
-                    array.iter().map(|(key, _)| key.clone()).collect(),
-                ));
-                // Reversed, so that they come off the stack in order.
-                let values: Vec<Value> = array.iter().map(|(_, value)| value.clone()).collect();
-                pending.extend(values.into_iter().rev().map(Work::Convert));
+) -> Option<PhpString> {
+    let source = match from {
+        [only] => Some(*only),
+        _ => guess(bytes, from, true),
+    };
+    let Some(source) = source else {
+        ctx.warning("mb_convert_encoding(): Unable to detect character encoding".into());
+        return None;
+    };
+    Some(PhpString::from(encode_result(
+        ctx,
+        &decode(bytes, source),
+        to,
+    )))
+}
+
+/// An array that [`convert_array`] is converting.
+struct Conversion {
+    source: Shared<PhpArray>,
+    /// Where the walk goes on.
+    next: usize,
+    converted: PhpArray,
+    /// Its key in the array around it.
+    key: ArrayKey,
+}
+
+/// Converts the strings and the string keys of an array at any depth, on a
+/// stack of its own. As in PHP, what cannot be converted is left out with a
+/// warning, and an array that contains itself is empty there:
+///
+/// ```php
+/// $list = ["\xE9"];
+/// $list[1] = &$list;
+/// mb_convert_encoding($list, 'UTF-8', 'ISO-8859-1');   // ['é', []]
+/// ```
+fn convert_array(
+    ctx: &mut dyn NativeEnv,
+    source: Shared<PhpArray>,
+    to: Encoding,
+    from: &[Encoding],
+) -> Value {
+    // The arrays being converted, by address: `open` holds them.
+    let mut inside = HashSet::from([Shared::as_ptr(&source) as usize]);
+    let mut open = vec![Conversion {
+        source,
+        next: 0,
+        converted: PhpArray::new(),
+        key: ArrayKey::Int(0),
+    }];
+    loop {
+        let current = open.last_mut().expect("the outermost array returns below");
+        let entry = current
+            .source
+            .live_from(current.next)
+            .and_then(|position| Some((position, current.source.entry_at(position)?)));
+        let Some((position, (key, value))) = entry else {
+            let done = open.pop().expect("the array just walked is open");
+            inside.remove(&(Shared::as_ptr(&done.source) as usize));
+            let Some(outer) = open.last_mut() else {
+                return Value::from(done.converted);
+            };
+            add(&mut outer.converted, done.key, Value::from(done.converted));
+            continue;
+        };
+        current.next = position + 1;
+        let key = match key.str_ref() {
+            None => key,
+            Some(text) => match convert_text(ctx, text.as_bytes(), to, from) {
+                Some(text) => ArrayKey::from_string(text),
+                None => continue,
+            },
+        };
+        let value = value.deref();
+        let converted = match &*value {
+            Value::Array(array) if inside.insert(Shared::as_ptr(array) as usize) => {
+                let source = array.clone();
+                drop(value);
+                open.push(Conversion {
+                    source,
+                    next: 0,
+                    converted: PhpArray::new(),
+                    key,
+                });
+                continue;
             }
-            Work::Convert(Value::InternedStr(string)) => {
-                let source = match from {
-                    [only] => Some(*only),
-                    _ => guess(string.as_bytes(), from, true),
-                };
-                let Some(source) = source else {
-                    ctx.warning(
-                        "mb_convert_encoding(): Unable to detect character encoding".into(),
-                    );
-                    return Ok(Value::Bool(false));
-                };
-                let points = decode(string.as_bytes(), source);
-                converted.push(Value::from(encode_result(ctx, &points, to)));
+            Value::Array(_) => {
+                ctx.warning(
+                    "mb_convert_encoding(): Cannot convert recursively referenced values".into(),
+                );
+                Value::from(PhpArray::new())
             }
-            Work::Convert(Value::String(string)) => {
-                let source = match from {
-                    [only] => Some(*only),
-                    _ => guess(string.as_bytes(), from, true),
-                };
-                let Some(source) = source else {
-                    ctx.warning(
-                        "mb_convert_encoding(): Unable to detect character encoding".into(),
-                    );
-                    return Ok(Value::Bool(false));
-                };
-                let points = decode(string.as_bytes(), source);
-                converted.push(Value::from(encode_result(ctx, &points, to)));
-            }
-            Work::Convert(other) => converted.push(other),
-            Work::Collect(keys) => {
-                let values = converted.split_off(converted.len() - keys.len());
-                let mut array = PhpArray::new();
-                for (key, value) in keys.into_iter().zip(values) {
-                    array.insert(key, value);
+            Value::Null | Value::Boolean(_) | Value::Int(_) | Value::Double(_) => value.clone(),
+            other => match string_bytes(other) {
+                Some(bytes) => match convert_text(ctx, bytes, to, from) {
+                    Some(text) => Value::from(text),
+                    None => continue,
+                },
+                None => {
+                    ctx.warning("mb_convert_encoding(): Object is not supported".into());
+                    continue;
                 }
-                converted.push(Value::from(array));
-            }
-        }
+            },
+        };
+        drop(value);
+        add(&mut current.converted, key, converted);
     }
-    Ok(converted.pop().unwrap_or(Value::Null))
+}
+
+/// Two keys can be the same once converted. The first stays.
+fn add(array: &mut PhpArray, key: ArrayKey, value: Value) {
+    if !array.contains_key(&key) {
+        array.insert(key, value);
+    }
 }
 
 const MB_CHECK_ENCODING: &[Param] = &[
@@ -209,11 +269,10 @@ fn mb_check_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
         return Ok(Value::Bool(crate::frameless::mb_check_encoding_utf8(bytes)));
     }
     let Ok(strings) = walk::strings(args::value(a, 0).clone()) else {
+        ctx.warning("mb_check_encoding(): Cannot not handle circular references".into());
         return Ok(Value::Bool(false));
     };
-    let valid = |string: &phera_extension_api::PhpString| {
-        !decode(string.as_bytes(), encoding).contains(&BAD)
-    };
+    let valid = |string: &PhpString| !decode(string.as_bytes(), encoding).contains(&BAD);
     Ok(Value::Bool(
         strings.values.iter().chain(&strings.keys).all(valid),
     ))
@@ -327,13 +386,111 @@ fn mb_convert_variables(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let Some(from) = guess(&combined, &candidates, false) else {
         return Ok(Value::Bool(false));
     };
-    for (index, variable) in a.iter().enumerate().skip(2) {
-        let converted = convert_value(ctx, variable.deref().clone(), to, &[from])?;
+    for index in 2..a.len() {
         if let Some(cell) = args::reference(a, index) {
-            *cell.borrow_mut() = converted;
+            convert_variable(ctx, cell, to, from);
         }
     }
     Ok(Value::from(from.name()))
+}
+
+/// An array taken out of its place while [`convert_variable`] changes it.
+struct OpenArray {
+    array: Shared<PhpArray>,
+    /// Where the walk goes on.
+    next: usize,
+    /// The reference to put it back in. Without one it goes to the element
+    /// of the array opened before it that the walk was at.
+    reference: Option<Shared<RefCell<Value>>>,
+}
+
+/// Converts the strings of a variable where they are. An element that is a
+/// reference to a string becomes a string of its own; every other element
+/// stays what it was, and an array behind a reference changes for all that
+/// refer to it:
+///
+/// ```php
+/// $name = "\xE9";
+/// $count = 1;
+/// $list = [&$name, &$count];
+/// mb_convert_variables('UTF-8', 'ISO-8859-1', $list);
+/// // $list[0] is "é" and $name still "\xE9"; $list[1] still refers to $count
+/// ```
+///
+/// The caller made sure that nothing contains itself. No PHP code runs here,
+/// so nothing sees the places whose array is taken out.
+fn convert_variable(
+    ctx: &mut dyn NativeEnv,
+    variable: &Shared<RefCell<Value>>,
+    to: Encoding,
+    from: Encoding,
+) {
+    let mut convert = |bytes: &[u8]| Value::from(encode_result(ctx, &decode(bytes, from), to));
+    let taken = std::mem::take(&mut *variable.borrow_mut());
+    let array = match taken {
+        Value::Array(array) => array,
+        other => {
+            let converted = string_bytes(&other).map(&mut convert);
+            *variable.borrow_mut() = converted.unwrap_or(other);
+            return;
+        }
+    };
+    let mut open = vec![OpenArray {
+        array,
+        next: 0,
+        reference: Some(variable.clone()),
+    }];
+    while let Some(current) = open.last_mut() {
+        let array = PhpArray::separate(&mut current.array);
+        let Some(position) = array.live_from(current.next) else {
+            let done = open.pop().expect("the array just walked is open");
+            let value = Value::Array(done.array);
+            if let Some(reference) = done.reference {
+                *reference.borrow_mut() = value;
+            } else if let Some(outer) = open.last_mut()
+                && let Some((_, element)) =
+                    PhpArray::separate(&mut outer.array).entry_at_mut(outer.next - 1)
+            {
+                *element = value;
+            }
+            continue;
+        };
+        current.next = position + 1;
+        let Some((_, element)) = array.entry_at_mut(position) else {
+            continue;
+        };
+        let converted = string_bytes(&element.deref()).map(&mut convert);
+        if let Some(converted) = converted {
+            *element = converted;
+            continue;
+        }
+        if !matches!(&*element.deref(), Value::Array(_)) {
+            continue;
+        }
+        let reference = match element {
+            Value::Reference(cell) => Some(cell.clone()),
+            _ => None,
+        };
+        let taken = match &reference {
+            Some(cell) => std::mem::take(&mut *cell.borrow_mut()),
+            None => std::mem::take(element),
+        };
+        if let Value::Array(array) = taken {
+            open.push(OpenArray {
+                array,
+                next: 0,
+                reference,
+            });
+        }
+    }
+}
+
+fn string_bytes(value: &Value) -> Option<&[u8]> {
+    match value {
+        Value::InternedStr(string) => Some(string.as_bytes()),
+        Value::String(string) => Some(string.as_bytes()),
+        _ => None,
+    }
 }
 
 /// An encoding list as PHP accepts it: an array of names, or names separated

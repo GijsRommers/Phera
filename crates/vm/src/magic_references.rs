@@ -13,7 +13,7 @@ use crate::classes::property_hooks::HookRead;
 use crate::code_table::FunctionIndex;
 use crate::inline_stack::InlineStack;
 use crate::magic_properties::{PropertyHook, PropertyRead, PropertyReadStep};
-use crate::path_update::PathKey;
+use crate::path_update::{PathKey, separate_walked};
 use crate::{AccessPath, Vm};
 
 pub(crate) struct ReferencePath {
@@ -121,7 +121,17 @@ impl Vm {
             let key = if let Some(key) = path.retry.take() {
                 key
             } else if let Step::Index(index) = step {
-                PathKey::Index(Some(self.write_index_key(&current, index)?))
+                match self.write_index_key(&current, index) {
+                    Ok(key) => PathKey::Index(Some(key)),
+                    Err(refused) => {
+                        drop((current, std::mem::take(&mut path.cursor)));
+                        match &mut path.detached {
+                            Some(root) => separate_walked(root, path.keys.iter()),
+                            None => self.separate_walked_place(path.register, &path.keys),
+                        }
+                        return Err(refused);
+                    }
+                }
             } else if step == Step::Append {
                 // `&$object->list[]` checks its container as `[...]` does.
                 self.check_write_container(&current)?;

@@ -11,7 +11,7 @@ use crate::classes::property_hooks::{HookRead, HookWrite};
 use crate::code_table::FunctionIndex;
 use crate::inline_stack::InlineStack;
 use crate::magic_properties::PropertyHook;
-use crate::path_update::PathKey;
+use crate::path_update::{PathKey, separate_walked};
 use crate::{AccessPath, Vm};
 
 mod execution;
@@ -108,16 +108,26 @@ impl Vm {
                 key
             } else {
                 match (step, &operation) {
-                    (Step::Index(index), PropertyMutation::Unset) => {
-                        let Some(key) =
-                            self.unset_index_key(&cursor, index, steps.peek().copied())?
-                        else {
-                            return Ok(OverloadedMutation::Handled);
+                    (Step::Index(index), operation) => {
+                        let key = match operation {
+                            PropertyMutation::Unset => {
+                                self.unset_index_key(&cursor, index, steps.peek().copied())
+                            }
+                            PropertyMutation::Write(..) => {
+                                self.write_index_key(&current, index).map(Some)
+                            }
                         };
-                        PathKey::Index(Some(key))
-                    }
-                    (Step::Index(index), _) => {
-                        PathKey::Index(Some(self.write_index_key(&current, index)?))
+                        match key {
+                            Ok(Some(key)) => PathKey::Index(Some(key)),
+                            ended => {
+                                drop((current, cursor));
+                                match &mut path.detached {
+                                    Some(root) => separate_walked(root, path.resolved.iter()),
+                                    None => self.separate_walked_place(register, &path.resolved),
+                                }
+                                return ended.map(|_| OverloadedMutation::Handled);
+                            }
+                        }
                     }
                     // `$object->list[] = $value` checks its container as an
                     // indexed write does: `false` becomes an array with

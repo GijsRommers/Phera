@@ -421,6 +421,7 @@ async fn run_set(context: &mut dyn Context, arguments: &[Value], variant: Varian
     let intersection = variant.result == SetResult::Intersection;
     let mut arrays = Vec::new();
     let mut sorted = Vec::new();
+    let mut result = PhpArray::new();
     for (index, value) in arguments.iter().take(array_count).enumerate() {
         let Value::Array(array) = value else {
             let parameter = if index == 0 { " ($array)" } else { "" };
@@ -432,9 +433,13 @@ async fn run_set(context: &mut dyn Context, arguments: &[Value], variant: Varian
         };
         arrays.push(array.clone());
         if !exact_keys {
+            if index == 0 {
+                // Before the entries below hold its references too.
+                result = PhpArray::clone(array);
+            }
             let entries: Vec<Entry> = array
                 .iter()
-                .map(|(key, value)| (key, value.clone()))
+                .map(|(key, value)| (key, PhpArray::raw_element(value)))
                 .collect();
             let indices = super::zend_sort::order_async(entries.len(), async |left, right| {
                 comparison
@@ -453,7 +458,7 @@ async fn run_set(context: &mut dyn Context, arguments: &[Value], variant: Varian
     if exact_keys {
         exact(context, &arrays, &mut comparison, intersection).await
     } else {
-        merge::run(context, &arrays[0], &sorted, &mut comparison, intersection).await
+        merge::run(context, result, &sorted, &mut comparison, intersection).await
     }
 }
 
@@ -472,8 +477,8 @@ async fn exact(
                 comparison
                     .data(
                         context,
-                        &(key.clone(), value.clone()),
-                        &(key.clone(), other.clone()),
+                        &(key.clone(), PhpArray::raw_element(value)),
+                        &(key.clone(), PhpArray::raw_element(other)),
                         BoolResult::Number,
                     )
                     .await?
@@ -487,7 +492,7 @@ async fn exact(
             }
         }
         if keep {
-            result.insert(key, value.clone());
+            result.insert(key, arrays[0].copy_element(value));
         }
     }
     Ok(Value::from(result))

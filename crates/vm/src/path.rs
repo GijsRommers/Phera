@@ -1,8 +1,8 @@
 //! Borrow immutable bytecode paths through an owned code handle.
 //!
 //! Cloning a handle increments only the unit Arc. Ordinary path execution never
-//! allocates a second vector of register steps. Foreach adds its current key to
-//! the handle without copying the bytecode path.
+//! allocates a second vector of register steps. An append adds its step to the
+//! handle without copying the bytecode path.
 
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ enum PathSource {
     },
 }
 
-/// An immutable bytecode path plus an optional live foreach key.
+/// An immutable bytecode path plus an optional last step.
 #[derive(Clone)]
 pub(crate) struct AccessPath {
     source: PathSource,
@@ -82,18 +82,12 @@ impl AccessPath {
             .ok_or_else(|| internal_error!("missing path"))
     }
 
-    /// Walk the original bytecode steps, followed by the live iterator key.
+    /// Walk the original bytecode steps, followed by the step added to them.
     pub(crate) fn steps(&self) -> Result<impl Iterator<Item = Step> + '_, NativeError> {
         let steps = self
             .definition()?
             .map_or(&[][..], |path| path.steps.as_slice());
         Ok(steps.iter().copied().chain(self.key))
-    }
-
-    /// Add a current foreach key; the bytecode path itself stays immutable.
-    pub(crate) fn with_key(mut self, key: Reg) -> Self {
-        self.key = Some(Step::Index(key));
-        self
     }
 
     /// Specialized append instructions retain the ordinary path fallback.

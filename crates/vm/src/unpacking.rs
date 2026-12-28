@@ -100,7 +100,8 @@ impl Vm {
             .receiving(index)
             .is_some_and(|parameter| parameters.by_reference(parameter));
         let value = if by_reference {
-            if entry.value.is_reference() {
+            if let Value::Reference(cell) = &entry.value {
+                phera_value::reference_taken(cell);
                 entry.value.clone()
             } else {
                 Value::Reference(Shared::new(RefCell::new(entry.value.deref().clone())))

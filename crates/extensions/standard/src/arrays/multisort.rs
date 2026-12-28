@@ -57,11 +57,11 @@ impl Column {
         };
         Self {
             variable,
-            original: array.clone(),
             entries: array
                 .iter()
                 .map(|(key, value)| (key, value.clone()))
                 .collect(),
+            original: array.clone(),
             direction: None,
             flags: None,
         }
@@ -134,6 +134,14 @@ async fn sort(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult 
 fn columns(arguments: &[Value]) -> Result<Vec<Column>, NativeError> {
     let mut columns = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
+        // PHP separates each array when it gets to its argument, also when
+        // it refuses a later one. The references in it stay.
+        if let Value::Reference(variable) = argument
+            && let Ok(mut value) = variable.try_borrow_mut()
+            && let Value::Array(array) = &mut *value
+        {
+            PhpArray::separate(array);
+        }
         match &*argument.try_deref()? {
             Value::Array(array) => columns.push(Column::new(argument, array)),
             Value::Int(flag) => apply_flag(columns.last_mut(), index, *flag)?,

@@ -462,12 +462,16 @@ impl Vm {
                 subject,
                 iter,
                 path,
+                copied,
                 ..
             } => {
                 if self.path(path)?.has_properties()?
                     || !self.start_reference_iterator(iter, path, subject)?
                 {
                     return Ok(Some(BatchExit::Instruction(instruction)));
+                }
+                if copied {
+                    self.expect_copies(iter);
                 }
             }
             I::IterNextKeyed {

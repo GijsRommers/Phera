@@ -364,7 +364,10 @@ fn shuffle_array(
     arguments: &[Value],
 ) -> NativeResult {
     let array = args::array(arguments, 0).expect("argument preparation checked for an array");
-    with_engine(this, |engine| shuffled_list(engine, array).map(Value::from))
+    let values = array.copied_values().collect();
+    with_engine(this, |engine| {
+        shuffled_list(engine, values).map(Value::from)
+    })
 }
 
 /// `shuffleBytes(string $bytes): string`

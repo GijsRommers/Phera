@@ -237,6 +237,7 @@ pub struct Param {
     pub by_ref: bool,
     reference_mode: ReferenceMode,
     pub(crate) raw_reference: bool,
+    pub(crate) separates: bool,
     /// Replace the argument value in PHP traces.
     pub sensitive: bool,
     pub variadic: bool,
@@ -276,6 +277,7 @@ impl Param {
             by_ref: false,
             reference_mode: ReferenceMode::Required,
             raw_reference: false,
+            separates: false,
             sensitive: false,
             variadic: false,
         }
@@ -363,6 +365,21 @@ impl Param {
     pub const fn prefer_ref(mut self) -> Self {
         self.by_ref = true;
         self.reference_mode = ReferenceMode::Preferred;
+        self
+    }
+
+    /// PHP makes the array of the variable its own while it reads the
+    /// arguments, so also when a later one is refused:
+    ///
+    /// ```php
+    /// $copy = $list;
+    /// try { sort($list, []); } catch (TypeError) {}   // $list no longer shares with $copy
+    /// ```
+    ///
+    /// Only a reference that nothing but the array holds shows it. The
+    /// function itself sees to a call that goes through.
+    pub const fn separated(mut self) -> Self {
+        self.separates = true;
         self
     }
 

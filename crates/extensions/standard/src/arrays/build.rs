@@ -6,7 +6,7 @@ use phera_extension_api::{
     NativeResult, Param, ParamType, PhpArray, Value, args,
 };
 
-use super::{IntegerKeys, append_entry};
+use super::{IntegerKeys, append_value};
 use crate::arguments::{required_array, stringify};
 
 /// These read their arguments where the caller put them.
@@ -336,7 +336,12 @@ fn array_pad(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResu
         }
     }
     for (key, entry) in array.iter() {
-        append_entry(&mut result, key, entry, IntegerKeys::Renumber)?;
+        append_value(
+            &mut result,
+            key,
+            PhpArray::raw_element(entry),
+            IntegerKeys::Renumber,
+        )?;
     }
     if length > 0 {
         for _ in 0..padding {

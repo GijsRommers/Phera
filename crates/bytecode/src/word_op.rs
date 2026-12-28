@@ -214,7 +214,7 @@ schema! {
     ArraySpread { src: Reg @ 0/8, array: Reg @ 8/8 }
     ArrayPushReference { src: Reg @ 0/8, array: Reg @ 8/8 }
     ArraySetReference { src: Reg @ 0/8, array: Reg @ 8/8, key: Reg @ 16/8 }
-    IterStartReference { subject: Reg @ 0/8, iter: IterId @ 8/8, path: PathId @ 16/8, end: Target @ 24/32 }
+    IterStartReference { subject: Reg @ 0/8, iter: IterId @ 8/7, copied: bool @ 15/1, path: PathId @ 16/8, end: Target @ 24/32 }
     SendSpread { src: Reg @ 0/8 }
     NameArgument { name: NameId @ 24/32 }
     MakeCallable { dst: Reg @ 0/8 }

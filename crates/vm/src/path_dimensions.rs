@@ -200,7 +200,14 @@ impl Vm {
             }
             match step {
                 phera_bytecode::Step::Index(index) => {
-                    let key = self.write_index_key(&current, index)?;
+                    let key = match self.write_index_key(&current, index) {
+                        Ok(key) => key,
+                        Err(refused) => {
+                            drop(current);
+                            self.separate_walked_place(register, &keys);
+                            return Err(refused);
+                        }
+                    };
                     current = match &current {
                         Value::Array(array) => array
                             .get(&key)

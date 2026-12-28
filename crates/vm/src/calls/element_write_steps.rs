@@ -476,7 +476,8 @@ impl Element {
         Some(next)
     }
 
-    /// A shared array is not separated for a key that is not there.
+    /// A shared array is not separated for a key that is not there, unless
+    /// PHP code can tell.
     #[inline(never)]
     fn unset<const FIXED: bool>(self, mut slots: Tail<'_, FIXED>) -> bool {
         let Some((array, key)) = self.of(&mut slots) else {
@@ -484,6 +485,8 @@ impl Element {
         };
         if Shared::strong_count(array) == 1 || key.get(array).is_some() {
             drop(phera_value::PhpArray::separate(array).remove_ref(key));
+        } else {
+            phera_value::PhpArray::separate_for_nothing(array);
         }
         true
     }
@@ -594,7 +597,7 @@ fn update<const GUARDED: bool, const FIXED: bool>(
 }
 
 /// `UnsetPath` of one key. A shared array is not separated for a key that
-/// is not there.
+/// is not there, unless PHP code can tell.
 #[inline(never)]
 fn unset<const FIXED: bool>(slots: &mut Tail<'_, FIXED>, place: &Place<'_>) -> ScalarStep {
     let removed = place.lend(slots, |root, keys| {
@@ -603,6 +606,7 @@ fn unset<const FIXED: bool>(slots: &mut Tail<'_, FIXED>, place: &Place<'_>) -> S
         };
         in_array(root, |array| {
             if Shared::strong_count(array) > 1 && key.get(array).is_none() {
+                phera_value::PhpArray::separate_for_nothing(array);
                 return Some(None);
             }
             Some(phera_value::PhpArray::separate(array).remove_ref(key))

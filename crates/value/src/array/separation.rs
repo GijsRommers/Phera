@@ -9,7 +9,9 @@
 //! ```
 
 use crate::Shared;
+use std::cell::RefCell;
 
+use super::ahead::is_ahead;
 use super::storage::{Entry, OrderedMap, Storage};
 use super::{ArrayKey, PhpArray};
 use crate::value::Value;
@@ -120,14 +122,94 @@ impl PhpArray {
     // for every element forces a stack round trip before the list store.
     #[inline(always)]
     pub fn copy_element(&self, value: &Value) -> Value {
-        if let Value::Reference(reference) = value
-            && Shared::strong_count(reference) == 1
+        // One match on the tag, also for the values that are no reference.
+        match value {
+            Value::Reference(reference) => self.copy_reference(reference),
+            value => value.duplicate(),
+        }
+    }
+
+    #[inline(never)]
+    fn copy_reference(&self, reference: &Shared<RefCell<Value>>) -> Value {
+        if Shared::strong_count(reference) == 1
             && let Ok(inner) = reference.try_borrow()
             && !matches!(&*inner, Value::Array(array) if std::ptr::eq(array.as_ref(), self))
         {
             return inner.clone();
         }
-        value.clone()
+        Value::Reference(reference.clone())
+    }
+
+    /// The entries for another array, each value as [`Self::copy_element`]
+    /// gives it. A function that puts elements of its argument in its result
+    /// takes them from here: with `iter()` and `clone()`, a reference that
+    /// ended would still tie the result to the argument.
+    ///
+    /// ```php
+    /// $list = [1, 2];
+    /// foreach ($list as &$entry) {}
+    /// unset($entry);                 // only $list holds the references now
+    /// $copy = array_filter($list);
+    /// $copy[0] = 5;                  // $list[0] is still 1
+    /// ```
+    #[inline]
+    pub fn copied_entries(&self) -> impl Iterator<Item = (ArrayKey, Value)> + '_ {
+        self.iter()
+            .map(|(key, value)| (key, self.copy_element(value)))
+    }
+
+    /// The values of [`Self::copied_entries`].
+    #[inline]
+    pub fn copied_values(&self) -> impl Iterator<Item = Value> + '_ {
+        self.values().map(|value| self.copy_element(value))
+    }
+
+    /// The entries for a function that PHP lets change the array of a
+    /// variable in place, such as `array_multisort()`, and that puts a new
+    /// array there. When nothing else holds the array its references stay;
+    /// otherwise PHP separates it first, as [`Self::copied_entries`] does.
+    ///
+    /// ```php
+    /// $list = [2, 1];
+    /// foreach ($list as &$entry) {}
+    /// unset($entry);
+    /// array_multisort($list);
+    /// $padded = array_pad($list, 3, 0);
+    /// $list[1] = 9;                  // $padded[1] is 9 too
+    /// ```
+    pub fn entries_in_place(array: &Shared<Self>) -> impl Iterator<Item = (ArrayKey, Value)> + '_ {
+        let is_shared = Shared::strong_count(array) != 1;
+        array.iter().map(move |(key, value)| match is_shared {
+            true => (key, array.copy_element(value)),
+            false => (key, value.clone()),
+        })
+    }
+
+    /// For an array in which `unset` finds nothing to take out. PHP makes it
+    /// the variable's own first, and that ends the references which nothing
+    /// but the array holds:
+    ///
+    /// ```php
+    /// foreach ($list as &$entry) {}
+    /// unset($entry);
+    /// $copy = $list;
+    /// unset($list['x']);      // no longer the array of $copy
+    /// ```
+    ///
+    /// Here the array stays shared when PHP code cannot tell. A large one is
+    /// not searched: it is copied once, as in PHP, however many keys are
+    /// missing after that.
+    #[inline]
+    pub fn separate_for_nothing(array: &mut Shared<Self>) {
+        if Shared::strong_count(array) > 1 && !array.may_stay_shared() {
+            Self::leave_owners(array);
+        }
+    }
+
+    #[inline(never)]
+    fn may_stay_shared(&self) -> bool {
+        const SEARCHED: usize = 256;
+        self.len() <= SEARCHED && !self.values().any(Value::is_reference)
     }
 
     /// A new binding to an unaliased element must be installed in the
@@ -139,12 +221,14 @@ impl PhpArray {
     /// Clones the array in a single pass while transforming each element,
     /// preserving copy-on-write unaliasing of sole-owner references, next free
     /// key, dead count, and internal cursor position. No loop by reference
-    /// goes on in it unless the caller says so.
+    /// goes on in it unless the caller says so; `map` gets the references
+    /// that such a loop made for later rounds.
     pub fn clone_mapped(&self, mut map: impl FnMut(&Value) -> Value) -> Self {
         let mut map_slot = |slot: &Option<Value>| {
             slot.as_ref().map(|value| {
                 if let Value::Reference(reference) = value
                     && Shared::strong_count(reference) == 1
+                    && !is_ahead(reference)
                     && let Ok(inner) = reference.try_borrow()
                     && !matches!(&*inner, Value::Array(array) if std::ptr::eq(array.as_ref(), self))
                 {

@@ -737,6 +737,7 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
             iter: i,
             path: p,
             end,
+            copied: _,
         } => {
             reg(subject)?;
             iter(i)?;

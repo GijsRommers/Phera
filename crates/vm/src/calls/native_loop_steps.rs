@@ -141,6 +141,7 @@ impl Walk {
         };
         self.made = !element.is_reference();
         let cell = if let Value::Reference(cell) = element {
+            phera_value::reference_taken(cell);
             cell.clone()
         } else {
             let value = std::mem::take(element);
@@ -351,7 +352,10 @@ impl NativeLoop {
                     }
                 };
                 if keeps && let Some((key, element)) = self.element() {
-                    let element = crate::fast::duplicate(element);
+                    let element = match element {
+                        Value::Reference(_) => self.input.copy_element(element),
+                        element => crate::fast::duplicate(element),
+                    };
                     self.result.insert(key, element);
                 }
             }

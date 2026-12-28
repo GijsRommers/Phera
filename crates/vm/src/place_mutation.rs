@@ -7,7 +7,7 @@ use crate::property_set_visibility::PropertyChange;
 use crate::types::{converted, own_type};
 use crate::{
     AccessPath, Vm,
-    path_update::{PathKey, update},
+    path_update::{PathKey, separate_walked, update},
 };
 use phera_bytecode::{PathBase, Step};
 use phera_extension_api::{NativeError, NativeResult};
@@ -379,13 +379,29 @@ impl Vm {
             let Step::Index(index) = step else {
                 return Err(internal_error!("unset dimension path"));
             };
-            let Some(key) = self.unset_index_key(&current, index, steps.peek().copied())? else {
-                return Ok(());
+            let key = match self.unset_index_key(&current, index, steps.peek().copied()) {
+                Ok(Some(key)) => key,
+                ended => {
+                    drop(current);
+                    self.separate_walked_place(register, &keys);
+                    return ended.map(|_| ());
+                }
             };
             current = stored_element(&current, &key);
             keys.push(PathKey::Index(Some(key)));
         }
         self.unset_resolved_place(register, &keys)
+    }
+
+    /// [`separate_walked`] for a path that starts at `register`.
+    pub(crate) fn separate_walked_place(
+        &mut self,
+        register: phera_bytecode::Reg,
+        keys: &crate::inline_stack::InlineStack<PathKey>,
+    ) {
+        if let Some(Some(root)) = self.current_slot_mut(register) {
+            separate_walked(root, keys.iter());
+        }
     }
 
     pub(crate) fn unset_resolved_place(

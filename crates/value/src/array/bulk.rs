@@ -457,11 +457,14 @@ impl PhpArray {
     pub fn pad_list(&self, value: &Value, count: usize, in_front: bool) -> Option<Self> {
         let (_, entries) = self.dense_slots()?;
         let mut slots = reserve_slots(entries.len().checked_add(count)?)?;
+        let copies = entries
+            .iter()
+            .map(|slot| slot.as_ref().map(Self::raw_element));
         if in_front {
             slots.resize(count, Some(value.clone()));
-            slots.extend_from_slice(entries);
+            slots.extend(copies);
         } else {
-            slots.extend_from_slice(entries);
+            slots.extend(copies);
             slots.resize(entries.len() + count, Some(value.clone()));
         }
         Some(Self::from_list_slots(slots))

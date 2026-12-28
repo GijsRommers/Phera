@@ -722,6 +722,9 @@ pub enum Instruction {
         iter: IterId,
         path: PathId,
         end: Target,
+        /// Whether the body can make a copy of the array: such a copy sees
+        /// what the loop writes later.
+        copied: bool,
     },
     /// `f(...$src)`. A named local register also supplies the writable array
     /// if unpacking needs to bind an element to a reference parameter.
