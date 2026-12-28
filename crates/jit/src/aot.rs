@@ -5,7 +5,9 @@
 
 mod codegen;
 mod package;
+mod strict;
 pub use package::{open_current, write};
+pub use strict::Projection;
 
 use super::{
     Exit, FLOAT, INPUTS, INT, Layout, Leaf, Method, MethodKind, Plan, REGS, Request, Window,
@@ -43,6 +45,7 @@ struct Entry {
     layout: Layout,
     offset: usize,
     target: Option<Code>,
+    inlined: bool,
     // Exact layouts have fewer than u16::MAX slots. MAX means dynamic.
     slots: [u16; INPUTS],
 }
@@ -62,10 +65,13 @@ pub(super) fn run(
     req: &Request<'_>,
     property: &impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
     method: &impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
+    forward: &impl Fn(I, &Code) -> bool,
 ) -> Option<Exit> {
     let program = CURRENT.get()?.upgrade()?;
     let entry = program.entries.get(&key(req.code, req.ip))?;
-    if req.budget == 0 {
+    if req.budget <= usize::from(entry.inlined)
+        || (entry.inlined && !forward(req.code[0], entry.target.as_ref()?))
+    {
         return None;
     }
     if entry
@@ -91,7 +97,10 @@ pub(super) fn run(
             .as_ref()?
             .invoke(entry.offset, &mut window, req.budget as u64, req.slots);
     let ip = result as u32 as usize;
-    let work = req.budget - (result >> 32) as usize;
+    if entry.inlined && ip == 0 {
+        return None;
+    }
+    let work = req.budget - (result >> 32) as usize + usize::from(entry.inlined);
     if program.trace {
         eprintln!("aot exit {} @{} -> {ip} work={work}", req.name, req.ip);
     }
@@ -103,7 +112,7 @@ pub(super) fn run(
     })
 }
 
-/// The index is four little-endian u32s per region. Unit and ordinal are
+/// Index rows contain the region, optional target and fixed slots. Unit and ordinal are
 /// PHB numbers, with zero denoting top-level code. No pointer is persisted.
 struct Output {
     index: Vec<u8>,
@@ -189,6 +198,7 @@ fn plan<'a>(
     ip: usize,
     leaves: &[Option<ScalarLeaf>],
     method: Option<&'a MethodPlan>,
+    rewritten: Option<&'a Code>,
 ) -> Result<Plan<'a>, (usize, &'static str)> {
     if f.is_generator {
         return Err((ip, "generator"));
@@ -203,7 +213,7 @@ fn plan<'a>(
         return Err((ip, "closure frame"));
     }
     let plan = Plan::inspect(
-        &f.instructions,
+        rewritten.unwrap_or(&f.instructions),
         ip,
         Some(&|id: phera_bytecode::FunctionId| {
             let leaf = leaves.get(id.index()).copied().flatten()?;
@@ -220,7 +230,7 @@ fn plan<'a>(
             }
             let kind = match *f.site_arguments.get(site.argument_range())? {
                 // The runtime accepts only a resolved PropGetter with a
-                // scalar slot and a matching return type at this site.
+                // readable slot and a matching return type at this site.
                 [] => MethodKind::Getter,
                 [phera_bytecode::SiteArgument::Local(arg)] => {
                     if let Some(proof) = method.filter(|m| m.site == id && m.leaf.depth == 1) {
@@ -292,6 +302,7 @@ fn hints(unit: &CompiledUnit, ordinal: usize, f: &Function, plan: &Plan<'_>) -> 
     Window {
         bits: [0; REGS + INPUTS],
         tags,
+        retained: None,
     }
 }
 
@@ -311,6 +322,7 @@ enum Emission {
 fn compile(
     emitter: &impl Emitter,
     input: &ImageInput,
+    projection: &Projection,
     order: impl Fn([u8; 16], u32) -> u64,
     explain: bool,
 ) -> Result<Output, String> {
@@ -337,8 +349,21 @@ fn compile(
         let method = specialize(&input.files, unit, id as u32, ordinal, |target| {
             input.units.get(target as usize).cloned()
         });
+        let projected = projection.units.get(id);
+        let target = projected.and_then(|u| {
+            u.forwards
+                .binary_search_by_key(&(ordinal as u32), |p| p.0)
+                .ok()
+                .map(|i| u.forwards[i].1)
+        });
+        let rewritten = target.and_then(|t| {
+            strict::inline(
+                f,
+                body(input.units.get(t.unit.0 as usize)?, t.function as usize)?,
+            )
+        });
         for ip in native_entries(&f.instructions) {
-            let plan = match plan(f, ip, &leaves[id], method.as_ref()) {
+            let plan = match plan(f, ip, &leaves[id], method.as_ref(), rewritten.as_ref()) {
                 Ok(p) => p,
                 Err((pc, reason)) => {
                     if explain {
@@ -353,13 +378,18 @@ fn compile(
                     continue;
                 }
             };
-            if let Some((at, op)) = plan.inputs().find(|(_, op)| match op {
-                I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => matches!(
-                    unit.constants.get(constant.index()),
-                    Some(phera_bytecode::Constant::Array(_) | phera_bytecode::Constant::String(_))
-                ),
-                _ => false,
-            }) {
+            if !plan.layout.return_only
+                && let Some((at, op)) = plan.inputs().find(|(_, op)| match op {
+                    I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => matches!(
+                        unit.constants.get(constant.index()),
+                        Some(
+                            phera_bytecode::Constant::Array(_)
+                                | phera_bytecode::Constant::String(_)
+                        )
+                    ),
+                    _ => false,
+                })
+            {
                 if explain {
                     *reasons.entry("heap constant").or_default() += 1;
                     eprintln!(
@@ -371,7 +401,12 @@ fn compile(
                 }
                 continue;
             }
-            let bytes = match emitter.emit(&plan, &hints(unit, ordinal, f, &plan))? {
+            let inlined = rewritten.is_some();
+            let mut types = hints(unit, ordinal, f, &plan);
+            if inlined {
+                types.tags[..REGS].fill(INT);
+            }
+            let bytes = match emitter.emit(&plan, &types)? {
                 Emission::Text(bytes) => bytes,
                 Emission::Unsupported(rejected) => {
                     if explain {
@@ -394,17 +429,41 @@ fn compile(
                         .to_le_bytes(),
                 );
             }
+            let target = target
+                .filter(|_| inlined || plan.layout.method.is_some())
+                .unwrap_or_default();
+            out.index.extend_from_slice(&target.unit.0.to_le_bytes());
+            out.index.extend_from_slice(&target.function.to_le_bytes());
+            let mut slots = fixed_slots(unit, ordinal, &plan);
+            if let Some(unit) = projected {
+                let start = unit.slots.partition_point(|p| p.0 < ordinal as u32);
+                for (_, slot) in unit.slots[start..]
+                    .iter()
+                    .take_while(|p| p.0 == ordinal as u32)
+                {
+                    if let Some(n) = plan.inputs().position(|(i, op)| {
+                        i + ip == slot.at as usize && matches!(op, I::FetchProp { .. })
+                    }) {
+                        slots[n] = slot.slot;
+                    }
+                }
+            }
+            for slot in slots {
+                out.index.extend_from_slice(&slot.to_le_bytes());
+            }
             out.text.resize(offset, 0);
             out.text.extend_from_slice(&bytes);
             out.stats.regions += 1;
-            let fixed = fixed_slots(unit, ordinal, &plan)
-                .iter()
-                .filter(|&&slot| slot != u16::MAX)
-                .count();
-            let methods = usize::from(plan.layout.method.is_some());
+            let fixed = slots.iter().filter(|&&slot| slot != u16::MAX).count();
+            let methods = usize::from(
+                plan.layout.method.is_some()
+                    || inlined && matches!(f.instructions[0], I::CallMethod { .. }),
+            );
+            let direct =
+                plan.layout.calls.len() + usize::from(plan.layout.method.is_some() || inlined);
             out.stats.fixed_slots += fixed;
             out.stats.methods += methods;
-            out.stats.direct_calls += plan.layout.calls.len() + methods;
+            out.stats.direct_calls += direct;
             out.stats.property_reads += plan
                 .layout
                 .inputs
@@ -413,13 +472,13 @@ fn compile(
                 .count();
             if explain {
                 eprintln!(
-                    "compiled {} {} @{ip}..{} offset={offset} bytes={} direct={} methods={methods} fixed-slots={fixed} inputs={}",
+                    "compiled {} {} @{ip}..{} offset={offset} bytes={} direct={direct} methods={methods} fixed-slots={fixed} inputs={} sealed={} inline={inlined}",
                     unit.file,
                     f.name,
                     ip + plan.ops.len(),
                     bytes.len(),
-                    plan.layout.calls.len() + methods,
-                    plan.layout.inputs.len()
+                    plan.layout.inputs.len(),
+                    target.function != 0
                 );
             }
         }

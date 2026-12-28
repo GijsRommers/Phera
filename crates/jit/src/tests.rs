@@ -492,3 +492,51 @@ fn guarded_method_uses_only_the_live_operation_and_its_overflow() {
     assert!(w.value(2).is_none());
     assert!(load(1, Op::Divide, 2).is_none());
 }
+
+#[test]
+fn counted_getter_owner_transfers_once_and_drops_on_decline() {
+    let code = vec![method_call(), I::Nop, I::Return { src: Reg(2) }].into();
+    let method = Method {
+        receiver: Some(Reg(0)),
+        after: 2,
+        kind: MethodKind::Getter,
+    };
+    let plan = Plan::inspect(&code, 0, Some(&|_| None), &|_| Some(method)).unwrap();
+    let value = Value::Array(PhpArray::from_values([Value::Int(17)], 1).into());
+    let Value::Array(owner) = &value else {
+        unreachable!()
+    };
+    let load = |dst| {
+        plan.layout
+            .load_with(&[None, None, dst], &[], |_, _| None, &|_| {
+                Some((method, duplicate_for_return(&value)))
+            })
+    };
+    assert!(load(duplicate_for_return(&value)).is_none());
+    assert_eq!(Shared::strong_count(owner), 1);
+    let mut window = load(None).unwrap();
+    assert_eq!(Shared::strong_count(owner), 2);
+    let native = native::Native::compile(&plan, &window).unwrap();
+    assert_eq!(native.invoke(&mut window, 1, &[]), 1 << 32);
+    drop(window);
+    assert_eq!(Shared::strong_count(owner), 1);
+    let mut window = load(None).unwrap();
+    assert_eq!(native.invoke(&mut window, 3, &[]), 2 << 32 | 2);
+    let mut result = None;
+    Exit {
+        ip: 2,
+        work: 1,
+        writes: plan.layout.writes,
+        window,
+    }
+    .commit(|dst, v| {
+        assert_eq!(dst, 2);
+        result = v;
+    });
+    assert!(matches!(result, Some(Value::Array(_))));
+    assert_eq!(Shared::strong_count(owner), 2);
+    drop(result);
+    assert_eq!(Shared::strong_count(owner), 1);
+    let reference = Value::Reference(Shared::new(RefCell::new(Value::Int(7))));
+    assert!(duplicate_for_return(&reference).is_none());
+}

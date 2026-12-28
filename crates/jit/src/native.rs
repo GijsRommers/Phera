@@ -123,8 +123,9 @@ impl Native {
     ) -> u64 {
         type Entry = extern "C" fn(*mut Window, u64, *const &[Option<Value>]) -> u64;
         // The module produces a host-aligned entry with the target C ABI,
-        // three 64-bit arguments and one 64-bit result. Window consists only
-        // of initialized u64s. All offsets are bounded by lower::slot and
+        // three 64-bit arguments and one 64-bit result. Only the two initialized u64
+        // arrays are addressed. The retained owner follows them and is
+        // never read or written by IR. Offsets are bounded by lower::slot and
         // the input table limit. The only other pointer is a disjoint shared
         // borrow used synchronously by read_int, which contains all panics.
         // Both the finalized JITModule and the immutable RX Text mapping

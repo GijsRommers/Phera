@@ -1,6 +1,6 @@
 //! Worker-local native regions for immutable PHP register bytecode.
-//! PHP values never change ownership on entry. Only plain scalar writes
-//! are committed, at the exact next IP, before handing control to the VM.
+//! The VM commits scalar writes and single-owner return values at the
+//! exact next IP. Generated code never handles an owning PHP pointer.
 #![cfg(all(
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -14,7 +14,7 @@ use phera_bytecode::{
     BinaryOp, BuiltinUnary, CallResult, Code, FetchMode, FunctionId, Instruction as I,
     MethodSiteId, Reg,
 };
-use phera_value::Value;
+use phera_value::{Shared, Value};
 
 #[cfg(target_os = "linux")]
 pub mod aot;
@@ -40,6 +40,26 @@ const HEAP: u64 = 5;
 struct Window {
     bits: [u64; REGS + INPUTS],
     tags: [u64; REGS + INPUTS],
+    // Outside the two addressable IR arrays. Drop releases a staged
+    // owner on every decline, including work limits and failed codegen.
+    retained: Option<Value>,
+}
+
+/// Use the typed Header API, never a payload-to-header offset. Shared's
+/// inline clone retains one strong owner and aborts on overflow. Decline
+/// before that boundary. Interned strings have no count. References need
+/// the VM's dereference and diagnostic rules.
+#[inline(always)]
+pub fn duplicate_for_return(value: &Value) -> Option<Value> {
+    let count = match value {
+        Value::String(s) => s.storage_owners(),
+        Value::Array(a) => Shared::strong_count(a),
+        Value::Object(o) => Shared::strong_count(o),
+        Value::Resource(r) => Shared::strong_count(r),
+        Value::Reference(_) => return None,
+        _ => 0,
+    };
+    (count < u32::MAX as usize).then(|| value.duplicate())
 }
 
 impl Window {
@@ -108,6 +128,9 @@ struct Layout {
     inputs: Vec<I>,
     calls: Vec<(FunctionId, Leaf)>,
     method: Option<(MethodSiteId, Method)>,
+    // Exactly one producer, its destination and the PHP return. A heap
+    // result can neither be consumed in native code nor overwrite an owner.
+    return_only: bool,
 }
 
 struct Plan<'a> {
@@ -138,20 +161,21 @@ impl<'a> Plan<'a> {
     // Tier 2 already fuses counter-only loops, including adjacent increments.
     // Crossing the native boundary also breaks up surrounding nested loops.
     fn worth_compiling(&self) -> bool {
-        self.ops.iter().any(|op| {
-            matches!(
-                op,
-                I::Binary { .. }
-                    | I::BinaryInt { .. }
-                    | I::AssignOp { .. }
-                    | I::AssignOpTake { .. }
-                    | I::FetchIndex { .. }
-                    | I::FetchProp { .. }
-                    | I::BuiltinUnary { .. }
-                    | I::CallDirect { .. }
-                    | I::CallMethod { .. }
-            )
-        })
+        self.layout.return_only
+            || self.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    I::Binary { .. }
+                        | I::BinaryInt { .. }
+                        | I::AssignOp { .. }
+                        | I::AssignOpTake { .. }
+                        | I::FetchIndex { .. }
+                        | I::FetchProp { .. }
+                        | I::BuiltinUnary { .. }
+                        | I::CallDirect { .. }
+                        | I::CallMethod { .. }
+                )
+            })
     }
 
     #[cfg(test)]
@@ -397,6 +421,15 @@ impl<'a> Plan<'a> {
         if !backedge && (start == end || (start != 0 && end - start < 4)) {
             return Err((end, "short scalar prefix"));
         }
+        if start == 0
+            && !backedge
+            && end - skipped.count_ones() as usize == 1
+            && let I::Return { src } = code[end]
+        {
+            layout.return_only = matches!(code[0],
+                I::FetchProp { dst, .. } | I::CallMethod { dst, .. } |
+                I::LoadConst {dst, ..} | I::Move {dst, ..} if dst == src);
+        }
         Ok(Self {
             start,
             ops: &code[start..end],
@@ -426,7 +459,7 @@ impl Layout {
         mut property: impl FnMut(usize, I) -> Option<Value>,
         method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
     ) -> Option<Window> {
-        let method_input = if let Some((site, expected)) = self.method {
+        let mut method_input = if let Some((site, expected)) = self.method {
             let (actual, value) = method(site)?;
             if actual.receiver != expected.receiver || actual.after != expected.after {
                 return None;
@@ -463,17 +496,23 @@ impl Layout {
         let mut w = Window {
             bits: [0; REGS + INPUTS],
             tags: [0; REGS + INPUTS],
+            retained: None,
         };
         for r in indices(self.reads | self.writes) {
             w.set(r, slots.get(r)?.as_ref());
-            if w.tags[r] == HEAP && self.writes & (1 << r) != 0 {
-                return None;
+            if w.tags[r] == HEAP {
+                if self.writes & (1 << r) != 0 {
+                    return None;
+                }
+                if self.return_only && self.inputs.is_empty() {
+                    w.retained = Some(duplicate_for_return(slots[r].as_ref()?)?);
+                }
             }
         }
         for (i, &input) in self.inputs.iter().enumerate() {
             let value = match input {
                 I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => {
-                    constants.get(constant.index())?
+                    duplicate_for_return(constants.get(constant.index())?)?
                 }
                 I::BuiltinUnary { op, src, .. } => {
                     let source = slots.get(src.index())?.as_ref()?;
@@ -482,15 +521,18 @@ impl Layout {
                         (BuiltinUnary::Sizeof | BuiltinUnary::Count, Value::Array(a)) => a.len(),
                         _ => return None,
                     };
-                    &Value::Int(len as i64)
+                    Value::Int(len as i64)
                 }
-                I::FetchProp { .. } => &property(i, input)?,
-                I::CallMethod { .. } => method_input.as_ref()?,
+                I::FetchProp { .. } => property(i, input)?,
+                I::CallMethod { .. } => method_input.take()?,
                 _ => return None,
             };
-            w.set(REGS + i, Some(value));
+            w.set(REGS + i, Some(&value));
             if w.tags[REGS + i] == HEAP {
-                return None;
+                if !self.return_only || matches!(value, Value::Reference(_)) {
+                    return None;
+                }
+                w.retained = Some(value);
             }
         }
         Some(w)
@@ -507,9 +549,14 @@ pub struct Exit {
 }
 
 impl Exit {
-    pub fn commit(self, mut store: impl FnMut(usize, Option<Value>)) {
+    pub fn commit(mut self, mut store: impl FnMut(usize, Option<Value>)) {
         for r in indices(self.writes) {
-            store(r, self.window.value(r));
+            let value = if self.window.tags[r] == HEAP {
+                Some(self.window.retained.take().expect("single retained return"))
+            } else {
+                self.window.value(r)
+            };
+            store(r, value);
         }
     }
 }
@@ -702,7 +749,12 @@ thread_local! {
 }
 
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
-    run_guarded(request, |op, _| property(op).map(|v| (0, v)), |_, _| None)
+    run_guarded(
+        request,
+        |op, _| property(op).map(|v| (0, v)),
+        |_, _| None,
+        |_, _| false,
+    )
 }
 
 /// The extra guards belong to the VM that owns class and scope information.
@@ -711,12 +763,15 @@ pub fn run_guarded(
     request: Request<'_>,
     property: impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
     method: impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
+    forward: impl Fn(I, &Code) -> bool,
 ) -> Option<Exit> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = forward;
     if request.budget > u32::MAX as usize {
         return None;
     }
     #[cfg(target_os = "linux")]
-    if let Some(exit) = aot::run(&request, &property, &method) {
+    if let Some(exit) = aot::run(&request, &property, &method, &forward) {
         return Some(exit);
     }
     CACHE

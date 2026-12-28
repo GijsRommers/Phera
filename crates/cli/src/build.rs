@@ -428,6 +428,14 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
             eprintln!("Cranelift inferred {refined} additional return summaries");
         }
     }
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    let native = options
+        .cranelift
+        .then(|| phera_jit::aot::Projection::capture(&analyzed, cli_analyzed.as_ref()));
     let skipped_compile = analyzed.compile_failures.len();
     let input = assemble_image_input(
         &project_root,
@@ -482,6 +490,7 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
             let stats = phera_jit::aot::write(
                 out.as_file_mut(),
                 &input,
+                native.as_ref().expect("Cranelift build"),
                 &bytes,
                 |h, i| counts.get(&(h, i)).copied().unwrap_or_default(),
                 options.explain,
