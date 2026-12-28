@@ -28,10 +28,10 @@ PHP source ─▶ lexer ─▶ parser ─▶ AST ─▶ compiler ─▶ bytecode
 | `phera-server` | HTTP on Tokio, one worker thread per core | |
 | `phera-cli` | `phera run file.php`, `phera serve` | runtime, server |
 
-**Safe Rust only.** The workspace sets `unsafe_code = "forbid"`, so no Phera
-crate can contain `unsafe`. Where a design seems to need it (the value
-representation, the array, the interpreter loop), the answer is a safe design
-that is a little slower, not an exception to the rule.
+**Rust safety.** The workspace sets `unsafe_code = "forbid"`. The only
+exception is the [runtime JIT](../crates/jit/README.md). Its private native
+module handles the generated code address, executable memory release and
+a shared borrow for array reads. The VM, values and server remain safe Rust.
 
 **No stack overflows.** A stack overflow cannot be caught. It aborts the process,
 and with it every request on every worker. So nothing may recurse in proportion
@@ -1361,11 +1361,9 @@ counterpart:
 Only after A and B, because a faster way to run instructions gains little
 while each call still costs what it costs now.
 
-- A JIT (machine code generated at run time) cannot be written without
-  `unsafe`: running generated code is unsafe by definition, and that code
-  works on values behind raw pointers. PHP's own JIT gives roughly 1.5 to 3
-  times on numeric loops and very little on web applications. It stays a
-  proposal until A and B are measured.
+- On x86-64 and AArch64, the CLI enables the runtime JIT in both command
+  and server mode. Hot numeric regions run on a private scalar window.
+  The VM resumes at the first unexecuted instruction after a guard fails.
 - The larger gain for web applications is section 5: serving requests from
   an already loaded application instead of starting it for each request.
 

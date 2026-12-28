@@ -56,6 +56,13 @@ pub(crate) enum FastCandidate {
     /// Every instruction is natively handled by Tier 2 (zero `Op::Deopt`).
     /// Safe to enter on any call entry or return.
     All = 4,
+    /// A straight-line scalar function entered only at IP zero by the JIT.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    Native = 5,
 }
 
 /// Where Tier 2 may take over a function that [`FastCandidate`] lets it run.
@@ -74,6 +81,25 @@ pub(crate) enum FastState {
 }
 
 impl FastCandidate {
+    /// Computed once per worker and unit revision, including native leaves.
+    pub(crate) fn classify(body: &phera_bytecode::Function, local: Option<u32>) -> Self {
+        let candidate = crate::fast_tier::lower::classify_fast_candidate(body, local);
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if candidate == Self::None
+            && body.handlers.is_empty()
+            && !body.is_generator
+            && !body.returns_reference
+            && phera_jit::straight_line(&body.instructions)
+        {
+            return Self::Native;
+        }
+        candidate
+    }
+
     #[inline(always)]
     pub(crate) const fn from_bits(bits: u8) -> Self {
         match bits {
@@ -81,6 +107,12 @@ impl FastCandidate {
             2 => Self::Mixed,
             3 => Self::EntryLoop,
             4 => Self::All,
+            #[cfg(all(
+                feature = "runtime-jit",
+                target_pointer_width = "64",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            5 => Self::Native,
             _ => Self::None,
         }
     }

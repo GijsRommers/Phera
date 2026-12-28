@@ -15,6 +15,12 @@
 //! `Vm::execute` and starts the loop again where the frame now is.
 
 mod debug_step;
+#[cfg(all(
+    feature = "runtime-jit",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod jit;
 mod range;
 
 use phera_bytecode::{BinaryOp, Instruction, Reg, RegisterSet, Target};
@@ -1724,6 +1730,21 @@ impl<'a> Machine<'a> {
             || self.stack.has_calls_from(frame.start())
         {
             return None;
+        }
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if !self.count_instructions && !self.ids.has_doomed() {
+            if let Some(exit) = self.try_run_jit(position) {
+                return Some(exit);
+            }
+            if self.code.facts(frame.function).fast_candidate
+                == crate::function_facts::FastCandidate::Native
+            {
+                return None;
+            }
         }
         let table = self.code.ensure_fast(frame.function)?;
         let crate::fast_tier::FastEntry::Compiled(entry_fast) =

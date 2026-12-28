@@ -8,6 +8,7 @@ mod scenarios {
     mod endless_recursion;
     mod environment;
     mod execution_time;
+    mod jit;
     mod limits;
     mod memory_limit;
     mod new_project;
@@ -70,6 +71,18 @@ impl Served {
         flags: &[&str],
         stderr: Stdio,
     ) -> Served {
+        Self::start_with_env(name, workers, files, directory, flags, stderr, &[])
+    }
+
+    fn start_with_env(
+        name: &str,
+        workers: usize,
+        files: &[(&str, &str)],
+        directory: &str,
+        flags: &[&str],
+        stderr: Stdio,
+        env: &[(&str, &str)],
+    ) -> Served {
         let root = Served::root_of(name);
         for (path, contents) in files {
             let file = root.join(path);
@@ -84,6 +97,7 @@ impl Served {
             .args(flags)
             .arg(root.join(directory))
             .stdout(Stdio::piped())
+            .envs(env.iter().copied())
             .stderr(stderr)
             .spawn()
             .expect("start phera serve");

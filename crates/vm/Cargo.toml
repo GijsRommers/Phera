@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+runtime-jit = ["dep:phera-jit"]
 # Experimental until string-heavy gains also hold on framework requests.
 borrowed-string-calls = []
 # Prepare constant string inputs for borrowed output calls at snapshot time.
@@ -35,6 +36,9 @@ itoa.workspace = true
 
 phera-bytecode = { workspace = true, features = ["compiled-sequences"] }
 phera-compiler.workspace = true
+
+[target.'cfg(all(target_pointer_width = "64", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+phera-jit = { workspace = true, optional = true }
 
 [lints]
 workspace = true
