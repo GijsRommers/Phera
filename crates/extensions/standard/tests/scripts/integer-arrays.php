@@ -46,3 +46,52 @@ foreach (['sort', 'rsort', 'asort', 'arsort'] as $name) {
     $name($copy);
     var_dump($copy, $values);
 }
+
+// Key-preserving filters on both sides of the small-map boundary.
+foreach ([0, 1, 7, 8, 9, 17, 64] as $n) {
+    $source = [];
+    for ($i = 0; $i < $n; ++$i) {
+        $key = $i % 3 ? $i - 10 : "field\0$i";
+        $source[$key] = $i % 4 ? $i : '0';
+    }
+    $source[1000] = true;
+    unset($source[1000], $source[-8]);
+    next($source);
+    foreach ([array_filter($source), array_filter($source, null)] as $selected) {
+        var_dump($selected, key($selected), array_is_list($selected));
+        $selected[] = 'tail';
+        var_dump(array_key_last($selected), key($source), $source);
+    }
+}
+foreach ([7, 8, 9] as $n) {
+    $values = array_fill_keys(range('a', chr(96 + $n)), 'v');
+    $values['remove'] = false;
+    var_dump(array_filter($values));
+}
+
+foreach ([[1, 2, 0, false], [0, 1, 2, 0], [-4 => 'a', -3 => 'b', -2 => false], [0, '0', false, null]] as $input) {
+    $selected = array_filter($input);
+    $selected[] = 'tail';
+    var_dump($selected, array_is_list($selected));
+}
+
+$dense = [1, 2, 3];
+next($dense);
+unset($dense[2]);
+$copy = array_filter($dense);
+$copy[] = 9;
+var_dump(key($copy), key($dense), $copy, $dense);
+
+set_error_handler(function ($level, $message) {
+    echo "$level $message\n";
+    return true;
+});
+var_dump(array_filter([1, 0, NAN, false, new stdClass()]));
+restore_error_handler();
+
+$shared = 'old';
+$input = ['alias' => &$shared, 'copy' => ['x'], 'skip' => false];
+$filtered = array_filter($input);
+$filtered['alias'] = 'updated';
+$filtered['copy'][] = 'only in result';
+var_dump($shared, $input, $filtered);
