@@ -234,7 +234,7 @@ pub(super) fn run<const DUE: bool>(
                 && generator
                     .item
                     .as_ref()
-                    .is_some_and(|item| phera_value::releases_run_code([&item.key, &item.value]))
+                    .is_some_and(|item| phera_value::releases_run_code(&[&item.key, &item.value]))
             {
                 break;
             }
@@ -476,7 +476,8 @@ fn release_runs_code(
                 .chain(others)
                 .filter_map(|register| registers.get(register.index()))
                 .collect();
-            phera_value::releases_run_code(held.iter().filter_map(|value| (**value).as_ref()))
+            let values = held.iter().filter_map(|value| (**value).as_ref());
+            phera_value::releases_run_code(&values.collect::<smallvec::SmallVec<[_; 8]>>())
         }
         // These release numbers and strings at most.
         I::Nop

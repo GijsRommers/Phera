@@ -180,7 +180,7 @@ pub(crate) fn push_owners(work: &mut Vec<Value>, values: impl Iterator<Item = Va
 
 /// A value whose drop frees at most its own string and nothing else.
 #[inline(always)]
-fn is_inert(value: &Value) -> bool {
+pub(crate) fn is_inert(value: &Value) -> bool {
     matches!(
         value,
         Value::Null
