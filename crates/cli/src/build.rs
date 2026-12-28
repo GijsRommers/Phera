@@ -1,7 +1,6 @@
 //! Closed-world discovery, whole-program audit, and bytecode image builds.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
