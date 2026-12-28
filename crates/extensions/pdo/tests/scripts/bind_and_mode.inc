@@ -67,7 +67,8 @@ $s = $db->prepare("SELECT 1 AS id, 'x' AS name UNION ALL SELECT 2, 'y' ORDER BY 
 $set = fn ($statement, $mode) => $statement->setFetchMode($mode);
 foreach ([PDO::FETCH_OBJ, PDO::FETCH_NUM, PDO::FETCH_ASSOC, PDO::FETCH_BOTH, PDO::FETCH_NAMED, PDO::FETCH_KEY_PAIR, PDO::FETCH_DEFAULT, PDO::FETCH_OBJ, PDO::FETCH_GROUP, PDO::FETCH_UNIQUE | PDO::FETCH_NUM, PDO::FETCH_NUM, PDO::FETCH_COLUMN, PDO::FETCH_CLASS, -1, 99, 1 << 30, '5', '3', 5.0, 5.5, null, 'x', []] as $i => $mode) {
     $try("mode $i", fn () => $set($s, $mode));
-    $try("fetch $i", function () use ($s) { $s->execute(); $one = $s->fetch(); $one = is_object($one) ? get_object_vars($one) : $one; $s->closeCursor(); $s->execute(); return [$one, $s->fetchAll()]; });
+    // PHP's fetch() has no case for FETCH_KEY_PAIR as the mode of the statement: it crashes on Linux.
+    $try("fetch $i", function () use ($s, $mode) { $s->execute(); $one = $mode === PDO::FETCH_KEY_PAIR ? 'left out' : $s->fetch(); $one = is_object($one) ? get_object_vars($one) : $one; $s->closeCursor(); $s->execute(); return [$one, $s->fetchAll()]; });
     $set($two, PDO::FETCH_NUM); $two->execute(); echo json_encode($two->fetchAll()), "\n";
 }
 $calls = [
