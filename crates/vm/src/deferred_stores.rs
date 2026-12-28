@@ -37,8 +37,6 @@ pub(crate) enum DeferredStore {
     Indexed(Box<IndexedStore>),
     /// A branch whose condition raised the diagnostic, and whether to jump.
     Branch(Target, bool),
-    /// Publish an initializer only after its diagnostic handlers return.
-    ClassConstant(crate::classes::class_state::ConstantSlot, Value),
 }
 
 impl Vm {
@@ -86,10 +84,6 @@ impl Vm {
 
     pub(crate) fn finish_store(&mut self, store: DeferredStore) -> Result<(), NativeError> {
         match store {
-            DeferredStore::ClassConstant(slot, value) => {
-                self.class_states
-                    .set_constant(slot, crate::classes::ConstantState::Ready(value));
-            }
             DeferredStore::Register(destination, value) => self.set(destination, value),
             DeferredStore::Local(local, value, result) => {
                 self.assign_local(local, value)?;

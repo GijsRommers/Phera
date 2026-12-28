@@ -60,6 +60,7 @@ pub(crate) struct ErrorHandlers {
     pub(crate) trace_ignore_args: bool,
     /// PHP formats saved trace strings using the current request limit, not creation-time text.
     pub(crate) trace_string_limit: usize,
+    pub(crate) constants: crate::class_constants::PendingConstants,
 }
 
 impl Default for ErrorHandlers {
@@ -82,6 +83,7 @@ impl Default for ErrorHandlers {
             fatal_error_backtraces: true,
             trace_ignore_args: false,
             trace_string_limit: 15,
+            constants: Default::default(),
         }
     }
 }
@@ -251,8 +253,9 @@ impl Vm {
         let pending = std::mem::take(&mut self.error_handlers.pending);
         // A handler that throws leaves them undone.
         let stores = std::mem::take(&mut self.error_handlers.stores);
+        let mut constants = std::mem::take(&mut self.error_handlers.constants);
         self.refresh_pending_callbacks();
-        for event in pending {
+        for (index, event) in pending.into_iter().enumerate() {
             // There is no handler while it runs, except one that it sets.
             let handler = self.error_handlers.error.take_if(|handler| {
                 event.level != CompileDiagnosticKind::Warning.error_level()
@@ -305,6 +308,7 @@ impl Vm {
                     ))));
                 }
             }
+            constants.publish(self, index);
         }
         for store in stores {
             self.finish_store(store)?;

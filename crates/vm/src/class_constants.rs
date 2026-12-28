@@ -5,9 +5,9 @@ use crate::{
     classes::{
         Class, ConstantState, LinkedConstant,
         class::{ClassOrigin, ConstantInitializer},
+        class_state::ConstantSlot,
         shared_values::{Evaluated, Sources, read_into},
     },
-    deferred_stores::DeferredStore,
     initializer_tasks::{CaseLookup, ConstantLookup, Continuation, InitializerTask, Progress},
 };
 use phera_bytecode::{ClassKind, Reg, TypeMask, Visibility};
@@ -15,6 +15,20 @@ use phera_extension_api::{NativeError, NativeResult};
 use phera_source::deprecations::ItemKind;
 use phera_value::Value;
 use std::rc::Rc;
+
+/// Nested initializers finish in diagnostic order. A handler that throws
+/// drops only the publications still waiting for it or a later diagnostic.
+#[derive(Default)]
+pub(crate) struct PendingConstants(std::collections::VecDeque<(usize, ConstantSlot, Value)>);
+
+impl PendingConstants {
+    pub(crate) fn publish(&mut self, vm: &mut Vm, index: usize) {
+        while let Some((_, slot, value)) = self.0.pop_front_if(|(at, ..)| *at == index) {
+            vm.class_states
+                .set_constant(slot, ConstantState::Ready(value));
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConstantAccess {
@@ -177,10 +191,8 @@ impl Vm {
                 }
                 // A containing initializer can read the same dependency twice
                 // before the instruction yields to a queued warning handler.
-                for store in &self.error_handlers.stores {
-                    if let DeferredStore::ClassConstant(pending, value) = store
-                        && pending == slot
-                    {
+                for (_, pending, value) in &self.error_handlers.constants.0 {
+                    if pending == slot {
                         return Ok(Progress::Done(Evaluated::of_request(value.clone())));
                     }
                 }
@@ -412,15 +424,16 @@ impl Vm {
         } else {
             Ok(value)
         };
-        if !self.error_handlers.pending.is_empty() {
-            // A throwing handler drops its deferred stores. Leave this slot
-            // retryable, and keep the result out of the shared cache too.
+        if let Some(index) = self.error_handlers.pending.len().checked_sub(1) {
+            // Leave the slot retryable until the last handler this value
+            // depends on returns. A parent expression can still warn later.
             self.class_states
                 .set_constant(*slot, ConstantState::Uninitialized);
             let value = result?;
             self.error_handlers
-                .stores
-                .push(DeferredStore::ClassConstant(*slot, value.clone()));
+                .constants
+                .0
+                .push_back((index, *slot, value.clone()));
             return Ok(Evaluated::of_request(value));
         }
         // A class that is still being linked may yet fail to be.
