@@ -26,7 +26,7 @@ pub fn all(
     let state = state(this)?;
     let mut statement = state.borrow_mut();
     let configuration = configuration(&statement, arguments)?;
-    rows(context, &mut statement, arguments, &configuration, None)
+    rows(context, &mut statement, &configuration, None)
 }
 
 pub fn configuration(
@@ -47,7 +47,6 @@ pub fn configuration(
 pub fn rows(
     context: &mut dyn Context,
     statement: &mut Statement,
-    arguments: &[Value],
     configuration: &Configuration,
     one: Option<usize>,
 ) -> NativeResult {
@@ -72,7 +71,6 @@ pub fn rows(
     let result = collect(
         context,
         statement,
-        arguments,
         configuration,
         one,
         left,
@@ -91,7 +89,6 @@ pub fn rows(
 fn collect(
     context: &mut dyn Context,
     statement: &mut Statement,
-    arguments: &[Value],
     configuration: &Configuration,
     one: Option<usize>,
     left: usize,
@@ -105,7 +102,6 @@ fn collect(
         rows,
         keys,
         cursor,
-        fetch_flags,
         ..
     } = statement;
     let attributes = ValueOptions::from(&*connection.attributes.borrow());
@@ -161,10 +157,7 @@ fn collect(
                     continue;
                 };
                 let (key, value) = if matches!(mode, FetchMode::Column) {
-                    let explicit = arguments.len() > 1
-                        || (*fetch_flags != 0
-                            && (arguments.is_empty()
-                                || matches!(arguments.first(), Some(Value::Int(0)))));
+                    let explicit = configuration.has_column;
                     let key_column = if matches!(grouping, Grouping::Group) && explicit {
                         column
                     } else {

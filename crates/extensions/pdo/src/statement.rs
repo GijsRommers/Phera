@@ -229,6 +229,7 @@ async fn create(
         crate::fetch_options::Configuration {
             mode: attributes.fetch,
             column: 0,
+            has_column: true,
             flags: attributes.fetch_flags,
         }
     };
@@ -391,6 +392,7 @@ fn create_now(
         crate::fetch_options::Configuration {
             mode: attributes.fetch,
             column: 0,
+            has_column: true,
             flags: attributes.fetch_flags,
         }
     };

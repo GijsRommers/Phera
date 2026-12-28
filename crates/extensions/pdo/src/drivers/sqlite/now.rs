@@ -256,7 +256,6 @@ pub fn all(
     Some(crate::fetch_all::rows(
         context,
         &mut statement,
-        arguments,
         &configuration,
         one,
     ))

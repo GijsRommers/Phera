@@ -3,7 +3,7 @@
 use phera_extension_api::{NativeError, Value, args};
 
 use crate::constants::{
-    FETCH_CLASS, FETCH_CLASS_FLAGS, FETCH_GROUPING, FETCH_KEY_PAIR, FETCH_KNOWN_BITS,
+    FETCH_CLASS, FETCH_CLASS_FLAGS, FETCH_COLUMN, FETCH_GROUPING, FETCH_KEY_PAIR, FETCH_KNOWN_BITS,
     FETCH_MODE_BITS,
 };
 use crate::fetch::FetchMode;
@@ -28,6 +28,9 @@ impl Method {
 pub struct Configuration {
     pub mode: FetchMode,
     pub column: usize,
+    /// Whether `column` was asked for. Otherwise groups of a column have the
+    /// first as their key and the second as their values.
+    pub has_column: bool,
     pub flags: i64,
 }
 
@@ -58,26 +61,27 @@ pub fn validate(
              mode other than PDO::FETCH_CLASS"
         )));
     }
-    let mode = FetchMode::parse(number & FETCH_MODE_BITS, default)?;
-    // Without a mode of its own, `setFetchMode(PDO::FETCH_GROUP)` is the
-    // default as it is.
-    let uses_default = match method {
-        Method::All => number == 0,
-        Method::Query | Method::SetMode => number & FETCH_MODE_BITS == 0,
+    // The number of arguments goes by this one, whatever the default is.
+    let asked = number & FETCH_MODE_BITS;
+    let uses_default = asked == 0;
+    let mode = FetchMode::parse(asked, default)?;
+    let flags = match method {
+        // PHP does not group pairs.
+        _ if matches!(mode, FetchMode::KeyPair) => 0,
+        Method::All if uses_default => number & FETCH_GROUPING | default_flags,
+        // `setFetchMode(PDO::FETCH_GROUP)` is the default as it is.
+        _ if uses_default => default_flags,
+        _ => number & FETCH_GROUPING,
     };
-    let flags = if uses_default {
-        default_flags
-    } else {
-        number & FETCH_GROUPING
-    };
-    if matches!(mode, FetchMode::Class) {
+    if asked == FETCH_CLASS {
         return Ok(Configuration {
             mode,
             column: 0,
+            has_column: false,
             flags,
         });
     }
-    let expected = offset + 1 + usize::from(matches!(mode, FetchMode::Column));
+    let expected = offset + 1 + usize::from(asked == FETCH_COLUMN);
     let count = arguments.len();
     if matches!(method, Method::All) && count > 2 {
         let third = args::value(arguments, 2);
@@ -109,7 +113,8 @@ pub fn validate(
              {count} given"
         )));
     }
-    let column = if matches!(mode, FetchMode::Column) && count > offset + 1 {
+    let has_argument = asked == FETCH_COLUMN && count > offset + 1;
+    let column = if has_argument {
         let value = args::value(arguments, offset + 1);
         let column = match value {
             Value::Int(column) => *column,
@@ -147,6 +152,7 @@ pub fn validate(
     Ok(Configuration {
         mode,
         column,
+        has_column: has_argument || uses_default,
         flags,
     })
 }
