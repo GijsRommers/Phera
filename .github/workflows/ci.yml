@@ -16,6 +16,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Test builds carry no debug information: it is most of the time and the
+  # disk space of linking a few hundred test programs. A failed test still
+  # names its file and line. benchmarks.yml sets the same two variables,
+  # because they are part of the cache key that it shares with this file.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   value-repr-miri:
@@ -98,10 +104,11 @@ jobs:
           shared-key: linux
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
-  # The test suite runs as three jobs side by side. In one job it took 20
-  # minutes, and a third of that was one crate: `cargo test` runs the test
-  # programs one after another. Each part has its own build cache, because
-  # each builds a different set of crates.
+  # The test suite runs as four jobs side by side, because `cargo test` runs
+  # the test programs one after another: in one job the suite took 20 minutes,
+  # and the crates that are now `runtime` and `rest` took 21 minutes as one
+  # part. Each part has its own build cache, because each builds a different
+  # set of crates.
   test-part:
     name: Tests (${{ matrix.part.name }})
     strategy:
@@ -110,13 +117,21 @@ jobs:
         part:
           - name: mbstring
             key: mbstring
-            packages: --package phera-ext-mbstring
           - name: command line and fixtures
             key: cli
-            packages: --package phera-cli
+          - name: runtime, server and other long suites
+            key: runtime
           - name: all other crates
             key: rest
-            packages: --workspace --exclude phera-ext-mbstring --exclude phera-cli
+    env:
+      # The crates of each part. `rest` is not listed: it tests every crate
+      # of the workspace that no other part names, so a new crate is tested
+      # without a change here, and no crate can be left out of all parts.
+      CRATES_mbstring: phera-ext-mbstring
+      CRATES_cli: phera-cli
+      CRATES_runtime: >-
+        phera-runtime phera-server phera-vm phera-aot
+        phera-ext-date phera-ext-random phera-ext-tokenizer
     # A draft gets the short checks only. Work in progress is pushed
     # often, and its long jobs kept finished pull requests waiting for a
     # free runner.
@@ -191,7 +206,20 @@ jobs:
               echo "Secretbox Poly1305 backend: portable"
             fi
           fi
-          cargo test ${{ matrix.part.packages }} --no-fail-fast
+          if [ "${{ matrix.part.key }}" = rest ]; then
+            selection=(--workspace)
+            for crate in $CRATES_mbstring $CRATES_cli $CRATES_runtime; do
+              selection+=(--exclude "$crate")
+            done
+          else
+            crates=CRATES_${{ matrix.part.key }}
+            selection=()
+            for crate in ${!crates}; do
+              selection+=(--package "$crate")
+            done
+          fi
+          echo "cargo test ${selection[*]} --no-fail-fast"
+          cargo test "${selection[@]}" --no-fail-fast
 
   test:
     name: Test (Linux, PHP 8.5, PostgreSQL 17, MySQL 8.4)
@@ -270,9 +298,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: '1.99.1'
+      # A cache of its own. It used to share `linux` with Clippy, which
+      # finishes first and saves a cache without one release artifact: every
+      # run then compiled all dependencies for the release build again.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: linux
+          shared-key: linux-release
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.5'
@@ -348,12 +379,25 @@ jobs:
   advisories:
     name: Advisories
     runs-on: ubuntu-latest
+    env:
+      AUDIT_VERSION: 0.23.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: '1.99.1'
-      - run: cargo install cargo-audit --version 0.23.0 --locked
+      # Compiling cargo-audit takes three minutes; the cache keeps the
+      # executable that this same command built on main.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-audit unless the cache has this version
+        run: |
+          if ! cargo audit --version 2>/dev/null | grep -qF " $AUDIT_VERSION"; then
+            cargo install cargo-audit --version "$AUDIT_VERSION" --locked --force
+          fi
+          cargo audit --version
       - name: Audit the lockfile
         run: |
           python3 - <<'PY'
