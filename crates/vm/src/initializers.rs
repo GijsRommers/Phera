@@ -5,8 +5,8 @@ use crate::{
     classes::shared_values::{Sources, read_into},
     code_table::FunctionIndex,
 };
-use phera_bytecode::{Instruction, Reg};
-use phera_extension_api::{NativeError, NativeResult};
+use phera_bytecode::{CastKind, Instruction, Reg};
+use phera_extension_api::{Context, NativeError, NativeResult, PropertyPurpose};
 use phera_value::Shared;
 use phera_value::{ArrayKey, Value};
 use std::rc::Rc;
@@ -65,7 +65,36 @@ impl InitializerFrame {
     }
 }
 
+fn unpack_error() -> NativeError {
+    NativeError::error("Only arrays can be unpacked in constant expression")
+}
+
 impl Vm {
+    /// Omitted parameter defaults execute in the callee's register window.
+    /// Only their ReceiveDefault range has constant-expression unpack rules.
+    /// Static locals and the rest of the body allow Traversable as usual.
+    #[cold]
+    pub(crate) fn check_default_unpack(&self) -> Result<(), NativeError> {
+        if let Some(frame) = self.current() {
+            // The slow dispatcher has already advanced past ArraySpread.
+            let ip = frame.ip();
+            let code = &frame.function().instructions;
+            let mut start = usize::from(matches!(
+                code.first(),
+                Some(Instruction::AttributeDiagnostics)
+            ));
+            while let Some(Instruction::ReceiveDefault { passed, .. }) = code.get(start)
+                && passed.index() > start
+            {
+                if ip <= passed.index() {
+                    return Err(unpack_error());
+                }
+                start = passed.index();
+            }
+        }
+        Ok(())
+    }
+
     /// Initializers have private registers and cannot mutate the caller's locals.
     pub(crate) fn evaluate_initializer(
         &mut self,
@@ -96,6 +125,12 @@ impl Vm {
         let unit = self.code.unit(*reference).clone();
         let function = crate::code_table::body(&unit, self.code.local(*reference));
         while let Some(instruction) = function.instructions.get(*position).copied() {
+            // Publish conversions before a subsequent lookup or spread can fail.
+            // A warning must never disappear into the shared initializer cache.
+            if !diagnostics.entries.is_empty() {
+                *sources = None;
+                self.diagnostics_flush_reuse(diagnostics);
+            }
             *position += 1;
             if crate::fast::scalar_step::<false, _>(&instruction, &mut slots.tail_mut(0), position)
                 == crate::fast::ScalarStep::Complete
@@ -257,6 +292,84 @@ impl Vm {
                         diagnostics,
                     )?,
                 ),
+                // A ternary spread source can branch on values outside
+                // the integer and identity cases handled by scalar_step.
+                Instruction::BinaryBranch {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                }
+                | Instruction::BinaryBranchIf {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                } => {
+                    let result =
+                        crate::ops::binary(op, &slot(slots, lhs), &slot(slots, rhs), diagnostics)?;
+                    if phera_value::to_bool(&result)
+                        == matches!(instruction, Instruction::BinaryBranchIf { .. })
+                    {
+                        *position = target.index();
+                    }
+                    continue;
+                }
+                Instruction::BinaryIntBranch {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                }
+                | Instruction::BinaryIntBranchIf {
+                    op,
+                    lhs,
+                    rhs,
+                    target,
+                } => {
+                    let result = crate::ops::binary(
+                        op,
+                        &slot(slots, lhs),
+                        &Value::Int(rhs.into()),
+                        diagnostics,
+                    )?;
+                    if phera_value::to_bool(&result)
+                        == matches!(instruction, Instruction::BinaryIntBranchIf { .. })
+                    {
+                        *position = target.index();
+                    }
+                    continue;
+                }
+                Instruction::Cast { to, dst, src } => {
+                    let value = slot(slots, src);
+                    let result = match to {
+                        CastKind::Bool => {
+                            Value::Bool(phera_value::cast_to_bool(&value, diagnostics))
+                        }
+                        CastKind::Int => Value::Int(phera_value::to_int(&value, diagnostics)?),
+                        CastKind::Float => {
+                            Value::Float(phera_value::to_float(&value, diagnostics)?)
+                        }
+                        CastKind::String => phera_value::to_string_value(&value, diagnostics)?,
+                        CastKind::Array if value.is_array() => value,
+                        CastKind::Array if matches!(&value, Value::Object(o) if o.class.name() == "Closure") => {
+                            Value::from(phera_value::PhpArray::from_values([value], 1))
+                        }
+                        CastKind::Array => Value::from(match &value {
+                            Value::Object(object) => {
+                                *sources = None;
+                                self.object_properties(object, PropertyPurpose::ArrayCast)?
+                            }
+                            _ => phera_value::to_array(&value, diagnostics),
+                        }),
+                        CastKind::Void => Value::Null,
+                        CastKind::Object => {
+                            *sources = None;
+                            self.cast_to_object(value)?
+                        }
+                    };
+                    (dst, result)
+                }
                 Instruction::Unary {
                     dst,
                     op: operator,
@@ -267,6 +380,17 @@ impl Vm {
                 ),
                 Instruction::NewArray { dst, capacity } => {
                     (dst, crate::arrays::new_array(capacity))
+                }
+                Instruction::ArraySpread { array, src } => {
+                    let source = slot(slots, src);
+                    let Value::Array(source) = &*source.deref() else {
+                        return Err(unpack_error());
+                    };
+                    let Some(Some(Value::Array(target))) = slots.slot_mut_at(array.index()) else {
+                        return Err(internal_error!("initializer array"));
+                    };
+                    Shared::make_mut(target).unpack(source)?;
+                    continue;
                 }
                 Instruction::ArrayPush { array, src: value }
                 | Instruction::ArrayPushReference { array, src: value } => {
@@ -305,12 +429,7 @@ impl Vm {
                     }
                     continue;
                 }
-                Instruction::Return { src } => {
-                    if !diagnostics.entries.is_empty() {
-                        *sources = None;
-                    }
-                    return Ok(InitializerStep::Done(slot(slots, src)));
-                }
+                Instruction::Return { src } => return Ok(InitializerStep::Done(slot(slots, src))),
                 Instruction::ReturnNull => return Ok(InitializerStep::Done(Value::Null)),
                 _ => {
                     return Err(NativeError::error(

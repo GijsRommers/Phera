@@ -111,6 +111,11 @@ impl<'ast> Compiler<'ast> {
             builder.emit(Instruction::AttributeDiagnostics, line);
         }
         builder.compile_parameter_defaults(declaration.parameters, line)?;
+        // self:: in a parameter default is resolved when the argument is omitted.
+        // In the method body, PHP can already fold earlier class constants.
+        if is_closure || declaration.name.contains("::") {
+            builder.literal_members.clone_from(&self.literal_members);
+        }
         if declaration.is_generator {
             let entry = declaration
                 .parameters

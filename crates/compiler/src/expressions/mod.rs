@@ -150,7 +150,12 @@ impl Compiler<'_> {
                 self.release_call_operands(start, result, line);
                 Ok(result)
             }
-            ExpressionKind::Array(items) => self.compile_array(items, line),
+            ExpressionKind::Array(items) => {
+                if !self.in_initializer && items.iter().any(|item| item.spread) {
+                    self.validate_literal_unpack(expression, line)?;
+                }
+                self.compile_array(items, line)
+            }
             // PHP reports a skipped position where the item before it is.
             ExpressionKind::List(target) => {
                 let hole = target.iter().position(Option::is_none).unwrap_or(0);
@@ -247,7 +252,7 @@ pub(crate) mod chains;
 pub(crate) mod conditionals;
 pub(crate) mod conditions;
 mod generators;
-mod match_constants;
+pub(crate) mod match_constants;
 pub(crate) mod matching;
 pub(crate) mod nullsafe;
 pub(crate) mod objects;

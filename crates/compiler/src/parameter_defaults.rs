@@ -5,6 +5,123 @@ use phera_ast::{Expression, ExpressionKind, Parameter};
 use crate::{CompileError, Compiler, constant, ir::Constant, type_name};
 
 impl Compiler<'_> {
+    /// PHP diagnoses scalar unpacking when the whole array folds. A nested
+    /// literal may still fold when one of its outer siblings is unresolved.
+    pub(crate) fn validate_literal_unpack(
+        &self,
+        expression: &Expression,
+        line: usize,
+    ) -> Result<(), CompileError> {
+        let expression = crate::expressions::operand_order::chosen_arm(expression);
+        if let ExpressionKind::Array(items) = &expression.kind {
+            self.fold_unpack_array(items, line, 0)?;
+        }
+        Ok(())
+    }
+
+    fn fold_unpack_array(
+        &self,
+        items: &[phera_ast::ArrayItem],
+        line: usize,
+        depth: usize,
+    ) -> Result<bool, CompileError> {
+        // Same bound as constant_array. Deeper expressions keep runtime checks.
+        if depth == 256 {
+            return Ok(false);
+        }
+        let mut literal = true;
+        let mut invalid = None;
+        for item in items {
+            literal &= !item.by_reference
+                && item.key.as_ref().is_none_or(|key| {
+                    matches!(key.kind, ExpressionKind::Literal(_)) || constant(key).is_some()
+                });
+            let value = crate::expressions::operand_order::chosen_arm(&item.value);
+            if let ExpressionKind::Array(nested) = &value.kind {
+                literal &= self.fold_unpack_array(nested, line, depth + 1)?;
+            } else if literal {
+                match self.literal_kind(value) {
+                    None => literal = false,
+                    Some(kind) if item.spread && kind != "array" && invalid.is_none() => {
+                        invalid = Some(kind);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if literal && let Some(kind) = invalid {
+            return Err(self.error(
+                format!("Only arrays and Traversables can be unpacked, {kind} given"),
+                line,
+            ));
+        }
+        Ok(literal)
+    }
+
+    /// Keep a type name only, without retaining initializer values or IR.
+    pub(crate) fn remember_literal_member(
+        &mut self,
+        name: &str,
+        expression: &Expression,
+        ty: Option<&str>,
+        line: usize,
+    ) -> Result<(), CompileError> {
+        let value = crate::expressions::operand_order::chosen_arm(expression);
+        let kind = if let ExpressionKind::Array(items) = &value.kind {
+            self.fold_unpack_array(items, line, 0)?.then_some("array")
+        } else {
+            self.literal_kind(value)
+        };
+        if let Some(mut kind) = kind {
+            if kind == "int" && ty == Some("float") {
+                kind = "float";
+            }
+            let members = self.literal_members.get_or_insert_with(Default::default);
+            std::rc::Rc::make_mut(members).insert(name.to_owned(), kind);
+        }
+        Ok(())
+    }
+
+    fn literal_kind(&self, value: &Expression) -> Option<&'static str> {
+        use phera_ast::{MemberName, NameKind};
+        match &value.kind {
+            ExpressionKind::ClassConstant {
+                class,
+                name: MemberName::Identifier(name),
+            } if matches!(&class.kind, ExpressionKind::Name(n)
+                    if n.kind == NameKind::Unqualified && n.text.eq_ignore_ascii_case("self")) =>
+            {
+                self.literal_members.as_ref()?.get(&name.name).copied()
+            }
+            ExpressionKind::Literal(phera_ast::Literal::String(_)) => Some("string"),
+            ExpressionKind::Unary { .. } | ExpressionKind::Binary { .. } => {
+                let folded = crate::expressions::match_constants::match_constant(value)?;
+                Some(if folded.is_bool() {
+                    if phera_value::to_bool(&folded) {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                } else {
+                    folded.plain_type_name()
+                })
+            }
+            _ => constant(value).as_ref().map(constant_kind),
+        }
+    }
+
+    /// The caller has already checked the selected arms of this initializer.
+    /// Lowering can emit both arms, including an unreachable invalid spread.
+    pub(crate) fn compile_default_expression(
+        &mut self,
+        expression: &Expression,
+    ) -> Result<phera_bytecode::Reg, CompileError> {
+        let previous = std::mem::replace(&mut self.in_initializer, true);
+        let result = self.compile_expression(expression);
+        self.in_initializer = previous;
+        result
+    }
+
     /// PHP checks literal default types at declaration time even if the function is never called.
     pub(crate) fn validate_parameter_default(
         &self,
@@ -18,19 +135,14 @@ impl Compiler<'_> {
         if let Some(message) = initializer_error(default, true) {
             return Err(self.error(message, line));
         }
+        self.validate_literal_unpack(default, self.lines.line(parameter.declared_at))?;
         let Some(declaration) = &parameter.ty else {
             return Ok(());
         };
         let declared = type_name(declaration);
         let actual = match constant(default) {
             Some(Constant::Null) if !parameter.is_promoted() => return Ok(()),
-            Some(Constant::Null) => "null",
-            Some(Constant::Bool(true)) => "true",
-            Some(Constant::Bool(false)) => "false",
-            Some(Constant::Int(_)) => "int",
-            Some(Constant::Float(_)) => "float",
-            Some(Constant::Bytes(_)) => "string",
-            Some(Constant::EmptyArray | Constant::Array(_)) => "array",
+            Some(value) => constant_kind(&value),
             None if matches!(default.kind, ExpressionKind::Array(_)) => "array",
             None => return Ok(()),
         };
@@ -60,6 +172,18 @@ impl Compiler<'_> {
             ),
             line,
         ))
+    }
+}
+
+fn constant_kind(value: &Constant) -> &'static str {
+    match value {
+        Constant::Null => "null",
+        Constant::Bool(true) => "true",
+        Constant::Bool(false) => "false",
+        Constant::Int(_) => "int",
+        Constant::Float(_) => "float",
+        Constant::Bytes(_) => "string",
+        Constant::Array(_) | Constant::EmptyArray => "array",
     }
 }
 

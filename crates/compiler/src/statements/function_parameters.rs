@@ -175,7 +175,7 @@ impl Compiler<'_> {
                     // is empty, so loading into it needs no assignment.
                     self.load_literal(param, literal, self.lines.line(default.span.start));
                 } else {
-                    let src = self.compile_expression(default)?;
+                    let src = self.compile_default_expression(default)?;
                     self.emit(
                         Instruction::Write {
                             place: Place {
