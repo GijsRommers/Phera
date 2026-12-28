@@ -1,6 +1,6 @@
-//! The only module that can invoke or release machine code. A module owns
-//! exactly one entry and is never shared, mutated after publication, or
-//! handed to PHP. Even failed definitions and failed finalization run Drop.
+//! The only module that can invoke or release machine code. A JIT module
+//! owns one entry on one worker. A package owns one immutable mapping across
+//! workers. Neither callable addresses nor raw mappings are handed to PHP.
 #![allow(unsafe_code)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +11,7 @@ use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 use phera_value::Value;
 
 use super::{Plan, Window, lower};
-mod leaf;
+pub(super) mod leaf;
 
 static MODULES: AtomicUsize = AtomicUsize::new(0);
 static BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -94,8 +94,9 @@ impl Native {
             module.target_config(),
             plan,
             window,
-            helper,
+            Some(helper),
             &calls,
+            &mut 0,
         )?;
         module.define_function(entry, &mut ctx).ok()?;
         owner.bytes = bytes + ctx.compiled_code()?.code_buffer().len();
@@ -105,13 +106,22 @@ impl Native {
     }
 
     pub fn invoke(&self, window: &mut Window, budget: u64, slots: &[Option<Value>]) -> u64 {
-        type Entry = extern "C" fn(*mut Window, u64, *const &[Option<Value>]) -> u64;
         let address = self
             .owner
             .module
             .as_ref()
             .unwrap()
             .get_finalized_function(self.entry);
+        Self::invoke_entry(address, window, budget, slots)
+    }
+
+    fn invoke_entry(
+        address: *const u8,
+        window: &mut Window,
+        budget: u64,
+        slots: &[Option<Value>],
+    ) -> u64 {
+        type Entry = extern "C" fn(*mut Window, u64, *const &[Option<Value>]) -> u64;
         // The module produces a host-aligned entry with the target C ABI,
         // three 64-bit arguments and one 64-bit result. Window consists only
         // of initialized u64s. All offsets are bounded by lower::slot and
@@ -146,4 +156,44 @@ extern "C" fn read_int(slots: *const &[Option<Value>], base: u64, key: i64) -> i
     .ok()
     .flatten()
     .unwrap_or(i64::MIN)
+}
+
+/// Immutable text of the currently executing package. The only caller of
+/// publish reads the checked trailer of the running executable.
+#[cfg(target_os = "linux")]
+pub(super) struct Text(memmap2::Mmap);
+
+#[cfg(target_os = "linux")]
+impl Text {
+    pub(super) fn publish(bytes: &[u8]) -> std::io::Result<Self> {
+        let mut map = memmap2::MmapMut::map_anon(bytes.len())?;
+        map.copy_from_slice(bytes);
+        #[cfg(target_arch = "aarch64")]
+        dynasmrt::cache_control::synchronize_icache(&map);
+        let map = map.make_exec()?;
+        MODULES.fetch_add(1, Ordering::Relaxed);
+        BYTES.fetch_add(map.len(), Ordering::Relaxed);
+        Ok(Self(map))
+    }
+
+    pub(super) fn invoke(
+        &self,
+        offset: usize,
+        window: &mut Window,
+        budget: u64,
+        slots: &[Option<Value>],
+    ) -> u64 {
+        // Every entry is the first instruction of a separately linked group.
+        #[cfg(target_arch = "aarch64")]
+        dynasmrt::cache_control::prepare_for_execution(&self.0);
+        Native::invoke_entry(self.0[offset..].as_ptr(), window, budget, slots)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Text {
+    fn drop(&mut self) {
+        BYTES.fetch_sub(self.0.len(), Ordering::Relaxed);
+        MODULES.fetch_sub(1, Ordering::Relaxed);
+    }
 }

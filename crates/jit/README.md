@@ -2,7 +2,7 @@
 
 The CLI enables the VM's `runtime-jit` feature on x86-64 and AArch64 with
 64-bit pointers. It works for scripts and each worker of `phera serve`.
-`PHERA_JIT=0` disables native execution. `PHERA_JIT_TRACE=1` writes
+`PHERA_JIT=0` disables runtime compilation. `PHERA_JIT_TRACE=1` writes
 compilation times, exits and rejected hot positions to stderr.
 
 The VM tries the JIT at the existing cold tier transition. A candidate
@@ -17,13 +17,73 @@ one unit per omitted frame and decline if the VM would need to yield there.
 The first unsupported instruction, including the final PHP return, stays
 with the VM. PHP instruction counting bypasses native execution.
 
+## Direct native packages on Linux
+
+Run `phera build --cranelift --target cli index.php -o app` or
+`phera build --cranelift --target web -o app .` on x86-64 or AArch64.
+The default build writes a PHB image. Both paths use the same
+project discovery, PHP compiler, strictness settings and PHB format.
+Project roots, application files and runtime library dependencies have
+the same requirements as other PHB builds.
+
+`--explain` prints each entry or loop header, the bytecode position and
+reason for declining it, or the offset, size, direct calls and guarded
+slots chosen for it. A compiled function has at least one native region.
+The VM owns the rest, including every PHP return. `--aot-order hot.json`
+orders groups by descending calls from `--record-hot`. Ties use image
+order. Record a profile with `phera run --record-hot hot.json index.php`.
+Ordering never drops a cold region. There is no global text budget.
+Use `PHERA_AOT_TRACE=1 PHERA_JIT=0 ./app` to see package exits alone.
+
+The analyzer propagates return types along direct edges until the worklist
+is empty. An unknown cycle cannot bootstrap its own proof. Only a sealed
+hierarchy can plan an exact class layout or method. A call to one public
+instance method with one local argument can use the same checked integer
+leaf as a direct free function. It also checks the live method record,
+scope and pinned callee body. A slot prediction must agree with the live
+readable property site, even on a final class with a readonly property.
+These checks preserve lazy initialization, visibility, warnings and PHP
+return coercions. Arrays requiring the JIT's external helper stay in the
+VM. No application or framework name participates in selection.
+
+### Packaging and publication
+
+A relocatable object linked with a runtime archive would require shipping
+a compatible archive and linker for each target, resolving runtime symbols
+and repeating a platform link on each build. Copying the already linked
+runtime needs one sequential write and keeps all relocations local to
+small groups. Cranelift verifies each function. Its ISA text builder binds
+the group's entry and Tail callees, resolving every local reference before
+any bytes are written. Unexpected external relocations fail the build.
+A temporary file in the output directory is installed with an atomic rename.
+
+The file contains the runtime, PHB, 16-byte rows (unit, ordinal, bytecode
+IP and text offset as little-endian u32), aligned code groups and a 56-byte
+footer. The footer records magic, version, architecture, three lengths and
+a BLAKE2b-128 digest over the three section digests. Checksums detect
+corruption. They do not authenticate an executable. Only the executable
+already launched by the OS, opened via `/proc/self/exe`, supplies native
+code. Neither an external `--image` nor a source hash can install or select
+code. A package needs procfs and permission to create executable mappings.
+
+The loader checks section lengths, digests, ABI, ordinals and offsets and
+reconstructs the bytecode plans before publishing any entry. It copies text
+into one private writable mapping and changes it to read-execute. AArch64
+uses the safe cache synchronization API in `dynasmrt` before publication
+and its instruction barrier before each call.
+There is no writable alias. Workers hold a strong reference throughout each
+call. The process registry holds only a weak reference. Dropping the last
+owner unmaps the text and decrements the same live counters used by the JIT.
+Dispatch pins immutable bytecode and compares the exact allocation and IP.
+All scalar windows, stack budgets, values and site guards are request-local.
+
 ## Safety argument
 
 The trusted components are Rust, Cranelift's host ISA backend, module linker
 and system memory provider, and the platform C ABI. PHP code supplies only
 bytecode operands and PHP data. It cannot supply an address, symbol name,
 calling convention or IR opcode. The following invariants apply to the
-three documented blocks in `src/native.rs`.
+documented blocks in `src/native.rs`.
 
 1. **Entry and lifetime.** Each `Owner` exclusively owns one `JITModule`.
    Every definition and relocation completes before the owner can become a
@@ -77,3 +137,8 @@ RSS. Run `cargo test -p phera-cli --test jit --test serve jit` with
 `PHERA_PHP` pointing to PHP 8.5 for CLI differential and snapshot tests.
 These tests check the argument above empirically. They cannot prove the
 correctness of the native code generator or operating system.
+
+On Linux run `cargo test -p phera-cli --test cranelift` for toolchain-free
+builds, profile ordering, deleted sources, overrides, corruption, PHP parity,
+guard failures and multi-request mapping and RSS checks. The JIT tests
+also exercise relocated Tail chains and verify mapping reclamation.

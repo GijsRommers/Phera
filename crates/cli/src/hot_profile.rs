@@ -98,3 +98,43 @@ impl HotOutput {
         write().map_err(|error| format!("Cannot write hot profile {path}: {error}"))
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+type CallCounts = std::collections::BTreeMap<([u8; 16], u32), u64>;
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) fn read_order(path: &Path) -> Result<CallCounts, String> {
+    let parse = || -> Result<_, String> {
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
+        let json: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        let entries = json
+            .get("functions")
+            .unwrap_or(&json)
+            .as_array()
+            .ok_or("expected an array of functions")?;
+        let mut counts = std::collections::BTreeMap::new();
+        for row in entries {
+            let hash = row["source_hash"].as_str().ok_or("missing source_hash")?;
+            let mut key = [0; 16];
+            if hash.len() != 32 || base16ct::lower::decode(hash, &mut key).is_err() {
+                return Err("invalid source_hash".into());
+            }
+            let ordinal = row["ordinal"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or("invalid ordinal")?;
+            let calls = row["calls"].as_u64().ok_or("invalid calls")?;
+            counts.insert((key, ordinal), calls);
+        }
+        Ok(counts)
+    };
+    parse().map_err(|e| format!("Cannot read hot profile {}: {e}", path.display()))
+}

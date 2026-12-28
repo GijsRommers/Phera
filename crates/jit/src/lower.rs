@@ -28,7 +28,7 @@ struct Lower<'a> {
     budget: Variable,
     exit: Block,
     ip: usize,
-    helper: FuncRef,
+    helper: Option<FuncRef>,
     slots: Value,
 }
 
@@ -243,8 +243,9 @@ pub(super) fn emit(
     config: TargetFrontendConfig,
     plan: &Plan<'_>,
     window: &Window,
-    helper: FuncRef,
+    helper: Option<FuncRef>,
     calls: &[FuncRef],
+    rejected: &mut usize,
 ) -> Option<()> {
     let mut context = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(func, &mut context);
@@ -283,6 +284,7 @@ pub(super) fn emit(
     l.b.ins().jump(blocks[0], &[]);
     for (offset, &op) in plan.ops.iter().enumerate() {
         l.ip = plan.start + offset;
+        *rejected = l.ip;
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
         let mut branch = None;
@@ -325,7 +327,7 @@ pub(super) fn emit(
             } => {
                 let key = l.require(index, INT);
                 let reg = l.int(base.0.into());
-                let call = l.b.ins().call(l.helper, &[l.slots, reg, key]);
+                let call = l.b.ins().call(l.helper?, &[l.slots, reg, key]);
                 let value = l.b.inst_results(call)[0];
                 let ok = l.b.ins().icmp_imm_s(IntCC::NotEqual, value, i64::MIN);
                 l.guard(ok);

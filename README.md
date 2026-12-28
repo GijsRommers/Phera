@@ -93,6 +93,7 @@ those constructs.
 | --- | --- |
 | `phera file.php` | Runs a script (pass `--image app.phb` to run from an AOT image) |
 | `phera build [PATH]` | Writes a precompiled bytecode image for `phera run --image` or `phera serve --image` |
+| `phera build --cranelift [PATH]` | Packages the runtime, bytecode and native scalar regions in one Linux executable |
 | `phera serve public` | Serves a directory over HTTP: one process, one worker thread per core, many requests per thread (pass `--image app.phb` to serve pre-compiled bytecode) |
 | `phera new shop` | Starts a project: a small JSON application, or Symfony's or Laravel's official one |
 | `phera check src` | Type-checks PHP and PHPDoc at levels 0–10 (`--level max`) and reads PHPStan baselines |
@@ -106,6 +107,8 @@ those constructs.
 For a CLI script, run `phera build --verify script.php` and then `phera run --image var/phera/app.phb`. Directory builds target the web by default. From the project root, run `phera build --verify .` and then `phera serve --image var/phera/app.phb public` for a project with a `public/` document root.
 
 Use `--target cli` for a CLI project or `--target both` for a project with web and CLI entry points. Set the image path with `-o FILE` or `[build].output` in `phera.toml`. Relative paths resolve from the project root.
+
+On Linux x86-64 or AArch64, `phera build --cranelift --verify script.php` writes an executable to `var/phera/app`. Run it directly for a CLI entry point. For a web project, use `phera build --cranelift .` and then `var/phera/app serve public`. The current runtime supplies the executable, so no external compiler or linker is required. The package needs `/proc/self/exe` and permission to create executable mappings. Use `--explain` to see which regions compiled and where execution falls back to the VM. See [native packages](crates/jit/README.md#direct-native-packages-on-linux) for details.
 
 The checker recognizes Doctrine ORM mapping attributes as property reads
 and writes, including generated identifiers and associations. It also

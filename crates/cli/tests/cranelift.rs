@@ -1,0 +1,366 @@
+//! Exercise the package as an executable. Disable JIT compilation so a
+//! successful trace can only come from the installed native text.
+#![cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const PHERA: &str = env!("CARGO_BIN_EXE_phera");
+
+fn command(root: &Path, exe: impl AsRef<Path>) -> Command {
+    let mut cmd = Command::new(exe.as_ref());
+    cmd.current_dir(root)
+        .env("PHERA_JIT", "0")
+        .env("PHERA_AOT_TRACE", "1")
+        .env("PATH", "");
+    cmd
+}
+
+fn ok(cmd: &mut Command) -> Output {
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    out
+}
+
+#[test]
+fn self_contained_side_exits_and_image_isolation() {
+    let (script, expected) = include_str!("../../../tests/fixtures/jit/side-exits.phpt")
+        .split_once("--FILE--\n")
+        .unwrap()
+        .1
+        .split_once("--EXPECT--\n")
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    fs::write(root.join("index.php"), script).unwrap();
+    if let Some(php) = std::env::var_os("PHERA_PHP") {
+        assert_eq!(
+            ok(Command::new(php).arg(root.join("index.php"))).stdout,
+            expected.as_bytes()
+        );
+    }
+    for (backend, artifact) in [("--bytecode", "app.phb"), ("--explain", "app")] {
+        let out = ok(command(root, PHERA).args([
+            "build",
+            backend,
+            "--verify",
+            "--target",
+            "cli",
+            "--entry",
+            "index.php",
+            "-o",
+            artifact,
+        ]));
+        if artifact == "app" {
+            let log = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                log.contains("compiled ")
+                    && log.contains("fallback ")
+                    && log.contains("exception handlers"),
+                "{log}"
+            );
+        }
+    }
+    fs::remove_file(root.join("index.php")).unwrap();
+    for external in [false, true] {
+        let mut cmd = command(root, &app);
+        if external {
+            cmd.args(["run", "--image", "app.phb"]);
+        }
+        let out = ok(&mut cmd);
+        let trace = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.stdout, expected.as_bytes(), "{trace}");
+        assert_eq!(
+            trace
+                .lines()
+                .any(|line| line.starts_with("aot exit spin ") && !line.ends_with("work=0")),
+            !external,
+            "{trace}"
+        );
+        assert!(!external || !trace.contains("aot exit"), "{trace}");
+    }
+    // Damage the checksum without changing executable permissions.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&app)
+        .unwrap();
+    file.seek(SeekFrom::End(-1)).unwrap();
+    let mut b = [0];
+    file.read_exact(&mut b).unwrap();
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.write_all(&[b[0] ^ 1]).unwrap();
+    drop(file);
+    let out = command(root, app).output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("checksum mismatch"),
+        "{out:?}"
+    );
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn hot_calls_order_text_without_dropping_cold_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let script = r#"<?php
+function cold($x) { return (((($x + 1) * 2) + 3) * 4) + 5; }
+function hot($x) { return (((($x + 1) * 2) + 3) * 4) + 6; }
+echo hot(1), " ", cold(2);
+"#;
+    fs::write(root.join("index.php"), script).unwrap();
+    let hash = phera_aot::blake2b_128(script.as_bytes())
+        .map(|b| format!("{b:02x}"))
+        .concat();
+    fs::write(
+        root.join("order.json"),
+        format!(r#"[{{"source_hash":"{hash}","ordinal":2,"calls":99}}]"#),
+    )
+    .unwrap();
+    let out = ok(command(root, PHERA).args([
+        "build",
+        "--explain",
+        "--aot-order",
+        "order.json",
+        "--target",
+        "cli",
+        "-o",
+        "app",
+    ]));
+    let log = String::from_utf8_lossy(&out.stderr);
+    let entries: Vec<_> = log.lines().filter(|l| l.starts_with("compiled ")).collect();
+    assert_eq!(entries.len(), 2, "{log}");
+    assert!(
+        entries[0].contains(" hot @0") && entries[0].contains("offset=0"),
+        "{log}"
+    );
+    assert!(entries[1].contains(" cold @0"), "{log}");
+    assert_eq!(ok(&mut command(root, root.join("app"))).stdout, b"34 41");
+}
+
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn memory(pid: u32) -> (Vec<String>, usize) {
+    let maps = fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+    let mut rx = Vec::new();
+    for line in maps.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields[4] == "0" {
+            assert_ne!(fields[1], "rwxp", "{line}");
+            if fields[1] == "r-xp" && fields.len() == 5 {
+                rx.push(line.to_owned());
+            }
+        }
+    }
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let rss = status
+        .lines()
+        .find(|line| line.starts_with("VmRSS:"))
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (rx, rss)
+}
+
+#[test]
+fn workers_share_one_rx_mapping_and_reset_request_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("public")).unwrap();
+    fs::write(
+        root.join("public/index.php"),
+        r#"<?php
+function spin($n) {
+    $s = 0;
+    for ($i = 0; $i < $n; ++$i) { $s += $i % 7; }
+    return $s;
+}
+function render() {
+    static $calls = 0;
+    echo ++$calls, " ", spin(30000);
+}
+render();
+"#,
+    )
+    .unwrap();
+    ok(command(root, PHERA).args(["build", "--cranelift", "--target", "web", "-o", "app"]));
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let log = root.join("server.log");
+    let server = Server(
+        command(root, root.join("app"))
+            .args([
+                "serve",
+                "--listen",
+                &addr.to_string(),
+                "--workers",
+                "2",
+                "public",
+            ])
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let request = || {
+        let mut stream = loop {
+            if let Ok(stream) = TcpStream::connect(addr) {
+                break stream;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                fs::read_to_string(&log).unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        assert!(
+            reply.starts_with("HTTP/1.1 200") && reply.ends_with("1 89995"),
+            "{reply}"
+        );
+    };
+    for _ in 0..10 {
+        request();
+    }
+    let before = memory(server.0.id());
+    assert_eq!(before.0.len(), 1, "{before:?}");
+    for _ in 0..100 {
+        request();
+    }
+    let after = memory(server.0.id());
+    assert_eq!(before.0, after.0);
+    assert!(after.1 <= before.1 + 32 * 1024, "{before:?} -> {after:?}");
+    let trace = fs::read_to_string(log).unwrap();
+    assert!(
+        trace
+            .lines()
+            .any(|l| l.starts_with("aot exit spin ") && !l.ends_with("work=0")),
+        "{trace}"
+    );
+}
+
+#[test]
+fn sealed_calls_and_fixed_slots_keep_runtime_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("counter.php"),
+        r#"<?php
+final class Counter {
+    public function __construct(public readonly int $step) {}
+    public function add(int $x): int { return $x + 3; }
+}
+"#,
+    )
+    .unwrap();
+    let script = r#"<?php
+require __DIR__ . '/counter.php';
+function transform(Counter $c, int $x) {
+    return (($c->step + $c->add($x)) * 2 + 5) * 3;
+}
+function twice(int $x): int { return $x * 2; }
+function forward(int $x): int { return twice($x); }
+function scale(int $x) { return (((forward($x) + 1) * 2) + 3) * 4; }
+$c = new Counter(7);
+for ($i = 0; $i < 40; ++$i) echo transform($c, $i), " ", scale($i), "\n";
+try { echo transform($c, PHP_INT_MAX); }
+catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#;
+    fs::write(root.join("index.php"), script).unwrap();
+    let reference = ok(command(root, PHERA).arg("index.php"));
+    if let Some(php) = std::env::var_os("PHERA_PHP") {
+        assert_eq!(
+            ok(Command::new(php).arg(root.join("index.php"))).stdout,
+            reference.stdout
+        );
+    }
+    let out = ok(command(root, PHERA).args([
+        "build",
+        "--explain",
+        "--mode",
+        "strict",
+        "--target",
+        "cli",
+        "--verify",
+        "-o",
+        "app",
+    ]));
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        log.lines()
+            .any(|line| line.contains(" transform @0") && line.contains("methods=1 fixed-slots=1")),
+        "{log}"
+    );
+    assert!(
+        log.lines()
+            .any(|line| line.contains(" scale @0") && line.contains("direct=1")),
+        "{log}"
+    );
+    let out = ok(&mut command(root, root.join("app")));
+    let exits = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.stdout, reference.stdout, "{exits}");
+    for name in ["transform", "scale"] {
+        assert!(
+            exits
+                .lines()
+                .any(|line| line.starts_with(&format!("aot exit {name} "))
+                    && !line.ends_with("work=0")),
+            "{log}\n{exits}"
+        );
+    }
+}
+
+#[test]
+fn default_output_and_invalid_options_keep_existing_packages_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("index.php"), "<?php echo 42;").unwrap();
+    ok(command(root, PHERA).args(["build", "--cranelift", "--verify", "index.php"]));
+    let app = root.join("var/phera/app");
+    assert_eq!(ok(&mut command(root, &app)).stdout, b"42");
+    fs::write(root.join("bad.json"), r#"{"functions":[{"ordinal":1}]}"#).unwrap();
+    for args in [
+        &["--cranelift", "--bytecode"][..],
+        &["--bytecode", "--explain"],
+        &["--aot-order", "bad.json"],
+    ] {
+        let out = command(root, PHERA)
+            .arg("build")
+            .args(args)
+            .arg("index.php")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(ok(&mut command(root, &app)).stdout, b"42");
+    }
+}
