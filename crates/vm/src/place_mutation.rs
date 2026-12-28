@@ -300,12 +300,13 @@ impl Vm {
                 class.display_name()
             )));
         }
+        let creation = crate::static_places::unset_root(place.base()?);
+        let Some(register) = self.base_register(place, creation, Missing::Silent)? else {
+            return Ok(());
+        };
         if let Some((class, name)) = crate::static_places::static_base(place.base()?) {
             self.validate_static_mutation(class, name, &mut Value::Null, PropertyChange::Indirect)?;
         }
-        let Some(register) = self.base_register(place, Creation::Existing, Missing::Silent)? else {
-            return Ok(());
-        };
         if place.steps()?.next().is_none() {
             if let PathBase::GlobalNamed { name, .. } = place.base()? {
                 let name = self.get(name).deref().clone();
