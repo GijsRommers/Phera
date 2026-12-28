@@ -1755,6 +1755,19 @@ fn returns_value(body: &phera_bytecode::Function) -> bool {
     !body.is_generator && !body.returns_reference
 }
 
+// Only the request's execution signature drops a redundant check. The
+// declaration, the shared metadata and the general VM keep the PHP type.
+fn execution_signature(
+    unit: &CompiledUnit,
+    body: &Function,
+    mut signature: FunctionSignature,
+) -> FunctionSignature {
+    if signature.return_mask.is_some() && phera_compiler::return_type_proven(unit, body) {
+        signature.return_mask = None;
+    }
+    signature
+}
+
 impl LoadParts {
     fn make(
         unit: &Arc<CompiledUnit>,
@@ -1771,7 +1784,7 @@ impl LoadParts {
                     let body = body(unit, local.map(|local| local as usize));
                     let mut entry = FunctionFacts::bind(
                         (index, first, local),
-                        signature,
+                        execution_signature(unit, body, signature),
                         (
                             body.instructions.clone(),
                             body.strict_types,
@@ -1797,7 +1810,7 @@ impl LoadParts {
                 let local = offset.checked_sub(1).map(|local| local as u32);
                 let mut entry = FunctionFacts::bind(
                     (index, first, local),
-                    FunctionSignature::new(body, &unit.types),
+                    execution_signature(unit, body, FunctionSignature::new(body, &unit.types)),
                     (
                         body.instructions.clone(),
                         body.strict_types,
