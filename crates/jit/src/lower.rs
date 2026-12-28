@@ -11,7 +11,7 @@ use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use phera_bytecode::{BinaryOp as Op, IncDec, Reg, Target};
 
-use super::{BOOL, FLOAT, I, INPUTS, INT, NULL, Plan, REGS, UNDEF, Window, indices};
+use super::{BOOL, FLOAT, I, INPUTS, INT, NULL, Plan, REGS, STRING, UNDEF, Window, indices};
 
 #[derive(Clone, Copy)]
 struct Pair<T> {
@@ -118,6 +118,75 @@ impl Lower<'_> {
         (self.require(r, tag), tag)
     }
 
+    // Both signs of zero are false. NaN must reach PHP for its diagnostic.
+    // String truth is precomputed on the borrowed input. Never cast objects.
+    fn truth(&mut self, r: Reg, allow_string: bool) -> Value {
+        let v = self.get(r);
+        let tag = self.b.ins().iadd_imm_s(v.tag, -1);
+        let limit = if allow_string { STRING } else { FLOAT };
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, tag, limit as i64);
+        self.guard(ok);
+        let float = self.b.ins().icmp_imm_s(IntCC::Equal, v.tag, FLOAT as i64);
+        let magnitude = self.b.ins().ishl_imm_s(v.bits, 1);
+        let nan = self.b.ins().icmp_imm_s(
+            IntCC::UnsignedGreaterThan,
+            magnitude,
+            (f64::INFINITY.to_bits() << 1) as i64,
+        );
+        let warns = self.b.ins().band(float, nan);
+        let ok = self.b.ins().icmp_imm_s(IntCC::Equal, warns, 0);
+        self.guard(ok);
+        let bits = self.b.ins().select(float, magnitude, v.bits);
+        let bits = if allow_string {
+            let string = self.b.ins().icmp_imm_s(IntCC::Equal, v.tag, STRING as i64);
+            let low = self.b.ins().band_imm_s(v.bits, 1);
+            self.b.ins().select(string, low, bits)
+        } else {
+            bits
+        };
+        self.b.ins().icmp_imm_s(IntCC::NotEqual, bits, 0)
+    }
+
+    fn pair(&mut self, op: Op, a: Reg, b: Reg) -> Option<(Value, u64)> {
+        use Op::*;
+        if matches!(
+            op,
+            Equal | NotEqual | Identical | NotIdentical | Less | LessEqual | Greater | GreaterEqual
+        ) {
+            for (known, other, swap) in [(a, b, false), (b, a, true)] {
+                let hint = self.hints[known.index()];
+                if !matches!(hint, BOOL | NULL) {
+                    continue;
+                }
+                let value = self.require(known, hint);
+                if matches!(op, Identical | NotIdentical) {
+                    let v = self.get(other);
+                    let defined = self.b.ins().icmp_imm_s(IntCC::NotEqual, v.tag, 0);
+                    self.guard(defined);
+                    let same = self.b.ins().icmp_imm_s(IntCC::Equal, v.tag, hint as i64);
+                    let equal = self.b.ins().icmp(IntCC::Equal, value, v.bits);
+                    let both = self.b.ins().band(same, equal);
+                    let result =
+                        self.b
+                            .ins()
+                            .icmp_imm_s(IntCC::Equal, both, i64::from(op == Identical));
+                    return Some((self.b.ins().uextend(I64, result), BOOL));
+                }
+                // Null compared with a string tests emptiness, unlike bool.
+                let truth = self.truth(other, hint == BOOL);
+                let rhs = self.b.ins().uextend(I64, truth);
+                let (x, y) = if swap { (rhs, value) } else { (value, rhs) };
+                return self.binary(op, (x, INT), (y, INT));
+            }
+        }
+        let x = self.number(a);
+        let y = self.number(b);
+        self.binary(op, x, y)
+    }
+
     fn as_float(&mut self, (bits, tag): (Value, u64)) -> Value {
         if tag == FLOAT {
             self.b.ins().bitcast(F64, MemFlagsData::new(), bits)
@@ -193,6 +262,39 @@ impl Lower<'_> {
             self.b.ins().bitcast(I64, MemFlagsData::new(), result),
             FLOAT,
         ))
+    }
+
+    // Two-bit operations come from the verified live leaf. Keep all
+    // arguments and the full budget intact until the last guard passes.
+    fn fold(&mut self, fold: super::multi::Fold, encoded: Value) {
+        let remaining = self.b.use_var(self.budget);
+        let fits = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
+        self.guard(fits);
+        let mut acc = self.require(fold.args[0], INT);
+        for (i, &arg) in fold.args[1..fold.count].iter().enumerate() {
+            let x = self.require(arg, INT);
+            let op = self.b.ins().ushr_imm_s(encoded, (2 * i) as i64);
+            let subtract = self.b.ins().band_imm_s(op, 1);
+            let multiply = self.b.ins().band_imm_s(op, 2);
+            let (sum, add_over) = self.b.ins().sadd_overflow(acc, x);
+            let (diff, sub_over) = self.b.ins().ssub_overflow(acc, x);
+            let (product, mul_over) = self.b.ins().smul_overflow(acc, x);
+            let linear = self.b.ins().select(subtract, diff, sum);
+            let over = self.b.ins().select(subtract, sub_over, add_over);
+            let over = self.b.ins().select(multiply, mul_over, over);
+            let ok = self.b.ins().icmp_imm_s(IntCC::Equal, over, 0);
+            self.guard(ok);
+            acc = self.b.ins().select(multiply, product, linear);
+        }
+        let remaining = self.b.ins().iadd_imm_s(remaining, -1);
+        self.b.def_var(self.budget, remaining);
+        for i in indices(fold.moved) {
+            self.literal(Reg(i as u16), UNDEF, 0);
+        }
+        self.set(fold.dst, INT, acc);
     }
 
     fn increment(&mut self, local: Reg, delta: i64) -> (Value, Value) {
@@ -287,6 +389,13 @@ pub(super) fn emit(
         *rejected = l.ip;
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
+        if offset == 0
+            && let Some(fold) = plan.layout.fold
+        {
+            l.fold(fold, inputs[0].bits);
+            l.b.ins().jump(next, &[]);
+            continue;
+        }
         let mut branch = None;
         let op = if plan.skipped & (1 << offset) != 0 {
             I::Nop
@@ -295,6 +404,31 @@ pub(super) fn emit(
         };
         match op {
             I::Nop => {}
+            I::ReceiveDefault { param, passed } => {
+                let tag = l.get(param).tag;
+                let present = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
+                branch = Some((Some(present), passed));
+            }
+            I::IssetLocal { dst, local } => {
+                let tag = l.get(local).tag;
+                let set =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, tag, NULL as i64);
+                let value = l.b.ins().uextend(I64, set);
+                l.set(dst, BOOL, value);
+            }
+            I::AssignProp { .. } => {
+                // Only this edge requests the VM store. A jump beyond it
+                // exits at the actual target without touching the property.
+                l.leave(l.ip);
+                continue;
+            }
+            I::FetchIndex { dst, .. } | I::Fetch { dst, .. } | I::IssetPath { dst, .. }
+                if plan.input_mask & (1 << offset) != 0 =>
+            {
+                l.put(dst, inputs[input], window.tags[REGS + input]);
+                input += 1;
+            }
             I::LoadInt { dst, value } => l.literal(dst, INT, value.into()),
             I::LoadNull { dst } => l.literal(dst, NULL, 0),
             I::LoadBool { dst, value } => l.literal(dst, BOOL, value.into()),
@@ -402,14 +536,14 @@ pub(super) fn emit(
                     l.literal(src, UNDEF, 0)
                 }
             }
-            I::Binary { op, dst, lhs, .. } | I::BinaryInt { op, dst, lhs, .. } => {
-                let left = l.number(lhs);
-                let right = match plan.ops[offset] {
-                    I::BinaryInt { rhs, .. } => (l.int(rhs.into()), INT),
-                    I::Binary { rhs, .. } => l.number(rhs),
-                    _ => unreachable!(),
-                };
-                let (v, tag) = l.binary(op, left, right)?;
+            I::Binary { op, dst, lhs, rhs } => {
+                let (v, tag) = l.pair(op, lhs, rhs)?;
+                l.set(dst, tag, v);
+            }
+            I::BinaryInt { op, dst, lhs, rhs } => {
+                let x = l.number(lhs);
+                let y = l.int(rhs.into());
+                let (v, tag) = l.binary(op, x, (y, INT))?;
                 l.set(dst, tag, v);
             }
             I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
@@ -436,18 +570,10 @@ pub(super) fn emit(
             }
             I::Jump { target } => branch = Some((None, target)),
             I::JumpIf { condition, target } | I::JumpIfNot { condition, target } => {
-                let v = l.get(condition);
-                let tag = l.b.ins().iadd_imm_s(v.tag, -1);
-                let ok =
-                    l.b.ins()
-                        .icmp_imm_s(IntCC::UnsignedLessThan, tag, INT as i64);
-                l.guard(ok);
-                let cc = if matches!(op, I::JumpIf { .. }) {
-                    IntCC::NotEqual
-                } else {
-                    IntCC::Equal
-                };
-                branch = Some((Some(l.b.ins().icmp_imm_s(cc, v.bits, 0)), target));
+                let truth = l.truth(condition, true);
+                let when = matches!(op, I::JumpIf { .. });
+                let take = l.b.ins().icmp_imm_s(IntCC::Equal, truth, i64::from(when));
+                branch = Some((Some(take), target));
             }
             I::JumpIfNull {
                 value,
@@ -460,10 +586,6 @@ pub(super) fn emit(
                 quiet,
             } => {
                 let tag = l.get(value).tag;
-                let ok =
-                    l.b.ins()
-                        .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, tag, FLOAT as i64);
-                l.guard(ok);
                 if !quiet {
                     let ok = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, 0);
                     l.guard(ok)
@@ -499,15 +621,17 @@ pub(super) fn emit(
                 target,
                 ..
             } => {
-                let left = l.number(lhs);
-                let right = match op {
-                    I::BinaryBranch { rhs, .. } | I::BinaryBranchIf { rhs, .. } => l.number(rhs),
+                let (v, BOOL) = (match op {
+                    I::BinaryBranch { rhs, .. } | I::BinaryBranchIf { rhs, .. } => {
+                        l.pair(cmp, lhs, rhs)?
+                    }
                     I::BinaryIntBranch { rhs, .. } | I::BinaryIntBranchIf { rhs, .. } => {
-                        (l.int(rhs.into()), INT)
+                        let x = l.number(lhs);
+                        let y = l.int(rhs.into());
+                        l.binary(cmp, x, (y, INT))?
                     }
                     _ => unreachable!(),
-                };
-                let (v, BOOL) = l.binary(cmp, left, right)? else {
+                }) else {
                     return None;
                 };
                 let when = matches!(op, I::BinaryBranchIf { .. } | I::BinaryIntBranchIf { .. });

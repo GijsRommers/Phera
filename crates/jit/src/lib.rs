@@ -19,6 +19,8 @@ use phera_value::{Shared, Value};
 #[cfg(target_os = "linux")]
 pub mod aot;
 mod lower;
+mod multi;
+pub use multi::fold_operations;
 mod native;
 pub use native::live_code;
 
@@ -34,15 +36,17 @@ const NULL: u64 = 1;
 const BOOL: u64 = 2;
 const INT: u64 = 3;
 const FLOAT: u64 = 4;
-const HEAP: u64 = 5;
+// String payload is its truth value. Object casts can call PHP.
+const STRING: u64 = 5;
+const HEAP: u64 = 6;
 
 #[repr(C)]
 struct Window {
     bits: [u64; REGS + INPUTS],
     tags: [u64; REGS + INPUTS],
-    // Outside the two addressable IR arrays. Drop releases a staged
-    // owner on every decline, including work limits and failed codegen.
-    retained: Option<Value>,
+    // Outside the two addressable IR arrays. Each staged owner drops on
+    // every decline, including work limits and failed codegen.
+    retained: [Option<Value>; INPUTS],
 }
 
 /// Use the typed Header API, never a payload-to-header offset. Shared's
@@ -70,6 +74,9 @@ impl Window {
             Some(Value::Boolean(v)) => (BOOL, u64::from(v.get())),
             Some(Value::Int(v)) => (INT, *v as u64),
             Some(Value::Double(v)) => (FLOAT, v.get().to_bits()),
+            Some(v @ (Value::InternedStr(_) | Value::String(_))) => {
+                (STRING, u64::from(phera_value::to_bool(v)))
+            }
             _ => (HEAP, 0),
         };
     }
@@ -127,9 +134,11 @@ struct Layout {
     // Instructions with loop-invariant reads from the current request.
     inputs: Vec<I>,
     calls: Vec<(FunctionId, Leaf)>,
+    fold: Option<multi::Fold>,
+    literal_key: Option<I>,
     method: Option<(MethodSiteId, Method)>,
-    // Exactly one producer, its destination and the PHP return. A heap
-    // result can neither be consumed in native code nor overwrite an owner.
+    // A single Move immediately returned by value may transfer a counted
+    // input. Other moves must guard their source as scalar.
     return_only: bool,
 }
 
@@ -137,7 +146,6 @@ struct Plan<'a> {
     start: usize,
     ops: &'a [I],
     skipped: u64,
-    #[cfg(target_os = "linux")]
     input_mask: u64,
     layout: Layout,
 }
@@ -161,11 +169,24 @@ impl<'a> Plan<'a> {
     // Tier 2 already fuses counter-only loops, including adjacent increments.
     // Crossing the native boundary also breaks up surrounding nested loops.
     fn worth_compiling(&self) -> bool {
-        self.layout.return_only
+        self.layout.fold.is_some()
+            || self.layout.return_only
             || self.ops.iter().any(|op| {
                 matches!(
                     op,
-                    I::Binary { .. }
+                    I::IssetLocal { .. }
+                        | I::IssetPath { .. }
+                        | I::Fetch { .. }
+                        | I::AssignProp { .. }
+                        | I::JumpIf { .. }
+                        | I::JumpIfNot { .. }
+                        | I::JumpIfNull { .. }
+                        | I::JumpIfNotNull { .. }
+                        | I::BinaryBranch { .. }
+                        | I::BinaryBranchIf { .. }
+                        | I::BinaryIntBranch { .. }
+                        | I::BinaryIntBranchIf { .. }
+                        | I::Binary { .. }
                         | I::BinaryInt { .. }
                         | I::AssignOp { .. }
                         | I::AssignOpTake { .. }
@@ -198,6 +219,12 @@ impl<'a> Plan<'a> {
         resolve: Option<&dyn Fn(FunctionId) -> Option<Leaf>>,
         method: &dyn Fn(MethodSiteId) -> Option<Method>,
     ) -> Result<Self, (usize, &'static str)> {
+        if start == 0
+            && code.len() <= 12
+            && let Some(p) = multi::Fold::plan(code, resolve.is_some())
+        {
+            return Ok(p);
+        }
         let mut layout = Layout::default();
         let mut invariant = 0;
         // One bit per instruction. No native edge may land in the site's
@@ -207,6 +234,7 @@ impl<'a> Plan<'a> {
         let mut targets = 0u64;
         let mut end = start;
         let mut backedge = false;
+        let mut dimension = false;
         for &op in code
             .get(start..)
             .ok_or((start, "entry outside bytecode"))?
@@ -251,6 +279,14 @@ impl<'a> Plan<'a> {
                     branch = Some(target);
                     (bit(local)?, bit(local)?)
                 }
+                I::IssetLocal { dst, local } => (bit(local)?, bit(dst)?),
+                I::ReceiveDefault { param, passed } => {
+                    branch = Some(passed);
+                    (bit(param)?, 0)
+                }
+                // A store is a terminal effect. The VM commits the prefix
+                // before trying the write at this exact IP.
+                I::AssignProp { is_this: true, .. } => (0, 0),
                 I::Jump { target } => {
                     branch = Some(target);
                     (0, 0)
@@ -297,7 +333,7 @@ impl<'a> Plan<'a> {
                     dst,
                     object,
                     is_this,
-                    mode: FetchMode::Read,
+                    mode: FetchMode::Read | FetchMode::Quiet,
                     ..
                 } => {
                     input = true;
@@ -360,6 +396,57 @@ impl<'a> Plan<'a> {
                     let taken = if by_copy { 0 } else { bit(args)? };
                     (bit(args)?, bit(dst)? | taken)
                 }
+                // A single dimension with an invariant array and key.
+                // A preceding literal key can be read from the constant
+                // pool even before its temporary has been initialized.
+                I::FetchIndex {
+                    dst,
+                    base,
+                    index,
+                    mode: FetchMode::Read | FetchMode::Quiet | FetchMode::Isset,
+                    ..
+                } if start == 0
+                    && matches!(
+                        code.get(end + 1),
+                        Some(I::Return { .. } | I::JumpIfNull { .. } | I::JumpIfNotNull { .. })
+                    ) =>
+                {
+                    if dimension {
+                        return Err((end, "multiple array inputs"));
+                    }
+                    dimension = true;
+                    invariant |= bit(base)?;
+                    if layout.writes & bit(index)? != 0 {
+                        match code[..end] {
+                            [load @ (I::LoadConst { dst, .. } | I::LoadInt { dst, .. })]
+                                if dst == index =>
+                            {
+                                layout.literal_key = Some(load)
+                            }
+                            _ => return Err((end, "computed array key")),
+                        }
+                    } else {
+                        invariant |= bit(index)?;
+                    }
+                    input = true;
+                    (0, bit(dst)?)
+                }
+                I::Fetch {
+                    dst,
+                    mode: FetchMode::Read | FetchMode::Quiet,
+                    ..
+                }
+                | I::IssetPath { dst, .. }
+                    if end == 0
+                        && matches!(
+                            code.get(1),
+                            Some(I::Return { .. } | I::JumpIfNull { .. } | I::JumpIfNotNull { .. })
+                        ) =>
+                {
+                    dimension = true;
+                    input = true;
+                    (0, bit(dst)?)
+                }
                 I::FetchIndex {
                     dst,
                     base,
@@ -394,15 +481,27 @@ impl<'a> Plan<'a> {
                 backedge |= target.index() <= end && target.index() >= start;
             }
             end += 1;
-            if backedge {
+            if backedge || matches!(op, I::AssignProp { .. }) {
                 break;
             }
         }
-        // Never pay for a short prefix in front of a call or other VM work.
+        if backedge && dimension {
+            return Err((start, "loop-variant array input"));
+        }
         if invariant & layout.writes != 0 {
             return Err((end, "region mutates an invariant input"));
         }
-        if end >= code.len() || !backedge && !matches!(code[end], I::Return { .. } | I::ReturnNull)
+        let terminal_store = end > start && matches!(code[end - 1], I::AssignProp { .. });
+        // A taken branch may return or enter an interpreter-only arm.
+        // Fallthrough always resumes at the first unexecuted instruction.
+        if end >= code.len()
+            || !backedge
+                && !terminal_store
+                && targets == 0
+                && !matches!(
+                    code[end],
+                    I::Return { .. } | I::ReturnChecked { .. } | I::ReturnNull
+                )
         {
             return Err((
                 end,
@@ -416,7 +515,7 @@ impl<'a> Plan<'a> {
         if skipped & targets != 0 {
             return Err((end, "branch into method slow path"));
         }
-        // A short complete function is useful at its entry. Never pay for
+        // A branch or a short complete body is useful at entry. Avoid paying for
         // a tiny fragment immediately before returning to the caller.
         if !backedge && (start == end || (start != 0 && end - start < 4)) {
             return Err((end, "short scalar prefix"));
@@ -434,7 +533,6 @@ impl<'a> Plan<'a> {
             start,
             ops: &code[start..end],
             skipped,
-            #[cfg(target_os = "linux")]
             input_mask,
             layout,
         })
@@ -496,21 +594,26 @@ impl Layout {
         let mut w = Window {
             bits: [0; REGS + INPUTS],
             tags: [0; REGS + INPUTS],
-            retained: None,
+            retained: [const { None }; INPUTS],
         };
         for r in indices(self.reads | self.writes) {
-            w.set(r, slots.get(r)?.as_ref());
-            if w.tags[r] == HEAP {
+            let original = slots.get(r)?.as_ref();
+            if matches!(original, Some(Value::Reference(_))) {
+                return None;
+            }
+            w.set(r, original);
+            if w.tags[r] >= STRING {
                 if self.writes & (1 << r) != 0 {
                     return None;
                 }
                 if self.return_only && self.inputs.is_empty() {
-                    w.retained = Some(duplicate_for_return(slots[r].as_ref()?)?);
+                    w.retained[0] = Some(duplicate_for_return(slots[r].as_ref()?)?);
                 }
             }
         }
         for (i, &input) in self.inputs.iter().enumerate() {
             let value = match input {
+                _ if self.fold.is_some() => property(i, input)?,
                 I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => {
                     duplicate_for_return(constants.get(constant.index())?)?
                 }
@@ -523,23 +626,42 @@ impl Layout {
                     };
                     Value::Int(len as i64)
                 }
-                I::FetchProp { .. } => property(i, input)?,
+                I::FetchIndex { base, index, .. } => {
+                    let Value::Array(array) = slots.get(base.index())?.as_ref()? else {
+                        return None;
+                    };
+                    let key = match self.literal_key {
+                        Some(I::LoadInt { value, .. }) => phera_value::KeyRef::Int(value.into()),
+                        Some(I::LoadConst { constant, .. }) => {
+                            phera_value::KeyRef::of(constants.get(constant.index())?)?
+                        }
+                        None => phera_value::KeyRef::of(slots.get(index.index())?.as_ref()?)?,
+                        _ => return None,
+                    };
+                    duplicate_for_return(key.get(array)?)?
+                }
+                I::FetchProp { .. } | I::Fetch { .. } | I::IssetPath { .. } => property(i, input)?,
                 I::CallMethod { .. } => method_input.take()?,
                 _ => return None,
             };
             w.set(REGS + i, Some(&value));
-            if w.tags[REGS + i] == HEAP {
-                if !self.return_only || matches!(value, Value::Reference(_)) {
+            if w.tags[REGS + i] >= STRING {
+                // A heap input can only flow into its own destination.
+                // All further native copies require scalar tags.
+                if matches!(value, Value::Reference(_)) {
                     return None;
                 }
-                w.retained = Some(value);
+                // Low bit holds string truth. The remaining bits name
+                // the input owner, even across a control-flow merge.
+                w.bits[REGS + i] |= (i as u64) << 1;
+                w.retained[i] = Some(value);
             }
         }
         Some(w)
     }
 }
 
-/// A completed prefix, including all scalar writes through the instruction
+/// A completed prefix, including register writes through the instruction
 /// just before ip. The caller publishes this before any VM operation.
 pub struct Exit {
     pub ip: usize,
@@ -551,8 +673,13 @@ pub struct Exit {
 impl Exit {
     pub fn commit(mut self, mut store: impl FnMut(usize, Option<Value>)) {
         for r in indices(self.writes) {
-            let value = if self.window.tags[r] == HEAP {
-                Some(self.window.retained.take().expect("single retained return"))
+            let value = if self.window.tags[r] >= STRING {
+                let owner = (self.window.bits[r] >> 1) as usize;
+                Some(
+                    self.window.retained[owner]
+                        .take()
+                        .expect("unique input owner"),
+                )
             } else {
                 self.window.value(r)
             };
@@ -792,10 +919,8 @@ pub fn straight_line(code: &Code) -> bool {
     if aot::has_entry(code) {
         return true;
     }
-    // A final explicit return is followed by the compiler's implicit
-    // null return. Count only the reachable instructions of this shape.
-    let body = code.strip_suffix(&[I::ReturnNull]).unwrap_or(code);
-    if !(2..=MAX_OPS + 1).contains(&body.len()) || !matches!(body.last(), Some(I::Return { .. })) {
+    let body = code;
+    if code.len() < 2 || code.len() > MAX_FUNCTION {
         return false;
     }
     // The VM's method table is not available during the worker scan.
@@ -828,7 +953,7 @@ pub fn straight_line(code: &Code) -> bool {
             kind: MethodKind::Getter,
         })
     })
-    .is_ok_and(|p| p.ops.len() + 1 == body.len() && p.worth_compiling())
+    .is_ok_and(|p| p.worth_compiling())
 }
 
 #[cfg(test)]

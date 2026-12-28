@@ -20,7 +20,14 @@ impl Machine<'_> {
         let facts = self.code.facts(frame.function);
         let base = frame.base();
         let count = usize::from(facts.registers);
-        if base + count > self.registers.len() || frame.has_iterators() {
+        if base + count > self.registers.len()
+            || frame.has_iterators()
+            || frame.passed().is_some()
+                && !matches!(
+                    facts.instructions.first(),
+                    Some(Instruction::ReceiveDefault { .. })
+                )
+        {
             return None;
         }
         let slots = self.registers.values(base, count);
@@ -35,21 +42,55 @@ impl Machine<'_> {
         };
         let exit = phera_jit::run_guarded(
             request,
-            |op, slot| self.jit_property(position, op, slot),
+            |op, slot| match op {
+                Instruction::CallMethod { .. }
+                | Instruction::CallDirect { .. }
+                | Instruction::InitCall { .. } => {
+                    let index = self.jit_integer_target(position, op)?;
+                    let operations = phera_jit::fold_operations(
+                        self.code.function(frame.function),
+                        self.code.function(index),
+                    )?;
+                    Some((0, Value::Int(operations)))
+                }
+                _ => self.jit_property(position, op, slot),
+            },
             |site, target| self.jit_method(position, site, target),
-            |op, target| self.jit_forward(position, op, target).is_some(),
+            |op, target| {
+                self.jit_integer_target(position, op).is_some_and(|index| {
+                    self.code.facts(index).instructions.as_ptr() == target.as_ptr()
+                })
+            },
         )?;
         let (ip, work) = (exit.ip, exit.work);
-        if ip == position.ip && work == 0 {
+        let store = facts
+            .instructions
+            .get(ip)
+            .copied()
+            .filter(|op| matches!(op, Instruction::AssignProp { is_this: true, .. }));
+        if ip == position.ip && work == 0 && store.is_none() {
             return None;
         }
         exit.commit(|r, v| *self.registers.slot_mut_at(base + r).unwrap() = v);
         self.work += work;
-        position.ip = ip;
-        let yield_now = self.work >= YIELD_AFTER_STEPS;
-        if yield_now {
+        let mut next = ip;
+        if let Some(op) = store
+            && self.work < YIELD_AFTER_STEPS
+        {
+            if self.jit_store(position, op).is_some() {
+                next += 1;
+            } else if ip == position.ip && work == 0 {
+                return None;
+            }
+        }
+        position.ip = next;
+        let spent = self.work >= YIELD_AFTER_STEPS;
+        let yield_now = spent || (store.is_some() && self.ids.has_doomed());
+        if spent {
             self.work = 0;
-            self.publish(ip);
+        }
+        if yield_now {
+            self.publish(next);
         }
         Some(FastExit::Deopt {
             position,
@@ -141,12 +182,7 @@ impl Machine<'_> {
     /// A sealed target can still be undefined in this request (UNIT_LOADED).
     /// Resolve only live declarations. Any diagnostic, coercion or hook must
     /// execute the original call with the original sends and PHP frame.
-    fn jit_forward(
-        &self,
-        position: Position,
-        op: Instruction,
-        target: &phera_bytecode::Code,
-    ) -> Option<()> {
+    fn jit_integer_target(&self, position: Position, op: Instruction) -> Option<FunctionIndex> {
         if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
             return None;
         }
@@ -174,8 +210,7 @@ impl Machine<'_> {
         };
         let facts = self.code.facts(index);
         let masks = self.code.parameter_masks(index);
-        (facts.instructions.as_ptr() == target.as_ptr()
-            && facts.takes_values_only()
+        (facts.takes_values_only()
             && masks
                 .get(..usize::from(facts.parameters))?
                 .iter()
@@ -183,7 +218,7 @@ impl Machine<'_> {
             && facts
                 .return_mask
                 .is_none_or(|m| m.intersects(TypeMask::INT)))
-        .then_some(())
+        .then_some(index)
     }
 
     fn jit_site(
@@ -283,6 +318,98 @@ impl Machine<'_> {
         }
     }
 
+    /// Terminal effect only. All earlier writes are already committed.
+    /// No instruction may run past a release before the VM checks for
+    /// pending destructors. A declined write leaves the original IP live.
+    fn jit_store(&self, position: Position, op: Instruction) -> Option<()> {
+        let Instruction::AssignProp {
+            is_this: true,
+            path,
+            src,
+            ..
+        } = op
+        else {
+            return None;
+        };
+        let frame = position.frame;
+        if frame.kind() == CallKind::Function {
+            return None;
+        }
+        let Value::Object(object) = self
+            .registers
+            .stored_at(frame.base().checked_sub(1)?)?
+            .as_ref()?
+        else {
+            return None;
+        };
+        let (body, cache, facts) = self.code.function_parts(frame.function);
+        let site = cache
+            .prop_sites_slice(facts, body.paths.len())
+            .get(path.index())?
+            .get();
+        let mask = PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE;
+        if site.class != SiteRecord::address(&object.class)
+            || (site.scope_flags & mask) != (self.fast_frame_scope(frame) | PropSite::PROP_WRITABLE)
+            || (self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            return None;
+        }
+        let source = self
+            .registers
+            .stored_at(frame.base() + src.index())?
+            .as_ref()?;
+        if site.scope_flags & PropSite::PROP_UNTYPED == 0
+            && !site.type_mask.intersects(crate::types::own_type(source))
+        {
+            return None;
+        }
+        let value = phera_jit::duplicate_for_return(source)?;
+        let old = object
+            .write_slot_plain_fast(
+                site.slot.into(),
+                value,
+                site.scope_flags & PropSite::PROP_FILLS_MISSING != 0,
+            )
+            .ok()?;
+        drop(old);
+        Some(())
+    }
+
+    /// Only a single dimension on a register can use this entry input.
+    /// KeyRef applies PHP's numeric string rules and handles packed bounds.
+    fn jit_dimension(&self, position: Position, op: Instruction) -> Option<Value> {
+        use phera_bytecode::{PathBase, Step};
+        let frame = position.frame;
+        let (base, key) = match op {
+            Instruction::Fetch { path, .. } | Instruction::IssetPath { path, .. } => {
+                let path = self.code.function(frame.function).paths.get(path.index())?;
+                let (PathBase::Register(base), [Step::Index(index)]) =
+                    (path.base, path.steps.as_slice())
+                else {
+                    return None;
+                };
+                (base, *index)
+            }
+            _ => return None,
+        };
+        let read = |reg: Reg| {
+            self.registers
+                .stored_at(frame.base() + reg.index())?
+                .as_ref()
+        };
+        let Value::Array(array) = read(base)? else {
+            return None;
+        };
+        let value = phera_value::KeyRef::of(read(key)?)?.get(array)?;
+        if value.is_reference() {
+            return None;
+        }
+        if matches!(op, Instruction::IssetPath { .. }) {
+            return Some(Value::Bool(!matches!(value, Value::Null)));
+        }
+        phera_jit::duplicate_for_return(value)
+    }
+
     /// The same site guards as fetch_prop_fast. A region writes no objects
     /// and never calls PHP, so a plain slot is invariant until exit.
     fn jit_property(
@@ -298,7 +425,7 @@ impl Machine<'_> {
             ..
         } = op
         else {
-            return None;
+            return self.jit_dimension(position, op).map(|value| (0, value));
         };
         let frame = position.frame;
         let receiver = if is_this {

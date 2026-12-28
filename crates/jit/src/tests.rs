@@ -540,3 +540,70 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     let reference = Value::Reference(Shared::new(RefCell::new(Value::Int(7))));
     assert!(duplicate_for_return(&reference).is_none());
 }
+
+#[test]
+fn forward_edges_return_to_the_correct_vm_arm() {
+    let code = vec![
+        I::ReceiveDefault {
+            param: Reg(1),
+            passed: Target(2),
+        },
+        I::LoadInt {
+            dst: Reg(1),
+            value: 8,
+        },
+        I::JumpIfNotNull {
+            value: Reg(0),
+            target: Target(4),
+            quiet: false,
+        },
+        I::Return { src: Reg(1) },
+        I::Return { src: Reg(0) },
+    ];
+    let mut args = [Some(Value::Null), None];
+    assert_eq!(execute(code.clone(), &mut args, &[], 8), (3, 0));
+    assert!(matches!(args[1], Some(Value::Int(8))));
+    let mut args = [Some(Value::Int(1)), Some(Value::Null)];
+    assert_eq!(execute(code, &mut args, &[], 8), (4, 0));
+    assert!(matches!(args[1], Some(Value::Null)));
+}
+
+#[test]
+fn folded_arguments_survive_late_overflow_and_budget_misses() {
+    let code = vec![
+        I::CallDirect {
+            function: FunctionId(1),
+            args: Reg(0),
+            count: 4,
+            by_copy: true,
+            dst: Reg(4),
+            result: CallResult::Used,
+        },
+        I::Return { src: Reg(4) },
+    ]
+    .into();
+    let plan = Plan::new(&code, 0).unwrap();
+    let args = [
+        Some(Value::Int(9)),
+        Some(Value::Int(5)),
+        Some(Value::Int(3)),
+        Some(Value::Int(2)),
+        None,
+    ];
+    let load = |slots: &[Option<Value>]| {
+        plan.layout
+            .load(slots, &[], &|_| Some(Value::Int(1 | (2 << 4))))
+            .unwrap()
+    };
+    let mut window = load(&args);
+    let native = native::Native::compile(&plan, &window).unwrap();
+    assert_eq!(native.invoke(&mut window, 1, &args), 1 << 32);
+    assert!(window.value(4).is_none());
+    assert_eq!(native.invoke(&mut window, 2, &args), 1 << 32 | 1);
+    assert!(matches!(window.value(4), Some(Value::Int(14))));
+    let mut large = args;
+    large[3] = Some(Value::Int(i64::MAX));
+    let mut window = load(&large);
+    assert_eq!(native.invoke(&mut window, 2, &large), 2 << 32);
+    assert!(window.value(4).is_none());
+}
