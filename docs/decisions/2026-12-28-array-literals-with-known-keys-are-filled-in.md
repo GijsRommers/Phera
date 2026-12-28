@@ -1,5 +1,9 @@
 # Array literals with known keys are filled in
 
+- Date: 2026-12-28
+- Area: speed
+- Decided by: Design
+
 `['id' => $id, 'type' => 'text']` is a constant array with every key in it,
 and one `ArrayFill` for each value that is only known when the code runs. The
 constant has `null` in those places.
