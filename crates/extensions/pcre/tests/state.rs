@@ -60,3 +60,33 @@ fn inline_utf_uses_checked_matching_unlike_php_without_u() {
         Value::Int(4)
     );
 }
+
+#[test]
+fn split_class_observes_changed_limits_and_resets_the_error() {
+    use phera_ext_pcre::frameless::Settings;
+
+    let mut registry = Registry::new();
+    Pcre.register(&mut registry);
+    let mut context = TestContext::default();
+    let pattern = Value::interned(br"/[\s,]+/");
+    let normal = Settings::default().backtrack;
+    for limit in [normal, 0, normal] {
+        context.state.slot_or_default::<Settings>().backtrack = limit;
+        let result = call(
+            &registry,
+            &mut context,
+            "preg_split",
+            vec![pattern.clone(), Value::from("a,b c")],
+        )
+        .unwrap();
+        if limit == 0 {
+            assert_eq!(result, Value::Bool(false));
+        } else {
+            assert!(matches!(result, Value::Array(values) if values.len() == 3));
+        }
+        assert_eq!(
+            call(&registry, &mut context, "preg_last_error", vec![]).unwrap(),
+            Value::Int(if limit == 0 { 2 } else { 0 })
+        );
+    }
+}

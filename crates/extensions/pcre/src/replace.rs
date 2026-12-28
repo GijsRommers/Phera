@@ -378,8 +378,8 @@ pub(crate) fn substitute(
         return Ok(None);
     }
     let mut output = Output::default();
-    if let Some(runs) = &compiled.runs {
-        for span in runs.spans(subject).take(limit) {
+    if let Some(spans) = compiled.run_spans(subject) {
+        for span in spans.take(limit) {
             output.append(subject, template, span, |group| {
                 (group == 0).then_some(span)
             });

@@ -1,6 +1,6 @@
 //! A single greedy byte class followed by `+` cannot match empty, capture
 //! groups or backtrack into another atom. Its match spans suffice for
-//! replacement, including references to the entire match.
+//! splitting and replacement, including references to the entire match.
 
 use crate::pattern::Pattern;
 use crate::settings::Settings;
@@ -12,10 +12,9 @@ pub(crate) struct Runs([u64; 4]);
 impl Runs {
     pub(crate) fn compile(pattern: &Pattern<'_>, settings: Settings) -> Option<Box<Self>> {
         let options = &pattern.options;
-        // Leave non-default resource limits, Unicode, anchoring and any
+        // Leave non-default resource limits, anchoring and any
         // changes to the meaning of the class or quantifier to PCRE2.
         if settings != Settings::default()
-            || options.utf
             || options.anchored
             || options.extended
             || options.insensitive
@@ -41,19 +40,28 @@ impl Runs {
             }
             [b'[', body @ .., b']'] => {
                 let members = body.strip_prefix(b"^").unwrap_or(body);
-                // Only plain ASCII members and ranges. Decline escapes,
-                // nested/POSIX classes, ambiguous dashes and multiple atoms.
-                if !members.is_ascii() || members.iter().any(|b| matches!(b, b'[' | b']' | b'\\')) {
+                // Plain ASCII members, ranges and \s. Decline nested/POSIX
+                // classes, ambiguous dashes and multiple atoms.
+                if !members.is_ascii() || members.iter().any(|b| matches!(b, b'[' | b']')) {
                     return None;
                 }
                 let mut bytes = members.iter().copied().peekable();
                 while let Some(first) = bytes.next() {
+                    if first == b'\\' {
+                        if bytes.next()? != b's' {
+                            return None;
+                        }
+                        for byte in [9, 10, 11, 12, 13, b' '] {
+                            set.insert(byte);
+                        }
+                        continue;
+                    }
                     let last = if bytes.next_if_eq(&b'-').is_some() {
                         bytes.next()?
                     } else {
                         first
                     };
-                    if first == b'-' || last == b'-' {
+                    if first == b'-' || matches!(last, b'-' | b'\\') {
                         return None;
                     }
                     for byte in first..=last {

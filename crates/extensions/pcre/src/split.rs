@@ -11,6 +11,7 @@ use crate::errors::Error;
 use crate::flags::{CaptureFlags, SplitFlags};
 use crate::scan::{Scanner, matched_groups};
 use crate::{cache, errors, matches};
+use pcre2::bytes::CaptureLocations;
 use phera_extension_api::{InternedStr, NativeEnv, NativeResult, StrRef, Value, args};
 
 pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
@@ -29,12 +30,13 @@ pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) 
         -1 | 0 => None,
         limit => Some(limit),
     };
-    let mut scanner = Scanner::new(&compiled, subject.as_bytes(), 0);
     let mut pieces = Vec::new();
     let mut previous_end = 0;
     errors::set(context, Error::None);
-    while pieces_left.is_none_or(|left| left > 1) {
-        match scanner.next_with(|locations, _, _, (start, end)| {
+    if pieces_left.is_none_or(|left| left > 1) {
+        // Only emitted fields count toward the limit. Delimiter captures
+        // and empty fields suppressed by NO_EMPTY do not consume it.
+        let mut emit = |(start, end), locations: Option<&CaptureLocations>| {
             if !flags.no_empty || start != previous_end {
                 pieces.push(matches::captured(
                     subject,
@@ -45,7 +47,9 @@ pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) 
                     *left -= 1;
                 }
             }
-            if flags.delimiters {
+            if flags.delimiters
+                && let Some(locations) = locations
+            {
                 for index in 1..matched_groups(locations) {
                     let span = locations.get(index);
                     if !flags.no_empty || span.is_some_and(|(start, end)| start != end) {
@@ -54,12 +58,27 @@ pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) 
                 }
             }
             previous_end = end;
-        }) {
-            Some(Ok(())) => {}
-            None => break,
-            Some(Err(error)) => {
-                errors::set(context, error);
-                return Ok(Value::Bool(false));
+            pieces_left.is_none_or(|left| left > 1)
+        };
+        if let Some(spans) = compiled.run_spans(subject.as_bytes()) {
+            for span in spans {
+                if !emit(span, None) {
+                    break;
+                }
+            }
+        } else {
+            let mut scanner = Scanner::new(&compiled, subject.as_bytes(), 0);
+            while let Some(found) =
+                scanner.next_with(|locations, _, _, span| emit(span, Some(locations)))
+            {
+                match found {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        errors::set(context, error);
+                        return Ok(Value::Bool(false));
+                    }
+                }
             }
         }
     }
