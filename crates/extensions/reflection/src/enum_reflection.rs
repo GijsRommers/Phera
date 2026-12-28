@@ -2,7 +2,9 @@
 
 use std::{borrow::Cow, rc::Rc};
 
-use phera_extension_api::reflection::{ClassInfo, MemberInfo, MemberKind, ReflectedClassKind};
+use phera_extension_api::reflection::{
+    ClassInfo, DeclaredType, MemberInfo, MemberKind, ReflectedClassKind,
+};
 use phera_extension_api::{
     ArrayKey, ClassEntry, Context, LocalFuture, MethodEntry, NativeError, NativeResult, Object,
     Param, ParamType, PhpArray, Registry, Value, args,
@@ -46,7 +48,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 .returning("bool"),
                 MethodEntry::public("getBackingType", &[], |c, o, _| {
                     let backing = inspect(o, |class: &Rc<ClassInfo>| class.enum_backing)?;
-                    crate::types::make(c, backing)
+                    crate::types::make(c, backing.map(DeclaredType::from).as_ref())
                 })
                 .returning("?ReflectionNamedType"),
             ]

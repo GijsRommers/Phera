@@ -2,25 +2,12 @@
 
 use std::rc::Rc;
 
-use phera_extension_api::reflection::ReflectorKind;
+use phera_extension_api::reflection::{DeclaredType, ReflectedType, ReflectorKind};
 use phera_extension_api::{
     ClassEntry, ClassKind, Context, MethodEntry, NativeResult, Object, Registry, Value,
 };
 
 use crate::{UNCLONEABLE, allocate_reflector, inspect, load, values};
-
-#[derive(Clone)]
-pub(crate) struct ReflectedType {
-    text: String,
-    kind: Kind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Named,
-    Union,
-    Intersection,
-}
 
 pub(crate) fn register(registry: &mut Registry) {
     registry.class(ClassEntry {
@@ -29,12 +16,14 @@ pub(crate) fn register(registry: &mut Registry) {
         methods: const {
             &[
                 MethodEntry::public("allowsNull", &[], |_, o, _| {
-                    inspect(o, |ty: &ReflectedType| Value::Bool(allows_null(&ty.text)))
+                    inspect(o, |ty: &Rc<ReflectedType>| {
+                        Value::Bool(allows_null(&ty.text))
+                    })
                 })
                 .tentative_return("bool")
                 .with_direct(|o, a| direct(o, a, |ty| Value::Bool(allows_null(&ty.text)))),
                 MethodEntry::public("__toString", &[], |_, o, _| {
-                    inspect(o, |ty: &ReflectedType| Value::from(ty.text.as_str()))
+                    inspect(o, |ty: &Rc<ReflectedType>| Value::from(ty.text.as_str()))
                 })
                 .returning("string")
                 .with_direct(|o, a| direct(o, a, |ty| Value::from(ty.text.as_str()))),
@@ -48,16 +37,12 @@ pub(crate) fn register(registry: &mut Registry) {
         methods: const {
             &[
                 MethodEntry::public("getName", &[], |_, o, _| {
-                    inspect(o, |ty: &ReflectedType| {
-                        Value::from(ty.text.trim_start_matches('?'))
-                    })
+                    inspect(o, |ty: &Rc<ReflectedType>| ty.name.clone())
                 })
                 .tentative_return("string")
-                .with_direct(|o, a| {
-                    direct(o, a, |ty| Value::from(ty.text.trim_start_matches('?')))
-                }),
+                .with_direct(|o, a| direct(o, a, |ty| ty.name.duplicate())),
                 MethodEntry::public("isBuiltin", &[], |_, o, _| {
-                    inspect(o, |ty: &ReflectedType| {
+                    inspect(o, |ty: &Rc<ReflectedType>| {
                         Value::Bool(is_builtin(ty.text.trim_start_matches('?')))
                     })
                 })
@@ -80,60 +65,67 @@ pub(crate) fn register(registry: &mut Registry) {
     }
 }
 
-pub(crate) fn make(context: &mut dyn Context, declared: Option<&str>) -> NativeResult {
-    let Some(declared) = declared else {
-        return Ok(Value::Null);
-    };
-    let (kind, ty) = describe(declared);
-    allocate_reflector(context, kind, &[], ty)
+/// A new reflector of `declared`, or `null` without a type.
+pub(crate) fn make(context: &mut dyn Context, declared: Option<&DeclaredType>) -> NativeResult {
+    match declared {
+        Some(declared) => object(context, declared.reflected(describe).clone()),
+        None => Ok(Value::Null),
+    }
+}
+
+fn object(context: &mut dyn Context, ty: Rc<ReflectedType>) -> NativeResult {
+    allocate_reflector(context, ty.kind, &[], ty)
 }
 
 /// [`make`] in a quiet method.
+#[inline]
 pub(crate) fn quiet_make(
     env: &mut dyn phera_extension_api::MethodEnv,
-    declared: Option<&str>,
+    declared: Option<&DeclaredType>,
 ) -> Option<Value> {
     let Some(declared) = declared else {
         return Some(Value::Null);
     };
-    let (kind, ty) = describe(declared);
-    crate::quiet_reflector(env, kind, &[], ty)
+    let ty = declared.reflected(describe);
+    crate::quiet_reflector(env, ty.kind, &[], ty.clone())
 }
 
-/// The reflector class of a declared type, and what it reflects.
-fn describe(declared: &str) -> (ReflectorKind, ReflectedType) {
+/// What a declared type's reflector shows.
+fn describe(declared: &str) -> ReflectedType {
     let (kind, text) = if declared.contains('|') {
         let items = declared.split('|').collect::<Vec<_>>();
         if let [first, "null"] | ["null", first] = items.as_slice()
             && !first.contains('&')
             && *first != "iterable"
         {
-            (Kind::Named, format!("?{first}"))
+            (ReflectorKind::NamedType, format!("?{first}"))
         } else {
-            (Kind::Union, normalize_union(items))
+            (ReflectorKind::UnionType, normalize_union(items))
         }
     } else if declared.contains('&') {
         (
-            Kind::Intersection,
+            ReflectorKind::IntersectionType,
             declared.trim_matches(['(', ')']).to_owned(),
         )
     } else {
-        (Kind::Named, declared.to_owned())
+        (ReflectorKind::NamedType, declared.to_owned())
     };
-    let reflector = match kind {
-        Kind::Named => ReflectorKind::NamedType,
-        Kind::Union => ReflectorKind::UnionType,
-        Kind::Intersection => ReflectorKind::IntersectionType,
-    };
-    (reflector, ReflectedType { text, kind })
+    ReflectedType {
+        kind,
+        name: Value::from(text.trim_start_matches('?')),
+        text,
+    }
 }
 
 fn members(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
-    let ty: ReflectedType = load(this)?;
-    let separator = if ty.kind == Kind::Union { '|' } else { '&' };
+    let ty: Rc<ReflectedType> = load(this)?;
+    let separator = match ty.kind {
+        ReflectorKind::UnionType => '|',
+        _ => '&',
+    };
     let mut members = Vec::new();
     for member in ty.text.split(separator) {
-        members.push(make(context, Some(member))?);
+        members.push(object(context, Rc::new(describe(member)))?);
     }
     values(members)
 }
@@ -185,6 +177,6 @@ fn direct(
         return None;
     }
     let native = object.native.try_borrow().ok()?;
-    let ty = native.as_ref()?.downcast_ref::<ReflectedType>()?;
+    let ty = native.as_ref()?.downcast_ref::<Rc<ReflectedType>>()?;
     Some(read(ty))
 }

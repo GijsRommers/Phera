@@ -8,6 +8,7 @@ use std::{
 };
 
 use phera_bytecode::{CompiledUnit, Constant, MethodSite, SiteArgument};
+use phera_extension_api::reflection::FunctionDeclaration;
 use phera_value::{PhpArray, Value};
 
 use crate::calls::call_state::Callee;
@@ -35,6 +36,9 @@ impl UnitName {
         }
     }
 }
+
+/// A closure's reflected declaration and the class scope it was made for.
+type ScopedDeclaration = (Option<crate::classes::ClassIndex>, Rc<FunctionDeclaration>);
 
 pub(crate) struct UnitCache {
     /// Throwable properties and trace entries share the unit's immutable filename.
@@ -106,6 +110,9 @@ pub(crate) struct UnitCache {
     /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
     prop_site_starts: Rc<[u32]>,
     closure_signatures: OnceCell<Box<[OnceCell<Rc<Callee>>]>>,
+    /// What reflection says of each function of the file that made a
+    /// closure, for the class scope of the first closure reflected.
+    closure_declarations: OnceCell<Box<[OnceCell<ScopedDeclaration>]>>,
     /// What each function symbol of the file calls, as the interpreter
     /// loop prepares it (see [`NamedCalls`]). Made at the file's first
     /// linked call in a request; until then a fork reads its snapshot's.
@@ -1558,6 +1565,7 @@ impl UnitCache {
                 starts.into()
             },
             closure_signatures: OnceCell::new(),
+            closure_declarations: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: {
                 let mut next = unit.main.instructions.len() as u32 + 1;
@@ -1645,6 +1653,7 @@ impl UnitCache {
         self.global_constants.take();
         self.global_bindings.take();
         self.closure_signatures.take();
+        self.closure_declarations.take();
     }
 
     /// A cache for the same file with nothing filled: the values made from
@@ -1674,6 +1683,7 @@ impl UnitCache {
             prop_sites: OnceCell::new(),
             prop_site_starts: self.prop_site_starts.clone(),
             closure_signatures: OnceCell::new(),
+            closure_declarations: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: self.instruction_starts.clone(),
             static_sites: OnceCell::new(),
@@ -1791,6 +1801,29 @@ impl UnitCache {
             let _ = cell.set(link);
         }
         cell.get()
+    }
+
+    /// The reflected declaration of function `local` for closures of the
+    /// class `scope`, from `build` when it is not the one kept here.
+    pub(crate) fn closure_declaration(
+        &self,
+        local: usize,
+        scope: Option<crate::classes::ClassIndex>,
+        build: impl Fn() -> Rc<FunctionDeclaration>,
+    ) -> Rc<FunctionDeclaration> {
+        let kept = self
+            .closure_declarations
+            .get_or_init(|| {
+                (1..self.prop_site_starts.len())
+                    .map(|_| OnceCell::new())
+                    .collect()
+            })
+            .get(local)
+            .map(|kept| kept.get_or_init(|| (scope, build())));
+        match kept {
+            Some((known, declaration)) if *known == scope => Rc::clone(declaration),
+            _ => build(),
+        }
     }
 
     /// Lexical signatures contain code and argument metadata, with no request values.

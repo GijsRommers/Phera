@@ -196,7 +196,7 @@ impl Vm {
                             2048,
                         )
                         | flags(property.set_visibility == Some(Visibility::Private), 4096),
-                    declared_type: property.ty.as_ref().map(|ty| ty.display.clone()),
+                    declared_type: property.ty.as_ref().map(|ty| ty.display.as_str().into()),
                     has_default: property.initialized && !is_virtual,
                     property: Some(PropertyHandle {
                         class: class.index.number(),
@@ -304,7 +304,7 @@ impl Vm {
                     class: constant.declaring.clone(),
                     lookup_class: class.name.clone(),
                     modifiers: visibility_bits(constant.visibility) | flags(constant.is_final, 32),
-                    declared_type: constant.ty.as_ref().map(|ty| ty.display.clone()),
+                    declared_type: constant.ty.as_ref().map(|ty| ty.display.as_str().into()),
                     enum_case: is_case(&constant.initializer),
                     ..MemberInfo::default()
                 };

@@ -66,11 +66,11 @@ pub(crate) fn register(registry: &mut Registry) {
                 })
                 .with_direct(|o, a| direct(o, a, |p| Value::Bool(crate::frameless::has_type(p)))),
                 MethodEntry::public("getType", &[], |c, o, _| {
-                    crate::types::make(c, parameter(o)?.info()?.declared_type.as_deref())
+                    crate::types::make(c, parameter(o)?.info()?.declared_type.as_ref())
                 })
                 .with_quiet(|env, this, _, _| {
                     let parameter = parameter(this).ok()?;
-                    crate::types::quiet_make(env, parameter.info().ok()?.declared_type.as_deref())
+                    crate::types::quiet_make(env, parameter.info().ok()?.declared_type.as_ref())
                 }),
                 MethodEntry::public("allowsNull", &[], |_, o, _| {
                     data(o, |p| Value::Bool(crate::frameless::allows_null(p)))

@@ -1,7 +1,8 @@
 //! `ReflectionFunction('strlen')->getParameters()` reads registered native signatures.
 
 use phera_extension_api::reflection::{
-    AttributeTarget, FunctionInfo, FunctionTarget, MemberInfo, ParameterDefault, ParameterInfo,
+    AttributeTarget, DeclaredType, FunctionDeclaration, FunctionInfo, FunctionTarget, MemberInfo,
+    ParameterDefault, ParameterInfo,
 };
 use phera_extension_api::{
     MethodReturn, NativeError, Param,
@@ -22,7 +23,8 @@ impl Vm {
         &self,
         target: &FunctionTarget,
     ) -> Result<FunctionInfo, NativeError> {
-        let mut reflected = empty_info(target);
+        let mut info = empty_info(target);
+        let mut reflected = FunctionDeclaration::default();
         match target {
             // `Vm::member_function` turns it into a method by name first.
             FunctionTarget::Member(_) => return Err(internal_error!("reflected member target")),
@@ -37,8 +39,9 @@ impl Vm {
             | FunctionTarget::LinkedMethod { .. }
             | FunctionTarget::PropertyHook { .. } => {
                 let (class, method) = self.reflection_target_method(target)?;
-                self.reflect_method_signature(&mut reflected, &method, &class.name);
-                reflected.member = Some(MemberInfo {
+                self.reflect_method_signature(&mut reflected, &method);
+                info.is_static = method.is_static;
+                info.member = Some(MemberInfo {
                     name: method.name.clone(),
                     class: method.declaring.clone(),
                     lookup_class: class.name.clone(),
@@ -73,7 +76,7 @@ impl Vm {
                 );
                 if matches!(target, FunctionTarget::ClosureInvoke(_)) {
                     reflected.name = "__invoke".into();
-                    reflected.member = Some(MemberInfo {
+                    info.member = Some(MemberInfo {
                         name: reflected.name.clone(),
                         class: "Closure".into(),
                         lookup_class: "Closure".into(),
@@ -82,24 +85,24 @@ impl Vm {
                     });
                     reflected.source = None;
                     reflected.extension = None;
-                    reflected.is_static = false;
                     reflected.attributes.clear();
                     for parameter in &mut reflected.parameters {
                         parameter.default = None;
                         parameter.default_constant = None;
                         parameter.default_display = None;
                     }
-                    return Ok(reflected);
+                } else {
+                    bind_closure(&mut info, closure);
                 }
-                bind_closure(&mut reflected, closure);
             }
         }
-        Ok(reflected)
+        info.declaration = Rc::new(reflected);
+        Ok(info)
     }
 
     fn reflect_callee(
         &self,
-        reflected: &mut FunctionInfo,
+        reflected: &mut FunctionDeclaration,
         target: &CallTarget,
         scope: Option<&str>,
     ) {
@@ -123,10 +126,10 @@ impl Vm {
                 reflected.return_type = self
                     .registry
                     .function_return_type(entry.name)
-                    .map(str::to_owned);
+                    .map(DeclaredType::from);
             }
-            CallTarget::Method { method, context } => {
-                self.reflect_method_signature(reflected, method, &context.called.name);
+            CallTarget::Method { method, .. } => {
+                self.reflect_method_signature(reflected, method);
             }
             CallTarget::Intrinsic(entry) => {
                 reflected.parameters = entry.parameters().map_or_else(
@@ -154,14 +157,8 @@ impl Vm {
         }
     }
 
-    fn reflect_method_signature(
-        &self,
-        reflected: &mut FunctionInfo,
-        method: &Method,
-        _called: &str,
-    ) {
+    fn reflect_method_signature(&self, reflected: &mut FunctionDeclaration, method: &Method) {
         reflected.name = method.name.clone();
-        reflected.is_static = method.is_static;
         match method.body {
             MethodBody::User(function) => {
                 self.code.reflect_user_signature(
@@ -215,24 +212,14 @@ impl Vm {
 fn empty_info(target: &FunctionTarget) -> FunctionInfo {
     FunctionInfo {
         target: target.clone(),
-        name: String::new(),
         member: None,
-        source: None,
-        extension: None,
-        parameters: Vec::new(),
-        returns_reference: false,
-        return_type: None,
-        tentative_return_type: None,
+        declaration: Rc::default(),
+        is_static: false,
         is_closure: false,
         anonymous: false,
-        is_static: false,
-        is_generator: false,
-        deprecated: false,
         closure_this: None,
         closure_scope: None,
         closure_called: None,
-        attributes: Vec::new(),
-        names: std::cell::OnceCell::new(),
     }
 }
 
@@ -242,8 +229,8 @@ fn bind_closure(reflected: &mut FunctionInfo, closure: &ClosureState) {
     reflected.is_static = closure.binding == phera_bytecode::ClosureBinding::Static;
     if let Some(context) = &closure.context {
         reflected.closure_this = context.receiver.as_ref().map(Rc::downgrade);
-        reflected.closure_scope = Some(context.scope.name.clone());
-        reflected.closure_called = Some(context.called.name.clone());
+        reflected.closure_scope = Some(context.scope.clone());
+        reflected.closure_called = Some(context.called.clone());
     }
 }
 
@@ -261,16 +248,44 @@ impl crate::code_table::CodeTable {
             return None;
         };
         let mut info = empty_info(&FunctionTarget::Closure(Rc::downgrade(object)));
-        info.name = self.function(function).name.clone();
-        let scope = closure.context.as_ref().map(|c| c.scope.name.as_str());
-        self.reflect_user_signature(&mut info, function, scope, AttributeTarget::Function);
+        info.declaration = self.closure_declaration(function, closure);
         bind_closure(&mut info, closure);
         Some(Rc::new(info))
     }
 
+    /// The declaration of a closure's `function`: that of the closure
+    /// reflected before, if its class scope was the same. The initializers
+    /// of its parameters and attributes are evaluated in that scope.
+    fn closure_declaration(
+        &self,
+        function: FunctionIndex,
+        closure: &ClosureState,
+    ) -> Rc<FunctionDeclaration> {
+        let scope = closure.context.as_ref().map(|context| &context.scope);
+        let make = || {
+            let mut declaration = FunctionDeclaration {
+                name: self.function(function).name.clone(),
+                ..FunctionDeclaration::default()
+            };
+            let scope = scope.map(|scope| scope.name.as_str());
+            self.reflect_user_signature(
+                &mut declaration,
+                function,
+                scope,
+                AttributeTarget::Function,
+            );
+            Rc::new(declaration)
+        };
+        let Some(local) = self.local(function) else {
+            return make();
+        };
+        self.cache(function)
+            .closure_declaration(local, scope.map(|scope| scope.index), make)
+    }
+
     fn reflect_user_signature(
         &self,
-        reflected: &mut FunctionInfo,
+        reflected: &mut FunctionDeclaration,
         function: FunctionIndex,
         scope: Option<&str>,
         target: AttributeTarget,
@@ -304,7 +319,7 @@ impl crate::code_table::CodeTable {
             .any(|attr| attr.name.eq_ignore_ascii_case("Deprecated"));
         reflected.return_type = body
             .return_type
-            .map(|id| unit.types[id.index()].display.clone());
+            .map(|id| unit.types[id.index()].display.as_str().into());
         reflected.returns_reference = body.returns_reference;
         reflected.is_generator = body.is_generator;
         let required = body
@@ -318,7 +333,9 @@ impl crate::code_table::CodeTable {
             .map(|(position, param)| {
                 let metadata = metadata.and_then(|metadata| metadata.parameters.get(position));
                 let optional = required.is_none_or(|required| position > required);
-                let declared_type = param.ty.map(|id| unit.types[id.index()].display.clone());
+                let declared_type = param
+                    .ty
+                    .map(|id| unit.types[id.index()].display.as_str().into());
                 ParameterInfo {
                     name: unit.names[param.name.index()].clone(),
                     position,
@@ -376,9 +393,9 @@ fn native_parameter(position: usize, param: Param, stub: Option<StubParameter>) 
         None
     } else if param.nullable && name != "mixed" {
         Some(if name.contains('|') {
-            format!("{name}|null")
+            format!("{name}|null").into()
         } else {
-            format!("?{name}")
+            format!("?{name}").into()
         })
     } else {
         Some(name.into())

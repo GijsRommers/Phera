@@ -602,6 +602,11 @@ impl phera_extension_api::MethodEnv for QuietEnv<'_> {
             .properties(crate::classes::ClassIndex::from_number(class))
     }
 
+    fn methods(&mut self, class: u32, filter: Option<i64>) -> Option<Value> {
+        let class = crate::classes::ClassIndex::from_number(class);
+        crate::reflection::method_list(self.reflection?, self.classes, class, filter)
+    }
+
     fn function_info(
         &self,
         value: &Value,

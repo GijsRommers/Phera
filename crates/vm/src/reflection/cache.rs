@@ -93,6 +93,15 @@ impl ReflectionCache {
         }
         methods.get(name.to_ascii_lowercase().as_str())
     }
+    /// Each method in the class's member list with its reflected function,
+    /// if that was made.
+    pub(super) fn method_functions(
+        &self,
+        index: ClassIndex,
+    ) -> Option<(&Members, &[Option<Rc<FunctionInfo>>])> {
+        let class = self.class(index)?;
+        Some((class.methods.as_ref()?, &class.method_functions))
+    }
     pub(crate) fn properties(&self, index: ClassIndex) -> Option<Members> {
         self.properties_ref(index).cloned()
     }
