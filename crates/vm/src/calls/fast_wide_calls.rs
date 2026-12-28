@@ -37,6 +37,7 @@ use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCal
 use crate::calls::variadic_calls::collects_whole;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
 use crate::fast::{duplicate, store, store_integer};
+use crate::unit_caches::CachedSite;
 
 /// The function of a prepared call, and where its arguments go.
 struct WideCallee<'a> {
@@ -93,11 +94,42 @@ impl<'a> WideCallee<'a> {
     /// variadic one. Both files have the number of their names, so no text
     /// is read.
     #[inline]
-    fn position_named(&self, caller: FunctionIndex, name: NameId) -> Option<usize> {
+    fn position_named(&self, caller: FunctionIndex, ip: usize, name: NameId) -> Option<usize> {
+        // A short signature in the same file already has the caller's
+        // interned name IDs. Avoid allocating a site table for it.
+        if self.fixed() <= 4 && self.code.facts(caller).unit == self.code.facts(self.function).unit
+        {
+            return self.body.parameters[..self.fixed()]
+                .iter()
+                .position(|p| p.name == name);
+        }
+        // The name is fixed by the instruction. A dynamic callable (including
+        // an override) may change its parameter order between executions.
+        let cached = self
+            .code
+            .read_site(caller, ip, |site| match site {
+                CachedSite::Parameter(function, index) => Some((*function, *index)),
+                _ => None,
+            })
+            .flatten();
+        if let Some((function, index)) = cached
+            && function == self.function
+        {
+            return Some(usize::from(index));
+        }
         let key = self.code.unit_prop_key(caller, name);
-        self.body.parameters[..self.fixed()]
+        let index = self.body.parameters[..self.fixed()]
             .iter()
-            .position(|parameter| self.code.unit_prop_key(self.function, parameter.name) == key)
+            .position(|parameter| self.code.unit_prop_key(self.function, parameter.name) == key)?;
+        // A polymorphic site keeps its first target. Rewriting the cell on
+        // every switch would also record a rollback entry on every call.
+        if cached.is_none()
+            && let Ok(index) = u16::try_from(index)
+        {
+            self.code
+                .write_site(caller, ip, CachedSite::Parameter(self.function, index));
+        }
+        Some(index)
     }
 
     /// The parameter called `name`, not counting a variadic one.
@@ -168,7 +200,7 @@ impl Machine<'_> {
                 }
                 // Always directly before the send it is for.
                 Instruction::NameArgument { name } => {
-                    let Some(index) = callee.position_named(caller, name) else {
+                    let Some(index) = callee.position_named(caller, ip + 1, name) else {
                         break;
                     };
                     let Some(send) = code.get(ip + 1) else {
@@ -485,7 +517,7 @@ impl Machine<'_> {
     }
 
     /// `...$array` as the last argument of a call, when it is exactly the
-    /// list that a variadic parameter without a type collects: the function
+    /// list that a variadic parameter collects without conversions: the function
     /// gets the array itself, as a copy of it would be the same.
     ///
     /// ```php
@@ -501,12 +533,17 @@ impl Machine<'_> {
         if !callee.is_variadic()
             || call.sent as usize != callee.fixed()
             || call.flags != CallFlags::default()
-            || last.ty.is_some()
             || last.by_reference
         {
             return None;
         }
-        self.plain_list(source).filter(collects_whole)
+        match last.ty {
+            None => self.plain_list(source),
+            Some(_) => self.list_fitting(source, |value| {
+                self.wide_fit(callee, callee.fixed(), value) == Fit::AsIs
+            }),
+        }
+        .filter(collects_whole)
     }
 
     /// `Call` of the innermost prepared call, which is `call`, to the PHP

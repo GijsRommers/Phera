@@ -12,7 +12,7 @@
 //! whole access in one walk. An access they decline has done nothing: the
 //! handlers behind them run it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use phera_bytecode::{Instruction, PathBase, PathId, Reg};
@@ -29,7 +29,7 @@ use crate::classes::class_state::{ClassStates, StaticSlot};
 use crate::code_table::CodeTable;
 use crate::fast::ScalarStep;
 use crate::function_facts::FunctionFacts;
-use crate::unit_caches::{PropSite, SiteRecord};
+use crate::unit_caches::{PropSite, PropSiteCell, SiteRecord};
 
 /// A property found by a name that is a value.
 pub(super) enum Named {
@@ -50,7 +50,7 @@ pub(super) struct Running<'a> {
     pub(super) facts: &'a FunctionFacts,
     pub(super) frame: Frame,
     /// The function's property sites, one for each path.
-    pub(super) sites: &'a [Cell<PropSite>],
+    pub(super) sites: &'a [PropSiteCell],
     pub(super) statics: &'a ClassStates,
     /// Whether the request has lazy objects.
     pub(super) lazy: bool,

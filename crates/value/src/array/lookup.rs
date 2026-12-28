@@ -164,6 +164,42 @@ impl PhpArray {
         self.find_pos(key).is_some()
     }
 
+    /// The value of the string key `key` and its position. `near` is looked
+    /// at before the keys are searched: where a caller found the same key in
+    /// an array of the same make, such as the row before this one.
+    #[inline(always)]
+    pub(crate) fn get_near(&self, key: &ArrayKey, near: usize) -> Option<(usize, &Value)> {
+        let Storage::Map(map) = &self.storage else {
+            return None;
+        };
+        if let Some(entry) = map.entries.get(near)
+            && let Some(value) = &entry.value
+            && entry.key == *key
+        {
+            return Some((near, value));
+        }
+        let position = map.find(key)?;
+        Some((position, map.entries[position].value.as_ref()?))
+    }
+
+    /// [`PhpArray::get_near`], to write the value.
+    #[inline(always)]
+    pub(crate) fn get_near_mut(
+        &mut self,
+        key: &ArrayKey,
+        near: usize,
+    ) -> Option<(usize, &mut Value)> {
+        let Storage::Map(map) = &mut self.storage else {
+            return None;
+        };
+        let known = map
+            .entries
+            .get(near)
+            .is_some_and(|entry| entry.value.is_some() && entry.key == *key);
+        let position = if known { near } else { map.find(key)? };
+        Some((position, map.entries[position].value.as_mut()?))
+    }
+
     #[inline]
     pub fn contains_int(&self, key: i64) -> bool {
         self.get_int(key).is_some()

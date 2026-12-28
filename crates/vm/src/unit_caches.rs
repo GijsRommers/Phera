@@ -105,7 +105,7 @@ pub(crate) struct UnitCache {
     /// Flat per-path property site cache (`FetchProp` / `AssignProp` / `IncDecProp`),
     /// indexed by `prop_site_starts[fn] + path.index()`. Lazily allocated on
     /// first property access in the file; zero `RefCell` borrows.
-    prop_sites: OnceCell<Box<[Cell<PropSite>]>>,
+    prop_sites: OnceCell<Box<[PropSiteCell]>>,
     /// Start index of each function's path slice in `prop_sites` (main at 0,
     /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
     prop_site_starts: Rc<[u32]>,
@@ -347,7 +347,7 @@ impl SiteRecord {
 /// for a receiver of class `class` in caller scope `scope`.
 ///
 /// 16 bytes `Copy` (4 entries per 64-byte cache line), stored in a flat
-/// `Box<[Cell<PropSite>]>` on [`UnitCache`] with zero `RefCell` borrows and
+/// `Box<[PropSiteCell]>` on [`UnitCache`] with zero `RefCell` borrows and
 /// zero virtual calls on a hit.
 #[derive(Clone, Copy)]
 pub(crate) struct PropSite {
@@ -368,6 +368,48 @@ pub(crate) struct PropSite {
 }
 
 const _: () = assert!(std::mem::size_of::<PropSite>() == 16);
+
+/// The place of a [`PropSite`], a cell per field: a hit compares or tests each
+/// field where it is, instead of a copy of all 16 bytes that goes through
+/// memory first.
+pub(crate) struct PropSiteCell {
+    class: Cell<usize>,
+    scope_flags: Cell<u32>,
+    slot: Cell<u16>,
+    type_mask: Cell<phera_bytecode::TypeMask>,
+}
+
+const _: () = assert!(std::mem::size_of::<PropSiteCell>() == 16);
+
+impl PropSiteCell {
+    #[inline(always)]
+    pub(crate) fn new(site: PropSite) -> Self {
+        Self {
+            class: Cell::new(site.class),
+            scope_flags: Cell::new(site.scope_flags),
+            slot: Cell::new(site.slot),
+            type_mask: Cell::new(site.type_mask),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(&self) -> PropSite {
+        PropSite {
+            class: self.class.get(),
+            scope_flags: self.scope_flags.get(),
+            slot: self.slot.get(),
+            type_mask: self.type_mask.get(),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn set(&self, site: PropSite) {
+        self.class.set(site.class);
+        self.scope_flags.set(site.scope_flags);
+        self.slot.set(site.slot);
+        self.type_mask.set(site.type_mask);
+    }
+}
 
 impl PropSite {
     pub(crate) const SCOPE_MASK: u32 = 0x007F_FFFF;
@@ -431,7 +473,10 @@ impl PropSite {
     /// The slot of a site whose property the class does not declare
     /// (`$row->name` of a `stdClass`). It has no
     /// `PROP_*` flag; its type mask says what needs neither a magic method
-    /// nor a message ([`PropSite::READS`], [`PropSite::WRITES`]).
+    /// nor a message ([`PropSite::READS`], [`PropSite::WRITES`]), and above
+    /// those bits where the property was last found among an object's
+    /// undeclared ones: rows of one query, and objects made by the same code,
+    /// have each at one place.
     pub(crate) const UNDECLARED: u16 = u16::MAX;
     pub(crate) const READS: u16 = 1;
     pub(crate) const WRITES: u16 = 2;
@@ -442,6 +487,32 @@ impl PropSite {
             scope_flags: scope_bits,
             slot: Self::UNDECLARED,
             type_mask: phera_bytecode::TypeMask(accesses),
+        }
+    }
+
+    /// How far the position is above the access bits in the type mask, and
+    /// the first position that does not fit.
+    const POSITION_SHIFT: u32 = 2;
+    const POSITIONS: usize = 1 << (u16::BITS - Self::POSITION_SHIFT);
+
+    /// Where the property of an undeclared site was found last; 0 at first.
+    #[inline(always)]
+    pub(crate) fn position(self) -> usize {
+        usize::from(self.type_mask.0 >> Self::POSITION_SHIFT)
+    }
+
+    /// Keeps in `cell`, which holds this undeclared site, that its property
+    /// was found at `position`.
+    #[inline(always)]
+    pub(crate) fn note_position(self, cell: &PropSiteCell, position: usize) {
+        if position != self.position() && position < Self::POSITIONS {
+            let accesses = self.type_mask.0 & (Self::READS | Self::WRITES);
+            cell.set(Self {
+                type_mask: phera_bytecode::TypeMask(
+                    accesses | (position as u16) << Self::POSITION_SHIFT,
+                ),
+                ..self
+            });
         }
     }
 
@@ -464,15 +535,15 @@ impl PropSite {
     /// the site says nothing: each read asks the called class.
     pub(crate) const CLOSURE_STATIC: usize = 5;
 
-    /// Whether this is the site of an undeclared property that `access` can
-    /// reach directly, for an object of the class at `class` in the scope
-    /// `scope_bits`.
+    /// Whether this is the site of an undeclared property that each of
+    /// `accesses` can reach directly, for an object of the class at `class`
+    /// in the scope `scope_bits`.
     #[inline(always)]
-    pub(crate) fn is_undeclared(self, class: usize, scope_bits: u32, access: u16) -> bool {
+    pub(crate) fn is_undeclared(self, class: usize, scope_bits: u32, accesses: u16) -> bool {
         self.class == class
             && self.slot == Self::UNDECLARED
             && self.scope_flags == scope_bits
-            && self.type_mask.0 & access != 0
+            && self.type_mask.0 & accesses == accesses
     }
 
     /// Whether this is a [`PropSite::PROP_MAGIC`] site, not one of a
@@ -524,6 +595,8 @@ impl PropSite {
 #[derive(Clone, Copy)]
 pub(crate) enum MethodExpression {
     Constant(phera_bytecode::PropKey),
+    /// Up to three literal or declared-property reads into a fresh list.
+    List([u16; 3]),
     EmptyIteration(u16),
     Integers(IntegerMethod),
     /// One operator on properties and arguments, and one write.
@@ -551,6 +624,8 @@ pub(crate) enum ForwardedMethod {
     Integers(IntegerMethod),
     Write(IntegerWrite),
     Property(u8),
+    /// A property sent to a one-argument leaf on the same receiver.
+    Apply(u8),
     Builtin,
 }
 
@@ -1034,6 +1109,9 @@ pub(crate) enum CachedSite {
     /// What an unqualified built-in call in a namespace found when it first
     /// ran (see `crate::builtin_guards`).
     BuiltinGuard(crate::builtin_guards::Resolution),
+    /// A named send's target and fixed parameter position. Request-local
+    /// bindings are cleared by keep_sites before function numbers are reused.
+    Parameter(crate::code_table::FunctionIndex, u16),
     Function(Box<crate::calls::pending::LinkedFunction>),
     /// The call found the global function in an earlier request. This one
     /// still has to look, but only whether it declared any function.
@@ -1227,7 +1305,7 @@ impl UnitCache {
         &self,
         facts: &crate::function_facts::FunctionFacts,
         paths: usize,
-    ) -> &[Cell<PropSite>] {
+    ) -> &[PropSiteCell] {
         if paths == 0 {
             return &[];
         }
@@ -1259,13 +1337,16 @@ impl UnitCache {
 
     #[cold]
     #[inline(never)]
-    fn make_prop_sites(&self, total: usize) -> Box<[Cell<PropSite>]> {
+    fn make_prop_sites(&self, total: usize) -> Box<[PropSiteCell]> {
         let known = self.base.as_ref().and_then(|base| base.prop_sites.get());
         match known {
-            Some(cells) if cells.len() == total => {
-                cells.iter().map(|cell| Cell::new(cell.get())).collect()
-            }
-            _ => (0..total).map(|_| Cell::new(PropSite::EMPTY)).collect(),
+            Some(cells) if cells.len() == total => cells
+                .iter()
+                .map(|cell| PropSiteCell::new(cell.get()))
+                .collect(),
+            _ => (0..total)
+                .map(|_| PropSiteCell::new(PropSite::EMPTY))
+                .collect(),
         }
     }
 
@@ -1707,9 +1788,12 @@ impl UnitCache {
             let _ = frozen.alternate_records.set(cells.clone());
         }
         if let Some(cells) = self.prop_sites.get() {
-            let _ = frozen
-                .prop_sites
-                .set(cells.iter().map(|cell| Cell::new(cell.get())).collect());
+            let _ = frozen.prop_sites.set(
+                cells
+                    .iter()
+                    .map(|cell| PropSiteCell::new(cell.get()))
+                    .collect(),
+            );
         }
         if let Some(calls) = self.named_calls.get() {
             let _ = frozen.named_calls.set(calls.copy());
@@ -1880,6 +1964,7 @@ impl CachedSite {
             }
             CachedSite::Property(entry) => CachedSite::Property(entry.clone()),
             CachedSite::BuiltinGuard(resolution) => CachedSite::BuiltinGuard(*resolution),
+            CachedSite::Parameter(function, index) => CachedSite::Parameter(*function, *index),
             CachedSite::Function(linked) => match linked.shared() {
                 Some(linked) => CachedSite::Function(Box::new(linked)),
                 None => CachedSite::Empty,

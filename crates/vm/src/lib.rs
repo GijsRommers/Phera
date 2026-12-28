@@ -222,6 +222,7 @@ mod trigger_errors;
 mod typed_increment;
 mod typed_references;
 mod types;
+mod undeclared_properties;
 mod unit_caches;
 mod unpacking;
 mod unsupported_items;
