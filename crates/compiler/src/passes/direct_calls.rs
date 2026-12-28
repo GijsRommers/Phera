@@ -298,6 +298,7 @@ fn retarget(instruction: Instruction, from: Reg, to: Reg) -> Option<Instruction>
     let retargeted = match instruction {
         I::LoadInt { dst, value } if dst == from => I::LoadInt { dst: to, value },
         I::LoadConst { dst, constant } if dst == from => I::LoadConst { dst: to, constant },
+        I::FetchConstant { dst, constant } if dst == from => I::FetchConstant { dst: to, constant },
         I::LoadNull { dst } if dst == from => I::LoadNull { dst: to },
         I::LoadBool { dst, value } if dst == from => I::LoadBool { dst: to, value },
         I::Move { dst, src } if dst == from => I::Move { dst: to, src },

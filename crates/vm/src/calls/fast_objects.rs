@@ -264,6 +264,19 @@ impl Machine<'_> {
                     .constants
                     .get(constant.index())?
                     .clone(),
+                // Both direct signatures require by-value arguments. Read
+                // only paths that need neither a diagnostic nor user code.
+                &I::SendPath { path } => self.path_value(Position { ip, ..position }, path)?,
+                // A scalar index temporary can wait until the constructor
+                // commits. Anything with a possible destructor cannot.
+                &I::Clear { reg }
+                    if matches!(code.get(ip), Some(I::Call { .. }))
+                        && !crate::fast::owns_heap_values(
+                            self.registers.stored_at(base + reg.index())?,
+                        ) =>
+                {
+                    continue;
+                }
                 &I::Call { dst, .. } => break dst,
                 // A load that runs no code: the general sequence can do it
                 // again when the constructor declines.
@@ -288,7 +301,7 @@ impl Machine<'_> {
             }
         }
         for instruction in &code[position.ip..ip] {
-            if let &I::SendTake { src, .. } = instruction {
+            if let &(I::SendTake { src, .. } | I::Clear { reg: src }) = instruction {
                 drop(self.registers.take_defined(base + src.index()));
             }
         }

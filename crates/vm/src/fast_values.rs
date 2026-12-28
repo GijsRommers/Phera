@@ -500,8 +500,7 @@ pub(crate) fn append_operand(target: &mut Value, operand: &Value) -> bool {
     };
     if left.is_empty() {
         *target = if matches!(operand, Value::Int(_)) {
-            phera_value::to_string_value(operand, &mut phera_value::NoDiagnostics)
-                .expect("integer converts to string")
+            Value::from(more)
         } else {
             operand.clone()
         };

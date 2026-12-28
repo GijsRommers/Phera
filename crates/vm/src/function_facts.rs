@@ -121,6 +121,13 @@ pub(crate) enum FunctionLeaf {
     ReturnIsset(phera_bytecode::PathId),
     /// `return $this->map[$key];`, or any other path read as it is.
     ReturnPath(phera_bytecode::PathId),
+    /// A strict comparison of the sole parameter to a literal selects a
+    /// plain path read. Only that arm can skip the method frame.
+    ReturnPathIfKey {
+        path: phera_bytecode::PathId,
+        literal: u16,
+        equal: bool,
+    },
     /// The non-null arm of a quiet fetch returns its result directly.
     ReturnNonNullPath(phera_bytecode::PathId),
     /// `return $this->map[$key] ?? null;`
@@ -522,6 +529,13 @@ impl FunctionFacts {
                 }
                 [I::Binary { op, dst, lhs, rhs }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnBinary(*op, *lhs, *rhs)
+                }
+                [
+                    I::LoadConst { .. },
+                    I::BinaryBranch { .. } | I::BinaryBranchIf { .. },
+                    ..,
+                ] if signature.parameters == 1 => {
+                    guarded::keyed_path(body).unwrap_or(FunctionLeaf::None)
                 }
                 _ if signature.parameters != 0 => {
                     GuardedReturn::classify(body, signature.parameters)

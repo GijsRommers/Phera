@@ -98,7 +98,8 @@ const INTERFACE_METHODS: &[MethodEntry] = &[
     MethodEntry::required("__serialize", &[]).returning("array"),
     MethodEntry::required("__unserialize", SERIAL_DATA).returning("void"),
 ];
-const CONSTRUCTOR: MethodEntry = MethodEntry::public("__construct", CONSTRUCT, factory::construct);
+const CONSTRUCTOR: MethodEntry = MethodEntry::public("__construct", CONSTRUCT, factory::construct)
+    .with_quiet(factory::quiet_construct);
 const SERIALIZE: MethodEntry =
     MethodEntry::public("__serialize", &[], datetime_serialization::serialize).returning("array");
 const UNSERIALIZE: MethodEntry = MethodEntry::public(
