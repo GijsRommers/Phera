@@ -127,7 +127,10 @@ impl Native {
         // of initialized u64s. All offsets are bounded by lower::slot and
         // the input table limit. The only other pointer is a disjoint shared
         // borrow used synchronously by read_int, which contains all panics.
-        // SAFETY: Finalized private entry has exactly Entry's ABI and stays mapped throughout this borrow.
+        // Both the finalized JITModule and the immutable RX Text mapping
+        // stay borrowed through the call. For Text, bind checks the aligned
+        // offsets and bounds of the running executable's linked entries.
+        // SAFETY: Both private entry sources have Entry's exact ABI and remain mapped for the call.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
         entry(window, budget, &slots)
     }

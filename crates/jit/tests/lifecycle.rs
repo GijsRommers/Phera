@@ -16,7 +16,9 @@ fn memory() -> (usize, usize) {
         .lines()
         .filter(|line| {
             let mut fields = line.split_whitespace();
-            matches!(fields.nth(1), Some("r-xp" | "rwxp")) && fields.nth(2) == Some("0")
+            let permissions = fields.nth(1);
+            assert!(!matches!(permissions, Some("rwxp" | "rwxs")), "{line}");
+            permissions == Some("r-xp") && fields.nth(2) == Some("0")
         })
         .count();
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -37,7 +39,7 @@ fn eviction_exit_and_worker_teardown() {
     assert_eq!(live_code(), (0, 0));
     #[cfg(target_os = "linux")]
     let before = memory();
-    for round in 0..4 {
+    for round in 0..12 {
         std::thread::spawn(move || {
             // Keep all bytecodes distinct even after executable eviction.
             let codes: Vec<Code> = (0..128)

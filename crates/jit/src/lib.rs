@@ -11,7 +11,8 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, Code, FetchMode, FunctionId, Instruction as I, Reg,
+    BinaryOp, BuiltinUnary, CallResult, Code, FetchMode, FunctionId, Instruction as I,
+    MethodSiteId, Reg,
 };
 use phera_value::Value;
 
@@ -75,6 +76,30 @@ pub struct Leaf {
     pub depth: u8,
 }
 
+/// A non-consuming method site. Only the shape is cached. The VM rechecks
+/// the current receiver, scope, body and frame limit on every invocation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Method {
+    pub receiver: Option<Reg>,
+    pub after: usize,
+    pub kind: MethodKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MethodKind {
+    Getter,
+    Arithmetic {
+        arg: Reg,
+        op: BinaryOp,
+        rhs: i32,
+    },
+    /// AOT lacks a single static target. Supply the verified operation
+    /// and immediate as an invariant input from the live method record.
+    GuardedArithmetic {
+        arg: Reg,
+    },
+}
+
 #[derive(Default)]
 struct Layout {
     writes: u32,
@@ -82,11 +107,15 @@ struct Layout {
     // Instructions with loop-invariant reads from the current request.
     inputs: Vec<I>,
     calls: Vec<(FunctionId, Leaf)>,
+    method: Option<(MethodSiteId, Method)>,
 }
 
 struct Plan<'a> {
     start: usize,
     ops: &'a [I],
+    skipped: u64,
+    #[cfg(target_os = "linux")]
+    input_mask: u64,
     layout: Layout,
 }
 
@@ -120,6 +149,7 @@ impl<'a> Plan<'a> {
                     | I::FetchProp { .. }
                     | I::BuiltinUnary { .. }
                     | I::CallDirect { .. }
+                    | I::CallMethod { .. }
             )
         })
     }
@@ -129,21 +159,28 @@ impl<'a> Plan<'a> {
         Self::resolve(code, start, &|_| None)
     }
 
+    #[cfg(test)]
     fn resolve(
         code: &'a Code,
         start: usize,
         resolve: &impl Fn(FunctionId) -> Option<Leaf>,
     ) -> Option<Self> {
-        Self::inspect(code, start, Some(resolve)).ok()
+        Self::inspect(code, start, Some(resolve), &|_| None).ok()
     }
 
     fn inspect(
         code: &'a Code,
         start: usize,
         resolve: Option<&dyn Fn(FunctionId) -> Option<Leaf>>,
+        method: &dyn Fn(MethodSiteId) -> Option<Method>,
     ) -> Result<Self, (usize, &'static str)> {
         let mut layout = Layout::default();
         let mut invariant = 0;
+        // One bit per instruction. No native edge may land in the site's
+        // general send/call sequence. VM exits retain the original IPs.
+        let mut skipped = 0u64;
+        let mut input_mask = 0u64;
+        let mut targets = 0u64;
         let mut end = start;
         let mut backedge = false;
         for &op in code
@@ -152,6 +189,10 @@ impl<'a> Plan<'a> {
             .iter()
             .take(MAX_OPS)
         {
+            if skipped & (1 << (end - start)) != 0 {
+                end += 1;
+                continue;
+            }
             let bit = |r| bit(r).ok_or((end, "register outside scalar window"));
             let mut input = false;
             let mut branch = None;
@@ -241,6 +282,39 @@ impl<'a> Plan<'a> {
                     }
                     (0, bit(dst)?)
                 }
+                I::CallMethod {
+                    site,
+                    dst,
+                    result: CallResult::Used,
+                } => {
+                    let shape = method(site).ok_or((end, "unresolved method site"))?;
+                    if layout.method.is_some()
+                        || shape.after <= end + 1
+                        || shape.after >= code.len()
+                        || shape.after - start > MAX_OPS
+                    {
+                        return Err((end, "method site outside region or multiple sites"));
+                    }
+                    if let Some(receiver) = shape.receiver {
+                        invariant |= bit(receiver)?;
+                    }
+                    for ip in end + 1..shape.after {
+                        skipped |= 1 << (ip - start);
+                    }
+                    layout.method = Some((site, shape));
+                    let reads = match shape.kind {
+                        MethodKind::Getter => {
+                            input = true;
+                            0
+                        }
+                        MethodKind::Arithmetic { arg, .. } => bit(arg)?,
+                        MethodKind::GuardedArithmetic { arg } => {
+                            input = true;
+                            bit(arg)?
+                        }
+                    };
+                    (reads, bit(dst)?)
+                }
                 I::CallDirect {
                     function,
                     args,
@@ -275,16 +349,23 @@ impl<'a> Plan<'a> {
                 _ => break,
             };
             if input {
-                if layout.inputs.len() == INPUTS {
+                if input_mask.count_ones() as usize == INPUTS {
                     return Err((end, "invariant input limit"));
                 }
-                layout.inputs.push(op);
+                input_mask |= 1 << (end - start);
+                // The worker classification scan needs only the mask.
+                if resolve.is_some() {
+                    layout.inputs.push(op);
+                }
             }
             layout.reads |= reads;
             layout.writes |= writes;
             if let Some(target) = branch {
                 if target.index() >= code.len() {
                     return Err((end, "invalid branch target"));
+                }
+                if let Some(i) = target.index().checked_sub(start).filter(|&i| i < MAX_OPS) {
+                    targets |= 1 << i;
                 }
                 backedge |= target.index() <= end && target.index() >= start;
             }
@@ -308,33 +389,77 @@ impl<'a> Plan<'a> {
                 },
             ));
         }
-        if !backedge && end - start < 4 {
+        if skipped & targets != 0 {
+            return Err((end, "branch into method slow path"));
+        }
+        // A short complete function is useful at its entry. Never pay for
+        // a tiny fragment immediately before returning to the caller.
+        if !backedge && (start == end || (start != 0 && end - start < 4)) {
             return Err((end, "short scalar prefix"));
         }
         Ok(Self {
             start,
             ops: &code[start..end],
+            skipped,
+            #[cfg(target_os = "linux")]
+            input_mask,
             layout,
         })
     }
 }
 
 impl Layout {
+    #[cfg(test)]
     fn load(
         &self,
         slots: &[Option<Value>],
         constants: &[Value],
         property: &impl Fn(I) -> Option<Value>,
     ) -> Option<Window> {
-        self.load_with(slots, constants, &|_, op| property(op))
+        self.load_with(slots, constants, |_, op| property(op), &|_| None)
     }
 
     fn load_with(
         &self,
         slots: &[Option<Value>],
         constants: &[Value],
-        property: &impl Fn(usize, I) -> Option<Value>,
+        mut property: impl FnMut(usize, I) -> Option<Value>,
+        method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
     ) -> Option<Window> {
+        let method_input = if let Some((site, expected)) = self.method {
+            let (actual, value) = method(site)?;
+            if actual.receiver != expected.receiver || actual.after != expected.after {
+                return None;
+            }
+            if let MethodKind::GuardedArithmetic { arg } = expected.kind {
+                let MethodKind::Arithmetic {
+                    arg: local,
+                    op,
+                    rhs,
+                } = actual.kind
+                else {
+                    return None;
+                };
+                if local != arg {
+                    return None;
+                }
+                // Encode multiplication in bit zero. Convert to i64 before
+                // negating so even subtraction of i32::MIN fits in 34 bits.
+                let n = i64::from(rhs);
+                Some(Value::Int(match op {
+                    BinaryOp::Add => n << 1,
+                    BinaryOp::Subtract => -n << 1,
+                    BinaryOp::Multiply => (n << 1) | 1,
+                    _ => return None,
+                }))
+            } else if actual.kind == expected.kind {
+                value
+            } else {
+                return None;
+            }
+        } else {
+            None
+        };
         let mut w = Window {
             bits: [0; REGS + INPUTS],
             tags: [0; REGS + INPUTS],
@@ -360,6 +485,7 @@ impl Layout {
                     &Value::Int(len as i64)
                 }
                 I::FetchProp { .. } => &property(i, input)?,
+                I::CallMethod { .. } => method_input.as_ref()?,
                 _ => return None,
             };
             w.set(REGS + i, Some(value));
@@ -393,6 +519,7 @@ struct Body {
     start: usize,
     layout: Layout,
     native: native::Native,
+    slots: [u16; INPUTS],
 }
 
 struct Cache {
@@ -417,7 +544,12 @@ impl Cache {
         self.bodies.back()
     }
 
-    fn run(&mut self, request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
+    fn run(
+        &mut self,
+        request: Request<'_>,
+        property: impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
+        method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
+    ) -> Option<Exit> {
         let Request {
             code,
             ip,
@@ -463,17 +595,37 @@ impl Cache {
             {
                 return None;
             }
-            (b, b.layout.load(slots, constants, &property)?)
+            let window = b.layout.load_with(
+                slots,
+                constants,
+                |i, op| property(op, Some(b.slots[i])).map(|(_, v)| v),
+                &method,
+            )?;
+            (b, window)
         } else {
             heat.1 = u8::MAX;
-            let Some(plan) = Plan::resolve(code, ip, &resolve).filter(Plan::worth_compiling) else {
+            let Some(plan) =
+                Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
+                    .ok()
+                    .filter(Plan::worth_compiling)
+            else {
                 if trace {
                     eprintln!("jit miss {name} @{ip} {:?}", code[ip]);
                 }
                 return None;
             };
             heat.1 = threshold + 8;
-            let window = plan.layout.load(slots, constants, &property)?;
+            let mut offsets = [u16::MAX; INPUTS];
+            let window = plan.layout.load_with(
+                slots,
+                constants,
+                |i, op| {
+                    let (offset, value) = property(op, None)?;
+                    offsets[i] = offset;
+                    Some(value)
+                },
+                &method,
+            )?;
             heat.1 = u8::MAX;
             let timer = trace.then(Instant::now);
             let Some(native) = native::Native::compile(&plan, &window) else {
@@ -494,6 +646,7 @@ impl Cache {
                 code: code.clone(),
                 start: ip,
                 layout: plan.layout,
+                slots: offsets,
                 native,
             })?;
             (b, window)
@@ -549,18 +702,16 @@ thread_local! {
 }
 
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
-    run_guarded(request, |op, _| property(op), |_, _| false)
+    run_guarded(request, |op, _| property(op).map(|v| (0, v)), |_, _| None)
 }
 
 /// The extra guards belong to the VM that owns class and scope information.
-/// The plain JIT never assumes a fixed slot or a method identity.
+/// Slot numbers and method shapes are always checked against the live VM.
 pub fn run_guarded(
     request: Request<'_>,
-    property: impl Fn(I, Option<u16>) -> Option<Value>,
-    method: impl Fn(phera_bytecode::MethodSiteId, &Code) -> bool,
+    property: impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
+    method: impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
 ) -> Option<Exit> {
-    #[cfg(not(target_os = "linux"))]
-    let _ = method;
     if request.budget > u32::MAX as usize {
         return None;
     }
@@ -574,12 +725,12 @@ pub fn run_guarded(
                 .try_borrow_mut()
                 .ok()?
                 .as_mut()?
-                .run(request, |op| property(op, None))
+                .run(request, property, |site| method(site, None))
         })
         .ok()?
 }
 
-/// Leaf arithmetic that is long enough to amortize crossing the VM boundary.
+/// Classify complete scalar bodies before declarations and site records exist.
 /// Loop and recursion candidates already have their own entry classification.
 pub fn straight_line(code: &Code) -> bool {
     #[cfg(target_os = "linux")]
@@ -589,23 +740,40 @@ pub fn straight_line(code: &Code) -> bool {
     // A final explicit return is followed by the compiler's implicit
     // null return. Count only the reachable instructions of this shape.
     let body = code.strip_suffix(&[I::ReturnNull]).unwrap_or(code);
-    (9..=MAX_OPS + 1).contains(&body.len())
-        && matches!(body.last(), Some(I::Return { .. }))
-        && code
+    if !(2..=MAX_OPS + 1).contains(&body.len()) || !matches!(body.last(), Some(I::Return { .. })) {
+        return false;
+    }
+    // The VM's method table is not available during the worker scan.
+    // Count only a plausible getter or single-local call, then inspect
+    // the rest of the body. Compilation always uses a resolved site.
+    Plan::inspect(code, 0, None, &|id| {
+        let at = body
             .iter()
-            .filter(|op| {
-                matches!(
-                    op,
-                    I::Binary { .. }
-                        | I::BinaryInt { .. }
-                        | I::AssignOp { .. }
-                        | I::AssignOpTake { .. }
-                )
-            })
-            .take(4)
-            .count()
-            == 4
-        && Plan::inspect(code, 0, None).is_ok_and(|p| p.ops.len() + 1 == body.len())
+            .position(|op| matches!(op, I::CallMethod { site, .. } if *site == id))?;
+        let mut slow = &body[at + 1..];
+        if let [I::FetchThis { .. }, tail @ ..] = slow {
+            slow = tail;
+        }
+        let [I::InitMethodCall { .. }, sends @ ..] = slow else {
+            return None;
+        };
+        let mut sends = sends;
+        if let [I::SendLocal { .. }, tail @ ..] = sends {
+            sends = tail;
+        }
+        if let [I::Clear { .. }, tail @ ..] = sends {
+            sends = tail;
+        }
+        let [I::Call { .. }, rest @ ..] = sends else {
+            return None;
+        };
+        Some(Method {
+            receiver: None,
+            after: body.len() - rest.len(),
+            kind: MethodKind::Getter,
+        })
+    })
+    .is_ok_and(|p| p.ops.len() + 1 == body.len() && p.worth_compiling())
 }
 
 #[cfg(test)]

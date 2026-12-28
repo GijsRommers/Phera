@@ -2,9 +2,16 @@
 //! Returning from a native prefix resumes at the first unexecuted instruction.
 
 use super::{CallKind, Instruction, Machine, Position, Value, YIELD_AFTER_STEPS};
+use crate::code_table::FunctionIndex;
 use crate::fast_tier::FastExit;
 use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord};
-use phera_bytecode::{BinaryOp, CallResult, FunctionId, Reg, TypeMask};
+use phera_bytecode::{BinaryOp, CallResult, FunctionId, Reg, SiteArgument, TypeMask};
+use phera_jit::{Method, MethodKind};
+
+enum UnaryBody {
+    Arithmetic(BinaryOp, i32),
+    Forward(FunctionId),
+}
 
 impl Machine<'_> {
     #[inline(never)]
@@ -29,7 +36,7 @@ impl Machine<'_> {
         let exit = phera_jit::run_guarded(
             request,
             |op, slot| self.jit_property(position, op, slot),
-            |site, target| self.jit_method(position, site, target).is_some(),
+            |site, target| self.jit_method(position, site, target),
         )?;
         let (ip, work) = (exit.ip, exit.work);
         if ip == position.ip && work == 0 {
@@ -64,72 +71,80 @@ impl Machine<'_> {
                 return None;
             }
             let (index, facts) = self.code.declared_facts(first, id.index())?;
-            if facts.parameters != 1
-                || !facts.takes_value(0)
-                || !self
-                    .code
-                    .parameter_masks(index)
-                    .first()?
-                    .intersects(TypeMask::INT)
-                || facts
-                    .return_mask
-                    .is_some_and(|m| !m.intersects(TypeMask::INT))
-                || facts.class().is_some()
-            {
+            if facts.class().is_some() {
                 return None;
             }
-            let body = self.code.function(index);
-            if body.is_generator || body.returns_reference || !body.handlers.is_empty() {
-                return None;
-            }
-            // The PHP compiler appends an implicit null return after a final
-            // explicit return. It is unreachable in both straight-line shapes.
-            let code = facts
-                .instructions
-                .strip_suffix(&[Instruction::ReturnNull])
-                .unwrap_or(&facts.instructions);
-            match code {
-                [
-                    Instruction::BinaryInt {
-                        op: op @ (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply),
-                        lhs: Reg(0),
-                        rhs,
-                        dst,
-                    },
-                    Instruction::Return { src },
-                ] if dst == src => {
-                    return Some(phera_jit::Leaf {
-                        op: *op,
-                        rhs: *rhs,
-                        depth,
-                    });
-                }
-                [
-                    Instruction::CallDirect {
-                        function,
-                        args: Reg(0),
-                        count: 1,
-                        result: CallResult::Used,
-                        dst,
-                        ..
-                    },
-                    Instruction::Return { src },
-                ] if dst == src => id = *function,
-                _ => return None,
+            match self.jit_unary(index)? {
+                UnaryBody::Arithmetic(op, rhs) => return Some(phera_jit::Leaf { op, rhs, depth }),
+                UnaryBody::Forward(next) => id = next,
             }
         }
         None
     }
 
-    /// Reuse a resolved plain site only for the exact body in the image.
-    /// No name lookup, lazy initialization or missing-method behavior is
-    /// allowed here. The native caller still guards its argument as an int.
+    /// The caller guards the argument and a checked result as integers.
+    /// No frame can be omitted if either value would need coercion.
+    fn jit_unary(&self, index: FunctionIndex) -> Option<UnaryBody> {
+        let facts = self.code.facts(index);
+        if facts.parameters != 1
+            || !facts.takes_value(0)
+            || !self
+                .code
+                .parameter_masks(index)
+                .first()?
+                .intersects(TypeMask::INT)
+            || facts
+                .return_mask
+                .is_some_and(|m| !m.intersects(TypeMask::INT))
+        {
+            return None;
+        }
+        let body = self.code.function(index);
+        if body.is_generator
+            || body.returns_reference
+            || !body.handlers.is_empty()
+            || body.captures != 0
+        {
+            return None;
+        }
+        // An implicit null return after a final explicit return is unreachable.
+        let code = facts
+            .instructions
+            .strip_suffix(&[Instruction::ReturnNull])
+            .unwrap_or(&facts.instructions);
+        match *code {
+            [
+                Instruction::BinaryInt {
+                    op: op @ (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply),
+                    lhs: Reg(0),
+                    rhs,
+                    dst,
+                },
+                Instruction::Return { src },
+            ] if dst == src => Some(UnaryBody::Arithmetic(op, rhs)),
+            [
+                Instruction::CallDirect {
+                    function,
+                    args: Reg(0),
+                    count: 1,
+                    result: CallResult::Used,
+                    dst,
+                    ..
+                },
+                Instruction::Return { src },
+            ] if dst == src => Some(UnaryBody::Forward(function)),
+            _ => None,
+        }
+    }
+
+    /// Revalidate the live class, scope and exact method semantics. Neither
+    /// code cache stores a receiver, a class address or a getter result.
     fn jit_method(
         &self,
         position: Position,
         id: phera_bytecode::MethodSiteId,
-        target: &phera_bytecode::Code,
-    ) -> Option<()> {
+        target: Option<&phera_bytecode::Code>,
+    ) -> Option<(Method, Option<Value>)> {
         if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
             return None;
         }
@@ -138,6 +153,9 @@ impl Machine<'_> {
         let cache = self.code.unit_cache(facts);
         let at = facts.first_site as usize + id.index();
         let site = cache.method_sites.get(at)?;
+        if site.receiver_taken {
+            return None;
+        }
         let receiver = super::super::fast_methods::site_receiver(position, site)?;
         let Value::Object(object) = self.registers.stored_at(receiver)?.as_ref()? else {
             return None;
@@ -153,24 +171,46 @@ impl Machine<'_> {
         {
             return None;
         }
-        let (SiteOutcome::EnterPlain { function, .. } | SiteOutcome::Expression { function, .. }) =
-            record.outcome
-        else {
-            return None;
+        let mut shape = Method {
+            receiver: (!site.this).then_some(site.receiver),
+            after: site.after.index(),
+            kind: MethodKind::Getter,
         };
-        let callee = self.code.facts(function);
-        (callee.instructions.as_ptr() == target.as_ptr()
-            && callee.parameters == 1
-            && callee.takes_value(0)
-            && self
-                .code
-                .parameter_masks(function)
-                .first()?
-                .intersects(TypeMask::INT)
-            && callee
-                .return_mask
-                .is_none_or(|m| m.intersects(TypeMask::INT)))
-        .then_some(())
+        match record.outcome {
+            SiteOutcome::PropGetter {
+                slot,
+                parameters: 0,
+                return_mask,
+                flags,
+                ..
+            } if site.arguments == 0 && target.is_none() => {
+                let value = Self::jit_slot(object, slot)?;
+                if flags & SiteOutcome::LEAF_UNTYPED_RETURN == 0
+                    && !return_mask.intersects(crate::types::own_type(&value))
+                {
+                    return None;
+                }
+                Some((shape, Some(value)))
+            }
+            SiteOutcome::EnterPlain { function, .. } | SiteOutcome::Expression { function, .. } => {
+                let [SiteArgument::Local(arg)] =
+                    *cache.site_arguments.get(site.argument_range())?
+                else {
+                    return None;
+                };
+                if target
+                    .is_some_and(|t| self.code.facts(function).instructions.as_ptr() != t.as_ptr())
+                {
+                    return None;
+                }
+                let UnaryBody::Arithmetic(op, rhs) = self.jit_unary(function)? else {
+                    return None;
+                };
+                shape.kind = MethodKind::Arithmetic { arg, op, rhs };
+                Some((shape, None))
+            }
+            _ => None,
+        }
     }
 
     /// The same site guards as fetch_prop_fast. A region writes no objects
@@ -180,7 +220,7 @@ impl Machine<'_> {
         position: Position,
         op: Instruction,
         planned: Option<u16>,
-    ) -> Option<Value> {
+    ) -> Option<(u16, Value)> {
         let Instruction::FetchProp {
             path,
             object,
@@ -218,12 +258,55 @@ impl Machine<'_> {
         if site.slot != slot {
             return None;
         }
+        Some((slot, Self::jit_slot(object, slot)?))
+    }
+
+    fn jit_slot(object: &phera_value::Object, slot: u16) -> Option<Value> {
         match object.read_slot_copy_fast(slot as usize) {
             (1, _) => Some(Value::Null),
             (2, b) => Some(Value::Bool(b != 0)),
             (3, n) => Some(Value::Int(n as i64)),
             (4, b) => Some(Value::Float(f64::from_bits(b))),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+    use phera_extension_api::Registry;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn warm_leaf_calls_recheck_the_frame_limit() {
+        for expression in ["$o->get()", "$o->add($x)", "add($x)"] {
+            let php = format!(
+                r#"<?php
+                class Boxed {{
+                    public int $n = 9;
+                    function get() {{ return $this->n; }}
+                    function add($x) {{ return $x + 1; }}
+                }}
+                function add($x) {{ return $x + 1; }}
+                function readValue($o, $x) {{ return {expression}; }}
+                function deeper($o) {{ return readValue($o, 3); }}
+                $o = new Boxed;
+                for ($i = 0; $i < 40; ++$i) {{ $v = readValue($o, $i); }}
+                echo 'warm';
+                echo deeper($o);
+            "#
+            );
+            let unit = Arc::new(phera_compiler::compile(&php, "jit-limit.php").unwrap());
+            let mut vm = Vm::new(Arc::new(Registry::new()));
+            vm.frame_limit = 3;
+            assert_ne!(vm.run(unit).await, 0, "{expression}");
+            let output = String::from_utf8_lossy(&vm.output);
+            assert!(
+                output.starts_with("warm")
+                    && output.contains("Maximum call stack depth of 3 exceeded"),
+                "{expression}: {output}"
+            );
         }
     }
 }
