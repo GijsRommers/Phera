@@ -144,7 +144,9 @@ impl Vm {
     /// The table keeps its vacant slots so global iteration order survives.
     /// Resume has no synthetic return value and uses the unadvanced IP.
     fn capture_prefix(&mut self, probe: &mut Probe) -> Option<Snapshot> {
-        if (self.code.units_len() < 3 && probe.steps < 128)
+        // For a few short includes, validating paths and copying the
+        // live frames can cost more than simply running the script.
+        if (self.code.units_len() < 8 && probe.steps < 128)
             || !self.closure_captures.is_empty()
             || !self.native_callback_sites.is_empty()
             || self.pending_dimension.is_some()

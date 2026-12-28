@@ -11,11 +11,13 @@ fn site(code: &str) -> (tempfile::TempDir, WebWorker) {
         format!("<?php require __DIR__.'/boot.php'; {code}"),
     )
     .unwrap();
-    std::fs::write(
-        root.join("boot.php"),
-        "<?php require __DIR__.'/config.php';",
-    )
-    .unwrap();
+    let mut bootstrap = String::from("<?php require __DIR__.'/config.php';");
+    for i in 0..5 {
+        let name = format!("part{i}.php");
+        std::fs::write(root.join(&name), format!("<?php class Part{i} {{}}")).unwrap();
+        bootstrap.push_str(&format!(" require __DIR__.'/{name}';"));
+    }
+    std::fs::write(root.join("boot.php"), bootstrap).unwrap();
     std::fs::write(root.join("config.php"), "<?php $config=['v'=>1];").unwrap();
     (dir, Runtime::new().web_worker(0))
 }
@@ -83,7 +85,7 @@ async fn forks_install_new_inputs_and_copy_mutable_roots() {
     let fork = checkpoint(&worker, root);
     assert!(fork.global("_SERVER").is_none());
     assert!(fork.global("_GET").is_none());
-    assert_eq!(fork.included_files().len(), 3);
+    assert_eq!(fork.included_files().len(), 8);
     futures_util::future::join_all((2..34).map(verify)).await;
 }
 
@@ -264,4 +266,49 @@ async fn dynamic_native_calls_and_streams_are_never_replayed_from_a_copy() {
             assert_eq!(answer(&worker, dir.path(), n).await, format!("p={n}"));
         }
     }
+}
+
+#[tokio::test]
+async fn three_short_files_stay_classic_but_a_long_prefix_can_qualify_by_itself() {
+    let (dir, worker) = site("echo $config['v'],$_GET['q'];");
+    let root = dir.path();
+    let script = root.join("index.php");
+    std::fs::write(
+        root.join("boot.php"),
+        "<?php require __DIR__.'/config.php';",
+    )
+    .unwrap();
+    for n in 1..=2 {
+        assert_eq!(answer(&worker, root, n).await, format!("1{n}"));
+        assert!(worker.fork_snapshot(&script).is_none());
+    }
+    let body = (1..=150)
+        .map(|i| format!("define('PART_{i}',{i});"))
+        .collect::<String>();
+    let worker = Runtime::new().web_worker(0);
+    std::fs::write(
+        &script,
+        format!("<?php {body} echo PART_150,':',$_GET['q'];"),
+    )
+    .unwrap();
+    for n in 3..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("150:{n}"));
+        drop(checkpoint(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn an_edit_before_publication_cannot_relabel_the_old_heap() {
+    let (dir, worker) = site(
+        r#"
+        if ($_GET['q'] === '1') {
+            file_put_contents(__DIR__.'/config.php', '<?php $config=["v"=>9];');
+        }
+        echo $config['v'], ':', $_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    assert_eq!(answer(&worker, root, 1).await, "1:1");
+    assert!(worker.fork_snapshot(&root.join("index.php")).is_none());
+    assert_eq!(answer(&worker, root, 2).await, "9:2");
 }

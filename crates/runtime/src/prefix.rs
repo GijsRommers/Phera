@@ -5,6 +5,7 @@ use phera_bytecode::CompiledUnit;
 use phera_vm::Snapshot;
 use std::{
     cell::RefCell,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -83,12 +84,18 @@ impl WorkerPrefix {
 impl Ready {
     fn new(snapshot: Snapshot, paths: Vec<PathBuf>, cache: &WorkerCodeCache) -> Option<Self> {
         let cwd = std::env::current_dir().ok()?;
-        let revisions = snapshot
-            .prefix_revisions()
-            .collect::<std::collections::HashMap<_, _>>();
-        let mut files = Vec::new();
-        let mut directories = std::collections::HashSet::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut revisions = HashMap::new();
+        for (file, id) in snapshot.prefix_revisions() {
+            let id = id?;
+            // A repeated include could have observed an edit between
+            // executions. No single stamp can validate both versions.
+            if revisions.insert(file, id).is_some_and(|prior| prior != id) {
+                return None;
+            }
+        }
+        let mut files = Vec::with_capacity(paths.len());
+        let mut directories = HashSet::new();
+        let mut seen = HashSet::new();
         for path in paths {
             if !path.is_absolute() {
                 return None;
@@ -99,7 +106,7 @@ impl Ready {
                 }
             }
             let canonical = path.canonicalize().ok()?;
-            let id = (*revisions.get(canonical.to_str()?)?)?;
+            let id = *revisions.get(canonical.to_str()?)?;
             seen.insert(id);
             let stamp = cache.prefix_stamp(&path, &canonical, id)?;
             files.push((path, stamp));
