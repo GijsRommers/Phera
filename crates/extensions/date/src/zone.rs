@@ -213,6 +213,11 @@ impl Zone {
         ZoneId::find(name).is_some()
     }
 
+    /// The number the database gives a name, in any case.
+    pub(crate) fn index(name: &[u8]) -> Option<usize> {
+        ZoneId::find(name).map(|id| usize::from(id.0))
+    }
+
     pub fn offset(&self, timestamp: i64) -> Offset {
         if self.id.0 == ZoneId::UTC.0 {
             return Offset {

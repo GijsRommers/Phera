@@ -3,10 +3,11 @@
 pub use crate::functions::now as time;
 use crate::{
     ZoneKind,
-    calendar::{Civil, month_days},
+    calendar::Civil,
     classes::Instant,
+    complete,
     format::{DateFormat, render_field},
-    parse, resolve,
+    normalize, parse, resolve,
     zone::Zone,
 };
 use phera_extension_api::{NativeError, NativeResult, Object, Value};
@@ -128,49 +129,17 @@ pub fn strtotime(input: &[u8], base: i64, zone: &Zone) -> Option<i64> {
     if input.is_empty() {
         return None;
     }
-    if let Some(civil) = iso_local(input) {
-        return Some(resolve::local_timestamp(zone, civil, None));
+    if let Some(date) = complete::parse(input) {
+        return Some(match date.suffix {
+            Some(suffix) => normalize::timestamp(date.civil) - i64::from(suffix.seconds()),
+            None => resolve::local_timestamp(zone, date.civil, None),
+        });
     }
     let parsed = parse::parse(input);
     if !parsed.parsed.errors.is_empty() {
         return None;
     }
     parse::apply::timestamp(&parsed, base, zone)
-}
-
-// Accept only complete local dates and clocks. Let timelib handle overflow,
-// relative expressions, timezone suffixes, and all ambiguous forms.
-fn iso_local(input: &[u8]) -> Option<Civil> {
-    fn pair(a: u8, b: u8) -> Option<i64> {
-        (a.is_ascii_digit() && b.is_ascii_digit()).then(|| i64::from((a - b'0') * 10 + (b - b'0')))
-    }
-    let &[a, b, c, d, b'-', m, n, b'-', i, j, ref rest @ ..] = input else {
-        return None;
-    };
-    let year = pair(a, b)? * 100 + pair(c, d)?;
-    let month = pair(m, n)?;
-    let day = pair(i, j)?;
-    let (hour, minute, second) = match *rest {
-        [] => (0, 0, 0),
-        [b' ' | b'T', h, k, b':', m, n, b':', s, t] => (pair(h, k)?, pair(m, n)?, pair(s, t)?),
-        _ => return None,
-    };
-    if !(1..=12).contains(&month)
-        || !(1..=month_days(year, month)).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return None;
-    }
-    Some(Civil {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-    })
 }
 
 #[cfg(test)]
