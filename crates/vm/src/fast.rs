@@ -11,7 +11,7 @@
 //! So the simple loop itself never tests for due destructors.
 
 use crate::calls::registers::Tail;
-use phera_bytecode::{BinaryOp, IncDec, Instruction, Reg, RegisterSet, Target};
+use phera_bytecode::{BinaryOp, FetchMode, IncDec, Instruction, Reg, RegisterSet, Target};
 use phera_value::Value;
 
 use crate::fast_values::string_offset_element;
@@ -766,12 +766,15 @@ pub(crate) fn any_index_step<const GUARDED: bool, const FIXED: bool>(
     destination: Reg,
     base: Reg,
     index: Reg,
-    mode: phera_bytecode::FetchMode,
+    mode: FetchMode,
     slots: &mut Tail<'_, FIXED>,
 ) -> ScalarStep {
-    match mode.warns() {
-        true => array_index_step::<GUARDED, _>((destination, mode), base, index, slots.lent()),
-        false => {
+    match mode {
+        FetchMode::Read => array_index_step::<GUARDED, _>(destination, base, index, slots.lent()),
+        FetchMode::Destructure => {
+            list_index_step::<GUARDED, _>(destination, base, index, slots.lent())
+        }
+        _ => {
             let operands = (destination, base, index);
             quiet_index_step::<GUARDED, _>(operands, &[], slots.lent(), 0).0
         }
@@ -783,21 +786,19 @@ pub(crate) fn any_index_step<const GUARDED: bool, const FIXED: bool>(
 /// element.
 #[inline(never)]
 pub(crate) fn array_index_step<const GUARDED: bool, const FIXED: bool>(
-    (destination, mode): (Reg, phera_bytecode::FetchMode),
+    destination: Reg,
     base: Reg,
     index: Reg,
     mut slots: Tail<'_, FIXED>,
 ) -> ScalarStep {
     let slots = &mut slots;
     let operand = slots.slot(base);
-    let Some(Some(Value::Array(array))) = operand.as_deref() else {
-        // `[$first] = 'text'` gives null.
-        return match mode {
-            phera_bytecode::FetchMode::Read => {
-                character_step::<GUARDED, _>(destination, base, index, slots)
-            }
-            _ => ScalarStep::Fallback,
-        };
+    let array = match operand.as_deref() {
+        Some(Some(Value::Array(array))) => array,
+        Some(Some(Value::String(_) | Value::InternedStr(_))) => {
+            return character_step::<GUARDED, _>(destination, base, index, slots);
+        }
+        _ => return ScalarStep::Fallback,
     };
     let element = match slots.slot(index).as_deref() {
         Some(Some(Value::Int(index))) => crate::array_slots::read_integer(array, *index),
@@ -814,6 +815,21 @@ pub(crate) fn array_index_step<const GUARDED: bool, const FIXED: bool>(
         Some(value) => duplicate(value),
     };
     store::<GUARDED, _>(slots, destination, value)
+}
+
+/// `[$first] = $list`: [`array_index_step`], but a string gives null here
+/// instead of its character.
+#[inline(never)]
+pub(crate) fn list_index_step<const GUARDED: bool, const FIXED: bool>(
+    destination: Reg,
+    base: Reg,
+    index: Reg,
+    slots: Tail<'_, FIXED>,
+) -> ScalarStep {
+    match slots.stored(base) {
+        Some(Value::Array(_)) => array_index_step::<GUARDED, _>(destination, base, index, slots),
+        _ => ScalarStep::Fallback,
+    }
 }
 
 /// `$text[$i]` of a character that is there. One byte is a string that every

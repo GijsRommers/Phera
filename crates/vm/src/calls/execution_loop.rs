@@ -33,7 +33,8 @@ use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast::scalar_step_with_reads;
 use crate::fast::{
-    ScalarStep, any_index_step, array_index_step, assign_literal, quiet_index_step, scalar_step,
+    ScalarStep, any_index_step, array_index_step, assign_literal, list_index_step,
+    quiet_index_step, scalar_step,
 };
 use crate::function_facts::FastState;
 use crate::object_iteration::property_step;
@@ -946,7 +947,7 @@ impl<'a> Machine<'a> {
                                         mode: phera_bytecode::FetchMode::Read,
                                         ..
                                     } => array_index_step::<GUARDED, _>(
-                                        (dst, phera_bytecode::FetchMode::Read),
+                                        dst,
                                         base,
                                         index,
                                         slots.lent(),
@@ -992,13 +993,9 @@ impl<'a> Machine<'a> {
                                         step
                                     }
                                     Instruction::FetchIndex {
+                                        dst, base, index, ..
+                                    } => list_index_step::<GUARDED, _>(
                                         dst,
-                                        base,
-                                        index,
-                                        mode,
-                                        ..
-                                    } => array_index_step::<GUARDED, _>(
-                                        (dst, mode),
                                         base,
                                         index,
                                         slots.lent(),
