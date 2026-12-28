@@ -65,7 +65,10 @@ fn self_contained_side_exits_and_image_isolation() {
             assert!(
                 log.contains("compiled ")
                     && log.contains("fallback ")
-                    && log.contains("exception handlers"),
+                    && log.contains("exception handlers")
+                    && log.contains("functions compiled")
+                    && log.contains("left to VM")
+                    && log.contains("% compiled"),
                 "{log}"
             );
         }
@@ -129,6 +132,7 @@ echo hot(1), " ", cold(2);
     .unwrap();
     let out = ok(command(root, PHERA).args([
         "build",
+        "--cranelift",
         "--explain",
         "--aot-order",
         "order.json",
@@ -202,7 +206,7 @@ render();
 "#,
     )
     .unwrap();
-    ok(command(root, PHERA).args(["build", "--cranelift", "--target", "web", "-o", "app"]));
+    ok(command(root, PHERA).args(["build", "-o", "app"]));
     let addr = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -345,13 +349,17 @@ fn default_output_and_invalid_options_keep_existing_packages_intact() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("index.php"), "<?php echo 42;").unwrap();
-    ok(command(root, PHERA).args(["build", "--cranelift", "--verify", "index.php"]));
+    ok(command(root, PHERA).args(["build", "--verify", "index.php"]));
+    assert!(!root.join("var/phera/app.phb").exists());
     let app = root.join("var/phera/app");
     assert_eq!(ok(&mut command(root, &app)).stdout, b"42");
     fs::write(root.join("bad.json"), r#"{"functions":[{"ordinal":1}]}"#).unwrap();
     for args in [
         &["--cranelift", "--bytecode"][..],
         &["--bytecode", "--explain"],
+        &["--phb", "--cranelift"],
+        &["--explain", "--no-native"],
+        &["--no-native", "--aot-order", "bad.json"],
         &["--aot-order", "bad.json"],
     ] {
         let out = command(root, PHERA)
@@ -362,5 +370,55 @@ fn default_output_and_invalid_options_keep_existing_packages_intact() {
             .unwrap();
         assert!(!out.status.success(), "{out:?}");
         assert_eq!(ok(&mut command(root, &app)).stdout, b"42");
+    }
+}
+
+#[test]
+fn damaged_strict_package_never_runs_source_as_the_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    fs::write(root.join("index.php"), "<?php echo 'packaged';").unwrap();
+    ok(command(root, PHERA).args(["build", "--mode", "strict", "-o", "app", "index.php"]));
+    fs::write(root.join("index.php"), "<?php echo 'source';").unwrap();
+    let run = || {
+        command(root, &app)
+            .args(["run", "index.php"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run().stdout, b"packaged");
+
+    let reject = || {
+        let out = run();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("corrupt or truncated package"),
+            "{out:?}"
+        );
+    };
+    let length = fs::metadata(&app).unwrap().len();
+    let runtime = fs::metadata(PHERA).unwrap().len();
+    assert!(runtime < length - 56);
+    // Alter only the footer magic, which the regular loader uses to
+    // distinguish the unpackaged CLI. Restore it before testing truncation.
+    let write_magic = |magic: &[u8]| {
+        let mut file = fs::OpenOptions::new().write(true).open(&app).unwrap();
+        file.seek(SeekFrom::End(-56)).unwrap();
+        file.write_all(magic).unwrap();
+    };
+    write_magic(b"BROKEN!!");
+    reject();
+    write_magic(b"PHERA-AO");
+    assert_eq!(run().stdout, b"packaged");
+    for size in [length - 1, length - 56, runtime] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&app)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        reject();
     }
 }

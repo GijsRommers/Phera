@@ -92,8 +92,8 @@ those constructs.
 | Command | What it does |
 | --- | --- |
 | `phera file.php` | Runs a script (pass `--image app.phb` to run from an AOT image) |
-| `phera build [PATH]` | Writes a precompiled bytecode image for `phera run --image` or `phera serve --image` |
-| `phera build --cranelift [PATH]` | Packages the runtime, bytecode and native scalar regions in one Linux executable |
+| `phera build [PATH]` | Builds a native executable on 64-bit Linux x86-64 and AArch64, or a bytecode image on other platforms |
+| `phera build --phb [PATH]` | Writes a bytecode image for `phera run --image` or `phera serve --image` |
 | `phera serve public` | Serves a directory over HTTP: one process, one worker thread per core, many requests per thread (pass `--image app.phb` to serve pre-compiled bytecode) |
 | `phera new shop` | Starts a project: a small JSON application, or Symfony's or Laravel's official one |
 | `phera check src` | Type-checks PHP and PHPDoc at levels 0–10 (`--level max`) and reads PHPStan baselines |
@@ -102,13 +102,18 @@ those constructs.
 | `phera upgrade` | Updates Phera. Use `--check` to see the available version or `--version X` to install a specific release |
 | `phera --dump file.php` | Prints the compiled bytecode |
 
-`phera build` writes `var/phera/app.phb` by default. It runs without a Rust toolchain or a Phera source checkout. Use `--verify` to check every compiled unit before writing the image. Existing commands using `--bytecode` keep working.
+On **Linux x86-64 and AArch64**, `phera build` packages the running Phera executable, PHP bytecode and Cranelift native code in `var/phera/app`. It needs no external compiler, linker or Phera source checkout. The build reads `/proc/self/maps` and `/proc/self/exe`. Running the package needs `/proc/self/exe` and permission to create executable mappings. Existing scripts can still pass `--cranelift` to request native output explicitly.
 
-For a CLI script, run `phera build --verify script.php` and then `phera run --image var/phera/app.phb`. Directory builds target the web by default. From the project root, run `phera build --verify .` and then `phera serve --image var/phera/app.phb public` for a project with a `public/` document root.
+| Project | Build | Run |
+| --- | --- | --- |
+| CLI script | `phera build --verify script.php` | `var/phera/app` |
+| Web project | `phera build --verify .` | `var/phera/app serve public` |
 
-Use `--target cli` for a CLI project or `--target both` for a project with web and CLI entry points. Set the image path with `-o FILE` or `[build].output` in `phera.toml`. Relative paths resolve from the project root.
+On **other platforms**, the default output is `var/phera/app.phb`. To get this format on Linux, use `phera build --phb` (aliases `--no-native` and `--bytecode`). For example, run `phera build --phb script.php` and then `phera run --image var/phera/app.phb`. For a web project, use `phera build --phb .` and then `phera serve --image var/phera/app.phb public`.
 
-On Linux x86-64 or AArch64, `phera build --cranelift --verify script.php` writes an executable to `var/phera/app`. Run it directly for a CLI entry point. For a web project, use `phera build --cranelift .` and then `var/phera/app serve public`. The current runtime supplies the executable, so no external compiler or linker is required. The package needs `/proc/self/exe` and permission to create executable mappings. Use `--explain` to see which regions compiled and where execution falls back to the VM. See [native packages](crates/jit/README.md#direct-native-packages-on-linux) for details.
+A file targets the CLI and a directory targets the web by default. Use `--target cli` for a CLI project or `--target both` for web and CLI entry points. Set the output path with `-o FILE` or `[build].output` in `phera.toml`. Relative paths resolve from the project root. The output format follows the flags and platform even if the filename ends in `.phb`.
+
+Use `--verify` to check every compiled unit before writing the output. For native builds, `--explain` shows which regions compiled and where execution falls back to the VM.
 
 The checker recognizes Doctrine ORM mapping attributes as property reads
 and writes, including generated identifiers and associations. It also
