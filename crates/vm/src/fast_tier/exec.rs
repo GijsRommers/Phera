@@ -4391,14 +4391,18 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE))
                             != expected
                     {
-                        if !oop::assign_prop_past_site::<DUE>(
+                        let Some(assigned) = oop::assign_prop_past_site::<DUE>(
                             prop_scope!(tables),
                             object,
                             path_idx,
                             (st, v[src]),
                             heap,
-                        ) {
+                        ) else {
                             break 'frame_loop;
+                        };
+                        // As below: the operand is also the result.
+                        if src >= cur_fn.local_count as usize {
+                            (t[src], v[src]) = assigned;
                         }
                         ip += 1;
                         continue;
