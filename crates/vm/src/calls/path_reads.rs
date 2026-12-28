@@ -22,7 +22,7 @@
 use phera_value::Shared;
 use std::cell::RefCell;
 
-use phera_bytecode::{FetchMode, Instruction, Path, PathBase, Reg, Step};
+use phera_bytecode::{FetchMode, Instruction, Path, PathBase, PathId, Reg, Step};
 use phera_value::{KeyRef, Value};
 
 use crate::calls::access_steps::{Named, Running};
@@ -30,10 +30,48 @@ use crate::calls::registers::Tail;
 use crate::fast::{ScalarStep, duplicate, null_test, read_result, store};
 use crate::unit_caches::PropSite;
 
+/// Runs a `Fetch` in `mode` to `dst`, of the element at `steps` below a
+/// declared property of the object in `base`. The property comes from the
+/// site of `path` (class address, scope and slot, checked like `FetchProp`).
+/// Apart from [`path_read_step`], so that the object, the array and the key
+/// are all it has to look at. Answers where the loop goes on; `None` has done
+/// nothing.
+#[inline(always)]
+pub(super) fn property_element_step<const GUARDED: bool, const FIXED: bool>(
+    (dst, path, mode): (Reg, PathId, FetchMode),
+    (base, steps): (PathBase, &[Step]),
+    running: &Running<'_>,
+    mut slots: Tail<'_, FIXED>,
+    ip: usize,
+) -> Option<usize> {
+    let slots = &mut slots;
+    let (object, site) = running.site(slots, base, path, PropSite::PROP_READABLE)?;
+    let quiet = matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty);
+    let result = |found: Option<&Value>| {
+        let instructions = &running.facts.instructions[..];
+        let test = match quiet {
+            true => null_test(instructions, ip, dst, slots),
+            false => None,
+        };
+        read_result(found, test, instructions, ip)
+    };
+    let (value, next) = object.with_properties(|properties| {
+        match properties.slot_entry_fast(usize::from(site.slot))? {
+            None if !quiet || site.scope_flags & PropSite::PROP_QUIET_NULL == 0 => None,
+            root => walk(slots, steps, root.as_ref(), quiet, result),
+        }
+    })??;
+    if let Some(value) = value
+        && matches!(store::<GUARDED, _>(slots, dst, value), ScalarStep::Fallback)
+    {
+        return None;
+    }
+    Some(next)
+}
+
 /// Runs the `Fetch` `instruction` of `frame`, when its path names an element
-/// of an array in a local or a declared property, or a property whose name
-/// is a value. Also says where the
-/// loop goes on; `ip` is the next instruction.
+/// of an array in a local, or a property whose name is a value. Also says
+/// where the loop goes on; `ip` is the next instruction.
 #[inline]
 pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
     instruction: &Instruction,
@@ -43,7 +81,7 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
     ip: usize,
 ) -> (ScalarStep, usize) {
     let slots = &mut slots;
-    let Instruction::Fetch { dst, path, mode } = *instruction else {
+    let Instruction::Fetch { dst, mode, .. } = *instruction else {
         return (ScalarStep::Fallback, ip);
     };
     let quiet = matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty);
@@ -78,17 +116,6 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
                             None if !quiet => None,
                             value => walk(slots, steps, value, quiet, result),
                         }
-                    }
-                })?
-            }),
-        (base, [Step::Property(_), steps @ ..]) if !steps.is_empty() => running
-            .site(slots, base, path, PropSite::PROP_READABLE)
-            .and_then(|(object, site)| {
-                let unset_is_null = quiet && site.scope_flags & PropSite::PROP_QUIET_NULL != 0;
-                object.with_properties(|properties| {
-                    match properties.slot_entry_fast(site.slot as usize)? {
-                        None if !unset_is_null => None,
-                        root => walk(slots, steps, root.as_ref(), quiet, result),
                     }
                 })?
             }),
@@ -162,24 +189,36 @@ fn walk<T, const FIXED: bool>(
     let mut current = root;
     let mut left = steps;
     while let [step, below @ ..] = left {
-        current = match current {
-            Some(Value::Array(array)) => key_of(slots, step)?.get(array),
-            // The keys further on can still be ones that PHP converts.
-            None | Some(Value::Null) if quiet => {
-                return left
-                    .iter()
-                    .all(|step| key_of(slots, step).is_some())
-                    .then(|| read(None));
-            }
-            Some(Value::Reference(cell)) => return walk_below(slots, left, cell, quiet, read),
-            _ => return None,
+        let Some(Value::Array(array)) = current else {
+            return walk_on(slots, left, current, quiet, read);
         };
+        current = key_of(slots, step)?.get(array);
         left = below;
     }
     match current {
         Some(Value::Reference(cell)) => walk_below(slots, &[], cell, quiet, read),
         None if !quiet => None,
         found => Some(read(found)),
+    }
+}
+
+/// [`walk`] of the steps that are left at a level that is no array.
+#[inline(never)]
+fn walk_on<T, const FIXED: bool>(
+    slots: &Tail<'_, FIXED>,
+    left: &[Step],
+    level: Option<&Value>,
+    quiet: bool,
+    read: impl FnOnce(Option<&Value>) -> T,
+) -> Option<T> {
+    match level {
+        // The keys further on can still be ones that PHP converts.
+        None | Some(Value::Null) if quiet => left
+            .iter()
+            .all(|step| key_of(slots, step).is_some())
+            .then(|| read(None)),
+        Some(Value::Reference(cell)) => walk_below(slots, left, cell, quiet, read),
+        _ => None,
     }
 }
 

@@ -34,7 +34,7 @@ use phera_value::{ArrayKey, Object, SlotRead, StrRef, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
-use crate::calls::path_reads::path_read_step;
+use crate::calls::path_reads::{path_read_step, property_element_step};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex, ClassTable};
@@ -1340,13 +1340,12 @@ impl Machine<'_> {
         Undeclared::new(cache, name, cell, site)
     }
 
-    /// `Fetch` of an element of a declared array property, in any mode:
+    /// `Fetch` of what a path names, in any mode. An element of a declared
+    /// array property comes first and is read right here:
     /// `isset($this->bindings[$id])`, `$this->items[$group][$key] ?? $default`,
-    /// `return $this->instances[$id]`. The property comes from the path's
-    /// [`PropSite`] (class address, scope and slot, checked like `FetchProp`),
-    /// the elements are looked up in place and only the element found is
-    /// cloned. Anything else (another path shape, a miss of the site, a
-    /// reference, a missing key outside a quiet mode) goes to `further_step`.
+    /// `return $this->instances[$id]`. Any other path, and a read that
+    /// [`property_element_step`] declines, goes to
+    /// [`Machine::fetch_other_path`].
     #[inline(never)]
     pub(super) fn fetch_path<const GUARDED: bool>(
         &mut self,
@@ -1354,9 +1353,49 @@ impl Machine<'_> {
         position: &Position,
         (destination, path, mode): (Reg, PathId, FetchMode),
     ) -> Step {
-        let position = *position;
-        let function = self.code.function(position.frame.function);
+        let facts = self.code.facts(position.frame.function);
+        let function = self.code.function_of(facts);
         let Some(path_body) = function.paths.get(path.index()) else {
+            return Step::Slow;
+        };
+        if let (
+            base @ (PathBase::This { .. } | PathBase::Register(_)),
+            [PathStep::Property(_), steps @ ..],
+        ) = (path_body.base, path_body.steps.as_slice())
+            && !steps.is_empty()
+        {
+            let running = self.running(position, facts);
+            let slots = self.registers.frame_mut(position.frame.base());
+            let read = (destination, path, mode);
+            let next = property_element_step::<GUARDED, _>(
+                read,
+                (base, steps),
+                &running,
+                slots,
+                position.ip,
+            );
+            if let Some(next) = next {
+                return Step::Done(next);
+            }
+        }
+        self.fetch_other_path::<GUARDED>(instruction, position, (function, path_body))
+    }
+
+    /// The rest of [`Machine::fetch_path`], out of its way.
+    #[inline(never)]
+    fn fetch_other_path<const GUARDED: bool>(
+        &mut self,
+        instruction: &phera_bytecode::Instruction,
+        position: &Position,
+        (function, path_body): (&phera_bytecode::Function, &phera_bytecode::Path),
+    ) -> Step {
+        let position = *position;
+        let phera_bytecode::Instruction::Fetch {
+            dst: destination,
+            path,
+            mode,
+        } = *instruction
+        else {
             return Step::Slow;
         };
         // What the steps below decline is asked for first: a decline costs
@@ -1370,8 +1409,8 @@ impl Machine<'_> {
                 }
                 false
             }
-            (_, []) => false,
-            _ => true,
+            (_, [PathStep::Index(_) | PathStep::DynamicProperty(_), ..]) => true,
+            _ => false,
         };
         if in_one_walk {
             let read = self.access(position, |running, slots, ip| {
