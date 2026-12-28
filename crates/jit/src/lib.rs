@@ -290,7 +290,7 @@ impl<'a> Plan<'a> {
         let mut end = start;
         let mut backedge = false;
         let mut dimension = false;
-        for &op in code
+        'region: for &op in code
             .get(start..)
             .ok_or((start, "entry outside bytecode"))?
             .iter()
@@ -429,12 +429,18 @@ impl<'a> Plan<'a> {
                         .take(5)
                         .position(|op| matches!(op, I::Call { .. }))
                     else {
+                        // Keep a preceding branch even when only the VM
+                        // can evaluate the constructor on its slow arm.
+                        if targets != 0 {
+                            break;
+                        }
                         return Err((end, "constructor call limit"));
                     };
                     for arg in &sends[..count] {
                         match *arg {
                             I::SendLocal { local } => reads |= bit(local)?,
                             I::SendConst { .. } => {}
+                            _ if targets != 0 => break 'region,
                             _ => return Err((end, "complex constructor arguments")),
                         }
                     }

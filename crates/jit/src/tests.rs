@@ -574,6 +574,36 @@ fn forward_edges_return_to_the_correct_vm_arm() {
 }
 
 #[test]
+fn unsupported_constructor_preserves_the_branch_before_it() {
+    for count in [1, 5] {
+        let mut code = vec![
+            I::JumpIfNot {
+                condition: Reg(0),
+                target: Target(3 + count),
+            },
+            I::New {
+                class: phera_bytecode::SymbolId(0),
+            },
+        ];
+        code.extend((0..count).map(|_| I::SendTake {
+            src: Reg(1),
+            of_call: false,
+        }));
+        code.push(I::Call {
+            dst: Reg(2),
+            result: CallResult::Used,
+        });
+        code.push(I::ReturnNull);
+        for taken in [false, true] {
+            let mut args = [Some(Value::Bool(taken)), Some(Value::Int(7)), None];
+            let ip = if taken { 1 } else { code.len() - 1 };
+            assert_eq!(execute(code.clone(), &mut args, &[], 8), (ip, 0));
+            assert!(matches!(args[1], Some(Value::Int(7))));
+        }
+    }
+}
+
+#[test]
 fn folded_arguments_survive_late_overflow_and_budget_misses() {
     let code = vec![
         I::CallDirect {
