@@ -1,7 +1,10 @@
 //! Mapping a request path to a file of the site.
 
+use std::fs::{File, Metadata};
 use std::io;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The directory being served, and the script that answers what no file
 /// matches.
@@ -13,6 +16,9 @@ pub(crate) struct Site {
     /// It is `index.php` in the document root when that exists, or the
     /// script named on the command line.
     front_controller: Option<PathBuf>,
+    // Identify the front controller inspected at startup. Ordinary requests
+    // can reuse its stat result without opening and reading PHP on the worker.
+    checked_controller: Option<FileVersion>,
     /// True when `phera serve` was pointed directly at a single `.php` file.
     single_script: bool,
     /// Optional AOT image so scripts stored inside the image resolve even when
@@ -38,6 +44,7 @@ impl Site {
             let index = path.join("index.php");
             Ok(Site {
                 excluded: Vec::new(),
+                checked_controller: None,
                 front_controller: index.is_file().then_some(index),
                 document_root: path,
                 single_script: false,
@@ -51,6 +58,7 @@ impl Site {
             Ok(Site {
                 document_root,
                 excluded: Vec::new(),
+                checked_controller: None,
                 front_controller: Some(path),
                 single_script: true,
                 image: None,
@@ -114,6 +122,7 @@ impl Site {
                 Site {
                     document_root: doc_root,
                     excluded: Vec::new(),
+                    checked_controller: None,
                     front_controller,
                     single_script,
                     image: None,
@@ -141,9 +150,21 @@ impl Site {
                     .canonicalize()
                     .ok()
                     .is_some_and(|p| self.excluded.contains(&p));
-            if excluded {
-                self.front_controller = None;
+            if !excluded {
+                match inspect_script(fc) {
+                    Ok(version) => {
+                        self.checked_controller = Some(version);
+                        return;
+                    }
+                    Err(error)
+                        if error.kind() == io::ErrorKind::NotFound && self.image.is_some() =>
+                    {
+                        return;
+                    }
+                    Err(_) => {}
+                }
             }
+            self.front_controller = None;
         }
     }
 
@@ -164,13 +185,12 @@ impl Site {
         self.document_root.display().to_string()
     }
 
-    /// Finds what a request path refers to. It asks the file system about
-    /// the path (`stat`, `realpath`) but reads no file, so the worker thread
-    /// calls it directly.
+    /// Resolve static paths here. Check their contents on the blocking
+    /// pool using the same open file that will supply the response.
     pub(crate) fn resolve(&self, request_path: &str) -> Resolved {
         let fallback = || match &self.front_controller {
-            Some(script) => Resolved::Script(script.clone()),
-            None => Resolved::NotFound,
+            Some(script) if self.allows_script(script) => Resolved::Script(script.clone()),
+            _ => Resolved::NotFound,
         };
         let Some(relative) = safe_relative_path(request_path) else {
             return Resolved::NotFound;
@@ -213,14 +233,36 @@ impl Site {
         if self.excluded.contains(&file) || is_image_file(&file) {
             return Resolved::NotFound;
         }
-        if !file.starts_with(&self.document_root) || !file.is_file() {
+        if !file.starts_with(&self.document_root) {
+            return fallback();
+        }
+        let Ok(meta) = file.metadata() else {
+            return fallback();
+        };
+        if !meta.is_file() {
             return fallback();
         }
         if is_script(&file) {
+            if !self.allows_on_disk(&file, &meta) {
+                return Resolved::NotFound;
+            }
             Resolved::Script(file)
         } else {
             Resolved::File(file)
         }
+    }
+
+    fn allows_script(&self, path: &Path) -> bool {
+        match path.metadata() {
+            Ok(meta) => self.allows_on_disk(path, &meta),
+            // A packaged entry may have no source on disk.
+            Err(error) => error.kind() == io::ErrorKind::NotFound && self.image.is_some(),
+        }
+    }
+
+    fn allows_on_disk(&self, path: &Path, meta: &Metadata) -> bool {
+        self.checked_controller == Some(FileVersion::of(meta))
+            || (meta.is_file() && inspect_script(path).is_ok())
     }
 
     /// Verifies that an image-resolved script stays strictly inside
@@ -229,6 +271,7 @@ impl Site {
     fn is_allowed_image_script(&self, path: &Path) -> bool {
         if self.excluded.iter().any(|excluded| excluded == path)
             || !path.starts_with(&self.document_root)
+            || !self.allows_script(path)
         {
             return false;
         }
@@ -271,6 +314,66 @@ fn is_script(file: &Path) -> bool {
 fn is_image_file(file: &Path) -> bool {
     file.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("phb"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileVersion {
+    device: u64,
+    inode: u64,
+    length: u64,
+    changed: (i64, i64),
+}
+
+impl FileVersion {
+    fn of(meta: &Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            length: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+/// A package renamed to .php must not be interpreted as inline HTML.
+fn inspect_script(path: &Path) -> io::Result<FileVersion> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !may_serve(&file, &meta) {
+        return Err(io::Error::other("private application file"));
+    }
+    Ok(FileVersion::of(&meta))
+}
+
+/// Check the descriptor that will supply the bytes, including precompressed
+/// variants. Positional reads leave the response offset untouched. Fail closed
+/// on inspection errors. A filename or execute bit cannot identify a copied
+/// package, and a damaged package can lose its entire footer while retaining
+/// PHP literals. Treat all ELF files as private for that reason.
+pub(super) fn may_serve(file: &File, meta: &Metadata) -> bool {
+    static RUNNING: OnceLock<Option<(u64, u64)>> = OnceLock::new();
+    let running = RUNNING.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?.metadata().ok()?;
+        Some((exe.dev(), exe.ino()))
+    });
+    if !meta.is_file() || *running == Some((meta.dev(), meta.ino())) {
+        return false;
+    }
+    let mut tag = [0; 8];
+    if meta.len() >= 8
+        && (file.read_exact_at(&mut tag, 0).is_err()
+            || tag.starts_with(b"\x7fELF")
+            || tag == phera_aot::MAGIC)
+    {
+        return false;
+    }
+    // A v1 native footer also identifies a package with a damaged ELF header.
+    if let Some(at) = meta.len().checked_sub(56)
+        && (file.read_exact_at(&mut tag, at).is_err() || &tag == b"PHERA-AO")
+    {
+        return false;
+    }
+    true
 }
 
 /// Turns `/css/site.css` into `css/site.css`. Returns `None` for a path that

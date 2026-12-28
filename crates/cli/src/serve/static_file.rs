@@ -187,6 +187,8 @@ fn choose(
     content_type: &str,
     conditions: &Conditions,
 ) -> Option<Representation> {
+    // A private original must stay private even if a compressed copy exists.
+    let mut plain = open(path, None)?;
     let precompressed = precompressed::accepted(conditions.accept_encoding.as_deref())
         .into_iter()
         .find_map(|encoding| {
@@ -196,7 +198,6 @@ fn choose(
     if precompressed.is_some() {
         return precompressed;
     }
-    let mut plain = open(path, None)?;
     if let Some(compressor) = conditions.compressor_for(content_type, plain.length) {
         let encoding = compressor.encoding();
         plain.validators = plain
@@ -211,7 +212,7 @@ fn choose(
 fn open(path: &Path, encoding: Option<Encoding>) -> Option<Representation> {
     let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
-    if !metadata.is_file() {
+    if !super::site::may_serve(&file, &metadata) {
         return None;
     }
     // The tag of a compressed copy differs from the tag of the file.

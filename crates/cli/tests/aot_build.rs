@@ -1212,3 +1212,111 @@ fn bytecode_entries_match_source_and_php() {
         assert_eq!(packaged.stdout, oracle.stdout, "{name}");
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn cli_and_packaged_servers_keep_native_packages_private() {
+    use std::fs;
+    use std::os::unix::fs::{FileExt, PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_file(
+        &root.join("index.php"),
+        "<?php $private = 'probe-secret-7731'; echo 'ok';",
+    );
+    let app = root.join("var/phera/app");
+    let custom = root.join("dist/myapp");
+    for extra in [&[][..], &["-o", "dist/myapp"]] {
+        let out = Command::new(phera_bin())
+            .current_dir(root)
+            .arg("build")
+            .args(extra)
+            .arg(".")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    fs::set_permissions(&custom, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::hard_link(&custom, root.join("download.bin")).unwrap();
+    fs::hard_link(&custom, root.join("alias.php")).unwrap();
+    fs::hard_link(&custom, root.join("asset.js.gz")).unwrap();
+    write_file(&root.join("asset.js"), "public");
+    write_file(&root.join("dist/myapp.gz"), "private compressed copy");
+    let len = custom.metadata().unwrap().len();
+
+    for exe in [Path::new(phera_bin()), &app] {
+        let addr = free_addr();
+        let server = Command::new(exe)
+            .current_dir(root)
+            .args(["serve", "--workers", "1", "--listen"])
+            .arg(addr.to_string())
+            .arg(".")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _guard = ServerGuard(server);
+        let ready = wait_for_http(addr, "/");
+        assert!(
+            ready.starts_with("HTTP/1.1 200") && ready.contains("ok"),
+            "{ready}"
+        );
+
+        let fetch = |path: &str, headers: &str| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\n{headers}Connection: close\r\n\r\n"
+            )
+            .unwrap();
+            // Even a regression must not buffer a whole executable.
+            let mut bytes = Vec::new();
+            stream.take(8192).read_to_end(&mut bytes).unwrap();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let denied = |path: &str, headers: &str| {
+            let response = fetch(path, headers);
+            assert!(
+                response.starts_with("HTTP/1.1 404") && !response.contains("probe-secret-7731"),
+                "{} {path}: {:?}",
+                exe.display(),
+                response.lines().next()
+            );
+        };
+        for path in [
+            "/var/phera/app",
+            "/dist/myapp",
+            "/download.bin",
+            "/alias.php",
+        ] {
+            denied(path, "");
+        }
+        denied("/var/phera/app", "Range: bytes=0-31\r\n");
+        denied("/dist/myapp", "Accept-Encoding: gzip\r\n");
+        let asset = fetch("/asset.js", "Accept-Encoding: gzip\r\n");
+        assert!(asset.starts_with("HTTP/1.1 200") && asset.ends_with("public"));
+
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&custom)
+            .unwrap();
+        let mut footer = [0; 56];
+        file.read_exact_at(&mut footer, len - 56).unwrap();
+        file.write_all_at(b"BAD!", 0).unwrap();
+        denied("/dist/myapp", "");
+        file.write_all_at(b"\x7fELF", 0).unwrap();
+        file.write_all_at(b"BROKEN!!", len - 56).unwrap();
+        denied("/dist/myapp", "");
+        file.set_len(len - 56).unwrap();
+        denied("/dist/myapp", "");
+        file.write_all_at(&footer, len - 56).unwrap();
+    }
+}
