@@ -116,7 +116,10 @@ impl Native {
 // A missing key, reference, other type or actual MIN takes the same side
 // exit. The VM runs the original read, including any diagnostics.
 extern "C" fn read_int(slots: *const &[Option<Value>], base: u64, key: i64) -> i64 {
-    std::panic::catch_unwind(|| {
+    // Value contains cells, but this operation only inspects the direct
+    // array and integer variants. It never follows references or mutates
+    // request state, so unwinding cannot leave a partial update.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Only lower::emit calls this symbol, with the third argument of
         // Entry unchanged. It points at invoke's aligned local shared slice,
         // which outlives this call and does not overlap the mutable Window.
@@ -129,7 +132,7 @@ extern "C" fn read_int(slots: *const &[Option<Value>], base: u64, key: i64) -> i
             return None;
         };
         Some(*value)
-    })
+    }))
     .ok()
     .flatten()
     .unwrap_or(i64::MIN)
