@@ -55,7 +55,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 MethodEntry::public_async_named("invoke", &[ARGS], |c, o, a, names| {
                     Box::pin(async move {
                         let function = reflected(o.as_ref())?;
-                        let args = forwarded_arguments(a.clone(), 0, names)?;
+                        let args = forwarded_arguments(&a, 0, names)?;
                         let traced = ("ReflectionFunction->invoke", o, a);
                         call(c, traced, function.target.clone(), None, args).await
                     })
@@ -86,10 +86,8 @@ pub(crate) fn register(registry: &mut Registry) {
 }
 
 const ABSTRACT_METHODS: &[MethodEntry] = &[
-    MethodEntry::public("getName", &[], |_, o, _| {
-        data(o, |f| Value::from(crate::frameless::method_name(f)))
-    })
-    .with_direct(direct_get_name),
+    MethodEntry::public("getName", &[], |_, o, _| data(o, |f| f.names()[0].clone()))
+        .with_direct(direct_get_name),
     MethodEntry::public("getShortName", &[], |_, o, _| {
         data(o, |f| Value::from(name_parts(f).1))
     }),
@@ -257,11 +255,12 @@ fn reflector_kind(function: &FunctionInfo) -> ReflectorKind {
 }
 
 /// [`make`] for a function reflected before, in a quiet method.
-pub(crate) fn quiet_make(
+pub(crate) fn quiet_method(
     env: &mut dyn phera_extension_api::MethodEnv,
-    target: &FunctionTarget,
+    class: u32,
+    name: &str,
 ) -> Option<Value> {
-    let function = env.reflected_function(target)?;
+    let function = env.reflected_method(class, name)?;
     crate::quiet_reflector(
         env,
         reflector_kind(&function),
@@ -393,19 +392,23 @@ pub(crate) fn call<'a>(
 }
 
 pub(crate) fn forwarded_arguments(
-    args: Vec<Value>,
+    args: &[Value],
     skip: usize,
     named: &[(usize, PhpString)],
 ) -> Result<PhpArray, phera_extension_api::NativeError> {
+    if named.is_empty() {
+        let values = args.get(skip..).unwrap_or_default();
+        return Ok(PhpArray::from_values(values.iter().cloned(), values.len()));
+    }
     let mut array = PhpArray::new();
     let mut named = named.iter().peekable();
-    for (index, argument) in args.into_iter().enumerate().skip(skip) {
+    for (index, argument) in args.iter().enumerate().skip(skip) {
         if named.peek().is_some_and(|(position, _)| *position == index)
             && let Some((_, name)) = named.next()
         {
-            array.insert(ArrayKey::String(name.clone()), argument);
+            array.insert(ArrayKey::String(name.clone()), argument.clone());
         } else {
-            array.push(argument)?;
+            array.push(argument.clone())?;
         }
     }
     Ok(array)
@@ -443,9 +446,7 @@ pub(crate) fn direct(
 }
 
 fn direct_get_name(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
-    direct(object, arguments, |f| {
-        Value::from(crate::frameless::method_name(f))
-    })
+    direct(object, arguments, |f| f.names()[0].clone())
 }
 
 fn direct_is_closure(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
@@ -487,6 +488,6 @@ pub(crate) fn quiet_attributes(
     _: &str,
     arguments: &[Option<Value>],
 ) -> Option<Value> {
-    let reflected: Rc<FunctionInfo> = load(this).ok()?;
+    let reflected = crate::quiet_state::<Rc<FunctionInfo>>(this)?;
     crate::attribute::quiet_list(env, &reflected.attributes, arguments)
 }

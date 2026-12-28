@@ -88,3 +88,8 @@ fn callables_pass_the_type_php_lets_them_pass() {
 fn built_ins_take_the_objects_php_lets_them_take() {
     check("builtin_objects");
 }
+
+#[test]
+fn native_methods_borrow_only_plain_positional_locals() {
+    check("native_locals");
+}

@@ -178,12 +178,17 @@ pub async fn run<T, F>(lease: &Lease, operation: F) -> Result<T, DbError>
 where
     F: for<'a> FnOnce(&'a mut Mysql) -> Operation<'a, Result<T, DbError>>,
 {
-    lease
+    let result = lease
         .run(async move |driver| match driver {
             Driver::Mysql(mysql) => operation(mysql).await,
             _ => Err(connection_error("Mismatched database driver")),
         })
-        .await
+        .await;
+    result.map_err(|error| match error.code {
+        // The driver has the text of PDO.
+        Some(2014) => errors::out_of_sync(),
+        _ => error,
+    })
 }
 
 pub fn construct<'a>(
@@ -301,10 +306,8 @@ pub async fn connect(
         let mut state = state.borrow_mut();
         (state.version, state.thread_id, state.host_info) =
             (connection_info.0, connection_info.1, connection_info.2);
-        state.character_set = connection_info.3;
-        let name = connection_info
-            .3
-            .map_or("utf8mb4", |charset| charset.name());
+        state.character_set = Some(connection_info.3);
+        let name = connection_info.3.name();
         state.charset = Some(name.into());
         state.backslashes = connection_info.4;
         state.status = Status::Open(lease);

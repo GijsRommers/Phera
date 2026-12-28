@@ -90,8 +90,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 return None;
             }
             let name = info.name_value.clone();
-            *object.native.try_borrow_mut().ok()? =
-                Some(Box::new(ReflectedClass { info, object: None }));
+            *object.native.try_borrow_mut().ok()? = Some(Box::new(info));
             object.update(|properties| properties.set_slot(0, name));
             Some(Value::Null)
         }),
@@ -220,7 +219,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             },
         ),
         MethodEntry::public_async("getParentClass", &[], parent).with_quiet(|env, this, _, _| {
-            inspect(this, |class: &ReflectedClass| match &class.info.parent {
+            inspect_class(this, |class| match &class.parent {
                 Some(name) => quiet_class(env, name),
                 None => Some(Value::Bool(false)),
             })
@@ -262,7 +261,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             const { &[Param::new("args", ParamType::Mixed).variadic()] },
             |c, o, a, names| {
                 Box::pin(async move {
-                    let arguments = crate::function::forwarded_arguments(a.clone(), 0, names)?;
+                    let arguments = crate::function::forwarded_arguments(&a, 0, names)?;
                     if let Some(value) = construct_plain(c, o.as_ref(), &arguments) {
                         return Ok(value);
                     }
@@ -302,7 +301,7 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 [Some(Value::Array(arguments))] => arguments,
                 _ => return None,
             };
-            let class = crate::quiet_state::<ReflectedClass>(this)?.info.id;
+            let class = crate::quiet_state::<Rc<ClassInfo>>(this)?.id;
             env.construct_plain(class, ConstructionArguments::Array(arguments))
         }),
         MethodEntry::public("newInstanceWithoutConstructor", &[], |c, o, _| {
@@ -317,9 +316,8 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
         })
         .with_ready(attributes_ready)
         .with_quiet(|env, this, _, args| {
-            let class = crate::quiet_state::<ReflectedClass>(this)?;
-            let info = &class.info;
-            if crate::attribute::class_marker(info).is_some() {
+            let info = crate::quiet_state::<Rc<ClassInfo>>(this)?;
+            if crate::attribute::class_marker(&info).is_some() {
                 return None;
             }
             crate::attribute::quiet_list(env, &info.attributes, args)
@@ -402,11 +400,12 @@ fn bind_class(this: &Object, argument: &Value, info: Rc<ClassInfo>) -> NativeRes
         }
         _ => None,
     };
-    bind_value(
-        this,
-        Some(info.name_value.clone()),
-        ReflectedClass { info, object },
-    )
+    let name = Some(info.name_value.clone());
+    if object.is_some() {
+        bind_value(this, name, ReflectedClass { info, object })
+    } else {
+        bind_value(this, name, info)
+    }
 }
 
 /// Resolve `new ReflectionClass($object)` from the linked object, or a named
@@ -466,7 +465,25 @@ pub(crate) fn target_class(value: &Value) -> Result<Cow<'_, str>, NativeError> {
 pub(crate) fn reflected_class(
     this: Option<&Rc<Object>>,
 ) -> Result<ReflectedClass, phera_extension_api::NativeError> {
+    if let Some(info) = crate::quiet_state::<Rc<ClassInfo>>(this) {
+        return Ok(ReflectedClass {
+            info: Rc::clone(&info),
+            object: None,
+        });
+    }
     load(this)
+}
+
+/// Class and enum reflectors need only a shared metadata handle. Only a
+/// ReflectionObject retains an instance and needs its fork-aware weak link.
+pub(crate) fn inspect_class<R>(
+    this: Option<&Rc<Object>>,
+    read: impl FnOnce(&ClassInfo) -> R,
+) -> Result<R, NativeError> {
+    if let Some(info) = crate::quiet_state::<Rc<ClassInfo>>(this) {
+        return Ok(read(&info));
+    }
+    inspect(this, |class: &ReflectedClass| read(&class.info))
 }
 
 pub(crate) fn quiet_class(
@@ -475,12 +492,7 @@ pub(crate) fn quiet_class(
 ) -> Option<Value> {
     let info = env.class_info(name.as_bytes())?;
     let name = info.name_value.clone();
-    crate::quiet_reflector(
-        env,
-        reflector_kind(&info),
-        &[name],
-        ReflectedClass { info, object: None },
-    )
+    crate::quiet_reflector(env, reflector_kind(&info), &[name], info)
 }
 
 fn reflector_kind(info: &ClassInfo) -> ReflectorKind {
@@ -494,12 +506,7 @@ fn reflector_kind(info: &ClassInfo) -> ReflectorKind {
 pub(crate) async fn reflect_class(context: &mut dyn Context, name: &str) -> NativeResult {
     let info = engine(context)?.reflect_class(name).await?;
     let name = info.name_value.clone();
-    allocate_reflector(
-        context,
-        reflector_kind(&info),
-        &[name],
-        ReflectedClass { info, object: None },
-    )
+    allocate_reflector(context, reflector_kind(&info), &[name], info)
 }
 
 pub(crate) fn split(name: &str) -> (&str, &str) {
@@ -541,28 +548,29 @@ fn direct(
         return None;
     }
     let native = object.native.try_borrow().ok()?;
-    let reflection = native.as_ref()?.downcast_ref::<ReflectedClass>()?;
-    Some(read(&reflection.info))
+    let state = native.as_ref()?;
+    let info = state.downcast_ref::<Rc<ClassInfo>>().or_else(|| {
+        state
+            .downcast_ref::<ReflectedClass>()
+            .map(|class| &class.info)
+    })?;
+    Some(read(info))
 }
 
 fn data(this: Option<&Rc<Object>>, result: impl FnOnce(&ClassInfo) -> Value) -> NativeResult {
-    inspect(this, |class: &ReflectedClass| result(&class.info))
+    inspect_class(this, result)
 }
 
 fn names(this: Option<&Rc<Object>>, list: impl FnOnce(&ClassInfo) -> &[String]) -> NativeResult {
-    inspect(this, |class: &ReflectedClass| {
-        values(
-            list(&class.info)
-                .iter()
-                .map(|name| Value::from(name.as_str())),
-        )
+    inspect_class(this, |class| {
+        values(list(class).iter().map(|name| Value::from(name.as_str())))
     })?
 }
 
 fn aliases(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
-    inspect(this, |class: &ReflectedClass| {
+    inspect_class(this, |class| {
         let mut aliases = PhpArray::new();
-        for (alias, original) in &class.info.trait_aliases {
+        for (alias, original) in &class.trait_aliases {
             aliases.insert(
                 ArrayKey::str(alias.as_str()),
                 Value::from(original.as_str()),
@@ -574,11 +582,9 @@ fn aliases(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nativ
 
 /// [`relations`] of a class without any.
 fn no_relations(this: Option<&Rc<Object>>, select: fn(&ClassInfo) -> &[String]) -> Option<Value> {
-    inspect(this, |class: &ReflectedClass| {
-        select(&class.info).is_empty()
-    })
-    .ok()?
-    .then(|| Value::from(PhpArray::new()))
+    inspect_class(this, |class| select(class).is_empty())
+        .ok()?
+        .then(Value::empty_array)
 }
 
 fn relations(

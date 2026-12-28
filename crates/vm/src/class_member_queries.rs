@@ -99,7 +99,7 @@ impl Vm {
 
 pub(crate) fn method_exists(class: &crate::classes::Class, object: bool, lower: &str) -> bool {
     class.methods.get(lower).is_some_and(|method| {
-        method.visibility != Visibility::Private || method.declaring == class.name || object
+        object || method.visibility != Visibility::Private || method.declaring == class.name
     }) || (class.name == "Closure" && lower == "__invoke")
 }
 

@@ -67,7 +67,10 @@ impl ReflectionCache {
     }
 
     pub(crate) fn info(&self, index: ClassIndex) -> Option<Rc<ClassInfo>> {
-        self.class(index)?.info.clone()
+        self.info_ref(index).cloned()
+    }
+    pub(super) fn info_ref(&self, index: ClassIndex) -> Option<&Rc<ClassInfo>> {
+        self.class(index)?.info.as_ref()
     }
     pub(crate) fn named_function(&self, name: &str) -> Option<Rc<FunctionInfo>> {
         self.functions
@@ -77,6 +80,9 @@ impl ReflectionCache {
     /// The method reflected before under this name, in any case.
     pub(crate) fn named_method(&self, class: ClassIndex, name: &str) -> Option<&Rc<FunctionInfo>> {
         let methods = &self.class(class)?.named_methods;
+        if name.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+            return methods.get(name);
+        }
         let mut buffer = [0; 64];
         if let Some(bytes) = buffer.get_mut(..name.len()) {
             bytes.copy_from_slice(name.as_bytes());
@@ -88,7 +94,10 @@ impl ReflectionCache {
         methods.get(name.to_ascii_lowercase().as_str())
     }
     pub(crate) fn properties(&self, index: ClassIndex) -> Option<Members> {
-        self.class(index)?.properties.clone()
+        self.properties_ref(index).cloned()
+    }
+    pub(super) fn properties_ref(&self, index: ClassIndex) -> Option<&Members> {
+        self.class(index)?.properties.as_ref()
     }
 }
 

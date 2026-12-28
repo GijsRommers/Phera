@@ -57,7 +57,13 @@ pub(crate) fn register(registry: &mut Registry) {
                     crate::member::construct_loaded(c, o, a, MemberKind::Property)
                 })
                 .with_quiet(crate::member::construct_known_property),
-                getter!("getName", |m: &Rc<MemberInfo>| Value::from(m.name.as_str())),
+                getter!("getName", |m: &Rc<MemberInfo>| m
+                    .property_names
+                    .as_ref()
+                    .map_or_else(
+                        || Value::from(m.name.as_str()),
+                        |names| names[0].clone()
+                    )),
                 MethodEntry::public("getMangledName", &[], |_, o, _| {
                     data(o, |m| {
                         Value::from(match m.modifiers & 7 {

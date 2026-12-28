@@ -1,0 +1,7 @@
+<!doctype html>
+<title>{{ $status }}</title>
+<h1>{{ $title }}</h1>
+{% each $causes as $cause %}
+<h2>{{ $cause::class }}</h2><p>{{ $cause->getMessage() | short(80) }}</p>
+<ol>{% each array_slice($cause->getTrace(), 0, 6) as $frame %}<li>{{ ($frame['class'] ?? '') . ($frame['type'] ?? '') . $frame['function'] }} {{ basename($frame['file'] ?? 'php') }}:{{ $frame['line'] ?? 0 }}</li>{% end %}</ol>
+{% end %}

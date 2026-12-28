@@ -71,6 +71,7 @@ struct Entry {
 }
 
 impl Entry {
+    #[inline]
     fn weight(&self) -> &Value {
         self.priority.as_ref().unwrap_or(&self.data)
     }

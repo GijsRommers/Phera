@@ -53,7 +53,7 @@ pub(crate) struct ClassDefinitions {
     numbered: Vec<Rc<Class>>,
     closure: Option<ClassIndex>,
     /// The built-in reflector classes, by `ReflectorKind`.
-    reflectors: [Option<ClassIndex>; ReflectorKind::ALL.len()],
+    reflectors: [Option<Rc<Class>>; ReflectorKind::ALL.len()],
     pub(crate) has_property_views: bool,
     /// The built-in classes by the process key of their lowercased name, as
     /// class number plus one (0: none).
@@ -77,13 +77,23 @@ impl ClassDefinitions {
             self.reflectors[slot] = self
                 .named(kind.class_name().as_bytes())
                 .filter(|class| {
+                    // The reflector allocator can publish an ordinary tracked
+                    // object without testing for these operations on every call.
+                    if class.operations.has(ClassOperations::DIMENSIONS)
+                        || class
+                            .magic
+                            .as_ref()
+                            .is_some_and(|magic| magic.destruct.is_some())
+                    {
+                        return false;
+                    }
                     let layout = class.layout.as_ref();
                     let keys = layout.map_or(&[][..], |layout| layout.keys());
                     keys.iter()
                         .map(phera_value::ArrayKey::as_str_bytes)
                         .eq(kind.properties().iter().map(|name| Some(name.as_bytes())))
                 })
-                .map(|class| class.index);
+                .cloned();
         }
     }
 
@@ -596,24 +606,22 @@ impl ClassTable {
         names: &[Value],
     ) -> Option<Rc<Object>> {
         let native = self.native.definitions();
-        let index = (*native.reflectors.get(kind as usize)?)?;
-        let class = native.numbered.get(index.0 as usize)?.clone();
+        let class = native.reflectors.get(kind as usize)?.as_ref()?.clone();
         if names.len() != kind.properties().len() {
             return None;
         }
-        if names.is_empty() {
-            return Some(self.allocate(class));
-        }
-        let mut slots = [const { None }; 4];
-        for (slot, name) in slots.iter_mut().zip(names) {
-            *slot = Some(name.clone());
-        }
+        let slots = match names {
+            [] => return Some(self.allocate(class)),
+            [name] => [Some(name.duplicate()), None, None, None],
+            [name, owner] => [Some(name.duplicate()), Some(owner.duplicate()), None, None],
+            _ => return None,
+        };
         let properties = phera_value::Properties::from_inline_slots(
             class.layout.clone(),
             names.len() as u8,
             slots,
         );
-        Some(self.allocate_with_properties(class, properties))
+        Some(self.allocate_tracked(class, properties, false))
     }
 
     /// Value-owned leases implement PHP's LIFO reuse without inspecting weak handles.
@@ -622,19 +630,30 @@ impl ClassTable {
         self.allocate_with_properties(class, properties)
     }
 
+    #[inline]
     pub(crate) fn allocate_with_properties(
         &mut self,
         class: Rc<Class>,
         properties: phera_value::Properties,
     ) -> Rc<Object> {
-        if !self.recycled.is_empty() {
-            self.flush_recycled();
-        }
         self.has_dimensions |= class.operations.has(ClassOperations::DIMENSIONS);
         let has_destructor = class
             .magic
             .as_ref()
             .is_some_and(|magic| magic.destruct.is_some());
+        self.allocate_tracked(class, properties, has_destructor)
+    }
+
+    #[inline(always)]
+    fn allocate_tracked(
+        &mut self,
+        class: Rc<Class>,
+        properties: phera_value::Properties,
+        has_destructor: bool,
+    ) -> Rc<Object> {
+        if !self.recycled.is_empty() {
+            self.flush_recycled();
+        }
         let object = Rc::new(Object::allocate_with(&self.ids, class, properties));
         if has_destructor {
             object.expect_destructor();

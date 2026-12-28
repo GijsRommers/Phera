@@ -220,17 +220,25 @@ fn construct_known(
         return None;
     };
     let name = std::str::from_utf8(name.as_str_bytes()?).ok()?;
-    if closure_invoke_target(first, name).is_some() {
-        return None;
-    }
-    let class = env.class_info(crate::class::target_name(first)?)?;
-    let function = env.reflected_method(class.id, name)?;
+    let function = known_method(env, first, name)?;
     let this = this?;
     if function.member.is_none() || this.native.try_borrow_mut().is_err() {
         return None;
     }
     crate::function::keep_closure(this, &function.target);
     crate::bind_names(this, function.names(), function.clone()).ok()
+}
+
+pub(crate) fn known_method(
+    env: &dyn phera_extension_api::MethodEnv,
+    receiver: &Value,
+    name: &str,
+) -> Option<Rc<FunctionInfo>> {
+    if closure_invoke_target(receiver, name).is_some() {
+        return None;
+    }
+    let class = env.class_info(crate::class::target_name(receiver)?)?;
+    env.reflected_method(class.id, name)
 }
 
 fn bind_method(
@@ -379,7 +387,7 @@ fn invoke<'a>(
             Arguments::Array => ("ReflectionMethod->invokeArgs", argument_array(&args, 1)),
             Arguments::Forwarded(names) => (
                 "ReflectionMethod->invoke",
-                forwarded_arguments(args.clone(), 1, names)?,
+                forwarded_arguments(&args, 1, names)?,
             ),
         };
         let traced = (name, this, args);

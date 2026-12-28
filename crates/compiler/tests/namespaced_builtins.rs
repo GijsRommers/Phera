@@ -427,7 +427,7 @@ fn moved_calls_keep_their_lines_and_leave_later_method_and_handler_targets_intac
     let h = &f.handlers[0];
     assert_eq!(f.lines[h.start.index()], 7);
     assert!(
-        matches!(code[h.catch.unwrap().index()], I::InstanceOf { src, .. } if src == h.exception)
+        matches!(code[h.catch.unwrap().index()], I::InstanceOfBranchIf { src, target, .. } if src == h.exception && target.index() < hot_end)
     );
     assert!(h.start.index() < h.end.index() && h.end.index() <= hot_end);
 }

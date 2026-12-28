@@ -97,7 +97,7 @@ pub(crate) fn quiet_attributes(
     _: &str,
     arguments: &[Option<Value>],
 ) -> Option<Value> {
-    let reflected: Rc<MemberInfo> = load(this).ok()?;
+    let reflected = crate::quiet_state::<Rc<MemberInfo>>(this)?;
     crate::attribute::quiet_list(env, &reflected.attributes, arguments)
 }
 

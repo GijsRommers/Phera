@@ -55,6 +55,7 @@ impl Handles {
         }
     }
 
+    #[inline]
     pub(super) fn attach(&mut self, object: &Rc<Object>, info: Value) {
         let id = object.id;
         let slot = self.entries.len();

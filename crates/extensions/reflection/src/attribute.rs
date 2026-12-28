@@ -109,20 +109,6 @@ pub(crate) fn class_marker(class: &ClassInfo) -> Option<(&'static str, Option<i6
     None
 }
 
-/// A named `IS_INSTANCEOF` filter always looks up the class, even for an
-/// empty list. The lookup may autoload the class or throw.
-pub(crate) fn accepts_empty_filter(arguments: &[Option<Value>]) -> bool {
-    matches!(
-        arguments,
-        [] | [Some(Value::InternedStr(_) | Value::String(_) | Value::Null)]
-            | [
-                Some(Value::InternedStr(_) | Value::String(_) | Value::Null),
-                Some(Value::Int(0))
-            ]
-            | [Some(Value::Null), Some(Value::Int(INSTANCEOF))]
-    )
-}
-
 pub(crate) async fn list(
     context: &mut dyn Context,
     attributes: &[Rc<AttributeInfo>],
@@ -157,37 +143,74 @@ pub(crate) async fn list(
     Ok(result.into())
 }
 
-/// `getAttributes()` without a filter, or with the exact name of the
-/// attributes to list.
+/// Resolve an instanceof filter before allocating any reflectors. A class
+/// miss may autoload PHP code, which must see the original object IDs.
+/// Longer lists use the ordinary handler.
+fn instance_matches(
+    env: &dyn MethodEnv,
+    attributes: &[Rc<AttributeInfo>],
+    name: &[u8],
+) -> Option<u64> {
+    if attributes.len() > u64::BITS as usize {
+        return None;
+    }
+    // Even an empty list must look up the filter.
+    env.class_info(name)?;
+    let target = std::str::from_utf8(name).ok()?.trim_start_matches('\\');
+    let mut matches = 0;
+    for (index, attr) in attributes.iter().enumerate() {
+        let mut info = env.class_info(attr.name.as_bytes())?;
+        loop {
+            if matches_class(&info, target) {
+                matches |= 1 << index;
+                break;
+            }
+            let Some(parent) = &info.parent else {
+                break;
+            };
+            info = env.class_info(parent.as_bytes())?;
+        }
+    }
+    Some(matches)
+}
+
+/// Build a packed list directly. Filter misses need neither a reflector
+/// nor a reservation for all declarations.
 pub(crate) fn quiet_list(
     env: &mut dyn MethodEnv,
     attributes: &[Rc<AttributeInfo>],
     arguments: &[Option<Value>],
 ) -> Option<Value> {
-    if attributes.is_empty() && accepts_empty_filter(arguments) {
-        return Some(Value::from(PhpArray::new()));
-    }
+    let mut mask = None;
     let name = match arguments {
         [] | [Some(Value::Null)] | [Some(Value::Null), Some(Value::Int(0 | INSTANCEOF))] => None,
         [Some(name)] | [Some(name), Some(Value::Int(0))] => Some(name.as_str_bytes()?),
+        [Some(name), Some(Value::Int(INSTANCEOF))] => {
+            mask = Some(instance_matches(env, attributes, name.as_str_bytes()?)?);
+            None
+        }
         _ => return None,
     };
-    let mut result = PhpArray::with_capacity(attributes.len());
-    for info in attributes {
-        if name.is_none_or(|name| name.eq_ignore_ascii_case(info.name.as_bytes())) {
-            let state = Rc::clone(info);
-            let names = std::slice::from_ref(&info.name_value);
-            result
-                .push(crate::quiet_reflector(
-                    env,
-                    ReflectorKind::Attribute,
-                    names,
-                    state,
-                )?)
-                .ok()?;
-        }
-    }
-    Some(result.into())
+    let matches = attributes.iter().enumerate().filter(|(index, info)| {
+        mask.is_none_or(|bits| bits & (1 << index) != 0)
+            && name.is_none_or(|name| name.eq_ignore_ascii_case(info.name.as_bytes()))
+    });
+    crate::collect_reflectors(matches, |(_, info)| {
+        crate::quiet_reflector(
+            env,
+            ReflectorKind::Attribute,
+            std::slice::from_ref(&info.name_value),
+            Rc::clone(info),
+        )
+    })
+}
+
+fn matches_class(info: &ClassInfo, target: &str) -> bool {
+    info.name.eq_ignore_ascii_case(target)
+        || info
+            .interfaces
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(target))
 }
 
 pub(crate) fn list_exact(
@@ -225,14 +248,7 @@ async fn is_instance_of(
             Err(error) if missing_class(&error) => return Ok(false),
             Err(error) => return Err(error),
         };
-        if info
-            .name
-            .eq_ignore_ascii_case(target.trim_start_matches('\\'))
-            || info
-                .interfaces
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(target.trim_start_matches('\\')))
-        {
+        if matches_class(&info, target.trim_start_matches('\\')) {
             return Ok(true);
         }
         next = info.parent.clone();
@@ -318,6 +334,16 @@ fn instantiate_quietly(
     let literal = |initializer: &Initializer| env.initializer_literal(initializer).cloned();
     let flags = literal_flags(&class, literal)?;
     check_target(&attr, flags).ok()?;
+    // A literal already has the representation the binder needs. Borrow it
+    // directly when there is no need to gather separate operands.
+    let values = match attr.arguments.as_slice() {
+        [] => Some(&[][..]),
+        [(_, AttributeValue::Literal(value))] => Some(std::slice::from_ref(value)),
+        _ => None,
+    };
+    if let Some(values) = values {
+        return env.construct_plain(class.id, ConstructionArguments::Attribute(&attr, values));
+    }
     // As many as such a constructor has at most.
     let mut values = [const { Value::Null }; 4];
     let values = values.get_mut(..attr.arguments.len())?;

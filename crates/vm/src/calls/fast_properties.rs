@@ -1371,10 +1371,14 @@ impl Machine<'_> {
         // What the steps below decline is asked for first: a decline costs
         // as much as a read.
         let in_one_walk = match (path_body.base, path_body.steps.as_slice()) {
-            (PathBase::NamedStaticProperty { .. }, _) => self
-                .prop_sites_of(position.frame.function)
-                .get(path.index())
-                .is_some_and(|site| site.get().class == PropSite::STATIC),
+            (PathBase::NamedStaticProperty { .. }, _) => {
+                let read = (destination, path, mode);
+                let step = self.fetch_static_property::<GUARDED>(&position, read);
+                if let Some(step) = step {
+                    return step;
+                }
+                false
+            }
             (_, []) => false,
             _ => true,
         };
@@ -1387,10 +1391,6 @@ impl Machine<'_> {
             }
         }
         match (path_body.base, path_body.steps.as_slice()) {
-            (PathBase::NamedStaticProperty { .. }, _) if mode != FetchMode::Destructure => {
-                self.fill_static_site(position, path, path_body);
-                return self.fetch_static_path::<GUARDED>(position, destination, path_body, mode);
-            }
             (PathBase::This { .. }, []) if mode == FetchMode::Read => {
                 return self.fetch_this(&position, destination);
             }
