@@ -1,22 +1,28 @@
 //! Runtime-enforced types only. Class identities require sealed names.
 //! A method candidate is conditional on a lookup guard; it is never evidence
 //! that a receiver passed its visibility or initialization checks.
-use super::{CompiledWorldUnit, control::branch_target};
+use super::{CompiledWorldUnit, control::branch_target, declarations::ClassSite};
 use phera_bytecode::{Instruction as I, facts::SoundType as T, facts::*, *};
-const SEALED: Assumptions = Assumptions::SEALED_NAMES.union(Assumptions::SEALED_HIERARCHY);
+pub(super) const SEALED: Assumptions =
+    Assumptions::SEALED_NAMES.union(Assumptions::SEALED_HIERARCHY);
 
 pub(super) fn populate(
     units: &[CompiledWorldUnit],
     program: &mut ProgramFacts,
     all: &mut [UnitBuildFacts],
+    sites: &[Option<ClassSite>],
 ) {
     if program.audit.holds.contains(SEALED) {
-        layouts(units, program, all);
+        layouts(units, program, sites);
     }
     for (world, facts) in units.iter().zip(all) {
         let unit = &world.unit;
         let mut owners = vec![None; unit.functions.len() + 1];
-        for (decl, &id) in unit.classes.iter().zip(&facts.classes) {
+        for (i, (decl, &id)) in unit.classes.iter().zip(&facts.classes).enumerate() {
+            if !sites[id.0 as usize].is_some_and(|s| s.unit == facts.unit.0 && s.class.index() == i)
+            {
+                continue;
+            }
             if decl.kind != ClassKind::Class || !unique(&program.classes[id.0 as usize]) {
                 continue;
             }
@@ -139,7 +145,7 @@ pub fn refine_returns(world: &mut super::AnalyzedWorld) -> usize {
 fn unique(c: &AotClassLayout) -> bool {
     matches!(c.decl, DeclUniqueness::Unique { .. })
 }
-fn named(p: &ProgramFacts, name: &str) -> Option<ClassRef> {
+pub(super) fn named(p: &ProgramFacts, name: &str) -> Option<ClassRef> {
     if !p.audit.holds.contains(SEALED) {
         return None;
     }
@@ -198,15 +204,16 @@ fn declared(p: &ProgramFacts, u: &CompiledUnit, id: Option<TypeId>) -> T {
 
 // Parent first. Reject an unknown parent, trait composition, hooks or a
 // redeclaration rather than guessing how the runtime linker merged keys.
-fn layouts(units: &[CompiledWorldUnit], p: &mut ProgramFacts, all: &[UnitBuildFacts]) {
-    let mut order = Vec::new();
-    for (u, facts) in units.iter().zip(all) {
-        for (d, &id) in u.unit.classes.iter().zip(&facts.classes) {
-            order.push((id, &*u.unit, d));
-        }
-    }
-    order.sort_by_key(|(id, _, _)| p.classes[id.0 as usize].ancestors.len());
-    'class: for (id, u, d) in order {
+fn layouts(units: &[CompiledWorldUnit], p: &mut ProgramFacts, sites: &[Option<ClassSite>]) {
+    let mut order: Vec<_> = sites
+        .iter()
+        .enumerate()
+        .filter_map(|(i, site)| Some((ClassRef(i as u32), (*site)?)))
+        .collect();
+    order.sort_by_key(|(id, _)| p.classes[id.0 as usize].ancestors.len());
+    'class: for (id, site) in order {
+        let u = &units[site.unit as usize].unit;
+        let d = &u.classes[site.class.index()];
         let layout = &p.classes[id.0 as usize];
         if !unique(layout)
             || d.kind != ClassKind::Class
@@ -298,27 +305,6 @@ impl Context<'_> {
         }
         declared(self.program, u, f.return_type)
     }
-    fn method(&self, mut c: ClassRef, name: &str) -> Option<FunctionRef> {
-        loop {
-            let layout = &self.program.classes[c.0 as usize];
-            // LAYOUT_EXACT also rules out unresolved trait composition.
-            if !layout.flags.contains(ClassFlags::LAYOUT_EXACT) {
-                return None;
-            }
-            if let Ok(i) = layout
-                .methods
-                .binary_search_by(|m| m.name.as_ref().cmp(name))
-            {
-                let method = &layout.methods[i];
-                let flags = method.flags;
-                return (flags.contains(MethodFlags::PUBLIC)
-                    && !flags.contains(MethodFlags::STATIC)
-                    && !flags.contains(MethodFlags::ABSTRACT))
-                .then_some(method.function);
-            }
-            c = layout.parent?;
-        }
-    }
     fn calls(&self, at: u32, ty: T, name: NameId, records: &mut Vec<ResolvedCall>) {
         if !self.program.audit.holds.contains(SEALED) || ty.mask != SoundMask::OBJECT {
             return;
@@ -339,7 +325,7 @@ impl Context<'_> {
             if layout.kind == ClassKind::Interface || layout.flags.contains(ClassFlags::ABSTRACT) {
                 continue;
             }
-            let Some(target) = self.method(c, &name) else {
+            let Some(target) = super::hierarchy::instance_method(self.program, c, &name) else {
                 return;
             };
             if !targets[..count].contains(&target) {
@@ -514,13 +500,6 @@ impl Context<'_> {
         let mut returns = T::NEVER;
         let mut live = true;
         let mut start = true;
-        let mut leaf = !code.is_empty()
-            && code.len() <= 8
-            && f.handlers.is_empty()
-            && !f.is_generator
-            && !f.returns_reference
-            && !out.flags.contains(FunctionFlags::DYNAMIC_SCOPE)
-            && f.parameters.iter().all(|p| !p.by_reference && !p.variadic);
         let mut constructor = None;
         for (pc, &i) in code.iter().enumerate() {
             let at = pc as u32;
@@ -559,34 +538,6 @@ impl Context<'_> {
                 start = false;
             }
             let get = |r: Reg| regs.get(r.index()).copied().unwrap_or(T::UNKNOWN);
-            leaf &= matches!(
-                i,
-                I::LoadInt { .. }
-                    | I::LoadConst { .. }
-                    | I::LoadNull { .. }
-                    | I::LoadBool { .. }
-                    | I::Move { .. }
-                    | I::Return { .. }
-                    | I::ReturnNull
-                    | I::ReturnChecked { .. }
-                    | I::FetchProp {
-                        is_this: true,
-                        mode: FetchMode::Read,
-                        ..
-                    }
-                    | I::BuiltinUnary {
-                        op: BuiltinUnary::TypeCheck(_),
-                        ..
-                    }
-                    | I::Unary {
-                        op: UnaryOp::Not,
-                        ..
-                    }
-                    | I::Binary {
-                        op: BinaryOp::Identical | BinaryOp::NotIdentical,
-                        ..
-                    }
-            );
             let write = match i {
                 I::LoadInt { dst, .. } => Some((dst, T::INT)),
                 I::LoadBool { dst, .. }
@@ -639,7 +590,6 @@ impl Context<'_> {
                 } => {
                     let ty = if is_this { self.this() } else { get(object) };
                     let found = self.property(at, ty, path);
-                    leaf &= found.is_some();
                     let ty = found.map_or(T::UNKNOWN, |p| {
                         props.push(p);
                         p.ty
@@ -793,9 +743,6 @@ impl Context<'_> {
         out.block_types = types.into();
         out.calls = calls.into();
         out.props = props.into();
-        if leaf && returns != T::NEVER {
-            out.flags = out.flags.union(FunctionFlags::INLINE_LEAF);
-        }
         out.returns = if f.is_generator || f.returns_reference {
             T::UNKNOWN
         } else if f.return_type.is_some() {

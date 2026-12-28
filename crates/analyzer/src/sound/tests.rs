@@ -496,7 +496,7 @@ fn guarded_methods_slots_and_leaf_facts_follow_the_seal() {
         metadata: Default::default(),
         name: NameId(0),
         ty: Some(TypeId(0)),
-        default: None,
+        default: Some(Initializer::Literal(ConstId(0))),
         visibility: Visibility::Public,
         set_visibility: None,
         is_final: false,
@@ -509,6 +509,8 @@ fn guarded_methods_slots_and_leaf_facts_follow_the_seal() {
     child.is_final = true;
     child.methods.push(method(2, 1));
     unit.classes = vec![base, child];
+    unit.constants.push(Constant::Int(0));
+    unit.hoisted_classes = vec![ClassId(0), ClassId(1)];
     unit.types.push(Type {
         mask: TypeMask::INT,
         classes: vec![],
