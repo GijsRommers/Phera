@@ -207,8 +207,7 @@ impl Vm {
                 self.set_cast_assignment_result(src, value);
             }
             Instruction::CheckReturn { source } => {
-                let value = self.prepare_return(self.raw_local(source)).await?;
-                let value = self.check_return_value(value)?;
+                let value = self.checked_return(self.raw_local(source)).await?;
                 self.set(source, value);
             }
             Instruction::Fetch { dst, path, mode }

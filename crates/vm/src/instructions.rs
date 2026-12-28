@@ -361,7 +361,8 @@ impl Vm {
             }
 
             I::CheckReturn { source } => {
-                if self.return_needs_code(&self.raw_local(source)) {
+                let value = self.raw_local(source);
+                if self.return_needs_code(&value) || self.return_may_report(&value) {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
                 self.check_return_register(source)?;
