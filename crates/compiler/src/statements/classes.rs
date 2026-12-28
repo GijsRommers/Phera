@@ -56,6 +56,7 @@ impl Compiler<'_> {
             .first()
             .filter(|_| declaration.kind == ast::ClassKind::Class)
             .map(|parent| self.resolve(parent, NameKind::Class).0);
+        let previous_members = self.literal_members.take();
         let previous_parent = std::mem::replace(&mut self.parent_scope, parent.clone());
         for member in &declaration.members {
             if let ast::ClassMemberKind::EnumCase {
@@ -122,6 +123,19 @@ impl Compiler<'_> {
                     if constant.name.name.eq_ignore_ascii_case("class") {
                         return Err(self.error("A class constant must not be called 'class'; it is reserved for class name fetching", self.lines.line(member.span.start)));
                     }
+                    let constant_line = self.lines.line(constant.name.span.start);
+                    let declared_type = ty.as_ref().map(|ty| self.declaration_type(ty));
+                    if trait_scope.is_none() {
+                        self.remember_literal_member(
+                            &constant.name.name,
+                            &constant.value,
+                            declared_type.as_deref(),
+                            constant_line,
+                        )?;
+                    } else {
+                        // A trait does not know which class will supply self::.
+                        self.validate_literal_unpack(&constant.value, constant_line)?;
+                    }
                     if let Some(ty) = ty {
                         let member = format!("{display}::{}", constant.name.name);
                         self.validate_literal_member_default(
@@ -129,7 +143,7 @@ impl Compiler<'_> {
                             ty,
                             &member,
                             DefaultKind::Constant,
-                            self.lines.line(constant.name.span.start),
+                            constant_line,
                         )?;
                     }
                     constants.push(crate::ir::ClassConstant {
@@ -143,9 +157,7 @@ impl Compiler<'_> {
                             trait_scope,
                             line,
                         )?,
-                        ty: ty
-                            .as_ref()
-                            .map(|declared_type| self.declaration_type(declared_type)),
+                        ty: declared_type,
                     });
                 }
                 continue;
@@ -182,6 +194,9 @@ impl Compiler<'_> {
                             ),
                             self.lines.line(property.span.start),
                         ));
+                    }
+                    if let Some(default) = &property.default {
+                        self.validate_literal_unpack(default, property_line)?;
                     }
                     if let (Some(default), Some(ty)) = (&property.default, ty) {
                         self.validate_literal_member_default(
@@ -324,6 +339,7 @@ impl Compiler<'_> {
                 self.lines.line(method.name.span.start),
             )?);
         }
+        self.literal_members = previous_members;
         self.parent_scope = previous_parent;
         let can_hoist = timing == DeclarationTiming::Hoisted
             && declaration.kind != ast::ClassKind::Enum

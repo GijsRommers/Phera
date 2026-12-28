@@ -14,7 +14,7 @@ enum Step<'a> {
     Unary(U),
 }
 
-pub(super) fn match_constant(condition: &Expression) -> Option<Value> {
+pub(crate) fn match_constant(condition: &Expression) -> Option<Value> {
     if let E::Literal(literal) = &condition.kind {
         return Some(scalar(literal));
     }

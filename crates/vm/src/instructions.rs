@@ -422,10 +422,16 @@ impl Vm {
                 }
             }
             I::ArraySpread { array, src } => {
-                if matches!(&*self.operand(src), Value::Object(object) if object.class.is_traversable())
-                    || self.is_missing_operand(src)
                 {
-                    return Ok(Some(BatchExit::Instruction(instruction)));
+                    let source = self.operand(src);
+                    if !source.is_array() {
+                        self.check_default_unpack()?;
+                        if matches!(&*source, Value::Object(object) if object.class.is_traversable())
+                            || self.is_missing_operand(src)
+                        {
+                            return Ok(Some(BatchExit::Instruction(instruction)));
+                        }
+                    }
                 }
                 self.array_write(array, None, src, ArrayWrite::Spread)?;
             }

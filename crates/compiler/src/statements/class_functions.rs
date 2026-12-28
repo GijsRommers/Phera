@@ -36,7 +36,7 @@ impl Compiler<'_> {
         builder.class_scope = Some(class.to_owned());
         builder.trait_scope = trait_scope.map(str::to_owned);
         builder.imports = self.imports.clone();
-        let result = builder.compile_expression(expression)?;
+        let result = builder.compile_default_expression(expression)?;
         builder.emit(Instruction::Return(result), line);
         self.append_function_body(&mut builder)
     }

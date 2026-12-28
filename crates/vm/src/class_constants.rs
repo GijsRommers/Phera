@@ -5,6 +5,7 @@ use crate::{
     classes::{
         Class, ConstantState, LinkedConstant,
         class::{ClassOrigin, ConstantInitializer},
+        class_state::ConstantSlot,
         shared_values::{Evaluated, Sources, read_into},
     },
     initializer_tasks::{CaseLookup, ConstantLookup, Continuation, InitializerTask, Progress},
@@ -14,6 +15,20 @@ use phera_extension_api::{NativeError, NativeResult};
 use phera_source::deprecations::ItemKind;
 use phera_value::Value;
 use std::rc::Rc;
+
+/// Nested initializers finish in diagnostic order. A handler that throws
+/// drops only the publications still waiting for it or a later diagnostic.
+#[derive(Default)]
+pub(crate) struct PendingConstants(std::collections::VecDeque<(usize, ConstantSlot, Value)>);
+
+impl PendingConstants {
+    pub(crate) fn publish(&mut self, vm: &mut Vm, index: usize) {
+        while let Some((_, slot, value)) = self.0.pop_front_if(|(at, ..)| *at == index) {
+            vm.class_states
+                .set_constant(slot, ConstantState::Ready(value));
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConstantAccess {
@@ -173,6 +188,13 @@ impl Vm {
                         )));
                     }
                     ConstantState::Uninitialized => {}
+                }
+                // A containing initializer can read the same dependency twice
+                // before the instruction yields to a queued warning handler.
+                for (_, pending, value) in &self.error_handlers.constants.0 {
+                    if pending == slot {
+                        return Ok(Progress::Done(Evaluated::of_request(value.clone())));
+                    }
                 }
                 if let Some((value, sources)) = kept {
                     // It stays this value, whatever is defined after this.
@@ -402,6 +424,18 @@ impl Vm {
         } else {
             Ok(value)
         };
+        if let Some(index) = self.error_handlers.pending.len().checked_sub(1) {
+            // Leave the slot retryable until the last handler this value
+            // depends on returns. A parent expression can still warn later.
+            self.class_states
+                .set_constant(*slot, ConstantState::Uninitialized);
+            let value = result?;
+            self.error_handlers
+                .constants
+                .0
+                .push_back((index, *slot, value.clone()));
+            return Ok(Evaluated::of_request(value));
+        }
         // A class that is still being linked may yet fail to be.
         let sources = sources.filter(|_| self.initializer_class.is_none());
         let state = match &result {

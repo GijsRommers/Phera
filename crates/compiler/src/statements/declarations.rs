@@ -51,7 +51,8 @@ impl Compiler<'_> {
             if let Some(message) = crate::constant_callables::callable_constant_error(&i.value) {
                 return Err(self.error(message, line));
             }
-            let register = self.compile_expression(&i.value)?;
+            self.validate_literal_unpack(&i.value, line)?;
+            let register = self.compile_default_expression(&i.value)?;
             let name = if self.namespace.is_empty() {
                 i.name.name.clone()
             } else {
@@ -198,7 +199,8 @@ impl Compiler<'_> {
                 line,
             );
             let src = if let Some(default) = &variable.default {
-                self.compile_expression(default)?
+                self.validate_literal_unpack(default, line)?;
+                self.compile_default_expression(default)?
             } else {
                 self.literal(Constant::Null, line)?
             };
