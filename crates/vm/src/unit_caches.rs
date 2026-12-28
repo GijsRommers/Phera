@@ -610,7 +610,10 @@ pub(crate) enum SiteOutcome {
     Direct(Getter, crate::calls::native_signature::DirectMasks),
     /// A public native method with a quiet handler, which the site runs
     /// (`$parameter->getAttributes()`).
-    Quiet(phera_extension_api::QuietMethod),
+    Quiet(
+        phera_extension_api::QuietMethod,
+        Option<crate::reflection::Indexed>,
+    ),
     /// A public native method that needs the whole VM but waits for nothing
     /// (`$class->getConstructor()`): the batch loop calls it at the site
     /// (`crate::calls::native_sites`).

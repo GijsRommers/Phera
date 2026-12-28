@@ -188,9 +188,9 @@ fn direct_is_uninitialized_lazy_object(
     let native = reflection.native.try_borrow().ok()?;
     let class = native
         .as_ref()?
-        .downcast_ref::<crate::class::ReflectedClass>()?;
+        .downcast_ref::<Rc<phera_extension_api::reflection::ClassInfo>>()?;
     object
         .class
-        .is_instance_of(&class.info.name)
+        .is_instance_of(&class.name)
         .then_some(Value::Bool(false))
 }

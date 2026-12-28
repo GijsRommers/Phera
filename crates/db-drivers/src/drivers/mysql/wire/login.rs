@@ -9,6 +9,7 @@ use super::client::{Client, ERROR, lost, server_error};
 use super::packet::{Reader, malformed, push_text};
 use super::{Socket, Transport};
 use crate::connect_options::MysqlOptions;
+use crate::drivers::mysql::charsets::Charset;
 use crate::drivers::mysql::tls;
 use crate::errors::DbError;
 
@@ -51,7 +52,7 @@ pub(in super::super) struct Login<'a> {
     pub host: &'a str,
     pub options: &'a MysqlOptions,
     /// `None` takes the one that the server proposes.
-    pub charset: Option<u16>,
+    pub charset: Option<Charset>,
     /// Nobody can read along, as on a Unix socket.
     pub private: bool,
 }
@@ -60,7 +61,9 @@ pub(in super::super) struct Login<'a> {
 pub(super) struct Session {
     pub id: u32,
     pub version: String,
-    pub charset: u16,
+    pub charset: Charset,
+    /// A session that starts again has another one.
+    pub other_charset: bool,
     pub account: Account,
     /// The server leaves out the packet between the columns and the rows.
     pub no_end_of_columns: bool,
@@ -76,7 +79,7 @@ struct Greeting {
     id: u32,
     nonce: Vec<u8>,
     capabilities: u32,
-    charset: u16,
+    charset: u8,
     plugin: Plugin,
 }
 
@@ -94,7 +97,7 @@ impl Greeting {
         let mut nonce = read.bytes(8)?.to_vec();
         read.u8()?;
         let low = read.u16()?;
-        let charset = read.u8()?.into();
+        let charset = read.u8()?;
         read.u16()?;
         let high = read.u16()?;
         let length = usize::from(read.u8()?);
@@ -135,7 +138,7 @@ impl Session {
         out.extend_from_slice(&self.capabilities.to_le_bytes());
         out.extend_from_slice(&MAX_PACKET.to_le_bytes());
         // Every collation that is the first of its character set fits.
-        out.push(self.charset as u8);
+        out.push(self.charset.number);
         out.extend_from_slice(&[0; 23]);
     }
 
@@ -160,7 +163,7 @@ impl Session {
         push_until_zero(out, &self.account.user);
         push_text(out, &self.proof());
         push_until_zero(out, &self.account.database);
-        out.extend_from_slice(&self.charset.to_le_bytes());
+        out.extend_from_slice(&u16::from(self.charset.number).to_le_bytes());
         self.push_client(out);
     }
 
@@ -229,10 +232,13 @@ pub(in super::super) async fn log_in(
     }
     let greeting = Greeting::parse(content).map_err(lost)?;
     let capabilities = wanted(&login) & greeting.capabilities;
+    let greeted = Charset::numbered(greeting.charset);
     let mut session = Session {
         id: greeting.id,
         version: greeting.version,
-        charset: login.charset.unwrap_or(greeting.charset),
+        // MariaDB 11.8 greets with one that has a number above 255.
+        charset: login.charset.or(greeted).unwrap_or_default(),
+        other_charset: login.charset.is_some() || greeted.is_none(),
         account: login.account,
         no_end_of_columns: capabilities & can::DEPRECATE_EOF != 0,
         private: login.private,
@@ -296,7 +302,8 @@ mod tests {
             let session = Session {
                 id: 0,
                 version: version.into(),
-                charset: 45,
+                charset: Charset::default(),
+                other_charset: false,
                 account: Account::default(),
                 no_end_of_columns: true,
                 private: false,

@@ -13,7 +13,6 @@ use phera_extension_api::{
     Registry, RequestState, Value,
 };
 
-use crate::class::ReflectedClass;
 use crate::parameter::ReflectedParameter;
 use crate::{Reflection, bind};
 
@@ -410,15 +409,7 @@ fn reflection_class_direct_getters_match_general_and_edge_cases() {
     ] {
         let info = Rc::new(info);
         let object = instantiate(&registry, "ReflectionClass").unwrap();
-        bind(
-            &object,
-            Some(&info.name),
-            ReflectedClass {
-                info: Rc::clone(&info),
-                object: None,
-            },
-        )
-        .unwrap();
+        bind(&object, Some(&info.name), Rc::clone(&info)).unwrap();
         assert_direct_matches_general(&registry, &object, &methods);
     }
 
@@ -772,15 +763,7 @@ fn class_members_lookup_uses_linked_method_target() {
     let registry = registry();
     let class_info = sample_class_info(42, "App\\Container", ReflectedClassKind::Class, 0);
     let rc = instantiate(&registry, "ReflectionClass").unwrap();
-    bind(
-        &rc,
-        Some(&class_info.name),
-        ReflectedClass {
-            info: Rc::clone(&class_info),
-            object: None,
-        },
-    )
-    .unwrap();
+    bind(&rc, Some(&class_info.name), Rc::clone(&class_info)).unwrap();
 
     let member = MemberInfo {
         name: "__construct".into(),

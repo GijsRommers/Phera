@@ -92,6 +92,29 @@ pub(crate) fn update_state<T: Default + 'static, R>(
     Ok(change(state))
 }
 
+/// Copy an element by value. Only a PHP reference requires a cell borrow.
+#[inline]
+pub(crate) fn copy_value(value: &Value) -> Value {
+    match value {
+        Value::Reference(cell) => cell.borrow().duplicate(),
+        value => value.duplicate(),
+    }
+}
+
+/// Direct handlers can decline when the object has no state yet. In
+/// particular a missing state need not construct a default container to
+/// discover that its first element is absent.
+#[inline]
+pub(crate) fn read_present<T: 'static, R>(
+    object: &Object,
+    read: impl FnOnce(&T) -> Option<R>,
+) -> Option<R> {
+    let data = object.native.try_borrow().ok()?;
+    let state = data.as_deref()?.downcast_ref::<Stored<T>>()?;
+    read(state.0.as_ref()?)
+}
+
+#[inline]
 pub(crate) fn update_present_state<T: 'static, R>(
     object: &Object,
     change: impl FnOnce(&mut T) -> R,
@@ -106,6 +129,19 @@ pub(crate) fn update_present_state<T: 'static, R>(
         .and_then(|state| state.0.as_mut())
         .ok_or_else(|| NativeError::error("Invalid SPL object state"))?;
     Ok(Some(change(state)))
+}
+
+/// A direct write declines before entering the handler if storage isn't
+/// initialized or borrowed elsewhere. The contextual path handles both.
+#[inline]
+pub(crate) fn update_present<T: 'static, R>(
+    object: &Object,
+    change: impl FnOnce(&mut T) -> Option<R>,
+) -> Option<R> {
+    let mut data = object.native.try_borrow_mut().ok()?;
+    let state = data.as_deref_mut()?.downcast_mut::<Stored<T>>()?;
+    object.note_native_write();
+    change(state.0.as_mut()?)
 }
 
 /// How a fork of a snapshot copies one kind of SPL state: a clone, with

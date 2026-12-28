@@ -10,7 +10,7 @@ use phera_extension_api::{
     Context, LocalFuture, NativeDimensions, NativeError, NativeResult, Object, Value,
 };
 
-use super::{CLASS, Key, attach, detach, hash, read, update};
+use super::{CLASS, Key, attach, detach, hash, read};
 use crate::receiver;
 
 pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
@@ -19,21 +19,22 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
             let Value::Object(object) = offset else {
                 return None;
             };
-            read(storage, |data| {
+            crate::native_state::read_present(storage, |data: &super::Storage| {
                 data.entries
                     .get_handle(object.id)
-                    .map(|entry| entry.info.deref().clone())
+                    .map(|entry| crate::native_state::copy_value(&entry.info))
             })
-            .ok()?
         },
         write: |storage, offset, info| {
             let Value::Object(object) = offset else {
                 return false;
             };
-            update(storage, |data| {
-                data.entries.attach_handle(object, info.deref().clone())
+            crate::native_state::update_present(storage, |data: &mut super::Storage| {
+                data.entries
+                    .attach_handle(object, crate::native_state::copy_value(info));
+                Some(())
             })
-            .is_ok()
+            .is_some()
         },
         exists: Some(|storage, offset| {
             let Value::Object(object) = offset else {

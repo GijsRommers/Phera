@@ -1,7 +1,7 @@
 //! Generated native AOT unit `parity_dispatch.php`.
 //! Do not edit by hand.
 
-use phera_bytecode::{BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FunctionId, MethodSiteId, NameId, PathId, Reg, SymbolId};
+use phera_bytecode::{BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FunctionId, MethodSiteId, NameId, PathId, Reg, SymbolId, Target};
 use phera_vm::native_aot::direct::{self, DirectClass, DirectFn, DirectThis, Restarts, Value};
 use phera_vm::native_aot::{CompiledExit, NativeAotCtx};
 
@@ -2278,7 +2278,7 @@ fn fast_u0_f13_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectF
 // PHP: Model::tryFail
 pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: usize, resume: u32) -> CompiledExit {
     if !G && resume == 0 && !RESTARTS_U0_F14.off() {
-        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(28, &RESTARTS_U0_F14, fast_u0_f14_body::<G>); }
+        if direct::COMPACT_ENTRIES { return ctx.direct_borrowed_1(27, &RESTARTS_U0_F14, fast_u0_f14_body::<G>); }
         let depth = ctx.direct_depth();
         let f = ctx.direct_here();
         let called = ctx.direct_called();
@@ -2287,10 +2287,10 @@ pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         let value = fast_u0_f14::<G>(ctx, f, this.get(), called, depth, l0.get());
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(28, value); }
+        if let Some(value) = value { return ctx.direct_entered(27, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b28: {    'b27: {    'b26: {    'b24: {    'b23: {    'b22: {    'b18: {    'b17: {    'b16: {    'b13: {    'b10: {    'b9: {    'b7: {    'b5: {    'b4: {    'b2: {    'b0: {
+    'b27: {    'b26: {    'b25: {    'b23: {    'b22: {    'b21: {    'b17: {    'b16: {    'b15: {    'b12: {    'b10: {    'b9: {    'b7: {    'b5: {    'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
         2 => break 'b2,
@@ -2299,16 +2299,16 @@ pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
         7 => break 'b7,
         9 => break 'b9,
         10 => break 'b10,
-        13 => break 'b13,
+        12 => break 'b12,
+        15 => break 'b15,
         16 => break 'b16,
         17 => break 'b17,
-        18 => break 'b18,
+        21 => break 'b21,
         22 => break 'b22,
         23 => break 'b23,
-        24 => break 'b24,
+        25 => break 'b25,
         26 => break 'b26,
         27 => break 'b27,
-        28 => break 'b28,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -2351,61 +2351,61 @@ pub fn phera_aot_u0_f14<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base:
     if let Err(exit) = ctx.concat(7, Reg(3), Reg(3), Reg(5)) { return exit; }
     return ctx.return_at(8, Some(Reg(3)));
     }
-    break 'b28;
+    break 'b27;
     }
-    if let Err(exit) = ctx.instance_of(10, Reg(4), Reg(2), SymbolId(14)) { return exit; }
-    match ctx.is_truthy(11, Reg(4)) {
-        Ok(true) => { break 'b13; }
-        Ok(false) => {}
+    match ctx.instance_of_branch(10, (Reg(2), SymbolId(14)), Target(12), true) {
+        Ok(11) => {}
+        Ok(12) => { break 'b12; }
+        Ok(next) => return ctx.resume_exit(next),
         Err(exit) => return exit,
+    }
+    break 'b26;
+    }
+    if let Err(exit) = ctx.assign_take(12, Reg(1), Reg(2)) { return exit; }
+    if let Err(exit) = ctx.load_const(13, Reg(6), ConstId(47)) { return exit; }
+    match ctx.call_method_at(14, MethodSiteId(1), Reg(7)) {
+        Ok(15) => {}
+        Ok(17) => { break 'b17; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    match ctx.init_method_call(15, Reg(1), NameId(14)) {
+        Ok(16) => {}
+        Ok(17) => { break 'b17; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    if let Err(exit) = ctx.call_prepared(16, Reg(7)) { return exit; }
+    }
+    if let Err(exit) = ctx.concat(17, Reg(6), Reg(6), Reg(7)) { return exit; }
+    if let Err(exit) = ctx.load_const(18, Reg(7), ConstId(48)) { return exit; }
+    if let Err(exit) = ctx.concat(19, Reg(6), Reg(6), Reg(7)) { return exit; }
+    match ctx.call_method_at(20, MethodSiteId(2), Reg(7)) {
+        Ok(21) => {}
+        Ok(23) => { break 'b23; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    match ctx.init_method_call(21, Reg(1), NameId(15)) {
+        Ok(22) => {}
+        Ok(23) => { break 'b23; }
+        Ok(next) => return ctx.resume_exit(next),
+        Err(exit) => return exit,
+    }
+    }
+    if let Err(exit) = ctx.call_prepared(22, Reg(7)) { return exit; }
+    }
+    if let Err(exit) = ctx.concat(23, Reg(6), Reg(6), Reg(7)) { return exit; }
+    return ctx.return_at(24, Some(Reg(6)));
     }
     break 'b27;
     }
-    if let Err(exit) = ctx.assign_take(13, Reg(1), Reg(2)) { return exit; }
-    if let Err(exit) = ctx.load_const(14, Reg(6), ConstId(47)) { return exit; }
-    match ctx.call_method_at(15, MethodSiteId(1), Reg(7)) {
-        Ok(16) => {}
-        Ok(18) => { break 'b18; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    match ctx.init_method_call(16, Reg(1), NameId(14)) {
-        Ok(17) => {}
-        Ok(18) => { break 'b18; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    if let Err(exit) = ctx.call_prepared(17, Reg(7)) { return exit; }
-    }
-    if let Err(exit) = ctx.concat(18, Reg(6), Reg(6), Reg(7)) { return exit; }
-    if let Err(exit) = ctx.load_const(19, Reg(7), ConstId(48)) { return exit; }
-    if let Err(exit) = ctx.concat(20, Reg(6), Reg(6), Reg(7)) { return exit; }
-    match ctx.call_method_at(21, MethodSiteId(2), Reg(7)) {
-        Ok(22) => {}
-        Ok(24) => { break 'b24; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    match ctx.init_method_call(22, Reg(1), NameId(15)) {
-        Ok(23) => {}
-        Ok(24) => { break 'b24; }
-        Ok(next) => return ctx.resume_exit(next),
-        Err(exit) => return exit,
-    }
-    }
-    if let Err(exit) = ctx.call_prepared(23, Reg(7)) { return exit; }
-    }
-    if let Err(exit) = ctx.concat(24, Reg(6), Reg(6), Reg(7)) { return exit; }
-    return ctx.return_at(25, Some(Reg(6)));
-    }
-    break 'b28;
+    return ctx.interpret_at(26);
     }
     return ctx.interpret_at(27);
-    }
-    return ctx.interpret_at(28);
 }
 
 pub(crate) static RESTARTS_U0_F14: Restarts = Restarts::new();

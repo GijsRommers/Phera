@@ -62,12 +62,12 @@ impl Machine<'_> {
     pub(super) fn call_site_quiet(
         &mut self,
         position: Position,
-        (body, site): (&Function, &MethodSite),
+        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
         object: &Rc<Object>,
-        handler: QuietMethod,
+        (handler, indexed): (QuietMethod, Option<crate::reflection::Indexed>),
         destination: Reg,
     ) -> Step {
-        let Some(sent) = body.site_arguments.get(site.argument_range()) else {
+        let Some(sent) = site_arguments.get(site.argument_range()) else {
             return Step::Done(position.ip);
         };
         if !self.runs_lean()
@@ -76,29 +76,54 @@ impl Machine<'_> {
         {
             return Step::Done(position.ip);
         }
-        // Lent out of their registers, and put back in the reverse order: a
-        // variable sent twice is there only once, so that call declines.
         let base = position.frame.base();
-        let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
-        for (slot, argument) in arguments.iter_mut().zip(sent) {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
-        }
-        let lent = &arguments[..sent.len()];
-        let value = if lent
-            .iter()
-            .all(|slot| slot.as_ref().is_some_and(|value| !value.is_reference()))
+        if let Some(indexed) = indexed
+            && let Some(cache) = self.natives.reflection
+            && self
+                .indexed_reflector(indexed, sent, object, destination, cache, base)
+                .is_some()
         {
-            let mut env = quiet_env!(self, position.frame.function);
-            handler(&mut env, Some(object), object.class.name(), lent)
-        } else {
-            None
-        };
-        for (slot, argument) in arguments.iter_mut().zip(sent).rev() {
-            self.registers
-                .swap_value(base + argument.register().index(), slot);
+            return Step::Done(site.after.index() + 3);
         }
+        let mut env = quiet_env!(self, position.frame.function);
+        let mut run = |arguments: &[Option<Value>]| {
+            handler(&mut env, Some(object), object.class.name(), arguments)
+        };
+        let value = match sent {
+            [] => run(&[]),
+            [arg] => match self.registers.stored_at(base + arg.register().index()) {
+                Some(slot @ Some(value)) if !value.is_reference() => {
+                    run(std::slice::from_ref(slot))
+                }
+                None => return Step::Done(position.ip),
+                _ => None,
+            },
+            _ => {
+                // Only the multi-argument case needs a temporary window.
+                let mut arguments: [Option<Value>; DIRECT_SITE_ARGUMENTS] = [None, None, None];
+                for (slot, argument) in arguments.iter_mut().zip(sent) {
+                    self.registers
+                        .swap_value(base + argument.register().index(), slot);
+                }
+                let lent = &arguments[..sent.len()];
+                let result = if lent
+                    .iter()
+                    .all(|slot| slot.as_ref().is_some_and(|value| !value.is_reference()))
+                {
+                    run(lent)
+                } else {
+                    None
+                };
+                // Restore in reverse order when a variable was sent twice.
+                for (slot, argument) in arguments.iter_mut().zip(sent).rev() {
+                    self.registers
+                        .swap_value(base + argument.register().index(), slot);
+                }
+                result
+            }
+        };
         let Some(value) = value else {
+            let body = self.code.function(position.frame.function);
             return self.call_site_sync(position, (body, site), object.clone(), destination);
         };
         if site.receiver_taken {

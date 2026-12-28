@@ -272,6 +272,7 @@ impl Machine<'_> {
             self.classes,
             facts,
             instruction,
+            None,
             slots,
         );
         match step {
@@ -609,6 +610,63 @@ fn edited(bytes: &[u8], edit: impl Fn(&mut [u8])) -> Value {
         edit(&mut text);
         text.into()
     }))
+}
+
+/// After a pure native call, another call may take its operands directly
+/// from locals. The scratch range must be empty both before and after the
+/// call. This also rejects a source that depends on a preceding move.
+/// A decline leaves the PC at the first move, before any argument load.
+pub(super) fn borrowed_native<const FIXED: bool>(
+    cache: &crate::unit_caches::UnitCache,
+    code: &[Instruction],
+    slots: &super::registers::Tail<'_, FIXED>,
+) -> Option<(usize, Reg, Value)> {
+    use Instruction as I;
+    let [I::Move { dst: first, src }, rest @ ..] = code else {
+        return None;
+    };
+    let second = match rest.first()? {
+        I::Move { dst, src } if first.0.checked_add(1) == Some(dst.0) => Some(*src),
+        _ => None,
+    };
+    let offset = 1 + usize::from(second.is_some());
+    let flag = match code.get(offset)? {
+        I::LoadBool { dst, value } if second.is_some() && first.0.checked_add(2) == Some(dst.0) => {
+            Some(*value)
+        }
+        _ => None,
+    };
+    let n = offset + usize::from(flag.is_some());
+    let I::CallNativeDirect {
+        function,
+        args,
+        count,
+        dst,
+        ..
+    } = *code.get(n)?
+    else {
+        return None;
+    };
+    if args != *first || usize::from(count) != n || !slots.empty_range(args.index(), n) {
+        return None;
+    }
+    let link = cache.direct_native(function.index())?;
+    if !link.runs_in_place(n) {
+        return None;
+    }
+    let pure = link.pure?;
+    let operand = |reg| super::registers::borrow_operand(slots.stored(reg)?);
+    let first = operand(*src)?;
+    let value = if let Some(reg) = second {
+        let second = operand(reg)?;
+        match flag {
+            Some(flag) => eval_three(pure, &first, &second, &Value::Bool(flag))?,
+            None => eval_two(pure, &first, &second)?,
+        }
+    } else {
+        eval_one(pure, &first)?
+    };
+    Some((n + 1, dst, value))
 }
 
 fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
@@ -984,58 +1042,75 @@ fn in_array(needle: &Value, haystack: &Value, strict: bool) -> Option<Value> {
     let Value::Array(haystack) = haystack else {
         return None;
     };
-    if matches!(needle, Value::Reference(_)) || (!strict && matches!(needle, Value::Object(_))) {
+    if needle.is_reference() || (!strict && needle.is_object()) {
         return None;
     }
-    if strict && let Some(key) = haystack.strict_scalar_search(needle) {
-        return Some(Value::Bool(key.is_some()));
+    if let Some((_, slots)) = haystack.dense_slots() {
+        // A membership test needs neither the key of a match nor an
+        // iterator over map entries. Dense slots contain no holes.
+        return contains_value(slots.iter().flatten(), needle, strict);
     }
-    let needle_bytes = needle.as_str_bytes();
+    contains_value(haystack.values(), needle, strict)
+}
+
+fn contains_value<'a>(
+    candidates: impl Iterator<Item = &'a Value>,
+    needle: &Value,
+    strict: bool,
+) -> Option<Value> {
+    let bytes = needle.as_str_bytes();
     let maybe_numeric = !strict
-        && needle_bytes
-            .and_then(|bytes| bytes.first())
+        && bytes
+            .and_then(|text| text.first())
             .is_some_and(|byte| *byte <= b'9');
     let mut numeric = None;
-    for candidate in haystack.values() {
-        // A list of names can be compared directly in array storage.
-        // Leave references and mixed types to the normal PHP comparisons.
-        if let (Some(left), Some(right)) = (needle_bytes, candidate.as_str_bytes()) {
-            if left == right
-                || (maybe_numeric
-                    && right.first().is_some_and(|byte| *byte <= b'9')
-                    && phera_value::smart_strcmp(left, right) == 0)
+    for slot in candidates {
+        let borrowed;
+        let candidate = if slot.is_reference() {
+            borrowed = slot.try_deref().ok()?;
+            &*borrowed
+        } else {
+            slot
+        };
+        let equal = match (needle, candidate, bytes) {
+            (Value::Int(left), Value::Int(right), _) => left == right,
+            (Value::InternedStr(left), Value::InternedStr(right), _)
+                if std::ptr::eq(*left, *right) =>
             {
-                return Some(Value::Bool(true));
+                true
             }
-            continue;
-        }
-        let candidate = candidate.try_deref().ok()?;
-        let equal = if let (Value::Int(left), Value::Int(right)) = (needle, &*candidate) {
-            left == right
-        } else if let (Some(bytes), Value::Int(right)) = (needle_bytes, &*candidate) {
-            // An integer's decimal spelling is itself numeric. A non-numeric
-            // string can therefore never match, even on PHP's string fallback.
-            maybe_numeric
-                && match *numeric.get_or_insert_with(|| numeric_string(needle, bytes)) {
+            (_, Value::Int(right), Some(text)) if !strict => {
+                // A nonnumeric string cannot match an integer's decimal spelling.
+                match *numeric.get_or_insert_with(|| numeric_string(needle, text)) {
                     Some(phera_value::NumVal::Int(i)) => i == *right,
                     Some(phera_value::NumVal::Float(f)) => f == *right as f64,
                     None => false,
                 }
-        } else if strict {
-            matches!(
-                phera_value::strict_equals(needle, &candidate, &mut NoDiagnostics).ok()?,
+            }
+            (_, _, Some(text)) if strict => candidate.as_str_bytes() == Some(text),
+            _ if strict && matches!(needle, Value::Int(_)) => false,
+            _ if strict => matches!(
+                phera_value::strict_equals(needle, candidate, &mut NoDiagnostics).ok()?,
                 Value::Boolean(Flag::True)
-            )
-        } else {
-            if candidate.is_object()
-                || matches!((needle, &*candidate), (Value::Array(_), Value::Array(_)))
+            ),
+            _ if candidate.is_object()
+                || matches!((needle, candidate), (Value::Array(_), Value::Array(_))) =>
             {
                 return None;
             }
-            matches!(
-                phera_value::loose_equals(needle, &candidate, &mut NoDiagnostics).ok()?,
-                Value::Boolean(Flag::True)
-            )
+            _ => {
+                if let (Some(left), Some(right)) = (bytes, candidate.as_str_bytes()) {
+                    left == right
+                        || (maybe_numeric
+                            && right.first().is_some_and(|byte| *byte <= b'9')
+                            && phera_value::smart_strcmp(left, right) == 0)
+                } else {
+                    matches!(
+                        phera_value::loose_equals(needle, candidate, &mut NoDiagnostics).ok()?,
+                        Value::Boolean(Flag::True)
+                    )
+                }
+            }
         };
         if equal {
             return Some(Value::Bool(true));

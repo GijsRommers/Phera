@@ -7,11 +7,13 @@ use phera_extension_api::reflection::{
 };
 use phera_extension_api::{
     ArrayKey, ClassEntry, Context, LocalFuture, MethodEntry, NativeResult, Object, Param,
-    ParamType, PhpArray, Registry, Value,
+    ParamType, Registry, Value,
 };
 
 use crate::class::{NAME_PROPERTY, reflect_class, target_class};
-use crate::{UNCLONEABLE, allocate_reflector, bind, engine, exception, inspect, load, receiver};
+use crate::{
+    UNCLONEABLE, allocate_reflector, bind_value, engine, exception, inspect, load, receiver,
+};
 
 #[derive(Clone)]
 pub(crate) struct ReflectedParameter {
@@ -49,13 +51,12 @@ pub(crate) fn register(registry: &mut Registry) {
                         ]
                     },
                     construct,
-                ),
+                )
+                .with_quiet(construct_known),
                 MethodEntry::public("getName", &[], |_, o, _| {
-                    data(o, |p| Value::from(crate::frameless::parameter_name(p)))
+                    data(o, |p| p.name_value().clone())
                 })
-                .with_direct(|o, a| {
-                    direct(o, a, |p| Value::from(crate::frameless::parameter_name(p)))
-                }),
+                .with_direct(|o, a| direct(o, a, |p| p.name_value().clone())),
                 MethodEntry::public("getPosition", &[], |_, o, _| {
                     data(o, |p| Value::Int(p.position as i64))
                 })
@@ -165,7 +166,10 @@ pub(crate) fn register(registry: &mut Registry) {
                         })
                     },
                 )
-                .with_quiet(quiet_no_attributes),
+                .with_quiet(|env, this, _, arguments| {
+                    let parameter = crate::quiet_state::<ReflectedParameter>(this)?;
+                    crate::attribute::quiet_list(env, &parameter.info().ok()?.attributes, arguments)
+                }),
                 MethodEntry::public("__toString", &[], |_, o, _| {
                     data(o, |p| {
                         Value::from(crate::function::display::display_parameter(p))
@@ -260,7 +264,7 @@ pub(crate) fn quiet_all(
     ) {
         return None;
     }
-    let mut parameters = PhpArray::with_capacity(function.parameters.len());
+    let mut parameters = Vec::with_capacity(function.parameters.len());
     for (position, parameter) in function.parameters.iter().enumerate() {
         let reflected = crate::quiet_reflector(
             env,
@@ -271,9 +275,9 @@ pub(crate) fn quiet_all(
                 position,
             },
         )?;
-        parameters.push(reflected).ok()?;
+        parameters.push(Some(reflected));
     }
-    Some(Value::from(parameters))
+    Some(crate::reflector_list(parameters))
 }
 
 fn construct(
@@ -288,39 +292,77 @@ fn construct(
             engine(context)?.reflect_class(class).await?;
         }
         let function = engine(context)?.reflect_function(&target)?;
-        let position = match args.get(1) {
-            Some(Value::InternedStr(name)) => function
-                .parameters
-                .iter()
-                .position(|p| name.as_bytes() == p.name.as_bytes())
-                .ok_or_else(|| {
-                    exception("The parameter specified by its name could not be found")
-                })?,
-            Some(Value::String(name)) => function
-                .parameters
-                .iter()
-                .position(|p| name.as_bytes() == p.name.as_bytes())
-                .ok_or_else(|| {
-                    exception("The parameter specified by its name could not be found")
-                })?,
-            Some(Value::Int(position)) => usize::try_from(*position)
-                .ok()
-                .filter(|position| *position < function.parameters.len())
-                .ok_or_else(|| {
-                    exception("The parameter specified by its offset could not be found")
-                })?,
-            _ => {
-                return Err(exception(
-                    "The parameter specified by its offset could not be found",
-                ));
-            }
-        };
-        let state = ReflectedParameter { function, position };
-        let name = state.info()?.name.clone();
-        let object = receiver(this.as_ref())?;
-        crate::function::keep_closure(object, &state.function.target);
-        bind(object, Some(&name), state)
+        let position = select_parameter(&function, args.get(1))?;
+        bind_parameter(receiver(this.as_ref())?, function, position)
     })
+}
+
+/// Resolve only declarations already reflected in this request. A closure's
+/// __invoke signature belongs to the individual closure, never the class.
+fn construct_known(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Rc<Object>>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(target), Some(selector)] = args else {
+        return None;
+    };
+    let function = match target {
+        Value::Array(pair) => {
+            let receiver = pair.get_int(0)?;
+            let method = std::str::from_utf8(pair.get_int(1)?.as_str_bytes()?).ok()?;
+            crate::method::known_method(env, receiver, method)?
+        }
+        Value::Object(object) if object.class.name() != "Closure" => {
+            crate::method::known_method(env, target, "__invoke")?
+        }
+        Value::String(_) | Value::InternedStr(_) => env.function_info(target)?,
+        _ => return None,
+    };
+    let position = parameter_position(&function, selector)?;
+    let object = this?;
+    // Reinitialization may release a retained closure.
+    if object.native.try_borrow_mut().ok()?.is_some() {
+        return None;
+    }
+    bind_parameter(object, function, position).ok()
+}
+
+fn parameter_position(function: &FunctionInfo, selector: &Value) -> Option<usize> {
+    if let Value::Int(index) = selector {
+        return usize::try_from(*index)
+            .ok()
+            .filter(|&i| i < function.parameters.len());
+    }
+    let name = selector.as_str_bytes()?;
+    function
+        .parameters
+        .iter()
+        .position(|p| p.name.as_bytes() == name)
+}
+
+fn select_parameter(
+    function: &FunctionInfo,
+    selector: Option<&Value>,
+) -> Result<usize, phera_extension_api::NativeError> {
+    selector.and_then(|arg| parameter_position(function, arg)).ok_or_else(|| match selector {
+        Some(Value::Int(index)) if *index < 0 => phera_extension_api::NativeError::value_error(
+            "ReflectionParameter::__construct(): Argument #2 ($param) must be greater than or equal to 0",
+        ),
+        Some(Value::String(_) | Value::InternedStr(_)) => exception("The parameter specified by its name could not be found"),
+        _ => exception("The parameter specified by its offset could not be found"),
+    })
+}
+
+fn bind_parameter(object: &Object, function: Rc<FunctionInfo>, position: usize) -> NativeResult {
+    let name = function.parameters[position].name_value().clone();
+    crate::function::keep_closure(object, &function.target);
+    bind_value(
+        object,
+        Some(name),
+        ReflectedParameter { function, position },
+    )
 }
 
 fn function_target(value: &Value) -> Result<FunctionTarget, phera_extension_api::NativeError> {
@@ -405,27 +447,6 @@ fn literal_default(info: &ParameterInfo) -> Option<Value> {
         ParameterDefault::Literal(value) => Some(value.clone()),
         _ => None,
     }
-}
-
-/// `getAttributes()` of a parameter without attributes. An `IS_INSTANCEOF`
-/// filter looks its class up first, which must be loaded then.
-fn quiet_no_attributes(
-    env: &mut dyn phera_extension_api::MethodEnv,
-    this: Option<&Rc<Object>>,
-    _: &str,
-    arguments: &[Option<Value>],
-) -> Option<Value> {
-    if !parameter(this).ok()?.info().ok()?.attributes.is_empty() {
-        return None;
-    }
-    let accepted = crate::attribute::accepts_empty_filter(arguments)
-        || match arguments {
-            [Some(name), Some(Value::Int(crate::attribute::INSTANCEOF))] => {
-                env.class_info(name.as_str_bytes()?).is_some()
-            }
-            _ => false,
-        };
-    accepted.then(|| Value::from(phera_extension_api::PhpArray::new()))
 }
 
 fn default_is_float(ty: &str) -> bool {

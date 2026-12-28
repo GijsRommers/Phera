@@ -1,0 +1,12 @@
+{% inside frame %}
+{% block title %}New order{% end %}
+{% block body %}
+{% if $problems %}<ul class="wrong">{% each $problems as $field => $lines %}{% each $lines as $line %}<li data-field="{{ $field }}">{{ $line }}</li>{% end %}{% end %}</ul>{% end %}
+<form method="post" action="{{ $action }}">
+<input type="hidden" name="_mark" value="{{ $mark }}">
+<select name="customer">{% each $customers as $id => $name %}<option value="{{ $id }}"{% if ($old['customer'] ?? null) == $id %} selected{% end %}>{{ $name }}</option>{% end %}</select>
+{% each ['mail', 'day', 'note'] as $field %}
+<label>{{ $field | ucfirst }} <input name="{{ $field }}" value="{{ $old[$field] ?? '' }}"></label>
+{% end %}
+</form>
+{% end %}

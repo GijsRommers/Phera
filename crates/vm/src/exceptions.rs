@@ -194,7 +194,7 @@ impl Vm {
                 .with(|key| properties.slot_for(key, Some(5)))
                 .or_else(|| ERROR_TRACE.with(|key| properties.slot_for(key, Some(5))));
             if let (Some(slot), Some(deferred)) = (trace, deferred) {
-                properties.defer_slot(slot, Box::new(deferred))
+                properties.defer_slot(slot, deferred)
             } else {
                 false
             }

@@ -210,8 +210,8 @@ pub(super) fn apply_direct(
     }
     let (sift, removed) = change.begin(heap).ok()?;
     // Choose the comparison once, outside the sift loop.
-    let Ok(()) = if heap.string_weights != 0 {
-        sift_native(&mut heap.items, sift, |a, b| {
+    if heap.string_weights != 0 {
+        let Ok(()) = sift_native(&mut heap.items, sift, |a, b| {
             let (a, b) = if reverse { (b, a) } else { (a, b) };
             let order = match (a.as_str_bytes(), b.as_str_bytes()) {
                 (Some(a), Some(b)) => value::smart_strcmp(a, b),
@@ -219,21 +219,55 @@ pub(super) fn apply_direct(
                     .expect("integer and string comparisons are infallible"),
             };
             Ok::<_, Infallible>(order.cmp(&0))
-        })
-    } else if reverse {
-        sift_native(&mut heap.items, sift, |a, b| integer_compare(b, a))
+        });
     } else {
-        sift_native(&mut heap.items, sift, integer_compare)
-    };
+        sift_integers(&mut heap.items, sift, reverse);
+    }
     finish(heap, false);
     Some(removed)
 }
 
-fn integer_compare(left: &Value, right: &Value) -> Result<Ordering, Infallible> {
-    let (Value::Int(left), Value::Int(right)) = (left, right) else {
-        unreachable!("integer heap must contain only integer weights");
+/// The inserted entry (or former bottom) is the same at every level.
+/// Read its weight once. Complementing the signed key orders a min-heap
+/// without negating PHP_INT_MIN. No PHP callback can run in this path.
+fn sift_integers(items: &mut [Entry], sift: Sift, reverse: bool) {
+    let mask = if reverse { -1 } else { 0 };
+    let rank = |entry: &Entry| {
+        let Value::Int(number) = entry.weight() else {
+            unreachable!("integer heap must contain only integer weights");
+        };
+        *number ^ mask
     };
-    Ok(left.cmp(right))
+    match sift {
+        Sift::Up(mut slot) => {
+            let inserted = rank(&items[slot]);
+            while slot > 0 {
+                let parent = (slot - 1) / 2;
+                if rank(&items[parent]) >= inserted {
+                    break;
+                }
+                items.swap(parent, slot);
+                slot = parent;
+            }
+        }
+        Sift::ChooseChild(mut slot) if items.len() > 1 => {
+            let bottom = rank(&items[slot]);
+            while slot < items.len() / 2 {
+                let left = slot * 2 + 1;
+                let right = left + 1;
+                let left_rank = rank(&items[left]);
+                // A missing second child or a tie selects the left.
+                let right_rank = items.get(right).map_or(i64::MIN, rank);
+                if bottom >= left_rank.max(right_rank) {
+                    break;
+                }
+                let child = left + usize::from(right_rank > left_rank);
+                items.swap(slot, child);
+                slot = child;
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) async fn apply_user(

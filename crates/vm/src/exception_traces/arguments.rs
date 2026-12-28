@@ -26,6 +26,14 @@ impl Vm {
         frame: FrameView<'_>,
         sensitive: bool,
     ) -> TraceArguments {
+        frame.snapshot_arguments(sensitive)
+    }
+}
+
+impl FrameView<'_> {
+    /// Snapshot from the live register window, including in the interpreter loop.
+    pub(super) fn snapshot_arguments(self, sensitive: bool) -> TraceArguments {
+        let frame = self;
         if !sensitive
             && !frame.frame.has_extras()
             && !frame.frame.keeps_arguments()
@@ -36,7 +44,7 @@ impl Vm {
             let count = frame
                 .supplied_arguments()
                 .min(frame.function().parameters.len());
-            let slots = self.registers.values(frame.base(), count);
+            let slots = frame.registers.values(frame.base(), count);
             let capture = |slot: &Option<Value>| {
                 let value = match slot {
                     None => Value::Null,
@@ -58,11 +66,11 @@ impl Vm {
                 frame.supplied_arguments()
             };
         snapshot_arguments(
-            &self.code,
+            frame.code,
             frame.frame.function,
             parameter_count,
-            &self.registers.values(frame.base(), frame.count()),
-            &self
+            &frame.registers.values(frame.base(), frame.count()),
+            &frame
                 .registers
                 .values(frame.base() + frame.count(), frame.surplus()),
             frame.collected().map(|collected| &**collected),

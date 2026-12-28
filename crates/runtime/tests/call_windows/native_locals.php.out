@@ -1,0 +1,33 @@
+false 3
+Clock 0
+2026-03-29T03:15:00+02:00 7200 overridden
+converted
+converted
+released
+2026-03-29 7200 overridden
+03:15 CEST
+1999-02-01T00:00:00+01:00
+DateTimeImmutable::format(): Argument #1 ($format) must be of type string, array given
+DateTimeImmutable::createFromFormat(): Argument #2 ($datetime) must not contain any null bytes
+false 3
+Watch 0
+2026-03-29T03:15:00+02:00 7200 overridden
+converted
+converted
+released
+2026-03-29 7200 overridden
+03:15 CEST
+1999-02-01T00:00:00+01:00
+DateTimeImmutable::format(): Argument #1 ($format) must be of type string, array given
+DateTimeImmutable::createFromFormat(): Argument #2 ($datetime) must not contain any null bytes
+false 3
+Clock 0
+2026-03-29T03:15:00+02:00 7200 overridden
+converted
+converted
+released
+2026-03-29 7200 overridden
+03:15 CEST
+1999-02-01T00:00:00+01:00
+DateTimeImmutable::format(): Argument #1 ($format) must be of type string, array given
+DateTimeImmutable::createFromFormat(): Argument #2 ($datetime) must not contain any null bytes
