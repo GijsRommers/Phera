@@ -2133,6 +2133,10 @@ impl<'a> Machine<'a> {
         };
         let mut ip = position.ip;
         let slots = &mut self.registers.tail_mut(position.frame.base());
+        if state.next == 1 && !self.count_instructions && self.natives.lean {
+            let budget = YIELD_AFTER_STEPS.saturating_sub(self.work);
+            self.work += state.skip_key_misses(self.code, position, slots, (key, value), budget);
+        }
         // Once an ordinary step has run, the loop cannot enter the bulk
         // operation. Only a bulk yield can resume one partway through.
         if !GUARDED
