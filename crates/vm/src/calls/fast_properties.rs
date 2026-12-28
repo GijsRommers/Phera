@@ -42,7 +42,8 @@ use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
 use crate::function_facts::FunctionFacts;
 use crate::magic_properties::PropertyHook;
-use crate::unit_caches::{PropSite, SiteRecord};
+use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
+use crate::unit_caches::{PropSite, PropSiteCell, SiteRecord};
 
 /// Maximum path depth walked directly in the loop.
 const MAX_CHAIN_STEPS: usize = 6;
@@ -95,6 +96,18 @@ fn inc_dec_through_site(object: &Rc<Object>, mode: IncDec, site: PropSite) -> Op
     };
     let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
     object.inc_dec_slot_int_fast(site.slot as usize, delta, post)
+}
+
+/// The integer after `mode`'s step from `old`, and the one that the program
+/// gets; `None` when it would no longer be an integer.
+#[inline(always)]
+pub(crate) fn stepped(old: i64, mode: IncDec) -> Option<(i64, i64)> {
+    let new = match mode {
+        IncDec::PreIncrement | IncDec::PostIncrement => old.checked_add(1)?,
+        IncDec::PreDecrement | IncDec::PostDecrement => old.checked_sub(1)?,
+    };
+    let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
+    Some((new, if post { old } else { new }))
 }
 
 /// Writes `value` to the property that `site`, a writable one of `object`'s
@@ -768,13 +781,29 @@ impl Machine<'_> {
         let function = position.frame.function;
         let destination = position.frame.base() + dst.index();
         let scope = self.fast_frame_scope(position.frame);
-        let last = self.prop_sites_of(function).get(path.index());
-        if let Some(last) = last.map(std::cell::Cell::get)
+        let cell = self.prop_sites_of(function).get(path.index());
+        if let Some(cell) = cell
+            && let last = cell.get()
             && !last.is_magic()
             && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
             && !(self.classes.has_lazy_objects && object.lazy().is_some())
         {
-            let class = SiteRecord::address(&object.class);
+            let undeclared = (scope, PropSite::READS);
+            if let Some(property) =
+                self.undeclared_at_site(function, path, cell, object, undeclared)
+            {
+                let value = match property.read(object, |value| value.map(duplicate)) {
+                    Some(None) if mode != FetchMode::Read => Some(Value::Null),
+                    found => found.flatten(),
+                };
+                if let Some(value) = value {
+                    let slots = &mut self.registers.tail_mut(destination);
+                    if store::<GUARDED, _>(slots, Reg(0), value) != ScalarStep::Fallback {
+                        return Step::Done(position.ip);
+                    }
+                }
+                return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+            }
             // Only `$this` is before the registers.
             let is_this = receiver < position.frame.base();
             let known = last.holds_for(object, is_this)
@@ -784,18 +813,11 @@ impl Machine<'_> {
                 true => Some(last),
                 false => self.other_class_site(position, path, object, (last, scope)),
             };
-            if let Some(site) = site {
-                if site.scope_flags & PropSite::PROP_READABLE != 0 {
-                    let read = object.read_slot_fast(site.slot as usize);
-                    if self.store_slot::<GUARDED>(destination, read, site, mode) {
-                        return Step::Done(position.ip);
-                    }
-                }
-            } else if last.is_undeclared(class, scope, PropSite::READS)
-                && let Some(value) = self.read_undeclared(function, path, object, mode)
+            if let Some(site) = site
+                && site.scope_flags & PropSite::PROP_READABLE != 0
             {
-                let slots = &mut self.registers.tail_mut(destination);
-                if store::<GUARDED, _>(slots, Reg(0), value) != ScalarStep::Fallback {
+                let read = object.read_slot_fast(site.slot as usize);
+                if self.store_slot::<GUARDED>(destination, read, site, mode) {
                     return Step::Done(position.ip);
                 }
             }
@@ -961,12 +983,22 @@ impl Machine<'_> {
         let function = position.frame.function;
         let base = position.frame.base();
         let scope = self.fast_frame_scope(position.frame);
-        let last = self.prop_sites_of(function).get(path.index());
-        if let Some(last) = last.map(std::cell::Cell::get)
+        let cell = self.prop_sites_of(function).get(path.index());
+        if let Some(cell) = cell
+            && let last = cell.get()
             && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
             && !(self.classes.has_lazy_objects && object.lazy().is_some())
         {
-            if let Some(site) =
+            let undeclared = (scope, PropSite::WRITES);
+            if let Some(property) =
+                self.undeclared_at_site(function, path, cell, object, undeclared)
+            {
+                if let Some(value) = self.registers.value_at(base + src.index())
+                    && property.write::<false>(object, duplicate(&value.deref()))
+                {
+                    return Step::Done(position.ip);
+                }
+            } else if let Some(site) =
                 self.site_to_write(position, path, object, (last, scope), receiver < base)
             {
                 let operand = self.registers.slot_at(base + src.index());
@@ -975,14 +1007,6 @@ impl Machine<'_> {
                 {
                     return Step::Done(position.ip);
                 }
-            } else if last.is_undeclared(
-                SiteRecord::address(&object.class),
-                scope,
-                PropSite::WRITES,
-            ) && let Some(value) = self.registers.value_at(base + src.index())
-                && self.write_undeclared(function, path, object, &value.deref())
-            {
-                return Step::Done(position.ip);
             }
         }
         self.assign_prop_at_site::<GUARDED>(position, path, (receiver, src))
@@ -1075,15 +1099,19 @@ impl Machine<'_> {
     ) -> Step {
         let base = position.frame.base();
         let scope = self.fast_frame_scope(position.frame);
-        let last = self
-            .prop_sites_of(position.frame.function)
-            .get(path.index());
-        if let Some(last) = last.map(std::cell::Cell::get)
+        let function = position.frame.function;
+        let cell = self.prop_sites_of(function).get(path.index());
+        if let Some(cell) = cell
             && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
             && !(self.classes.has_lazy_objects && object.lazy().is_some())
-            && let Some(site) =
-                self.site_to_write(position, path, object, (last, scope), receiver < base)
-            && let Some(result) = inc_dec_through_site(object, mode, site)
+            && let undeclared = (scope, PropSite::READS | PropSite::WRITES)
+            && let Some(result) =
+                match self.undeclared_at_site(function, path, cell, object, undeclared) {
+                    Some(property) => property.change_integer(object, |old| stepped(old, mode)),
+                    None => self
+                        .site_to_write(position, path, object, (cell.get(), scope), receiver < base)
+                        .and_then(|site| inc_dec_through_site(object, mode, site)),
+                }
         {
             let slots = &mut self.registers.tail_mut(base);
             if store_integer::<GUARDED, _>(slots, dst, result) != ScalarStep::Fallback {
@@ -1210,19 +1238,15 @@ impl Machine<'_> {
             return None;
         }
         let Some((table, packed)) = self.resolve_prop_in(function, object, *name, scope) else {
-            if rest.is_empty()
-                && let Some(accesses) = self.undeclared_accesses(function, object, *name, scope)
-            {
-                let class = SiteRecord::address(&object.class);
-                let last = cell.get();
-                // The magic method that this access calls stays known.
-                if !(last.is_magic()
-                    && last.class == class
-                    && last.scope_flags & PropSite::SCOPE_MASK == scope_bits)
-                {
-                    cell.set(PropSite::undeclared(class, scope_bits, accesses));
-                    cache.note_classes(self.classes, crate::unit_caches::classes_of(object, scope));
-                }
+            if rest.is_empty() && !(self.classes.has_lazy_objects && object.lazy().is_some()) {
+                fill_undeclared(
+                    (self.code, self.classes),
+                    function,
+                    object,
+                    *name,
+                    scope,
+                    cell,
+                );
             }
             return None;
         };
@@ -1257,102 +1281,25 @@ impl Machine<'_> {
         Some(site)
     }
 
-    /// Whether property `name` of `function`'s file, which `object`'s class
-    /// does not declare for `scope`, can be read and written without a magic
-    /// method, a native handler or a message, as a site records it.
-    #[cold]
-    #[inline(never)]
-    fn undeclared_accesses(
-        &self,
-        function: FunctionIndex,
-        object: &Object,
-        name: NameId,
-        scope: Option<ClassIndex>,
-    ) -> Option<u16> {
-        if self.classes.has_lazy_objects && object.lazy().is_some() {
-            return None;
-        }
-        let class = object.class.as_any().downcast_ref::<Class>()?;
-        let table = class.property_table();
-        // Declared, but not visible here.
-        if table
-            .resolve(self.code.unit_prop_key(function, name), scope)
-            .is_some()
-        {
-            return None;
-        }
-        let text = self.code.unit(function).names.get(name.index())?;
-        if text.starts_with('\0') {
-            return None;
-        }
-        let reads = u16::from(table.allows_dynamic_read()) * PropSite::READS;
-        let writes = u16::from(table.allows_dynamic_write()) * PropSite::WRITES;
-        (reads | writes != 0).then_some(reads | writes)
-    }
-
-    /// The key of the property that is the whole of path `path`.
+    /// The undeclared property that is the whole of path `path`, when the
+    /// path's site, `cell`, says that `scope` can reach it with `accesses`
+    /// ([`PropSite::READS`], [`PropSite::WRITES`]) in objects of this class.
     #[inline(always)]
-    fn property_key(&self, function: FunctionIndex, path: PathId) -> Option<&ArrayKey> {
-        let (body, cache, _) = self.code.function_parts(function);
-        let [PathStep::Property(name)] = body.paths.get(path.index())?.steps.as_slice() else {
+    fn undeclared_at_site<'s>(
+        &'s self,
+        function: FunctionIndex,
+        path: PathId,
+        cell: &'s PropSiteCell,
+        object: &Object,
+        (scope, accesses): (u32, u16),
+    ) -> Option<Undeclared<'s>> {
+        let site = cell.get();
+        if !site.is_undeclared(SiteRecord::address(&object.class), scope, accesses) {
             return None;
-        };
-        Some(&cache.names.get(name.index())?.key)
-    }
-
-    /// Reads the undeclared property of a site ([`PropSite::undeclared`]).
-    /// `None` for a reference, and for a missing one in a plain read.
-    #[inline(never)]
-    fn read_undeclared(
-        &self,
-        function: FunctionIndex,
-        path: PathId,
-        object: &Object,
-        mode: FetchMode,
-    ) -> Option<Value> {
-        let key = self.property_key(function, path)?;
-        let found = object.with_properties(|properties| {
-            properties
-                .others()
-                .and_then(|others| others.get(key))
-                .map(duplicate)
-        })?;
-        match found {
-            Some(Value::Reference(_)) => None,
-            None if mode != FetchMode::Read => Some(Value::Null),
-            found => found,
         }
-    }
-
-    /// Writes the undeclared property of a site, or answers `false` with
-    /// nothing changed when it holds a reference.
-    #[inline(never)]
-    fn write_undeclared(
-        &self,
-        function: FunctionIndex,
-        path: PathId,
-        object: &Object,
-        value: &Value,
-    ) -> bool {
-        let Some(key) = self.property_key(function, path) else {
-            return false;
-        };
-        let mut value = Some(duplicate(value));
-        // What the property held goes once the object is no longer lent.
-        let old = object.update(|properties| {
-            match properties
-                .others_mut()
-                .and_then(|others| others.get_mut(key))
-            {
-                Some(Value::Reference(_)) => None,
-                Some(place) => Some(std::mem::replace(place, value.take()?)),
-                None => {
-                    properties.insert(key.clone(), value.take()?);
-                    Some(Value::Null)
-                }
-            }
-        });
-        matches!(old, Some(Some(_)))
+        let (body, cache, _) = self.code.function_parts(function);
+        let name = named_last(&body.paths.get(path.index())?.steps)?;
+        Undeclared::new(cache, name, cell, site)
     }
 
     /// `Fetch` of an element of a declared array property, in any mode:
@@ -1574,7 +1521,7 @@ impl Machine<'_> {
     pub(super) fn writable_site(
         &self,
         position: Position,
-        (path, cell): (PathId, &std::cell::Cell<PropSite>),
+        (path, cell): (PathId, &PropSiteCell),
         body: &phera_bytecode::Path,
     ) -> Option<(&Rc<Object>, PropSite)> {
         let object = self.property_object(position, body.base)?;

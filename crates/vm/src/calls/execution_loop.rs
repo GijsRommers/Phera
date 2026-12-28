@@ -17,8 +17,6 @@
 mod debug_step;
 mod range;
 
-use std::cell::Cell;
-
 use phera_bytecode::{BinaryOp, Instruction, Reg, RegisterSet, Target};
 use phera_extension_api::NativeError;
 use phera_value::Value;
@@ -37,7 +35,7 @@ use crate::fast::{
 };
 use crate::function_facts::FastState;
 use crate::object_iteration::property_step;
-use crate::unit_caches::PropSite;
+use crate::unit_caches::PropSiteCell;
 
 /// How many loop rounds or calls a script may run before it lets other tasks
 /// on the same thread have a turn.
@@ -205,7 +203,7 @@ pub(crate) struct Machine<'a> {
     /// until a property op runs: a loop is entered for every slow
     /// instruction (each step of a generator, for one), and an empty table
     /// costs one store there.
-    pub(super) prop_sites: Option<(FunctionIndex, &'a [Cell<PropSite>])>,
+    pub(super) prop_sites: Option<(FunctionIndex, &'a [PropSiteCell])>,
     /// What decides whether `echo` in Tier 2 may collect its output; `None`
     /// under the debugger, which sees every write.
     pub(crate) echo: Option<crate::output::EchoGate<'a>>,
@@ -222,7 +220,7 @@ pub(crate) struct Machine<'a> {
 impl<'a> Machine<'a> {
     /// The property sites of `function` (see [`Machine::prop_sites`]).
     #[inline(always)]
-    pub(super) fn prop_sites_of(&mut self, function: FunctionIndex) -> &'a [Cell<PropSite>] {
+    pub(super) fn prop_sites_of(&mut self, function: FunctionIndex) -> &'a [PropSiteCell] {
         match self.prop_sites {
             Some((cached, sites)) if cached == function => sites,
             _ => {

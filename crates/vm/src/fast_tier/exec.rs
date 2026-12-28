@@ -4250,31 +4250,26 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         if classes.has_lazy_objects && object.lazy().is_some() {
                             break 'frame_loop;
                         }
-                        let path_idx = op.imm as usize;
-                        let Some(site_cell) = tables.prop_sites.get(path_idx) else {
+                        let Some(site_cell) = tables.prop_sites.get(op.imm as usize) else {
                             break 'frame_loop;
                         };
                         let expected = tables.scope_bits | PropSite::PROP_READABLE;
-                        let addr = SiteRecord::address(&object.class);
-                        let mut cached = site_cell.get();
-                        if cached.class != addr
+                        let cached = site_cell.get();
+                        if cached.class != SiteRecord::address(&object.class)
                             || (cached.scope_flags
                                 & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE))
                                 != expected
                         {
-                            let Some(filled) = oop::fill_prop_site_fast(
+                            if !oop::fetch_prop_past_site(
                                 prop_scope!(tables),
-                                path_idx,
-                                object,
-                                site_cell,
-                                false,
-                            ) else {
-                                break 'frame_loop;
-                            };
-                            if (filled.scope_flags & PropSite::PROP_READABLE) == 0 {
+                                &mut window!(),
+                                obj_heap_idx,
+                                *op,
+                            ) {
                                 break 'frame_loop;
                             }
-                            cached = filled;
+                            ip += 1;
+                            continue;
                         }
                         let (rt, rb) = object.read_slot_copy_fast(cached.slot as usize);
                         (rt, rb, cached)
@@ -4371,25 +4366,22 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         break 'frame_loop;
                     };
                     let expected = tables.scope_bits | PropSite::PROP_WRITABLE;
-                    let addr = SiteRecord::address(&object.class);
-                    let mut cached = site_cell.get();
-                    if cached.class != addr
+                    let cached = site_cell.get();
+                    if cached.class != SiteRecord::address(&object.class)
                         || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE))
                             != expected
                     {
-                        let Some(filled) = oop::fill_prop_site_fast(
+                        if !oop::assign_prop_past_site::<DUE>(
                             prop_scope!(tables),
-                            path_idx,
                             object,
-                            site_cell,
-                            false,
-                        ) else {
-                            break 'frame_loop;
-                        };
-                        if (filled.scope_flags & PropSite::PROP_WRITABLE) == 0 {
+                            path_idx,
+                            (st, v[src]),
+                            heap,
+                        ) {
                             break 'frame_loop;
                         }
-                        cached = filled;
+                        ip += 1;
+                        continue;
                     }
                     let fill_missing = (cached.scope_flags & PropSite::PROP_FILLS_MISSING) != 0;
                     let ok = if st == TAG_INT {
@@ -4480,31 +4472,26 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         if classes.has_lazy_objects && object.lazy().is_some() {
                             break 'frame_loop;
                         }
-                        let path_idx = op.imm as usize;
-                        let Some(site_cell) = tables.prop_sites.get(path_idx) else {
+                        let Some(site_cell) = tables.prop_sites.get(op.imm as usize) else {
                             break 'frame_loop;
                         };
                         let expected = tables.scope_bits | PropSite::PROP_WRITABLE;
-                        let addr = SiteRecord::address(&object.class);
-                        let mut cached = site_cell.get();
-                        if cached.class != addr
+                        let cached = site_cell.get();
+                        if cached.class != SiteRecord::address(&object.class)
                             || (cached.scope_flags
                                 & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE))
                                 != expected
                         {
-                            let Some(filled) = oop::fill_prop_site_fast(
+                            if !oop::inc_dec_prop_past_site(
                                 prop_scope!(tables),
-                                path_idx,
-                                object,
-                                site_cell,
-                                false,
-                            ) else {
-                                break 'frame_loop;
-                            };
-                            if (filled.scope_flags & PropSite::PROP_WRITABLE) == 0 {
+                                &mut window!(),
+                                obj_heap_idx,
+                                *op,
+                            ) {
                                 break 'frame_loop;
                             }
-                            cached = filled;
+                            ip += 1;
+                            continue;
                         }
                         if (cached.scope_flags
                             & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT))
