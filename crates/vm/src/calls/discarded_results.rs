@@ -11,39 +11,38 @@
 //! function's variables are released. A returned variable (`return
 //! $local;`) is instead freed with the other variables, in their order.
 //!
-//! Phera's compiler stores every result and clears it right after the call
-//! when it is unused. So a return looks at the caller's next instructions:
-//! if they are clears that include the result's register, the result is
-//! unused, and a temporary result is dropped before the frame's variables.
+//! The compiler marks such a call as [`CallResult::Discarded`], and a return
+//! looks at the call it returns to. PHP does store the result of
+//! `(void) f();`, and of a call inside a `match` or a `?:` whose value nobody
+//! uses. It is freed once the function has been left, as any other
+//! temporary. So a cleared register says too little.
+//!
 //! Only a value that can free an object is worth the look. It need not be
 //! the last handle on it: the frame can hold the others (`$b = $a; return
 //! $a;`), and they go in the same return, before `$this`.
 
-use phera_bytecode::{Instruction, Reg};
+use phera_bytecode::{CallResult, Instruction};
 use phera_value::Value;
 
-/// Whether the caller's instructions from `ip` on clear `destination`
-/// before doing anything else. Nearly every caller goes on with something
-/// else than a clear, which one look tells.
+/// Whether the call that `caller` made before `ip`, where it goes on, is a
+/// statement of its own. An `include` has no mark and counts as used.
 #[inline(always)]
-pub(crate) fn result_discarded(caller: &[Instruction], ip: usize, destination: Reg) -> bool {
+pub(crate) fn result_discarded(caller: &[Instruction], ip: usize) -> bool {
     matches!(
-        caller.get(ip),
-        Some(Instruction::Clear { .. } | Instruction::ClearSet { .. })
-    ) && clears(caller, ip, destination)
-}
-
-#[inline(never)]
-fn clears(caller: &[Instruction], ip: usize, destination: Reg) -> bool {
-    caller
-        .iter()
-        .skip(ip)
-        .map_while(|instruction| match instruction {
-            Instruction::Clear { reg } => Some(*reg == destination),
-            Instruction::ClearSet { registers } => Some(registers.contains(destination)),
-            _ => None,
-        })
-        .any(|cleared| cleared)
+        caller.get(ip.wrapping_sub(1)),
+        Some(
+            Instruction::Call {
+                result: CallResult::Discarded,
+                ..
+            } | Instruction::CallDirect {
+                result: CallResult::Discarded,
+                ..
+            } | Instruction::CallMethod {
+                result: CallResult::Discarded,
+                ..
+            }
+        )
+    )
 }
 
 /// Whether an object could be freed (and so run a destructor) when `value`

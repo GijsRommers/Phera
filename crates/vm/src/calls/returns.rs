@@ -4,6 +4,7 @@ use phera_bytecode::Reg;
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::Value;
 
+use crate::calls::discarded_results::{frees_on_drop, result_discarded};
 use crate::calls::frame_extras::IssetEntry;
 use crate::calls::native_loop_steps::LoopTurn;
 use crate::{Vm, destructors::is_thrown, dispatch::DispatchResult};
@@ -28,21 +29,39 @@ impl Vm {
     #[inline]
     pub(crate) fn return_value(
         &mut self,
-        mut value: Value,
+        value: Value,
         stop: usize,
     ) -> Result<Option<Value>, NativeError> {
+        let value = self.fit_return_value(value)?;
+        self.finish_return_value(value, stop)
+    }
+
+    #[inline]
+    fn fit_return_value(&mut self, value: Value) -> NativeResult {
         if let Some(frame) = self.call_stack.current()
             && let Some(mask) = self.code.facts(frame.function).return_mask
             && !crate::calls::fast_calls::return_fits(mask, &value)
         {
-            value = self.check_return_value(value)?;
+            return self.check_return_value(value);
         }
-        self.finish_return_value(value, stop)
+        Ok(value)
+    }
+
+    /// Whether PHP code may have to run before the function is left: for the
+    /// check of its result, or as the destructor of a result nobody uses.
+    pub(crate) fn return_needs_code(&self, value: &Value) -> bool {
+        self.check_needs_code(value)
+            || (self.object_ids.has_due()
+                && frees_on_drop(value)
+                && self
+                    .call_stack
+                    .current()
+                    .is_some_and(|frame| self.drops_result(frame, 0)))
     }
 
     /// Whether the check of a result has to run PHP code first: the
     /// `__toString()` of an object, or the autoloader for a callable's class.
-    pub(crate) fn return_needs_code(&self, value: &Value) -> bool {
+    fn check_needs_code(&self, value: &Value) -> bool {
         self.current().is_some_and(|frame| {
             let function = frame.function();
             function
@@ -58,7 +77,7 @@ impl Vm {
     /// Runs that code. An exception it throws becomes the previous one of the
     /// error for the value, which PHP refuses as it is.
     pub(crate) async fn prepare_return(&mut self, value: Value) -> NativeResult {
-        if !self.return_needs_code(&value) {
+        if !self.check_needs_code(&value) {
             return Ok(value);
         }
         let result = if value.is_object() {
@@ -400,10 +419,8 @@ impl Vm {
     /// frees before the function's variables (`calls::discarded_results`).
     #[cold]
     fn drops_result(&self, frame: &crate::calls::frame::Frame, stop: usize) -> bool {
-        let Some(destination) = frame.destination() else {
-            return false;
-        };
-        !frame.returns_to_native_loop()
+        frame.destination().is_some()
+            && !frame.returns_to_native_loop()
             && frame.kind() != crate::calls::prepared_call::CallKind::Constructor
             // The result of a magic method goes last.
             && !(frame.has_extras()
@@ -413,13 +430,69 @@ impl Vm {
                     .holds_magic_entry())
             && self.call_stack.depth() > stop + 1
             && self.call_stack.caller().is_some_and(|caller| {
-                crate::calls::discarded_results::result_discarded(
-                    self.code.instructions(caller.function),
-                    caller.ip(),
-                    destination,
-                )
+                result_discarded(self.code.instructions(caller.function), caller.ip())
             })
     }
+    /// Whether `source` is a temporary of the current function and its value
+    /// the unused result of a call, or what a constructor returns, while a
+    /// destructor can become due.
+    fn drops_temporary(&self, source: Reg, stop: usize) -> bool {
+        (self.object_ids.has_due() || self.destructors_due())
+            && self.call_stack.current().is_some_and(|frame| {
+                source.index() >= self.code.function(frame.function).locals.len()
+                    && (self.drops_result(frame, stop)
+                        || (frame.kind() == crate::calls::prepared_call::CallKind::Constructor
+                            && frame.destination().is_some()
+                            && !frame.returns_to_native_loop()
+                            && self.call_stack.depth() > stop + 1))
+            })
+    }
+
+    /// Whether nothing is in register `source` of the current function.
+    fn is_register_empty(&self, source: Reg) -> bool {
+        self.call_stack.current().is_some_and(|frame| {
+            self.registers
+                .value_at(frame.base() + source.index())
+                .is_none()
+        })
+    }
+
+    /// Leaves the current function, whose checked result is a temporary that
+    /// nobody uses. PHP frees such a result with the function still
+    /// running, so it is in the backtrace of a destructor. But its handlers
+    /// are done: what the destructor throws goes to the caller, after the
+    /// function's variables are released.
+    async fn leave_unused(&mut self, stop: usize) -> Result<DispatchResult, NativeError> {
+        if let Some(frame) = self.call_stack.current().copied() {
+            if self.call_stack.current_iterates() {
+                // What a `foreach` iterates over goes before the result.
+                self.call_stack.current_iterators_mut().clear();
+                self.call_stack.settle_iterators();
+            }
+            // Also the copy of the result that was kept for a `finally`.
+            self.release_temporaries(&frame);
+        }
+        let mut thrown = None;
+        if self.destructors_due()
+            && let Err(error) = self.run_destructors().await
+        {
+            let error = self.materialize_error(error);
+            if !is_thrown(&error) {
+                return Err(error);
+            }
+            thrown = Some(error);
+        }
+        let left = self.finish_return_value(Value::Null, stop);
+        let Some(thrown) = thrown else {
+            return left.map(DispatchResult::from_return);
+        };
+        left?;
+        Err(match self.run_destructors().await {
+            Ok(()) => thrown,
+            Err(later) => self.chain_exceptions(thrown, later),
+        })
+    }
+
     /// Only these cold returns allocate an erased future; ordinary PHP returns stay synchronous.
     pub(crate) fn dispatched_return(
         &mut self,
@@ -433,6 +506,12 @@ impl Vm {
                 | DispatchedReturn::Checked(source)
                 | DispatchedReturn::Generator(source) => source,
             };
+            let unused = !matches!(kind, DispatchedReturn::Generator(_))
+                && self.drops_temporary(source, stop);
+            if unused && self.is_register_empty(source) {
+                // The interpreter loop has checked and dropped it.
+                return self.leave_unused(stop).await;
+            }
             let value = if matches!(
                 kind,
                 DispatchedReturn::Value(_) | DispatchedReturn::Generator(_)
@@ -477,6 +556,14 @@ impl Vm {
             if matches!(kind, DispatchedReturn::Generator(_)) {
                 self.finish_generator(value, stop)
                     .map(DispatchResult::from_return)
+            } else if unused {
+                if !matches!(kind, DispatchedReturn::Checked(_)) {
+                    let value = self.prepare_return(value).await?;
+                    drop(self.fit_return_value(value)?);
+                } else {
+                    drop(value);
+                }
+                self.leave_unused(stop).await
             } else if matches!(kind, DispatchedReturn::Checked(_)) {
                 self.finish_return_value(value, stop)
                     .map(DispatchResult::from_return)

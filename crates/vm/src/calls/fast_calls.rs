@@ -241,11 +241,7 @@ impl Machine<'_> {
             && let Some(register) = source
             && let Some(value) = self.registers.value_at(frame.base() + register.index())
             && frees_on_drop(value)
-            && result_discarded(
-                self.code.instructions(caller.function),
-                ip,
-                frame.result_register(),
-            )
+            && result_discarded(self.code.instructions(caller.function), ip)
         {
             return self.drop_result(frame, register, accepts).then_some(ip);
         }
@@ -263,7 +259,9 @@ impl Machine<'_> {
     /// The part of [`Self::hand_back`] for a call used as a statement, such
     /// as `$query->where($x);` of a method that returns `$this`: the caller
     /// gets nothing. False, with nothing changed, for a result that
-    /// `accepts` refuses, a reference or an undefined variable.
+    /// `accepts` refuses, a reference or an undefined variable; and false
+    /// with an empty register for a result whose destructor is due, which
+    /// runs before the function is left (`Vm::leave_unused`).
     #[inline(never)]
     fn drop_result(&mut self, frame: &Frame, source: Reg, accepts: TypeMask) -> bool {
         let base = frame.base();
@@ -274,6 +272,9 @@ impl Machine<'_> {
             return false;
         }
         self.drop_temporary(frame, source);
+        if self.ids.has_doomed() {
+            return false;
+        }
         self.stack.pop_bare();
         self.registers.release_frame(self.ids, frame.start(), base);
         true
@@ -285,6 +286,17 @@ impl Machine<'_> {
     fn drop_temporary(&mut self, frame: &Frame, source: Reg) {
         if source.index() >= self.code.function(frame.function).locals.len() {
             drop(self.registers.take_defined(frame.base() + source.index()));
+        }
+    }
+
+    /// [`Self::drop_temporary`] for a return that can have come through a
+    /// `finally`, for which another temporary keeps the result.
+    fn drop_temporaries(&mut self, frame: &Frame, source: Reg) {
+        let function = self.code.function(frame.function);
+        let (first, end) = (function.locals.len(), function.registers as usize);
+        if source.index() >= first {
+            self.registers
+                .clear_arguments(frame.base() + first, end - first);
         }
     }
 
@@ -451,17 +463,26 @@ impl Machine<'_> {
             && let Some(source) = source
             && let Some(value) = self.registers.value_at(frame.base() + source.index())
             && (frame.has_extras() || frees_on_drop(value))
-            && result_discarded(
-                self.code.instructions(caller.function),
-                caller.ip(),
-                destination,
-            )
+            && result_discarded(self.code.instructions(caller.function), caller.ip())
         {
-            self.drop_temporary(&frame, source);
+            self.drop_temporaries(&frame, source);
+            if self.ids.has_doomed() {
+                return Step::Slow;
+            }
             self.keep_collected(frame);
             self.stack.pop_for_return();
             self.registers.release_frame(self.ids, start, frame.base());
             return Step::Switched(caller.ip());
+        }
+        // `return f();` in a constructor.
+        if GUARDED
+            && kind == CallKind::Constructor
+            && let Some(source) = source
+        {
+            self.drop_temporaries(&frame, source);
+            if self.ids.has_doomed() {
+                return Step::Slow;
+            }
         }
         let value = match (returns_this, source) {
             (true, _) => self.registers.take(frame.base() - 1),
