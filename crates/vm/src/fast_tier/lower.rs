@@ -17,6 +17,7 @@ use smallvec::SmallVec;
 
 use crate::calls::execution_loop::match_keyed_add_loop_fn;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
+use crate::fast_tier::borrowed;
 use crate::fast_tier::foreach;
 use crate::fast_tier::inline;
 use crate::fast_tier::named_calls::{self, BoundNames, NamedCall};
@@ -1968,6 +1969,13 @@ fn lower_body(
             && facts.takes_values_only(),
     );
 
+    let kept_params = borrowed::kept_parameters(
+        &ops,
+        &static_calls,
+        &argument_registers,
+        facts.parameters as usize,
+    );
+
     let enterable = facts.shape == FunctionShape::Plain
         && facts.takes_values_only()
         && facts.parameters as usize <= MAX_FAST_REGS;
@@ -1988,6 +1996,7 @@ fn lower_body(
             loops: (foreach_registers / foreach::REGISTERS) as u8,
             local_count,
             typed_params: facts.typed_parameters(),
+            kept_params,
             param_masks: code.cold_facts(self_idx).parameter_masks.clone(),
             return_mask: facts.return_mask,
             accepts: accepted_tags(facts, &code.cold_facts(self_idx).parameter_masks),

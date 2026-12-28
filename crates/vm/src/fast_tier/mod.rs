@@ -8,6 +8,7 @@
 //! tagless stack-array [`scalar_loop::ScalarLoop`] kernels, and pure-integer
 //! self-recursive functions into raw-`i64` [`int_rec::IntRecFunc`] kernels.
 
+mod borrowed;
 pub(crate) mod dynamic_calls;
 pub(crate) mod exec;
 pub(crate) mod foreach;
@@ -310,6 +311,9 @@ pub(crate) struct FastFunction {
     pub(crate) loops: u8,
     pub(crate) local_count: u8,
     pub(crate) typed_params: u64,
+    /// One bit per parameter, of the first eight, that keeps its argument for
+    /// as long as the function runs: the call can lend it (`borrowed.rs`).
+    pub(crate) kept_params: u8,
     pub(crate) param_masks: Arc<[TypeMask]>,
     pub(crate) return_mask: Option<TypeMask>,
     /// Per parameter, one bit for each tag of which it takes every value as
