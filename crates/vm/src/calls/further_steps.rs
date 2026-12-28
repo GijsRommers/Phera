@@ -286,8 +286,9 @@ impl Machine<'_> {
                 subject,
                 iter,
                 path,
+                copied,
                 ..
-            } => self.start_reference_iteration(position, (iter, subject), path),
+            } => self.start_reference_iteration(position, (iter, subject), path, copied),
             Instruction::BindGlobal { local, name } => {
                 self.bind_known_global::<GUARDED>(position, local, name)
             }

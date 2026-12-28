@@ -325,6 +325,13 @@ impl Tables<'_> {
                         }),
                     _ => false,
                 });
+        // Before the calls to native functions lose their `InitCall`.
+        crate::passes::walked_copies::mark(
+            &mut function,
+            &self.unit.symbols,
+            self.native_functions,
+            &source.reference_captures,
+        );
         let areas = crate::passes::direct_calls::rewrite(
             &mut function,
             &crate::passes::direct_calls::Names {

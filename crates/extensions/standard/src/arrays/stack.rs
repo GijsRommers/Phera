@@ -1,7 +1,7 @@
 //! Changing an array in place: `array_push`, `array_pop`, `array_shift`,
 //! `array_unshift` and `array_splice`.
 
-use phera_extension_api::value::to_array;
+use phera_extension_api::value::{Shared, to_array};
 use phera_extension_api::{
     FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
 };
@@ -161,7 +161,7 @@ fn array_unshift(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> Native
 const ARRAY_SPLICE: FunctionEntry = FunctionEntry::lean(
     "array_splice",
     &[
-        Param::new("array", ParamType::Array).by_ref(),
+        Param::new("array", ParamType::Array).by_ref().separated(),
         Param::new("offset", ParamType::Int),
         Param::new("length", ParamType::Int).nullable().optional(),
         Param::new("replacement", ParamType::Mixed).optional(),
@@ -170,14 +170,18 @@ const ARRAY_SPLICE: FunctionEntry = FunctionEntry::lean(
 );
 
 fn array_splice(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
-    let replacement = to_array(args::value(arguments, 3), context.diagnostics());
+    // PHP puts the references of an array in, also those that nothing else
+    // holds, and not copies of their values.
+    let replacement = match &*args::value(arguments, 3).deref() {
+        Value::Array(array) => array.clone(),
+        value => Shared::new(to_array(value, context.diagnostics())),
+    };
+    let inserted = || replacement.values().map(PhpArray::raw_element);
     change_array_argument(arguments, |array| {
         let offset = args::int(arguments, 1).unwrap_or_default();
         let removed_range = clamped_range(array.len(), offset, args::int(arguments, 2));
         array.move_loops_for_splice(removed_range.clone(), replacement.len());
-        if let Some(removed) =
-            array.splice_list(removed_range.clone(), replacement.values().cloned())
-        {
+        if let Some(removed) = array.splice_list(removed_range.clone(), inserted()) {
             return Ok(Value::from(removed));
         }
         let mut removed = PhpArray::with_capacity(removed_range.len());
@@ -186,8 +190,8 @@ fn array_splice(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> N
         for (key, value) in array.iter().take(removed_range.start) {
             append_entry(&mut kept, key, value, IntegerKeys::Renumber)?;
         }
-        for value in replacement.values() {
-            kept.push(value.clone())?;
+        for value in inserted() {
+            kept.push(value)?;
         }
         for (index, (key, value)) in array.iter().enumerate().skip(removed_range.start) {
             let target = if index < removed_range.end {

@@ -109,7 +109,10 @@ impl Vm {
                 let trace = self.native_trace_replacing(name, parameters, arguments, replaced);
                 self.attach_native_trace(start, trace);
             }
-            prepared?;
+            if let Err(error) = prepared {
+                phera_extension_api::separate_arrays(parameters, &arguments[..index]);
+                return Err(error);
+            }
         }
         Ok(())
     }

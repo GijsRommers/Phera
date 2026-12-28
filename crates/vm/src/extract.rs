@@ -146,6 +146,11 @@ impl Vm {
                 ));
             }
         };
+        // PHP separates the array before it makes references of its elements.
+        // One that nothing else refers to is then a value in the other copy.
+        if settings.binding == ExtractBinding::Reference {
+            Shared::make_mut(&mut array);
+        }
         let entries: Vec<_> = array
             .iter()
             .map(|(key, value)| ExtractEntry {
@@ -205,6 +210,7 @@ impl Vm {
                 Value::Reference(Shared::new(RefCell::new(value)))
             };
             if let Value::Reference(cell) = &reference {
+                phera_value::reference_taken(cell);
                 self.state.track_cycle_reference(cell);
             }
             Shared::make_mut(array).insert(key, reference.clone());

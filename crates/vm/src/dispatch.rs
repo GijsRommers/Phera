@@ -376,6 +376,7 @@ impl Vm {
                     iter,
                     subject,
                     path,
+                    copied,
                     ..
                 } => {
                     let place = self.path(path)?;
@@ -387,6 +388,9 @@ impl Vm {
                             ),
                         )
                         .await?;
+                        if copied {
+                            self.expect_copies(iter);
+                        }
                     } else {
                         let value = self.get(subject);
                         if let Value::Object(object) = &value

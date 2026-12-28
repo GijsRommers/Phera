@@ -501,9 +501,16 @@ impl Vm {
     ) -> phera_extension_api::LocalFuture<'_, NativeResult> {
         use crate::error_traces::NativeCaller;
         let name = entry.name;
-        // The frame is built only for a trace that shows it, unless a
-        // warning needs a copy or it has to mask an argument.
-        let (native, outer) = if traced || entry.params.iter().any(|param| param.sensitive) {
+        // The frame is built only for a trace or a warning that shows it,
+        // unless it has to mask an argument: a frame holds the arrays of
+        // by-reference arguments, and the body asks whether anything besides
+        // the variable does (`PhpArray::entries_in_place`).
+        let sensitive = entry.params.iter().any(|param| param.sensitive);
+        let site = (traced && !sensitive).then(|| {
+            let kept = self.retain_native_arguments(&arguments);
+            self.publish_lazy_site(entry, kept)
+        });
+        let (native, outer) = if sensitive {
             let native = self.native_function_trace(name, &arguments);
             let outer = traced.then(|| self.error_handlers.native_site.replace(native.clone()));
             (NativeCaller::Saved(native), outer)
@@ -521,6 +528,9 @@ impl Vm {
             let result = handler(self, arguments).await;
             if let Some(outer) = outer {
                 self.error_handlers.native_site = outer;
+            }
+            if let Some(id) = site {
+                self.withdraw_lazy_site(id);
             }
             let site = self.native_callback_sites.pop();
             if let Some(crate::error_traces::NativeCallbackSite {

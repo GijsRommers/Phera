@@ -37,7 +37,7 @@ impl Frame {
     fn next_entry(&mut self) -> Option<(ArrayKey, Value)> {
         let position = self.position?;
         let (key, value) = self.source.entry_at(position)?;
-        let entry = (key, value.clone());
+        let entry = (key, self.source.copy_element(value));
         self.position = self.source.next_position(position);
         Some(entry)
     }
@@ -45,7 +45,13 @@ impl Frame {
 
 enum Resolution {
     Store(Value),
-    Descend(Frame),
+    /// `replaced` is the array of the result that a replacement goes into. It
+    /// may not be one that is being read, but may itself come back inside its
+    /// copy: `$a['self'] = &$a`.
+    Descend {
+        child: Frame,
+        replaced: Option<*const PhpArray>,
+    },
 }
 
 /// Combines `source` into `result`, descending when values collide.
@@ -84,8 +90,9 @@ pub(super) fn combine_pair(
             Resolution::Store(value) => {
                 frame.result.insert(key, value);
             }
-            Resolution::Descend(child) => {
+            Resolution::Descend { child, replaced } => {
                 check_recursion(&frames, &child.identities)?;
+                check_recursion(&frames, replaced.as_slice())?;
                 frames.push(child);
             }
         }
@@ -113,27 +120,30 @@ fn resolve(
     if matches!(collision, Collision::Replace) && !(left.is_array() && right.is_array()) {
         return Ok(Resolution::Store(value));
     }
-    if let (Value::Reference(left_reference), Value::Reference(right_reference)) =
-        (&previous, &value)
+    // PHP takes one reference in both arrays for recursion when it has an odd
+    // number of owners. `previous` and `value` are two more than PHP counts.
+    if matches!(collision, Collision::Replace)
+        && let (Value::Reference(left_reference), Value::Reference(right_reference)) =
+            (&previous, &value)
         && Shared::ptr_eq(left_reference, right_reference)
+        && !Shared::strong_count(left_reference).is_multiple_of(2)
     {
         return Err(NativeError::error("Recursion detected"));
     }
     let mut destination = destination(context, &left)?;
     if let Value::Array(source) = right {
-        let mut identities = Vec::new();
-        if let Value::Array(array) = &left {
-            identities.push(Shared::as_ptr(array));
-        }
-        if matches!(collision, Collision::Replace) {
-            identities.push(Shared::as_ptr(&source));
-        }
-        return Ok(Resolution::Descend(Frame::new(
-            destination,
-            source,
-            Some(key),
-            identities,
-        )));
+        let previous = match &left {
+            Value::Array(array) => Some(Shared::as_ptr(array)),
+            _ => None,
+        };
+        let (identities, replaced) = match collision {
+            Collision::Merge => (Vec::from_iter(previous), None),
+            Collision::Replace => (vec![Shared::as_ptr(&source)], previous),
+        };
+        return Ok(Resolution::Descend {
+            child: Frame::new(destination, source, Some(key), identities),
+            replaced,
+        });
     }
     destination.push(right)?;
     Ok(Resolution::Store(Value::from(destination)))

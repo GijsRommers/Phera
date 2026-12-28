@@ -18,7 +18,7 @@ use crate::{
     AccessPath, Vm,
     access_mode::{Creation, Missing, Mutation},
     dimensions::DimensionPath,
-    path_update::{PathKey, PropertyWrite},
+    path_update::{PathKey, PropertyWrite, separate_walked},
 };
 
 enum Write {
@@ -403,8 +403,13 @@ impl Vm {
         for (index, &step) in steps.iter().enumerate() {
             let key = if let Step::Index(register) = step {
                 let next = steps.get(index + 1).copied();
-                let Some(key) = self.unset_index_key(&current, register, next)? else {
-                    return Ok(Value::Null);
+                let key = match self.unset_index_key(&current, register, next) {
+                    Ok(Some(key)) => key,
+                    ended => {
+                        drop(current);
+                        separate_walked(&mut root, keys.iter());
+                        return ended.map(|_| Value::Null);
+                    }
                 };
                 current = crate::place_mutation::stored_element(&current, &key);
                 PathKey::Index(Some(key))
@@ -435,8 +440,25 @@ impl Vm {
         steps: &[phera_bytecode::Step],
         write: Write,
     ) -> NativeResult {
+        let mut keys = crate::inline_stack::InlineStack::new();
+        let mut current = root.deref().clone();
+        for &step in steps {
+            match self.property_path_key(step, &mut current) {
+                Ok(key) => keys.push(key),
+                Err(refused) => {
+                    drop(current);
+                    separate_walked(&mut root, keys.iter());
+                    return Err(refused);
+                }
+            }
+        }
+        drop(current);
+        if matches!(write, Write::Reference) {
+            // The element is taken from the array that gets the reference.
+            // In a shared one it can still be a reference that has ended.
+            separate_walked(&mut root, keys.iter().take(keys.len().saturating_sub(1)));
+        }
         let plain = root.deref().clone();
-        let keys = self.property_keys_for(steps.iter().copied(), plain.clone())?;
         let read = |vm: &mut Self, write: PropertyWrite| {
             let mut remaining = steps.len();
             steps

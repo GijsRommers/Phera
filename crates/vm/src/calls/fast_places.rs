@@ -389,6 +389,7 @@ impl Machine<'_> {
 /// The value in `slot` as a reference: PHP's `&` of a place.
 pub(super) fn as_reference(slot: &mut Value) -> Value {
     if let Value::Reference(cell) = slot {
+        phera_value::reference_taken(cell);
         return Value::Reference(cell.clone());
     }
     let reference = Value::Reference(Shared::new(RefCell::new(std::mem::take(slot))));

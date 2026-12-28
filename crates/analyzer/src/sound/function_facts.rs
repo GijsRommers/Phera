@@ -707,6 +707,7 @@ mod tests {
                     iter: IterId(0),
                     path: PathId(4),
                     end: Target(9),
+                    copied: false,
                 },
                 Instruction::IterNext {
                     iter: IterId(0),

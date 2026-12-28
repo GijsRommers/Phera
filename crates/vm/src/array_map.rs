@@ -84,25 +84,21 @@ impl Vm {
         let mut result = PhpArray::with_capacity(length);
         for _ in 0..length {
             let mut key = None;
-            let mut values = iterators.iter_mut().map(|iterator| {
+            let values = iterators.iter_mut().map(|iterator| {
                 iterator
                     .next()
                     .map(|(next, value)| {
                         key = Some(next.clone());
                         // `function (&$x)` changes an element that is a
-                        // reference, as in `$list = [&$first, 2]`.
-                        match callee {
-                            Some(_) => value.clone(),
-                            None => value.deref().clone(),
-                        }
+                        // reference, as in `$list = [&$first, 2]`. The rows
+                        // without a callback have the reference too.
+                        PhpArray::raw_element(value)
                     })
                     .unwrap_or_default()
             });
             let value = if let Some(callee) = callee {
                 self.invoke_resolved_callable(callee.clone(), values)
                     .await?
-            } else if arrays.len() == 1 {
-                values.next().unwrap_or_default()
             } else {
                 Value::Array(Shared::new(PhpArray::from_values(values, arrays.len())))
             };

@@ -77,7 +77,7 @@ fn array_filter_truthy(context: &mut dyn Context, arguments: &[Value]) -> Native
     let mut result = PhpArray::new();
     for (key, value) in array.iter() {
         if cast_to_bool(&value.deref(), context.diagnostics()) {
-            result.insert(key, value.clone());
+            result.insert(key, array.copy_element(value));
         }
     }
     Ok(Value::from(result))
@@ -120,15 +120,16 @@ fn array_filter(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture
             let verdict = if callback.is_null() {
                 value.deref().clone()
             } else {
+                let argument = || PhpArray::raw_element(value);
                 let parameters = match mode {
-                    ARRAY_FILTER_USE_BOTH => vec![value.clone(), Value::from(key.clone())],
+                    ARRAY_FILTER_USE_BOTH => vec![argument(), Value::from(key.clone())],
                     ARRAY_FILTER_USE_KEY => vec![Value::from(key.clone())],
-                    _ => vec![value.clone()],
+                    _ => vec![argument()],
                 };
                 context.call(callback, parameters).await?
             };
             if cast_to_bool(&verdict, context.diagnostics()) {
-                result.insert(key, value.clone());
+                result.insert(key, array.copy_element(value));
             }
         }
         Ok(Value::from(result))
@@ -157,7 +158,9 @@ fn array_reduce(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture
         check_callback("array_reduce", callback)?;
         let mut carry = args::value(&arguments, 2).clone();
         for value in required_array(&arguments, 0).values() {
-            let next = context.call(callback, vec![carry, value.clone()]).await?;
+            let next = context
+                .call(callback, vec![carry, PhpArray::raw_element(value)])
+                .await?;
             carry = next.deref().clone();
         }
         Ok(carry)

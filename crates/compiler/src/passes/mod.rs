@@ -23,6 +23,7 @@ mod known_returns;
 mod object_liveness;
 mod operand_regs;
 mod scratch;
+mod walked_copies;
 pub use known_returns::return_type_proven;
 pub use scratch::string_scratch_dead;
 

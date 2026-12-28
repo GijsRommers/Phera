@@ -38,7 +38,7 @@ async fn matching_entries(context: &mut dyn Context, arguments: &[Value]) -> Nat
                 }
                 found => {
                     if found.is_some() != invert {
-                        result.insert(key, value.clone());
+                        result.insert(key, PhpArray::raw_element(value));
                     }
                 }
             }

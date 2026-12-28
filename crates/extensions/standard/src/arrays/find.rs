@@ -9,7 +9,7 @@
 
 use phera_extension_api::value::cast_to_bool;
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, Value,
+    Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray, Value,
 };
 
 use super::callback::check_callback;
@@ -100,7 +100,10 @@ async fn search(
     check_callback(function, callback)?;
     for (key, value) in required_array(&arguments, 0).iter() {
         let answer = context
-            .call(callback, vec![value.clone(), Value::from(key.clone())])
+            .call(
+                callback,
+                vec![PhpArray::raw_element(value), Value::from(key.clone())],
+            )
             .await?;
         let accepted = cast_to_bool(&answer, context.diagnostics());
         match search {

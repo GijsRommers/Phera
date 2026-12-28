@@ -170,8 +170,10 @@ pub(super) fn remove(heap: &Heap, array: &mut Shared<PhpArray>, keys: &[Aot2Val]
     let (&key, rest) = keys.split_first()?;
     let mut temp = Value::Null;
     let key = heap.view(key, &mut temp);
-    let found = element(array, key)?;
-    if !rest.is_empty() && !matches!(&*found.deref(), Value::Array(_)) {
+    let ends_here = element(array, key)
+        .is_none_or(|found| !rest.is_empty() && !matches!(&*found.deref(), Value::Array(_)));
+    if ends_here {
+        PhpArray::separate_for_nothing(array);
         return None;
     }
     let target = Shared::make_mut(array);

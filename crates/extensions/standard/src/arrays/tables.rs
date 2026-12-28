@@ -281,8 +281,6 @@ fn array_chunk(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeRe
         .min(array.len());
     let count = array.len().div_ceil(width);
 
-    // Every chunk owns its slots. Keep reference cells intact even when
-    // the source array is their only owner.
     if let Some((first, slots)) = array.dense_slots() {
         let mut chunks = PhpArray::with_capacity(count);
         for (index, part) in slots.chunks(width).enumerate() {
@@ -290,17 +288,20 @@ fn array_chunk(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeRe
                 let start = first + (index * width) as i64;
                 let values = part
                     .iter()
-                    .map(|slot| slot.as_ref().expect("dense array").duplicate());
+                    .map(|slot| array.copy_element(slot.as_ref().expect("dense array")));
                 PhpArray::from_indexed_values(start, values)?
             } else {
-                PhpArray::from_list_slots(part.to_vec())
+                let slots = part
+                    .iter()
+                    .map(|slot| slot.as_ref().map(|value| array.copy_element(value)));
+                PhpArray::from_list_slots(slots.collect())
             };
             chunks.push(Value::from(chunk))?;
         }
         return Ok(Value::from(chunks));
     }
     if !preserve {
-        let mut values = array.values().cloned();
+        let mut values = array.copied_values();
         let chunks = (0..array.len()).step_by(width).map(|start| {
             let size = width.min(array.len() - start);
             Value::from(PhpArray::from_values(values.by_ref().take(size), size))
@@ -316,7 +317,7 @@ fn array_chunk(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeRe
             _ => PhpArray::with_map_capacity(size),
         };
         for (key, value) in entries.by_ref().take(size) {
-            chunk.insert(key, value.clone());
+            chunk.insert(key, array.copy_element(value));
         }
         Value::from(chunk)
     });

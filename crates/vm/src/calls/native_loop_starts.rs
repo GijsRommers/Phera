@@ -917,7 +917,7 @@ fn literal_values(
         } else if matches!(value, Value::Double(f) if f.get().is_nan()) {
             return None;
         } else if phera_value::to_bool(&value) {
-            result.insert(key, argument.clone());
+            result.insert(key, input.copy_element(argument));
         }
     }
     Some(result.unwrap_or_default())
@@ -955,7 +955,7 @@ fn integer_comparison_sort(
     }
     entries.sort_by_key(|(n, _, _)| if reverse { !*n } else { *n });
     let entries = entries.into_iter().map(|(_, key, value)| (key, value));
-    sorted_copy(sort, input.len(), entries)
+    sorted_copy(sort, input, entries)
 }
 
 /// `usort($names, 'strcmp')`: the order of strings by their bytes, which is
@@ -994,21 +994,23 @@ fn text_comparison_sort(name: &str, sort: UserSort, input: &PhpArray) -> Option<
             false => left.cmp(right),
         }
     });
-    sorted_copy(sort, input.len(), entries.into_iter())
+    sorted_copy(sort, input, entries.into_iter())
 }
 
-/// The array that `sort` puts in the variable, of `entries` in their order.
+/// The array that `sort` puts in the variable, of the entries of `input` in
+/// their order.
 fn sorted_copy<'a>(
     sort: UserSort,
-    length: usize,
+    input: &PhpArray,
     entries: impl Iterator<Item = (ArrayKey, &'a Value)>,
 ) -> Option<PhpArray> {
-    let mut sorted = PhpArray::with_capacity(length);
+    let mut sorted = PhpArray::with_capacity(input.len());
     for (key, value) in entries {
+        let value = input.copy_element(value);
         if sort == UserSort::Values {
-            sorted.push(value.clone()).ok()?;
+            sorted.push(value).ok()?;
         } else {
-            sorted.insert(key, value.clone());
+            sorted.insert(key, value);
         }
     }
     sorted.reset();

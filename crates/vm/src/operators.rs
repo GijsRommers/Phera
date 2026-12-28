@@ -712,7 +712,7 @@ impl Vm {
                         }
                         key => key,
                     };
-                    object.set(key, value.clone());
+                    object.set(key, array.copy_element(value));
                 }
             }
             value => {

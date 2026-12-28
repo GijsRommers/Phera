@@ -470,6 +470,7 @@ impl<'n> Fork<'n> {
             return copy.clone();
         }
         let copy = Shared::new(RefCell::new(Value::Null));
+        crate::array::copy_ahead(cell, &copy);
         self.references.insert(address, copy.clone());
         self.unfilled_references.push((cell.clone(), copy.clone()));
         copy

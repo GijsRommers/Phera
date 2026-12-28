@@ -10,9 +10,11 @@ use super::Entry;
 use super::comparison::SetComparison;
 use crate::arrays::callback::BoolResult;
 
+/// `first` is a copy of the first array, from which the entries go that are
+/// not in the result.
 pub(in crate::arrays) async fn run(
     context: &mut dyn Context,
-    first: &PhpArray,
+    first: PhpArray,
     sorted: &[Vec<Entry>],
     comparison: &mut SetComparison<'_>,
     intersection: bool,
@@ -28,11 +30,10 @@ pub(in crate::arrays) async fn run(
 /// callback keys search each other list from its start for every first-array key.
 async fn difference(
     context: &mut dyn Context,
-    first: &PhpArray,
+    mut result: PhpArray,
     sorted: &[Vec<Entry>],
     comparison: &mut SetComparison<'_>,
 ) -> NativeResult {
-    let mut result = first.clone();
     let mut positions = vec![0; sorted.len()];
     let mut current = 0;
     while let Some(entry) = sorted[0].get(current) {
@@ -101,11 +102,10 @@ async fn difference(
 /// values in the first list. Rejected values skip directly to the failing list.
 async fn intersect(
     context: &mut dyn Context,
-    first: &PhpArray,
+    mut result: PhpArray,
     sorted: &[Vec<Entry>],
     comparison: &mut SetComparison<'_>,
 ) -> NativeResult {
-    let mut result = first.clone();
     let mut positions = vec![0; sorted.len()];
     let mut current = 0;
     while let Some(entry) = sorted[0].get(current) {

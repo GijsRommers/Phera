@@ -54,7 +54,7 @@ enum SortBy {
 const SORT: FunctionEntry = FunctionEntry::asynchronous(
     "sort",
     &[
-        Param::new("array", ParamType::Array).by_ref(),
+        Param::new("array", ParamType::Array).by_ref().separated(),
         Param::new("flags", ParamType::Int).optional(),
     ],
     sort,
@@ -74,7 +74,7 @@ fn sort(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Nat
 const RSORT: FunctionEntry = FunctionEntry::asynchronous(
     "rsort",
     &[
-        Param::new("array", ParamType::Array).by_ref(),
+        Param::new("array", ParamType::Array).by_ref().separated(),
         Param::new("flags", ParamType::Int).optional(),
     ],
     rsort,
@@ -99,7 +99,7 @@ fn rsort(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Na
 const ASORT: FunctionEntry = FunctionEntry::asynchronous(
     "asort",
     &[
-        Param::new("array", ParamType::Array).by_ref(),
+        Param::new("array", ParamType::Array).by_ref().separated(),
         Param::new("flags", ParamType::Int).optional(),
     ],
     asort,
@@ -119,7 +119,7 @@ fn asort(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Na
 const ARSORT: FunctionEntry = FunctionEntry::asynchronous(
     "arsort",
     &[
-        Param::new("array", ParamType::Array).by_ref(),
+        Param::new("array", ParamType::Array).by_ref().separated(),
         Param::new("flags", ParamType::Int).optional(),
     ],
     arsort,
@@ -145,7 +145,7 @@ fn arsort(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, N
 const KSORT: FunctionEntry = FunctionEntry::asynchronous(
     "ksort",
     &[
-        Param::new("array", ParamType::Array).by_ref(),
+        Param::new("array", ParamType::Array).by_ref().separated(),
         Param::new("flags", ParamType::Int).optional(),
     ],
     ksort,
@@ -165,7 +165,7 @@ fn ksort(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, Na
 const KRSORT: FunctionEntry = FunctionEntry::asynchronous(
     "krsort",
     &[
-        Param::new("array", ParamType::Array).by_ref(),
+        Param::new("array", ParamType::Array).by_ref().separated(),
         Param::new("flags", ParamType::Int).optional(),
     ],
     krsort,
@@ -189,7 +189,7 @@ fn krsort(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, N
 /// ```
 const NATSORT: FunctionEntry = FunctionEntry::asynchronous(
     "natsort",
-    &[Param::new("array", ParamType::Array).by_ref()],
+    &[Param::new("array", ParamType::Array).by_ref().separated()],
     natsort,
 );
 
@@ -206,7 +206,7 @@ fn natsort(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, 
 /// `natcasesort()`, `natsort()` ignoring ASCII case.
 const NATCASESORT: FunctionEntry = FunctionEntry::asynchronous(
     "natcasesort",
-    &[Param::new("array", ParamType::Array).by_ref()],
+    &[Param::new("array", ParamType::Array).by_ref().separated()],
     natcasesort,
 );
 
@@ -544,10 +544,7 @@ async fn sort_array(
         .try_borrow()
         .map_err(|_| super::variable_in_use())?
     {
-        Value::Array(array) => array
-            .iter()
-            .map(|(key, value)| (key, array.copy_element(value)))
-            .collect(),
+        Value::Array(array) => PhpArray::entries_in_place(array).collect(),
         _ => return Err(super::not_a_variable()),
     };
     let mut failure = None;

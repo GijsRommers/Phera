@@ -19,7 +19,7 @@
 //! guarantees.
 
 use phera_value::{
-    NumVal, ObjectCast, Value, cast_to_bool, float_repr, parse_numeric, to_php_string,
+    NumVal, ObjectCast, PhpArray, Value, cast_to_bool, float_repr, parse_numeric, to_php_string,
 };
 
 use crate::{Context, FunctionEntry, NativeError, Param, ParamType};
@@ -51,7 +51,8 @@ pub fn prepare_call(
     // Asked once, and only when an argument may need converting: most
     // calls pass exactly the types the parameters take.
     let mut strict = None;
-    for (index, argument) in arguments.iter_mut().enumerate() {
+    for index in 0..arguments.len() {
+        let argument = &mut arguments[index];
         // Arguments past the declared list belong to the variadic parameter.
         // `check_count` has already rejected them when there is none.
         let Some(param) = params.get(index).or(params.last()) else {
@@ -61,9 +62,28 @@ pub fn prepare_call(
             continue;
         }
         let strict = *strict.get_or_insert_with(|| context.strict_types());
-        prepare_argument(name, index, param, argument, strict, context)?;
+        if let Err(error) = prepare_argument(name, index, param, argument, strict, context) {
+            separate_arrays(params, &arguments[..index]);
+            return Err(error);
+        }
     }
     Ok(())
+}
+
+/// The arguments before the refused one, as PHP leaves them (see
+/// [`Param::separated`]).
+#[cold]
+#[inline(never)]
+pub fn separate_arrays(params: &[Param], arguments: &[Value]) {
+    for (param, argument) in params.iter().zip(arguments) {
+        if param.separates
+            && let Value::Reference(variable) = argument
+            && let Ok(mut value) = variable.try_borrow_mut()
+            && let Value::Array(array) = &mut *value
+        {
+            PhpArray::separate(array);
+        }
+    }
 }
 
 /// Whether `argument` already is what `param` takes, so that preparing it

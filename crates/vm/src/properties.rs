@@ -335,7 +335,7 @@ impl Vm {
         self.property_keys_for(place.steps()?, current)
     }
 
-    pub(crate) fn property_keys_for(
+    fn property_keys_for(
         &mut self,
         steps: impl Iterator<Item = phera_bytecode::Step>,
         mut current: Value,

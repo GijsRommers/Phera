@@ -33,7 +33,7 @@ pub use phera_value::{
 
 pub use arguments::{
     args, argument_is_ready, prepare_arguments, prepare_call, prepare_single_argument,
-    prepare_single_argument_with,
+    prepare_single_argument_with, separate_arrays,
 };
 pub use callback_loop::{CallbackLoop, CallbackLoopFn, LoopStep};
 pub use class::{

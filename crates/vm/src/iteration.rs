@@ -4,8 +4,7 @@ mod key_filter;
 
 use phera_bytecode::{IterId, Reg, Target};
 use phera_extension_api::NativeError;
-use phera_value::Shared;
-use phera_value::{ArrayKey, LiveWalk, Value};
+use phera_value::{ArrayKey, LiveRound, LiveWalk, Shared, Value};
 
 use crate::calls::frame::{IteratorState, TraversalMode, Walked};
 use crate::{AccessPath, Vm};
@@ -102,6 +101,40 @@ impl Vm {
             .insert(iterator.0, state);
     }
 
+    /// Ends those of the innermost frame's loops in `iterators` that go by
+    /// reference, while the registers still hold what they walk.
+    pub(crate) fn end_reference_loops(&mut self, iterators: impl Iterator<Item = IterId>) {
+        for iterator in iterators {
+            let Some(state) = self
+                .call_stack
+                .current_iterators_present()
+                .and_then(|running| running.get_mut(iterator.0))
+            else {
+                continue;
+            };
+            let Walked::Reference { subject, .. } = state.walked else {
+                continue;
+            };
+            if let Walked::Reference { walk, .. } =
+                std::mem::replace(&mut state.walked, Walked::Nothing)
+            {
+                end_walk(walk, &self.raw_local(subject));
+            }
+        }
+    }
+
+    /// The body of the loop by reference that just started can copy the array.
+    #[cold]
+    pub(crate) fn expect_copies(&mut self, iterator: IterId) {
+        if let Some(IteratorState {
+            walked: Walked::Reference { walk, .. },
+            ..
+        }) = self.call_stack.current_iterators_mut().get_mut(iterator.0)
+        {
+            walk.copied();
+        }
+    }
+
     /// Advance in insertion order and bind a live element cell for reference iteration.
     pub(crate) fn iter_next<const TRACK_GENERATORS: bool>(
         &mut self,
@@ -137,8 +170,11 @@ impl Vm {
         };
         if let Some(entry) = self.next_live_element(&state, subject) {
             match entry {
-                Some(element_key) => {
-                    self.bind_iteration_reference(element_key, subject, key, value)?
+                Some((element_key, element)) => {
+                    if let Some(key) = key {
+                        self.set_iteration_target(key, element_key.into())?;
+                    }
+                    self.set_iteration_target(value, element)?;
                 }
                 None => {
                     self.release_iterator_subject(&mut state)?;
@@ -166,14 +202,14 @@ impl Vm {
         Ok(true)
     }
 
-    /// The key of the next element of the array that a loop by reference
-    /// walks, `Some(None)` after the last one, `None` when `subject` does not
-    /// refer to an array.
+    /// The next element of the array that a loop by reference walks, and a
+    /// reference to it, `Some(None)` after the last one, `None` when
+    /// `subject` does not refer to an array.
     fn next_live_element(
         &mut self,
         state: &IteratorState,
         subject: Reg,
-    ) -> Option<Option<ArrayKey>> {
+    ) -> Option<Option<(ArrayKey, Value)>> {
         let Walked::Reference { walk, .. } = &state.walked else {
             return None;
         };
@@ -184,12 +220,14 @@ impl Vm {
         let Value::Array(array) = &mut *held else {
             return None;
         };
-        let next = walk.position_in(Shared::make_mut(array));
-        let Some((position, key, _)) = array.live_entry(next) else {
-            return Some(None);
+        let round = match walk.next_element(array) {
+            LiveRound::Shared => walk.next_in_copy(array),
+            round => round,
         };
-        walk.go_to(position + 1);
-        Some(Some(key))
+        Some(match round {
+            LiveRound::Element(key, element) => Some((key, element)),
+            LiveRound::End | LiveRound::Shared => None,
+        })
     }
 
     /// Snapshot iteration borrows its owner directly, avoiding a new array owner on every element.
@@ -240,21 +278,6 @@ impl Vm {
             return Ok(());
         }
         self.assign_local(register, value)
-    }
-
-    /// Binds the element at `element_key` of the array that `subject` refers
-    /// to. The key comes first: the element is found through its register.
-    fn bind_iteration_reference(
-        &mut self,
-        element_key: ArrayKey,
-        subject: Reg,
-        key: Option<Reg>,
-        destination: Reg,
-    ) -> Result<(), NativeError> {
-        let key_register = key.unwrap_or(destination);
-        self.set_iteration_target(key_register, element_key.into())?;
-        let element = self.reference(&AccessPath::local(subject).with_key(key_register))?;
-        self.set_iteration_target(destination, element)
     }
 }
 
@@ -500,6 +523,17 @@ pub(crate) fn element_value(element: &Value) -> Value {
     }
 }
 
+/// Ends a loop by reference over the array that `subject` refers to.
+#[inline]
+pub(crate) fn end_walk(walk: LiveWalk, subject: &Value) {
+    if let Value::Reference(cell) = subject
+        && let Ok(mut held) = cell.try_borrow_mut()
+        && let Value::Array(array) = &mut *held
+    {
+        walk.end(array);
+    }
+}
+
 #[inline(always)]
 pub(crate) fn owned_value(value: Value) -> Value {
     if value.is_reference() {
@@ -516,7 +550,11 @@ impl Vm {
         state: &mut IteratorState,
     ) -> Result<(), NativeError> {
         if let Walked::Reference { subject, .. } = state.walked {
-            state.walked = Walked::Nothing;
+            if let Walked::Reference { walk, .. } =
+                std::mem::replace(&mut state.walked, Walked::Nothing)
+            {
+                end_walk(walk, &self.raw_local(subject));
+            }
             self.clear_local(subject)?;
         }
         Ok(())

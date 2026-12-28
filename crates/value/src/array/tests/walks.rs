@@ -1,17 +1,20 @@
 //! Loops by reference keep their place while the array changes.
 
 use super::vi;
-use crate::Shared;
 use crate::array::walks::{HANDED_OUT, MARKS, RUNNING};
-use crate::array::{ArrayKey, LiveWalk, PhpArray};
+use crate::array::{ArrayKey, LiveRound, LiveWalk, PhpArray};
+use crate::{Shared, Value};
 
 /// One round of the loop: the key it visits.
 fn round(walk: &LiveWalk, array: &mut Shared<PhpArray>) -> Option<ArrayKey> {
-    let array = Shared::make_mut(array);
-    let from = walk.position_in(array);
-    let position = array.live_from(from)?;
-    walk.go_to(position + 1);
-    array.entry_at(position).map(|(key, _)| key)
+    match walk.next_element(array) {
+        LiveRound::Element(key, _) => Some(key),
+        LiveRound::End => None,
+        LiveRound::Shared => match walk.next_in_copy(array) {
+            LiveRound::Element(key, _) => Some(key),
+            LiveRound::End | LiveRound::Shared => None,
+        },
+    }
 }
 
 fn int_round(walk: &LiveWalk, array: &mut Shared<PhpArray>) -> Option<i64> {
@@ -143,4 +146,133 @@ fn an_array_that_no_loop_is_in_loses_its_mark() {
     );
     outer.leave(Shared::make_mut(&mut array));
     assert!(array.mark == Default::default());
+}
+
+/// PHP makes the elements of an array that got another owner references too.
+#[test]
+fn a_loop_goes_on_in_an_array_that_was_shared() {
+    let mut array = numbers(3);
+    let walk = LiveWalk::start();
+    walk.copied();
+    assert_eq!(int_round(&walk, &mut array), Some(0));
+    Shared::make_mut(&mut array).push(vi(3)).unwrap();
+    assert_eq!(int_round(&walk, &mut array), Some(1));
+    let shared = Shared::clone(&array);
+    assert_eq!(rest(&walk, &mut array), [2, 3]);
+    assert!(Shared::ptr_eq(&shared, &array));
+    assert!(array.values().all(|value| value.is_reference()));
+    // A copy has plain values: nothing else holds the references.
+    drop(shared);
+    assert!(
+        !PhpArray::clone(&array)
+            .values()
+            .any(|value| value.is_reference())
+    );
+}
+
+/// Elements that the body replaced before it shared the array.
+#[test]
+fn a_loop_goes_on_in_a_copy_when_it_has_to() {
+    let mut array = numbers(4);
+    let walk = LiveWalk::start();
+    assert_eq!(int_round(&walk, &mut array), Some(0));
+    *Shared::make_mut(&mut array)
+        .get_mut(&ArrayKey::Int(2))
+        .unwrap() = vi(9);
+    let shared = Shared::clone(&array);
+    assert_eq!(rest(&walk, &mut array), [1, 2, 3]);
+    assert!(!Shared::ptr_eq(&shared, &array));
+    assert!(matches!(shared.get_int(2), Some(crate::Value::Int(9))));
+}
+
+/// A loop that nothing copies the array of leaves the other elements alone.
+#[test]
+fn a_loop_makes_a_reference_of_the_element_it_is_at() {
+    let mut array = numbers(4);
+    let walk = LiveWalk::start();
+    assert_eq!(int_round(&walk, &mut array), Some(0));
+    assert_eq!(int_round(&walk, &mut array), Some(1));
+    walk.end(&mut array);
+    assert_eq!(references(&array), [true, true, false, false]);
+}
+
+#[test]
+fn elements_a_loop_did_not_get_to_are_plain_when_it_ends() {
+    let mut array = numbers(4);
+    let (outer, walk) = (LiveWalk::start(), LiveWalk::start());
+    outer.copied();
+    walk.copied();
+    assert_eq!(int_round(&outer, &mut array), Some(0));
+    assert_eq!(references(&array), [true; 4]);
+    assert_eq!(shared_references(&array), [true, false, false, false]);
+    assert_eq!(int_round(&walk, &mut array), Some(0));
+    assert_eq!(int_round(&walk, &mut array), Some(1));
+    assert_eq!(shared_references(&array), [true, true, false, false]);
+    // The outer loop still needs them.
+    walk.end(&mut array);
+    assert_eq!(references(&array), [true; 4]);
+    outer.end(&mut array);
+    assert_eq!(references(&array), [true, true, false, false]);
+}
+
+#[test]
+fn what_a_loop_left_behind_is_plain_as_long_as_it_exists() {
+    let mut array = numbers(4);
+    let walk = LiveWalk::start();
+    walk.copied();
+    assert_eq!(int_round(&walk, &mut array), Some(0));
+    let shared = Shared::clone(&array);
+    walk.end(&mut array);
+    // Many others do not push them off the list.
+    for _ in 0..1000 {
+        let mut other = numbers(4);
+        let walk = LiveWalk::start();
+        walk.copied();
+        assert_eq!(int_round(&walk, &mut other), Some(0));
+    }
+    assert_eq!(references(&array), [true; 4]);
+    assert_eq!(shared_references(&shared), [true, false, false, false]);
+    drop(shared);
+    // The next loop gets to one of them.
+    let next = LiveWalk::start();
+    assert_eq!(int_round(&next, &mut array), Some(0));
+    assert_eq!(int_round(&next, &mut array), Some(1));
+    assert_eq!(shared_references(&array), [true, true, false, false]);
+}
+
+#[test]
+fn a_reference_from_before_the_loop_stays_one() {
+    let mut array = numbers(3);
+    let first = LiveWalk::start();
+    while int_round(&first, &mut array).is_some() {}
+    drop(first);
+    let walk = LiveWalk::start();
+    walk.copied();
+    assert_eq!(int_round(&walk, &mut array), Some(0));
+    assert_eq!(shared_references(&array), [true; 3]);
+    walk.end(&mut array);
+    assert_eq!(references(&array), [true; 3]);
+}
+
+#[test]
+fn a_reference_that_php_code_takes_stays_one() {
+    let mut array = numbers(3);
+    let walk = LiveWalk::start();
+    walk.copied();
+    assert_eq!(int_round(&walk, &mut array), Some(0));
+    if let Some(Value::Reference(cell)) = array.value_at(1) {
+        crate::reference_taken(cell);
+    }
+    walk.end(&mut array);
+    assert_eq!(references(&array), [true, true, false]);
+}
+
+/// Which elements are references in an array that gets them as they are.
+fn shared_references(array: &PhpArray) -> Vec<bool> {
+    let copies: Vec<_> = array.values().map(PhpArray::raw_element).collect();
+    copies.iter().map(Value::is_reference).collect()
+}
+
+fn references(array: &PhpArray) -> Vec<bool> {
+    array.values().map(|value| value.is_reference()).collect()
 }

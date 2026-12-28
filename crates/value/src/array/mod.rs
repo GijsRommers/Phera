@@ -25,6 +25,7 @@
 //! foreach by reference is then moved along (`walks.rs`).
 //! Copy-on-write is `Shared::make_mut` on the `Shared<PhpArray>` inside a `Value`.
 
+mod ahead;
 mod bulk;
 mod drop;
 mod iteration;
@@ -42,6 +43,8 @@ mod walks;
 
 use crate::Shared;
 use crate::value::Value;
+pub(crate) use ahead::copy_ahead;
+pub use ahead::{forget_dead_references, reference_taken};
 pub(crate) use drop::{is_inert, push_owners};
 pub(crate) use key::numeric_string_key;
 pub use key::{ArrayKey, KeyRef};
@@ -50,8 +53,8 @@ pub use shape::RowShape;
 use std::fmt;
 use storage::Storage;
 pub(crate) use storage::{hash_int_key, hash_str_bytes, hash_string_key, string_index_hash};
-pub use walks::LiveWalk;
 pub(crate) use walks::new_mark;
+pub use walks::{LiveRound, LiveWalk};
 
 thread_local! {
     static EMPTY_ARRAY: Shared<PhpArray> = Shared::new(PhpArray::new());
