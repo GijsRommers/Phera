@@ -84,6 +84,11 @@ impl Machine<'_> {
         let call = match self.named_target(position, symbol) {
             NamedTarget::Php(function) => NamedCall::Php(function),
             NamedTarget::Native(id, slots) => NamedCall::Native(id, slots as usize),
+            NamedTarget::Class(ClassFunction::ClassMethods)
+                if let Some(step) = self.consume_method_names(position) =>
+            {
+                return step;
+            }
             NamedTarget::Class(query)
                 if let Some((call, dst, answer)) =
                     self.borrowed_class_query::<GUARDED>(position, query) =>
@@ -163,6 +168,78 @@ impl Machine<'_> {
             _ => frame.arguments_from(0),
         };
         Some(NamedCall::Answered(position.ip, dst, answer))
+    }
+
+    /// A direct consumer of get_class_methods() can read the names
+    /// without constructing an array or interning its strings. Only skip
+    /// the materialization for an empty temporary with a single consumer.
+    #[inline(never)]
+    fn consume_method_names(&mut self, position: Position) -> Option<Step> {
+        use super::sync_native::PureNative;
+        use Instruction as I;
+        if !self.runs_lean() || self.count_instructions {
+            return None;
+        }
+        let facts = self.code.facts(position.frame.function);
+        let cache = self.code.unit_cache(facts);
+        let base = position.frame.base();
+        let [send, I::Call { dst: list, .. }, next, ..] = facts.instructions.get(position.ip..)?
+        else {
+            return None;
+        };
+        if self.registers.stored_at(base + list.index())?.is_some() {
+            return None;
+        }
+        let target = match *send {
+            I::SendLocal { local } => self.registers.stored_at(base + local.index())?.as_ref()?,
+            I::SendConst { constant } => cache.constants.get(constant.index())?,
+            _ => return None,
+        };
+        let class = self.classes.loaded_class(target)?;
+        let names = self
+            .classes
+            .visible_method_names(class, self.caller_scope(position));
+        let consumer = position.ip + 2;
+        let (after, dst, value) = if let I::CallNativeDirect {
+            function,
+            args,
+            count: 2,
+            dst,
+            ..
+        } = *next
+        {
+            let link = cache.direct_native(function.index())?;
+            if args.index() + 1 != list.index()
+                || !link.runs_in_place(2)
+                || !matches!(link.pure, Some(PureNative::Implode))
+                || crate::fast::owns_heap_values(self.registers.stored_at(base + dst.index())?)
+            {
+                return None;
+            }
+            let separator = self
+                .registers
+                .stored_at(base + args.index())?
+                .as_ref()?
+                .as_str_bytes()?;
+            let mut out = phera_value::StringBuilder::new();
+            for (index, name) in names.enumerate() {
+                if index != 0 {
+                    out.push(separator);
+                }
+                out.push(name);
+            }
+            // The join consumes both argument slots. The list never
+            // occupied its slot and the separator is a plain string.
+            drop(self.registers.take_defined(base + args.index()));
+            (consumer + 1, dst, Value::from(out))
+        } else {
+            let (dst, after) = super::window_natives::count_of_list(facts, consumer, *list)?;
+            if crate::fast::owns_heap_values(self.registers.stored_at(base + dst.index())?) {
+                return None;
+            }
+            (after, dst, Value::Int(names.count() as i64))
+        };
+        Some(self.store_query_answer::<true>(position, after - 1, dst, value))
     }
 
     /// Queries whose sends borrow all operands. There are no temporary

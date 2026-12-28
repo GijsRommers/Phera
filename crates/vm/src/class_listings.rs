@@ -160,11 +160,10 @@ impl Vm {
     /// order of the class's table.
     pub(crate) fn class_methods(&self, class: &Class) -> Value {
         let scope = self.visibility_scope();
-        let names = class
-            .methods
-            .values()
-            .filter(|method| self.is_method_visible(method, scope))
-            .map(|method| Value::interned(method.name.as_bytes()));
+        let names = self
+            .classes
+            .visible_method_names(class, scope)
+            .map(Value::interned);
         Value::from(PhpArray::from_values(names, class.methods.len()))
     }
 }
@@ -315,4 +314,20 @@ fn append_interface<'a>(list: &mut Vec<&'a Class>, interface: &'a Class) -> bool
     }
     list.push(interface);
     true
+}
+
+impl crate::classes::ClassTable {
+    /// Borrow the declaration names in PHP order. In particular a consumer
+    /// that only needs the bytes need not intern every visible name.
+    pub(crate) fn visible_method_names<'a>(
+        &'a self,
+        class: &'a Class,
+        scope: Option<&'a std::rc::Rc<Class>>,
+    ) -> impl Iterator<Item = &'a [u8]> {
+        class
+            .methods
+            .values()
+            .filter(move |method| self.is_method_visible(method, scope))
+            .map(|method| method.name.as_bytes())
+    }
 }

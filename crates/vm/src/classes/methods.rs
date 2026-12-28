@@ -172,20 +172,7 @@ impl Vm {
 
     /// Whether code in the class `scope` may call `method`.
     pub(crate) fn is_method_visible(&self, method: &Method, scope: Option<&Rc<Class>>) -> bool {
-        match method.visibility {
-            Visibility::Public => true,
-            Visibility::Private => scope.is_some_and(|scope| scope.name == method.declaring),
-            Visibility::Protected => scope.is_some_and(|scope| {
-                scope.name == method.declaring
-                    || self
-                        .classes
-                        .get_ref(&method.declaring)
-                        .is_some_and(|declaring| {
-                            scope.is_related_to(declaring)
-                                || protected_prototype_applies(scope, declaring, method)
-                        })
-            }),
-        }
+        self.classes.is_method_visible(method, scope)
     }
 
     pub(super) fn check_visibility_in_scope(
@@ -241,5 +228,22 @@ impl Vm {
     pub(crate) fn prepare_constructed_object(&mut self, object: Rc<Object>) {
         let parts = (&mut self.call_stack, &mut self.registers);
         crate::calls::php_windows::push_constructed(parts, object);
+    }
+}
+
+impl super::ClassTable {
+    /// The lexical visibility rules shared by invocation and enumeration.
+    pub(crate) fn is_method_visible(&self, method: &Method, scope: Option<&Rc<Class>>) -> bool {
+        match method.visibility {
+            Visibility::Public => true,
+            Visibility::Private => scope.is_some_and(|scope| scope.name == method.declaring),
+            Visibility::Protected => scope.is_some_and(|scope| {
+                scope.name == method.declaring
+                    || self.get_ref(&method.declaring).is_some_and(|declaring| {
+                        scope.is_related_to(declaring)
+                            || protected_prototype_applies(scope, declaring, method)
+                    })
+            }),
+        }
     }
 }
