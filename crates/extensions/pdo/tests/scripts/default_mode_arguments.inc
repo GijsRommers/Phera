@@ -20,9 +20,9 @@ foreach ($defaults as $name => $default) {
             $error = null; try { $s->setFetchMode($mode, ...$arguments); } catch (Error $e) { $error = get_class($e) . ': ' . $e->getMessage(); }
             // What PHP leaves after an error in the arguments is not looked at here.
             if ($error) { echo "$what after $before: $error\n"; continue; }
-            // PHP's fetch() has no case for pairs as the mode of the statement. Phera's does not give
+            // PHP's fetch() has no case for pairs as the mode of the statement: it crashes on Linux. Phera's does not give
             // the first column of groups of another one yet.
-            $pairs = $mode === PDO::FETCH_KEY_PAIR || ($default === PDO::FETCH_KEY_PAIR && ($mode & 0xffff) === 0);
+            $pairs = $asked === 'KEY_PAIR' || ($name === 'KEY_PAIR' && in_array($asked, ['DEFAULT', 'GROUP', 'UNIQUE'], true));
             if (!$pairs && [$asked, $arguments] !== ['COLUMN|GROUP', [1]]) $try("$what after $before, fetch", function () use ($s) { $s->execute(); $row = $s->fetch(); $s->closeCursor(); return $row; });
             $try("$what after $before, fetchAll", function () use ($s) { $s->execute(); return $s->fetchAll(); });
         }
