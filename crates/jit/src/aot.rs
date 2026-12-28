@@ -7,7 +7,10 @@ mod codegen;
 mod package;
 pub use package::{open_current, write};
 
-use super::{Exit, FLOAT, INPUTS, INT, Layout, Leaf, Plan, REGS, Request, Window, native::Text};
+use super::{
+    Exit, FLOAT, INPUTS, INT, Layout, Leaf, Method, MethodKind, Plan, REGS, Request, Window,
+    native::Text,
+};
 use phera_analyzer::sound::native::{
     MethodPlan, ScalarLeaf, method_plan, native_entries, scalar_leaves,
 };
@@ -39,7 +42,7 @@ struct Entry {
     _code: Code,
     layout: Layout,
     offset: usize,
-    method: Option<(MethodSiteId, Code)>,
+    target: Option<Code>,
     // Exact layouts have fewer than u16::MAX slots. MAX means dynamic.
     slots: [u16; INPUTS],
 }
@@ -57,19 +60,15 @@ pub(super) fn has_entry(code: &Code) -> bool {
 
 pub(super) fn run(
     req: &Request<'_>,
-    property: &impl Fn(I, Option<u16>) -> Option<Value>,
-    method: &impl Fn(MethodSiteId, &Code) -> bool,
+    property: &impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
+    method: &impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
 ) -> Option<Exit> {
     let program = CURRENT.get()?.upgrade()?;
     let entry = program.entries.get(&key(req.code, req.ip))?;
     if req.budget == 0 {
         return None;
     }
-    if let Some((site, target)) = &entry.method {
-        if !method(*site, target) {
-            return None;
-        }
-    } else if entry
+    if entry
         .layout
         .calls
         .iter()
@@ -77,10 +76,15 @@ pub(super) fn run(
     {
         return None;
     }
-    let mut window = entry.layout.load_with(req.slots, req.constants, &|i, op| {
-        let slot = entry.slots[i];
-        property(op, (slot != u16::MAX).then_some(slot))
-    })?;
+    let mut window = entry.layout.load_with(
+        req.slots,
+        req.constants,
+        |i, op| {
+            let slot = entry.slots[i];
+            property(op, (slot != u16::MAX).then_some(slot)).map(|(_, v)| v)
+        },
+        &|site| method(site, entry.target.as_ref()),
+    )?;
     let result =
         program
             .text
@@ -149,27 +153,33 @@ fn specialize(
     })
 }
 
+impl Plan<'_> {
+    /// Preserve the same input numbering as the emitter, including getter
+    /// calls and excluding the general call sequence they bypass.
+    fn inputs(&self) -> impl Iterator<Item = (usize, I)> + '_ {
+        self.ops
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(i, _)| self.input_mask & (1 << i) != 0)
+    }
+}
+
 fn fixed_slots(unit: &CompiledUnit, ordinal: usize, plan: &Plan<'_>) -> [u16; INPUTS] {
     let mut slots = [u16::MAX; INPUTS];
     let Some(facts) = unit.facts.as_ref().and_then(|u| u.functions.get(ordinal)) else {
         return slots;
     };
-    let mut input = 0;
-    for (i, op) in plan.ops.iter().enumerate() {
-        match op {
-            I::FetchProp { .. } => {
-                if let Some(p) = facts.props.iter().find(|p| {
-                    p.at as usize == plan.start + i
-                        && p.flags
-                            .contains(phera_bytecode::facts::PropAccess::READ_EXACT)
-                }) {
-                    slots[input] = p.slot;
-                }
-            }
-            I::LoadConst { .. } | I::AssignConst { .. } | I::BuiltinUnary { .. } => {}
-            _ => continue,
+    for (input, (i, op)) in plan.inputs().enumerate() {
+        if matches!(op, I::FetchProp { .. })
+            && let Some(p) = facts.props.iter().find(|p| {
+                p.at as usize == plan.start + i
+                    && p.flags
+                        .contains(phera_bytecode::facts::PropAccess::READ_EXACT)
+            })
+        {
+            slots[input] = p.slot;
         }
-        input += 1;
     }
     slots
 }
@@ -192,37 +202,52 @@ fn plan<'a>(
     if f.captures != 0 || f.name.starts_with("{closure") {
         return Err((ip, "closure frame"));
     }
-    let code = method.map_or(&f.instructions, |m| &m.code);
     let plan = Plan::inspect(
-        code,
+        &f.instructions,
         ip,
         Some(&|id: phera_bytecode::FunctionId| {
-            let leaf = match method {
-                Some(m) => m.leaf,
-                None => leaves.get(id.index()).copied().flatten()?,
-            };
+            let leaf = leaves.get(id.index()).copied().flatten()?;
             Some(Leaf {
                 op: leaf.op,
                 rhs: leaf.rhs,
                 depth: leaf.depth,
             })
         }),
+        &|id| {
+            let site = f.method_sites.get(id.index())?;
+            if site.receiver_taken {
+                return None;
+            }
+            let kind = match *f.site_arguments.get(site.argument_range())? {
+                // The runtime accepts only a resolved PropGetter with a
+                // scalar slot and a matching return type at this site.
+                [] => MethodKind::Getter,
+                [phera_bytecode::SiteArgument::Local(arg)] => {
+                    if let Some(proof) = method.filter(|m| m.site == id && m.leaf.depth == 1) {
+                        MethodKind::Arithmetic {
+                            arg,
+                            op: proof.leaf.op,
+                            rhs: proof.leaf.rhs,
+                        }
+                    } else {
+                        MethodKind::GuardedArithmetic { arg }
+                    }
+                }
+                _ => return None,
+            };
+            Some(Method {
+                receiver: (!site.this).then_some(site.receiver),
+                after: site.after.index(),
+                kind,
+            })
+        },
     )?;
     if !plan.worth_compiling() {
         return Err((ip, "counter or copy-only region stays in Tier 2"));
     }
-    if let Some(m) = method
-        && !plan.layout.calls.is_empty()
-        && let Some(receiver) = m.receiver
-        && super::bit(receiver).is_none_or(|bit| plan.layout.writes & bit != 0)
-    {
-        return Err((m.at, "method receiver not invariant"));
-    }
-    if let Some(at) = plan
-        .ops
-        .iter()
-        .position(|op| matches!(op, I::FetchIndex { .. }))
-    {
+    if let Some(at) = plan.ops.iter().enumerate().find_map(|(i, op)| {
+        (plan.skipped & (1 << i) == 0 && matches!(op, I::FetchIndex { .. })).then_some(i)
+    }) {
         return Err((ip + at, "array access requires runtime helper"));
     }
     Ok(plan)
@@ -242,9 +267,8 @@ fn hints(unit: &CompiledUnit, ordinal: usize, f: &Function, plan: &Plan<'_>) -> 
         }
     }
     let facts = unit.facts.as_ref().and_then(|u| u.functions.get(ordinal));
-    let mut input = REGS;
-    for (i, op) in plan.ops.iter().enumerate() {
-        match *op {
+    for (input, (i, op)) in (REGS..).zip(plan.inputs()) {
+        match op {
             I::FetchProp { .. } => {
                 if facts.is_some_and(|f| {
                     f.props
@@ -262,10 +286,8 @@ fn hints(unit: &CompiledUnit, ordinal: usize, f: &Function, plan: &Plan<'_>) -> 
                     tags[input] = FLOAT;
                 }
             }
-            I::BuiltinUnary { .. } => {}
-            _ => continue,
+            _ => {}
         }
-        input += 1;
     }
     Window {
         bits: [0; REGS + INPUTS],
@@ -297,6 +319,7 @@ fn compile(
         text: Vec::new(),
         stats: Stats::default(),
     };
+    let mut reasons = HashMap::<&str, usize>::new();
     let mut work = Vec::new();
     let mut leaves = Vec::with_capacity(input.units.len());
     for (id, unit) in input.units.iter().enumerate() {
@@ -319,6 +342,7 @@ fn compile(
                 Ok(p) => p,
                 Err((pc, reason)) => {
                     if explain {
+                        *reasons.entry(reason).or_default() += 1;
                         eprintln!(
                             "fallback {} {} @{pc}: {reason} {:?}",
                             unit.file,
@@ -329,7 +353,7 @@ fn compile(
                     continue;
                 }
             };
-            if let Some((at, op)) = plan.ops.iter().enumerate().find(|(_, op)| match op {
+            if let Some((at, op)) = plan.inputs().find(|(_, op)| match op {
                 I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => matches!(
                     unit.constants.get(constant.index()),
                     Some(phera_bytecode::Constant::Array(_) | phera_bytecode::Constant::String(_))
@@ -337,6 +361,7 @@ fn compile(
                 _ => false,
             }) {
                 if explain {
+                    *reasons.entry("heap constant").or_default() += 1;
                     eprintln!(
                         "fallback {} {} @{}: heap constant {op:?}",
                         unit.file,
@@ -350,6 +375,7 @@ fn compile(
                 Emission::Text(bytes) => bytes,
                 Emission::Unsupported(rejected) => {
                     if explain {
+                        *reasons.entry("unsupported scalar operation").or_default() += 1;
                         eprintln!(
                             "fallback {} {} @{rejected}: unsupported scalar operation {:?}",
                             unit.file,
@@ -375,14 +401,10 @@ fn compile(
                 .iter()
                 .filter(|&&slot| slot != u16::MAX)
                 .count();
-            let methods = if method.is_some() {
-                plan.layout.calls.len()
-            } else {
-                0
-            };
+            let methods = usize::from(plan.layout.method.is_some());
             out.stats.fixed_slots += fixed;
             out.stats.methods += methods;
-            out.stats.direct_calls += plan.layout.calls.len();
+            out.stats.direct_calls += plan.layout.calls.len() + methods;
             out.stats.property_reads += plan
                 .layout
                 .inputs
@@ -396,7 +418,7 @@ fn compile(
                     f.name,
                     ip + plan.ops.len(),
                     bytes.len(),
-                    plan.layout.calls.len(),
+                    plan.layout.calls.len() + methods,
                     plan.layout.inputs.len()
                 );
             }
@@ -405,6 +427,17 @@ fn compile(
             out.stats.fallback += 1;
         } else {
             out.stats.compiled += 1;
+        }
+    }
+    if explain {
+        let mut ranked: Vec<_> = reasons.into_iter().collect();
+        ranked.sort_unstable_by_key(|&(reason, count)| (std::cmp::Reverse(count), reason));
+        eprintln!(
+            "Cranelift functions compiled={} fallback={} regions={} rejected entries by reason (top 10)",
+            out.stats.compiled, out.stats.fallback, out.stats.regions
+        );
+        for (reason, count) in ranked.into_iter().take(10) {
+            eprintln!("  {count:>6}  {reason}");
         }
     }
     out.stats.bytes = out.text.len();

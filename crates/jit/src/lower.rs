@@ -288,6 +288,11 @@ pub(super) fn emit(
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
         let mut branch = None;
+        let op = if plan.skipped & (1 << offset) != 0 {
+            I::Nop
+        } else {
+            op
+        };
         match op {
             I::Nop => {}
             I::LoadInt { dst, value } => l.literal(dst, INT, value.into()),
@@ -299,6 +304,47 @@ pub(super) fn emit(
             | I::FetchProp { dst, .. } => {
                 l.put(dst, inputs[input], window.tags[REGS + input]);
                 input += 1;
+            }
+            I::CallMethod { dst, .. } => {
+                // Both the getter and the arithmetic leaf omit exactly one
+                // frame. On a yield or guard miss the VM owns the whole call.
+                let remaining = l.b.use_var(l.budget);
+                let fits =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
+                l.guard(fits);
+                match plan.layout.method?.1.kind {
+                    super::MethodKind::Getter => {
+                        l.put(dst, inputs[input], window.tags[REGS + input]);
+                        input += 1;
+                    }
+                    super::MethodKind::GuardedArithmetic { arg } => {
+                        let lhs = l.require(arg, INT);
+                        let encoded = inputs[input].bits;
+                        input += 1;
+                        let mul = l.b.ins().band_imm_s(encoded, 1);
+                        let rhs = l.b.ins().sshr_imm_s(encoded, 1);
+                        // Overflow is a result bit, never a hardware trap.
+                        // Only the selected operation can force a side exit.
+                        let (sum, add_over) = l.b.ins().sadd_overflow(lhs, rhs);
+                        let (product, mul_over) = l.b.ins().smul_overflow(lhs, rhs);
+                        let overflow = l.b.ins().select(mul, mul_over, add_over);
+                        let ok = l.b.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
+                        l.guard(ok);
+                        let value = l.b.ins().select(mul, product, sum);
+                        l.set(dst, INT, value);
+                    }
+                    super::MethodKind::Arithmetic { arg, op, rhs } => {
+                        let lhs = l.require(arg, INT);
+                        let rhs = l.int(rhs.into());
+                        let (value, INT) = l.binary(op, (lhs, INT), (rhs, INT))? else {
+                            return None;
+                        };
+                        l.set(dst, INT, value);
+                    }
+                }
+                let remaining = l.b.ins().iadd_imm_s(remaining, -1);
+                l.b.def_var(l.budget, remaining);
             }
             I::CallDirect {
                 args, dst, by_copy, ..

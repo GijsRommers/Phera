@@ -7,7 +7,11 @@ compilation times, exits and rejected hot positions to stderr.
 
 The VM tries the JIT at the existing cold tier transition. A candidate
 needs 16 entries at IP zero or two visits to a resumed IP. A visit can be
-a whole Tier 2 work slice. Counter-only loops stay in Tier 2, which fuses
+a whole Tier 2 work slice. The same threshold applies to short scalar
+functions and methods, including single-operation returns. The worker
+scan can recognize a method call from its general bytecode sequence.
+It never authorizes a call. A live site must resolve before compilation.
+Counter-only loops stay in Tier 2, which fuses
 increments. A resumed region that exits before 64 work units with budget
 remaining defers the next 253 attempts so Tier 2 can run uninterrupted.
 The JIT lowers up to 64 consecutive instructions
@@ -16,6 +20,21 @@ branch spends one unit of the VM's cooperative budget. Direct calls reserve
 one unit per omitted frame and decline if the VM would need to yield there.
 The first unsupported instruction, including the final PHP return, stays
 with the VM. PHP instruction counting bypasses native execution.
+
+A region can inline one non-consuming method site on an invariant receiver.
+Each invocation checks the current class and scope, lazy state, frame
+budget and the resolved method. For an arithmetic method the complete
+body must be one checked integer operation on a local argument. A
+zero-argument getter needs the VM’s plain property getter record and a
+fresh scalar slot value that satisfies its return type. References, hooks
+and missing or uninitialized slots stay in the VM. Ordinary property reads
+also check the slot offset chosen at compilation against the live site.
+A change of receiver can use a body only if the new site's guards pass.
+
+One bit per instruction marks the general send and call sequence. A
+branch into that sequence rejects the region. The native call consumes
+one work unit. A type miss, overflow or insufficient work resumes at
+the original method instruction with all preceding writes committed.
 
 ## Direct native packages on Linux
 
@@ -28,7 +47,10 @@ the same requirements as other PHB builds.
 
 `--explain` prints each entry or loop header, the bytecode position and
 reason for declining it, or the offset, size, direct calls and guarded
-slots chosen for it. A compiled function has at least one native region.
+slots chosen for it. It also lists the ten most frequent reasons for
+rejecting entries, ordered by count and then by name. A function with
+several loop headers can contribute several reasons. A compiled function
+has at least one native region.
 The VM owns the rest, including every PHP return. `--aot-order hot.json`
 orders groups by descending calls from `--record-hot`. Ties use image
 order. Record a profile with `phera run --record-hot hot.json index.php`.
@@ -40,7 +62,12 @@ is empty. An unknown cycle cannot bootstrap its own proof. Only a sealed
 hierarchy can plan an exact class layout or method. A call to one public
 instance method with one local argument can use the same checked integer
 leaf as a direct free function. It also checks the live method record,
-scope and pinned callee body. A slot prediction must agree with the live
+scope and pinned callee body. When there is no unique static target,
+a local argument can still use a guarded arithmetic body. The live site
+must prove a checked integer add, subtract or multiply on each entry.
+The operation and its immediate are invariant across that activation.
+Only overflow of the selected operation causes an exit. A slot prediction
+must agree with the live
 readable property site, even on a final class with a readonly property.
 These checks preserve lazy initialization, visibility, warnings and PHP
 return coercions. Arrays requiring the JIT's external helper stay in the
@@ -131,10 +158,14 @@ documented blocks in `src/native.rs`.
 ## Checks
 
 Run `cargo test -p phera-jit` for arithmetic, exits, Tail calls, array
-reads and 512 compilations with repeated eviction and worker teardown. On
+reads and 1,536 compilations with repeated eviction and worker teardown. On
 Linux the lifecycle test also measures anonymous executable mappings and
-RSS. Run `cargo test -p phera-cli --test jit --test serve jit` with
+RSS and rejects writable executable mappings. Run `cargo test -p phera-cli --test jit --test serve jit` with
 `PHERA_PHP` pointing to PHP 8.5 for CLI differential and snapshot tests.
+On Linux, run `crates/jit/tests/guards.sh /path/to/phera` with the same
+PHP oracle. It compares a plain CLI run with JIT disabled, a warm JIT run
+and a Cranelift package with runtime compilation disabled. It also checks
+the traces for actual native exits in each mode.
 These tests check the argument above empirically. They cannot prove the
 correctness of the native code generator or operating system.
 

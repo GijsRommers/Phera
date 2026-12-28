@@ -279,6 +279,7 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
                 name: "short",
                 resolve: &|_| None,
             },
+            |_, _| None,
             |_| None,
         )
     };
@@ -293,4 +294,201 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
     let retry = (0..256).find_map(|_| run(&slots)).unwrap();
     assert_eq!((retry.ip, retry.work), (1, 128));
     assert!(run(&slots).is_some());
+}
+
+fn method_call() -> I {
+    I::CallMethod {
+        site: MethodSiteId(0),
+        dst: Reg(2),
+        result: CallResult::Used,
+    }
+}
+
+#[test]
+fn short_bodies_and_stable_property_offsets() {
+    let code = vec![
+        I::FetchProp {
+            dst: Reg(0),
+            object: Reg(1),
+            path: PathId(0),
+            mode: FetchMode::Read,
+            is_this: true,
+        },
+        I::Return { src: Reg(0) },
+        I::ReturnNull,
+    ]
+    .into();
+    assert!(straight_line(&code));
+    let mut cache = Cache::for_worker().unwrap();
+    let mut read = |slot, n| {
+        cache.run(
+            Request {
+                code: &code,
+                ip: 0,
+                slots: &[None],
+                constants: &[],
+                budget: 128,
+                name: "read",
+                resolve: &|_| None,
+            },
+            |_, expected| {
+                if expected.is_some_and(|s| slot != s) {
+                    return None;
+                }
+                Some((slot, Value::Int(n)))
+            },
+            |_| None,
+        )
+    };
+    for _ in 0..15 {
+        assert!(read(1, 1).is_none());
+    }
+    let first = read(1, 2).unwrap();
+    assert_eq!((first.ip, first.work), (1, 0));
+    assert!(matches!(first.window.value(0), Some(Value::Int(2))));
+    assert!(read(2, 3).is_none());
+    assert!(matches!(
+        read(1, 4).unwrap().window.value(0),
+        Some(Value::Int(4))
+    ));
+}
+
+#[test]
+fn method_loop_rechecks_receiver_shape_and_exits_before_call() {
+    let code = vec![
+        I::BinaryInt {
+            op: Op::Add,
+            lhs: Reg(3),
+            dst: Reg(3),
+            rhs: 1,
+        },
+        method_call(),
+        I::LoadNull { dst: Reg(3) },
+        I::Jump { target: Target(0) },
+        I::ReturnNull,
+    ]
+    .into();
+    let method = Method {
+        receiver: Some(Reg(0)),
+        after: 3,
+        kind: MethodKind::Arithmetic {
+            arg: Reg(1),
+            op: Op::Add,
+            rhs: 2,
+        },
+    };
+    let plan = Plan::inspect(&code, 0, Some(&|_| None), &|_| Some(method)).unwrap();
+    let load = |n, shape: Option<Method>| {
+        plan.layout.load_with(
+            &[None, Some(Value::Int(n)), None, Some(Value::Int(0))],
+            &[],
+            |_, _| None,
+            &|_| Some((shape?, None)),
+        )
+    };
+    let mut w = load(5, Some(method)).unwrap();
+    let native = native::Native::compile(&plan, &w).unwrap();
+    assert_eq!(native.invoke(&mut w, 6, &[]), 0);
+    assert!(matches!(w.value(2), Some(Value::Int(7))));
+    assert!(matches!(w.value(3), Some(Value::Int(3))));
+    // A changed target or a missing frame budget must decline the body.
+    assert!(load(5, None).is_none());
+    assert!(
+        load(
+            5,
+            Some(Method {
+                kind: MethodKind::Getter,
+                ..method
+            })
+        )
+        .is_none()
+    );
+    for (n, budget) in [(i64::MAX, 9), (1, 1)] {
+        let mut w = load(n, Some(method)).unwrap();
+        assert_eq!(native.invoke(&mut w, budget, &[]), budget << 32 | 1);
+        assert!(matches!(w.value(3), Some(Value::Int(1))));
+        assert!(w.value(2).is_none());
+    }
+}
+
+#[test]
+fn getter_refreshes_scalar_input_and_forbids_slow_path_edges() {
+    let mut code: Code = vec![
+        I::Nop,
+        method_call(),
+        I::Nop,
+        I::Return { src: Reg(2) },
+        I::ReturnNull,
+    ]
+    .into();
+    let method = Method {
+        receiver: Some(Reg(0)),
+        after: 3,
+        kind: MethodKind::Getter,
+    };
+    let plan = Plan::inspect(&code, 0, Some(&|_| None), &|_| Some(method)).unwrap();
+    let load = |v: Option<i64>| {
+        plan.layout
+            .load_with(&[None, None, None], &[], |_, _| None, &|_| {
+                Some((method, v.map(Value::Int)))
+            })
+    };
+    let mut first = load(Some(7)).unwrap();
+    let native = native::Native::compile(&plan, &first).unwrap();
+    assert_eq!(native.invoke(&mut first, 4, &[]), 3 << 32 | 3);
+    assert!(matches!(first.value(2), Some(Value::Int(7))));
+    let mut second = load(Some(11)).unwrap();
+    native.invoke(&mut second, 4, &[]);
+    assert!(matches!(second.value(2), Some(Value::Int(11))));
+    assert!(load(None).is_none());
+    code[0] = I::Jump { target: Target(2) };
+    assert!(Plan::inspect(&code, 0, Some(&|_| None), &|_| Some(method)).is_err());
+    code[0] = I::LoadNull { dst: Reg(0) };
+    assert!(Plan::inspect(&code, 0, Some(&|_| None), &|_| Some(method)).is_err());
+}
+
+#[test]
+fn guarded_method_uses_only_the_live_operation_and_its_overflow() {
+    let code = vec![method_call(), I::Nop, I::Return { src: Reg(2) }].into();
+    let shape = Method {
+        receiver: Some(Reg(0)),
+        after: 2,
+        kind: MethodKind::GuardedArithmetic { arg: Reg(1) },
+    };
+    let plan = Plan::inspect(&code, 0, Some(&|_| None), &|_| Some(shape)).unwrap();
+    let load = |n, op, rhs| {
+        plan.layout.load_with(
+            &[None, Some(Value::Int(n)), None],
+            &[],
+            |_, _| None,
+            &|_| {
+                Some((
+                    Method {
+                        kind: MethodKind::Arithmetic {
+                            arg: Reg(1),
+                            op,
+                            rhs,
+                        },
+                        ..shape
+                    },
+                    None,
+                ))
+            },
+        )
+    };
+    let native = native::Native::compile(&plan, &load(0, Op::Add, 0).unwrap()).unwrap();
+    for (n, op, rhs, expected) in [
+        (i64::MAX - 2, Op::Add, 2, i64::MAX),
+        (0, Op::Subtract, i32::MIN, 1 << 31),
+        (7, Op::Multiply, -2, -14),
+        (i64::MAX, Op::Multiply, 1, i64::MAX),
+    ] {
+        let mut w = load(n, op, rhs).unwrap();
+        assert_eq!(native.invoke(&mut w, 3, &[]), 2 << 32 | 2);
+        assert!(matches!(w.value(2),Some(Value::Int(x)) if x == expected));
+    }
+    let mut w = load(i64::MAX, Op::Add, 1).unwrap();
+    assert_eq!(native.invoke(&mut w, 3, &[]), 3 << 32);
+    assert!(w.value(2).is_none());
+    assert!(load(1, Op::Divide, 2).is_none());
 }

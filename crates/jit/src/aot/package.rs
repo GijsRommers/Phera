@@ -159,15 +159,15 @@ fn bind(
         let slots = super::fixed_slots(&unit, ordinal, &plan);
         let method_guard = method
             .as_ref()
-            .filter(|_| !plan.layout.calls.is_empty())
-            .map(|m| (m.site, m.target.clone()));
+            .filter(|m| plan.layout.method.is_some_and(|(id, _)| id == m.site))
+            .map(|m| m.target.clone());
         let code = f.instructions.clone();
         let entry = Entry {
             _code: code,
             offset,
             layout: plan.layout,
             slots,
-            method: method_guard,
+            target: method_guard,
         };
         if entries.insert(key(&f.instructions, ip), entry).is_some() {
             return Err("duplicate native entry".into());
