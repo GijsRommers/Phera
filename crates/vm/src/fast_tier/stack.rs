@@ -330,21 +330,6 @@ impl<const DUE: bool> FastStack<DUE> {
         }
     }
 
-    /// Whether giving up what these registers hold, and `others` with it,
-    /// would run PHP code.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn release_runs_code<'a>(
-        &'a self,
-        registers: impl Iterator<Item = usize>,
-        others: impl Iterator<Item = &'a Value>,
-    ) -> bool {
-        let held = registers
-            .filter(|&register| self.tags[register] == TAG_HEAP)
-            .filter_map(|register| self.heap.get(self.bits[register] as usize)?.as_ref());
-        phera_value::releases_run_code(held.chain(others))
-    }
-
     /// Clear all state after leaving `FastVm` (return or deopt).
     #[inline]
     pub(crate) fn reset(&mut self) {

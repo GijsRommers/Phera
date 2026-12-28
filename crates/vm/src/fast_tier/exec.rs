@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 
 use phera_bytecode::{Reg, SymbolId, TypeMask};
 use phera_value::{Object, PhpArray, PhpString, Value};
+use smallvec::SmallVec;
 
 use crate::calls::call_stack::CallStack;
 use crate::calls::execution_loop::{Position, YIELD_AFTER_STEPS};
@@ -1664,7 +1665,6 @@ struct Returning {
 ///
 /// It takes copies, so that nothing in `run_fast` has to live in memory for
 /// it.
-#[cold]
 #[inline(never)]
 fn return_runs_code<const DUE: bool>(
     fast_stack: &FastStack<DUE>,
@@ -1681,40 +1681,60 @@ fn return_runs_code<const DUE: bool>(
         true => frame.registers as usize,
         false => 0,
     };
-    let held = (frame.base..frame.base + count).filter(|&at| Some(at) != result);
+    let mut held = SmallVec::<[&Value; 8]>::new();
+    let in_register = |at: usize| match fast_stack.tags[at] == TAG_HEAP {
+        true => fast_stack.heap.get(fast_stack.bits[at] as usize)?.as_ref(),
+        false => None,
+    };
+    for at in frame.base..frame.base + count {
+        if Some(at) != result
+            && let Some(value) = in_register(at)
+            && value.is_owned()
+        {
+            held.push(value);
+        }
+    }
     let this = fast_stack
         .heap
         .get(frame.this_slot as usize)
         .and_then(Option::as_ref);
     if let Some(caller) = caller {
-        let destination = caller.base as usize + caller.return_dst as usize;
-        let this = this.filter(|_| !frame.entered.is_constructor() && frame.entered.owns_this());
-        return fast_stack.release_runs_code(held.chain([destination]), this.into_iter());
+        held.extend(in_register(
+            caller.base as usize + caller.return_dst as usize,
+        ));
+        if !frame.entered.is_constructor() && frame.entered.owns_this() {
+            held.extend(this);
+        }
+    } else {
+        let destination = stack
+            .caller()
+            .zip(entry_frame.destination())
+            .map(|(caller, destination)| caller.base() + destination.index());
+        held.extend(this);
+        for at in (entry_frame.start()..entry_vm_base).chain(destination) {
+            held.extend(registers.value_at(at));
+        }
     }
-    let destination = stack
-        .caller()
-        .zip(entry_frame.destination())
-        .map(|(caller, destination)| caller.base() + destination.index());
-    let outside = (entry_frame.start()..entry_vm_base)
-        .chain(destination)
-        .filter_map(|at| registers.value_at(at));
-    fast_stack.release_runs_code(held, this.into_iter().chain(outside))
+    phera_value::releases_run_code(&held)
 }
 
 /// Whether giving up what these registers hold would run PHP code.
-#[cold]
 #[inline(never)]
 fn registers_run_code(
     (t, v): (&Tags, &Bits),
     heap: &[Option<Value>],
-    registers: impl IntoIterator<Item = Option<usize>>,
+    registers: std::ops::Range<usize>,
+    dst: Option<usize>,
 ) -> bool {
-    let held = registers
-        .into_iter()
-        .flatten()
-        .filter(|&register| t[register] == TAG_HEAP)
-        .filter_map(|register| heap.get(v[register] as usize)?.as_ref());
-    phera_value::releases_run_code(held)
+    let mut held = SmallVec::<[&Value; 8]>::new();
+    for register in registers.chain(dst) {
+        if t[register] == TAG_HEAP
+            && let Some(Some(value)) = heap.get(v[register] as usize)
+        {
+            held.push(value);
+        }
+    }
+    phera_value::releases_run_code(&held)
 }
 
 #[inline(never)]
@@ -1744,8 +1764,8 @@ fn call_noop_slow<const DUE: bool>(
             return false;
         }
     }
-    let arguments = (args_base..args_base + count).filter(|_| !by_copy);
-    if DUE && registers_run_code((t, v), heap, arguments.map(Some).chain([Some(dst)])) {
+    let given = args_base..args_base + if by_copy { 0 } else { count };
+    if DUE && registers_run_code((t, v), heap, given, Some(dst)) {
         return false;
     }
     if t[dst] == TAG_HEAP && !release_dst_slot(v[dst] as u32, dst, local_count, heap, free_heap) {
@@ -4582,10 +4602,8 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         && registers_run_code(
                             (t, v),
                             heap,
-                            [
-                                receiver_taken.then_some(recv_r),
-                                Some(dst).filter(|&dst| dst != recv_r),
-                            ],
+                            recv_r..recv_r + usize::from(receiver_taken),
+                            Some(dst).filter(|&dst| dst != recv_r),
                         )
                     {
                         break 'frame_loop;
