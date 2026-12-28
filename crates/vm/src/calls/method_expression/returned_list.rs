@@ -8,7 +8,7 @@ use super::{
 use crate::classes::ClassTable;
 use phera_bytecode::TypeMask;
 use phera_value::PhpArray;
-use std::rc::Rc;
+use phera_value::Shared;
 
 // Three 15-bit indices and their kinds fit in the existing method-site
 // record. All ones ends a short list, so literal 32767 needs a frame.
@@ -96,5 +96,5 @@ pub(super) fn read(object: &Object, constants: &[Value], sources: [u16; 3]) -> O
         };
         slots.push(Some(value));
     }
-    Some(Value::Array(Rc::new(PhpArray::from_list_slots(slots))))
+    Some(Value::Array(Shared::new(PhpArray::from_list_slots(slots))))
 }

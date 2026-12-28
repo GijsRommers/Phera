@@ -4,7 +4,7 @@
 //! $array->unserialize('x:i:0;a:1:{i:0;i:7;};m:a:0:{}');
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::serialization::{
     LegacyUnserializeState, UnserializeHook, UnserializePolicy,
@@ -21,8 +21,8 @@ pub(crate) struct Reader<'a> {
 
 pub(super) enum Layout {
     Array,
-    Object(Rc<Object>),
-    Magic(Rc<Object>),
+    Object(Shared<Object>),
+    Magic(Shared<Object>),
 }
 
 pub(super) struct Container {

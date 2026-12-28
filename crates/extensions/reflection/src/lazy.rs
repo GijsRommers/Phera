@@ -1,5 +1,6 @@
 //! `ReflectionClass::newLazyGhost($initializer)` creates a service without calling its constructor.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::lazy::{
@@ -68,7 +69,7 @@ enum Shape {
 
 fn make<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     strategy: LazyStrategy,
     method: &'static str,
@@ -107,7 +108,7 @@ fn make<'a>(
 
 fn query(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
     query: LazyClassQuery,
     method: &str,
@@ -119,7 +120,7 @@ fn query(
 
 pub(crate) fn property(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
     operation: LazyPropertyOperation,
 ) -> NativeResult {
@@ -135,7 +136,7 @@ pub(crate) fn property(
 
 pub(crate) fn write_property(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -158,7 +159,7 @@ fn receiver(
     class: &str,
     reflector: &str,
     method: &str,
-) -> Result<Rc<Object>, NativeError> {
+) -> Result<Shared<Object>, NativeError> {
     if let Some(object) = args::object(arguments, 0)
         && object.class.is_instance_of(class)
     {

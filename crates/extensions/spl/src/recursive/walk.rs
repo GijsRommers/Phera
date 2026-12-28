@@ -4,10 +4,10 @@
 //! $all = new RecursiveIteratorIterator($tree, RecursiveIteratorIterator::CHILD_FIRST);
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, NativeError, NativeResult, Object, Value, traversal::IteratorStep, value::to_bool,
 };
-use std::rc::Rc;
 
 use super::{
     Mode, Phase, at, attach, depth, detach, hook, inner, phase, read, step, uninitialized, update,
@@ -15,7 +15,7 @@ use super::{
 
 pub(super) async fn has_children(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     user_override: bool,
 ) -> NativeResult {
     let (receiver, method) = if user_override && context.is_user_method(object, "callHasChildren") {
@@ -29,7 +29,7 @@ pub(super) async fn has_children(
 
 pub(super) async fn children(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     user_override: bool,
 ) -> NativeResult {
     let (receiver, method) = if user_override && context.is_user_method(object, "callGetChildren") {
@@ -40,7 +40,7 @@ pub(super) async fn children(
     context.call_method(receiver, method, Vec::new()).await
 }
 
-async fn advance(context: &mut dyn Context, object: &Rc<Object>) -> NativeResult {
+async fn advance(context: &mut dyn Context, object: &Shared<Object>) -> NativeResult {
     let settings = read(object, |state| state.settings)?.ok_or_else(uninitialized)?;
     let catches = settings.catch_children;
     loop {
@@ -160,7 +160,10 @@ fn invalid_child() -> NativeError {
     )
 }
 
-async fn rewind_root(context: &mut dyn Context, object: &Rc<Object>) -> Result<(), NativeError> {
+async fn rewind_root(
+    context: &mut dyn Context,
+    object: &Shared<Object>,
+) -> Result<(), NativeError> {
     while depth(object)? > 0 {
         hook(context, object, "endChildren").await?;
         detach(object)?;
@@ -175,7 +178,7 @@ async fn rewind_root(context: &mut dyn Context, object: &Rc<Object>) -> Result<(
 
 pub(super) async fn run(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     rewind: bool,
 ) -> NativeResult {
     update(object, |state| {
@@ -198,7 +201,7 @@ pub(super) async fn run(
     result
 }
 
-pub(super) async fn valid(context: &mut dyn Context, object: &Rc<Object>) -> NativeResult {
+pub(super) async fn valid(context: &mut dyn Context, object: &Shared<Object>) -> NativeResult {
     for level in (0..=depth(object)?).rev() {
         if at(object, level)?.is_none() {
             continue;

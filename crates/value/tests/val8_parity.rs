@@ -2,6 +2,7 @@
 //! `PhpArray` and `ValObject` against `Object`. `val8_oracle.rs` compares
 //! the arrays with PHP itself.
 
+use phera_value::Shared;
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -158,7 +159,7 @@ const KEYS: [&str; 34] = [
 struct Twins {
     heap: ValHeap,
     val: Val,
-    legacy: Rc<PhpArray>,
+    legacy: Shared<PhpArray>,
     random: Random,
 }
 
@@ -167,7 +168,7 @@ impl Twins {
         Self {
             heap: ValHeap::new(),
             val: Val::EMPTY_ARR,
-            legacy: Rc::new(PhpArray::new()),
+            legacy: Shared::new(PhpArray::new()),
             random: Random(seed),
         }
     }
@@ -249,7 +250,7 @@ impl Twins {
             // array, and moves it when a packed table becomes a hash table.
             // So does `ValArray`, which `val8_oracle` compares with PHP;
             // `PhpArray` leaves it there.
-            Rc::make_mut(&mut self.legacy).reset();
+            Shared::make_mut(&mut self.legacy).reset();
             self.val = self
                 .heap
                 .array_move_pointer(self.val, ValArray::reset_pointer);
@@ -257,7 +258,7 @@ impl Twins {
         match self.random.below(21) {
             0..=3 => {
                 let (val, value) = self.value();
-                let pushed = Rc::make_mut(&mut self.legacy).push(value);
+                let pushed = Shared::make_mut(&mut self.legacy).push(value);
                 match self.heap.array_push(self.val, val) {
                     Ok(array) => {
                         self.val = array;
@@ -277,7 +278,7 @@ impl Twins {
                 }
                 let (val, value) = self.value();
                 let text = legacy_key.as_str_bytes().map(<[u8]>::to_vec);
-                Rc::make_mut(&mut self.legacy).insert(legacy_key, value);
+                Shared::make_mut(&mut self.legacy).insert(legacy_key, value);
                 self.val = match text {
                     Some(text) if self.random.below(2) == 0 => {
                         self.heap.array_set_bytes(self.val, &text, val)
@@ -327,12 +328,12 @@ impl Twins {
                     .heap
                     .normalize_key(key, &mut phera_value::NoDiagnostics)
                     .expect("a key");
-                Rc::make_mut(&mut self.legacy).remove(&legacy_key);
+                Shared::make_mut(&mut self.legacy).remove(&legacy_key);
                 self.val = self.heap.array_unset(self.val, normalized);
                 free(&mut self.heap, key);
             }
             15..=16 => {
-                let expected = Rc::make_mut(&mut self.legacy).pop();
+                let expected = Shared::make_mut(&mut self.legacy).pop();
                 let (array, popped) = self.heap.array_pop(self.val);
                 self.val = array;
                 assert_eq!(popped.is_undef(), expected.is_none());
@@ -343,7 +344,7 @@ impl Twins {
                 free(&mut self.heap, popped);
             }
             17 => {
-                let expected = Rc::make_mut(&mut self.legacy).shift();
+                let expected = Shared::make_mut(&mut self.legacy).shift();
                 let (array, shifted) = self.heap.array_shift(self.val);
                 self.val = array;
                 assert_eq!(
@@ -355,15 +356,18 @@ impl Twins {
             // The internal pointer moves.
             _ if self.heap.array(self.val).is_empty() => {}
             18 => {
-                Rc::make_mut(&mut self.legacy).advance();
+                Shared::make_mut(&mut self.legacy).advance();
                 self.val = self.heap.array_move_pointer(self.val, ValArray::advance);
             }
             19 => {
-                Rc::make_mut(&mut self.legacy).rewind_back();
+                Shared::make_mut(&mut self.legacy).rewind_back();
                 self.val = self.heap.array_move_pointer(self.val, ValArray::step_back);
             }
             _ => {
-                let (legacy, to_end) = (Rc::make_mut(&mut self.legacy), self.random.below(2) == 0);
+                let (legacy, to_end) = (
+                    Shared::make_mut(&mut self.legacy),
+                    self.random.below(2) == 0,
+                );
                 if to_end {
                     legacy.end();
                     self.val = self
@@ -388,7 +392,7 @@ fn random_operations_agree_with_php_array() {
     let mut indexed_steps = 0;
     for seed in 1..=24_u64 {
         let mut twins = Twins::new(seed * 0x9E37_79B9);
-        let mut aliases: Vec<(Val, Rc<PhpArray>)> = Vec::new();
+        let mut aliases: Vec<(Val, Shared<PhpArray>)> = Vec::new();
         for step in 0..5_000 {
             // Half of the runs use string keys now and then, so that packed
             // arrays with holes get their share.
@@ -405,7 +409,7 @@ fn random_operations_agree_with_php_array() {
                 // Start over, so that small arrays are common too.
                 free(&mut twins.heap, twins.val);
                 twins.val = Val::EMPTY_ARR;
-                twins.legacy = Rc::new(PhpArray::new());
+                twins.legacy = Shared::new(PhpArray::new());
             }
         }
         for (alias, legacy) in aliases {
@@ -455,7 +459,7 @@ fn offsets_become_keys_with_phps_diagnostics() {
     let class = Class::handle("Point", &["x"]);
     let class_id = heap.register_class(&class);
     let object = heap.instantiate_from_defaults(class_id, &[Val::UNDEF], false);
-    let resource = Value::Resource(Rc::new(Resource::new(7, "stream", None)));
+    let resource = Value::Resource(Shared::new(Resource::new(7, "stream", None)));
     let mut offsets: Vec<Value> = KEYS.iter().map(|key| Value::from(*key)).collect();
     offsets.extend(KEYS.iter().map(|key| Value::interned(key.as_bytes())));
     offsets.extend([
@@ -470,9 +474,9 @@ fn offsets_become_keys_with_phps_diagnostics() {
         Value::Float(f64::NAN),
         Value::Float(f64::INFINITY),
         Value::empty_array(),
-        Value::Object(Rc::new(Object::new(1, class))),
+        Value::Object(Shared::new(Object::new(1, class))),
         resource,
-        Value::Reference(Rc::new(RefCell::new(Value::from("42")))),
+        Value::Reference(Shared::new(RefCell::new(Value::from("42")))),
     ]);
     for offset in offsets {
         let val = match &offset {
@@ -938,12 +942,12 @@ fn a_reset_keeps_sealed_values_and_starts_handles_over() {
     let objects = [0, 1].map(|_| heap.instantiate_from_defaults(0, &[Val::UNDEF], true));
     let _ = heap.write_slot(objects[0].handle(), 0, objects[1]);
     let _ = heap.write_slot(objects[1].handle(), 0, objects[0]);
-    let legacy = Rc::new(Resource::new(1, "stream", None));
+    let legacy = Shared::new(Resource::new(1, "stream", None));
     let held = from_legacy_value(&Value::Resource(legacy.clone()), &mut heap);
-    assert!(held.is_resource() && Rc::strong_count(&legacy) == 2);
+    assert!(held.is_resource() && Shared::strong_count(&legacy) == 2);
     assert!(heap.reset_request().is_err());
     heap.purge_request();
-    assert_eq!(Rc::strong_count(&legacy), 1);
+    assert_eq!(Shared::strong_count(&legacy), 1);
     assert_eq!(heap.reset_request(), Ok(()));
     heap.trim(0);
     assert_eq!(heap.array_get_int(defaults, 0), constant);
@@ -1001,15 +1005,15 @@ fn arrays_cross_with_their_next_key_and_pointer() {
 fn shared_and_cyclic_graphs_keep_their_shape() {
     let mut heap = ValHeap::new();
     // $a = [1]; $a['self'] =& $a; $o->list = $a; $o->me = $o;
-    let cell = Rc::new(RefCell::new(Value::Null));
+    let cell = Shared::new(RefCell::new(Value::Null));
     let mut array = PhpArray::new();
     array.push(Value::Int(1)).expect("a next key");
     array.insert(ArrayKey::interned(b"self"), Value::Reference(cell.clone()));
-    let shared = Value::Array(Rc::new(array));
+    let shared = Value::Array(Shared::new(array));
     *cell.borrow_mut() = shared.clone();
 
     let class = Class::handle("Node", &["list", "me", "unset"]);
-    let object = Rc::new(Object::new(31, class));
+    let object = Shared::new(Object::new(31, class));
     object.set(ArrayKey::interned(b"list"), shared.clone());
     object.set(ArrayKey::interned(b"me"), Value::Object(object.clone()));
     object.set(ArrayKey::property_name(b"77"), Value::from("dynamic"));
@@ -1038,12 +1042,12 @@ fn shared_and_cyclic_graphs_keep_their_shape() {
     else {
         panic!("two objects")
     };
-    assert!(Rc::ptr_eq(one, two) && !Rc::ptr_eq(one, &object));
+    assert!(Shared::ptr_eq(one, two) && !Shared::ptr_eq(one, &object));
     assert_eq!(one.id, 31);
     let Some(Value::Object(me)) = one.get(&ArrayKey::interned(b"me")) else {
         panic!("$o->me")
     };
-    assert!(Rc::ptr_eq(&me, one));
+    assert!(Shared::ptr_eq(&me, one));
     assert!(!one.has(&ArrayKey::interned(b"unset")));
     assert_eq!(
         one.get(&ArrayKey::property_name(b"77")),
@@ -1054,11 +1058,11 @@ fn shared_and_cyclic_graphs_keep_their_shape() {
     else {
         panic!("two arrays")
     };
-    assert!(Rc::ptr_eq(&list, direct));
+    assert!(Shared::ptr_eq(&list, direct));
     let Some(Value::Reference(inner)) = list.get(&ArrayKey::interned(b"self")) else {
         panic!("$a['self']")
     };
-    assert!(matches!(&*inner.borrow(), Value::Array(same) if Rc::ptr_eq(same, &list)));
+    assert!(matches!(&*inner.borrow(), Value::Array(same) if Shared::ptr_eq(same, &list)));
 
     // The cycles of both `Value` graphs, and of the heap.
     *inner.borrow_mut() = Value::Null;
@@ -1075,7 +1079,7 @@ fn deep_graphs_cross_without_recursion() {
     let mut value = Value::Null;
     for level in 0..200_000 {
         value = if level % 5 == 4 {
-            Value::Reference(Rc::new(RefCell::new(value)))
+            Value::Reference(Shared::new(RefCell::new(value)))
         } else {
             Value::from(PhpArray::from_values([value], 1))
         };
@@ -1093,9 +1097,9 @@ fn deep_graphs_cross_without_recursion() {
 fn objects_with_state_of_their_own_are_not_copied() {
     let mut heap = ValHeap::new();
     let class = Class::handle("Closure", &[]);
-    let native = Rc::new(Object::new(1, class.clone()));
+    let native = Shared::new(Object::new(1, class.clone()));
     *native.native.borrow_mut() = Some(Box::new(5_u8));
-    let doomed = Rc::new(Object::new(2, class.clone()));
+    let doomed = Shared::new(Object::new(2, class.clone()));
     doomed.expect_destructor();
     for object in [&native, &doomed] {
         let val = from_legacy_value(&Value::Object(object.clone()), &mut heap);
@@ -1103,11 +1107,11 @@ fn objects_with_state_of_their_own_are_not_copied() {
         let Value::Object(back) = to_legacy_value(val, &heap) else {
             panic!("an object")
         };
-        assert!(Rc::ptr_eq(&back, object));
+        assert!(Shared::ptr_eq(&back, object));
         free(&mut heap, val);
     }
     // In `Share` mode no object is copied.
-    let plain = Value::Object(Rc::new(Object::new(3, class)));
+    let plain = Value::Object(Shared::new(Object::new(3, class)));
     let mut bridge = Bridge::new(ObjectMode::Share);
     let val = bridge.import(&plain, &mut heap);
     assert!(val.is_legacy());

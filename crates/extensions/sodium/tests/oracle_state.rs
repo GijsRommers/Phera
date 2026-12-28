@@ -1,5 +1,6 @@
 use phera_extension_api::Flag;
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use phera_ext_sodium::Sodium;
 use phera_extension_api::{
@@ -32,7 +33,7 @@ fn native(registry: &Registry, name: &str, args: Vec<Value>) -> NativeResult {
 }
 
 fn as_ref(value: Value) -> Value {
-    Value::Reference(Rc::new(RefCell::new(value)))
+    Value::Reference(Shared::new(RefCell::new(value)))
 }
 
 fn bytes(value: &Value) -> Vec<u8> {

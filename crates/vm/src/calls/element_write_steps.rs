@@ -18,7 +18,7 @@
 //! `Fallback` leaves everything as PHP code sees it: another path or value,
 //! and whatever warns or throws, is for the handlers of a path in general.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{BinaryOp, IncDec, Instruction, Path, PathBase, PathId, Reg, Step, TypeMask};
 use phera_value::{KeyRef, PhpArray, Value};
@@ -165,10 +165,11 @@ fn in_static<T, const FIXED: bool>(
     let cell = place.running.static_cell(site)?.try_borrow().ok()?;
     // The VM's handlers keep the cell here for the length of one
     // instruction. Nothing reads it later.
-    if matches!(slots.stored(scratch), Some(Value::Reference(held)) if Rc::ptr_eq(held, &cell)) {
+    if matches!(slots.stored(scratch), Some(Value::Reference(held)) if Shared::ptr_eq(held, &cell))
+    {
         slots.clear::<false>(scratch);
     }
-    if Rc::strong_count(&cell) != 1 {
+    if Shared::strong_count(&cell) != 1 {
         return None;
     }
     let mut value = cell.try_borrow_mut().ok()?;
@@ -400,7 +401,7 @@ impl Element {
     fn of<'s, const FIXED: bool>(
         self,
         slots: &'s mut Tail<'_, FIXED>,
-    ) -> Option<(&'s mut Rc<PhpArray>, KeyRef<'s>)> {
+    ) -> Option<(&'s mut Shared<PhpArray>, KeyRef<'s>)> {
         let (Some(Value::Array(array)), key) = slots.target_and_source(self.root, self.key)? else {
             return None;
         };
@@ -413,9 +414,9 @@ impl Element {
         if value.is_none() {
             return false;
         }
-        let old = self
-            .of(&mut slots)
-            .and_then(|(array, key)| write_element(array.separate(), key, &mut value));
+        let old = self.of(&mut slots).and_then(|(array, key)| {
+            write_element(phera_value::PhpArray::separate(array), key, &mut value)
+        });
         let written = old.is_some();
         // Every register is as it stays: a destructor may run.
         if holds_plain(&old) {
@@ -467,7 +468,7 @@ impl Element {
         let (next, wanted) = Wanted::after(code, ip, destination, held);
         let (array, key) = self.of(slots)?;
         let element = key
-            .get_mut(array.separate())
+            .get_mut(phera_value::PhpArray::separate(array))
             .filter(|element| !element.is_reference())?;
         if let Some(value) = change(element, wanted)? {
             store::<GUARDED, _>(slots, destination, value);
@@ -481,8 +482,8 @@ impl Element {
         let Some((array, key)) = self.of(&mut slots) else {
             return false;
         };
-        if Rc::strong_count(array) == 1 || key.get(array).is_some() {
-            drop(array.separate().remove_ref(key));
+        if Shared::strong_count(array) == 1 || key.get(array).is_some() {
+            drop(phera_value::PhpArray::separate(array).remove_ref(key));
         }
         true
     }
@@ -601,10 +602,10 @@ fn unset<const FIXED: bool>(slots: &mut Tail<'_, FIXED>, place: &Place<'_>) -> S
             return None;
         };
         in_array(root, |array| {
-            if Rc::strong_count(array) > 1 && key.get(array).is_none() {
+            if Shared::strong_count(array) > 1 && key.get(array).is_none() {
                 return Some(None);
             }
-            Some(array.separate().remove_ref(key))
+            Some(phera_value::PhpArray::separate(array).remove_ref(key))
         })
     });
     match removed {

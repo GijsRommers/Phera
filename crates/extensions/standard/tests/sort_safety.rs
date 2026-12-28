@@ -1,6 +1,7 @@
 //! Adversarial callbacks must preserve positions and finish within a finite budget.
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use std::cmp::Ordering;
 
 use phera_ext_standard::php_sort_order;
@@ -38,7 +39,6 @@ fn inconsistent_comparisons_preserve_every_position() {
 #[test]
 fn callback_sorts_finish_with_constant_comparisons_on_large_inputs() {
     use std::cell::RefCell;
-    use std::rc::Rc;
 
     use phera_ext_standard::Standard;
     use phera_extension_api::testing::TestContext;
@@ -90,7 +90,7 @@ fn callback_sorts_finish_with_constant_comparisons_on_large_inputs() {
             for number in (0..length).rev() {
                 array.push(Value::Int(number)).expect("push");
             }
-            let target = Rc::new(RefCell::new(Value::from(array)));
+            let target = Shared::new(RefCell::new(Value::from(array)));
             let mut arguments = vec![Value::Reference(target.clone()), Value::from("constant")];
             let entry = registry.get_function(name).expect("callback sort");
             let mut context = ConstantComparator {

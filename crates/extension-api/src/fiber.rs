@@ -1,6 +1,6 @@
 //! `$fiber->resume($message)` returns the message into its suspended call.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use crate::{Object, PhpArray, Value};
 
@@ -16,7 +16,7 @@ pub enum FiberInspection {
     Line,
     Trace {
         options: i64,
-        reflection: Rc<Object>,
+        reflection: Shared<Object>,
         argument: Option<Value>,
     },
 }

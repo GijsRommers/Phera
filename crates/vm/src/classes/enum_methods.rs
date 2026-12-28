@@ -1,5 +1,6 @@
 //! `Suit::from('H')` and `Suit::tryFrom('H')` fetch the same case that `Suit::cases()` lists.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::EnumBacking;
@@ -37,7 +38,7 @@ impl Vm {
                 };
                 result.push(object)?;
             }
-            return Ok(Value::Array(Rc::new(result)));
+            return Ok(Value::Array(Shared::new(result)));
         }
         let Some(backing) = info.backing else {
             return Err(internal_error!("enum lookup without backing"));

@@ -1,6 +1,7 @@
 //! `bindParam(':id', $id, SQLITE3_INTEGER)` reads the reference each time execute runs.
 
 use crate::diagnostics::{Session, session};
+use phera_extension_api::value::Shared;
 use phera_extension_api::value::{to_float, to_int, to_php_string};
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, WorkingDirectory,
@@ -53,7 +54,7 @@ pub(crate) async fn rewind(
 
 /// The state of a statement that `SQLite3::prepare()` made, also if there is
 /// nothing to run or if it is closed.
-fn initialized(this: Option<&Rc<Object>>) -> Result<Rc<RefCell<State>>, NativeError> {
+fn initialized(this: Option<&Shared<Object>>) -> Result<Rc<RefCell<State>>, NativeError> {
     this.and_then(|object| {
         object
             .native
@@ -67,7 +68,7 @@ fn initialized(this: Option<&Rc<Object>>) -> Result<Rc<RefCell<State>>, NativeEr
 
 /// The state of an open statement. PHP reports a closed one as a closed
 /// database, and one with nothing to run as a closed statement.
-pub fn state(this: Option<&Rc<Object>>) -> Result<Rc<RefCell<State>>, NativeError> {
+pub fn state(this: Option<&Shared<Object>>) -> Result<Rc<RefCell<State>>, NativeError> {
     let state = initialized(this)?;
     if state.borrow().empty {
         return Err(closed());
@@ -90,7 +91,7 @@ pub(crate) fn closed() -> NativeError {
 
 pub fn prepare<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -138,7 +139,7 @@ pub fn prepare<'a>(
 /// counts.
 pub fn bind_value(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let type_code = match &*args::value(arguments, 1).deref() {
@@ -153,13 +154,13 @@ pub fn bind_value(
 /// `bindParam(':id', $id)` binds a text: the variable is read later.
 pub fn bind_param(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     bind(this, arguments, kind::TEXT)
 }
 
-fn bind(this: Option<&Rc<Object>>, arguments: &[Value], default: i64) -> NativeResult {
+fn bind(this: Option<&Shared<Object>>, arguments: &[Value], default: i64) -> NativeResult {
     let state = state(this)?;
     let mut state = state.borrow_mut();
     let handle = state.handle.as_ref().ok_or_else(closed)?;
@@ -256,7 +257,7 @@ async fn text(context: &mut dyn Context, value: &Value) -> Result<Vec<u8>, Nativ
 
 pub fn execute<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -313,7 +314,7 @@ pub fn execute<'a>(
 
 pub fn reset<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -333,7 +334,7 @@ pub fn reset<'a>(
 
 pub fn clear<'a>(
     _: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -350,7 +351,7 @@ pub fn clear<'a>(
 
 pub fn close<'a>(
     _: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

@@ -5,7 +5,7 @@ mod data;
 mod files;
 mod registration;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeIterator, NativeResult, Object, PhpArray,
@@ -30,7 +30,7 @@ pub fn register(registry: &mut Registry) {
 
 fn create<'a>(
     context: &'a mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     values: Vec<Value>,
     site: &'static str,
 ) -> LocalFuture<'a, NativeResult> {
@@ -248,7 +248,7 @@ fn last_error(object: &Object, text: bool) -> NativeResult {
 
 fn make_cursor(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     let table = update(&object, |state| state.table.clone())?;
     Ok(Box::new(Cursor { table, index: 0 }))

@@ -7,7 +7,7 @@
 //! ```
 //!
 //! PHP stores the declarations on the reference itself. Our value representation stays an
-//! Rc<RefCell<Value>>; a VM side table indexed by that cell's identity mirrors PHP's list.
+//! Shared<RefCell<Value>>; a VM side table indexed by that cell's identity mirrors PHP's list.
 //! Slot-owned leases add and remove declarations on binding, rebinding, unset and object drop.
 //! Weak cell handles reserve allocation identities without retaining values. An empty typed
 //! table makes unrelated reference writes return immediately, regardless of live object count.
@@ -21,8 +21,9 @@ use crate::{
     types::TypeChecking,
 };
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Shared;
 use phera_value::Value;
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 /// Turns a reference nothing else holds back into its value, as PHP does when
 /// it copies the slot. Answers whether the slot has a value of its own now. A
@@ -32,7 +33,7 @@ pub(crate) fn dissolve(slot: &mut Value) -> bool {
     let Value::Reference(cell) = slot else {
         return true;
     };
-    let Some(inner) = Rc::get_mut(cell) else {
+    let Some(inner) = Shared::get_mut(cell) else {
         return false;
     };
     let value = std::mem::replace(inner.get_mut(), Value::Null);
@@ -50,7 +51,7 @@ pub(crate) fn dissolve_property(object: &phera_value::Object, slot: &mut Value) 
     let Value::Reference(cell) = slot else {
         return true;
     };
-    if Rc::strong_count(cell) != 1 {
+    if Shared::strong_count(cell) != 1 {
         return false;
     }
     let Ok(value) = cell
@@ -59,7 +60,7 @@ pub(crate) fn dissolve_property(object: &phera_value::Object, slot: &mut Value) 
     else {
         return false;
     };
-    if Rc::weak_count(cell) != 0 {
+    if Shared::weak_count(cell) != 0 {
         crate::reference_holders::ReferenceHolders::untrack_reference(object, cell);
     }
     *slot = value;
@@ -67,15 +68,15 @@ pub(crate) fn dissolve_property(object: &phera_value::Object, slot: &mut Value) 
 }
 
 /// Whether [`dissolve`] would.
-pub(crate) fn is_sole(cell: &Rc<RefCell<Value>>) -> bool {
-    Rc::strong_count(cell) == 1 && Rc::weak_count(cell) == 0
+pub(crate) fn is_sole(cell: &Shared<RefCell<Value>>) -> bool {
+    Shared::strong_count(cell) == 1 && Shared::weak_count(cell) == 0
 }
 
 impl Vm {
     /// Binding an untyped cell may convert it. An already typed cell keeps its value.
     pub(crate) fn coerce_property_binding(
         &mut self,
-        reference: &Rc<RefCell<Value>>,
+        reference: &Shared<RefCell<Value>>,
         property: &PropertyDefault,
         ty: &phera_bytecode::Type,
     ) -> Result<(), NativeError> {
@@ -90,7 +91,7 @@ impl Vm {
         let holders = self.property_references.borrow();
         if let Some(holder) = holders
             .constraints
-            .get(&(Rc::as_ptr(reference) as usize))
+            .get(&(Shared::as_ptr(reference) as usize))
             .and_then(|properties| properties.values().next())
         {
             return Err(NativeError::type_error(format!(
@@ -126,7 +127,7 @@ impl Vm {
         self.property_references
             .borrow()
             .constraints
-            .get(&(Rc::as_ptr(reference) as usize))
+            .get(&(Shared::as_ptr(reference) as usize))
             .is_some_and(|properties| {
                 properties.values().any(|property| {
                     property.ty.as_ref().is_some_and(|ty| {
@@ -140,14 +141,14 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn check_reference_assignment(
         &mut self,
-        reference: &Rc<RefCell<Value>>,
+        reference: &Shared<RefCell<Value>>,
         value: Value,
     ) -> NativeResult {
         let index = self.property_references.borrow();
         if index.constraints.is_empty() {
             return Ok(value);
         }
-        let Some(holders) = index.constraints.get(&(Rc::as_ptr(reference) as usize)) else {
+        let Some(holders) = index.constraints.get(&(Shared::as_ptr(reference) as usize)) else {
             return Ok(value);
         };
         let mut constraints = crate::inline_stack::InlineStack::new();
@@ -191,7 +192,7 @@ impl Vm {
 
 impl Vm {
     /// A cell with no external aliases can collapse back into its owning property.
-    pub(crate) fn release_property_reference(&self, reference: Rc<RefCell<Value>>) {
+    pub(crate) fn release_property_reference(&self, reference: Shared<RefCell<Value>>) {
         release_property_reference(&self.property_references, reference);
     }
 }
@@ -200,11 +201,11 @@ impl Vm {
 /// its type is left holding it, the property gets the value back.
 pub(crate) fn release_property_reference(
     holders: &RefCell<crate::reference_holders::ReferenceHolders>,
-    reference: Rc<RefCell<Value>>,
+    reference: Shared<RefCell<Value>>,
 ) {
     // Every entry in ReferenceHolders keeps a weak handle on its cell.
     // Plain array elements therefore need no lookup on loop rebinding.
-    if Rc::strong_count(&reference) != 2 || Rc::weak_count(&reference) == 0 {
+    if Shared::strong_count(&reference) != 2 || Shared::weak_count(&reference) == 0 {
         return;
     }
     let holder = holders.borrow().sole_object_holder(&reference);
@@ -220,7 +221,7 @@ impl Vm {
     /// Bulk property-table copies happen at clone and native object construction only.
     pub(crate) fn track_object_property_references(
         &self,
-        object: &Rc<phera_value::Object>,
+        object: &Shared<phera_value::Object>,
     ) -> Result<(), phera_extension_api::NativeError> {
         // Most objects have no PHP reference: their keys are not looked at.
         if !object
@@ -310,7 +311,7 @@ impl Vm {
             .ok_or_else(|| internal_error!("static storage"))?;
         let reference = match value {
             Value::Reference(reference) => reference,
-            value => Rc::new(RefCell::new(value)),
+            value => Shared::new(RefCell::new(value)),
         };
         storage.rebind(reference, &self.property_references, property);
         Ok(())
@@ -364,13 +365,14 @@ impl Vm {
 
     pub(crate) async fn assign_stringable_reference(
         &mut self,
-        reference: &Rc<RefCell<Value>>,
+        reference: &Shared<RefCell<Value>>,
         value: &Value,
     ) -> Result<Option<Value>, NativeError> {
         // Hold the selected cell across PHP code, with no borrow on the path or type index.
         let constraints: Vec<_> = {
             let index = self.property_references.borrow();
-            let Some(properties) = index.constraints.get(&(Rc::as_ptr(reference) as usize)) else {
+            let Some(properties) = index.constraints.get(&(Shared::as_ptr(reference) as usize))
+            else {
                 return Ok(None);
             };
             properties
@@ -461,7 +463,7 @@ impl Vm {
 pub(crate) fn path_reference(
     root: &Value,
     keys: &InlineStack<PathKey>,
-) -> Option<Rc<RefCell<Value>>> {
+) -> Option<Shared<RefCell<Value>>> {
     let mut target = root.clone();
     for key in keys.iter() {
         let next = match (&*target.deref(), key) {
@@ -497,12 +499,12 @@ pub(crate) fn uninitialized_reference_error(property: &PropertyDefault) -> Nativ
 
 /// Native array outputs replace the value, unlike dimension writes which promote it.
 pub(crate) fn check_array_output(
-    reference: &Rc<RefCell<Value>>,
+    reference: &Shared<RefCell<Value>>,
     references: &RefCell<crate::reference_holders::ReferenceHolders>,
 ) -> Result<(), NativeError> {
     let index = references.borrow();
     if !index.constraints.is_empty()
-        && let Some(properties) = index.constraints.get(&(Rc::as_ptr(reference) as usize))
+        && let Some(properties) = index.constraints.get(&(Shared::as_ptr(reference) as usize))
         && let Some(property) = properties.values().find(|property| {
             property
                 .ty
@@ -517,13 +519,13 @@ pub(crate) fn check_array_output(
 
 /// A write through an alias must respect every holder before creating an array.
 pub(crate) fn check_reference_array_promotion(
-    reference: &Rc<RefCell<Value>>,
+    reference: &Shared<RefCell<Value>>,
     references: &RefCell<crate::reference_holders::ReferenceHolders>,
 ) -> Result<(), NativeError> {
     let references = references.borrow();
     if let Some(properties) = references
         .constraints
-        .get(&(Rc::as_ptr(reference) as usize))
+        .get(&(Shared::as_ptr(reference) as usize))
         && let Some(property) = properties.values().find(|property| {
             property
                 .ty
@@ -570,7 +572,6 @@ mod tests {
     use std::{
         cell::RefCell,
         hint::black_box,
-        rc::Rc,
         sync::Arc,
         time::{Duration, Instant},
     };
@@ -591,7 +592,10 @@ mod tests {
         interpreter
     }
 
-    fn million_writes(interpreter: &mut Vm, reference: &Rc<RefCell<Value>>) -> Duration {
+    fn million_writes(
+        interpreter: &mut Vm,
+        reference: &phera_value::Shared<RefCell<Value>>,
+    ) -> Duration {
         let started = Instant::now();
         for value in 0..1_000_000 {
             let value = interpreter
@@ -613,7 +617,7 @@ mod tests {
             panic!("expected object");
         };
         *object.native.borrow_mut() = Some(Box::new(()));
-        let reference = Rc::new(RefCell::new(Value::Int(2)));
+        let reference = phera_value::Shared::new(RefCell::new(Value::Int(2)));
         assert!(
             ReferenceHolders::track_object(
                 &interpreter.property_references,
@@ -635,7 +639,7 @@ mod tests {
         let objects: Vec<_> = (0..200_000)
             .map(|_| interpreter.classes.allocate(class.clone()))
             .collect();
-        let reference = Rc::new(RefCell::new(Value::Int(0)));
+        let reference = phera_value::Shared::new(RefCell::new(Value::Int(0)));
         let unconstrained = million_writes(&mut interpreter, &reference);
         assert!(
             interpreter
@@ -654,11 +658,14 @@ mod tests {
         let constrained = million_writes(&mut interpreter, &reference);
         assert!(
             interpreter
-                .check_reference_assignment(&reference, Value::Array(Rc::new(PhpArray::new())))
+                .check_reference_assignment(
+                    &reference,
+                    Value::Array(phera_value::Shared::new(PhpArray::new()))
+                )
                 .is_err()
         );
         assert_eq!(*reference.borrow(), Value::Int(999_999));
-        let unrelated = Rc::new(RefCell::new(Value::Int(0)));
+        let unrelated = phera_value::Shared::new(RefCell::new(Value::Int(0)));
         let indexed_miss = million_writes(&mut interpreter, &unrelated);
         eprintln!(
             "200000 live objects, 1000000 writes: empty={unconstrained:?}, \
@@ -688,14 +695,14 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn dropping_indirect_owners_removes_every_reference_entry() {
         let mut interpreter = interpreter().await;
-        let reference = Rc::new(RefCell::new(Value::Int(1)));
-        let weak_reference = Rc::downgrade(&reference);
+        let reference = phera_value::Shared::new(RefCell::new(Value::Int(1)));
+        let weak_reference = phera_value::Shared::downgrade(&reference);
         let mut properties = PhpArray::new();
         properties.insert(ArrayKey::str("n"), Value::Reference(reference.clone()));
         let object = interpreter.create_object("Counter", properties).unwrap();
         let mut array = PhpArray::new();
         array.push(object).unwrap();
-        let owner = Value::Array(Rc::new(array));
+        let owner = Value::Array(phera_value::Shared::new(array));
         assert_eq!(
             interpreter.property_references.borrow().constraints.len(),
             1

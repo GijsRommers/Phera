@@ -8,6 +8,7 @@ mod plain_object;
 pub(crate) mod sequence;
 mod unfinished;
 
+use phera_extension_api::value::Shared;
 use std::{borrow::Cow, rc::Rc};
 
 use phera_extension_api::serialization::{
@@ -41,13 +42,13 @@ struct Frame {
 
 enum Container {
     Array(Content),
-    Properties(Rc<Object>),
-    Unserialize(Rc<Object>),
+    Properties(Shared<Object>),
+    Unserialize(Shared<Object>),
 }
 
 enum Delayed {
-    Wakeup(Rc<Object>),
-    Unserialize(Rc<Object>, Members),
+    Wakeup(Shared<Object>),
+    Unserialize(Shared<Object>, Members),
     Legacy(UnserializeHook),
 }
 
@@ -80,7 +81,7 @@ pub async fn unserialize(context: &mut dyn Context, arguments: &[Value]) -> Nati
     if input.is_empty() {
         return Ok(Value::Bool(false));
     }
-    let options = options::read(context, args::array(arguments, 1).map(Rc::as_ref)).await?;
+    let options = options::read(context, args::array(arguments, 1).map(Shared::as_ref)).await?;
     if plain::applies(input.as_bytes()) {
         return plain::read(context, input.as_bytes(), &options);
     }
@@ -235,7 +236,7 @@ impl Decoder<'_> {
             Token::String(value) => Value::String(php_string(value)),
             Token::Array(0) => {
                 self.reader.close()?;
-                Value::Array(Rc::default())
+                Value::Array(Shared::default())
             }
             Token::Array(count) => {
                 let content = self.graph.start_array(place);
@@ -316,7 +317,7 @@ impl Decoder<'_> {
                         .await
                         .map(drop),
                     Delayed::Unserialize(object, members) => {
-                        let argument = Value::Array(Rc::new(self.graph.array(members)));
+                        let argument = Value::Array(Shared::new(self.graph.array(members)));
                         context
                             .call_serialization_method(object, "__unserialize", vec![argument])
                             .await

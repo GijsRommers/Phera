@@ -3,8 +3,8 @@
 
 use phera_ext_ctype::Ctype;
 use phera_extension_api::testing::{TestContext, call, oracle};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{PhpArray, Registry, Value};
-use std::rc::Rc;
 
 const FUNCTIONS: [&str; 11] = [
     "ctype_alnum",
@@ -40,7 +40,7 @@ fn arguments() -> Vec<Value> {
         Value::Int(i64::MIN),
         Value::Int(i64::MAX),
         Value::from(""),
-        Value::Array(Rc::new(PhpArray::new())),
+        Value::Array(Shared::new(PhpArray::new())),
     ]);
     arguments
 }

@@ -724,7 +724,7 @@ fn eval_one(pure: PureNative, value: &Value) -> Option<Value> {
             let Value::Array(array) = value else {
                 return None;
             };
-            Some(Value::Array(array.values_list()))
+            Some(Value::Array(phera_value::PhpArray::values_list(array)))
         }
         PureNative::Strtoupper => {
             let bytes = value.as_str_bytes()?;
@@ -1370,7 +1370,7 @@ mod tests {
 
     #[test]
     fn undefined_and_reference_arguments_decline_without_reading_the_cell() {
-        let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Int(1)));
+        let cell = phera_value::Shared::new(std::cell::RefCell::new(Value::Int(1)));
         let _writer = cell.borrow_mut();
         for length in [None, Some(Value::Reference(cell.clone()))] {
             let args = [Some(Value::from("abc")), Some(Value::Int(1)), length];

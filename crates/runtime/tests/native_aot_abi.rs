@@ -562,7 +562,7 @@ echo $res, "\n";
             if ctx.is_guarded() {
                 WAS_GUARDED.fetch_add(1, Ordering::Relaxed);
             }
-            // Release $a (Reg(0)): dropping last Rc<Object> queues Watch("first").
+            // Release $a (Reg(0)): dropping last Shared<Object> queues Watch("first").
             if ctx.load_null(Reg(0)) {
                 DESTRUCTOR_EXITS.fetch_add(1, Ordering::Relaxed);
                 return CompiledExit::Destructors { ip: echo_start };
@@ -576,7 +576,7 @@ echo $res, "\n";
             return CompiledExit::Interpret { ip: resume };
         }
         if resume == echo_end {
-            // Release $b (Reg(1)): dropping last Rc<Object> queues Watch("second").
+            // Release $b (Reg(1)): dropping last Shared<Object> queues Watch("second").
             if ctx.clear_reg(Reg(1)) {
                 DESTRUCTOR_EXITS.fetch_add(1, Ordering::Relaxed);
                 return CompiledExit::Destructors { ip: done_ip };

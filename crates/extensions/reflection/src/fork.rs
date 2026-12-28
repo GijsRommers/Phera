@@ -13,8 +13,10 @@
 //! the object a `ReflectionObject` describes, a closure's `$this`) is
 //! replaced by the fork's copy.
 
+use phera_extension_api::value::Shared;
+use phera_extension_api::value::WeakValue;
 use std::any::Any;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use phera_extension_api::Object;
 use phera_extension_api::reflection::{
@@ -68,7 +70,7 @@ pub(crate) fn fork_state(
     if let Some(id) = state.downcast_ref::<[u8; 20]>() {
         return Ok(Box::new(*id));
     }
-    if let Some(generator) = state.downcast_ref::<Weak<Object>>() {
+    if let Some(generator) = state.downcast_ref::<WeakValue<Object>>() {
         return Ok(Box::new(weak(generator, fork)));
     }
     Err("its reflection state cannot be copied".into())
@@ -97,8 +99,8 @@ fn function_info(function: &Rc<FunctionInfo>, fork: &mut Fork<'_>) -> Rc<Functio
 }
 
 /// A weak handle on the fork's copy of the object, if it is still alive.
-fn weak(object: &Weak<Object>, fork: &mut Fork<'_>) -> Weak<Object> {
-    object
-        .upgrade()
-        .map_or_else(Weak::new, |object| Rc::downgrade(&fork.object(&object)))
+fn weak(object: &WeakValue<Object>, fork: &mut Fork<'_>) -> WeakValue<Object> {
+    object.upgrade().map_or_else(WeakValue::new, |object| {
+        Shared::downgrade(&fork.object(&object))
+    })
 }

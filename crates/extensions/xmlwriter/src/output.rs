@@ -25,7 +25,7 @@ pub const BUFFER_SIZE: usize = 4096;
 pub enum Target {
     Memory,
     Uri(Rc<Mutex<tokio::fs::File>>),
-    Stream(Rc<Resource>),
+    Stream(phera_extension_api::value::Shared<Resource>),
 }
 
 pub struct State {

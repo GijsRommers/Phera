@@ -10,13 +10,14 @@ mod registration;
 mod tree;
 mod walk;
 
+use phera_extension_api::value::Shared;
 pub(crate) use registration::register;
 
 use phera_extension_api::{
     Context, NativeError, NativeResult, Object,
     traversal::{self, IteratorStep, Traversal},
 };
-use std::{collections::HashSet, rc::Rc};
+use std::collections::HashSet;
 
 const CLASS: &str = "RecursiveIteratorIterator";
 const TREE: &str = "RecursiveTreeIterator";
@@ -51,7 +52,7 @@ enum Phase {
 }
 
 struct Level {
-    inner: Rc<Object>,
+    inner: Shared<Object>,
     cursor: Option<Box<dyn Traversal>>,
     phase: Phase,
 }
@@ -98,26 +99,28 @@ fn depth(object: &Object) -> Result<usize, NativeError> {
     read(object, |state| state.levels.len().saturating_sub(1))
 }
 
-fn at(object: &Object, level: usize) -> Result<Option<Rc<Object>>, NativeError> {
+fn at(object: &Object, level: usize) -> Result<Option<Shared<Object>>, NativeError> {
     read(object, |state| {
         state.levels.get(level).map(|level| level.inner.clone())
     })
 }
 
-fn inner(object: &Object) -> Result<Rc<Object>, NativeError> {
+fn inner(object: &Object) -> Result<Shared<Object>, NativeError> {
     at(object, depth(object)?)?.ok_or_else(uninitialized)
 }
 
-fn forward_method(object: &Object) -> Result<Option<Rc<Object>>, NativeError> {
+fn forward_method(object: &Object) -> Result<Option<Shared<Object>>, NativeError> {
     inner(object).map(Some)
 }
 
 async fn attach(
     context: &mut dyn Context,
-    object: &Rc<Object>,
-    iterator: Rc<Object>,
+    object: &Shared<Object>,
+    iterator: Shared<Object>,
 ) -> Result<(), NativeError> {
-    if Rc::ptr_eq(object, &iterator) || read(object, |state| state.active.contains(&iterator.id))? {
+    if Shared::ptr_eq(object, &iterator)
+        || read(object, |state| state.active.contains(&iterator.id))?
+    {
         return Err(NativeError::throw(
             "UnexpectedValueException",
             "RecursiveIterator already occurs in the active path",
@@ -173,7 +176,7 @@ fn phase(object: &Object, phase: Phase) -> Result<(), NativeError> {
 
 async fn hook(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     name: &str,
 ) -> Result<(), NativeError> {
     if context.is_user_method(object, name) {

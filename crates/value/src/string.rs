@@ -1,6 +1,6 @@
+use crate::Shared;
 use std::cell::Cell;
 use std::fmt;
-use std::rc::Rc;
 
 use crate::array::hash_string_key;
 use crate::intern::InternedStr;
@@ -15,7 +15,8 @@ use crate::intern::InternedStr;
 /// `mb_substr` and friends do not validate the same bytes again. Array
 /// lookups share a lazily computed hash of the bytes.
 #[derive(Default, Clone)]
-pub struct PhpString(Rc<StringData>);
+#[repr(transparent)]
+pub struct PhpString(Shared<StringData>);
 
 const _: () = assert!(std::mem::size_of::<PhpString>() == 8);
 // With the two reference counts the allocation is 64 bytes, a whole
@@ -54,7 +55,7 @@ impl TextKind {
 pub const INLINE_CAPACITY: usize = 38;
 
 #[derive(Clone)]
-struct StringData {
+pub struct StringData {
     bytes: Bytes,
     /// The array index's 32-bit hash, or zero before hashing. Fits in the
     /// padding after `Bytes` without reducing the inline capacity.
@@ -266,7 +267,7 @@ impl PhpString {
 
     #[inline]
     fn from_bytes(bytes: Bytes) -> Self {
-        PhpString(Rc::new(StringData {
+        PhpString(Shared::new(StringData {
             bytes,
             hash: Cell::new(0),
             text: Cell::new(None),
@@ -282,7 +283,7 @@ impl PhpString {
             TextKind::Utf8 => std::str::from_utf8(bytes).is_ok(),
             TextKind::Binary => true,
         });
-        PhpString(Rc::new(StringData {
+        PhpString(Shared::new(StringData {
             bytes: Bytes::copied(bytes),
             hash: Cell::new(0),
             text: Cell::new(Some(text)),
@@ -303,7 +304,7 @@ impl PhpString {
         } else {
             slice.make_ascii_lowercase();
         }
-        Self(Rc::new(StringData {
+        Self(Shared::new(StringData {
             bytes,
             hash: Cell::new(0),
             text: Cell::new(Some(TextKind::Ascii)),
@@ -352,7 +353,7 @@ impl PhpString {
 
     /// Appends bytes, cloning the backing buffer only when shared.
     pub fn push_bytes(&mut self, extra: &[u8]) {
-        let Some(data) = Rc::get_mut(&mut self.0) else {
+        let Some(data) = Shared::get_mut(&mut self.0) else {
             // Shared: build the joined string at once instead of copying the
             // old bytes and then growing the copy.
             *self = Self::concat(self.as_bytes(), extra);
@@ -381,7 +382,7 @@ impl PhpString {
     /// prevented allocating the grown buffer.
     #[inline]
     pub fn try_append_growing(&mut self, more: &[u8]) -> bool {
-        if let Some(data) = Rc::get_mut(&mut self.0) {
+        if let Some(data) = Shared::get_mut(&mut self.0) {
             data.text.set(None);
             data.hash.set(0);
             match &mut data.bytes {
@@ -420,7 +421,7 @@ impl PhpString {
     /// Borrows mutable bytes only when this PHP string owns its buffer.
     /// A secure erase can preserve the bytes visible to other PHP values.
     pub fn as_unique_bytes_mut(&mut self) -> Option<&mut [u8]> {
-        let data = Rc::get_mut(&mut self.0)?;
+        let data = Shared::get_mut(&mut self.0)?;
         data.text.set(None);
         data.hash.set(0);
         Some(data.bytes.as_mut_slice())
@@ -428,7 +429,7 @@ impl PhpString {
 
     /// Mutate the bytes, preserving other PHP values that share this buffer.
     pub fn make_mut_bytes(&mut self) -> &mut [u8] {
-        let data = Rc::make_mut(&mut self.0);
+        let data = Shared::make_mut(&mut self.0);
         data.text.set(None);
         data.hash.set(0);
         data.bytes.as_mut_slice()
@@ -437,7 +438,7 @@ impl PhpString {
     /// The bytes as an owned buffer: moved out when this is the only
     /// handle on them, copied otherwise.
     pub fn into_bytes(self) -> Vec<u8> {
-        match Rc::try_unwrap(self.0) {
+        match Shared::try_unwrap(self.0) {
             Ok(data) => data.bytes.into_vec(),
             Err(shared) => shared.bytes.as_slice().to_vec(),
         }
@@ -478,7 +479,7 @@ impl PhpString {
 
     /// Number of values sharing the backing storage, for `debug_zval_dump()`.
     pub fn storage_owners(&self) -> usize {
-        Rc::strong_count(&self.0)
+        Shared::strong_count(&self.0)
     }
 
     #[inline]
@@ -620,7 +621,7 @@ impl From<&[u8]> for PhpString {
 impl PartialEq for PhpString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        if Rc::ptr_eq(&self.0, &other.0) {
+        if Shared::ptr_eq(&self.0, &other.0) {
             return true;
         }
         let a = self.0.hash.get();

@@ -5,10 +5,10 @@
 //! echo $it->getDepth();
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value, args, traversal::IteratorStep,
 };
-use std::rc::Rc;
 
 use super::{
     Mode, Settings, State, at, attach, depth, inner, read, step, uninitialized, update, walk,
@@ -17,7 +17,7 @@ use crate::{This, receiver, store, wrappers::actual_iterator};
 
 pub(super) fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -34,8 +34,8 @@ pub(super) fn construct(
 
 pub(super) async fn build(
     context: &mut dyn Context,
-    object: &Rc<Object>,
-    iterator: Rc<Object>,
+    object: &Shared<Object>,
+    iterator: Shared<Object>,
     mode: i64,
     flags: i64,
     tree: Option<super::tree::Tree>,
@@ -63,7 +63,7 @@ pub(super) async fn build(
 
 pub(super) fn rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { walk::run(context, receiver(this.as_ref())?, true).await })
@@ -71,7 +71,7 @@ pub(super) fn rewind(
 
 pub(super) fn next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { walk::run(context, receiver(this.as_ref())?, false).await })
@@ -79,7 +79,7 @@ pub(super) fn next(
 
 pub(super) fn valid(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { walk::valid(context, receiver(this.as_ref())?).await })
@@ -99,7 +99,7 @@ pub(super) async fn read_current(
 
 pub(super) fn current(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(
@@ -109,7 +109,7 @@ pub(super) fn current(
 
 pub(super) fn key(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(
@@ -159,7 +159,7 @@ pub(super) fn set_max(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) 
 
 pub(super) fn has_children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { walk::has_children(context, receiver(this.as_ref())?, false).await })
@@ -167,7 +167,7 @@ pub(super) fn has_children(
 
 pub(super) fn children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { walk::children(context, receiver(this.as_ref())?, false).await })

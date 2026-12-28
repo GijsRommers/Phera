@@ -11,7 +11,6 @@
 //! `preg_match`'s `$matches`) are kept as they are.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_value::Value;
 
@@ -93,7 +92,7 @@ impl Vm {
 
     fn make_callback_reference(&mut self, slot: usize, warning: String) {
         self.diagnostic("Warning", warning);
-        let temporary = Rc::new(RefCell::new(self.registers.take(slot)));
+        let temporary = phera_value::Shared::new(RefCell::new(self.registers.take(slot)));
         self.registers.put(slot, Value::Reference(temporary));
     }
 }

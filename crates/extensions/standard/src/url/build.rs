@@ -1,6 +1,7 @@
 //! PHP form encoding, e.g. `http_build_query(['a' => [true]])` is `a%5B0%5D=1`.
 
-use std::{collections::HashSet, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::collections::HashSet;
 
 use phera_extension_api::{
     ArrayKey, ConstantValue, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, PhpArray,
@@ -24,7 +25,7 @@ pub(super) const ENTRY: FunctionEntry = FunctionEntry::lean(
 
 /// The frames own their arrays so that traversal never borrows through PHP references.
 struct Frame {
-    entries: Rc<PhpArray>,
+    entries: Shared<PhpArray>,
     next: Option<usize>,
     parent_key_length: usize,
     identity: Identity,
@@ -39,10 +40,10 @@ enum Identity {
 impl Frame {
     fn new(value: &Value, parent_key_length: usize) -> Option<Self> {
         let (entries, identity) = match &*value.deref() {
-            Value::Array(array) => (array.clone(), Identity::Array(Rc::as_ptr(array))),
+            Value::Array(array) => (array.clone(), Identity::Array(Shared::as_ptr(array))),
             Value::Object(object) => (
-                Rc::new(object.to_array()),
-                Identity::Object(Rc::as_ptr(object)),
+                Shared::new(object.to_array()),
+                Identity::Object(Shared::as_ptr(object)),
             ),
             _ => return None,
         };

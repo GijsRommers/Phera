@@ -16,8 +16,8 @@
 //! that gets its frame and starts from the beginning, so a step knows its
 //! answer before it writes the property.
 
+use phera_value::Shared;
 use std::cell::Cell;
-use std::rc::Rc;
 
 use phera_bytecode::{
     BinaryOp, FetchMode, IncDec, Instruction as I, MethodSite, PathId, Reg, SiteArgument, TypeMask,
@@ -609,7 +609,7 @@ impl super::execution_loop::Machine<'_> {
     #[inline(never)]
     pub(super) fn integer_step(
         &self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         function: FunctionIndex,
         step: MethodStep,
         base: usize,
@@ -625,7 +625,7 @@ impl super::execution_loop::Machine<'_> {
     #[inline(never)]
     pub(super) fn method_step(
         &self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         function: FunctionIndex,
         step: MethodStep,
         base: usize,
@@ -652,7 +652,7 @@ impl super::execution_loop::Machine<'_> {
     #[inline(always)]
     fn answered(
         &self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         function: FunctionIndex,
         answer: Operand<'_>,
     ) -> Option<Value> {
@@ -664,7 +664,7 @@ impl super::execution_loop::Machine<'_> {
             Operand::Float(float) => Value::Float(float),
             Operand::Value(value) => crate::fast::duplicate(value),
             Operand::Property(slot) => property(self.code, function, object, slot)?,
-            Operand::This => Value::Object(Rc::clone(object)),
+            Operand::This => Value::Object(Shared::clone(object)),
         })
     }
 }

@@ -6,7 +6,7 @@
 //! `phera.ws_max_context_bytes` (default 16 KiB).
 
 use phera_value::Flag;
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{Context, NativeError, ini};
 use phera_value::{ArrayKey, PhpArray, Value};
@@ -101,7 +101,7 @@ fn encode_value(
         Value::Array(array) => {
             encode_array(
                 array,
-                Some(Rc::as_ptr(array) as usize),
+                Some(Shared::as_ptr(array) as usize),
                 out,
                 active_arrays,
                 limit,
@@ -314,11 +314,11 @@ mod tests {
     #[test]
     fn rejects_objects_and_circular_arrays_with_type_error() {
         let context = TestContext::default();
-        let obj = Rc::new(Object::new(1, Rc::new(DummyClass)));
+        let obj = phera_value::Shared::new(Object::new(1, Rc::new(DummyClass)));
         let err = encode_context(&context, &Value::Object(obj)).unwrap_err();
         assert!(format!("{err:?}").contains("TypeError"));
 
-        let shared = Rc::new(RefCell::new(Value::Null));
+        let shared = phera_value::Shared::new(RefCell::new(Value::Null));
         let mut arr = PhpArray::new();
         arr.insert(ArrayKey::str("self"), Value::Reference(shared.clone()));
         *shared.borrow_mut() = Value::from(arr.clone());

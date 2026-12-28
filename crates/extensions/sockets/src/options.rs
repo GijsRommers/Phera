@@ -2,7 +2,8 @@
 
 mod multicast;
 
-use std::{io, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::io;
 
 use nix::{
     libc,
@@ -266,10 +267,14 @@ fn option_pair(
     Ok((field(first)?, field(second)?))
 }
 
-fn option_fields(value: &Value, function: &str, name: &str) -> Result<Rc<PhpArray>, NativeError> {
+fn option_fields(
+    value: &Value,
+    function: &str,
+    name: &str,
+) -> Result<Shared<PhpArray>, NativeError> {
     match &*value.deref() {
         Value::Array(fields) => Ok(fields.clone()),
-        Value::Object(object) => Ok(Rc::new(object.lazy_properties())),
+        Value::Object(object) => Ok(Shared::new(object.lazy_properties())),
         _ => Err(NativeError::type_error(format!(
             "{function}(): Argument #4 ($value) must be of type array when argument #3 ($option) is {name}, {} given",
             value.type_name()

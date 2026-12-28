@@ -5,7 +5,7 @@
 //! $cursor->valid(); // rewinds on first use
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, ClassKind, Context, LocalFuture, MethodEntry, NativeClone, NativeError,
@@ -37,14 +37,14 @@ pub(crate) struct InternalIterator {
     pub(crate) initialized: bool,
 }
 
-fn construct(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
         "Cannot manually construct InternalIterator",
     ))
 }
 
 struct ActiveCursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     cursor: Option<Box<dyn NativeIterator>>,
 }
 
@@ -64,7 +64,7 @@ impl Drop for ActiveCursor {
 
 async fn step(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     operation: IteratorStep,
 ) -> NativeResult {
     let incomplete =
@@ -94,7 +94,7 @@ async fn step(
 
 fn current(
     cx: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(step(cx, this, IteratorStep::Current))
@@ -102,7 +102,7 @@ fn current(
 
 fn key(
     cx: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(step(cx, this, IteratorStep::Key))
@@ -110,7 +110,7 @@ fn key(
 
 fn valid(
     cx: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(step(cx, this, IteratorStep::Valid))
@@ -118,7 +118,7 @@ fn valid(
 
 fn next(
     cx: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(step(cx, this, IteratorStep::Advance))
@@ -126,7 +126,7 @@ fn next(
 
 fn rewind(
     cx: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(step(cx, this, IteratorStep::Rewind))

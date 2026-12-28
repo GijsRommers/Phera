@@ -8,7 +8,7 @@
 //! $b[0] = 'POST'; // $a still contains 'GET'
 //! ```
 
-use std::rc::Rc;
+use crate::Shared;
 
 use super::storage::{Entry, OrderedMap, Storage};
 use super::{ArrayKey, PhpArray};
@@ -56,36 +56,36 @@ impl Clone for PhpArray {
 }
 
 impl PhpArray {
-    /// `Rc::make_mut`, whose check that nothing else holds the array, true for
+    /// `Shared::make_mut`, whose check that nothing else holds the array, true for
     /// nearly every one, is made inline.
     #[inline(always)]
-    pub fn separate(self: &mut Rc<Self>) -> &mut Self {
-        if Rc::get_mut(self).is_none() {
-            Self::leave_owners(self);
+    pub fn separate(array: &mut Shared<Self>) -> &mut Self {
+        if Shared::get_mut(array).is_none() {
+            Self::leave_owners(array);
         }
-        Rc::get_mut(self).expect("nothing else holds an array that was separated")
+        Shared::get_mut(array).expect("nothing else holds an array that was separated")
     }
 
     /// Weak owners, which a snapshot has, lose the array; others keep theirs.
     #[inline(never)]
-    fn leave_owners(array: &mut Rc<Self>) {
-        Rc::make_mut(array);
+    fn leave_owners(array: &mut Shared<Self>) {
+        Shared::make_mut(array);
     }
 
     /// PHP's `array_values` shares a dense, zero-based list, including its
     /// cursor. Checking only the visible keys would also accept a map or
     /// a list with trailing holes, whose next append could skip a key.
-    pub fn values_list(self: &Rc<Self>) -> Rc<Self> {
-        if self.is_empty() {
+    pub fn values_list(array: &Shared<Self>) -> Shared<Self> {
+        if array.is_empty() {
             return Self::empty_rc();
         }
-        if self.dead == 0 {
-            match &self.storage {
+        if array.dead == 0 {
+            match &array.storage {
                 Storage::List(_)
-                    if self.list_start == 0
-                        && self.next_free_index() == Some(self.len() as i64) =>
+                    if array.list_start == 0
+                        && array.next_free_index() == Some(array.len() as i64) =>
                 {
-                    return Rc::clone(self);
+                    return Shared::clone(array);
                 }
                 Storage::Map(map) => {
                     // Every entry is live. Keep the exact iterator length
@@ -94,18 +94,18 @@ impl PhpArray {
                     let slots = map
                         .entries
                         .iter()
-                        .map(|entry| self.copy_slot(&entry.value))
+                        .map(|entry| array.copy_slot(&entry.value))
                         .collect();
-                    return Rc::new(Self::from_list_slots(slots));
+                    return Shared::new(Self::from_list_slots(slots));
                 }
                 Storage::List(_) => {}
             }
         }
         // Renumber in insertion order, keeping live aliases just as a
         // copy-on-write separation would. The new list starts at key 0.
-        Rc::new(Self::from_values(
-            self.values().map(|value| self.copy_element(value)),
-            self.len(),
+        Shared::new(Self::from_values(
+            array.values().map(|value| array.copy_element(value)),
+            array.len(),
         ))
     }
 
@@ -121,7 +121,7 @@ impl PhpArray {
     #[inline(always)]
     pub fn copy_element(&self, value: &Value) -> Value {
         if let Value::Reference(reference) = value
-            && Rc::strong_count(reference) == 1
+            && Shared::strong_count(reference) == 1
             && let Ok(inner) = reference.try_borrow()
             && !matches!(&*inner, Value::Array(array) if std::ptr::eq(array.as_ref(), self))
         {
@@ -144,7 +144,7 @@ impl PhpArray {
         let mut map_slot = |slot: &Option<Value>| {
             slot.as_ref().map(|value| {
                 if let Value::Reference(reference) = value
-                    && Rc::strong_count(reference) == 1
+                    && Shared::strong_count(reference) == 1
                     && let Ok(inner) = reference.try_borrow()
                     && !matches!(&*inner, Value::Array(array) if std::ptr::eq(array.as_ref(), self))
                 {

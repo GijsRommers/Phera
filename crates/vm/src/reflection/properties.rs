@@ -1,5 +1,6 @@
 //! `ReflectionProperty::setValue()` writes through the declared key even when it is private.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use crate::lazy_continuation::{ReflectInitialize, ReflectedOperation};
@@ -21,7 +22,7 @@ impl Vm {
     pub(super) fn reflection_property_read(
         &mut self,
         member: &MemberInfo,
-        object: Option<Rc<Object>>,
+        object: Option<Shared<Object>>,
         mode: PropertyRead,
     ) -> NativeResult {
         let (class, slot) = self.reflected_property_slot(member)?;
@@ -145,7 +146,7 @@ impl Vm {
     pub(super) fn reflection_property_write(
         &mut self,
         member: &MemberInfo,
-        object: Option<Rc<Object>>,
+        object: Option<Shared<Object>>,
         value: Value,
         mode: PropertyWrite,
     ) -> NativeResult {

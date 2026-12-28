@@ -5,7 +5,7 @@
 //! queues its diagnostics, so it queues its stores along with them, and
 //! [`Vm::drain_error_handlers`] makes them once every handler returned.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{Reg, Target};
 use phera_extension_api::NativeError;
@@ -21,7 +21,7 @@ pub(crate) struct IndexedStore {
     pub(crate) keys: InlineStack<PathKey>,
     /// The array the place is in, when finding the place raised something.
     /// Holding it makes a handler that writes to the variable copy it.
-    pub(crate) found_in: Option<Rc<PhpArray>>,
+    pub(crate) found_in: Option<Shared<PhpArray>>,
     pub(crate) value: Value,
     pub(crate) destination: Reg,
     pub(crate) result: Value,
@@ -103,7 +103,7 @@ impl Vm {
 
     /// The array of an update whose place raised a diagnostic (a missing
     /// key). PHP turns null into the array before it reports the key.
-    pub(crate) fn update_found_in(&mut self, register: Option<Reg>) -> Option<Rc<PhpArray>> {
+    pub(crate) fn update_found_in(&mut self, register: Option<Reg>) -> Option<Shared<PhpArray>> {
         if self.error_handlers.pending.is_empty() {
             return None;
         }
@@ -124,7 +124,7 @@ impl Vm {
         // to update.
         if let Some((found_in, register)) = store.found_in.take().zip(store.register)
             && !matches!(self.read_root(register, Missing::Silent),
-                Value::Array(array) if Rc::ptr_eq(&array, &found_in))
+                Value::Array(array) if Shared::ptr_eq(&array, &found_in))
         {
             // In `$rows['a']['b']++` it is the row that is updated and lost.
             let result = if store.keys.iter().nth(1).is_some() {

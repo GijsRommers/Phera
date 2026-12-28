@@ -9,9 +9,9 @@
 //! where the program does.
 
 use phera_bytecode::{BinaryOp, Instruction as I, Reg};
+use phera_value::Shared;
 use phera_value::{PhpArray, Value};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use super::abi::Aot2Val;
 use super::arrays::{is_key, removable, remove, storable, store};
@@ -22,7 +22,7 @@ use crate::code_table::FunctionIndex;
 impl Heap {
     /// The reference a word of [`Aot2Val::is_ref`] stands for.
     #[inline(always)]
-    fn reference(&self, cell: Aot2Val) -> Option<&Rc<RefCell<Value>>> {
+    fn reference(&self, cell: Aot2Val) -> Option<&Shared<RefCell<Value>>> {
         match self.cell(cell.handle()) {
             Value::Reference(cell) => Some(cell),
             _ => None,
@@ -157,7 +157,7 @@ impl Vm {
             && self.request_heap().reference(cell).is_none_or(|cell| {
                 holders
                     .constraints
-                    .contains_key(&(Rc::as_ptr(cell) as usize))
+                    .contains_key(&(Shared::as_ptr(cell) as usize))
             })
     }
 

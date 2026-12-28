@@ -1,6 +1,7 @@
 //! `$s->fetchAll(PDO::FETCH_CLASS, User::class)`: the columns of a row become
 //! properties, as an assignment in the class itself would make them.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{NativeError, NativeResult};
@@ -100,7 +101,7 @@ impl Vm {
     /// class does not declare and what the constructor has unset.
     pub(crate) async fn set_column(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         key: ArrayKey,
         value: Value,
     ) -> Result<(), NativeError> {

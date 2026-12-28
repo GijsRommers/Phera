@@ -26,6 +26,7 @@
 
 mod transport;
 
+use phera_value::Shared;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -112,7 +113,7 @@ const HOOKS: ClassHooks = ClassHooks {
     ..ClassHooks::EMPTY
 };
 
-fn config(this: Option<&Rc<Object>>) -> Result<Rc<Config>, NativeError> {
+fn config(this: Option<&Shared<Object>>) -> Result<Rc<Config>, NativeError> {
     this.and_then(|object| {
         object
             .native
@@ -220,7 +221,11 @@ fn apply_headers(headers: &mut HeaderMap, value: &Value) -> Result<(), NativeErr
     Ok(())
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn construct(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let Some(object) = this else {
         return Ok(Value::Null);
     };
@@ -394,7 +399,7 @@ fn response(context: &mut dyn Context, received: Received) -> NativeResult {
 /// `request($method, $uri, $options)`, or a verb's `get($uri, $options)`.
 async fn request_with(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     verb: Option<Method>,
 ) -> NativeResult {
@@ -423,11 +428,11 @@ async fn request_with(
 /// `[$key => Response]`. If any fails, `ClientException` names its key.
 async fn pool(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> NativeResult {
     let config = config(this.as_ref())?;
-    let empty = Rc::new(PhpArray::new());
+    let empty = Shared::new(PhpArray::new());
     let requests = args::array(&arguments, 0).unwrap_or(&empty);
     let mut keys = Vec::with_capacity(requests.len());
     let mut prepared = Vec::with_capacity(requests.len());

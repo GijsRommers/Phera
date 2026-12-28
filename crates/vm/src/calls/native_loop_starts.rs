@@ -18,8 +18,8 @@
 //! one whose callback is a single scalar expression over its parameters
 //! ([`leaf_result`]).
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::{Instruction, Reg};
 use phera_extension_api::{NativeError, NativeFn, NativeId, Registry};
@@ -106,23 +106,23 @@ impl LoopBuiltin {
 struct LoopCall {
     kind: Kind,
     callback: Value,
-    input: Rc<PhpArray>,
+    input: Shared<PhpArray>,
     /// The second array of `array_map($callback, $first, $second)`.
-    second: Option<Rc<PhpArray>>,
+    second: Option<Shared<PhpArray>>,
     /// The result so far: `array_reduce`'s initial value, or what
     /// `array_find` and its like answer about an empty array.
     carry: Value,
     /// The variable a user sort sorts.
-    sort: Option<(UserSort, Rc<RefCell<Value>>)>,
+    sort: Option<(UserSort, Shared<RefCell<Value>>)>,
     /// The variable `array_walk` walks, and its third argument.
-    walk: Option<(Rc<RefCell<Value>>, Option<Value>)>,
+    walk: Option<(Shared<RefCell<Value>>, Option<Value>)>,
 }
 
 impl LoopCall {
     /// `None` for arguments the built-in converts, refuses or takes in a way
     /// a native loop does not know.
     fn of(builtin: LoopBuiltin, window: &[Option<Value>]) -> Option<Self> {
-        let plain = |kind, callback: &Value, input: &Rc<PhpArray>, carry| Self {
+        let plain = |kind, callback: &Value, input: &Shared<PhpArray>, carry| Self {
             kind,
             callback: callback.clone(),
             input: input.clone(),
@@ -744,7 +744,7 @@ impl Machine<'_> {
 }
 
 /// What a loop calls for a closure.
-fn loop_callee(code: &CodeTable, closure: &Rc<Object>, state: &ClosureState) -> Option<Callee> {
+fn loop_callee(code: &CodeTable, closure: &Shared<Object>, state: &ClosureState) -> Option<Callee> {
     let described = state.describe(code).ok()?;
     Some(Callee {
         argument_binding: ArgumentBinding::Dynamic,

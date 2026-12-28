@@ -1,5 +1,6 @@
 //! `new ReflectionClassConstant(C::class, 'VERSION')` selects the declaring member.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{MemberInfo, MemberKind};
@@ -93,7 +94,7 @@ pub(crate) fn register(registry: &mut Registry) {
 /// `getAttributes()` without a filter that needs a class.
 pub(crate) fn quiet_attributes(
     env: &mut dyn phera_extension_api::MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     arguments: &[Option<Value>],
 ) -> Option<Value> {
@@ -103,7 +104,7 @@ pub(crate) fn quiet_attributes(
 
 pub(crate) fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     kind: MemberKind,
 ) -> LocalFuture<'_, NativeResult> {
@@ -120,7 +121,7 @@ pub(crate) fn construct(
 /// Bind an already loaded member, as in `new ReflectionProperty($post, 'title')`.
 pub(crate) fn construct_loaded(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     args: &[Value],
     kind: MemberKind,
 ) -> Option<NativeResult> {
@@ -132,7 +133,7 @@ pub(crate) fn construct_loaded(
 /// class whose properties were reflected before.
 pub(crate) fn construct_known_property(
     env: &mut dyn phera_extension_api::MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     args: &[Option<Value>],
 ) -> Option<Value> {
@@ -154,7 +155,7 @@ fn bind_member(
     info: Rc<phera_extension_api::reflection::ClassInfo>,
 ) -> NativeResult {
     let object = match args.first() {
-        Some(Value::Object(object)) => Some(Rc::downgrade(object)),
+        Some(Value::Object(object)) => Some(Shared::downgrade(object)),
         _ => None,
     };
     let class = crate::class::ReflectedClass { info, object };
@@ -182,23 +183,23 @@ fn bind_member(
 }
 
 pub(crate) fn reflected(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
 ) -> Result<Rc<MemberInfo>, phera_extension_api::NativeError> {
     load(this)
 }
 
 pub(crate) fn data(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     result: impl FnOnce(&MemberInfo) -> Value,
 ) -> NativeResult {
     inspect(this, |member: &Rc<MemberInfo>| result(member))
 }
 
-pub(crate) fn has_modifier(this: Option<&Rc<Object>>, mask: i64) -> NativeResult {
+pub(crate) fn has_modifier(this: Option<&Shared<Object>>, mask: i64) -> NativeResult {
     data(this, |member| Value::Bool(member.modifiers & mask != 0))
 }
 
-pub(crate) fn doc(this: Option<&Rc<Object>>) -> NativeResult {
+pub(crate) fn doc(this: Option<&Shared<Object>>) -> NativeResult {
     data(this, |member| {
         member
             .source
@@ -210,7 +211,7 @@ pub(crate) fn doc(this: Option<&Rc<Object>>) -> NativeResult {
 
 pub(crate) fn declaring(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -221,7 +222,7 @@ pub(crate) fn declaring(
 
 pub(crate) fn attributes<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     class: &'static str,
 ) -> LocalFuture<'a, NativeResult> {

@@ -1,6 +1,6 @@
 //! `$pdo->beginTransaction(); ...; $pdo->rollBack();` waits without blocking the worker.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
 
@@ -26,7 +26,7 @@ fn begin_sql(session: &Session) -> &'static str {
 
 pub fn begin_now(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     _: &[Value],
 ) -> Option<NativeResult> {
     let sql = begin_sql(&*session(Some(this)).ok()?);
@@ -35,7 +35,7 @@ pub fn begin_now(
 
 pub fn commit_now(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     _: &[Value],
 ) -> Option<NativeResult> {
     transaction(context, this, false, "COMMIT", "PDO::commit")
@@ -43,7 +43,7 @@ pub fn commit_now(
 
 pub fn rollback_now(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     _: &[Value],
 ) -> Option<NativeResult> {
     transaction(context, this, false, "ROLLBACK", "PDO::rollBack")
@@ -51,7 +51,7 @@ pub fn rollback_now(
 
 fn run<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     operation: Operation,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -100,7 +100,7 @@ fn run<'a>(
 
 pub fn begin<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     run(context, this, Operation::Begin)
@@ -108,7 +108,7 @@ pub fn begin<'a>(
 
 pub fn commit<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     run(context, this, Operation::Commit)
@@ -116,7 +116,7 @@ pub fn commit<'a>(
 
 pub fn rollback<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     run(context, this, Operation::Rollback)
@@ -124,7 +124,7 @@ pub fn rollback<'a>(
 
 pub fn active<'a>(
     _: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

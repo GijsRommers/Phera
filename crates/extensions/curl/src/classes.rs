@@ -1,5 +1,6 @@
 //! `new CurlHandle()` is rejected. `curl_init()` creates the native handle.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -80,7 +81,11 @@ fn object_id(object: &Object, target: NativeCastKind) -> Option<Value> {
     (target == NativeCastKind::Int).then(|| Value::Int(i64::from(object.id)))
 }
 
-fn construct_handle(_: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct_handle(
+    _: &mut dyn Context,
+    object: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let name = object.map_or("CurlHandle", |object| object.class.name());
     let factory = match name {
         "CurlMultiHandle" => "curl_multi_init",
@@ -122,11 +127,11 @@ fn unavailable() -> NativeError {
     NativeError::error("cURL handle is unavailable")
 }
 
-fn clone_handle(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+fn clone_handle(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     install(copy, crate::easy::copy(original)?)
 }
 
-fn reject_clone(original: &Rc<Object>, _: &Object) -> Result<(), NativeError> {
+fn reject_clone(original: &Shared<Object>, _: &Object) -> Result<(), NativeError> {
     Err(NativeError::error(format!(
         "Trying to clone an uncloneable object of class {}",
         original.class.display_name()

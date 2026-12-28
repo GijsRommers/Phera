@@ -1,10 +1,10 @@
 //! Core attribute objects, for example `#[Attribute(Attribute::TARGET_PROPERTY)]`.
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, MethodEntry, NativeResult, Object,
     Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
 };
-use std::rc::Rc;
 
 use crate::receiver;
 
@@ -182,7 +182,7 @@ fn sensitive_properties(
     Ok(PhpArray::new())
 }
 
-fn write(object: &Rc<Object>, name: &str, value: Value) -> NativeResult {
+fn write(object: &Shared<Object>, name: &str, value: Value) -> NativeResult {
     object.set(ArrayKey::str(name), value);
     Ok(Value::Null)
 }

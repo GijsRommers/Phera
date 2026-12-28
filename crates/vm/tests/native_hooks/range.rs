@@ -1,6 +1,6 @@
 //! `iterator_count($range)` moves a native cursor without reading its values.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, Context, FunctionEntry, MethodEntry, NativeClone, NativeError,
@@ -31,11 +31,15 @@ fn identity(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     Ok(args::value(arguments, 0).clone())
 }
 
-fn cursor(_: &mut dyn Context, _: Rc<Object>) -> Result<Box<dyn NativeIterator>, NativeError> {
+fn cursor(_: &mut dyn Context, _: Shared<Object>) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Range { position: 0 }))
 }
 
-fn get_iterator(context: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn get_iterator(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     context.create_iterator(Box::new(Range { position: 0 }))
 }
 

@@ -1,6 +1,6 @@
 //! A serialized `"x"` can restore a declared protected `$x` without running `__set`.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{Context, NativeError, PropertyPurpose};
 use phera_value::{ArrayKey, Object, PhpArray, PropertyScope, Value, split_property_key};
@@ -139,7 +139,7 @@ impl Vm {
 
     pub(crate) fn write_unserialized_properties(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         properties: PhpArray,
     ) -> Result<(), NativeError> {
         let class = self
@@ -187,11 +187,11 @@ impl Vm {
 
     fn check_serialized_reference_widening(
         &mut self,
-        cell: &Rc<std::cell::RefCell<Value>>,
+        cell: &Shared<std::cell::RefCell<Value>>,
         value: &Value,
         property: &crate::classes::class::PropertyDefault,
     ) -> Result<(), NativeError> {
-        let address = Rc::as_ptr(cell) as usize;
+        let address = Shared::as_ptr(cell) as usize;
         let holders = self
             .property_references
             .borrow()

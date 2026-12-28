@@ -4,7 +4,7 @@
 //! function numbers() { yield from [4 => 10]; yield 20; } // keys 4, then 0
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{
     NativeError,
@@ -31,14 +31,14 @@ impl Delegate {
 
 pub(super) enum Delegate {
     Array {
-        values: Rc<PhpArray>,
+        values: Shared<PhpArray>,
         position: Option<usize>,
     },
     Cursor {
         cursor: Box<dyn Traversal>,
         operation: CursorPosition,
     },
-    Generator(Rc<Object>),
+    Generator(Shared<Object>),
 }
 
 pub(crate) fn not_delegable() -> NativeError {

@@ -4,7 +4,7 @@
 //! foreach ($element->classList as $token) echo $token;
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
 
@@ -54,7 +54,7 @@ impl NativeIterator for Cursor {
 
 pub(super) fn iterator(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         source: state(&object)?,

@@ -14,9 +14,8 @@ mod methods;
 mod regex;
 mod registration;
 
+use phera_extension_api::value::Shared;
 pub(crate) use registration::register;
-
-use std::rc::Rc;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value,
@@ -25,7 +24,7 @@ use phera_extension_api::{
 
 #[derive(Default)]
 struct Wrapper {
-    inner: Option<Rc<Object>>,
+    inner: Option<Shared<Object>>,
     cursor: Option<Box<dyn Traversal>>,
     value: Option<Value>,
     key: Value,
@@ -42,10 +41,10 @@ struct Wrapper {
 /// entry advances that cannot call PHP never come through here.
 fn forward_step<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     method: &'static str,
     arguments: Vec<Value>,
-    step: impl AsyncFnOnce(&mut dyn Context, &Rc<Object>) -> NativeResult + 'a,
+    step: impl AsyncFnOnce(&mut dyn Context, &Shared<Object>) -> NativeResult + 'a,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
         let object = crate::receiver(this.as_ref())?;
@@ -80,8 +79,8 @@ fn update<T>(object: &Object, f: impl FnOnce(&mut Wrapper) -> T) -> Result<T, Na
 
 async fn new_wrapper(
     context: &mut dyn Context,
-    object: &Rc<Object>,
-    inner: Rc<Object>,
+    object: &Shared<Object>,
+    inner: Shared<Object>,
     mut state: Wrapper,
 ) -> NativeResult {
     if read(object, |_| ()).is_ok() {
@@ -94,7 +93,7 @@ async fn new_wrapper(
         ));
     }
     let iterator = actual_iterator(context, inner).await?;
-    if Rc::ptr_eq(&iterator, object) {
+    if Shared::ptr_eq(&iterator, object) {
         return Err(uninitialized());
     }
     state.cursor = Some(context.traverse(iterator.clone()).await?);
@@ -105,8 +104,8 @@ async fn new_wrapper(
 
 pub(crate) async fn actual_iterator(
     context: &mut dyn Context,
-    mut iterator: Rc<Object>,
-) -> Result<Rc<Object>, NativeError> {
+    mut iterator: Shared<Object>,
+) -> Result<Shared<Object>, NativeError> {
     let mut seen = std::collections::HashSet::new();
     while !iterator.class.is_instance_of("Iterator") {
         if !iterator.class.is_instance_of("IteratorAggregate") {
@@ -145,11 +144,11 @@ async fn step(context: &mut dyn Context, object: &Object, operation: IteratorSte
     result
 }
 
-fn inner(object: &Object) -> Result<Rc<Object>, NativeError> {
+fn inner(object: &Object) -> Result<Shared<Object>, NativeError> {
     read(object, |state| state.inner.clone())?.ok_or_else(uninitialized)
 }
 
-fn forward_method(object: &Object) -> Result<Option<Rc<Object>>, NativeError> {
+fn forward_method(object: &Object) -> Result<Option<Shared<Object>>, NativeError> {
     Ok(inner(object).ok())
 }
 
@@ -221,7 +220,7 @@ async fn next(context: &mut dyn Context, object: &Object) -> Result<(), NativeEr
 
 async fn source(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     arguments: &[Value],
     callback: Option<Value>,
 ) -> NativeResult {

@@ -1,7 +1,8 @@
 //! A reference assignment such as `$ref =& $proxy->value` retains the cell
 //! returned by &__get, or uses a detached temporary for a by-value getter.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_bytecode::{Reg, Step};
 use phera_extension_api::{NativeError, NativeResult};
@@ -34,12 +35,12 @@ pub(crate) enum ReferenceUse {
 
 pub(crate) enum ReferenceStep {
     Complete(Value),
-    Lazy(Rc<Object>),
+    Lazy(Shared<Object>),
     Hook(FunctionIndex, ReferenceGetter),
 }
 
 pub(crate) struct ReferenceGetter {
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     name: String,
     last: bool,
 }
@@ -63,7 +64,7 @@ impl ReferencePath {
         if last {
             return Some(match value {
                 Value::Reference(_) => value,
-                _ => Value::Reference(Rc::new(RefCell::new(value))),
+                _ => Value::Reference(Shared::new(RefCell::new(value))),
             });
         }
         self.cursor = value.clone();
@@ -143,7 +144,7 @@ impl Vm {
                     path.next -= 1;
                     return Ok(ReferenceStep::Lazy(effective));
                 }
-                if !Rc::ptr_eq(object, &effective) {
+                if !Shared::ptr_eq(object, &effective) {
                     if steps.peek().is_none()
                         && self.property_guarded(&effective, name, PropertyHook::Get)
                         && !self.property_guarded_locally(object, name, PropertyHook::Get)
@@ -154,7 +155,7 @@ impl Vm {
                             &crate::path_update::property_name(name),
                             Missing::Warn,
                         )?;
-                        return Ok(ReferenceStep::Complete(Value::Reference(Rc::new(
+                        return Ok(ReferenceStep::Complete(Value::Reference(Shared::new(
                             RefCell::new(value),
                         ))));
                     }
@@ -317,7 +318,7 @@ impl Vm {
         if value.is_reference() {
             return Ok(value);
         }
-        let mut reference = Value::Reference(Rc::new(RefCell::new(value)));
+        let mut reference = Value::Reference(Shared::new(RefCell::new(value)));
         self.validate_property_mutation(
             root.deref().clone(),
             keys,

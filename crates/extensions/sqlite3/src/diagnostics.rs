@@ -1,5 +1,6 @@
 //! `$db->enableExceptions(true)` changes warnings into SQLite3Exception objects.
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, WorkingDirectory};
 use phera_sqlite::{Database, Error};
 use std::cell::{Cell, RefCell};
@@ -93,7 +94,7 @@ impl Session {
     }
 }
 
-pub fn session(this: Option<&Rc<Object>>) -> Result<Rc<Session>, NativeError> {
+pub fn session(this: Option<&Shared<Object>>) -> Result<Rc<Session>, NativeError> {
     this.and_then(|object| {
         object
             .native

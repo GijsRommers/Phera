@@ -622,11 +622,12 @@ mod tests {
         let _guard = ActiveGuard::enter(budget);
         let mut source = PhpArray::from_values((0..256).map(Value::Int), 256);
         source.insert(ArrayKey::str("key"), Value::Int(0));
-        let source = Rc::new(source);
-        let mut copy = Rc::clone(&source);
+        let source = crate::Shared::new(source);
+        let mut copy = crate::Shared::clone(&source);
         assert_eq!(active_used(), source.heap_bytes() as u64);
         for i in 256..2048 {
-            let (slot, added) = copy.separate().element_or_null(KeyRef::Int(i));
+            let (slot, added) =
+                crate::PhpArray::separate(&mut copy).element_or_null(KeyRef::Int(i));
             assert!(added);
             *slot = Value::Int(i);
             assert_eq!(

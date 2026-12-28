@@ -1,6 +1,6 @@
 //! A linked `class Item { public $id = 0; }` can receive its wire table in one step.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::serialization::PlainSerializedClass;
 use phera_extension_api::{Context, Object, PhpArray, Value};
@@ -13,7 +13,7 @@ pub(super) fn read(
     reader: &mut Reader<'_>,
     layout: &PlainSerializedClass,
     count: usize,
-) -> Option<Rc<Object>> {
+) -> Option<Shared<Object>> {
     if count != layout.fields.len() {
         return None;
     }

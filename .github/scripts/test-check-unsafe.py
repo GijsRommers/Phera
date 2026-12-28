@@ -14,7 +14,8 @@ class Policy(unittest.TestCase):
     def test_exact_crate(self):
         src = '#[cfg(any())]\n// SAFETY: immutable borrow\nunsafe { f() }'
         self.check('jit', src, 0)
-        for crate in ('jit2', 'vm', 'vm/jit', 'jit-extra'):
+        self.check('value-repr', src, 0)
+        for crate in ('jit2', 'vm', 'vm/jit', 'jit-extra', 'value', 'value-repr2', 'vm/value-repr'):
             self.check(crate, src, 1)
 
     def test_only_documented_blocks(self):
@@ -23,6 +24,7 @@ class Policy(unittest.TestCase):
                     '/*\n// SAFETY: fake\n*/ unsafe {}',
                     '// SAFETY: one\nunsafe {} unsafe {}'):
             self.check('jit', src, 1)
+            self.check('value-repr', src, 1)
 
     def test_literals_comments_and_lifetimes(self):
         self.check('vm', '/* unsafe /* unsafe */ */ r#"unsafe"# "unsafe" // unsafe', 0)

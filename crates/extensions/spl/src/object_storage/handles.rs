@@ -1,4 +1,5 @@
-use std::{collections::hash_map::Entry as IndexEntry, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::collections::hash_map::Entry as IndexEntry;
 
 use foldhash::HashMap;
 use phera_extension_api::value::memory::CapacityCharge;
@@ -56,7 +57,7 @@ impl Handles {
     }
 
     #[inline]
-    pub(super) fn attach(&mut self, object: &Rc<Object>, info: Value) {
+    pub(super) fn attach(&mut self, object: &Shared<Object>, info: Value) {
         let id = object.id;
         let slot = self.entries.len();
         if let Some(index) = &mut self.sparse {

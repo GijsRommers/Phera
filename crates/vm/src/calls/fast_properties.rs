@@ -25,7 +25,7 @@
 //! methods, hooks, lazy initialization, coercions, dynamic property creation or
 //! diagnostics answers [`Step::Slow`] with nothing changed.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{
     FetchMode, IncDec, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask,
@@ -52,7 +52,7 @@ const MAX_CHAIN_STEPS: usize = 6;
 /// same kind, so `duplicate` + `drop(old)` stay off the fast path of those.
 #[inline(never)]
 fn assign_prop_over_other<const GUARDED: bool>(
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     source_val: &Value,
     cached: PropSite,
 ) -> ScalarStep {
@@ -86,7 +86,7 @@ fn assign_prop_over_other<const GUARDED: bool>(
 /// class, describes; `None`, with nothing changed, for what is not an
 /// integer before and after.
 #[inline(always)]
-fn inc_dec_through_site(object: &Rc<Object>, mode: IncDec, site: PropSite) -> Option<i64> {
+fn inc_dec_through_site(object: &Shared<Object>, mode: IncDec, site: PropSite) -> Option<i64> {
     if (site.scope_flags & (PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT)) == 0 {
         return None;
     }
@@ -116,7 +116,7 @@ pub(crate) fn stepped(old: i64, mode: IncDec) -> Option<(i64, i64)> {
 /// a write may not fill.
 #[inline(always)]
 pub(super) fn assign_through_site<const GUARDED: bool>(
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     value: &Value,
     site: PropSite,
 ) -> ScalarStep {
@@ -570,7 +570,7 @@ impl Machine<'_> {
         base: PathBase,
         prefix: &[PathStep],
         scope: Option<ClassIndex>,
-    ) -> Option<Rc<Object>> {
+    ) -> Option<Shared<Object>> {
         if prefix.is_empty() {
             return self.property_object(position, base).cloned();
         }
@@ -1523,7 +1523,7 @@ impl Machine<'_> {
         position: Position,
         (path, cell): (PathId, &PropSiteCell),
         body: &phera_bytecode::Path,
-    ) -> Option<(&Rc<Object>, PropSite)> {
+    ) -> Option<(&Shared<Object>, PropSite)> {
         let object = self.property_object(position, body.base)?;
         let address = SiteRecord::address(&object.class);
         let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_WRITABLE;
@@ -1927,7 +1927,7 @@ impl Machine<'_> {
         &self,
         position: Position,
         base: PathBase,
-    ) -> Option<&Rc<Object>> {
+    ) -> Option<&Shared<Object>> {
         match base {
             PathBase::This { .. } => {
                 if position.frame.kind() == CallKind::Function {

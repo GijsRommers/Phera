@@ -1,7 +1,6 @@
 //! Records native calls and serializes the same calls for the PHP oracle.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_ext_openssl::OpenSsl;
 use phera_extension_api::testing::{TestContext, call, oracle};
@@ -41,7 +40,7 @@ impl Matrix {
         let label = self.lines.len().to_string();
         let mut literals: Vec<_> = args.iter().map(oracle::php_literal).collect();
         let reference = output.map(|index| {
-            let value = Rc::new(RefCell::new(args[index].clone()));
+            let value = phera_extension_api::value::Shared::new(RefCell::new(args[index].clone()));
             args[index] = Value::Reference(value.clone());
             write!(
                 self.script,

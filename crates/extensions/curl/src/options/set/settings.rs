@@ -1,5 +1,6 @@
 //! `curl_setopt($handle, CURLOPT_POST, true)` changes the configured method.
 
+use phera_extension_api::value::Shared;
 use std::time::Duration;
 
 use phera_extension_api::{Context, NativeError, Value, value::to_bool};
@@ -204,7 +205,7 @@ fn stream(
     value: &Value,
     function: &str,
     option: &str,
-) -> Result<Option<std::rc::Rc<phera_extension_api::value::Resource>>, NativeError> {
+) -> Result<Option<Shared<phera_extension_api::value::Resource>>, NativeError> {
     match value {
         Value::Resource(stream) if stream.kind == "stream" && !stream.is_closed() => {
             Ok(Some(stream.clone()))

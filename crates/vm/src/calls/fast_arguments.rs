@@ -15,7 +15,6 @@
 //! caller's variable and the callee's parameter.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::{ConstId, Path, PathBase, PathId, Reg, Target, TypeId};
 use phera_extension_api::FunctionEntry;
@@ -288,7 +287,7 @@ impl Machine<'_> {
         if let Some(Some(Value::Reference(cell))) = self.registers.stored_at(slot) {
             return Value::Reference(cell.clone());
         }
-        let cell = Rc::new(RefCell::new(self.registers.take(slot)));
+        let cell = phera_value::Shared::new(RefCell::new(self.registers.take(slot)));
         self.registers
             .put_empty(slot, Value::Reference(cell.clone()));
         Value::Reference(cell)

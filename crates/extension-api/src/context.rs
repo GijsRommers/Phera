@@ -1,3 +1,4 @@
+use phera_value::Shared;
 use std::future::Future;
 use std::pin::Pin;
 use std::{cell::RefCell, rc::Rc};
@@ -43,11 +44,11 @@ pub enum ColumnProperty<'a> {
 
 /// Properties provided to an inspection operation that may run PHP code.
 pub enum PropertyView {
-    Snapshot(Rc<PhpArray>),
-    DebugInfo(Rc<PhpArray>),
+    Snapshot(Shared<PhpArray>),
+    DebugInfo(Shared<PhpArray>),
     /// var_dump displays typed slots even when the object does not store a value.
     DebugSlots {
-        slots: Rc<PhpArray>,
+        slots: Shared<PhpArray>,
         uninitialized: std::collections::HashMap<phera_value::ArrayKey, String>,
     },
     Recursive,
@@ -70,7 +71,7 @@ pub enum PropertyView {
 pub trait NativeEnv {
     /// Validate an array result before overwriting an output parameter
     /// that may alias a typed PHP property.
-    fn check_array_output(&self, _cell: &Rc<RefCell<Value>>) -> Result<(), NativeError> {
+    fn check_array_output(&self, _cell: &Shared<RefCell<Value>>) -> Result<(), NativeError> {
         Ok(())
     }
 
@@ -349,13 +350,13 @@ pub trait Context: NativeEnv {
     }
 
     /// The fiber on this PHP stack, or none on the request's main stack.
-    fn current_fiber(&self) -> Option<Rc<Object>> {
+    fn current_fiber(&self) -> Option<Shared<Object>> {
         None
     }
 
     fn fiber_operation(
         &mut self,
-        _object: Rc<Object>,
+        _object: Shared<Object>,
         _operation: crate::fiber::FiberOperation,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(std::future::ready(crate::fiber::unavailable()))
@@ -368,7 +369,7 @@ pub trait Context: NativeEnv {
 
     fn inspect_fiber(
         &mut self,
-        _object: Rc<Object>,
+        _object: Shared<Object>,
         _inspection: crate::fiber::FiberInspection,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(std::future::ready(crate::fiber::unavailable()))
@@ -415,7 +416,7 @@ pub trait Context: NativeEnv {
     /// The PHP object of an exception that a callback threw, for native code
     /// that handles it instead of passing it on: a server answers a failed
     /// call with the exception's status and keeps serving.
-    fn thrown_object(&self, _error: &NativeError) -> Option<Rc<Object>> {
+    fn thrown_object(&self, _error: &NativeError) -> Option<Shared<Object>> {
         None
     }
 
@@ -484,7 +485,7 @@ pub trait Context: NativeEnv {
     /// Calls an instance method with ordinary PHP method dispatch.
     fn call_method(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -500,7 +501,7 @@ pub trait Context: NativeEnv {
     fn push_callback_frame(
         &mut self,
         _name: &'static str,
-        _object: Option<Rc<Object>>,
+        _object: Option<Shared<Object>>,
         _args: Vec<Value>,
     ) {
     }
@@ -511,7 +512,7 @@ pub trait Context: NativeEnv {
     /// Invokes an overridable method in a native class's own inheritance scope.
     fn call_protected_method(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -521,7 +522,7 @@ pub trait Context: NativeEnv {
     /// Invokes a public instance method required by a PHP language protocol.
     fn call_protocol_method(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -582,7 +583,7 @@ pub trait Context: NativeEnv {
 
     fn call_serialization_method(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -599,7 +600,7 @@ pub trait Context: NativeEnv {
         &mut self,
         _class: &dyn crate::value::ClassHandle,
         _properties: PhpArray,
-    ) -> Option<Rc<Object>> {
+    ) -> Option<Shared<Object>> {
         None
     }
 
@@ -640,7 +641,7 @@ pub trait Context: NativeEnv {
     /// Install raw properties without dispatching __set or checking caller visibility.
     fn finish_unserialized_object(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         properties: PhpArray,
     ) -> Result<(), NativeError> {
         for (key, value) in properties.iter() {
@@ -651,12 +652,12 @@ pub trait Context: NativeEnv {
 
     /// Throws an exception object the script itself made, as `throw $object`
     /// would. The returned error is what the native function hands back.
-    fn throw_object(&mut self, _object: Rc<Object>) -> NativeError {
+    fn throw_object(&mut self, _object: Shared<Object>) -> NativeError {
         NativeError::error("Cannot throw an object without a runtime")
     }
 
     /// Countable results are converted to integers even without a declared return type.
-    fn count_object(&mut self, object: Rc<Object>) -> LocalFuture<'_, NativeResult> {
+    fn count_object(&mut self, object: Shared<Object>) -> LocalFuture<'_, NativeResult> {
         Box::pin(async move {
             let value = self
                 .call_protocol_method(object, "count", Vec::new())
@@ -711,16 +712,16 @@ pub trait Context: NativeEnv {
     /// An object walk observes PHP state, and aliases the resulting property slots.
     fn lazy_object_for_iteration(
         &mut self,
-        object: Rc<Object>,
-    ) -> LocalFuture<'_, Result<Rc<Object>, crate::NativeError>> {
+        object: Shared<Object>,
+    ) -> LocalFuture<'_, Result<Shared<Object>, crate::NativeError>> {
         Box::pin(std::future::ready(Ok(object)))
     }
 
     fn track_iterated_property(
         &mut self,
-        _object: &Rc<Object>,
+        _object: &Shared<Object>,
         _key: &crate::ArrayKey,
-        _reference: &Rc<RefCell<Value>>,
+        _reference: &Shared<RefCell<Value>>,
     ) -> Result<(), crate::NativeError> {
         Ok(())
     }
@@ -738,7 +739,7 @@ pub trait Context: NativeEnv {
     /// A typed property that holds the reference converts or refuses it.
     fn assign_reference(
         &mut self,
-        reference: &Rc<RefCell<Value>>,
+        reference: &Shared<RefCell<Value>>,
         value: Value,
     ) -> Result<(), crate::NativeError> {
         *reference.borrow_mut() = value;
@@ -757,7 +758,7 @@ pub trait Context: NativeEnv {
     /// calling code sees no such property.
     fn column_property(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         name: &crate::ArrayKey,
     ) -> ColumnProperty<'_> {
         ColumnProperty::Stored(object.get(name).map(|value| value.deref().clone()))
@@ -775,21 +776,21 @@ pub trait Context: NativeEnv {
     /// Retrieves a property view for an inspector that can await a PHP hook.
     fn property_view(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         purpose: crate::PropertyPurpose,
         _function: &'static str,
         _arguments: &[Value],
     ) -> LocalFuture<'_, Result<PropertyView, NativeError>> {
         let view = self
             .object_properties(&object, purpose)
-            .map(|properties| PropertyView::Snapshot(Rc::new(properties)));
+            .map(|properties| PropertyView::Snapshot(Shared::new(properties)));
         Box::pin(std::future::ready(view))
     }
 
     /// Acquires a cursor for an object that implements Traversable.
     fn traverse(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
     ) -> LocalFuture<'_, crate::traversal::TraversalResult> {
         let message = format!("Cannot iterate {} without a runtime", object.class.name());
         Box::pin(std::future::ready(Err(NativeError::error(message))))
@@ -807,7 +808,7 @@ pub trait Context: NativeEnv {
     /// Runs a generator method or iteration step on the VM.
     fn generator_operation(
         &mut self,
-        _object: Rc<Object>,
+        _object: Shared<Object>,
         _operation: GeneratorOperation,
     ) -> crate::traversal::StepFuture<'_> {
         crate::traversal::StepFuture::ready(Err(NativeError::error(
@@ -896,7 +897,7 @@ pub trait Context: NativeEnv {
     /// [`Context::fill_row_object`] left, which can call `__set()` or a hook.
     fn set_row_column<'a>(
         &'a mut self,
-        object: &'a Rc<Object>,
+        object: &'a Shared<Object>,
         name: ArrayKey,
         value: Value,
     ) -> LocalFuture<'a, Result<(), NativeError>> {
@@ -920,7 +921,7 @@ pub trait Context: NativeEnv {
     /// Factories may call this after hydrating properties, including for private constructors.
     fn call_hydration_constructor(
         &mut self,
-        _object: Rc<Object>,
+        _object: Shared<Object>,
         _arguments: &PhpArray,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(std::future::ready(Ok(Value::Null)))

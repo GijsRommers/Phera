@@ -1,6 +1,7 @@
 //! Request-local values made once per loaded file: names, literals, call
 //! links and the per-instruction site caches.
 
+use phera_value::Shared;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Rc,
@@ -1681,7 +1682,7 @@ pub(crate) fn value(constant: &Constant) -> Value {
             for (key, constant) in entries {
                 insert_literal(&mut array, key, value(constant));
             }
-            Value::Array(Rc::new(array))
+            Value::Array(Shared::new(array))
         }
         Constant::Bool(value) => Value::Bool(*value),
         Constant::Int(value) => Value::Int(*value),

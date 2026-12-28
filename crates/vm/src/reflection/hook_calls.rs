@@ -1,6 +1,6 @@
 //! `ReflectionProperty::getValue($object)` can suspend on the getter's PHP frame.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Reg;
 use phera_extension_api::{LocalFuture, NativeError, Unwind};
@@ -20,7 +20,7 @@ use crate::property_hook_continuation::HookContinuation;
 pub(super) enum ReflectedHookCall {
     Property {
         function: FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: Option<Value>,
     },
     Method {

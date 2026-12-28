@@ -1,5 +1,6 @@
 //! `curl_init($url)` creates one reusable transfer configuration.
 
+use phera_extension_api::value::Shared;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::{
@@ -118,7 +119,7 @@ pub(crate) fn handle(values: &[Value]) -> Result<Handle, NativeError> {
     classes::state(object(values, 0)?)
 }
 
-pub(crate) fn object(values: &[Value], index: usize) -> Result<&Rc<Object>, NativeError> {
+pub(crate) fn object(values: &[Value], index: usize) -> Result<&Shared<Object>, NativeError> {
     args::object(values, index).ok_or_else(|| NativeError::error("cURL handle is unavailable"))
 }
 

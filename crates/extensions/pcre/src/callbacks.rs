@@ -20,6 +20,7 @@
 //! array, and counts their matches, but calls no callback; the exception is
 //! thrown when the call ends ([`Replacement::abandon`]).
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use crate::compile::Compiled;
@@ -183,7 +184,7 @@ enum Subjects {
     /// The values of an array, in order: the stage ends with the array of
     /// what each becomes, by key, without those that became null.
     Many {
-        array: Rc<PhpArray>,
+        array: Shared<PhpArray>,
         /// The slot of the current value; `None` past the end.
         position: Option<usize>,
         key: ArrayKey,

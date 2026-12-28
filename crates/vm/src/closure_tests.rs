@@ -1,16 +1,16 @@
 //! Closure lifetime tests exercise heap calls: `$f = function () use (&$f) { $f(); };`.
 
+use phera_value::Shared;
 use std::sync::Arc;
 
 use phera_extension_api::{ClassEntry, Context, MethodEntry, NativeResult, Registry};
 use phera_value::{Object, Value};
-use std::rc::Rc;
 
 use crate::Vm;
 
 fn error_message(
     _context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     Ok(object

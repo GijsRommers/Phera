@@ -4,6 +4,7 @@
 //! (new SplFileInfo('src'))->isDir(); // same query as is_dir('src')
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, NativeResult, Value, value::Resource};
 use rustix::fs::Access;
 
@@ -85,7 +86,7 @@ pub fn read_link(context: &mut dyn Context, path: &[u8]) -> std::io::Result<Vec<
 
 /// SPL's live wrapper directory cursor, separate from the default `opendir()` handle.
 #[derive(Clone)]
-pub struct DirectoryStream(std::rc::Rc<phera_extension_api::value::Resource>);
+pub struct DirectoryStream(Shared<phera_extension_api::value::Resource>);
 
 impl DirectoryStream {
     pub async fn open_wrapper(
@@ -131,7 +132,7 @@ impl DirectoryStream {
 
 /// An open handle owned by a native file object for its entire lifetime.
 #[derive(Clone)]
-pub struct FileStream(std::rc::Rc<phera_extension_api::value::Resource>);
+pub struct FileStream(Shared<phera_extension_api::value::Resource>);
 
 impl FileStream {
     pub async fn open(

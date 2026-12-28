@@ -21,6 +21,7 @@
 
 use phera_bytecode::{CompiledUnit, Function, Type};
 use phera_value::PhpString;
+use phera_value::Shared;
 
 use crate::calls::call_state::{Callee, ParameterSpec};
 use crate::code_table::FunctionIndex;
@@ -224,7 +225,7 @@ pub(crate) struct NamedArguments {
     pub(crate) extra: Vec<(usize, PhpString)>,
     /// The closure of a function or method whose `__invoke` this calls, for
     /// traces. The call's window has no place for it.
-    pub(crate) invoked: Option<std::rc::Rc<phera_value::Object>>,
+    pub(crate) invoked: Option<Shared<phera_value::Object>>,
 }
 
 impl NamedArguments {

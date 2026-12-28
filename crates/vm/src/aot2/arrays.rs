@@ -9,7 +9,7 @@
 //! place when the body holds the only reference. Whatever PHP converts,
 //! warns about or shares with a reference is declined.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::FetchMode;
 use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
@@ -107,12 +107,12 @@ pub(super) fn storable(heap: &Heap, array: Option<&PhpArray>, keys: &[Aot2Val]) 
 /// `array[keys...] = value`, after [`storable`]. Answers what was replaced.
 pub(super) fn store(
     heap: &Heap,
-    array: &mut Rc<PhpArray>,
+    array: &mut Shared<PhpArray>,
     keys: &[Aot2Val],
     value: Value,
 ) -> Option<Value> {
     let (&key, rest) = keys.split_first()?;
-    let target = Rc::make_mut(array);
+    let target = Shared::make_mut(array);
     if rest.is_empty() {
         if key.is_undef() {
             let _ = target.push(value);
@@ -166,7 +166,7 @@ pub(super) fn removable(heap: &Heap, array: &PhpArray, keys: &[Aot2Val]) -> bool
 }
 
 /// `unset(array[keys...])`, after [`removable`].
-pub(super) fn remove(heap: &Heap, array: &mut Rc<PhpArray>, keys: &[Aot2Val]) -> Option<Value> {
+pub(super) fn remove(heap: &Heap, array: &mut Shared<PhpArray>, keys: &[Aot2Val]) -> Option<Value> {
     let (&key, rest) = keys.split_first()?;
     let mut temp = Value::Null;
     let key = heap.view(key, &mut temp);
@@ -174,7 +174,7 @@ pub(super) fn remove(heap: &Heap, array: &mut Rc<PhpArray>, keys: &[Aot2Val]) ->
     if !rest.is_empty() && !matches!(&*found.deref(), Value::Array(_)) {
         return None;
     }
-    let target = Rc::make_mut(array);
+    let target = Shared::make_mut(array);
     if rest.is_empty() {
         return match key {
             Value::Int(index) => target.remove_int(*index),
@@ -376,7 +376,7 @@ impl Heap {
     /// Takes the array out of its cell, which keeps its place when only
     /// this reference uses it, or shares it with the others.
     #[inline(always)]
-    fn detach_array(&mut self, base: Aot2Val) -> Option<Rc<PhpArray>> {
+    fn detach_array(&mut self, base: Aot2Val) -> Option<Shared<PhpArray>> {
         if !base.is_rc() {
             return Some(PhpArray::empty_rc());
         }
@@ -393,7 +393,7 @@ impl Heap {
     }
 
     #[inline(always)]
-    fn attach_array(&mut self, base: Aot2Val, array: Rc<PhpArray>) -> Aot2Val {
+    fn attach_array(&mut self, base: Aot2Val, array: Shared<PhpArray>) -> Aot2Val {
         if let Some(cell) = self.unique_cell(base) {
             *cell = Value::Array(array);
             return base;
@@ -410,7 +410,7 @@ impl Heap {
         if array != value && array.is_array() {
             let exported = self.export(value);
             if let Some(Value::Array(cell)) = self.unique_cell(array)
-                && let Some(target) = Rc::get_mut(cell)
+                && let Some(target) = Shared::get_mut(cell)
                 && target.next_free_index() != Some(i64::MAX)
             {
                 let _ = target.push(exported);
@@ -443,7 +443,7 @@ impl Heap {
         let Some(Value::Array(cell)) = self.unique_cell(array) else {
             return None;
         };
-        match Rc::get_mut(cell)?.insert_if_not_ref(key, exported) {
+        match Shared::get_mut(cell)?.insert_if_not_ref(key, exported) {
             Ok(old) => {
                 drop(old);
                 Some(Aot2Res::new(array))
@@ -462,7 +462,7 @@ impl Heap {
         let Some(Value::Array(cell)) = self.unique_cell(array) else {
             return None;
         };
-        let target = Rc::get_mut(cell)?;
+        let target = Shared::get_mut(cell)?;
         if let Some(Value::Reference(cell)) = target.get_int(index)
             && !is_sole(cell)
         {
@@ -480,7 +480,7 @@ mod tests {
 
     fn list(values: &[i64]) -> Value {
         let values = values.iter().map(|&value| Value::Int(value));
-        Value::Array(Rc::new(PhpArray::from_values(values, 4)))
+        Value::Array(Shared::new(PhpArray::from_values(values, 4)))
     }
 
     #[test]
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn a_new_array_takes_its_first_element() {
         let mut heap = Heap::default();
-        let word = heap.import(Value::Array(Rc::new(PhpArray::with_capacity(2))));
+        let word = heap.import(Value::Array(Shared::new(PhpArray::with_capacity(2))));
         assert_eq!(heap.push_element(word, Aot2Val::TRUE).val(), word);
         let nested = heap.write_dims(word, &[Aot2Val::UNDEF, Aot2Val::UNDEF], Aot2Val::TRUE);
         assert!(!nested.declined());

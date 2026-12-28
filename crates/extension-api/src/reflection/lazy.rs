@@ -1,6 +1,6 @@
 //! Requests from `ReflectionClass::newLazyGhost($initializer)` and related methods.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 pub use phera_value::LazyStrategy;
 use phera_value::{Object, Value};
@@ -9,7 +9,7 @@ pub const SKIP_INITIALIZATION_ON_SERIALIZE: i64 = 8;
 pub const SKIP_DESTRUCTOR: i64 = 16;
 
 pub struct MakeLazy {
-    pub object: Option<Rc<Object>>,
+    pub object: Option<Shared<Object>>,
     pub initializer: Value,
     pub strategy: LazyStrategy,
     pub method: &'static str,

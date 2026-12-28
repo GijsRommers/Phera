@@ -3,7 +3,7 @@
 //! For example, an ArrayObject's `C:` payload can hold a SplQueue's `C:`
 //! payload. PHP fills the queue before continuing to read the array.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::serialization::{
     ActiveLegacyUnserialize, ActiveUnserializePolicy, UnserializePolicy,
@@ -58,25 +58,28 @@ enum Field {
     ListEntry,
     StorageCount,
     StorageItem(i64),
-    StorageInfo { remaining: i64, item: Rc<Object> },
+    StorageInfo {
+        remaining: i64,
+        item: Shared<Object>,
+    },
     Members,
     Done,
 }
 
 enum CustomValue<'a> {
     Inline(Payload<'a>),
-    Object(Rc<Object>),
+    Object(Shared<Object>),
 }
 
 struct Payload<'a> {
-    object: Rc<Object>,
+    object: Shared<Object>,
     reader: Reader<'a>,
     field: Field,
 }
 
 impl<'a> Payload<'a> {
     fn new(
-        object: Rc<Object>,
+        object: Shared<Object>,
         input: &'a [u8],
         kind: PayloadKind,
         policy: UnserializePolicy,
@@ -185,7 +188,7 @@ impl<'a> Payload<'a> {
         &mut self,
         context: &mut dyn Context,
         remaining: i64,
-        item: Rc<Object>,
+        item: Shared<Object>,
         info: Value,
     ) -> Result<Field, NativeError> {
         self.reader.expect(b";")?;
@@ -196,7 +199,7 @@ impl<'a> Payload<'a> {
 
 pub(crate) async fn decode(
     context: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     input: &[u8],
     kind: PayloadKind,
 ) -> NativeResult {

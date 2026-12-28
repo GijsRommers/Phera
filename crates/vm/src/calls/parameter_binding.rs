@@ -1,6 +1,6 @@
 //! Finish a filled window without moving positional parameters a second time.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::ArgumentLayout;
 use phera_extension_api::NativeError;
@@ -126,7 +126,7 @@ impl Vm {
             }
         }
         self.registers
-            .put(slots.base + index, Value::Array(Rc::new(values)));
+            .put(slots.base + index, Value::Array(Shared::new(values)));
         failure.map_or(Ok(()), Err)
     }
 

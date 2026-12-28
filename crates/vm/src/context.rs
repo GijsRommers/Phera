@@ -4,6 +4,7 @@ use phera_extension_api::{
     CompileDiagnostic, CompileDiagnosticKind, CompileDiagnosticSite, Context, LocalFuture,
     NativeError, NativeResult, RequestCallback, RequestState,
 };
+use phera_value::Shared;
 use phera_value::{Diagnostics, Value};
 
 use crate::Vm;
@@ -176,13 +177,13 @@ impl Context for Vm {
         Box::pin(self.register_callback(phase, arguments))
     }
 
-    fn current_fiber(&self) -> Option<std::rc::Rc<phera_value::Object>> {
+    fn current_fiber(&self) -> Option<Shared<phera_value::Object>> {
         Vm::current_fiber(self)
     }
 
     fn fiber_operation(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         operation: phera_extension_api::fiber::FiberOperation,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(Vm::fiber_operation(self, object, operation))
@@ -194,7 +195,7 @@ impl Context for Vm {
 
     fn inspect_fiber(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         inspection: phera_extension_api::fiber::FiberInspection,
     ) -> LocalFuture<'_, NativeResult> {
         Box::pin(self.fiber_inspect(object, inspection))
@@ -353,7 +354,7 @@ impl Context for Vm {
         self.exception_with_previous(error, previous)
     }
 
-    fn thrown_object(&self, error: &NativeError) -> Option<std::rc::Rc<phera_value::Object>> {
+    fn thrown_object(&self, error: &NativeError) -> Option<Shared<phera_value::Object>> {
         match error {
             NativeError::Unwind(payload) => payload
                 .0
@@ -394,16 +395,16 @@ impl Context for Vm {
 
     fn lazy_object_for_iteration(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
-    ) -> LocalFuture<'_, Result<std::rc::Rc<phera_value::Object>, NativeError>> {
+        object: Shared<phera_value::Object>,
+    ) -> LocalFuture<'_, Result<Shared<phera_value::Object>, NativeError>> {
         Box::pin(self.initialize_lazy_via_callback(object))
     }
 
     fn track_iterated_property(
         &mut self,
-        object: &std::rc::Rc<phera_value::Object>,
+        object: &Shared<phera_value::Object>,
         key: &phera_value::ArrayKey,
-        reference: &std::rc::Rc<std::cell::RefCell<Value>>,
+        reference: &Shared<std::cell::RefCell<Value>>,
     ) -> Result<(), NativeError> {
         crate::reference_holders::ReferenceHolders::track_object(
             &self.property_references,
@@ -451,7 +452,7 @@ impl Context for Vm {
 
     fn assign_reference(
         &mut self,
-        reference: &std::rc::Rc<std::cell::RefCell<Value>>,
+        reference: &Shared<std::cell::RefCell<Value>>,
         value: Value,
     ) -> Result<(), NativeError> {
         let value = self.check_reference_assignment(reference, value)?;
@@ -467,7 +468,7 @@ impl Context for Vm {
 
     fn column_property(
         &mut self,
-        object: &std::rc::Rc<phera_value::Object>,
+        object: &Shared<phera_value::Object>,
         name: &phera_value::ArrayKey,
     ) -> phera_extension_api::ColumnProperty<'_> {
         self.column_property_of(object, name)
@@ -475,7 +476,7 @@ impl Context for Vm {
 
     fn property_view(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         purpose: phera_extension_api::PropertyPurpose,
         function: &'static str,
         arguments: &[Value],
@@ -496,7 +497,7 @@ impl Context for Vm {
                 } else {
                     self.object_properties(&object, purpose)?
                 };
-                Ok(PropertyView::Snapshot(std::rc::Rc::new(properties)))
+                Ok(PropertyView::Snapshot(Shared::new(properties)))
             });
         }
         if purpose == phera_extension_api::PropertyPurpose::Debug
@@ -508,13 +509,13 @@ impl Context for Vm {
                 Value::Object(instance),
             );
             return Box::pin(std::future::ready(Ok(
-                phera_extension_api::PropertyView::Snapshot(std::rc::Rc::new(properties)),
+                phera_extension_api::PropertyView::Snapshot(Shared::new(properties)),
             )));
         }
         if purpose == PropertyPurpose::Debug && object.class.name() == "Closure" {
             let view = self
                 .closure_dump(&object)
-                .map(|shown| PropertyView::DebugInfo(std::rc::Rc::new(shown.unwrap_or_default())));
+                .map(|shown| PropertyView::DebugInfo(Shared::new(shown.unwrap_or_default())));
             return Box::pin(std::future::ready(view));
         }
         if purpose == phera_extension_api::PropertyPurpose::Debug && self.has_debug_info(&object) {
@@ -531,9 +532,9 @@ impl Context for Vm {
                 let properties = self
                     .enumerate_hooked_native(object, class, purpose, native)
                     .await?;
-                Ok(phera_extension_api::PropertyView::Snapshot(
-                    std::rc::Rc::new(properties),
-                ))
+                Ok(phera_extension_api::PropertyView::Snapshot(Shared::new(
+                    properties,
+                )))
             });
         }
         if function == "var_dump"
@@ -552,9 +553,9 @@ impl Context for Vm {
             let view = self.dump_hooked_slots(&object, &class);
             return Box::pin(std::future::ready(Ok(view)));
         }
-        let view = self.object_properties(&object, purpose).map(|properties| {
-            phera_extension_api::PropertyView::Snapshot(std::rc::Rc::new(properties))
-        });
+        let view = self
+            .object_properties(&object, purpose)
+            .map(|properties| phera_extension_api::PropertyView::Snapshot(Shared::new(properties)));
         Box::pin(std::future::ready(view))
     }
 
@@ -593,7 +594,7 @@ impl Context for Vm {
         }
     }
 
-    fn throw_object(&mut self, object: std::rc::Rc<phera_value::Object>) -> NativeError {
+    fn throw_object(&mut self, object: Shared<phera_value::Object>) -> NativeError {
         let throwable = self
             .classes
             .for_object(&object)
@@ -661,7 +662,7 @@ impl Context for Vm {
 
     fn set_row_column<'a>(
         &'a mut self,
-        object: &'a std::rc::Rc<phera_value::Object>,
+        object: &'a Shared<phera_value::Object>,
         name: phera_value::ArrayKey,
         value: Value,
     ) -> LocalFuture<'a, Result<(), NativeError>> {
@@ -760,7 +761,7 @@ impl Context for Vm {
 
     fn call_method(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -785,7 +786,7 @@ impl Context for Vm {
 
     fn call_protocol_method(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -798,7 +799,7 @@ impl Context for Vm {
     fn push_callback_frame(
         &mut self,
         name: &'static str,
-        object: Option<std::rc::Rc<phera_value::Object>>,
+        object: Option<Shared<phera_value::Object>>,
         arguments: Vec<Value>,
     ) {
         use crate::error_traces::{NativeCaller, NativeTrace};
@@ -820,7 +821,7 @@ impl Context for Vm {
 
     fn call_protected_method(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -868,7 +869,7 @@ impl Context for Vm {
 
     fn generator_operation(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         operation: phera_extension_api::GeneratorOperation,
     ) -> phera_extension_api::traversal::StepFuture<'_> {
         use phera_extension_api::traversal::StepFuture;
@@ -952,7 +953,7 @@ impl Context for Vm {
 
     fn call_serialization_method(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {
@@ -968,7 +969,7 @@ impl Context for Vm {
         &mut self,
         class: &dyn phera_value::ClassHandle,
         properties: phera_value::PhpArray,
-    ) -> Option<std::rc::Rc<phera_value::Object>> {
+    ) -> Option<Shared<phera_value::Object>> {
         let class = class.as_any().downcast_ref::<crate::classes::Class>()?;
         let class = class.identity.upgrade()?;
         let mut table = phera_value::Properties::for_class(&*class);
@@ -1027,7 +1028,7 @@ impl Context for Vm {
 
     fn finish_unserialized_object(
         &mut self,
-        object: &std::rc::Rc<phera_value::Object>,
+        object: &Shared<phera_value::Object>,
         properties: phera_value::PhpArray,
     ) -> Result<(), NativeError> {
         self.write_unserialized_properties(object, properties)
@@ -1070,7 +1071,7 @@ impl Context for Vm {
 
     fn count_object(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
     ) -> LocalFuture<'_, NativeResult> {
         let count = object
             .class
@@ -1099,7 +1100,7 @@ impl Context for Vm {
 
     fn traverse(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
     ) -> LocalFuture<'_, phera_extension_api::traversal::TraversalResult> {
         Box::pin(self.make_traversal(object, false))
     }
@@ -1121,7 +1122,7 @@ impl Context for Vm {
 
     fn call_hydration_constructor(
         &mut self,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         arguments: &phera_value::PhpArray,
     ) -> LocalFuture<'_, NativeResult> {
         let callee = self
@@ -1220,7 +1221,7 @@ impl Context for Vm {
 impl phera_extension_api::NativeEnv for Vm {
     fn check_array_output(
         &self,
-        cell: &std::rc::Rc<std::cell::RefCell<Value>>,
+        cell: &Shared<std::cell::RefCell<Value>>,
     ) -> Result<(), phera_extension_api::NativeError> {
         crate::typed_references::check_array_output(cell, &self.property_references)
     }
@@ -1378,7 +1379,7 @@ impl Vm {
     pub(crate) fn allocate_linked_object(
         &mut self,
         class: &std::rc::Rc<crate::classes::Class>,
-    ) -> Result<std::rc::Rc<phera_value::Object>, NativeError> {
+    ) -> Result<Shared<phera_value::Object>, NativeError> {
         if let Some(template) = self.classes.template(class).cloned() {
             Ok(self
                 .classes

@@ -1,9 +1,7 @@
 //! A native codec and a PHP `php_user_filter` can occupy the same pipeline.
 
-use std::{
-    cell::RefCell,
-    rc::{Rc, Weak},
-};
+use phera_extension_api::value::{Shared, WeakValue};
+use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::{
     ArrayKey, Context, NativeError, Object, Value,
@@ -24,8 +22,8 @@ pub(super) struct Stage {
 #[derive(Clone)]
 enum Kind {
     Php {
-        object: Rc<Object>,
-        attachment: Weak<Resource>,
+        object: Shared<Object>,
+        attachment: WeakValue<Resource>,
     },
     Native(Rc<RefCell<Filter>>),
 }
@@ -37,7 +35,7 @@ pub(super) enum StageOutput {
 }
 
 impl Stage {
-    pub fn php(id: i64, object: Rc<Object>, attachment: Weak<Resource>) -> Self {
+    pub fn php(id: i64, object: Shared<Object>, attachment: WeakValue<Resource>) -> Self {
         Self {
             id,
             filter: Kind::Php { object, attachment },
@@ -65,7 +63,7 @@ impl Stage {
     pub async fn apply(
         &self,
         context: &mut dyn Context,
-        stream: Option<Rc<Resource>>,
+        stream: Option<Shared<Resource>>,
         function: &str,
         data: Vec<u8>,
         flush: Flush,
@@ -134,8 +132,8 @@ impl Stage {
 
 async fn run(
     context: &mut dyn Context,
-    object: &Rc<Object>,
-    stream: Option<Rc<Resource>>,
+    object: &Shared<Object>,
+    stream: Option<Shared<Resource>>,
     function: &str,
     data: Vec<u8>,
     closing: bool,
@@ -144,7 +142,7 @@ async fn run(
     bounded(data.len()).map_err(|error| NativeError::error(error.to_string()))?;
     let input = buckets::brigade(context, data);
     let output = buckets::brigade(context, Vec::new());
-    let consumed = Value::Reference(Rc::new(RefCell::new(if initial {
+    let consumed = Value::Reference(Shared::new(RefCell::new(if initial {
         Value::Int(0)
     } else {
         Value::Null

@@ -34,6 +34,7 @@ mod connection;
 mod dispatch;
 mod response;
 
+use phera_extension_api::value::Shared;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -145,7 +146,7 @@ fn trace_handlers(state: &dyn std::any::Any, visit: &mut dyn FnMut(&Value)) -> b
     true
 }
 
-fn server_state(this: Option<&Rc<Object>>) -> Result<Rc<ServerState>, NativeError> {
+fn server_state(this: Option<&Shared<Object>>) -> Result<Rc<ServerState>, NativeError> {
     this.and_then(|object| {
         object
             .native
@@ -161,12 +162,16 @@ fn runtime_exception(message: impl Into<String>) -> NativeError {
     NativeError::throw("RuntimeException", message)
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn construct(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let Some(object) = this else {
         return Ok(Value::Null);
     };
     let address = String::from_utf8_lossy(args::bytes(arguments, 0)).into_owned();
-    let empty = Rc::new(PhpArray::new());
+    let empty = Shared::new(PhpArray::new());
     let options = parse_options(args::array(arguments, 2).unwrap_or(&empty))?;
     let state = ServerState {
         address,
@@ -245,13 +250,13 @@ fn parse_options(options: &PhpArray) -> Result<Options, NativeError> {
     Ok(parsed)
 }
 
-fn unary(c: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn unary(c: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_route(c, this, arguments, RouteKind::Unary)
 }
 
 fn server_stream(
     c: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     add_route(c, this, arguments, RouteKind::ServerStream)
@@ -259,7 +264,7 @@ fn server_stream(
 
 fn client_stream(
     c: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     add_route(c, this, arguments, RouteKind::ClientStream)
@@ -267,7 +272,7 @@ fn client_stream(
 
 fn add_route(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
     kind: RouteKind,
 ) -> NativeResult {
@@ -339,19 +344,19 @@ pub fn route_types(
     ))
 }
 
-fn enable_health(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn enable_health(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     server_state(this)?.health.set(true);
     Ok(this.map_or(Value::Null, |object| Value::Object(object.clone())))
 }
 
-fn stop(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn stop(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     server_state(this)?.stop.set(true);
     Ok(Value::Null)
 }
 
 fn listen<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

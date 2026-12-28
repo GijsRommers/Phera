@@ -1,5 +1,6 @@
 //! `PDO::ATTR_STATEMENT_CLASS => [MyStatement::class, [$arg]]` selects the PDOStatement subclass.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{ClassSelector, MemberKind};
@@ -10,7 +11,7 @@ use crate::attributes::AttributeCall;
 #[derive(Clone)]
 pub struct StatementClass {
     pub name: Rc<str>,
-    arguments: Option<Rc<PhpArray>>,
+    arguments: Option<Shared<PhpArray>>,
 }
 
 impl StatementClass {
@@ -127,7 +128,7 @@ impl StatementClass {
     pub async fn initialize(
         &self,
         context: &mut dyn Context,
-        object: Rc<Object>,
+        object: Shared<Object>,
     ) -> Result<(), NativeError> {
         let empty = PhpArray::new();
         context

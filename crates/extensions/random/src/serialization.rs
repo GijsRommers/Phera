@@ -1,6 +1,6 @@
 //! `unserialize(serialize($engine))` resumes a seeded engine at the same draw.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, MethodEntry, NativeError, NativeResult, Object, Param, ParamType, PhpArray,
@@ -20,7 +20,7 @@ pub(crate) const UNSERIALIZE: MethodEntry = MethodEntry::public(
 )
 .returning("void");
 
-fn serialize(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn serialize(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let object = this.ok_or_else(|| NativeError::error("Random engine method needs a receiver"))?;
     let state = with_engine(this, |engine| {
         let mut data = PhpArray::new();
@@ -52,11 +52,14 @@ fn serialize(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nat
                 return Err(NativeError::throw("Exception", "Engine serialize failed"));
             }
         }
-        Ok(Value::Array(Rc::new(data)))
+        Ok(Value::Array(Shared::new(data)))
     })?;
-    Ok(Value::Array(Rc::new(
+    Ok(Value::Array(Shared::new(
         [
-            (ArrayKey::Int(0), Value::Array(Rc::new(object.to_array()))),
+            (
+                ArrayKey::Int(0),
+                Value::Array(Shared::new(object.to_array())),
+            ),
             (ArrayKey::Int(1), state),
         ]
         .into_iter()
@@ -66,7 +69,7 @@ fn serialize(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nat
 
 fn unserialize(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let object = this.ok_or_else(|| NativeError::error("Random engine method needs a receiver"))?;

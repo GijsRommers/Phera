@@ -13,10 +13,11 @@
 //! headers give one cookie string, and two `Content-Type` headers describe a
 //! form only when the form type comes first.
 
+use phera_value::{Shared, WeakValue};
 use std::cell::RefCell;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::{path::Path, rc::Rc};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempPath;
@@ -186,7 +187,7 @@ pub(crate) fn define_superglobals(
     let get = if get.is_empty() {
         PhpArray::empty_rc()
     } else {
-        Rc::new(get)
+        Shared::new(get)
     };
     let merged = if post.is_empty() {
         get.clone()
@@ -195,17 +196,17 @@ pub(crate) fn define_superglobals(
         for (key, value) in post.iter() {
             merged.insert(key.clone(), value.clone());
         }
-        Rc::new(merged)
+        Shared::new(merged)
     };
     let post = if post.is_empty() {
         PhpArray::empty_rc()
     } else {
-        Rc::new(post)
+        Shared::new(post)
     };
     let cookie = if cookie.is_empty() {
         PhpArray::empty_rc()
     } else {
-        Rc::new(cookie)
+        Shared::new(cookie)
     };
     phera_ext_filter::capture_http_inputs(vm.state_mut(), &get, &post, &cookie, &server);
     vm.set_global("_SERVER", Value::Array(server));
@@ -268,8 +269,8 @@ fn header<'a>(headers: &'a [JoinedHeader<'_>], name: &str) -> Option<&'a [u8]> {
 /// owns its own storage and header layout.
 #[derive(Default)]
 pub(crate) struct ServerStorage {
-    server: Option<Rc<PhpArray>>,
-    active: std::rc::Weak<PhpArray>,
+    server: Option<Shared<PhpArray>>,
+    active: WeakValue<PhpArray>,
     headers: Vec<HeaderName>,
     https: bool,
 }
@@ -309,7 +310,7 @@ impl ServerStorage {
         script: &Path,
         document_root: &Path,
         environment: &PhpArray,
-    ) -> Rc<PhpArray> {
+    ) -> Shared<PhpArray> {
         let mut server = self
             .server
             .take()
@@ -321,7 +322,7 @@ impl ServerStorage {
                         .iter()
                         .zip(headers)
                         .all(|(name, h)| name.sent.eq_ignore_ascii_case(h.name))
-                    && Rc::get_mut(&mut server).is_some())
+                    && Shared::get_mut(&mut server).is_some())
                 .then_some(server)
             })
             .unwrap_or_else(|| {
@@ -329,18 +330,18 @@ impl ServerStorage {
                 self.headers.clear();
                 self.headers
                     .extend(headers.iter().map(|h| HeaderName::new(h.name)));
-                Rc::new(environment.clone())
+                Shared::new(environment.clone())
             });
         // Every field outside the immutable environment is overwritten,
         // including addresses, timestamps, paths and joined header values.
         fill_server(
-            Rc::make_mut(&mut server),
+            Shared::make_mut(&mut server),
             request,
             self.headers.iter().zip(headers),
             script,
             document_root,
         );
-        self.active = Rc::downgrade(&server);
+        self.active = Shared::downgrade(&server);
         server
     }
 }
@@ -505,20 +506,20 @@ mod tests {
             )
         };
         let first = build(&mut storage, &request);
-        let allocation = Rc::as_ptr(&first);
-        assert_eq!(Rc::strong_count(&first), 1);
+        let allocation = Shared::as_ptr(&first);
+        assert_eq!(Shared::strong_count(&first), 1);
         storage.reclaim();
         drop(first);
         request.headers[0].1 = b"public".to_vec();
         request.target = "/b".into();
         let second = build(&mut storage, &request);
-        assert_eq!(allocation, Rc::as_ptr(&second));
+        assert_eq!(allocation, Shared::as_ptr(&second));
         let tag = ArrayKey::str("HTTP_X_TAG");
         assert_eq!(second.get(&tag), Some(&Value::from("public")));
         request.headers[0].1 = b"third".to_vec();
         storage.reclaim();
         let third = build(&mut storage, &request);
-        assert!(!Rc::ptr_eq(&second, &third));
+        assert!(!Shared::ptr_eq(&second, &third));
         assert_eq!(second.get(&tag), Some(&Value::from("public")));
         assert_eq!(third.get(&tag), Some(&Value::from("third")));
         storage.reclaim();

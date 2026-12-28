@@ -15,10 +15,10 @@
 
 use phera_bytecode::{NameId, Reg, TypeMask, Visibility};
 use phera_extension_api::{FunctionEntry, NativeError};
+use phera_value::Shared;
 use phera_value::{ArrayKey, Object, PhpArray, Value};
 use smallvec::SmallVec;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use super::abi::{Aot2Exit, Aot2Site, Aot2Val, NO_THIS, ShadowFrame};
 use super::frames::{Entered, Leave, MAX_ARGUMENTS, SHADOWS, call_at};
@@ -435,7 +435,8 @@ impl Vm {
             self.take_argument(arg, take.checked_shr(index as u32).unwrap_or(0) & 1 != 0)
         });
         let array = PhpArray::from_values(values, args.len());
-        self.request_heap_mut().import(Value::Array(Rc::new(array)))
+        self.request_heap_mut()
+            .import(Value::Array(Shared::new(array)))
     }
 
     fn body_this(&self, this: This) -> Option<u32> {
@@ -569,12 +570,12 @@ impl Vm {
             self.registers.truncate(place.1);
             return Aot2Exit::DECLINED;
         };
-        let mut cells: SmallVec<[(usize, Rc<RefCell<Value>>); 2]> = SmallVec::new();
+        let mut cells: SmallVec<[(usize, Shared<RefCell<Value>>); 2]> = SmallVec::new();
         let mut sent = Ok(());
         for (index, arg) in args.iter_mut().enumerate() {
             let value = if is_variable(index) && !arg.is_ref() {
                 let word = std::mem::replace(arg, Aot2Val::UNDEF);
-                let cell = Rc::new(RefCell::new(self.request_heap_mut().take(word)));
+                let cell = Shared::new(RefCell::new(self.request_heap_mut().take(word)));
                 cells.push((index, cell.clone()));
                 Value::Reference(cell)
             } else {
@@ -601,7 +602,7 @@ impl Vm {
         };
         let mut shared = false;
         for (index, cell) in cells {
-            args[index] = match Rc::try_unwrap(cell).map(RefCell::into_inner) {
+            args[index] = match Shared::try_unwrap(cell).map(RefCell::into_inner) {
                 Ok(value) => self.request_heap_mut().import(value),
                 Err(cell) => {
                     shared = true;
@@ -905,7 +906,7 @@ impl Vm {
 
     fn call_found(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         args: &[Aot2Val],
         take: u32,
@@ -1083,7 +1084,7 @@ impl Vm {
         (this, func): (u32, u32),
         flags: u32,
         captures: &[Aot2Val],
-    ) -> Option<Rc<Object>> {
+    ) -> Option<Shared<Object>> {
         use super::abi::{STATIC_AROUND, STATIC_CLOSURE};
         let function = self.aot2_function(number)?;
         let context = match self.aot2_scope(func) {
@@ -1134,7 +1135,7 @@ impl Vm {
     /// they are.
     fn call_closure(
         &mut self,
-        closure: &Rc<Object>,
+        closure: &Shared<Object>,
         args: &[Aot2Val],
         take: u32,
     ) -> Option<Aot2Exit> {
@@ -1345,7 +1346,7 @@ pub(super) const LEFT: Aot2Exit = Aot2Exit::Deopt { pc: 0 };
 
 /// The thrown object of an error no frame handled, or the error itself when
 /// it ends the script.
-fn thrown(error: NativeError) -> Result<Rc<Object>, NativeError> {
+fn thrown(error: NativeError) -> Result<Shared<Object>, NativeError> {
     match error {
         NativeError::Unwind(payload) => match payload.0.downcast::<Thrown>() {
             Ok(thrown) => Ok(thrown.object),

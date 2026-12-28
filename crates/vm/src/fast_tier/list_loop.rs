@@ -17,7 +17,6 @@
 //!   yields on budget exhaustion; earlier writes are already in the array.
 
 use phera_value::Double;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use phera_value::{PhpArray, Value};
@@ -294,7 +293,7 @@ pub(crate) fn try_run_list_loop(
 
 fn run_on_array_rc(
     ll: &ListLoop,
-    rc: &mut Rc<PhpArray>,
+    rc: &mut phera_value::Shared<PhpArray>,
     t: &mut Tags,
     v: &mut Bits,
     buf_i64: &mut Vec<i64>,
@@ -302,7 +301,7 @@ fn run_on_array_rc(
     budget: usize,
 ) -> Option<ListExit> {
     let (start, elements) = if ll.writes_list {
-        let (start, slots) = Rc::make_mut(rc).list_slots_mut()?;
+        let (start, slots) = phera_value::Shared::make_mut(rc).list_slots_mut()?;
         (start, Elements::Writable(slots))
     } else {
         let (start, slots) = rc.list_slots()?;

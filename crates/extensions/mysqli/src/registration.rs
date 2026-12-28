@@ -7,12 +7,12 @@ mod return_types;
 mod statement_dispatch;
 mod statements;
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, MethodEntry, NativeClone,
     NativeError, NativePropertyAccess, NativePropertyMutation, NativeResult, Object, Param,
     ParamType, PropertyEntry, PropertyType, Registry, Value, Visibility, args,
 };
-use std::rc::Rc;
 
 use crate::{connection::properties, errors};
 
@@ -81,7 +81,11 @@ fn report(context: &mut dyn Context, values: &[Value]) -> NativeResult {
     Ok(Value::Bool(true))
 }
 
-fn private_constructor(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn private_constructor(
+    _: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     Ok(Value::Null)
 }
 

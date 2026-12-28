@@ -7,8 +7,8 @@
 //! them side by side (callback_set_merge.rs), so the callbacks see the same
 //! comparisons as in PHP.
 
+use phera_extension_api::value::Shared;
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
@@ -460,7 +460,7 @@ async fn run_set(context: &mut dyn Context, arguments: &[Value], variant: Varian
 /// The *_assoc variants with built-in key equality use hash lookup, without sorting.
 async fn exact(
     context: &mut dyn Context,
-    arrays: &[Rc<PhpArray>],
+    arrays: &[Shared<PhpArray>],
     comparison: &mut SetComparison<'_>,
     intersection: bool,
 ) -> NativeResult {

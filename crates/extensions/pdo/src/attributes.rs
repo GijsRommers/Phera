@@ -2,6 +2,7 @@
 
 mod read;
 
+use phera_extension_api::value::Shared;
 pub use read::get;
 
 use std::rc::Rc;
@@ -319,7 +320,7 @@ fn invalid(call: AttributeCall, message: &str) -> NativeError {
 
 pub fn set<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

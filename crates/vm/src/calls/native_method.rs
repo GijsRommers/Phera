@@ -4,6 +4,7 @@ use super::callback_binding::ArgumentOrigin;
 use super::native_frames::NativeFrame;
 use crate::{Vm, classes::MethodBody};
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Shared;
 use phera_value::Value;
 
 impl Vm {
@@ -197,7 +198,7 @@ impl Vm {
     fn closure_window(
         &mut self,
         operation: crate::closure_methods::ClosureMethod,
-        receiver: Option<std::rc::Rc<phera_value::Object>>,
+        receiver: Option<Shared<phera_value::Object>>,
         arguments: Vec<Value>,
         named: &[(usize, phera_value::PhpString)],
         origin: ArgumentOrigin,

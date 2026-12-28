@@ -7,6 +7,7 @@
 //! Here the active foreach and the unfinished printf call both survive a yield.
 
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::Value;
 
 use crate::{
@@ -131,7 +132,7 @@ impl Activation {
         ))
     }
 
-    pub(super) fn receiver(&self) -> Option<&std::rc::Rc<phera_value::Object>> {
+    pub(super) fn receiver(&self) -> Option<&Shared<phera_value::Object>> {
         let slot = self.frame.base().checked_sub(1)?;
         match self.registers.stored_at(slot)?.as_ref()? {
             Value::Object(object) => Some(object),

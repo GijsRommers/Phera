@@ -4,6 +4,7 @@
 //! public function jsonSerialize(): mixed { return json_encode($this); }
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::{Context, Object};
@@ -13,13 +14,13 @@ pub(crate) struct Active(Rc<RefCell<Vec<usize>>>);
 
 pub(crate) struct Serializing {
     active: Rc<RefCell<Vec<usize>>>,
-    object: Rc<Object>,
+    object: Shared<Object>,
 }
 
 impl Serializing {
-    pub(crate) fn start(context: &mut dyn Context, object: Rc<Object>) -> Option<Self> {
+    pub(crate) fn start(context: &mut dyn Context, object: Shared<Object>) -> Option<Self> {
         let active = context.state().get_or_default::<Active>().0.clone();
-        let identity = Rc::as_ptr(&object) as usize;
+        let identity = Shared::as_ptr(&object) as usize;
         {
             let mut stack = active.borrow_mut();
             if stack.contains(&identity) {
@@ -33,7 +34,7 @@ impl Serializing {
 
 impl Drop for Serializing {
     fn drop(&mut self) {
-        let identity = Rc::as_ptr(&self.object) as usize;
+        let identity = Shared::as_ptr(&self.object) as usize;
         let mut stack = self.active.borrow_mut();
         if stack.last() == Some(&identity) {
             stack.pop();

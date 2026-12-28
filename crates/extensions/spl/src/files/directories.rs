@@ -13,6 +13,7 @@ pub(super) use cursor::{create, current, identity, index, key, next, rewind, see
 pub(super) use recursive::{children, has_children, sub_path, sub_pathname};
 
 use phera_ext_streams::native;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, PhpString, Value, args,
 };
@@ -135,8 +136,8 @@ impl Directory {
 /// A clone of a wrapper directory opens its own handle and advances it to the cursor.
 pub(super) fn clone_state<'a>(
     context: &'a mut dyn Context,
-    source: &'a Rc<Object>,
-    destination: &'a Rc<Object>,
+    source: &'a Shared<Object>,
+    destination: &'a Shared<Object>,
 ) -> LocalFuture<'a, Result<(), NativeError>> {
     Box::pin(async move {
         let mut state = read(source, Clone::clone)?;
@@ -192,7 +193,7 @@ fn change<T>(object: &Object, f: impl FnOnce(&mut Directory) -> T) -> Result<T, 
 
 pub(super) fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     open(context, this, arguments, DIRECTORY)
@@ -200,7 +201,7 @@ pub(super) fn construct(
 
 pub(super) fn filesystem(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     open(context, this, arguments, FILESYSTEM)
@@ -208,7 +209,7 @@ pub(super) fn filesystem(
 
 pub(super) fn recursive(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     open(context, this, arguments, RECURSIVE)
@@ -216,7 +217,7 @@ pub(super) fn recursive(
 
 pub(super) fn glob(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     open(context, this, arguments, GLOB)
@@ -224,7 +225,7 @@ pub(super) fn glob(
 
 fn open<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     class: &str,
 ) -> LocalFuture<'a, NativeResult> {

@@ -8,7 +8,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use phera_ext_standard::Standard;
 use phera_extension_api::testing::{TestContext, call, oracle};
@@ -64,7 +63,8 @@ impl OracleTable {
         let expression = format!("{name}({})", php_arguments.join(", "));
         let closure =
             format!("function() {{ $v = {initial}; $r = {expression}; return [$r, $v]; }}");
-        let variable = Rc::new(RefCell::new(arguments[index].clone()));
+        let variable =
+            phera_extension_api::value::Shared::new(RefCell::new(arguments[index].clone()));
         arguments[index] = Value::Reference(variable.clone());
         let mut context = TestContext::default();
         let result = call(&self.registry, &mut context, name, arguments)

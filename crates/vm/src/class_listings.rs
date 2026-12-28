@@ -2,6 +2,7 @@
 
 use phera_bytecode::Visibility;
 use phera_extension_api::{NativeError, NativeResult, PropertyPurpose};
+use phera_value::Shared;
 use phera_value::{ArrayKey, PhpArray, Value};
 
 use crate::{Vm, class_intrinsics::ClassFunction, classes::Class};
@@ -212,7 +213,7 @@ pub(crate) fn class_uses(class: &Class) -> Value {
     Value::Array(class.trait_names.clone())
 }
 
-pub(crate) fn trait_names(traits: &[std::rc::Rc<Class>]) -> std::rc::Rc<PhpArray> {
+pub(crate) fn trait_names(traits: &[std::rc::Rc<Class>]) -> Shared<PhpArray> {
     if traits.is_empty() {
         return PhpArray::empty_rc();
     }
@@ -225,7 +226,7 @@ pub(crate) fn trait_names(traits: &[std::rc::Rc<Class>]) -> std::rc::Rc<PhpArray
         };
         result.insert(key, used.name_value.clone());
     }
-    std::rc::Rc::new(result)
+    Shared::new(result)
 }
 
 /// Every interface of `class`, in PHP's linked order. User classes with an

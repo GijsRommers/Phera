@@ -1,5 +1,6 @@
 //! Socket and AddressInfo are opaque objects created by their factory functions.
 
+use phera_extension_api::value::Shared;
 use std::{
     any::Any,
     cell::{Cell, RefCell},
@@ -42,7 +43,7 @@ pub(crate) fn register(registry: &mut Registry) {
     });
 }
 
-fn reject_clone(original: &Rc<Object>, _: &Object) -> Result<(), NativeError> {
+fn reject_clone(original: &Shared<Object>, _: &Object) -> Result<(), NativeError> {
     Err(NativeError::error(format!(
         "Trying to clone an uncloneable object of class {}",
         original.class.display_name()

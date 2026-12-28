@@ -1,17 +1,17 @@
 //! `flock($stream, LOCK_EX)` asks the wrapper to acquire the requested lock.
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, Context, NativeError, Value, value::to_bool};
 
 use super::{UserFile, missing};
 use phera_extension_api::value::Resource;
-use std::rc::Rc;
 
 impl UserFile {
     pub async fn cast_for_select(
         &self,
         context: &mut dyn Context,
         id: i64,
-    ) -> Result<Option<Rc<Resource>>, NativeError> {
+    ) -> Result<Option<Shared<Resource>>, NativeError> {
         match self
             .invoke(context, "stream_cast", vec![Value::Int(3)])
             .await?

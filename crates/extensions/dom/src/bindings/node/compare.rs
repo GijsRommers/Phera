@@ -5,6 +5,7 @@
 //! ```
 
 use phera_extension_api::{Context, NativeError, NativeResult, Value, args};
+use std::rc::Rc;
 
 use super::super::{This, location, mutation::argument_node, this_node};
 
@@ -95,8 +96,8 @@ pub(super) fn position(_: &mut dyn Context, this: This<'_>, arguments: &[Value])
     let left = this_node(this)?;
     let right = argument_node(arguments, 0)?;
     if !left.same_document(&right) {
-        let left_key = std::rc::Rc::as_ptr(&left.shared);
-        let right_key = std::rc::Rc::as_ptr(&right.shared);
+        let left_key = Rc::as_ptr(&left.shared);
+        let right_key = Rc::as_ptr(&right.shared);
         return Ok(Value::Int(
             1 | 32 | if left_key < right_key { 4 } else { 2 },
         ));

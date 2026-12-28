@@ -2,8 +2,9 @@
 
 use crate::Vm;
 use phera_extension_api::{NativeError, NativeResult, Param, ParamType};
+use phera_value::Shared;
 use phera_value::{ArrayKey, PhpArray, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 /// PHP distinguishes an undefined compiled local from a completely absent name for prefix extraction.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,7 +169,7 @@ impl Vm {
     /// Bind one selected name, separating only the source array when references are requested.
     fn extract_entry(
         &mut self,
-        array: &mut Rc<PhpArray>,
+        array: &mut Shared<PhpArray>,
         entry: ExtractEntry,
         settings: &ExtractSettings,
     ) -> Result<bool, NativeError> {
@@ -201,12 +202,12 @@ impl Vm {
             let reference = if value.is_reference() {
                 value
             } else {
-                Value::Reference(Rc::new(RefCell::new(value)))
+                Value::Reference(Shared::new(RefCell::new(value)))
             };
             if let Value::Reference(cell) = &reference {
                 self.state.track_cycle_reference(cell);
             }
-            Rc::make_mut(array).insert(key, reference.clone());
+            Shared::make_mut(array).insert(key, reference.clone());
             self.set(register, reference);
         } else {
             self.assign_local(register, value.deref().clone())?;

@@ -7,6 +7,7 @@
 //! unset($stream);
 //! ```
 
+use phera_value::Shared;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -117,13 +118,13 @@ enum Released {
         activation: Activation,
         state: State,
         item: Option<Item>,
-        closure: Option<Rc<Object>>,
+        closure: Option<Shared<Object>>,
     },
     /// Its `finally` blocks run, and then what it yielded is released.
     Close {
         activation: Activation,
         item: Option<Item>,
-        closure: Option<Rc<Object>>,
+        closure: Option<Shared<Object>>,
     },
 }
 
@@ -207,7 +208,7 @@ impl State {
         self,
         activation: Activation,
         item: Option<Item>,
-        closure: Option<Rc<Object>>,
+        closure: Option<Shared<Object>>,
     ) -> Vec<Value> {
         let mut values = Vec::new();
         if let Some(Item { key, value }) = item {
@@ -483,7 +484,7 @@ impl Vm {
 /// Whether the generator, or the generator its `yield from` chain ends in,
 /// is running. The chain is followed in a loop, one delegate at a time.
 fn chain_is_running(object: &Object) -> bool {
-    let mut current: Option<Rc<Object>> = None;
+    let mut current: Option<Shared<Object>> = None;
     loop {
         let link = super::state(
             current.as_deref().unwrap_or(object),

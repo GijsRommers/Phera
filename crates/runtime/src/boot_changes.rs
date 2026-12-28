@@ -21,6 +21,7 @@
 //! empty, Dotenv does not override a variable that is already set), so
 //! under PHP-FPM a request that has the key keeps its own value.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_value::{ArrayKey, PhpArray, Value};
@@ -144,7 +145,7 @@ impl Carried {
                     // array is then ours alone, and the changes are made in
                     // place. The last `set_global` puts it back.
                     vm.set_global(name, Value::Array(PhpArray::empty_rc()));
-                    Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone())
+                    Shared::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone())
                 }
                 _ => PhpArray::new(),
             };
@@ -179,7 +180,7 @@ fn same(old: &Value, new: &Value) -> bool {
         (Value::Double(old), Value::Double(new)) => old.get().to_bits() == new.get().to_bits(),
         (Value::Boolean(old), Value::Boolean(new)) => old.get() == new.get(),
         (Value::Null, Value::Null) => true,
-        (Value::Array(old), Value::Array(new)) => std::rc::Rc::ptr_eq(old, new),
+        (Value::Array(old), Value::Array(new)) => Shared::ptr_eq(old, new),
         _ => false,
     }
 }

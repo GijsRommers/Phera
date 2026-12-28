@@ -5,7 +5,8 @@
 //! format(...$items);
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_bytecode::Reg;
 use phera_extension_api::{
@@ -51,9 +52,9 @@ impl Vm {
                         return Err(internal_error!("Traversable spread array"));
                     };
                     if matches!(key, ArrayKey::Int(_)) {
-                        Rc::make_mut(array).push(value)?;
+                        Shared::make_mut(array).push(value)?;
                     } else {
-                        Rc::make_mut(array).insert(key, value);
+                        Shared::make_mut(array).insert(key, value);
                     }
                 }
                 SpreadTarget::Arguments => {
@@ -81,7 +82,7 @@ impl Vm {
                 "Cannot pass by-reference argument {} of {}() by unpacking a Traversable, passing by-value instead",
                 index + 1, view.name()
             ));
-            value = Value::Reference(Rc::new(RefCell::new(value)));
+            value = Value::Reference(Shared::new(RefCell::new(value)));
         }
         self.store_sent_value(index, value)
     }

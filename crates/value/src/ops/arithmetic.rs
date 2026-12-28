@@ -36,7 +36,7 @@ fn add_fast(
         (Value::Int(x), Value::Double(y)) => Ok(Value::Float(*x as f64 + y.get())),
         (Value::Double(x), Value::Int(y)) => Ok(Value::Float(x.get() + *y as f64)),
         (Value::Double(x), Value::Double(y)) => Ok(Value::Float(x.get() + y.get())),
-        (Value::Array(x), Value::Array(y)) => Ok(Value::Array(x.union(y))),
+        (Value::Array(x), Value::Array(y)) => Ok(Value::Array(crate::PhpArray::union(x, y))),
         _ => match fast(a, b, sigil, diag)? {
             NumVal2::II(x, y) => match x.checked_add(y) {
                 Some(v) => Ok(Value::Int(v)),

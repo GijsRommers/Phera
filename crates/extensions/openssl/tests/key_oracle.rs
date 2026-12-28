@@ -1,7 +1,6 @@
 //! Compare PHP key details and exchange signatures, encrypted keys, and RSA messages.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_ext_openssl::OpenSsl;
 use phera_extension_api::testing::{TestContext, call, oracle};
@@ -169,7 +168,9 @@ fn match_key_and_signature_behaviour() {
                     let (signed, signature) = if deterministic_or_failed {
                         matrix.case("openssl_sign", arguments, Some(1)).unwrap()
                     } else {
-                        let reference = Rc::new(RefCell::new(arguments[1].clone()));
+                        let reference = phera_extension_api::value::Shared::new(RefCell::new(
+                            arguments[1].clone(),
+                        ));
                         arguments[1] = Value::Reference(reference.clone());
                         let signed =
                             call(&registry, &mut context, "openssl_sign", arguments).unwrap();

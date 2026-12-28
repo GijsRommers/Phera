@@ -8,6 +8,7 @@
 //! ```
 
 use phera_bytecode::{NameId, PathBase, PathId, Reg, Step as PathStep};
+use phera_value::Shared;
 use phera_value::{Object, Value};
 
 use super::execution_loop::{Machine, Position, Step};
@@ -266,7 +267,7 @@ impl Machine<'_> {
         position: Position,
         holder: &Object,
         name: NameId,
-    ) -> Option<std::rc::Rc<Object>> {
+    ) -> Option<Shared<Object>> {
         let scope = self.caller_scope_index(position);
         match self.read_prop_value(position, holder, name, scope, false)? {
             Value::Object(object) => Some(object),

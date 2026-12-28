@@ -1,5 +1,7 @@
 //! `ReflectionFunction` and `ReflectionMethod` share callable metadata.
 
+use phera_extension_api::value::Shared;
+use phera_extension_api::value::WeakValue;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{FunctionInfo, FunctionTarget, MemberInfo, ReflectorKind};
@@ -128,7 +130,7 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
         data(o, |f| {
             f.closure_this
                 .as_ref()
-                .and_then(std::rc::Weak::upgrade)
+                .and_then(WeakValue::upgrade)
                 .map_or(Value::Null, Value::Object)
         })
     }),
@@ -274,10 +276,14 @@ pub(crate) fn quiet_method(
     )
 }
 
-fn construct(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn construct(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    args: &[Value],
+) -> NativeResult {
     let target = match args.first() {
         Some(Value::Object(object)) if object.class.name() == "Closure" => {
-            FunctionTarget::Closure(Rc::downgrade(object))
+            FunctionTarget::Closure(Shared::downgrade(object))
         }
         Some(Value::InternedStr(name)) => FunctionTarget::Named(name.to_string_lossy()),
         Some(Value::String(name)) => FunctionTarget::Named(name.to_string_lossy()),
@@ -314,13 +320,13 @@ pub(crate) fn keep_closure(object: &Object, target: &FunctionTarget) {
 }
 
 pub(crate) fn reflected(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
 ) -> Result<Rc<FunctionInfo>, phera_extension_api::NativeError> {
     load(this)
 }
 
 pub(crate) fn data(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     result: impl FnOnce(&FunctionInfo) -> Value,
 ) -> NativeResult {
     inspect(this, |function: &Rc<FunctionInfo>| result(function))
@@ -334,7 +340,11 @@ fn name_parts(function: &FunctionInfo) -> (&str, &str) {
     }
 }
 
-fn parameters(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn parameters(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let function = reflected(this)?;
     let parameters = crate::frameless::get_parameters(&function);
     let mut result = PhpArray::with_capacity(parameters.len());
@@ -346,7 +356,7 @@ fn parameters(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value])
 
 fn class(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     select: fn(&FunctionInfo) -> Option<&str>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -360,7 +370,7 @@ fn class(
 
 fn attributes(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -379,9 +389,9 @@ fn attributes(
 /// inside the function shows.
 pub(crate) fn call<'a>(
     context: &'a mut dyn Context,
-    traced: (&'static str, Option<Rc<Object>>, Vec<Value>),
+    traced: (&'static str, Option<Shared<Object>>, Vec<Value>),
     target: FunctionTarget,
-    receiver: Option<Rc<Object>>,
+    receiver: Option<Shared<Object>>,
     arguments: PhpArray,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -489,7 +499,7 @@ fn direct_has_return_type(object: &Object, arguments: &[Option<Value>]) -> Optio
 /// `getAttributes()` without a filter that needs a class.
 pub(crate) fn quiet_attributes(
     env: &mut dyn phera_extension_api::MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     arguments: &[Option<Value>],
 ) -> Option<Value> {

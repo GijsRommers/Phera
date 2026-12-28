@@ -1,8 +1,9 @@
 //! By-reference results and independent requests are part of the native contract.
 use phera_ext_mbstring::Mbstring;
 use phera_extension_api::testing::{TestContext, call, oracle};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Extension, PhpArray, Registry, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 fn pair(a: Value, b: Value) -> Value {
     let mut array = PhpArray::new();
     array.push(a).unwrap();
@@ -25,7 +26,7 @@ fn reference_outputs() {
         "a=1&a=2",
     ] {
         let mut ctx = TestContext::default();
-        let cell = Rc::new(RefCell::new(Value::Null));
+        let cell = Shared::new(RefCell::new(Value::Null));
         let value = Value::from(input);
         let result = call(
             &registry,
@@ -47,7 +48,7 @@ fn reference_outputs() {
     }
     for input in [Value::from("é"), pair(Value::from("é"), Value::from("😀"))] {
         let mut ctx = TestContext::default();
-        let cell = Rc::new(RefCell::new(input.clone()));
+        let cell = Shared::new(RefCell::new(input.clone()));
         let result = call(
             &registry,
             &mut ctx,

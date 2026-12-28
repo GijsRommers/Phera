@@ -4,7 +4,7 @@
 //! native failures are materialized before frames are released, so catch and
 //! uncaught reporting observe identical file, line, code and stack information.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Reg;
 use phera_extension_api::{NativeError, Unwind};
@@ -22,14 +22,14 @@ pub(crate) enum TraceOrigin {
 /// Opaque native transport preserves PHP object identity during unwinding.
 #[derive(Debug)]
 pub(crate) struct Thrown {
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     /// PHP return-opcode warnings escape the returning frame's own catches.
     pub(crate) skip_handlers: Option<usize>,
 }
 
 impl Thrown {
     /// A throw that every enclosing `catch` may handle.
-    pub(crate) fn from_object(object: Rc<Object>) -> Self {
+    pub(crate) fn from_object(object: Shared<Object>) -> Self {
         Thrown {
             object,
             skip_handlers: None,
@@ -164,7 +164,7 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn initialize_throwable(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         origin: TraceOrigin,
     ) -> Result<(), NativeError> {
         thread_local! {
@@ -321,7 +321,11 @@ impl Vm {
     }
 
     /// Render native accessors from VM snapshots, including named arguments and escaped bytes.
-    pub(crate) fn throwable_method_result(&self, name: &str, object: &Rc<Object>) -> Option<Value> {
+    pub(crate) fn throwable_method_result(
+        &self,
+        name: &str,
+        object: &Shared<Object>,
+    ) -> Option<Value> {
         match name.to_ascii_lowercase().as_str() {
             "gettraceasstring" => Some(Value::from(crate::exception_rendering::render_trace_of(
                 object,
@@ -343,7 +347,7 @@ impl Vm {
     }
 
     /// Stored object metadata survives complete unwinding of the original stack.
-    pub(crate) fn report_throwable(&mut self, object: &Rc<Object>) {
+    pub(crate) fn report_throwable(&mut self, object: &Shared<Object>) {
         if object.class.name() == "ParseError" {
             let message = property_text(object, "message");
             let file = property_text(object, "file");

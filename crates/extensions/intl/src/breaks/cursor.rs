@@ -1,19 +1,19 @@
 //! The PHP InternalIterator traverses the same cursor as IntlBreakIterator methods.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
 
 use super::{missing, update};
 
-pub fn wrapping(context: &mut dyn Context, object: Option<&Rc<Object>>) -> NativeResult {
+pub fn wrapping(context: &mut dyn Context, object: Option<&Shared<Object>>) -> NativeResult {
     let cursor = make(context, object.ok_or_else(missing)?.clone())?;
     context.create_iterator(cursor)
 }
 
 pub fn make(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         object,
@@ -23,7 +23,7 @@ pub fn make(
 }
 
 struct Cursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     index: i64,
     exhausted: bool,
 }

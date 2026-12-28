@@ -12,6 +12,7 @@
 
 use crate::dynamic_variables::{DynamicVariables, VariableScope};
 use crate::iterators::Iterators;
+use phera_value::Shared;
 
 /// The optional state of one frame.
 pub(crate) struct FrameExtras {
@@ -63,13 +64,13 @@ pub(crate) struct FrameExtras {
 /// they came.
 #[derive(Clone)]
 pub(crate) struct Invoked {
-    pub(crate) arguments: std::rc::Rc<phera_value::PhpArray>,
+    pub(crate) arguments: Shared<phera_value::PhpArray>,
     /// Whether it is `$closure->call($this, ...)`. Its frame runs a copy of
     /// the closure that is bound to the object, and lets go of that object
     /// before the arguments.
     pub(crate) bound: bool,
     /// The closure, if it is not the one that the frame's window keeps.
-    pub(crate) closure: Option<std::rc::Rc<phera_value::Object>>,
+    pub(crate) closure: Option<Shared<phera_value::Object>>,
 }
 
 impl Invoked {

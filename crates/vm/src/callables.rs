@@ -6,6 +6,7 @@ use crate::{
     classes::{ClassTable, Invocation},
 };
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, Value};
 use std::rc::Rc;
 
@@ -32,7 +33,7 @@ impl CallableUse<'_> {
 pub(crate) struct ArrayMethod<'a> {
     class: &'a crate::classes::Class,
     method: &'a Rc<crate::classes::Method>,
-    receiver: Option<&'a Rc<phera_value::Object>>,
+    receiver: Option<&'a Shared<phera_value::Object>>,
 }
 
 fn mark_dynamic_callee(callee: &mut Callee) {
@@ -110,7 +111,7 @@ impl Vm {
     /// Closures reuse their saved visibility; __invoke is PHP's public callable entry point.
     fn resolve_callable_object(
         &mut self,
-        object: &Rc<phera_value::Object>,
+        object: &Shared<phera_value::Object>,
         usage: CallableUse<'_>,
     ) -> Result<Callee, NativeError> {
         if object.class.name() == "Closure" {
@@ -299,7 +300,7 @@ impl Vm {
     pub(crate) fn prepare_callback_method(
         &mut self,
         class: Rc<crate::classes::Class>,
-        receiver: Option<Rc<phera_value::Object>>,
+        receiver: Option<Shared<phera_value::Object>>,
         name: &str,
         usage: CallableUse<'_>,
     ) -> Result<(), NativeError> {
@@ -358,7 +359,7 @@ impl Vm {
     fn prepare_array_callback(
         &mut self,
         class: Rc<crate::classes::Class>,
-        receiver: Option<Rc<phera_value::Object>>,
+        receiver: Option<Shared<phera_value::Object>>,
         name: &str,
         usage: CallableUse<'_>,
     ) -> Result<(), NativeError> {

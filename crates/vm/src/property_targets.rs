@@ -3,12 +3,12 @@
 use crate::{AccessPath, Vm, access_mode::Missing};
 use phera_bytecode::{NameId, PathBase, Step};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{Object, Value};
-use std::rc::Rc;
 
 /// A property receiver and its compiler-interned name.
 pub(crate) struct PropertyTarget {
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     pub(crate) name: NameId,
 }
 

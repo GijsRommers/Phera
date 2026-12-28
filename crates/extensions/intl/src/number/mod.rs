@@ -14,6 +14,7 @@ mod registration;
 mod render;
 mod spellout;
 
+use phera_extension_api::value::Shared;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -29,7 +30,7 @@ pub fn register(registry: &mut Registry) {
     registration::register(registry);
 }
 
-type Receiver<'a> = Option<&'a Rc<Object>>;
+type Receiver<'a> = Option<&'a Shared<Object>>;
 struct CurrencyRender {
     formatter: CurrencyFormatter<DecimalFormatter>,
     fraction: (i16, u8),

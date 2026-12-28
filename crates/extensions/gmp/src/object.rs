@@ -1,6 +1,6 @@
 //! GMP's integer is native state. `serialize(gmp_init(256))` stores `'100'`.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
@@ -75,7 +75,11 @@ pub(crate) fn pair(context: &mut dyn Context, left: BigInt, right: BigInt) -> Na
     Ok(Value::from(array))
 }
 
-fn construct(_: &mut dyn Context, object: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn construct(
+    _: &mut dyn Context,
+    object: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let object = object.ok_or_else(|| NativeError::error("GMP constructor needs an object"))?;
     let number = Argument("GMP::__construct", 1, "num")
         .init(args::value(values, 0), args::int(values, 1).unwrap_or(0))?;
@@ -83,7 +87,7 @@ fn construct(_: &mut dyn Context, object: Option<&Rc<Object>>, values: &[Value])
     Ok(Value::Null)
 }
 
-fn serialize(_: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn serialize(_: &mut dyn Context, object: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let object = object.ok_or_else(|| NativeError::error("GMP serialization needs an object"))?;
     let mut array = PhpArray::new();
     array.insert(
@@ -97,7 +101,11 @@ fn serialize(_: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> N
     Ok(Value::from(array))
 }
 
-fn unserialize(_: &mut dyn Context, object: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn unserialize(
+    _: &mut dyn Context,
+    object: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let invalid = || NativeError::throw("Exception", "Could not unserialize number");
     let object = object.ok_or_else(invalid)?;
     let array = args::array(values, 0).ok_or_else(invalid)?;

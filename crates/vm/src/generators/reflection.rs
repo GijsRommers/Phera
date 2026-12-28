@@ -5,7 +5,8 @@
 //! $ref->getExecutingGenerator(); // the active leaf of a yield-from chain
 //! ```
 
-use std::{collections::HashSet, rc::Rc};
+use phera_value::Shared;
+use std::collections::HashSet;
 
 use phera_extension_api::reflection::{FunctionTarget, GeneratorQuery};
 use phera_extension_api::{NativeError, NativeResult};
@@ -18,7 +19,7 @@ use super::{State, activation::Activation, delegation::Delegate, state};
 struct TraceFrame {
     function: FunctionIndex,
     line: usize,
-    receiver: Option<Rc<Object>>,
+    receiver: Option<Shared<Object>>,
     arguments: Option<TraceArguments>,
 }
 
@@ -29,7 +30,7 @@ impl Vm {
     ) -> Result<FunctionTarget, NativeError> {
         state(object, |generator| {
             if let Some(closure) = &generator.closure {
-                return FunctionTarget::Closure(Rc::downgrade(closure));
+                return FunctionTarget::Closure(Shared::downgrade(closure));
             }
             let name = &self.code.function(generator.function).name;
             if let Some((class, method)) = name.rsplit_once("::") {
@@ -45,7 +46,7 @@ impl Vm {
 
     pub(crate) fn inspect_generator(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         query: GeneratorQuery,
     ) -> NativeResult {
         match query {
@@ -55,7 +56,7 @@ impl Vm {
                 let mut leaf = object.clone();
                 let mut visited = HashSet::new();
                 while let Some(delegate) = open_delegate(&leaf)? {
-                    if !visited.insert(Rc::as_ptr(&leaf)) {
+                    if !visited.insert(Shared::as_ptr(&leaf)) {
                         return Err(internal_error!("cyclic generator delegate"));
                     }
                     leaf = delegate;
@@ -126,12 +127,16 @@ impl Vm {
         }
     }
 
-    fn generator_reflection_trace(&mut self, object: &Rc<Object>, options: i64) -> NativeResult {
+    fn generator_reflection_trace(
+        &mut self,
+        object: &Shared<Object>,
+        options: i64,
+    ) -> NativeResult {
         let mut current = object.clone();
         let mut visited = HashSet::new();
         let mut frames = Vec::new();
         loop {
-            if !visited.insert(Rc::as_ptr(&current)) {
+            if !visited.insert(Shared::as_ptr(&current)) {
                 return Err(internal_error!("cyclic generator delegate"));
             }
             let frame = self.generator_reflection_frame(&current, options & 2 == 0)?;
@@ -191,7 +196,7 @@ impl Vm {
     }
 }
 
-pub(super) fn closure_scope(closure: &Rc<Object>) -> Option<String> {
+pub(super) fn closure_scope(closure: &Shared<Object>) -> Option<String> {
     let native = closure.native.try_borrow().ok()?;
     let closure = native
         .as_ref()?
@@ -202,7 +207,7 @@ pub(super) fn closure_scope(closure: &Rc<Object>) -> Option<String> {
         .map(|context| context.scope.name.clone())
 }
 
-fn open_delegate(object: &Object) -> Result<Option<Rc<Object>>, NativeError> {
+fn open_delegate(object: &Object) -> Result<Option<Shared<Object>>, NativeError> {
     let delegate = state(object, |generator| match &generator.state {
         State::Delegating(_, Delegate::Generator(child)) => Some(child.clone()),
         _ => None,

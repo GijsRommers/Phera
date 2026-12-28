@@ -11,7 +11,7 @@
 //! Binding a closure copies its state with another `$this` and scope. The
 //! VM does what warns or fails, and what `__call` answers.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Reg;
 use phera_value::{Object, Value};
@@ -63,7 +63,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         destination: Reg,
-        (call, closure): (PreparedCall, Rc<Object>),
+        (call, closure): (PreparedCall, Shared<Object>),
     ) -> Step {
         let _ = self.stack.pop_plain();
         self.registers.truncate(call.start());
@@ -76,7 +76,7 @@ impl Machine<'_> {
 
     /// The closure PHP makes of a callable, as `Vm::closure_from_callee`
     /// does.
-    pub(super) fn closure_of(&mut self, found: Found) -> Option<Rc<Object>> {
+    pub(super) fn closure_of(&mut self, found: Found) -> Option<Shared<Object>> {
         let state = match found {
             Found::Closure(object) => return Some(object),
             Found::General(_) => return None,
@@ -105,7 +105,7 @@ impl Machine<'_> {
     fn method_context(
         &self,
         function: FunctionIndex,
-        this: Option<Rc<Object>>,
+        this: Option<Shared<Object>>,
         called: Option<ClassIndex>,
     ) -> Option<MethodContext> {
         let scope = self.classes.class(self.code.facts(function).class()?);
@@ -130,7 +130,7 @@ impl Machine<'_> {
         position: Position,
         destination: Reg,
         function: FunctionIndex,
-        this: Rc<Object>,
+        this: Shared<Object>,
     ) -> Step {
         let closure = self.closure_of(Found::Method {
             function,

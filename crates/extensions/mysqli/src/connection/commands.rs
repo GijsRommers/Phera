@@ -2,6 +2,7 @@
 
 use phera_db_drivers::drivers::RowBuffer;
 use phera_db_drivers::drivers::mysql::{Charset, Outcome, identifier};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, PhpArray, Value, args};
 
 use super::query::failure;
@@ -283,7 +284,7 @@ fn warning(context: &mut dyn Context, rows: RowBuffer) -> NativeResult {
 
 pub fn next_warning(
     _: &mut dyn Context,
-    this: Option<&std::rc::Rc<phera_extension_api::Object>>,
+    this: Option<&Shared<phera_extension_api::Object>>,
     _: &[Value],
 ) -> NativeResult {
     let Some(object) = this else {

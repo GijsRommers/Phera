@@ -23,6 +23,7 @@
 //! after a failure the sort still finishes, with every later comparison
 //! "equal", the sorted copy is stored and then the error passed on.
 
+use phera_value::Shared;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::future::{Future, poll_fn};
@@ -76,7 +77,7 @@ type Sorting = Pin<Box<dyn Future<Output = Result<Vec<usize>, NativeError>>>>;
 pub(super) struct NativeSort {
     sort: UserSort,
     /// The variable `usort` was given, which gets the sorted copy.
-    variable: Rc<RefCell<Value>>,
+    variable: Shared<RefCell<Value>>,
     /// A copy of the entries, so that the callback may even change the
     /// variable while the sort runs.
     entries: Vec<(ArrayKey, Value)>,
@@ -105,7 +106,7 @@ pub(super) enum SortStep {
 
 impl NativeSort {
     /// A sort of `input`, the array in `variable`.
-    pub(super) fn new(sort: UserSort, input: &PhpArray, variable: Rc<RefCell<Value>>) -> Self {
+    pub(super) fn new(sort: UserSort, input: &PhpArray, variable: Shared<RefCell<Value>>) -> Self {
         let entries: Vec<(ArrayKey, Value)> = input
             .iter()
             .map(|(key, value)| (key, input.copy_element(value)))

@@ -1,6 +1,6 @@
 //! `clone $counter` copies the number stored outside the PHP property table.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::value::{Diagnostics, OpError};
 use phera_extension_api::{
@@ -68,7 +68,11 @@ fn store(object: &Object, value: i64) -> Result<(), NativeError> {
     Ok(())
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn construct(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     store(
         this.ok_or_else(missing)?,
         args::int(arguments, 0).ok_or_else(missing)?,
@@ -76,19 +80,23 @@ fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]
     Ok(Value::Null)
 }
 
-fn read(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn read(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     counter(this.ok_or_else(missing)?)
         .map(Value::Int)
         .ok_or_else(missing)
 }
 
-fn stamp(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn stamp(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     this.ok_or_else(missing)?
         .set(ArrayKey::str("stamp"), Value::Int(7));
     Ok(Value::Null)
 }
 
-fn make(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn make(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let class = context.called_class().unwrap_or(CLASS).to_owned();
     let value = context.create_object(&class, PhpArray::new())?;
     let Value::Object(object) = &value else {
@@ -98,13 +106,13 @@ fn make(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) 
     Ok(value)
 }
 
-fn accept(_: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn accept(_: &mut dyn Context, _: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     counter(args::object(arguments, 0).ok_or_else(missing)?)
         .map(Value::Int)
         .ok_or_else(missing)
 }
 
-fn copy(object: &std::rc::Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+fn copy(object: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     if let Some(value) = counter(object) {
         store(copy, value)?;
     }

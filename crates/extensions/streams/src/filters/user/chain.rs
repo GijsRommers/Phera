@@ -1,10 +1,11 @@
 //! Read and write filters retain their own PHP object while the stream stays open.
 
+use phera_extension_api::value::WeakValue;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     io,
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 use phera_extension_api::{Context, NativeError, NativeResult, Value, value::Resource};
@@ -53,7 +54,7 @@ pub(crate) struct Chains {
     busy: Cell<bool>,
     exhausted: Cell<bool>,
     buffered: RefCell<VecDeque<u8>>,
-    stream: RefCell<Weak<Resource>>,
+    stream: RefCell<WeakValue<Resource>>,
     backing: RefCell<Option<FilteredBacking>>,
     released: Cell<bool>,
 }

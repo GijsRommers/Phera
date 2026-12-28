@@ -1,8 +1,8 @@
 //! `fetchObject(Row::class)` hydrates columns before invoking Row's constructor.
 //! `PDO::FETCH_PROPS_LATE` invokes the constructor before publishing columns.
 
+use phera_extension_api::value::Shared;
 use std::cell::Cell;
-use std::rc::Rc;
 
 use phera_extension_api::reflection::{ClassSelector, MemberKind};
 use phera_extension_api::{
@@ -35,7 +35,7 @@ impl HydrationOrder {
 #[derive(Clone)]
 pub struct RowClass {
     name: String,
-    arguments: Option<Rc<PhpArray>>,
+    arguments: Option<Shared<PhpArray>>,
     order: HydrationOrder,
 }
 
@@ -126,7 +126,7 @@ impl RowClass {
 
     pub async fn object(
         context: &mut dyn Context,
-        this: Option<&Rc<Object>>,
+        this: Option<&Shared<Object>>,
         arguments: &[Value],
     ) -> NativeResult {
         let name = args::string(arguments, 0)
@@ -172,7 +172,7 @@ impl RowClass {
     }
 
     /// [`Self::next`] for a class made with [`Self::plain`].
-    pub fn next_at_once(&self, context: &mut dyn Context, this: &Rc<Object>) -> NativeResult {
+    pub fn next_at_once(&self, context: &mut dyn Context, this: &Shared<Object>) -> NativeResult {
         let object = self.start(context, &mut Vec::new(), Some(this))?;
         Ok(object.map_or(Value::Bool(false), Value::Object))
     }
@@ -222,8 +222,8 @@ impl RowClass {
         &self,
         context: &mut dyn Context,
         fields: &mut Vec<(ArrayKey, Value)>,
-        this: Option<&Rc<Object>>,
-    ) -> Result<Option<Rc<Object>>, NativeError> {
+        this: Option<&Shared<Object>>,
+    ) -> Result<Option<Shared<Object>>, NativeError> {
         {
             let state = state(this)?;
             let mut statement = state.borrow_mut();
@@ -270,7 +270,7 @@ impl RowClass {
     async fn finish(
         &self,
         context: &mut dyn Context,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         fields: &mut Vec<(ArrayKey, Value)>,
         caller: &Caller<'_>,
     ) -> Result<(), NativeError> {
@@ -316,7 +316,7 @@ fn refuses(context: &mut dyn Context, class: &str, arguments: Option<&PhpArray>)
 pub struct Caller<'a> {
     /// `None` in `foreach ($statement as $row)`.
     method: Option<&'static str>,
-    statement: Option<&'a Rc<Object>>,
+    statement: Option<&'a Shared<Object>>,
     arguments: &'a [Value],
     entered: Cell<bool>,
 }
@@ -324,7 +324,7 @@ pub struct Caller<'a> {
 impl<'a> Caller<'a> {
     pub fn new(
         method: Option<&'static str>,
-        statement: Option<&'a Rc<Object>>,
+        statement: Option<&'a Shared<Object>>,
         arguments: &'a [Value],
     ) -> Self {
         Self {

@@ -17,7 +17,7 @@
 //! variable and a lazy object are left to the VM (`crate::dimensions`),
 //! with nothing changed.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{FetchMode, Instruction, PathBase, PathId, Reg, Step as PathStep};
 use phera_value::{ArrayKey, Object, Value};
@@ -79,7 +79,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         destination: Reg,
-        (object, index): (Rc<Object>, Reg),
+        (object, index): (Shared<Object>, Reg),
         mode: FetchMode,
     ) -> Option<Step> {
         if !self.may_enter_engine_method() {
@@ -157,7 +157,7 @@ impl Machine<'_> {
     fn enter_offset_write(
         &mut self,
         position: Position,
-        object: Rc<Object>,
+        object: Shared<Object>,
         index: Option<Reg>,
         source: Reg,
     ) -> Option<Step> {
@@ -220,7 +220,7 @@ impl Machine<'_> {
         &self,
         position: Position,
         path: PathId,
-    ) -> Option<(Rc<Object>, Option<Reg>)> {
+    ) -> Option<(Shared<Object>, Option<Reg>)> {
         let path = self
             .code
             .function(position.frame.function)
@@ -243,7 +243,7 @@ impl Machine<'_> {
     }
 
     /// The object in `register`, seen through a reference.
-    pub(super) fn object_in(&self, position: Position, register: Reg) -> Option<Rc<Object>> {
+    pub(super) fn object_in(&self, position: Position, register: Reg) -> Option<Shared<Object>> {
         match self.engine_argument(position, register)? {
             Value::Object(object) => Some(object),
             _ => None,

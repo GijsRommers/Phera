@@ -29,6 +29,7 @@
 
 use phera_bytecode::{FetchMode, PathBase, Reg, Step};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, Object, Value};
 use std::rc::Rc;
 
@@ -40,7 +41,7 @@ use crate::{AccessPath, Vm};
 
 /// The object and the property a one-step path names.
 pub(crate) struct PlainProperty {
-    object: Rc<Object>,
+    object: Shared<Object>,
     class: Rc<Class>,
     key: ArrayKey,
     slot_hint: Option<usize>,
@@ -244,7 +245,7 @@ impl Vm {
     /// The same for one property step from an object.
     pub(crate) fn plain_step(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         step: Step,
         avoid: PropertyFacts,
     ) -> Result<Option<PlainProperty>, NativeError> {

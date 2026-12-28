@@ -4,11 +4,12 @@
 import pathlib
 import re
 import sys
+import tomllib
 
 RAW_STRING = re.compile(r'(?:br|cr|r)(#*)"')
 CHARACTER = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'")
 IDENTIFIER = re.compile(r'\w+')
-ALLOWLIST = (pathlib.Path('crates/jit'),)
+ALLOWLIST = (pathlib.Path('crates/jit'), pathlib.Path('crates/value-repr'))
 SAFETY = re.compile(r'// SAFETY:[ \t]*\S')
 
 
@@ -66,7 +67,7 @@ def violations(path, source):
         line = source.count('\n', 0, offset) + 1
         start = source.rfind('\n', 0, offset) + 1
         if not allowed:
-            yield f'{path}:{line}: unsafe Rust is forbidden outside crates/jit'
+            yield f'{path}:{line}: unsafe Rust is forbidden outside crates/jit and crates/value-repr'
         elif not re.match(r'unsafe\s*\{', source[offset:]):
             yield f'{path}:{line}: only isolated unsafe blocks are allowed'
         elif start not in proofs:
@@ -76,6 +77,16 @@ def violations(path, source):
 
 def main():
     failed = False
+    for root in ALLOWLIST:
+        manifest = tomllib.loads((root / 'Cargo.toml').read_text())
+        rust = manifest.get('lints', {}).get('rust', {})
+        if rust.get('unsafe_op_in_unsafe_fn') not in ('deny', 'forbid'):
+            print(f'{root}: must deny unsafe_op_in_unsafe_fn', file=sys.stderr)
+            failed = True
+    audit = pathlib.Path('crates/value-repr/SAFETY.md')
+    if not audit.is_file() or not audit.read_text().strip():
+        print('Missing value representation safety invariants', file=sys.stderr)
+        failed = True
     for path in sorted(pathlib.Path('crates').rglob('*.rs')):
         for error in violations(path, path.read_text()):
             print(error, file=sys.stderr)

@@ -1,5 +1,6 @@
 //! `fopen('virtual://report', 'r')` calls a new wrapper object for each handle.
 
+use phera_extension_api::value::Shared;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -19,7 +20,7 @@ mod options;
 pub(crate) const OPEN_FOR_INCLUDE: i64 = 128;
 
 pub(crate) struct UserFile {
-    pub object: Rc<Object>,
+    pub object: Shared<Object>,
     pub context: Value,
     pub opened_path: Option<Vec<u8>>,
     pub uri: Vec<u8>,
@@ -48,7 +49,7 @@ impl UserWrapper {
         &self,
         context: &mut dyn Context,
         stream_context: Value,
-    ) -> Result<Rc<Object>, NativeError> {
+    ) -> Result<Shared<Object>, NativeError> {
         let mut properties = PhpArray::new();
         properties.insert(ArrayKey::str("context"), stream_context);
         let Value::Object(object) = context.create_object(&self.class, properties)? else {
@@ -63,7 +64,7 @@ impl UserWrapper {
 
 pub(crate) async fn invoke(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     method: &str,
     arguments: Vec<Value>,
 ) -> Result<Option<Value>, NativeError> {
@@ -135,7 +136,7 @@ pub(crate) async fn open(
     let _opening = Opening { opens, key };
 
     let object = wrapper.object(context, stream_context.clone()).await?;
-    let opened = Rc::new(RefCell::new(Value::Null));
+    let opened = Shared::new(RefCell::new(Value::Null));
     let result = invoke(
         context,
         &object,

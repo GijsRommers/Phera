@@ -217,7 +217,7 @@ fn rejected(ops: &[Op], ip: usize, result: Reg) -> Option<usize> {
 
 #[test]
 fn literal_filter_stops_short_of_a_hit_or_the_work_limit() {
-    use std::{rc::Rc, sync::Arc};
+    use std::sync::Arc;
 
     use phera_compiler::{NativeFunction, NativeFunctions};
     use phera_extension_api::Registry;
@@ -263,7 +263,7 @@ fn literal_filter_stops_short_of_a_hit_or_the_work_limit() {
         data.insert(ArrayKey::str(key), Value::Null);
     }
     let slots = vm.registers.tail_mut(0);
-    let mut state = IteratorState::over_array(Rc::new(data));
+    let mut state = IteratorState::over_array(phera_value::Shared::new(data));
     for (budget, expected) in [(0, 0), (1, 0), (3, 2), (100, 4)] {
         state.next = 1;
         let spent = state.skip_key_misses(&vm.code, position, &slots, pair, budget);

@@ -19,8 +19,8 @@
 //! that is no array, a key that PHP converts, and a property that the site
 //! does not know or that may not be read directly.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::{FetchMode, Instruction, Path, PathBase, Reg, Step};
 use phera_value::{KeyRef, Value};
@@ -106,7 +106,7 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
 /// paths are read more often. `None` has done nothing.
 #[inline(always)]
 pub(super) fn static_read_step<const GUARDED: bool, const FIXED: bool>(
-    cell: &RefCell<Rc<RefCell<Value>>>,
+    cell: &RefCell<Shared<RefCell<Value>>>,
     steps: &[Step],
     (dst, mode): (Reg, FetchMode),
     instructions: &[Instruction],

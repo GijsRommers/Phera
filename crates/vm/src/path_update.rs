@@ -1,6 +1,7 @@
 //! Iterative copy-on-write reconstruction for nested PHP array and string writes.
 
 use phera_value::Flag;
+use phera_value::Shared;
 use std::{cell::RefCell, rc::Rc};
 
 use phera_extension_api::NativeError;
@@ -52,12 +53,12 @@ enum Parent {
         index: usize,
     },
     Array {
-        array: Rc<PhpArray>,
+        array: Shared<PhpArray>,
         key: ArrayKey,
     },
-    Reference(Rc<RefCell<Value>>),
+    Reference(Shared<RefCell<Value>>),
     Object {
-        object: Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         key: ArrayKey,
     },
 }
@@ -177,7 +178,7 @@ fn walk(
             }
             PathKey::Index(key) => {
                 if current.is_null() || matches!(current, Value::Boolean(Flag::False)) {
-                    *current = Value::Array(Rc::new(PhpArray::new()));
+                    *current = Value::Array(Shared::new(PhpArray::new()));
                 }
                 if let Value::InternedStr(interned) = *current {
                     *current = Value::String(interned.to_php_string());
@@ -206,9 +207,9 @@ fn walk(
                 };
                 let key = match key {
                     Some(key) => key.clone(),
-                    None => Rc::make_mut(array).push(Value::Null)?,
+                    None => Shared::make_mut(array).push(Value::Null)?,
                 };
-                let child = Rc::make_mut(array)
+                let child = Shared::make_mut(array)
                     .get_mut(&key)
                     .map(std::mem::take)
                     .unwrap_or_default();
@@ -380,10 +381,10 @@ fn rebuild(
             }
             Parent::Array { mut array, key } => {
                 if remove {
-                    Rc::make_mut(&mut array).remove(&key);
+                    Shared::make_mut(&mut array).remove(&key);
                     remove = false;
                 } else {
-                    Rc::make_mut(&mut array).insert(key, std::mem::take(current));
+                    Shared::make_mut(&mut array).insert(key, std::mem::take(current));
                 }
                 Value::Array(array)
             }
@@ -409,7 +410,7 @@ fn restore(current: &mut Value, parents: &mut InlineStack<Parent>) {
                 Value::Object(object)
             }
             Parent::Array { mut array, key } => {
-                Rc::make_mut(&mut array).insert(key, std::mem::take(current));
+                Shared::make_mut(&mut array).insert(key, std::mem::take(current));
                 Value::Array(array)
             }
         };

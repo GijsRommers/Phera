@@ -1,8 +1,8 @@
 //! `mysqli_report(MYSQLI_REPORT_OFF)` stores and returns errors without throwing.
 
 use phera_db_drivers::errors::DbError;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value};
-use std::rc::Rc;
 
 const MODE: &str = "mysqli.report_mode";
 const CONNECT_ERRNO: &str = "mysqli.connect_errno";
@@ -104,7 +104,7 @@ pub fn error_list(error: Option<&DbError>) -> NativeResult {
 
 pub fn exception_state(
     _: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &[Value],
 ) -> NativeResult {
     Ok(this

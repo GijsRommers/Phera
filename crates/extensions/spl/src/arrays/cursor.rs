@@ -6,7 +6,7 @@
 //! echo $i->current(); // b
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeIterator, NativeResult, Object, PhpArray, Value, args,
@@ -144,7 +144,7 @@ pub(super) fn seek(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Nativ
 
 pub(super) fn create(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         object,
@@ -155,7 +155,7 @@ pub(super) fn create(
 
 pub(super) fn create_by_reference(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor {
         object,
@@ -170,7 +170,7 @@ enum CursorMode {
 }
 
 struct Cursor {
-    object: Rc<Object>,
+    object: Shared<Object>,
     mode: CursorMode,
     started: bool,
 }
@@ -293,7 +293,7 @@ pub(super) fn has_children(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> 
 
 pub(super) fn children(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

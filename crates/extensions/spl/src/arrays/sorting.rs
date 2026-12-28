@@ -5,7 +5,8 @@
 //! $a->asort();
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeFn, NativeResult, Value};
 
@@ -27,7 +28,7 @@ fn replace(
 
 fn sort<'a>(
     context: &'a mut dyn Context,
-    object: Option<Rc<phera_extension_api::Object>>,
+    object: Option<Shared<phera_extension_api::Object>>,
     mut args: Vec<Value>,
     name: &'static str,
 ) -> LocalFuture<'a, NativeResult> {
@@ -40,7 +41,7 @@ fn sort<'a>(
             context.validate_callback(name, 2, "callback", &callable)?;
         }
         state::check_mutable(object)?;
-        let array = Rc::new(RefCell::new(Value::Array(Target::of(object)?.copy()?)));
+        let array = Shared::new(RefCell::new(Value::Array(Target::of(object)?.copy()?)));
         let handler = phera_ext_standard::associative_sort(name)
             .and_then(|entry| match entry.handler {
                 NativeFn::Async(handler) => Some(handler),
@@ -79,7 +80,7 @@ fn sort<'a>(
 
 pub(super) fn asort(
     context: &mut dyn Context,
-    this: Option<Rc<phera_extension_api::Object>>,
+    this: Option<Shared<phera_extension_api::Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     sort(context, this, args, "asort")
@@ -87,7 +88,7 @@ pub(super) fn asort(
 
 pub(super) fn ksort(
     context: &mut dyn Context,
-    this: Option<Rc<phera_extension_api::Object>>,
+    this: Option<Shared<phera_extension_api::Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     sort(context, this, args, "ksort")
@@ -95,7 +96,7 @@ pub(super) fn ksort(
 
 pub(super) fn natsort(
     context: &mut dyn Context,
-    this: Option<Rc<phera_extension_api::Object>>,
+    this: Option<Shared<phera_extension_api::Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     sort(context, this, args, "natsort")
@@ -103,7 +104,7 @@ pub(super) fn natsort(
 
 pub(super) fn natcasesort(
     context: &mut dyn Context,
-    this: Option<Rc<phera_extension_api::Object>>,
+    this: Option<Shared<phera_extension_api::Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     sort(context, this, args, "natcasesort")
@@ -111,7 +112,7 @@ pub(super) fn natcasesort(
 
 pub(super) fn uasort(
     context: &mut dyn Context,
-    this: Option<Rc<phera_extension_api::Object>>,
+    this: Option<Shared<phera_extension_api::Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     sort(context, this, args, "uasort")
@@ -119,7 +120,7 @@ pub(super) fn uasort(
 
 pub(super) fn uksort(
     context: &mut dyn Context,
-    this: Option<Rc<phera_extension_api::Object>>,
+    this: Option<Shared<phera_extension_api::Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     sort(context, this, args, "uksort")

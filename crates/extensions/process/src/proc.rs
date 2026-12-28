@@ -1,7 +1,7 @@
 //! `proc_get_status($child)['exitcode']` is preserved for subsequent calls and proc_close.
 
+use phera_extension_api::value::Shared;
 use std::os::unix::process::ExitStatusExt;
-use std::rc::Rc;
 
 use phera_ext_streams::{child_stream, new_resource, wait_with_execution_limit};
 use phera_extension_api::{
@@ -63,7 +63,7 @@ struct ProcessHandle {
     child: ManagedChild,
     command: Vec<u8>,
     pid: i32,
-    pipes: Vec<Rc<Resource>>,
+    pipes: Vec<Shared<Resource>>,
     exit: Option<i64>,
     running: bool,
 }

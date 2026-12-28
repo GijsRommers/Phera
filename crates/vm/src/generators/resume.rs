@@ -6,7 +6,8 @@
 //! $outer->send('reply'); // reaches the innermost suspended yield
 //! ```
 
-use std::{collections::HashSet, rc::Rc};
+use phera_value::Shared;
+use std::collections::HashSet;
 
 use phera_extension_api::NativeError;
 use phera_value::{Object, Value};
@@ -26,12 +27,12 @@ pub(super) enum Motion {
 
 enum Position {
     Local,
-    Delegates(Rc<Object>),
+    Delegates(Shared<Object>),
     Returned(Value),
     Failed,
 }
 
-pub(super) type Ancestors = InlineStack<Rc<Object>>;
+pub(super) type Ancestors = InlineStack<Shared<Object>>;
 
 struct Drive {
     ancestors: Ancestors,
@@ -39,30 +40,30 @@ struct Drive {
 }
 
 impl Drive {
-    fn contains(&self, object: &Rc<Object>) -> bool {
+    fn contains(&self, object: &Shared<Object>) -> bool {
         match &self.seen {
-            Some(seen) => seen.contains(&Rc::as_ptr(object)),
+            Some(seen) => seen.contains(&Shared::as_ptr(object)),
             None => self
                 .ancestors
                 .iter()
-                .any(|parent| Rc::ptr_eq(parent, object)),
+                .any(|parent| Shared::ptr_eq(parent, object)),
         }
     }
 
-    fn push(&mut self, parent: Rc<Object>) {
-        let address = Rc::as_ptr(&parent);
+    fn push(&mut self, parent: Shared<Object>) {
+        let address = Shared::as_ptr(&parent);
         self.ancestors.push(parent);
         if let Some(seen) = &mut self.seen {
             seen.insert(address);
         } else if self.ancestors.len() > 8 {
-            self.seen = Some(self.ancestors.iter().map(Rc::as_ptr).collect());
+            self.seen = Some(self.ancestors.iter().map(Shared::as_ptr).collect());
         }
     }
 
-    fn pop(&mut self) -> Option<Rc<Object>> {
+    fn pop(&mut self) -> Option<Shared<Object>> {
         let parent = self.ancestors.pop()?;
         if let Some(seen) = &mut self.seen {
-            seen.remove(&Rc::as_ptr(&parent));
+            seen.remove(&Shared::as_ptr(&parent));
         }
         Some(parent)
     }
@@ -71,9 +72,9 @@ impl Drive {
 impl Vm {
     pub(super) async fn advance_generator(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         input: Input,
-    ) -> Result<Rc<Object>, NativeError> {
+    ) -> Result<Shared<Object>, NativeError> {
         let open = state(&object, |generator| {
             let open = is_open(generator);
             if open {
@@ -92,9 +93,9 @@ impl Vm {
 
     pub(super) async fn drive_generator(
         &mut self,
-        mut object: Rc<Object>,
+        mut object: Shared<Object>,
         mut motion: Motion,
-    ) -> Result<Rc<Object>, NativeError> {
+    ) -> Result<Shared<Object>, NativeError> {
         let mut drive = Drive {
             ancestors: Ancestors::new(),
             seen: None,
@@ -201,7 +202,7 @@ impl Vm {
 }
 
 impl Drive {
-    fn remember_leaf(&self, leaf: &Rc<Object>) -> Result<(), NativeError> {
+    fn remember_leaf(&self, leaf: &Shared<Object>) -> Result<(), NativeError> {
         let Some(root) = self.ancestors.iter().next() else {
             return Ok(());
         };
@@ -209,7 +210,7 @@ impl Drive {
             matches!(generator.state, State::Yielded(..))
         })?;
         state(root, |generator| {
-            generator.leaf = local.then(|| Rc::downgrade(leaf));
+            generator.leaf = local.then(|| Shared::downgrade(leaf));
         })
     }
 }

@@ -8,6 +8,7 @@ use phera_extension_api::{
     MethodReturn, NativeError, Param,
     native_parameters::{StubDefault, StubParameter, signature},
 };
+use phera_value::Shared;
 use std::rc::Rc;
 
 use crate::Vm;
@@ -228,7 +229,7 @@ fn bind_closure(reflected: &mut FunctionInfo, closure: &ClosureState) {
     reflected.anonymous = closure.origin == ClosureOrigin::Lexical;
     reflected.is_static = closure.binding == phera_bytecode::ClosureBinding::Static;
     if let Some(context) = &closure.context {
-        reflected.closure_this = context.receiver.as_ref().map(Rc::downgrade);
+        reflected.closure_this = context.receiver.as_ref().map(Shared::downgrade);
         reflected.closure_scope = Some(context.scope.clone());
         reflected.closure_called = Some(context.called.clone());
     }
@@ -239,7 +240,7 @@ impl crate::code_table::CodeTable {
     /// callables may consult the registry or method table.
     pub(crate) fn closure_info(
         &self,
-        object: &Rc<phera_value::Object>,
+        object: &Shared<phera_value::Object>,
     ) -> Option<Rc<FunctionInfo>> {
         let storage = object.native.try_borrow().ok()?;
         let closure = storage.as_ref()?.downcast_ref::<ClosureState>()?;
@@ -247,7 +248,7 @@ impl crate::code_table::CodeTable {
         else {
             return None;
         };
-        let mut info = empty_info(&FunctionTarget::Closure(Rc::downgrade(object)));
+        let mut info = empty_info(&FunctionTarget::Closure(Shared::downgrade(object)));
         info.declaration = self.closure_declaration(function, closure);
         bind_closure(&mut info, closure);
         Some(Rc::new(info))

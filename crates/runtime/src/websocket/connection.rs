@@ -1,6 +1,6 @@
 //! `Phera\WebSocket\Connection` class registration and methods.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ClassKind, ConstantValue, Context, MethodEntry, NativeError, NativeResult, Object,
@@ -65,13 +65,13 @@ pub(super) fn register(registry: &mut Registry) {
 
 fn conn_private_construct(
     _context: &mut dyn Context,
-    _this: Option<&Rc<Object>>,
+    _this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     Ok(Value::Null)
 }
 
-fn connection_id(this: Option<&Rc<Object>>) -> Result<String, NativeError> {
+fn connection_id(this: Option<&Shared<Object>>) -> Result<String, NativeError> {
     let object = this.ok_or_else(|| NativeError::error("Connection receiver missing"))?;
     let key = Object::private_key(CONNECTION_CLASS, "id");
     let value = object
@@ -85,7 +85,7 @@ fn connection_id(this: Option<&Rc<Object>>) -> Result<String, NativeError> {
 
 fn conn_id(
     _context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     Ok(Value::from(connection_id(this)?))
@@ -93,7 +93,7 @@ fn conn_id(
 
 fn conn_context(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;
@@ -106,7 +106,7 @@ fn conn_context(
 
 fn conn_set_context(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;
@@ -120,7 +120,7 @@ fn conn_set_context(
 
 fn conn_send(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;
@@ -135,7 +135,7 @@ fn conn_send(
 
 fn conn_send_to(
     context: &mut dyn Context,
-    _this: Option<&Rc<Object>>,
+    _this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     send_fn(context, arguments)
@@ -143,7 +143,7 @@ fn conn_send_to(
 
 fn conn_broadcast(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;
@@ -161,7 +161,7 @@ fn conn_broadcast(
 
 fn conn_join(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;
@@ -180,7 +180,7 @@ fn conn_join(
 
 fn conn_leave(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;
@@ -193,7 +193,7 @@ fn conn_leave(
 
 fn conn_rooms(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;
@@ -208,7 +208,7 @@ fn conn_rooms(
 
 fn conn_close(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let id = connection_id(this)?;

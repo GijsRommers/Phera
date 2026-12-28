@@ -1,6 +1,7 @@
 //! Parsed state retains missing fields and relative instructions until a base date is supplied.
 use super::token::{DateToken, Special, TimeToken, WeekdayBehavior};
 use crate::parse_format::result::{Parsed, ParsedZone};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, PhpArray, Value};
 
 #[derive(Clone, Default, Debug)]
@@ -147,8 +148,7 @@ impl State {
                     Value::Bool(true),
                 );
             }
-            std::rc::Rc::make_mut(&mut result)
-                .insert(ArrayKey::str("relative"), Value::from(relative));
+            Shared::make_mut(&mut result).insert(ArrayKey::str("relative"), Value::from(relative));
         }
         Value::Array(result)
     }

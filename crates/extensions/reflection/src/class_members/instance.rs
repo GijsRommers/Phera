@@ -1,5 +1,6 @@
 //! ReflectionObject($ghost)->getProperties() reads the instance when the filter includes public properties.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{ClassSelector, MemberInfo, MemberKind, Members};
@@ -12,7 +13,7 @@ use crate::engine;
 /// A filter that cannot select dynamic properties needs only the class metadata.
 pub(super) fn properties(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let class = reflected_class(this)?;
@@ -41,8 +42,8 @@ pub(super) fn properties(
 
 pub(crate) fn with_instance(
     context: &mut dyn Context,
-    object: Rc<Object>,
-    read: impl FnOnce(&mut dyn Context, Rc<Object>) -> NativeResult + 'static,
+    object: Shared<Object>,
+    read: impl FnOnce(&mut dyn Context, Shared<Object>) -> NativeResult + 'static,
 ) -> NativeResult {
     if object.lazy().is_some() {
         engine(context)?.reflect_after_initialization(object, Box::new(read))

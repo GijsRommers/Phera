@@ -12,6 +12,7 @@ pub mod serve;
 
 pub use classes::{call_method, instantiate};
 pub use exceptions::materialize_exception;
+use phera_value::Shared;
 
 use std::{
     rc::Rc,
@@ -66,7 +67,7 @@ impl Context for TestContext {
     fn create_object(&mut self, class: &str, properties: PhpArray) -> NativeResult {
         let object = Object::new(1, Rc::new(classes::NamedClass(class.to_string())));
         object.update(|table| table.replace_all(properties));
-        Ok(Value::Object(Rc::new(object)))
+        Ok(Value::Object(Shared::new(object)))
     }
 
     fn call<'a>(

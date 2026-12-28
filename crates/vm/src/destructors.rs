@@ -35,7 +35,7 @@
 //! - A destructor that stores `$this` keeps the object alive, and its
 //!   destructor does not run a second time.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Visibility;
 use phera_extension_api::NativeError;
@@ -172,7 +172,7 @@ impl Vm {
     }
 
     /// Calls one object's destructor, after the visibility check PHP makes.
-    pub(crate) async fn destruct(&mut self, object: Rc<Object>) -> Result<(), NativeError> {
+    pub(crate) async fn destruct(&mut self, object: Shared<Object>) -> Result<(), NativeError> {
         if object.skips_destructor() {
             return Ok(());
         }
@@ -221,7 +221,7 @@ impl Vm {
         // The destructor may have stored `$this`; the object is a new `Rc`
         // (see `phera_value::Destruction`), so the request's list of objects
         // must point at this one for the end of the request.
-        if Rc::strong_count(&object) > 1 {
+        if Shared::strong_count(&object) > 1 {
             self.classes.track(&object);
         }
         Ok(())
@@ -275,7 +275,7 @@ pub(crate) fn is_thrown(error: &NativeError) -> bool {
 }
 
 /// The exception object an error carries, if it is a PHP exception.
-fn thrown_object(error: &NativeError) -> Option<Rc<Object>> {
+fn thrown_object(error: &NativeError) -> Option<Shared<Object>> {
     match error {
         NativeError::Unwind(payload) => payload
             .0

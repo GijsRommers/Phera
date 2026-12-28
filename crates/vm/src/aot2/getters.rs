@@ -9,7 +9,7 @@
 //! needed for it: the method is called as any other, with the guard that
 //! makes the same read inside it an ordinary one.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{FetchMode, Instruction, PathBase, PathId, Reg, Step};
 use phera_value::{ArrayKey, InternedStr, Object, Value};
@@ -25,7 +25,7 @@ use crate::magic_properties::{PropertyGuard, PropertyHook, guarded};
 
 /// A read that calls `__get()`.
 struct Getter {
-    object: Rc<Object>,
+    object: Shared<Object>,
     handle: u32,
     key: ArrayKey,
     argument: Option<Aot2Val>,
@@ -83,7 +83,7 @@ impl Vm {
         };
         let guards = self.property_guards.len();
         self.property_guards.push(PropertyGuard {
-            object: Rc::downgrade(&object),
+            object: Shared::downgrade(&object),
             name: key,
             hook: PropertyHook::Get,
         });

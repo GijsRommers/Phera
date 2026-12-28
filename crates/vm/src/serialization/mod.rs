@@ -6,6 +6,7 @@ pub(crate) mod layout;
 mod properties;
 pub(crate) mod property_index;
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::serialization::SerializationClass;
@@ -130,7 +131,7 @@ impl Vm {
 
     pub(crate) fn invoke_serialization_method(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         arguments: Vec<Value>,
     ) -> LocalFuture<'_, NativeResult> {

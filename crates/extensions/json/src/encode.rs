@@ -16,13 +16,13 @@
 use crate::error::{self, Error};
 use crate::flags::EncodeFlags;
 use crate::string::{PlainBytes, encode_string};
+use phera_extension_api::value::Shared;
 use phera_extension_api::value::{NumVal, parse_numeric, push_integer, with_float_repr};
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeEnv, NativeResult, Object, PhpArray, PropertyPurpose,
     PropertyViewContinuation, PropertyViewRequest, Value, args,
 };
 use std::cell::RefCell;
-use std::rc::Rc;
 
 mod object;
 mod traversal;
@@ -45,7 +45,7 @@ struct Encoder {
 }
 
 struct EncodingView {
-    object: Rc<Object>,
+    object: Shared<Object>,
     level: usize,
 }
 
@@ -58,7 +58,7 @@ impl PropertyViewContinuation for PendingEncoding {
     fn resume(
         self: Box<Self>,
         context: &mut dyn Context,
-        properties: Rc<PhpArray>,
+        properties: Shared<PhpArray>,
     ) -> LocalFuture<'_, NativeResult> {
         let Self { mut encoder, view } = *self;
         encoder.object_entries(view.object, view.level, properties);
@@ -230,14 +230,14 @@ impl Encoder {
     }
 
     /// Writes until done or until an object needs services from the runtime.
-    fn advance(&mut self) -> Option<(Rc<Object>, usize)> {
+    fn advance(&mut self) -> Option<(Shared<Object>, usize)> {
         while !self.halted {
             match self.work.pop()? {
                 Work::Value(Value::Object(object), level) => return Some((object, level)),
                 Work::Value(value, level) => self.value(&value, level),
                 Work::ReleaseSerializer(guard) => drop(guard),
                 Work::ReleaseReference(reference) => {
-                    self.work.leave(Rc::as_ptr(&reference) as usize);
+                    self.work.leave(Shared::as_ptr(&reference) as usize);
                 }
                 Work::Container(mut container) => {
                     let level = container.level;
@@ -416,8 +416,8 @@ impl Encoder {
         }
     }
 
-    fn reference(&mut self, reference: &Rc<RefCell<Value>>, level: usize) {
-        let identity = Rc::as_ptr(reference) as usize;
+    fn reference(&mut self, reference: &Shared<RefCell<Value>>, level: usize) {
+        let identity = Shared::as_ptr(reference) as usize;
         if self.work.contains(identity) {
             self.failure(Error::Recursion);
             return;
@@ -522,7 +522,7 @@ mod tests {
     use phera_extension_api::testing::TestContext;
     use phera_extension_api::{ArrayKey, NativeEnv, NativeError, PhpArray, Value};
     use std::cell::RefCell;
-    use std::rc::Rc;
+
     use std::task::{Context as TaskContext, Poll, Waker};
 
     fn run_async(args: &[Value]) -> (NativeResult, Error) {
@@ -611,7 +611,7 @@ mod tests {
         let mut with_ref = PhpArray::new();
         let mut inner = PhpArray::new();
         inner
-            .push(Value::Reference(Rc::new(RefCell::new(Value::Int(1)))))
+            .push(Value::Reference(Shared::new(RefCell::new(Value::Int(1)))))
             .unwrap();
         with_ref.push(Value::from(inner)).unwrap();
         assert!(!can_encode_sync(&[Some(Value::from(with_ref))]));

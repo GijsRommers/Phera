@@ -16,6 +16,7 @@
 //! is the class of `$this`, or for a static method the class it was called
 //! on, which only needs storing when it is not the scope.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_value::{Object, Value};
@@ -42,7 +43,7 @@ pub(crate) struct WindowContext<'a> {
 impl<'a> WindowContext<'a> {
     /// `$this`, for a method or closure that has one.
     #[inline]
-    pub(crate) fn this(&self) -> Option<&'a Rc<Object>> {
+    pub(crate) fn this(&self) -> Option<&'a Shared<Object>> {
         match self.kind {
             CallKind::Function => None,
             _ => object_in(self.registers, self.base - 1),
@@ -51,7 +52,7 @@ impl<'a> WindowContext<'a> {
 
     /// The closure object, for a closure.
     #[inline]
-    pub(crate) fn closure(&self) -> Option<&'a Rc<Object>> {
+    pub(crate) fn closure(&self) -> Option<&'a Shared<Object>> {
         match self.kind {
             CallKind::Closure => object_in(self.registers, self.base - 2),
             _ => None,
@@ -121,7 +122,7 @@ impl<'a> WindowContext<'a> {
 }
 
 /// The object in register `slot`, if it holds one.
-fn object_in(registers: &Registers, slot: usize) -> Option<&Rc<Object>> {
+fn object_in(registers: &Registers, slot: usize) -> Option<&Shared<Object>> {
     match registers.stored_at(slot)? {
         Some(Value::Object(object)) => Some(object),
         _ => None,

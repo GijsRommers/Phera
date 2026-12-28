@@ -20,6 +20,7 @@ mod ops;
 mod properties;
 mod release_check;
 mod scalar;
+mod shared;
 pub mod stack;
 mod string;
 pub mod val8;
@@ -62,6 +63,7 @@ pub use ops::{
 pub use properties::{DeferredProperty, Properties, PropertyLayout};
 pub use release_check::releases_run_code;
 pub use scalar::{Double, Flag};
+pub use shared::{Shared, WeakValue};
 pub use string::{PhpString, StringBuilder, TextKind};
 pub use value::{Value, ValueRef};
 pub use weak_object::WeakObject;

@@ -33,6 +33,7 @@
 //! plain case they check for; the generated code turns that into the
 //! restart.
 
+use phera_value::Shared;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use phera_bytecode::{
@@ -1537,7 +1538,7 @@ pub fn array_set(array: &mut Option<Value>, key: &Value, value: &Value) -> Optio
     let Some(Value::Array(target)) = array else {
         return None;
     };
-    discard_option(std::rc::Rc::make_mut(target).insert(key, value.clone()));
+    discard_option(Shared::make_mut(target).insert(key, value.clone()));
     Some(())
 }
 
@@ -1550,7 +1551,7 @@ pub fn array_push(array: &mut Option<Value>, value: &Value) -> Option<()> {
     let Some(Value::Array(target)) = array else {
         return None;
     };
-    std::rc::Rc::make_mut(target).push(value.clone()).ok()?;
+    Shared::make_mut(target).push(value.clone()).ok()?;
     Some(())
 }
 
@@ -1563,7 +1564,7 @@ pub fn append(local: &mut Option<Value>, value: &Value) -> Option<()> {
     let Some(Value::Array(target)) = local else {
         return None;
     };
-    std::rc::Rc::make_mut(target)
+    Shared::make_mut(target)
         .push(crate::fast::duplicate(value))
         .ok()?;
     Some(())

@@ -5,7 +5,8 @@
 //! $list->serialize();
 //! ```
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::{cell::RefCell, collections::HashMap};
 
 use phera_extension_api::{ArrayKey, NativeError, Object, Value, value::float_repr};
 
@@ -56,7 +57,7 @@ impl Writer {
 
     fn write_value(&mut self, value: Value, pending: &mut Vec<Part>) -> Result<(), NativeError> {
         let value = if let Value::Reference(reference) = &value {
-            let identity = Rc::as_ptr(reference);
+            let identity = Shared::as_ptr(reference);
             if let Some(number) = self.references.get(&identity) {
                 self.bytes(format!("R:{number};").as_bytes());
                 return Ok(());
@@ -83,7 +84,7 @@ impl Writer {
                 Self::members(&array, pending);
             }
             Value::Object(object) => {
-                let identity = Rc::as_ptr(&object);
+                let identity = Shared::as_ptr(&object);
                 if let Some(number) = self.objects.get(&identity) {
                     self.bytes(format!("r:{number};").as_bytes());
                     return Ok(());

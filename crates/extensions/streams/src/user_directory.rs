@@ -1,5 +1,6 @@
 //! `readdir(opendir('virtual://folder'))` calls `dir_readdir()` without buffering entries.
 
+use phera_extension_api::value::Shared;
 use std::{cell::Cell, rc::Rc};
 
 use phera_extension_api::{
@@ -11,7 +12,7 @@ use crate::user_file::{invoke, missing};
 use crate::user_wrappers::UserWrapper;
 
 pub(crate) struct UserDirectory {
-    pub object: Rc<Object>,
+    pub object: Shared<Object>,
     pub remote: bool,
     busy: Cell<bool>,
 }

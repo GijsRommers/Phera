@@ -8,7 +8,7 @@
 //! run as an ordinary frame (a generator, a by-reference parameter) never
 //! starts a native loop (see [`Vm::callback_runs_on_the_frame_stack`]).
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::NativeError;
 use phera_value::{Object, Value};
@@ -37,7 +37,7 @@ pub(super) struct DirectLoopEnv<'a> {
 pub(super) struct PhpCallbackTarget {
     pub(super) function: FunctionIndex,
     pub(super) kind: CallKind,
-    pub(super) receiver: Option<Rc<Object>>,
+    pub(super) receiver: Option<Shared<Object>>,
     pub(super) called: Option<ClassIndex>,
 }
 
@@ -195,7 +195,7 @@ pub(super) fn put_captures(
 /// without pushing or popping a temporary `PreparedCall`.
 pub(super) fn enter_closure_callback_direct(
     env: &mut DirectLoopEnv<'_>,
-    closure: &Rc<Object>,
+    closure: &Shared<Object>,
     arguments: &mut [Value],
 ) -> Option<Frame> {
     let native = closure.native.borrow();

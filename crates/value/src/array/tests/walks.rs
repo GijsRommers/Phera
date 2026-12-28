@@ -1,33 +1,33 @@
 //! Loops by reference keep their place while the array changes.
 
 use super::vi;
+use crate::Shared;
 use crate::array::walks::{HANDED_OUT, MARKS, RUNNING};
 use crate::array::{ArrayKey, LiveWalk, PhpArray};
-use std::rc::Rc;
 
 /// One round of the loop: the key it visits.
-fn round(walk: &LiveWalk, array: &mut Rc<PhpArray>) -> Option<ArrayKey> {
-    let array = Rc::make_mut(array);
+fn round(walk: &LiveWalk, array: &mut Shared<PhpArray>) -> Option<ArrayKey> {
+    let array = Shared::make_mut(array);
     let from = walk.position_in(array);
     let position = array.live_from(from)?;
     walk.go_to(position + 1);
     array.entry_at(position).map(|(key, _)| key)
 }
 
-fn int_round(walk: &LiveWalk, array: &mut Rc<PhpArray>) -> Option<i64> {
+fn int_round(walk: &LiveWalk, array: &mut Shared<PhpArray>) -> Option<i64> {
     round(walk, array).map(|key| match key {
         ArrayKey::Int(key) => key,
         other => panic!("not an integer key: {other:?}"),
     })
 }
 
-fn numbers(count: i64) -> Rc<PhpArray> {
-    Rc::new((0..count).map(|n| (ArrayKey::Int(n), vi(n))).collect())
+fn numbers(count: i64) -> Shared<PhpArray> {
+    Shared::new((0..count).map(|n| (ArrayKey::Int(n), vi(n))).collect())
 }
 
 /// Leaves more holes than elements and appends, which closes them.
-fn close_holes(array: &mut Rc<PhpArray>, below: i64) {
-    let array = Rc::make_mut(array);
+fn close_holes(array: &mut Shared<PhpArray>, below: i64) {
+    let array = Shared::make_mut(array);
     for key in 0..below {
         array.remove(&ArrayKey::Int(key));
     }
@@ -35,7 +35,7 @@ fn close_holes(array: &mut Rc<PhpArray>, below: i64) {
     assert_eq!(array.end_position(), array.len(), "the holes are closed");
 }
 
-fn rest(walk: &LiveWalk, array: &mut Rc<PhpArray>) -> Vec<i64> {
+fn rest(walk: &LiveWalk, array: &mut Shared<PhpArray>) -> Vec<i64> {
     std::iter::from_fn(|| int_round(walk, array)).collect()
 }
 
@@ -92,9 +92,9 @@ fn another_array_starts_at_its_internal_pointer() {
     int_round(&walk, &mut array);
     int_round(&walk, &mut array);
     let mut other = numbers(5);
-    Rc::make_mut(&mut other).advance();
-    Rc::make_mut(&mut other).advance();
-    Rc::make_mut(&mut other).advance();
+    Shared::make_mut(&mut other).advance();
+    Shared::make_mut(&mut other).advance();
+    Shared::make_mut(&mut other).advance();
     assert_eq!(rest(&walk, &mut other), [3, 4]);
 }
 
@@ -136,11 +136,11 @@ fn an_array_that_no_loop_is_in_loses_its_mark() {
     let (inner, outer) = (LiveWalk::start(), LiveWalk::start());
     int_round(&outer, &mut array);
     assert_eq!(rest(&inner, &mut array), [0, 1]);
-    inner.leave(Rc::make_mut(&mut array));
+    inner.leave(Shared::make_mut(&mut array));
     assert!(
         array.walked_mark().is_some(),
         "the outer loop is still there"
     );
-    outer.leave(Rc::make_mut(&mut array));
+    outer.leave(Shared::make_mut(&mut array));
     assert!(array.mark == Default::default());
 }

@@ -7,7 +7,7 @@
 //! All slow/heap/array/string/deopt paths live in out-of-line helpers and a
 //! single `materialize_deopt` exit at the end of `run_fast`.
 
-use std::rc::Rc;
+use phera_value::Shared;
 use std::sync::atomic::Ordering;
 
 use phera_bytecode::{Reg, SymbolId, TypeMask};
@@ -806,11 +806,11 @@ fn arr_set_int_helper<const DUE: bool>(
             return false;
         }
         let slot = if let Some(free) = free_heap.pop() {
-            heap[free as usize] = Some(Value::Array(Rc::new(arr)));
+            heap[free as usize] = Some(Value::Array(Shared::new(arr)));
             free
         } else {
             let s = heap.len() as u32;
-            heap.push(Some(Value::Array(Rc::new(arr))));
+            heap.push(Some(Value::Array(Shared::new(arr))));
             s
         };
         t[arr_r] = TAG_HEAP;
@@ -821,8 +821,8 @@ fn arr_set_int_helper<const DUE: bool>(
     if t[arr_r] != TAG_HEAP {
         return false;
     }
-    let set_in = |rc: &mut Rc<PhpArray>, val: Value| -> bool {
-        let arr = Rc::make_mut(rc);
+    let set_in = |rc: &mut Shared<PhpArray>, val: Value| -> bool {
+        let arr = Shared::make_mut(rc);
         if DUE && element_is_kept(arr, key) {
             return false;
         }
@@ -887,17 +887,17 @@ fn arr_2d_set_int_helper<const DUE: bool>(
         }
         let mut outer = PhpArray::new();
         if outer
-            .insert_int_if_not_ref(k1, Value::Array(Rc::new(inner)))
+            .insert_int_if_not_ref(k1, Value::Array(Shared::new(inner)))
             .is_err()
         {
             return false;
         }
         let slot = if let Some(free) = free_heap.pop() {
-            heap[free as usize] = Some(Value::Array(Rc::new(outer)));
+            heap[free as usize] = Some(Value::Array(Shared::new(outer)));
             free
         } else {
             let s = heap.len() as u32;
-            heap.push(Some(Value::Array(Rc::new(outer))));
+            heap.push(Some(Value::Array(Shared::new(outer))));
             s
         };
         t[arr_r] = TAG_HEAP;
@@ -911,11 +911,11 @@ fn arr_2d_set_int_helper<const DUE: bool>(
     let Some(Some(Value::Array(outer_rc))) = heap.get_mut(v[arr_r] as usize) else {
         return false;
     };
-    let outer = Rc::make_mut(outer_rc);
+    let outer = Shared::make_mut(outer_rc);
     if let Some(slot) = outer.get_mut_int(k1) {
         match slot {
             Value::Array(inner_rc) => {
-                let inner = Rc::make_mut(inner_rc);
+                let inner = Shared::make_mut(inner_rc);
                 if DUE && element_is_kept(inner, k2) {
                     return false;
                 }
@@ -939,7 +939,7 @@ fn arr_2d_set_int_helper<const DUE: bool>(
                 if inner.insert_int_if_not_ref(k2, val).is_err() {
                     return false;
                 }
-                *slot = Value::Array(Rc::new(inner));
+                *slot = Value::Array(Shared::new(inner));
                 true
             }
             _ => false,
@@ -950,7 +950,7 @@ fn arr_2d_set_int_helper<const DUE: bool>(
             return false;
         }
         outer
-            .insert_int_if_not_ref(k1, Value::Array(Rc::new(inner)))
+            .insert_int_if_not_ref(k1, Value::Array(Shared::new(inner)))
             .is_ok()
     }
 }
@@ -976,7 +976,7 @@ fn arr_add_assign_int_helper(
     let Some(Some(Value::Array(rc))) = heap.get_mut(v[arr_r] as usize) else {
         return false;
     };
-    let target = Rc::make_mut(rc);
+    let target = Shared::make_mut(rc);
     let Some(slot) = target.get_mut_int(key) else {
         return false;
     };
@@ -1045,7 +1045,7 @@ fn arr_add_from_arr_helper(
     let Some(Some(Value::Array(rc))) = heap.get_mut(v[dst_arr_r] as usize) else {
         return false;
     };
-    let target = Rc::make_mut(rc);
+    let target = Shared::make_mut(rc);
     let Some(slot) = target.get_mut_int(key) else {
         return false;
     };
@@ -1122,7 +1122,7 @@ fn arr_add_from_arr_loop_helper(
             (&mut right[0], &left[src_slot])
         };
         if let (Some(Value::Array(dst_rc)), Some(Value::Array(src_rc))) = (dst_opt, src_opt) {
-            let dst_arr = Rc::make_mut(dst_rc);
+            let dst_arr = Shared::make_mut(dst_rc);
             if let (Some((d_start, d_slots)), Some((s_start, s_slots))) =
                 (dst_arr.list_slots_mut(), src_rc.list_slots())
             {
@@ -1223,7 +1223,7 @@ fn arr_unset_step_loop_helper<const DUE: bool>(
     let mut budget = budget_start.max(1);
 
     if let Some(Some(Value::Array(rc))) = heap.get_mut(v[arr_r] as usize) {
-        let arr = Rc::make_mut(rc);
+        let arr = Shared::make_mut(rc);
         if let Some((start, slots, dead)) = arr.list_slots_mut_with_dead() {
             loop {
                 let off = k.wrapping_sub(start);
@@ -1292,7 +1292,7 @@ fn arr_set_reg_step_loop_helper<const DUE: bool>(
     let mut budget = budget_start.max(1);
 
     if let Some(Some(Value::Array(rc))) = heap.get_mut(v[arr_r] as usize) {
-        let arr = Rc::make_mut(rc);
+        let arr = Shared::make_mut(rc);
         if let Some((start, slots)) = arr.list_slots_mut() {
             loop {
                 let off = k.wrapping_sub(start);
@@ -1449,7 +1449,7 @@ fn arr_push_helper(
         return false;
     };
     match heap.get_mut(v[arr_r] as usize) {
-        Some(Some(Value::Array(rc))) => Rc::make_mut(rc).push(val).is_ok(),
+        Some(Some(Value::Array(rc))) => Shared::make_mut(rc).push(val).is_ok(),
         _ => false,
     }
 }
@@ -1489,7 +1489,7 @@ fn arr_push_from_arr_helper(
             return false;
         }
         let cloned = crate::fast::duplicate(val);
-        return Rc::make_mut(dst_rc).push(cloned).is_ok();
+        return Shared::make_mut(dst_rc).push(cloned).is_ok();
     }
     let cloned = match heap.get(src_slot) {
         Some(Some(Value::Array(src_rc))) => match array_get_int_fast(src_rc, key) {
@@ -1501,7 +1501,7 @@ fn arr_push_from_arr_helper(
     let Some(Some(Value::Array(dst_rc))) = heap.get_mut(dst_slot) else {
         return false;
     };
-    Rc::make_mut(dst_rc).push(cloned).is_ok()
+    Shared::make_mut(dst_rc).push(cloned).is_ok()
 }
 
 #[inline(never)]
@@ -1518,7 +1518,7 @@ fn arr_unset_int_helper<const DUE: bool>(
     let key = v[idx_r] as i64;
     match heap.get_mut(v[arr_r] as usize) {
         Some(Some(Value::Array(rc))) => {
-            let array = Rc::make_mut(rc);
+            let array = Shared::make_mut(rc);
             if DUE && element_is_kept(array, key) {
                 return false;
             }
@@ -1529,7 +1529,7 @@ fn arr_unset_int_helper<const DUE: bool>(
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 match &mut *guard {
                     Value::Array(rc) => {
-                        let array = Rc::make_mut(rc);
+                        let array = Shared::make_mut(rc);
                         if DUE && element_is_kept(array, key) {
                             return false;
                         }
@@ -1905,7 +1905,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         cur_entered = Entered::owning_this(CallKind::Method);
         match registers.slot_at(entry_vm_base - 1).as_deref() {
             Some(Some(Value::Object(this))) => {
-                fast_stack.alloc_heap(Value::Object(Rc::clone(this)))
+                fast_stack.alloc_heap(Value::Object(Shared::clone(this)))
             }
             _ => u32::MAX,
         }
@@ -4568,7 +4568,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     let Some(Some(Value::Object(this))) = heap.get(cur_this_slot as usize) else {
                         break 'frame_loop;
                     };
-                    let cloned = Value::Object(Rc::clone(this));
+                    let cloned = Value::Object(Shared::clone(this));
                     if !write_heap(
                         t,
                         v,
@@ -5530,7 +5530,7 @@ fn callees_of<const DUE: bool>(
     table: &[FastEntry],
     waiting: &[FastFrame],
     running: Running,
-) -> Vec<Option<Rc<Object>>> {
+) -> Vec<Option<Shared<Object>>> {
     let mut kept = std::mem::take(&mut fast_stack.closures).into_iter();
     let entered = waiting.iter().skip(1).map(|frame| frame.entered);
     let mut callees = Vec::with_capacity(waiting.len());
@@ -5555,7 +5555,7 @@ fn call_of(table: &[FastEntry], caller: &FastFrame) -> FastOp {
 }
 
 /// The start of the interpreter's window of a closure: `[ closure, $this |`.
-fn put_closure(registers: &mut Registers, start: usize, closure: Option<Rc<Object>>) {
+fn put_closure(registers: &mut Registers, start: usize, closure: Option<Shared<Object>>) {
     debug_assert!(closure.is_some(), "the caller of a closure still has it");
     let Some(closure) = closure else { return };
     if let Some(this) = dynamic_calls::closure_this(&closure) {
@@ -5606,10 +5606,10 @@ fn materialize_deopt<const DUE: bool>(
     let put_copy = |registers: &mut Registers,
                     caller: &FastFrame,
                     base: usize,
-                    callee: &Option<Rc<Object>>| {
+                    callee: &Option<Shared<Object>>| {
         let call = call_of(fast_table, caller);
         if let (Op::CallDynamic, 1.., Some(callee)) = (call.op, call.c, callee) {
-            registers.put_fast(base + call.c as usize, Value::Object(Rc::clone(callee)));
+            registers.put_fast(base + call.c as usize, Value::Object(Shared::clone(callee)));
         }
     };
 
@@ -5625,14 +5625,14 @@ fn materialize_deopt<const DUE: bool>(
                 && !f.entered.owns_this()
                 && let Some(Some(Value::Object(obj))) = fast_stack.heap.get(f.this_slot as usize)
             {
-                saved_this[k] = Some(Value::Object(Rc::clone(obj)));
+                saved_this[k] = Some(Value::Object(Shared::clone(obj)));
             }
         }
         if cur_this_slot != u32::MAX
             && cur_this_borrowed
             && let Some(Some(Value::Object(obj))) = fast_stack.heap.get(cur_this_slot as usize)
         {
-            cur_this_val = Some(Value::Object(Rc::clone(obj)));
+            cur_this_val = Some(Value::Object(Shared::clone(obj)));
         }
         for k in 1..saved.len() {
             let f = saved[k];

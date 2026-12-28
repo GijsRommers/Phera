@@ -1,6 +1,6 @@
 //! `array_filter` and `array_reduce`.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::value::{cast_to_bool, to_bool};
 use phera_extension_api::{
@@ -35,7 +35,7 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
 
 /// The truthy entries of an array whose values say so by themselves:
 /// `None` when one is an object, a reference or NAN, which warns.
-fn filter_plain(array: &Rc<PhpArray>) -> Option<Value> {
+fn filter_plain(array: &Shared<PhpArray>) -> Option<Value> {
     if array.is_empty() {
         return Some(Value::empty_array());
     }

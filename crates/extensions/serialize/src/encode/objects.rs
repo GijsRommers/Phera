@@ -1,6 +1,6 @@
 //! `serialize($object)` uses `__serialize()`, or the `Serializable` interface or `__sleep()`.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::serialization::{INCOMPLETE_CLASS, INCOMPLETE_CLASS_NAME};
 use phera_extension_api::{ArrayKey, Context, NativeError, Object, PhpArray, Value};
@@ -13,8 +13,8 @@ impl Encoder {
     pub(super) async fn object(
         &mut self,
         context: &mut dyn Context,
-        object: &Rc<Object>,
-    ) -> Result<Option<Option<Rc<PhpArray>>>, NativeError> {
+        object: &Shared<Object>,
+    ) -> Result<Option<Option<Shared<PhpArray>>>, NativeError> {
         let name = object.class.name();
         if context.serialization_forbidden(object) {
             return Err(NativeError::throw(
@@ -66,7 +66,7 @@ impl Encoder {
                     .output
                     .custom_object(name.as_bytes(), payload.as_bytes()),
                 Value::Null => {
-                    let identity = Identity::Object(Rc::as_ptr(object) as usize);
+                    let identity = Identity::Object(Shared::as_ptr(object) as usize);
                     if let Some((slot, _)) = self.slots.identities.get_mut(&identity) {
                         *slot = 0;
                     }
@@ -102,18 +102,18 @@ impl Encoder {
     pub(super) async fn write_object_properties(
         &mut self,
         context: &mut dyn Context,
-        object: &Rc<Object>,
-        properties: Rc<PhpArray>,
-        names: Option<Rc<PhpArray>>,
+        object: &Shared<Object>,
+        properties: Shared<PhpArray>,
+        names: Option<Shared<PhpArray>>,
     ) -> Result<(), NativeError> {
         let name = object.class.name();
         let mut entries = if let Some(names) = names {
-            Rc::new(sleep_properties(context, object, &properties, &names).await?)
+            Shared::new(sleep_properties(context, object, &properties, &names).await?)
         } else {
             properties
         };
         let original = if name == INCOMPLETE_CLASS {
-            Rc::make_mut(&mut entries).remove(&ArrayKey::str(INCOMPLETE_CLASS_NAME))
+            Shared::make_mut(&mut entries).remove(&ArrayKey::str(INCOMPLETE_CLASS_NAME))
         } else {
             None
         };
@@ -129,7 +129,7 @@ impl Encoder {
 
 async fn sleep_properties(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     properties: &PhpArray,
     names: &PhpArray,
 ) -> Result<PhpArray, NativeError> {

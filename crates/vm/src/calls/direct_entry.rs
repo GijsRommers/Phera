@@ -28,8 +28,8 @@
 //! however many arguments are left.
 
 use phera_bytecode::{CallbackArguments, Instruction, Reg, TypeMask};
+use phera_value::Shared;
 use phera_value::{Object, Value};
-use std::rc::Rc;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
@@ -681,7 +681,7 @@ impl Machine<'_> {
         &self,
         function: FunctionIndex,
         facts: &FunctionFacts,
-        this: &Rc<Object>,
+        this: &Shared<Object>,
         arguments: &[Option<Value>],
     ) -> Option<Value> {
         let (handler, mask) = self.parent_reader(function)?;

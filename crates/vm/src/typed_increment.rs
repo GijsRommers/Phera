@@ -6,8 +6,9 @@ use crate::{
 };
 use phera_bytecode::{IncDec, Reg, TypeMask};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, Object, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 #[derive(Clone, Copy)]
 pub(crate) enum IntegerLimit {
@@ -60,11 +61,11 @@ impl Vm {
     #[cold]
     pub(crate) fn check_increment_reference(
         &self,
-        cell: &Rc<RefCell<Value>>,
+        cell: &Shared<RefCell<Value>>,
         limit: IntegerLimit,
     ) -> Result<(), NativeError> {
         let references = self.property_references.borrow();
-        if let Some(properties) = references.constraints.get(&(Rc::as_ptr(cell) as usize))
+        if let Some(properties) = references.constraints.get(&(Shared::as_ptr(cell) as usize))
             && let Some(property) = properties.values().find(|property| rejects_float(property))
         {
             return Err(limit.error(property, true));

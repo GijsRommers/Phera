@@ -7,10 +7,10 @@
 
 pub mod frameless;
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ArrayKey, Context, Extension, NativeError, Object, PhpArray, Registry, Value,
 };
-use std::rc::Rc;
 
 mod arrays;
 mod catalog;
@@ -54,9 +54,9 @@ impl Extension for Spl {
     }
 }
 
-type This<'a> = Option<&'a Rc<Object>>;
+type This<'a> = Option<&'a Shared<Object>>;
 
-fn receiver(this: This<'_>) -> Result<&Rc<Object>, NativeError> {
+fn receiver(this: This<'_>) -> Result<&Shared<Object>, NativeError> {
     this.ok_or_else(|| NativeError::error("Missing SPL method receiver"))
 }
 
@@ -70,7 +70,7 @@ fn make<T: 'static>(
     context: &mut dyn Context,
     class: &str,
     state: T,
-) -> Result<Rc<Object>, NativeError> {
+) -> Result<Shared<Object>, NativeError> {
     let Value::Object(object) = context.create_object(class, PhpArray::new())? else {
         return Err(NativeError::error(
             "SPL class factory did not return an object",

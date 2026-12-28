@@ -1,6 +1,7 @@
 //! `ReflectionProperty(Foo::class, 'id')->skipLazyInitialization($ghost)`
 //! restores the default for that property only.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::NativeResult;
@@ -17,7 +18,7 @@ use super::{exception, properties::property_at};
 impl Vm {
     pub(super) fn reflection_after_initialization(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         read: LazyReflectionRead,
     ) -> NativeResult {
         let object = resolved_lazy_instance(object);
@@ -33,7 +34,7 @@ impl Vm {
 
     pub(super) fn reflection_instance_has_property(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: String,
     ) -> NativeResult {
         let object = resolved_lazy_instance(object);
@@ -50,7 +51,7 @@ impl Vm {
 
     pub(super) fn reflection_lazy_object(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         query: LazyClassQuery,
     ) -> NativeResult {
         match query {
@@ -83,7 +84,7 @@ impl Vm {
     pub(super) async fn reflection_write_lazy_property(
         &mut self,
         member: Rc<MemberInfo>,
-        object: Rc<Object>,
+        object: Shared<Object>,
         mut value: Value,
     ) -> NativeResult {
         if !member.dynamic && Self::has_string_conversion(&value) {
@@ -132,7 +133,7 @@ impl Vm {
     pub(super) fn reflection_lazy_property(
         &mut self,
         member: &MemberInfo,
-        object: Rc<Object>,
+        object: Shared<Object>,
         operation: LazyPropertyOperation,
     ) -> NativeResult {
         let object = resolved_lazy_instance(object);

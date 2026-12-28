@@ -6,7 +6,7 @@
 //! }
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value, args};
 
@@ -16,7 +16,7 @@ use crate::state::{Reader, State, data};
 
 pub fn read(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(step(context, this, None, true))
@@ -24,7 +24,7 @@ pub fn read(
 
 pub fn next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -35,7 +35,7 @@ pub fn next(
 
 async fn step(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     name: Option<&str>,
     first_child: bool,
 ) -> NativeResult {

@@ -6,7 +6,7 @@
 //! var_dump($a);   // storage is displayed as a private member
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, NativeError, NativePropertyAccess, NativePropertyMutation,
@@ -70,7 +70,7 @@ pub(super) fn as_value(storage: &Storage) -> Option<Value> {
     }
 }
 
-pub(super) fn clone_state(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+pub(super) fn clone_state(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     let mut state = state::read(original, Clone::clone)?;
     state.position = state::Position::Initial;
     state.sorting = false;

@@ -1,5 +1,6 @@
 //! `ReflectionExtension('Reflection')` reports the classes registered to PHP's Reflection module.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::ExtensionInfo;
@@ -63,7 +64,7 @@ pub(crate) fn register(registry: &mut Registry) {
 }
 
 fn extension(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
 ) -> Result<Rc<ExtensionInfo>, phera_extension_api::NativeError> {
     load(this)
 }
@@ -83,7 +84,11 @@ pub(crate) fn create(context: &mut dyn Context, name: &str) -> NativeResult {
     allocate(context, "ReflectionExtension", Some(name), info)
 }
 
-fn construct(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn construct(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    args: &[Value],
+) -> NativeResult {
     let name = args::string(args, 0)
         .map(|name| name.to_string_lossy())
         .unwrap_or_default();
@@ -93,7 +98,7 @@ fn construct(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value
 
 fn classes(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -108,7 +113,11 @@ fn classes(
     })
 }
 
-fn functions(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn functions(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let extension = extension(this)?;
     let mut result = PhpArray::new();
     for name in &extension.functions {

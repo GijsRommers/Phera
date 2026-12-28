@@ -1,3 +1,4 @@
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
@@ -53,7 +54,7 @@ fn values_equal(left: &Value, right: &Value) -> bool {
     }
 }
 
-fn assert_direct_matches_general(registry: &Registry, object: &Rc<Object>, methods: &[&str]) {
+fn assert_direct_matches_general(registry: &Registry, object: &Shared<Object>, methods: &[&str]) {
     let mut context = TestContext::default();
     for method in methods {
         let entry = find_method(registry, object.class.name(), method);
@@ -511,7 +512,7 @@ fn keep_closure_skips_fresh_objects_and_clears_on_rebind() {
     crate::function::keep_closure(&rf, &FunctionTarget::Named("strlen".into()));
     assert!(!rf.has(&retained_key));
 
-    crate::function::keep_closure(&rf, &FunctionTarget::Closure(Rc::downgrade(&closure)));
+    crate::function::keep_closure(&rf, &FunctionTarget::Closure(Shared::downgrade(&closure)));
     assert!(rf.has(&retained_key));
 
     let fn_info = sample_function_info("strlen", None, false, Vec::new());
@@ -577,7 +578,7 @@ impl ReflectionContext for RecordingContext {
         unreachable!()
     }
 
-    fn reflect_generator(&mut self, _: &Rc<Object>, _: GeneratorQuery) -> NativeResult {
+    fn reflect_generator(&mut self, _: &Shared<Object>, _: GeneratorQuery) -> NativeResult {
         unreachable!()
     }
 
@@ -600,13 +601,13 @@ impl ReflectionContext for RecordingContext {
     fn reflect_invoke(
         &mut self,
         _: FunctionTarget,
-        _: Option<Rc<Object>>,
+        _: Option<Shared<Object>>,
         _: PhpArray,
     ) -> LocalFuture<'_, NativeResult> {
         unreachable!()
     }
 
-    fn reflect_closure(&mut self, _: FunctionTarget, _: Option<Rc<Object>>) -> NativeResult {
+    fn reflect_closure(&mut self, _: FunctionTarget, _: Option<Shared<Object>>) -> NativeResult {
         unreachable!()
     }
 
@@ -626,7 +627,12 @@ impl ReflectionContext for RecordingContext {
         unreachable!()
     }
 
-    fn reflect_dynamic_property_write(&mut self, _: Rc<Object>, _: &str, _: Value) -> NativeResult {
+    fn reflect_dynamic_property_write(
+        &mut self,
+        _: Shared<Object>,
+        _: &str,
+        _: Value,
+    ) -> NativeResult {
         unreachable!()
     }
 
@@ -651,13 +657,13 @@ impl ReflectionContext for RecordingContext {
 
     fn reflect_after_initialization(
         &mut self,
-        _: Rc<Object>,
+        _: Shared<Object>,
         _: LazyReflectionRead,
     ) -> NativeResult {
         unreachable!()
     }
 
-    fn reflect_instance_has_property(&mut self, _: Rc<Object>, _: String) -> NativeResult {
+    fn reflect_instance_has_property(&mut self, _: Shared<Object>, _: String) -> NativeResult {
         unreachable!()
     }
 
@@ -685,14 +691,14 @@ impl ReflectionContext for RecordingContext {
         unreachable!()
     }
 
-    fn reflect_lazy_object(&mut self, _: Rc<Object>, _: lazy::LazyClassQuery) -> NativeResult {
+    fn reflect_lazy_object(&mut self, _: Shared<Object>, _: lazy::LazyClassQuery) -> NativeResult {
         unreachable!()
     }
 
     fn reflect_lazy_property(
         &mut self,
         _: &MemberInfo,
-        _: Rc<Object>,
+        _: Shared<Object>,
         _: lazy::LazyPropertyOperation,
     ) -> NativeResult {
         unreachable!()
@@ -701,7 +707,7 @@ impl ReflectionContext for RecordingContext {
     fn reflect_write_lazy_property(
         &mut self,
         _: Rc<MemberInfo>,
-        _: Rc<Object>,
+        _: Shared<Object>,
         _: Value,
     ) -> LocalFuture<'_, NativeResult> {
         unreachable!()
@@ -739,7 +745,7 @@ impl ReflectionContext for RecordingContext {
     fn reflect_property_read(
         &mut self,
         _: &MemberInfo,
-        _: Option<Rc<Object>>,
+        _: Option<Shared<Object>>,
         _: PropertyRead,
     ) -> NativeResult {
         unreachable!()
@@ -748,7 +754,7 @@ impl ReflectionContext for RecordingContext {
     fn reflect_property_write(
         &mut self,
         _: &MemberInfo,
-        _: Option<Rc<Object>>,
+        _: Option<Shared<Object>>,
         _: Value,
         _: PropertyWrite,
     ) -> NativeResult {

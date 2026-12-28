@@ -15,6 +15,7 @@ mod serialization;
 mod sorting;
 mod state;
 
+use phera_extension_api::value::Shared;
 pub(crate) use registration::register;
 pub(crate) use serialization::{legacy_check_mutable, legacy_set_storage, legacy_uses_properties};
 
@@ -25,13 +26,13 @@ const RECURSIVE: &str = "RecursiveArrayIterator";
 /// Creates the ArrayIterator used as AppendIterator's live list of sources.
 pub(crate) fn empty_iterator(
     context: &mut dyn phera_extension_api::Context,
-) -> Result<std::rc::Rc<phera_extension_api::Object>, phera_extension_api::NativeError> {
+) -> Result<Shared<phera_extension_api::Object>, phera_extension_api::NativeError> {
     crate::make(context, ITERATOR, state::State::default())
 }
 
 pub(crate) fn backing(
     object: &phera_extension_api::Object,
-) -> Result<std::rc::Rc<phera_extension_api::PhpArray>, phera_extension_api::NativeError> {
+) -> Result<Shared<phera_extension_api::PhpArray>, phera_extension_api::NativeError> {
     state::Target::of(object)?.copy()
 }
 

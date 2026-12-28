@@ -13,6 +13,7 @@
 //! exception, a backtrace and a suspended fiber find an ordinary call.
 
 use phera_bytecode::{IterId, Reg, Target};
+use phera_value::Shared;
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -183,7 +184,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         callee: FunctionIndex,
-        object: std::rc::Rc<phera_value::Object>,
+        object: Shared<phera_value::Object>,
         result: Reg,
     ) -> Step {
         let registers = self.code.facts(callee).registers as usize;

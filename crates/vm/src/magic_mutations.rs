@@ -3,8 +3,8 @@
 
 use phera_bytecode::{Reg, Step};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{Object, Value};
-use std::rc::Rc;
 
 use crate::access_mode::{Binding, Mutation};
 use crate::classes::property_hooks::{HookRead, HookWrite};
@@ -24,7 +24,7 @@ pub(crate) enum PropertyMutation {
 }
 
 enum OverloadedMutation {
-    Lazy(Rc<Object>),
+    Lazy(Shared<Object>),
     Ordinary(Reg, Box<InlineStack<PathKey>>),
     Unresolved,
     Handled,
@@ -37,21 +37,21 @@ enum OverloadedMutation {
 pub(crate) enum MutationHook {
     Getter {
         function: FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: String,
         last: bool,
         indirect: bool,
     },
     Setter {
         function: FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: Value,
         local: Option<AssignmentLocal>,
     },
 }
 
 pub(crate) enum MutationStep {
-    Lazy(Rc<Object>),
+    Lazy(Shared<Object>),
     Complete(Option<Value>),
     Hook(MutationHook),
 }
@@ -146,7 +146,7 @@ impl Vm {
                     path.next -= 1;
                     return Ok(OverloadedMutation::Lazy(effective));
                 }
-                if !Rc::ptr_eq(object, &effective) {
+                if !Shared::ptr_eq(object, &effective) {
                     current = Value::Object(effective);
                     path.detached = Some(current.clone());
                     path.resolved = InlineStack::new();

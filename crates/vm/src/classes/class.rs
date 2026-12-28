@@ -1,5 +1,6 @@
 //! Linked metadata shares inherited methods and defaults while each object owns its properties.
 
+use phera_value::Shared;
 use std::{any::Any, rc::Rc};
 
 use foldhash::{HashMap, HashSet};
@@ -30,7 +31,7 @@ pub(crate) struct Class {
     pub(crate) parent: Option<Rc<Class>>,
     pub(crate) interfaces: Vec<Rc<Class>>,
     /// Ordered direct trait names shared with PHP callers through array COW.
-    pub(crate) trait_names: Rc<phera_value::PhpArray>,
+    pub(crate) trait_names: Shared<phera_value::PhpArray>,
     pub(crate) traits: Box<[Rc<Class>]>,
     pub(crate) enum_info: Option<super::enums::EnumInfo>,
     pub(crate) kind: ClassKind,
@@ -157,7 +158,7 @@ pub(crate) enum MethodBody {
 /// Receiver, lexical scope and called class differ under inheritance and static dispatch.
 #[derive(Clone)]
 pub(crate) struct MethodContext {
-    pub(crate) receiver: Option<Rc<Object>>,
+    pub(crate) receiver: Option<Shared<Object>>,
     pub(crate) scope: Rc<Class>,
     pub(crate) called: Rc<Class>,
     /// A constructor's return value is discarded in favor of its allocated receiver.

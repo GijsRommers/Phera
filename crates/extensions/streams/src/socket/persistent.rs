@@ -1,10 +1,10 @@
 //! A worker can reuse an idle `pfsockopen()` connection on its next request.
 
+use phera_extension_api::value::{Shared, WeakValue};
 use std::{
     cell::RefCell,
     io,
     path::PathBuf,
-    rc::{Rc, Weak},
     sync::{Arc, Mutex, Weak as SharedWeak, atomic::Ordering},
     time::Duration,
 };
@@ -131,7 +131,7 @@ impl Dial {
 }
 
 #[derive(Default)]
-pub(super) struct Resources(Vec<(Arc<Dial>, Weak<Resource>)>);
+pub(super) struct Resources(Vec<(Arc<Dial>, WeakValue<Resource>)>);
 
 pub(super) fn fork_resources(
     state: &dyn std::any::Any,
@@ -142,7 +142,7 @@ pub(super) fn fork_resources(
         if let Some(resource) = resource.upgrade().filter(|r| !r.is_closed())
             && let Value::Resource(resource) = fork.value(&Value::Resource(resource))
         {
-            copy.0.push((dial.clone(), Rc::downgrade(&resource)));
+            copy.0.push((dial.clone(), Shared::downgrade(&resource)));
         }
     }
     Some(Box::new(copy))
@@ -164,7 +164,7 @@ pub(super) fn remember(context: &mut dyn Context, dial: Arc<Dial>, value: &Value
             .state()
             .get_or_default::<Resources>()
             .0
-            .push((dial, Rc::downgrade(resource)));
+            .push((dial, Shared::downgrade(resource)));
     }
 }
 

@@ -18,6 +18,7 @@
 //! compiled code below the loop (`crate::aot2::calls`) does not have to hand
 //! over its frames.
 
+use phera_value::Shared;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -27,7 +28,6 @@ use phera_extension_api::{
     FunctionEntry, NativeError, NativeFn, NativeMethod, Param, ParamType, SyncBody,
 };
 use phera_value::{Object, Value};
-use std::rc::Rc;
 
 use crate::access_mode::Missing;
 use crate::calls::call_state::CallTarget;
@@ -193,7 +193,7 @@ impl Vm {
     /// a look: a magic method, a hook, a lazy object, no value.
     fn stored_property(
         &mut self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         step: Step,
     ) -> Result<Option<Value>, NativeError> {
         let Some(property) = self.plain_step(object.clone(), step, ANSWERING)? else {

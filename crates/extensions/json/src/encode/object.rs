@@ -1,7 +1,7 @@
 //! JSON object views. `json_encode($obj)` writes public properties unless
 //! the object provides `JsonSerializable::jsonSerialize()`.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, NativeError, Object, PhpArray, PropertyPurpose, Value,
@@ -14,7 +14,7 @@ impl Encoder {
     pub(super) async fn object(
         &mut self,
         context: &mut dyn Context,
-        object: Rc<Object>,
+        object: Shared<Object>,
         level: usize,
     ) -> Result<Option<EncodingView>, NativeError> {
         if object.class.is_instance_of("JsonSerializable") {
@@ -26,7 +26,8 @@ impl Encoder {
             let value = context
                 .call_protocol_method(object.clone(), "jsonSerialize", Vec::new())
                 .await?;
-            if !matches!(&*value.deref(), Value::Object(result) if Rc::ptr_eq(&object, result)) {
+            if !matches!(&*value.deref(), Value::Object(result) if Shared::ptr_eq(&object, result))
+            {
                 self.work.push_serialized(guard, value, level);
                 return Ok(None);
             }
@@ -38,7 +39,7 @@ impl Encoder {
             }
             return Ok(None);
         }
-        let identity = Rc::as_ptr(&object) as usize;
+        let identity = Shared::as_ptr(&object) as usize;
         if self.work.contains(identity) {
             self.failure(Error::Recursion);
             return Ok(None);
@@ -60,7 +61,7 @@ impl Encoder {
                 }
             }
         } else {
-            Rc::new(context.object_properties(&object, PropertyPurpose::Json)?)
+            Shared::new(context.object_properties(&object, PropertyPurpose::Json)?)
         };
         self.object_entries(object, level, properties);
         Ok(None)
@@ -68,9 +69,9 @@ impl Encoder {
 
     pub(super) fn object_entries(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         level: usize,
-        properties: Rc<PhpArray>,
+        properties: Shared<PhpArray>,
     ) {
         self.container(Owner::Object(object, properties), true, level);
     }

@@ -14,10 +14,10 @@
 //! ```
 //!
 //! PHP runs the destructor at the moment the reference count reaches zero,
-//! before the next statement. In Phera the count is an `Rc`, and Rust frees
+//! before the next statement. In Phera `Shared` owns the count, and Rust frees
 //! the object in `Drop`. A `Drop` cannot run PHP code: it has no interpreter,
 //! cannot wait for an asynchronous native call, and by the time it runs the
-//! `Rc` is gone, so the object can no longer be passed as `$this`.
+//! `Shared` is gone, so the object can no longer be passed as `$this`.
 //!
 //! So the drop hands the object over instead of freeing it:
 //!
@@ -26,7 +26,7 @@
 //!    pays one comparison when it is freed, and nothing while it lives.
 //! 2. When a `Due` object is dropped, its `Drop` moves the object's contents
 //!    (class, properties, native state, and its hold on its id) into a new
-//!    `Rc<Object>` marked `Done`, and pushes that onto the request's
+//!    `Shared<Object>` marked `Done`, and pushes that onto the request's
 //!    [`DoomedObjects`] queue. The id is still taken, so `spl_object_id`
 //!    and `var_dump` see the same object.
 //! 3. The interpreter looks at the queue after each instruction that can
@@ -44,6 +44,7 @@
 //! closed: objects freed after that are freed without their destructor, as
 //! PHP frees what is left after it has run the destructors.
 
+use crate::Shared;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::pin::Pin;
@@ -71,7 +72,7 @@ pub enum Destruction {
 /// A PHP callback due after releasing the last owner of a value.
 #[derive(Debug)]
 pub enum Doomed {
-    Object(Rc<Object>),
+    Object(Shared<Object>),
     Resource(Box<ReleasedResource>),
     /// The script goes on when this is done.
     Wait(Wait),
@@ -317,7 +318,7 @@ impl Object {
         hold.incarnated = true;
         let pool = hold.pool.clone();
         let origin = self.address();
-        let doomed = Rc::new(Object {
+        let doomed = Shared::new(Object {
             id: self.id,
             class: self.class.clone(),
             properties: RefCell::new(self.properties.take()),
@@ -333,7 +334,7 @@ impl Object {
             if index >= incarnations.len() {
                 incarnations.resize_with(index + 1, || None);
             }
-            incarnations[index] = Some((origin, Rc::downgrade(&doomed)));
+            incarnations[index] = Some((origin, Shared::downgrade(&doomed)));
         }
         pool.doomed.push(Doomed::Object(doomed));
     }
@@ -361,7 +362,7 @@ impl ObjectIds {
     }
 
     /// Sorts objects with a destructor by when they were made.
-    pub fn sort_by_age(&self, objects: &mut [Rc<Object>]) {
+    pub fn sort_by_age(&self, objects: &mut [Shared<Object>]) {
         let made = self.doomed.made.borrow();
         objects.sort_by_key(|object| made.get(object.id as usize).copied());
     }
@@ -457,7 +458,7 @@ impl Doomed {
         matches!(self, Self::Object(_))
     }
 
-    pub(crate) fn object(&self) -> &Rc<Object> {
+    pub(crate) fn object(&self) -> &Shared<Object> {
         let Self::Object(object) = self else {
             panic!("expected an object")
         };
@@ -487,10 +488,10 @@ mod tests {
         }
     }
 
-    fn guard(ids: &Rc<ObjectIds>) -> Rc<Object> {
+    fn guard(ids: &Rc<ObjectIds>) -> crate::Shared<Object> {
         let object = Object::allocate(ids, Rc::new(Guard));
         object.expect_destructor();
-        Rc::new(object)
+        crate::Shared::new(object)
     }
 
     #[test]

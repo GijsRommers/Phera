@@ -8,6 +8,7 @@
 mod cursor;
 mod registration;
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use icu_properties::{CodePointMapData, props::Script};
@@ -130,7 +131,7 @@ enum Op {
 
 fn invoke(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     op: Op,
 ) -> NativeResult {
@@ -317,7 +318,11 @@ fn missing() -> NativeError {
     NativeError::error("Found unconstructed IntlBreakIterator")
 }
 
-fn parts(context: &mut dyn Context, object: Option<&Rc<Object>>, values: &[Value]) -> NativeResult {
+fn parts(
+    context: &mut dyn Context,
+    object: Option<&Shared<Object>>,
+    values: &[Value],
+) -> NativeResult {
     let object = object.ok_or_else(missing)?;
     let mode = std::str::from_utf8(args::bytes(values, 0))
         .ok()

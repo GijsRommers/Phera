@@ -1,7 +1,7 @@
 //! `session_set_save_handler($handler, true)` installs an object for this request.
 
 use phera_extension_api::Flag;
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ConstantValue, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Object, Param,
@@ -85,7 +85,7 @@ fn register_shutdown(context: &mut dyn Context, _: Vec<Value>) -> LocalFuture<'_
     )
 }
 
-pub fn handler(context: &mut dyn Context) -> Option<Rc<Object>> {
+pub fn handler(context: &mut dyn Context) -> Option<Shared<Object>> {
     if settings::text(context, "save_handler").as_bytes() == b"user" {
         state(context).user.clone()
     } else {
@@ -95,7 +95,7 @@ pub fn handler(context: &mut dyn Context) -> Option<Rc<Object>> {
 
 pub async fn call(
     context: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     method: &str,
     args: Vec<Value>,
     function: &str,
@@ -115,7 +115,7 @@ pub async fn call(
 
 pub async fn boolean(
     context: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
     method: &str,
     args: Vec<Value>,
     function: &str,

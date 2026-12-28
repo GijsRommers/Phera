@@ -622,8 +622,8 @@ fn check_count(name: &str, params: &[Param], given: usize) -> Result<(), NativeE
 /// a required parameter reads as `args::int(arguments, 0).unwrap_or_default()`
 /// and an optional one as `args::int(arguments, 1).unwrap_or(10)`.
 pub mod args {
+    use phera_value::Shared;
     use std::cell::RefCell;
-    use std::rc::Rc;
 
     use phera_value::{Object, PhpArray, StrRef, Value};
 
@@ -682,14 +682,14 @@ pub mod args {
             .unwrap_or(&[])
     }
 
-    pub fn array(arguments: &[impl Slot], index: usize) -> Option<&Rc<PhpArray>> {
+    pub fn array(arguments: &[impl Slot], index: usize) -> Option<&Shared<PhpArray>> {
         match arguments.get(index)?.argument() {
             Value::Array(value) => Some(value),
             _ => None,
         }
     }
 
-    pub fn object(arguments: &[impl Slot], index: usize) -> Option<&Rc<Object>> {
+    pub fn object(arguments: &[impl Slot], index: usize) -> Option<&Shared<Object>> {
         match arguments.get(index)?.argument() {
             Value::Object(value) => Some(value),
             _ => None,
@@ -697,7 +697,7 @@ pub mod args {
     }
 
     /// The caller's variable behind a by-reference parameter.
-    pub fn reference(arguments: &[impl Slot], index: usize) -> Option<&Rc<RefCell<Value>>> {
+    pub fn reference(arguments: &[impl Slot], index: usize) -> Option<&Shared<RefCell<Value>>> {
         match arguments.get(index)?.argument() {
             Value::Reference(value) => Some(value),
             _ => None,
@@ -822,13 +822,12 @@ mod tests {
     #[test]
     fn by_reference_parameters_are_checked_inside_the_reference() {
         use std::cell::RefCell;
-        use std::rc::Rc;
 
         const PARAMS: &[Param] = &[
             Param::new("array", ParamType::Array).by_ref(),
             Param::new("count", ParamType::Mixed).by_ref().optional(),
         ];
-        let variable = Rc::new(RefCell::new(Value::Null));
+        let variable = phera_value::Shared::new(RefCell::new(Value::Null));
         let mut arguments = [Value::Reference(variable.clone())];
         assert_eq!(
             prepare(PARAMS, &mut arguments).unwrap_err(),
@@ -836,7 +835,7 @@ mod tests {
         );
 
         *variable.borrow_mut() = Value::from(phera_value::PhpArray::new());
-        let untouched = Rc::new(RefCell::new(Value::from("anything")));
+        let untouched = phera_value::Shared::new(RefCell::new(Value::from("anything")));
         let mut arguments = [
             Value::Reference(variable),
             Value::Reference(untouched.clone()),
@@ -849,10 +848,11 @@ mod tests {
     #[test]
     fn a_reference_passed_by_value_is_replaced_by_its_value() {
         use std::cell::RefCell;
-        use std::rc::Rc;
 
         const PARAMS: &[Param] = &[Param::new("value", ParamType::Mixed)];
-        let mut arguments = [Value::Reference(Rc::new(RefCell::new(Value::Int(7))))];
+        let mut arguments = [Value::Reference(phera_value::Shared::new(RefCell::new(
+            Value::Int(7),
+        )))];
         assert_eq!(prepare(PARAMS, &mut arguments), Ok(()));
         assert_eq!(arguments[0], Value::Int(7));
     }

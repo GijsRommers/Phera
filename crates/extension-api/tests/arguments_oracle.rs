@@ -5,6 +5,7 @@
 //! `prepare_arguments` with a matching signature, over a matrix of values,
 //! with and without `strict_types`.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::testing::{TestContext, call, oracle};
@@ -30,7 +31,7 @@ fn list(items: Vec<Value>) -> Value {
     for item in items {
         array.push(item).expect("push");
     }
-    Value::Array(Rc::new(array))
+    Value::Array(Shared::new(array))
 }
 
 /// PHP source and the equal Rust value.
@@ -107,9 +108,9 @@ fn values() -> Vec<(String, Value)> {
     let mut map = PhpArray::new();
     map.insert(ArrayKey::str("a"), Value::from("1"));
     map.insert(ArrayKey::int(7), Value::from("x"));
-    add(Value::Array(Rc::new(map)));
+    add(Value::Array(Shared::new(map)));
 
-    let object = Value::Object(Rc::new(phera_extension_api::value::Object::new(
+    let object = Value::Object(Shared::new(phera_extension_api::value::Object::new(
         1,
         Rc::new(StdClass),
     )));
@@ -290,7 +291,7 @@ fn probes() -> Vec<Probe> {
             tag: "int-or-string",
             php: "array_column([$ROW], $v)",
             function: "array_column",
-            arguments: |value| vec![Value::Array(Rc::new(column_row())), value.clone()],
+            arguments: |value| vec![Value::Array(Shared::new(column_row())), value.clone()],
         },
         // With nothing to search for, str_replace() returns its subject.
         Probe {
@@ -331,7 +332,7 @@ fn run(strict: bool) {
     script.push_str(oracle::PHP_PREAMBLE);
     script.push_str(&format!(
         "$ROW = {};\n",
-        oracle::php_literal(&Value::Array(Rc::new(column_row())))
+        oracle::php_literal(&Value::Array(Shared::new(column_row())))
     ));
 
     let mut labels = Vec::new();

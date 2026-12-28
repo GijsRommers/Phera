@@ -1,6 +1,6 @@
 //! Native zlib contexts retain codec state across additions and cannot be cloned.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, FunctionEntry, MethodEntry,
@@ -99,13 +99,13 @@ pub(crate) const CLASSES: [ClassEntry; 2] = [
     },
 ];
 
-fn reject_deflate(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn reject_deflate(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
         "Cannot directly construct DeflateContext, use deflate_init() instead",
     ))
 }
 
-fn reject_inflate(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn reject_inflate(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
         "Cannot directly construct InflateContext, use inflate_init() instead",
     ))

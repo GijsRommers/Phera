@@ -105,7 +105,7 @@ pub fn class_display_name(name: &str) -> &str {
     name.split_once('\0').map_or(name, |(prefix, _)| prefix)
 }
 
-/// A PHP object. Cloning the surrounding `Rc<Object>` shares the instance;
+/// A PHP object. Cloning the surrounding `Shared<Object>` shares the instance;
 /// every variable holding the object sees the same properties.
 pub struct Object {
     pub id: u32,
@@ -793,12 +793,12 @@ mod tests {
             let next = if id % 2 == 0 {
                 head
             } else {
-                Value::Reference(Rc::new(RefCell::new(head)))
+                Value::Reference(crate::Shared::new(RefCell::new(head)))
             };
             node.properties
                 .borrow_mut()
                 .insert(ArrayKey::str("next"), next);
-            head = Value::Object(Rc::new(node));
+            head = Value::Object(crate::Shared::new(node));
         }
         drop(head);
     }
@@ -837,7 +837,7 @@ mod tests {
         for _ in 0..100_000 {
             let node = Object::allocate(&ids, class.clone());
             node.set(ArrayKey::str("next"), head);
-            head = Value::Object(Rc::new(node));
+            head = Value::Object(crate::Shared::new(node));
         }
         assert_eq!(ids.live(), 100_000);
         drop(head);

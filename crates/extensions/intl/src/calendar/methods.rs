@@ -1,6 +1,6 @@
 //! Calendar operations share the same payload for methods and procedural calls.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use icu_calendar::AnyCalendarKind;
 use phera_ext_date::{calendar::leap, create_datetime};
@@ -59,7 +59,7 @@ pub enum Op {
 
 pub fn invoke(
     context: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     values: &[Value],
     site: &str,
     op: Op,

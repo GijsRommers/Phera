@@ -7,6 +7,7 @@
 
 use super::PhpArray;
 use super::storage::{SCAN_LIMIT, Storage};
+use crate::Shared;
 use crate::destruction::Destruction;
 use crate::object::{Object, ObjectIds};
 use crate::value::Value;
@@ -63,13 +64,13 @@ impl PhpArray {
                 return pool;
             }
             Value::Array(owner) => {
-                if let Ok(mut array) = Rc::try_unwrap(owner) {
+                if let Ok(mut array) = Shared::try_unwrap(owner) {
                     array.take_values(work);
                 }
             }
             // Another owner keeps the object. One that waits for its
             // destructor is handed to the interpreter whole by its own `Drop`.
-            Value::Object(owner) if Rc::strong_count(&owner) == 1 => {
+            Value::Object(owner) if Shared::strong_count(&owner) == 1 => {
                 if owner.destruction() == Destruction::Due {
                     let pool = owner.pool();
                     drop(owner);
@@ -78,7 +79,7 @@ impl PhpArray {
                 Self::release_object(owner, work);
             }
             Value::Reference(owner) => {
-                if let Ok(cell) = Rc::try_unwrap(owner) {
+                if let Ok(cell) = Shared::try_unwrap(owner) {
                     work.push(cell.into_inner());
                 }
             }
@@ -97,7 +98,7 @@ impl PhpArray {
     ///
     /// So an object with values to free goes back into the list, emptied,
     /// below those values.
-    fn release_object(object: Rc<Object>, work: &mut Vec<Value>) {
+    fn release_object(object: Shared<Object>, work: &mut Vec<Value>) {
         if object.holds_no_owners() {
             // Its own drop frees everything without recursion.
             return drop(object);
@@ -162,8 +163,8 @@ impl PhpArray {
 /// Whether dropping this handle runs no destructor of the object itself and
 /// frees no other values that could: it has another owner, or holds none.
 #[inline]
-fn goes_at_once(owner: &Rc<Object>) -> bool {
-    Rc::strong_count(owner) > 1
+fn goes_at_once(owner: &Shared<Object>) -> bool {
+    Shared::strong_count(owner) > 1
         || owner.destruction() != Destruction::Due && owner.holds_no_owners()
 }
 

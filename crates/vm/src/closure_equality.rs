@@ -1,6 +1,7 @@
 //! Lexical closures use identity; callable wrappers compare targets.
 //! For example, `strlen(...) == strlen(...)` is true.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use crate::closures::ClosureState;
@@ -29,7 +30,7 @@ pub(crate) fn same_callable(left: &phera_value::Object, right: &phera_value::Obj
         (Some(left), Some(right)) => {
             let same_receiver = match (&left.receiver, &right.receiver) {
                 (None, None) => true,
-                (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+                (Some(left), Some(right)) => Shared::ptr_eq(left, right),
                 _ => false,
             };
             same_receiver

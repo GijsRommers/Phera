@@ -12,8 +12,8 @@ mod results;
 
 pub(super) use modern::register_modern;
 
+use phera_extension_api::value::Shared;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassHooks, ConstantValue as C, Context, LocalFuture, MethodEntry as M,
@@ -29,7 +29,7 @@ use super::{This, collection, dom_error, factory, location, native, node, receiv
 
 #[derive(Clone)]
 struct State {
-    document: Rc<Object>,
+    document: Shared<Object>,
     auto: bool,
     namespaces: HashMap<String, String>,
     php: php::Handlers,
@@ -70,7 +70,7 @@ fn namespace(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> NativeResul
 
 fn query<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     let method = if this
@@ -86,7 +86,7 @@ fn query<'a>(
 
 fn expression<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     let method = if this
@@ -102,7 +102,7 @@ fn expression<'a>(
 
 fn evaluate<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     nodes_only: bool,
     method: &'static str,

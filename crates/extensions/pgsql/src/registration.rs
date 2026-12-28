@@ -9,11 +9,11 @@ mod result0;
 mod result1;
 mod return_types;
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     ClassEntry, ClassHooks, ClassKind, Context, MethodEntry, NativeClone, NativeError,
     NativeResult, Object, Registry, Value, Visibility,
 };
-use std::rc::Rc;
 
 pub fn register(registry: &mut Registry) {
     for class in ["PgSql\\Connection", "PgSql\\Result", "PgSql\\Lob"] {
@@ -54,7 +54,7 @@ const HOOKS: ClassHooks = ClassHooks {
     ..ClassHooks::EMPTY
 };
 
-fn construct(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
         "Cannot directly construct a PostgreSQL handle",
     ))

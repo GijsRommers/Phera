@@ -1,6 +1,6 @@
 //! A native operation can retain its output cursor while PHP properties are read.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use crate::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, PropertyPurpose, Unwind,
@@ -12,7 +12,7 @@ pub trait PropertyViewContinuation {
     fn resume(
         self: Box<Self>,
         context: &mut dyn Context,
-        properties: Rc<PhpArray>,
+        properties: Shared<PhpArray>,
     ) -> LocalFuture<'_, NativeResult>;
 
     /// A getter threw before a snapshot could be produced.
@@ -20,7 +20,7 @@ pub trait PropertyViewContinuation {
 }
 
 pub struct PropertyViewRequest {
-    pub object: Rc<Object>,
+    pub object: Shared<Object>,
     pub purpose: PropertyPurpose,
     pub function: &'static str,
     pub arguments: Vec<Value>,

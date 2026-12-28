@@ -9,8 +9,8 @@ mod registration;
 
 pub(super) use registration::register;
 
+use phera_extension_api::value::Shared;
 use std::path::Path;
-use std::rc::Rc;
 
 use encoding_rs::Encoding;
 use phera_extension_api::{
@@ -277,7 +277,7 @@ fn create_node(
 
 fn new_html_file(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     from_file(context, args, Format::Html)
@@ -285,7 +285,7 @@ fn new_html_file(
 
 fn new_xml_file(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     from_file(context, args, Format::Xml)

@@ -155,13 +155,13 @@ mod tests {
     use crate::{Vm, intrinsics::Intrinsic};
     use phera_extension_api::Registry;
     use phera_value::{PhpArray, Value, to_php_string};
-    use std::{rc::Rc, sync::Arc};
+    use std::sync::Arc;
 
     /// An intrinsic must flush an already pending operator warning instead of discarding it.
     #[tokio::test(flavor = "current_thread")]
     async fn intrinsic_keeps_pending_conversion_diagnostics() {
         let mut vm = Vm::new(Arc::new(Registry::new()));
-        let value = Value::Array(Rc::new(PhpArray::new()));
+        let value = Value::Array(phera_value::Shared::new(PhpArray::new()));
         to_php_string(&value, vm.diagnostic_reporter.operator()).unwrap();
         vm.intrinsic_origin(
             Intrinsic::FunctionExists,
@@ -182,7 +182,7 @@ mod tests {
         let convert = |vm: &mut Vm| -> Result<(), phera_extension_api::NativeError> {
             let mut diagnostics = OperatorDiagnostics::new(vm);
             to_php_string(
-                &Value::Array(Rc::new(PhpArray::new())),
+                &Value::Array(phera_value::Shared::new(PhpArray::new())),
                 &mut diagnostics.buffer,
             )?;
             Err(phera_extension_api::NativeError::error("conversion failed"))

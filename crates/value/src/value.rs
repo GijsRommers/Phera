@@ -1,10 +1,11 @@
 //! PHP value model. See `docs/architecture.md`, section 3.
 
+use crate::Shared;
 use crate::scalar::Word;
 use crate::{Double, Flag};
+use phera_value_repr::Tag;
 use std::cell::{Ref, RefCell};
 use std::fmt;
-use std::rc::Rc;
 
 use crate::array::{ArrayKey, PhpArray};
 use crate::error::OpError;
@@ -16,26 +17,27 @@ use crate::string::PhpString;
 /// pointer, so that a value is passed, returned and moved in two registers
 /// (see `crate::scalar`). [`Value::Bool`] and [`Value::Float`] make the two
 /// kinds whose payload has a type of its own.
-#[derive(Clone, Default)]
+#[repr(C, u64)]
+#[derive(Default)]
 pub enum Value {
     #[default]
-    Null,
-    Boolean(Flag),
-    Int(i64),
-    Double(Double),
+    Null = Tag::Null as u64,
+    Boolean(Flag) = Tag::Boolean as u64,
+    Int(i64) = Tag::Int as u64,
+    Double(Double) = Tag::Double as u64,
     /// Immortal deduplicated string: `Copy`, zero `Rc`, zero `Drop`, and
     /// pointer equality (`std::ptr::eq`) for exact byte equality.
-    InternedStr(&'static InternedStr),
-    String(PhpString),
-    /// Copy-on-write through `Rc::make_mut`.
-    Array(Rc<PhpArray>),
+    InternedStr(&'static InternedStr) = Tag::InternedStr as u64,
+    String(PhpString) = Tag::String as u64,
+    /// Copy-on-write through `Shared::make_mut`.
+    Array(Shared<PhpArray>) = Tag::Array as u64,
     /// Handle semantics: clones share the object.
-    Object(Rc<Object>),
-    Resource(Rc<Resource>),
+    Object(Shared<Object>) = Tag::Object as u64,
+    Resource(Shared<Resource>) = Tag::Resource as u64,
     /// A PHP `&` reference. Only found in variable slots and array slots;
     /// operators see through it. The inner value is never itself a
     /// `Reference` (enforced where references are created).
-    Reference(Rc<RefCell<Value>>),
+    Reference(Shared<RefCell<Value>>) = Tag::Reference as u64,
 }
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);
@@ -89,9 +91,9 @@ impl Value {
     pub fn duplicate(&self) -> Self {
         match self {
             Self::Null => Self::Null,
-            Self::Boolean(boolean) => Self::Bool(boolean.get()),
+            Self::Boolean(boolean) => Self::Boolean(*boolean),
             Self::Int(integer) => Self::Int(*integer),
-            Self::Double(float) => Self::Float(float.get()),
+            Self::Double(float) => Self::Double(*float),
             Self::InternedStr(string) => Self::InternedStr(string),
             Self::String(string) => Self::String(string.clone()),
             Self::Array(array) => Self::Array(array.clone()),
@@ -307,6 +309,13 @@ impl Value {
     }
 }
 
+impl Clone for Value {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        self.duplicate()
+    }
+}
+
 /// Structural equality with `===` semantics: useful for tests and callers
 /// that need strict comparison without operator conversion rules.
 impl PartialEq for Value {
@@ -387,7 +396,7 @@ impl From<PhpString> for Value {
 }
 impl From<PhpArray> for Value {
     fn from(a: PhpArray) -> Self {
-        Value::Array(Rc::new(a))
+        Value::Array(Shared::new(a))
     }
 }
 impl From<ArrayKey> for Value {

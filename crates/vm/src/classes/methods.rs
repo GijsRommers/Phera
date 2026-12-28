@@ -1,5 +1,6 @@
 //! Method calls reuse argument routing and push user bodies onto the VM heap stack.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{NameId, Reg, Visibility};
@@ -50,7 +51,7 @@ impl Vm {
     pub(crate) fn prepare_method(
         &mut self,
         class: Rc<Class>,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         name: &str,
         invocation: Invocation,
     ) -> Result<(), NativeError> {
@@ -109,7 +110,7 @@ impl Vm {
     pub(crate) fn prepare_resolved_method(
         &mut self,
         class: Rc<Class>,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         resolved: super::method_lookup::ResolvedMethod,
         invocation: Invocation,
     ) -> Result<(), NativeError> {
@@ -225,7 +226,7 @@ fn protected_prototype_applies(scope: &Class, declaring: &Class, method: &Method
 
 impl Vm {
     /// A missing constructor still consumes arguments and returns its allocated receiver.
-    pub(crate) fn prepare_constructed_object(&mut self, object: Rc<Object>) {
+    pub(crate) fn prepare_constructed_object(&mut self, object: Shared<Object>) {
         let parts = (&mut self.call_stack, &mut self.registers);
         crate::calls::php_windows::push_constructed(parts, object);
     }

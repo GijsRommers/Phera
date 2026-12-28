@@ -25,6 +25,7 @@
 //!
 //! [`site_outcome`]: super::native_signature::site_outcome
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{MethodSite, NameKey, Reg, SiteArgument};
@@ -46,7 +47,7 @@ pub(crate) struct SiteCall {
     method: Rc<Method>,
     /// The method's name, to find it again.
     key: NameKey,
-    receiver: Rc<Object>,
+    receiver: Shared<Object>,
     arguments: [Value; SYNC_SITE_ARGUMENTS],
     count: usize,
     destination: Reg,
@@ -63,7 +64,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (site_arguments, site): (&[SiteArgument], &MethodSite),
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         (handler, indexed): (QuietMethod, Option<crate::reflection::Indexed>),
         destination: Reg,
     ) -> Step {
@@ -143,7 +144,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (site_arguments, site): (&[SiteArgument], &MethodSite),
-        receiver: Rc<Object>,
+        receiver: Shared<Object>,
         destination: Reg,
     ) -> Step {
         self.take_site_call(position, (site_arguments, site), receiver, destination)
@@ -158,7 +159,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         (site_arguments, site): (&[SiteArgument], &MethodSite),
-        receiver: Rc<Object>,
+        receiver: Shared<Object>,
         destination: Reg,
     ) -> Option<SiteCall> {
         if !self.runs_lean() || (self.classes.has_lazy_objects && receiver.lazy().is_some()) {

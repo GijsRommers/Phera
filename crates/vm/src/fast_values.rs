@@ -29,8 +29,8 @@
 //! PHP rule. Doing the operator twice is safe because on these operands it
 //! changes nothing.
 
+use phera_value::Shared;
 use std::cell::Cell;
-use std::rc::Rc;
 
 use phera_bytecode::{BinaryOp, CastKind, FetchMode, Instruction, Reg, Target, UnaryOp};
 use phera_value::{
@@ -559,7 +559,7 @@ pub(crate) fn array_set(
     let Some(target) = slots.array_mut(array) else {
         return ScalarStep::Fallback;
     };
-    Rc::make_mut(target).insert(array_key, value);
+    Shared::make_mut(target).insert(array_key, value);
     ScalarStep::Complete
 }
 
@@ -579,7 +579,7 @@ pub(crate) fn array_push(
     let Some(target) = slots.array_mut(array) else {
         return ScalarStep::Fallback;
     };
-    match Rc::make_mut(target).push(value) {
+    match Shared::make_mut(target).push(value) {
         Ok(_) => ScalarStep::Complete,
         Err(_) => ScalarStep::Fallback,
     }

@@ -4,7 +4,7 @@
 //! count($items); // calls the implementation of Countable::count()
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::NativeError;
 use phera_value::Object;
@@ -21,7 +21,7 @@ use crate::{
 impl Vm {
     pub(crate) fn protocol_method(
         &self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
     ) -> Result<Callee, NativeError> {
         self.protocol_method_in_scope(object, name, phera_bytecode::Visibility::Public)
@@ -29,7 +29,7 @@ impl Vm {
 
     pub(crate) fn protocol_method_in_scope(
         &self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         visibility: phera_bytecode::Visibility,
     ) -> Result<Callee, NativeError> {

@@ -1,5 +1,6 @@
 //! The `Phera\Http\Router` class and `Phera\Http\serve()` convenience handoff.
 
+use phera_value::Shared;
 use std::any::Any;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -29,7 +30,7 @@ pub(crate) struct RouterData {
 #[derive(Default)]
 pub(crate) struct BootRouterSlot {
     pub(crate) active: bool,
-    pub(crate) captured: Option<Rc<Object>>,
+    pub(crate) captured: Option<Shared<Object>>,
 }
 
 /// Recorded on a CLI VM when `phera app.php` calls `Phera\Http\serve($router, ...)`.
@@ -49,7 +50,7 @@ pub(crate) struct PendingServeSlot(pub(crate) Option<PendingServe>);
 /// every `Snapshot::fork()` copies the router's handlers and captured closures
 /// inside the same `Fork` graph as the VM's globals and objects.
 #[derive(Default)]
-pub(crate) struct ActiveRouterSlot(pub(crate) Option<Rc<Object>>);
+pub(crate) struct ActiveRouterSlot(pub(crate) Option<Shared<Object>>);
 
 pub(super) fn fork_active_router_slot(
     state: &dyn Any,
@@ -143,12 +144,12 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function(FunctionEntry::sync(SERVE_FUNCTION, SERVE_PARAMS, serve_fn));
 }
 
-fn this_object(this: Option<&Rc<Object>>) -> Result<&Rc<Object>, NativeError> {
+fn this_object(this: Option<&Shared<Object>>) -> Result<&Shared<Object>, NativeError> {
     this.ok_or_else(|| NativeError::error("Phera\\Http\\Router method called without an object"))
 }
 
 fn with_router<R>(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     change: impl FnOnce(&mut RouterData) -> Result<R, NativeError>,
 ) -> Result<R, NativeError> {
     let object = this_object(this)?;
@@ -160,7 +161,7 @@ fn with_router<R>(
     change(data)
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn construct(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let object = this_object(this)?;
     if object.native.borrow().is_some() {
         return Err(NativeError::throw(
@@ -189,7 +190,7 @@ fn refuse_when_frozen(data: &RouterData) -> Result<(), NativeError> {
 }
 
 fn add_route(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     method: MethodFilter,
     path: &[u8],
     handler: &Value,
@@ -226,7 +227,7 @@ fn add_route(
 }
 
 fn add_method_route(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     method: Method,
     arguments: &[Value],
 ) -> NativeResult {
@@ -238,35 +239,39 @@ fn add_method_route(
     )
 }
 
-fn get(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn get(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_method_route(this, Method::Get, arguments)
 }
 
-fn post(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn post(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_method_route(this, Method::Post, arguments)
 }
 
-fn put(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn put(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_method_route(this, Method::Put, arguments)
 }
 
-fn patch(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn patch(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_method_route(this, Method::Patch, arguments)
 }
 
-fn delete(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn delete(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_method_route(this, Method::Delete, arguments)
 }
 
-fn head(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn head(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_method_route(this, Method::Head, arguments)
 }
 
-fn options(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn options(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     add_method_route(this, Method::Options, arguments)
 }
 
-fn any(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn any(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     add_route(
         this,
         MethodFilter::Any,
@@ -275,7 +280,7 @@ fn any(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> N
     )
 }
 
-fn route(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn route(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let name = String::from_utf8_lossy(args::bytes(arguments, 0)).into_owned();
     let method = if name.eq_ignore_ascii_case("ANY") || name == "*" {
         MethodFilter::Any
@@ -295,7 +300,11 @@ fn route(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) ->
     )
 }
 
-fn fallback(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn fallback(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     with_router(this, |data| {
         refuse_when_frozen(data)?;
         data.fallback = Some(args::value(arguments, 0).deref().clone());
@@ -304,7 +313,11 @@ fn fallback(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value])
     Ok(Value::Object(this_object(this)?.clone()))
 }
 
-fn on_start(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn on_start(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     with_router(this, |data| {
         refuse_when_frozen(data)?;
         data.on_start

@@ -1,6 +1,6 @@
 //! `bindParam(':id', $id, PDO::PARAM_INT)` reads the current referenced value on execute.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
@@ -89,7 +89,7 @@ impl std::fmt::Display for Key {
 
 /// The PHP array already puts sequential emulated parameters in SQL order.
 pub enum Bindings {
-    Packed(Rc<PhpArray>),
+    Packed(Shared<PhpArray>),
     Keyed(Registered),
 }
 

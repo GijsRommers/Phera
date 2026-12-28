@@ -13,8 +13,8 @@
 //! the return or the next call needs more than that. So a step never enters
 //! a callback, warns or throws itself.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_extension_api::{NativeError, RequestState};
 use phera_value::{ArrayKey, NoDiagnostics, Value};
@@ -84,7 +84,7 @@ impl From<Result<Option<LoopArguments>, NativeError>> for LoopTurn {
 /// array as it is at that moment, by position, as PHP does: the callback may
 /// change the array it walks.
 pub(super) struct Walk {
-    variable: Rc<RefCell<Value>>,
+    variable: Shared<RefCell<Value>>,
     /// `array_walk`'s own third argument, the callback's third.
     extra: Option<Value>,
     /// Whether the callback takes the element by reference.
@@ -93,12 +93,12 @@ pub(super) struct Walk {
     position: usize,
     /// The element while its callback runs. PHP makes every element it walks
     /// a reference, so that the callback may drop the array.
-    element: Option<Rc<RefCell<Value>>>,
+    element: Option<Shared<RefCell<Value>>>,
     /// Whether the walk made `element`, so that it turns back into a plain
     /// value unless the callback kept a handle on it.
     made: bool,
     /// The cell of an element that turned back, for the next one.
-    spare: Option<Rc<RefCell<Value>>>,
+    spare: Option<Shared<RefCell<Value>>>,
     /// The address of the array when the callback was called, to see whether
     /// the callback gave the variable another one. Only ever compared.
     array: usize,
@@ -106,7 +106,7 @@ pub(super) struct Walk {
 
 impl Walk {
     pub(super) fn new(
-        variable: Rc<RefCell<Value>>,
+        variable: Shared<RefCell<Value>>,
         extra: Option<Value>,
         by_reference: bool,
     ) -> Self {
@@ -134,7 +134,7 @@ impl Walk {
             return Ok(None);
         };
         self.position = position;
-        let array = Rc::make_mut(array);
+        let array = Shared::make_mut(array);
         self.array = address(array);
         let Some((key, element)) = array.entry_at_mut(position) else {
             return Err(internal_error!("array_walk element"));
@@ -149,7 +149,7 @@ impl Walk {
                     cell.replace(value);
                     cell
                 }
-                None => Rc::new(RefCell::new(value)),
+                None => Shared::new(RefCell::new(value)),
             };
             *element = Value::Reference(cell.clone());
             cell
@@ -182,7 +182,7 @@ impl Walk {
         let Some(cell) = self.element.take() else {
             return;
         };
-        let sole = self.made && Rc::strong_count(&cell) == 2 && Rc::weak_count(&cell) == 0;
+        let sole = self.made && Shared::strong_count(&cell) == 2 && Shared::weak_count(&cell) == 0;
         let next = self.position + 1;
         let Ok(mut variable) = self.variable.try_borrow_mut() else {
             return;
@@ -192,7 +192,7 @@ impl Walk {
         };
         let holds = matches!(
             array.value_at(self.position),
-            Some(Value::Reference(held)) if Rc::ptr_eq(held, &cell)
+            Some(Value::Reference(held)) if Shared::ptr_eq(held, &cell)
         );
         // Another array than the one walked starts at its own pointer. A
         // copy of that one, which has the same element, does not.
@@ -202,12 +202,12 @@ impl Walk {
         };
         if sole
             && holds
-            && let Some(array) = Rc::get_mut(array)
+            && let Some(array) = Shared::get_mut(array)
             && let Some((_, element)) = array.entry_at_mut(next - 1)
         {
             *element = cell.take();
             self.spare = Some(cell);
-        } else if self.made && Rc::strong_count(&cell) > 2 {
+        } else if self.made && Shared::strong_count(&cell) > 2 {
             state.track_cycle_reference(&cell);
         }
     }
@@ -490,7 +490,7 @@ impl NativeLoop {
     pub(super) fn into_result(self) -> Value {
         match self.kind {
             Kind::Reduce | Kind::Forward | Kind::Construct | Kind::Search(_) => self.carry,
-            Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Rc::new(self.result)),
+            Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Shared::new(self.result)),
             Kind::Stepped | Kind::Walk => Value::Bool(true),
         }
     }

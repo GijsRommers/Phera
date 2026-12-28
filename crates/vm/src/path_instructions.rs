@@ -3,6 +3,7 @@
 use crate::calls::execution_loop::BatchExit;
 use phera_bytecode::{BinaryOp, FetchMode, IncDec, Instruction, PathId, Reg, Step};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 
 use crate::{
     AccessPath, Vm,
@@ -82,11 +83,11 @@ impl Vm {
         &self,
         register: Reg,
         keys: &InlineStack<PathKey>,
-        cell: &std::rc::Rc<std::cell::RefCell<Value>>,
+        cell: &Shared<std::cell::RefCell<Value>>,
     ) -> bool {
         let mut container = self.raw_local(register);
         for key in keys.iter() {
-            if matches!(&container, Value::Reference(held) if std::rc::Rc::ptr_eq(held, cell)) {
+            if matches!(&container, Value::Reference(held) if Shared::ptr_eq(held, cell)) {
                 return true;
             }
             let PathKey::Index(Some(key)) = key else {

@@ -4,10 +4,10 @@ use crate::connection::{Session, exception, existing_session, number, session};
 use crate::options::ReplyOptions;
 use crate::reply::Shape;
 use crate::resp::{RespValue, WireCmd, can_decode_direct};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value,
 };
-use std::rc::Rc;
 
 const MULTI_WIRE: &[u8] = b"*1\r\n$5\r\nMULTI\r\n";
 const DISCARD_WIRE: &[u8] = b"*1\r\n$7\r\nDISCARD\r\n";
@@ -122,7 +122,7 @@ impl Batch {
 pub fn ready_pipeline(
     name: &'static str,
     _context: &mut dyn Context,
-    receiver: &Rc<Object>,
+    receiver: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let session = existing_session(receiver)?;
@@ -150,7 +150,7 @@ pub fn ready_pipeline(
 pub fn dispatch<'a>(
     name: &'static str,
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -163,7 +163,7 @@ pub fn dispatch<'a>(
 async fn control(
     name: &str,
     c: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     s: &Session,
     arguments: &[Value],
 ) -> NativeResult {

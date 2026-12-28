@@ -4,6 +4,7 @@ mod key_filter;
 
 use phera_bytecode::{IterId, Reg, Target};
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{ArrayKey, LiveWalk, Value};
 
 use crate::calls::frame::{IteratorState, TraversalMode, Walked};
@@ -45,7 +46,7 @@ impl Vm {
                 match self.object_walk(&object) {
                     Some(state) => state,
                     // The class supplies the properties itself.
-                    None => IteratorState::over_array(std::rc::Rc::new(self.visible_properties(
+                    None => IteratorState::over_array(Shared::new(self.visible_properties(
                         &object,
                         phera_extension_api::PropertyPurpose::Foreach,
                     )?)),
@@ -183,7 +184,7 @@ impl Vm {
         let Value::Array(array) = &mut *held else {
             return None;
         };
-        let next = walk.position_in(std::rc::Rc::make_mut(array));
+        let next = walk.position_in(Shared::make_mut(array));
         let Some((position, key, _)) = array.live_entry(next) else {
             return Some(None);
         };
@@ -395,7 +396,7 @@ pub(crate) fn keyed_add_loop_step(
     let Some(Some(Value::Array(dst_rc))) = slots.get_mut(dst_arr.index()) else {
         return KeyedAddStep::Fallback;
     };
-    let outcome = std::rc::Rc::make_mut(dst_rc).add_matching_map_entries_from(
+    let outcome = Shared::make_mut(dst_rc).add_matching_map_entries_from(
         &src_rc,
         from,
         budget.max(1).saturating_mul(BULK_ADDS_PER_WORK),

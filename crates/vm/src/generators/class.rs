@@ -5,7 +5,7 @@
 //! var_dump($generator instanceof Iterator);
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, ClassKind, Context, GeneratorOperation, LocalFuture, MethodEntry,
@@ -97,7 +97,7 @@ pub(crate) const CLOSED_EXCEPTION: ClassEntry = ClassEntry {
 
 fn run(
     cx: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     operation: GeneratorOperation,
 ) -> LocalFuture<'_, NativeResult> {
     match object {
@@ -110,9 +110,9 @@ fn run(
     }
 }
 
-fn debug_info(cx: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn debug_info(cx: &mut dyn Context, object: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let object = object.ok_or_else(|| internal_error!("Generator debug receiver"))?;
-    Ok(Value::Array(Rc::new(properties(
+    Ok(Value::Array(Shared::new(properties(
         cx,
         object,
         PropertyPurpose::Debug,
@@ -139,10 +139,10 @@ fn properties(
     Ok(properties)
 }
 
-pub(crate) struct Cursor(Rc<Object>, bool);
+pub(crate) struct Cursor(Shared<Object>, bool);
 
 impl Cursor {
-    pub(crate) fn open(object: Rc<Object>, by_reference: bool) -> Result<Self, NativeError> {
+    pub(crate) fn open(object: Shared<Object>, by_reference: bool) -> Result<Self, NativeError> {
         state(&object, |generator| {
             if matches!(generator.state, State::Returned(_) | State::Failed) {
                 Err(NativeError::throw(
@@ -163,7 +163,7 @@ impl Cursor {
 }
 
 impl Traversal for Cursor {
-    fn generator(&self) -> Option<&Rc<Object>> {
+    fn generator(&self) -> Option<&Shared<Object>> {
         Some(&self.0)
     }
 

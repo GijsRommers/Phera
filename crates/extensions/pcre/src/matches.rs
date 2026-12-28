@@ -10,9 +10,9 @@ use crate::compile::Compiled;
 use crate::flags::CaptureFlags;
 use crate::scan::matched_groups;
 use pcre2::bytes::CaptureLocations;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, NativeResult, PhpArray, StrRef, Value, args};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 /// A PHP list of `values`.
 pub(crate) fn list(values: impl IntoIterator<Item = Value>) -> Value {
@@ -141,7 +141,7 @@ pub(crate) fn store(cell: &RefCell<Value>, array: PhpArray) {
     }
     let mut slot = cell.borrow_mut();
     if let Value::Array(existing) = &mut *slot
-        && let Some(existing) = Rc::get_mut(existing)
+        && let Some(existing) = Shared::get_mut(existing)
     {
         let old = std::mem::replace(existing, array);
         drop(slot);

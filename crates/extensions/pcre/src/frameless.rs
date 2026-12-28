@@ -10,8 +10,8 @@ use crate::{
     replace,
 };
 pub use crate::{errors::Error, settings::Settings};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{PhpArray, PhpString};
-use std::rc::Rc;
 #[derive(Debug)]
 pub enum Failure {
     Compile(String),
@@ -23,7 +23,7 @@ pub enum Failure {
 pub fn preg_match(
     pattern: &[u8],
     subject: &[u8],
-    matches: Option<&mut Rc<PhpArray>>,
+    matches: Option<&mut Shared<PhpArray>>,
     settings: Settings,
 ) -> Result<bool, Failure> {
     let compiled = cache::lookup(pattern, settings).map_err(Failure::Compile)?;
@@ -47,7 +47,7 @@ pub fn preg_match(
                     return Err(Failure::Scan(error));
                 }
             };
-            *out = row.map_or_else(PhpArray::empty_rc, Rc::new);
+            *out = row.map_or_else(PhpArray::empty_rc, Shared::new);
             Ok(matched)
         }
         None => result.map(|(matched, _)| matched).map_err(Failure::Scan),

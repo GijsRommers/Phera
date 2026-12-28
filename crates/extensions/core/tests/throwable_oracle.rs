@@ -4,7 +4,7 @@
 //! PHP fills in file, line and trace itself, so the PHP side overwrites them
 //! through reflection with the values the Rust side uses.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_ext_core::Core;
 use phera_extension_api::testing::{TestContext, call, call_method, instantiate, oracle};
@@ -189,7 +189,7 @@ fn exceptions_print_like_php() {
          echo preg_replace('/\\)#\\d+ \\(/', ')#1 (', ob_get_clean()); return $r; }\n$E = [];\n",
     );
 
-    let mut objects: Vec<Rc<Object>> = Vec::new();
+    let mut objects: Vec<Shared<Object>> = Vec::new();
     let mut labels = Vec::new();
     let mut rust = Vec::new();
     for (index, case) in cases.iter().enumerate() {
@@ -277,7 +277,7 @@ fn exceptions_print_like_php() {
         let mut context = TestContext::default();
         let found = call_method(&registry, &mut context, &object, "getPrevious", vec![]);
         let same = match (&found, case.previous) {
-            (Ok(Value::Object(found)), Some(earlier)) => Rc::ptr_eq(found, &objects[earlier]),
+            (Ok(Value::Object(found)), Some(earlier)) => Shared::ptr_eq(found, &objects[earlier]),
             (Ok(Value::Null), None) => true,
             _ => false,
         };
@@ -417,7 +417,7 @@ foreach ([$previous,$object] as $index=>$exception) {
     else {
         panic!("previous exception expected");
     };
-    assert!(Rc::ptr_eq(&found, &previous));
+    assert!(Shared::ptr_eq(&found, &previous));
     let result = call_method(&registry, &mut context, &found, "getCode", vec![]);
     rust.push(oracle::encode_case(
         "previous",

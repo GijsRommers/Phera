@@ -3943,8 +3943,13 @@ dependencies = [
  "foldhash",
  "hashbrown 0.17.2",
  "phera-extension-api",
+ "phera-value-repr",
  "smallvec",
 ]
+
+[[package]]
+name = "phera-value-repr"
+version = "0.1.0"
 
 [[package]]
 name = "phera-vm"

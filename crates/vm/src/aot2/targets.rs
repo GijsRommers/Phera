@@ -11,6 +11,7 @@
 //! its arguments from here, without the record of a prepared call. Only one
 //! that can look at its callers makes frames of them.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{ClassBinding, NameKey, SymbolId, Visibility};
@@ -717,7 +718,7 @@ impl Vm {
         if !fits {
             return None;
         }
-        let object: Option<Rc<Object>> =
+        let object: Option<Shared<Object>> =
             receiver.and_then(|receiver| self.request_heap().object(receiver).cloned());
         let (caller, frame) = self.calling()?;
         let destination = call_at(&self.code, caller, frame.resume_pc as usize)?.dst;

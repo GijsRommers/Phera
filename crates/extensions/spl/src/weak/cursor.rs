@@ -4,7 +4,7 @@
 //! foreach ($map as $key => &$value) $value++;
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, NativeError, NativeIterator, NativeResult, Object, Value};
 
@@ -13,14 +13,14 @@ use crate::{This, read_state, receiver, update_state};
 
 pub(super) fn by_value(
     _: &mut dyn Context,
-    map: Rc<Object>,
+    map: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor::new(map, Mode::Value)?))
 }
 
 pub(super) fn by_reference(
     _: &mut dyn Context,
-    map: Rc<Object>,
+    map: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     Ok(Box::new(Cursor::new(map, Mode::Reference)?))
 }
@@ -36,7 +36,7 @@ enum Mode {
 }
 
 struct Cursor {
-    map: Rc<Object>,
+    map: Shared<Object>,
     index: usize,
     mode: Mode,
 }
@@ -44,7 +44,7 @@ struct Cursor {
 impl Cursor {
     /// A cursor at the start of `map`, which keeps its positions in place
     /// until the cursor is dropped (see `Entries::walk`).
-    fn new(map: Rc<Object>, mode: Mode) -> Result<Cursor, NativeError> {
+    fn new(map: Shared<Object>, mode: Mode) -> Result<Cursor, NativeError> {
         update_state(&map, |state: &mut Map| state.walk(true))?;
         Ok(Cursor {
             map,
@@ -53,7 +53,7 @@ impl Cursor {
         })
     }
 
-    fn entry(&self) -> Result<Option<(Rc<Object>, Value)>, NativeError> {
+    fn entry(&self) -> Result<Option<(Shared<Object>, Value)>, NativeError> {
         read_state(&self.map, |state: &Map| state.at(self.index))
     }
 }

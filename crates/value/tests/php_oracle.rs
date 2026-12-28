@@ -4,6 +4,7 @@
 //! (`<tag> = <result> | <diag>...`, see `enc_value`); failures show the
 //! first 30 mismatches.
 
+use phera_value::Shared;
 use std::process::Command;
 use std::rc::Rc;
 
@@ -202,7 +203,7 @@ fn dummy_object(name: &str, props: &[(&str, Value)], id: u32) -> Value {
     for (k, v) in props {
         o.set(ArrayKey::str(*k), v.clone());
     }
-    Value::Object(Rc::new(o))
+    Value::Object(Shared::new(o))
 }
 
 /// Builds a list array with sequential integer keys, like `[1, 2]`.
@@ -211,7 +212,7 @@ fn push_list(items: Vec<Value>) -> Value {
     for v in items {
         a.push(v).unwrap();
     }
-    Value::Array(Rc::new(a))
+    Value::Array(Shared::new(a))
 }
 
 /// Builds an array with normalised string keys, like `['a' => 1]`.
@@ -220,7 +221,7 @@ fn smap(entries: &[(&str, Value)]) -> Value {
     for (k, v) in entries {
         a.insert(ArrayKey::from_value(&Value::from(*k)).unwrap(), v.clone());
     }
-    Value::Array(Rc::new(a))
+    Value::Array(Shared::new(a))
 }
 
 fn values() -> Vec<VSpec> {
@@ -349,7 +350,7 @@ fn values() -> Vec<VSpec> {
         let mut a = PhpArray::new();
         a.insert(ArrayKey::Int(-1), Value::String(PhpString::from("n")));
         a.insert(ArrayKey::Int(3), Value::String(PhpString::from("m")));
-        Value::Array(Rc::new(a))
+        Value::Array(Shared::new(a))
     });
     add(
         "[1,1.5,null,'s',true]",
@@ -558,7 +559,7 @@ impl Conv {
             Conv::Int => Value::Int(to_int(a, d)?),
             Conv::Float => Value::Float(to_float(a, d)?),
             Conv::StringC => Value::String(to_php_string(a, d)?),
-            Conv::Array => Value::Array(Rc::new(to_array(a, d))),
+            Conv::Array => Value::Array(Shared::new(to_array(a, d))),
             Conv::Gettype => Value::String(PhpString::from(a.gettype_name())),
             Conv::Dbgtype => Value::String(PhpString::from(a.type_name())),
         })
@@ -818,7 +819,7 @@ fn oracle_array_keys() {
                 let key = ArrayKey::from_value_diag(&vals[i].value, d)?;
                 let mut a = PhpArray::new();
                 a.insert(key, Value::Int(1));
-                Ok(Value::Array(Rc::new(a)))
+                Ok(Value::Array(Shared::new(a)))
             });
             format!("key|{i}={body}")
         })

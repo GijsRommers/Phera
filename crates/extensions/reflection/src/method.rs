@@ -1,5 +1,6 @@
 //! `ReflectionMethod::invoke($object, $argument)` can call a private method.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{FunctionInfo, FunctionTarget, MemberInfo};
@@ -155,7 +156,7 @@ pub(crate) fn register(registry: &mut Registry) {
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -192,7 +193,7 @@ fn construct(
 /// The one-argument form keeps its deprecation and parsing in the binder.
 fn construct_loaded(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     args: &[Value],
 ) -> Option<NativeResult> {
     let [first, name] = args else {
@@ -212,7 +213,7 @@ fn construct_loaded(
 /// `new ReflectionMethod($object, 'run')` of a method reflected before.
 fn construct_known(
     env: &mut dyn phera_extension_api::MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     args: &[Option<Value>],
 ) -> Option<Value> {
@@ -265,7 +266,7 @@ fn closure_invoke_target(receiver: &Value, name: &str) -> Option<FunctionTarget>
         && let Value::Object(closure) = receiver
         && closure.class.is_instance_of("Closure")
     {
-        Some(FunctionTarget::ClosureInvoke(Rc::downgrade(closure)))
+        Some(FunctionTarget::ClosureInvoke(Shared::downgrade(closure)))
     } else {
         None
     }
@@ -273,7 +274,7 @@ fn closure_invoke_target(receiver: &Value, name: &str) -> Option<FunctionTarget>
 
 fn create_from_method_name(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -301,7 +302,7 @@ pub(crate) fn split_method(
         })
 }
 
-fn flags(this: Option<&Rc<Object>>, test: fn(&MemberInfo) -> bool) -> NativeResult {
+fn flags(this: Option<&Shared<Object>>, test: fn(&MemberInfo) -> bool) -> NativeResult {
     inspect(this, |function: &Rc<FunctionInfo>| {
         Ok(Value::Bool(test(method(function)?)))
     })?
@@ -330,7 +331,7 @@ fn direct_flags(
 
 fn declaring(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -339,7 +340,11 @@ fn declaring(
     })
 }
 
-fn prototype(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn prototype(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let function = reflected(this)?;
     let member = method(&function)?;
     let prototype = prototype_target(context, &function)?.ok_or_else(|| {
@@ -376,7 +381,7 @@ enum Arguments<'a> {
 
 fn invoke<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     mode: Arguments<'a>,
 ) -> LocalFuture<'a, NativeResult> {

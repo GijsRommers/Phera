@@ -5,7 +5,7 @@
 //! // ['id' => 3, 'name' => null]
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::value::to_int;
 use phera_extension_api::{
@@ -153,7 +153,7 @@ fn array(context: &mut dyn Context, mut arguments: Vec<Value>) -> LocalFuture<'_
 
 pub(super) async fn apply_array(
     context: &mut dyn Context,
-    input: Rc<PhpArray>,
+    input: Shared<PhpArray>,
     definition: Value,
     add_empty: bool,
     call: Call,

@@ -4,6 +4,7 @@ use crate::connect_options::FromPhp;
 use crate::dsn::ParseDsn;
 use crate::pool::FromOptions;
 use phera_db_drivers::connect_options::ConnectOptions;
+use phera_extension_api::value::Shared;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,7 +24,7 @@ use crate::pool::{self, Policy};
 
 pub fn construct<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     construct_with_call(context, this, arguments, AttributeCall::Construct)
@@ -31,7 +32,7 @@ pub fn construct<'a>(
 
 pub(super) fn construct_with_call<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
     call: AttributeCall,
 ) -> LocalFuture<'a, NativeResult> {
@@ -50,7 +51,7 @@ pub(super) fn construct_with_call<'a>(
         let password = args::string(&arguments, 2)
             .map(|s| s.to_string_lossy())
             .unwrap_or_else(|| dsn.get("password", "").to_owned());
-        let policy = Policy::from_options(args::array(&arguments, 3).map(Rc::as_ref));
+        let policy = Policy::from_options(args::array(&arguments, 3).map(Shared::as_ref));
         let mut attributes = Attributes::new(dsn.driver);
         if let Some(options) = args::array(&arguments, 3) {
             if let Some(value) = options.get(&ArrayKey::Int(ATTR_PERSISTENT)) {

@@ -29,7 +29,7 @@ mod transition_list;
 mod wall_time;
 mod zone_kind;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{ArrayKey, ClassEntry, Context, NativeError, NativeResult, Object};
 use phera_extension_api::{PhpArray, Registry, Value};
@@ -100,7 +100,7 @@ pub fn timezone_region(identifier: &str) -> Option<&'static str> {
         .filter(|country| *country != "??")
 }
 
-type This<'a> = Option<&'a Rc<Object>>;
+type This<'a> = Option<&'a Shared<Object>>;
 
 pub fn register(registry: &mut Registry) {
     for (name, parent) in [
@@ -126,7 +126,7 @@ pub fn register(registry: &mut Registry) {
     period_registration::register(registry);
 }
 
-fn receiver(this: This<'_>) -> Result<&Rc<Object>, NativeError> {
+fn receiver(this: This<'_>) -> Result<&Shared<Object>, NativeError> {
     this.ok_or_else(|| NativeError::error("Missing date method receiver"))
 }
 

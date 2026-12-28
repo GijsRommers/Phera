@@ -11,6 +11,7 @@ mod registration;
 
 pub(super) use registration::{register, register_modern};
 
+use phera_extension_api::value::Shared;
 use std::fmt::Write;
 
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, args};
@@ -79,8 +80,8 @@ fn clone_node(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) ->
 }
 
 pub(super) fn clone_object(
-    source: &std::rc::Rc<Object>,
-    destination: &std::rc::Rc<Object>,
+    source: &Shared<Object>,
+    destination: &Shared<Object>,
 ) -> Result<(), NativeError> {
     let node = super::location(source)?;
     let clone = mutation::duplicate(&node, true);

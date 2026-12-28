@@ -1,5 +1,6 @@
 //! `socket_addrinfo_explain($address)` exposes the endpoint and socket parameters.
 
+use phera_extension_api::value::Shared;
 use std::{any::Any, io, net::SocketAddr, sync::Arc};
 
 use nix::libc;
@@ -195,7 +196,7 @@ fn lookup(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, Native
         let service = args::string(&args, 1)
             .map(|value| value.to_string_lossy())
             .unwrap_or_default();
-        let hints = Hints::from_php(context, args::array(&args, 2).map(std::rc::Rc::as_ref))?;
+        let hints = Hints::from_php(context, args::array(&args, 2).map(Shared::as_ref))?;
         if hints.flags & libc::AI_NUMERICHOST != 0 && host.parse::<std::net::IpAddr>().is_err() {
             return Ok(Value::Bool(false));
         }

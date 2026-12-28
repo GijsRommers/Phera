@@ -1,9 +1,7 @@
 //! `ReflectionClass` exposes class identity, source locations and construction.
 
-use std::{
-    borrow::Cow,
-    rc::{Rc, Weak},
-};
+use phera_extension_api::value::{Shared, WeakValue};
+use std::{borrow::Cow, rc::Rc};
 
 use phera_extension_api::reflection::lazy::{SKIP_DESTRUCTOR, SKIP_INITIALIZATION_ON_SERIALIZE};
 use phera_extension_api::reflection::{
@@ -25,7 +23,7 @@ pub(crate) const NAME_PROPERTY: PropertyEntry =
 #[derive(Clone)]
 pub(crate) struct ReflectedClass {
     pub info: Rc<ClassInfo>,
-    pub object: Option<Weak<Object>>,
+    pub object: Option<WeakValue<Object>>,
 }
 
 pub(crate) fn register(registry: &mut Registry) {
@@ -367,7 +365,7 @@ const METHODS: [MethodEntry; METHOD_COUNT] = {
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -383,7 +381,7 @@ fn construct(
 /// Bind `new ReflectionClass(Service::class)` once Service is linked.
 fn construct_loaded(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     args: &[Value],
 ) -> Option<NativeResult> {
     let argument = args.first()?;
@@ -396,7 +394,7 @@ fn bind_class(this: &Object, argument: &Value, info: Rc<ClassInfo>) -> NativeRes
     let object = match argument {
         Value::Object(object) if this.class.is_instance_of("ReflectionObject") => {
             crate::keep(this, Value::Object(object.clone()));
-            Some(Rc::downgrade(object))
+            Some(Shared::downgrade(object))
         }
         _ => None,
     };
@@ -463,7 +461,7 @@ pub(crate) fn target_class(value: &Value) -> Result<Cow<'_, str>, NativeError> {
 }
 
 pub(crate) fn reflected_class(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
 ) -> Result<ReflectedClass, phera_extension_api::NativeError> {
     if let Some(info) = crate::quiet_state::<Rc<ClassInfo>>(this) {
         return Ok(ReflectedClass {
@@ -477,7 +475,7 @@ pub(crate) fn reflected_class(
 /// Class and enum reflectors need only a shared metadata handle. Only a
 /// ReflectionObject retains an instance and needs its fork-aware weak link.
 pub(crate) fn inspect_class<R>(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     read: impl FnOnce(&ClassInfo) -> R,
 ) -> Result<R, NativeError> {
     if let Some(info) = crate::quiet_state::<Rc<ClassInfo>>(this) {
@@ -519,7 +517,7 @@ pub(crate) fn split(name: &str) -> (&str, &str) {
 #[inline(never)]
 fn attributes_ready(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let class = reflected_class(Some(this)).ok()?;
@@ -557,17 +555,20 @@ fn direct(
     Some(read(info))
 }
 
-fn data(this: Option<&Rc<Object>>, result: impl FnOnce(&ClassInfo) -> Value) -> NativeResult {
+fn data(this: Option<&Shared<Object>>, result: impl FnOnce(&ClassInfo) -> Value) -> NativeResult {
     inspect_class(this, result)
 }
 
-fn names(this: Option<&Rc<Object>>, list: impl FnOnce(&ClassInfo) -> &[String]) -> NativeResult {
+fn names(
+    this: Option<&Shared<Object>>,
+    list: impl FnOnce(&ClassInfo) -> &[String],
+) -> NativeResult {
     inspect_class(this, |class| {
         values(list(class).iter().map(|name| Value::from(name.as_str())))
     })?
 }
 
-fn aliases(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn aliases(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     inspect_class(this, |class| {
         let mut aliases = PhpArray::new();
         for (alias, original) in &class.trait_aliases {
@@ -581,7 +582,10 @@ fn aliases(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nativ
 }
 
 /// [`relations`] of a class without any.
-fn no_relations(this: Option<&Rc<Object>>, select: fn(&ClassInfo) -> &[String]) -> Option<Value> {
+fn no_relations(
+    this: Option<&Shared<Object>>,
+    select: fn(&ClassInfo) -> &[String],
+) -> Option<Value> {
     inspect_class(this, |class| select(class).is_empty())
         .ok()?
         .then(Value::empty_array)
@@ -589,7 +593,7 @@ fn no_relations(this: Option<&Rc<Object>>, select: fn(&ClassInfo) -> &[String]) 
 
 fn relations(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     select: fn(&ClassInfo) -> &[String],
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -607,7 +611,7 @@ fn relations(
 
 fn parent(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -627,7 +631,7 @@ enum Relationship {
 
 fn relationship(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     relationship: Relationship,
 ) -> LocalFuture<'_, NativeResult> {
@@ -712,7 +716,7 @@ fn relationship(
 
 fn instantiate<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Option<PhpArray>,
     trace: Option<(&'static str, Vec<Value>)>,
 ) -> LocalFuture<'a, NativeResult> {
@@ -736,7 +740,7 @@ fn instantiate<'a>(
 #[inline(never)]
 fn new_instance_args_ready(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     arguments: &[Value],
 ) -> Option<NativeResult> {
     let empty = PhpArray::new();
@@ -750,7 +754,7 @@ fn new_instance_args_ready(
 
 fn construct_plain(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &PhpArray,
 ) -> Option<Value> {
     let class = reflected_class(this).ok()?;

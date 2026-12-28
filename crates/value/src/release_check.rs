@@ -26,8 +26,8 @@
 //! tells. And the walk ends after [`VISITED`] values: for a large list, going
 //! to the interpreter costs less than looking at everything twice.
 
+use crate::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use smallvec::SmallVec;
 
@@ -96,10 +96,10 @@ fn walk(values: &[&Value]) -> bool {
 #[inline]
 fn owners(value: &Value) -> usize {
     match value {
-        Value::Array(array) => Rc::strong_count(array),
-        Value::Object(object) => Rc::strong_count(object),
-        Value::Reference(cell) => Rc::strong_count(cell),
-        Value::Resource(resource) => Rc::strong_count(resource),
+        Value::Array(array) => Shared::strong_count(array),
+        Value::Object(object) => Shared::strong_count(object),
+        Value::Reference(cell) => Shared::strong_count(cell),
+        Value::Resource(resource) => Shared::strong_count(resource),
         _ => usize::MAX,
     }
 }
@@ -108,10 +108,10 @@ fn owners(value: &Value) -> usize {
 #[inline]
 fn is_same(value: &Value, other: &Value) -> bool {
     match (value, other) {
-        (Value::Array(value), Value::Array(other)) => Rc::ptr_eq(value, other),
-        (Value::Object(value), Value::Object(other)) => Rc::ptr_eq(value, other),
-        (Value::Reference(value), Value::Reference(other)) => Rc::ptr_eq(value, other),
-        (Value::Resource(value), Value::Resource(other)) => Rc::ptr_eq(value, other),
+        (Value::Array(value), Value::Array(other)) => Shared::ptr_eq(value, other),
+        (Value::Object(value), Value::Object(other)) => Shared::ptr_eq(value, other),
+        (Value::Reference(value), Value::Reference(other)) => Shared::ptr_eq(value, other),
+        (Value::Resource(value), Value::Resource(other)) => Shared::ptr_eq(value, other),
         _ => false,
     }
 }
@@ -182,23 +182,24 @@ impl Release {
     fn runs_code(&mut self, value: &Value, depth: u32) -> bool {
         match value {
             Value::Array(array) => {
-                self.is_last(Rc::as_ptr(array) as usize, Rc::strong_count(array))
+                self.is_last(Shared::as_ptr(array) as usize, Shared::strong_count(array))
                     && (depth >= DEPTH
                         || !self.may_visit(array.len())
                         || array.values().any(|value| self.runs_code(value, depth + 1)))
             }
             Value::Object(object) => {
                 !goes_quietly(value)
-                    && self.is_last(object.address(), Rc::strong_count(object))
+                    && self.is_last(object.address(), Shared::strong_count(object))
                     && (depth >= DEPTH || self.object_runs_code(object, depth))
             }
             Value::Reference(cell) => {
-                self.is_last(Rc::as_ptr(cell) as usize, Rc::strong_count(cell))
+                self.is_last(Shared::as_ptr(cell) as usize, Shared::strong_count(cell))
                     && (depth >= DEPTH || self.cell_runs_code(cell, depth))
             }
-            Value::Resource(resource) => {
-                self.is_last(Rc::as_ptr(resource) as usize, Rc::strong_count(resource))
-            }
+            Value::Resource(resource) => self.is_last(
+                Shared::as_ptr(resource) as usize,
+                Shared::strong_count(resource),
+            ),
             _ => false,
         }
     }
@@ -216,7 +217,7 @@ impl Release {
     fn traced_runs_code(&mut self, value: &Value, depth: u32) -> bool {
         match value {
             Value::Object(object) => {
-                let owners = Rc::strong_count(object);
+                let owners = Shared::strong_count(object);
                 let met = self.count_owner(object.address());
                 met.is_none_or(|met| met == owners || met + 1 == owners)
                     && (depth >= DEPTH || self.object_runs_code(object, depth))
@@ -275,11 +276,11 @@ mod tests {
         }
     }
 
-    fn plain(ids: &Rc<ObjectIds>) -> Rc<Object> {
-        Rc::new(Object::allocate(ids, Rc::new(Plain)))
+    fn plain(ids: &Rc<ObjectIds>) -> crate::Shared<Object> {
+        crate::Shared::new(Object::allocate(ids, Rc::new(Plain)))
     }
 
-    fn due(ids: &Rc<ObjectIds>) -> Rc<Object> {
+    fn due(ids: &Rc<ObjectIds>) -> crate::Shared<Object> {
         let object = plain(ids);
         object.expect_destructor();
         object
@@ -290,7 +291,7 @@ mod tests {
         for value in values {
             let _ = list.push(value);
         }
-        Value::Array(Rc::new(list))
+        Value::Array(crate::Shared::new(list))
     }
 
     #[test]
@@ -324,7 +325,9 @@ mod tests {
         shared.set(ArrayKey::str("due"), Value::Object(due(&ids)));
         let rows = list([
             list([Value::Object(shared.clone())]),
-            Value::Reference(Rc::new(RefCell::new(Value::Object(shared.clone())))),
+            Value::Reference(crate::Shared::new(RefCell::new(Value::Object(
+                shared.clone(),
+            )))),
         ]);
         assert!(!rows.release_runs_code(), "`shared` is a third owner");
         drop(shared);

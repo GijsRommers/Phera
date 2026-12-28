@@ -6,8 +6,8 @@
 //! ```
 
 use phera_ext_standard::csv::{Controls as CsvControls, Dialect};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, PhpString, Value, args};
-use std::rc::Rc;
 
 use super::{DROP_NEW_LINE, READ_CSV, SKIP_EMPTY, change, get, stream_call};
 use crate::{This, list, receiver};
@@ -104,7 +104,7 @@ pub(super) async fn read(object: &Object, dialect: Dialect) -> NativeResult {
 
 pub(super) fn get_csv(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -121,7 +121,7 @@ pub(super) fn get_csv(
 
 pub(super) fn put_csv(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

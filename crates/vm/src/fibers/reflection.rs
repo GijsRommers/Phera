@@ -1,7 +1,7 @@
 //! `(new ReflectionFiber($fiber))->getExecutingLine()` inspects the parked
 //! interpreter without running the remaining PHP instructions.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::fiber::FiberInspection;
 use phera_extension_api::{
@@ -62,7 +62,7 @@ pub(super) fn invalid_state() -> NativeError {
 
 fn construct(
     _: &mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let object = object.ok_or_else(|| internal_error!("fiber reflection receiver"))?;
@@ -76,19 +76,19 @@ fn construct(
     Ok(Value::Null)
 }
 
-fn target(object: Option<&Rc<Object>>) -> Result<Rc<Object>, NativeError> {
+fn target(object: Option<&Shared<Object>>) -> Result<Shared<Object>, NativeError> {
     let object = object.ok_or_else(|| internal_error!("fiber reflection receiver"))?;
     object
         .native
         .try_borrow()
         .map_err(|_| internal_error!("fiber reflection state borrowed"))?
         .as_ref()
-        .and_then(|state| state.downcast_ref::<Rc<Object>>())
+        .and_then(|state| state.downcast_ref::<Shared<Object>>())
         .cloned()
         .ok_or_else(|| NativeError::error("ReflectionFiber has not been initialized"))
 }
 
-fn callable(_: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn callable(_: &mut dyn Context, object: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let target = target(object)?;
     with_state(&target, |fiber| {
         if matches!(
@@ -106,7 +106,7 @@ fn callable(_: &mut dyn Context, object: Option<&Rc<Object>>, _: &[Value]) -> Na
 
 fn trace(
     context: &mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     mut args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     let Some(reflection) = object else {
@@ -132,7 +132,7 @@ fn trace(
 
 fn inspect<'a>(
     context: &'a mut dyn Context,
-    object: Option<&Rc<Object>>,
+    object: Option<&Shared<Object>>,
     inspection: FiberInspection,
     method: &'static str,
     argument: Option<Value>,

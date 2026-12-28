@@ -5,7 +5,7 @@
 //! var_dump($a->offsetExists('x'), isset($a['x'])); // true, false
 //! ```
 
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 use phera_extension_api::{
     ArrayKey, Context, DimensionReferenceMode, DirectDimensions, NativeDimensions, NativeError,
@@ -84,7 +84,7 @@ fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
         let state::Storage::Array(array) = &mut state.storage else {
             return None;
         };
-        let array = array.separate();
+        let array = phera_extension_api::value::PhpArray::separate(array);
         let value = crate::native_state::copy_value(value);
         if let Some(key) = key {
             array.insert(key, value);
@@ -231,7 +231,7 @@ pub(super) fn unset(
 
 pub(super) fn element_reference(context: &mut dyn Context, slot: &mut Value) -> Value {
     if !slot.is_reference() {
-        let cell = Rc::new(RefCell::new(std::mem::take(slot)));
+        let cell = phera_extension_api::value::Shared::new(RefCell::new(std::mem::take(slot)));
         context.state().track_cycle_reference(&cell);
         *slot = Value::Reference(cell);
     }

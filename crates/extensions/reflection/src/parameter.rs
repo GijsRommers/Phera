@@ -1,5 +1,6 @@
 //! `ReflectionParameter('handle', 'request')` selects a parameter by name or position.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
@@ -184,12 +185,12 @@ pub(crate) fn register(registry: &mut Registry) {
 }
 
 fn parameter(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
 ) -> Result<ReflectedParameter, phera_extension_api::NativeError> {
     load(this)
 }
 
-fn data(this: Option<&Rc<Object>>, read: impl FnOnce(&ParameterInfo) -> Value) -> NativeResult {
+fn data(this: Option<&Shared<Object>>, read: impl FnOnce(&ParameterInfo) -> Value) -> NativeResult {
     inspect(this, |parameter: &ReflectedParameter| {
         Ok(read(parameter.info()?))
     })?
@@ -282,7 +283,7 @@ pub(crate) fn quiet_all(
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -301,7 +302,7 @@ fn construct(
 /// __invoke signature belongs to the individual closure, never the class.
 fn construct_known(
     env: &mut dyn phera_extension_api::MethodEnv,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     _: &str,
     args: &[Option<Value>],
 ) -> Option<Value> {
@@ -370,7 +371,7 @@ fn function_target(value: &Value) -> Result<FunctionTarget, phera_extension_api:
         Value::InternedStr(name) => Ok(FunctionTarget::Named(name.to_string_lossy())),
         Value::String(name) => Ok(FunctionTarget::Named(name.to_string_lossy())),
         Value::Object(object) if object.class.name() == "Closure" => {
-            Ok(FunctionTarget::Closure(Rc::downgrade(object)))
+            Ok(FunctionTarget::Closure(Shared::downgrade(object)))
         }
         Value::Object(object) => Ok(FunctionTarget::Method {
             class: object.class.name().into(),
@@ -412,7 +413,7 @@ fn require_default(
 
 fn default_value(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -456,7 +457,7 @@ fn default_is_float(ty: &str) -> bool {
 
 fn declaring(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -470,7 +471,7 @@ fn declaring(
 
 fn legacy_class(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -504,7 +505,7 @@ fn legacy_class(
     })
 }
 
-fn legacy_type(this: Option<&Rc<Object>>, ty: &str) -> NativeResult {
+fn legacy_type(this: Option<&Shared<Object>>, ty: &str) -> NativeResult {
     data(this, |parameter| {
         Value::Bool(
             parameter

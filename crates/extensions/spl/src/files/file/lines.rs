@@ -6,10 +6,10 @@
 //! ```
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpString, Value, args, value::to_bool,
 };
-use std::rc::Rc;
 
 use super::{DROP_NEW_LINE, File, READ_AHEAD, READ_CSV, SKIP_EMPTY, change, csv, get, stream_call};
 use crate::{This, receiver};
@@ -80,7 +80,7 @@ pub(super) async fn raw_line(
 
 async fn iteration_line(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     require_line: bool,
 ) -> NativeResult {
     let (flags, controls, stream, path) = get(object, |file| {
@@ -140,7 +140,10 @@ async fn iteration_line(
     }
 }
 
-async fn rewind_file(context: &mut dyn Context, object: &Rc<Object>) -> Result<(), NativeError> {
+async fn rewind_file(
+    context: &mut dyn Context,
+    object: &Shared<Object>,
+) -> Result<(), NativeError> {
     let (stream, path, read_ahead) = get(object, |file| {
         (
             file.stream.clone(),
@@ -169,7 +172,7 @@ async fn rewind_file(context: &mut dyn Context, object: &Rc<Object>) -> Result<(
 
 pub(super) fn rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -180,7 +183,7 @@ pub(super) fn rewind(
 
 pub(super) fn next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -199,7 +202,7 @@ pub(super) fn next(
 
 pub(super) fn current(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -219,7 +222,7 @@ pub(super) fn current(
 
 pub(super) fn string(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -236,7 +239,7 @@ pub(super) fn string(
 
 pub(super) fn fgets(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -252,7 +255,7 @@ pub(super) fn fgets(
 
 pub(super) fn seek(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

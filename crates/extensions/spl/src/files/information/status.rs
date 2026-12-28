@@ -5,15 +5,15 @@
 //! ```
 
 use phera_ext_streams::native::FileStatus;
+use phera_extension_api::value::Shared;
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value};
-use std::rc::Rc;
 
 use super::location;
 use crate::receiver;
 
 fn status<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     which: FileStatus,
     name: &'static str,
 ) -> LocalFuture<'a, NativeResult> {
@@ -25,7 +25,7 @@ fn status<'a>(
 
 pub(super) fn perms(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::Perms, "SplFileInfo::getPerms")
@@ -33,7 +33,7 @@ pub(super) fn perms(
 
 pub(super) fn inode(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::Inode, "SplFileInfo::getInode")
@@ -41,7 +41,7 @@ pub(super) fn inode(
 
 pub(super) fn size(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::Size, "SplFileInfo::getSize")
@@ -49,7 +49,7 @@ pub(super) fn size(
 
 pub(super) fn owner(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::Owner, "SplFileInfo::getOwner")
@@ -57,7 +57,7 @@ pub(super) fn owner(
 
 pub(super) fn group(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::Group, "SplFileInfo::getGroup")
@@ -65,7 +65,7 @@ pub(super) fn group(
 
 pub(super) fn atime(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(
@@ -78,7 +78,7 @@ pub(super) fn atime(
 
 pub(super) fn mtime(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(
@@ -91,7 +91,7 @@ pub(super) fn mtime(
 
 pub(super) fn ctime(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(
@@ -104,7 +104,7 @@ pub(super) fn ctime(
 
 pub(super) fn file_type(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::Type, "SplFileInfo::getType")
@@ -112,7 +112,7 @@ pub(super) fn file_type(
 
 pub(super) fn writable(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(
@@ -125,7 +125,7 @@ pub(super) fn writable(
 
 pub(super) fn readable(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(
@@ -138,7 +138,7 @@ pub(super) fn readable(
 
 pub(super) fn executable(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(
@@ -151,7 +151,7 @@ pub(super) fn executable(
 
 pub(super) fn is_file(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::IsFile, "SplFileInfo::isFile")
@@ -159,7 +159,7 @@ pub(super) fn is_file(
 
 pub(super) fn is_dir(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::IsDirectory, "SplFileInfo::isDir")
@@ -167,7 +167,7 @@ pub(super) fn is_dir(
 
 pub(super) fn is_link(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     status(context, this, FileStatus::IsLink, "SplFileInfo::isLink")

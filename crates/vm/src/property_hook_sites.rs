@@ -3,8 +3,8 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
+use phera_value::Shared;
 use phera_value::{Object, Value};
-use std::rc::Rc;
 
 use crate::calls::call_execution::CallEntry;
 use crate::code_table::FunctionIndex;
@@ -48,7 +48,7 @@ impl Vm {
     pub(crate) fn enter_cached_getter(
         &mut self,
         entry: &PropertyEntry,
-        object: Rc<Object>,
+        object: Shared<Object>,
         destination: Reg,
     ) -> Result<bool, NativeError> {
         let Some(function) = entry
@@ -67,7 +67,7 @@ impl Vm {
     pub(crate) fn enter_cached_setter(
         &mut self,
         entry: &PropertyEntry,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: &Value,
         assignment: Option<(Reg, Reg)>,
     ) -> Result<bool, NativeError> {
@@ -97,7 +97,7 @@ impl Vm {
     fn start_resolved_hook(
         &mut self,
         function: FunctionIndex,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: Option<&Value>,
         destination: Option<Reg>,
     ) -> Result<(), NativeError> {

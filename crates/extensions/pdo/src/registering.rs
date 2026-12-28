@@ -1,8 +1,8 @@
 //! `$stmt->execute([$uuid])` runs the object's `__toString()`, which can use
 //! the statement itself, so nothing here holds a borrow of it while waiting.
 
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_extension_api::{Context, NativeError, PhpArray, Value};
 
@@ -36,7 +36,7 @@ pub async fn register_all(
 async fn register_each(
     context: &mut dyn Context,
     state: &RefCell<Statement>,
-    array: Rc<PhpArray>,
+    array: Shared<PhpArray>,
 ) -> Result<(), NativeError> {
     {
         let mut statement = state.borrow_mut();

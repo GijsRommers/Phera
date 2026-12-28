@@ -3,9 +3,9 @@
 
 use super::storage::{Entry, OrderedMap, SCAN_LIMIT};
 use super::{ArrayKey, PhpArray, Storage, reserve_slots};
+use crate::Shared;
 use crate::Value;
 use std::ops::Range;
-use std::rc::Rc;
 
 impl PhpArray {
     /// The start key and slots when ordinal and physical positions agree.
@@ -120,22 +120,22 @@ impl PhpArray {
     /// Array `+`. The left keys win. Both operands copy elements as on
     /// separation: a live alias stays shared, a lone reference becomes a value.
     /// A loop by reference over the left one goes on in the sum, as in a copy.
-    pub(crate) fn union(self: &Rc<Self>, right: &Rc<Self>) -> Rc<Self> {
+    pub(crate) fn union(array: &Shared<Self>, right: &Shared<Self>) -> Shared<Self> {
         // With no new keys a plain packed result can keep its existing
         // backing until the first write. A reference cell needs separation,
         // a running foreach needs its own mark, and the cursor and append
         // history of the right operand must not leak into a new result.
-        if right.is_empty() && self.shareable_list() {
-            return Rc::clone(self);
+        if right.is_empty() && array.shareable_list() {
+            return Shared::clone(array);
         }
-        if self.is_empty()
-            && !self.has_next_free()
-            && self.mark == Default::default()
+        if array.is_empty()
+            && !array.has_next_free()
+            && array.mark == Default::default()
             && right.shareable_list()
         {
-            return Rc::clone(right);
+            return Shared::clone(right);
         }
-        Rc::new(self.union_copy(right))
+        Shared::new(array.union_copy(right))
     }
 
     fn shareable_list(&self) -> bool {
@@ -234,7 +234,7 @@ impl PhpArray {
     /// A sole-owner reference cell becomes its value in the copy. As in PHP,
     /// two arrays of which one is empty give the other one itself, with its
     /// internal pointer, when its keys stay as they are.
-    pub fn merged<'a>(arrays: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Rc<Self> {
+    pub fn merged<'a>(arrays: impl Iterator<Item = &'a Shared<Self>> + Clone) -> Shared<Self> {
         let total: usize = arrays.clone().map(|array| array.len()).sum();
         if total == 0 {
             return Self::empty_rc();
@@ -242,19 +242,21 @@ impl PhpArray {
         if let Some(only) = Self::merged_with_empty(arrays.clone()) {
             return only;
         }
-        Self::joined(arrays, total).map_or_else(Self::empty_rc, Rc::new)
+        Self::joined(arrays, total).map_or_else(Self::empty_rc, Shared::new)
     }
 
     /// `[...$first, ...$second]`: the entries of all arrays in order, with the
     /// keys and values of [`PhpArray::merged`], and always a new array: the
     /// internal pointer of an operand does not come along. `None` when the
     /// memory limit refuses it.
-    pub fn unpacked<'a>(arrays: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Option<Rc<Self>> {
+    pub fn unpacked<'a>(
+        arrays: impl Iterator<Item = &'a Shared<Self>> + Clone,
+    ) -> Option<Shared<Self>> {
         let total = arrays.clone().map(|array| array.len()).sum();
         if total == 0 {
-            return Some(Rc::new(Self::new()));
+            return Some(Shared::new(Self::new()));
         }
-        Self::joined(arrays, total).map(Rc::new)
+        Self::joined(arrays, total).map(Shared::new)
     }
 
     /// `['id' => 1, ...$source]`: adds the entries of `source` to an array
@@ -275,7 +277,7 @@ impl PhpArray {
     /// The `total` entries of `arrays`, one after another. `None` when the
     /// memory limit refuses them.
     fn joined<'a>(
-        arrays: impl Iterator<Item = &'a Rc<Self>> + Clone,
+        arrays: impl Iterator<Item = &'a Shared<Self>> + Clone,
         total: usize,
     ) -> Option<Self> {
         let mut keyed = arrays
@@ -320,8 +322,8 @@ impl PhpArray {
     /// The other of two arrays of which one is empty, when a merge would not
     /// change its keys.
     pub fn merged_with_empty<'a>(
-        mut arrays: impl Iterator<Item = &'a Rc<Self>>,
-    ) -> Option<Rc<Self>> {
+        mut arrays: impl Iterator<Item = &'a Shared<Self>>,
+    ) -> Option<Shared<Self>> {
         let (first, second) = (arrays.next()?, arrays.next()?);
         if arrays.next().is_some() {
             return None;
@@ -331,7 +333,9 @@ impl PhpArray {
             (false, true) => first,
             _ => return None,
         };
-        other.keeps_its_keys_in_a_merge().then(|| Rc::clone(other))
+        other
+            .keeps_its_keys_in_a_merge()
+            .then(|| Shared::clone(other))
     }
 
     /// Whether renumbering this array's integer keys would change nothing.
@@ -354,7 +358,7 @@ impl PhpArray {
     /// keys has no duplicates of its own. Copy that entire prefix directly
     /// into the final entries before building the index for later inputs.
     fn merged_map<'a>(
-        arrays: impl Iterator<Item = &'a Rc<Self>>,
+        arrays: impl Iterator<Item = &'a Shared<Self>>,
         total: usize,
         distinct: usize,
     ) -> Option<Self> {
@@ -428,7 +432,7 @@ impl PhpArray {
 
     /// `array_replace()`: a copy of this array in which each entry of
     /// `others`, in order, replaces the value of its key or is added.
-    pub fn replaced<'a>(&self, others: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Self {
+    pub fn replaced<'a>(&self, others: impl Iterator<Item = &'a Shared<Self>> + Clone) -> Self {
         let mut result = self.clone();
         if let Storage::Map(map) = &mut result.storage {
             let address = map.entries.as_ptr() as usize;

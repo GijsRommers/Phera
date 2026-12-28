@@ -14,10 +14,10 @@ mod registration;
 pub(super) use registration::{OPEN_PARAMS, register};
 
 use phera_ext_streams::native::{self, FileStream};
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, PhpString, Value, args,
 };
-use std::rc::Rc;
 
 use super::{Data, FILE, Location, information, read, update};
 use crate::receiver;
@@ -115,7 +115,7 @@ async fn initialize(
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -139,7 +139,7 @@ fn construct(
 
 fn construct_temp(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -166,7 +166,7 @@ fn construct_temp(
 
 pub(super) fn open_file(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

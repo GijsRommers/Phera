@@ -1,6 +1,6 @@
 //! In-place array construction without keeping an extra COW owner.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{Reg, UNRESERVED_ARRAY_CAPACITY};
 use phera_extension_api::NativeError;
@@ -106,7 +106,7 @@ impl Vm {
         let Value::Array(array) = &mut target else {
             return Err(internal_error!("array"));
         };
-        let array = Rc::make_mut(array);
+        let array = Shared::make_mut(array);
         if mode == ArrayWrite::Spread {
             // A variable that is a reference is a reference here as well.
             let source = value.deref();
@@ -138,7 +138,7 @@ fn array_element_value(value: Option<&Value>, mode: ArrayWrite) -> Value {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::rc::Rc;
+
     use std::sync::Arc;
 
     use phera_extension_api::Registry;
@@ -157,8 +157,8 @@ mod tests {
         );
         let native = NativeTables::new(Arc::new(Registry::new()));
         for _ in 0..2_000 {
-            let cell = Rc::new(RefCell::new(Value::from(PhpArray::new())));
-            let weak = Rc::downgrade(&cell);
+            let cell = phera_value::Shared::new(RefCell::new(Value::from(PhpArray::new())));
+            let weak = phera_value::Shared::downgrade(&cell);
             let mut vm = Vm::with_native_tables(&native);
             vm.set_global("a", Value::Reference(cell));
             assert_eq!(vm.run(unit.clone()).await, 0);

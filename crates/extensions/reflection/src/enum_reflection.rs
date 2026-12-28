@@ -1,5 +1,6 @@
 //! Enum reflectors share the class and constant snapshots of their parent reflectors.
 
+use phera_extension_api::value::Shared;
 use std::{borrow::Cow, rc::Rc};
 
 use phera_extension_api::reflection::{
@@ -87,7 +88,7 @@ pub(crate) fn register(registry: &mut Registry) {
 
 fn construct_enum(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -102,7 +103,7 @@ fn construct_enum(
 /// Bind `new ReflectionEnum(Status::class)` once Status is linked.
 fn construct_loaded_enum(
     context: &mut dyn Context,
-    this: &Rc<Object>,
+    this: &Shared<Object>,
     args: &[Value],
 ) -> Option<NativeResult> {
     let info = loaded_target_class(context, args.first()?)?;
@@ -118,7 +119,7 @@ fn bind_enum(this: &Object, info: Rc<ClassInfo>) -> NativeResult {
 
 fn construct_case(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     args: Vec<Value>,
     backed: bool,
 ) -> LocalFuture<'_, NativeResult> {
@@ -176,13 +177,21 @@ fn lookup(
     ))
 }
 
-fn has_case(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn has_case(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    args: &[Value],
+) -> NativeResult {
     let class = reflected_class(this)?;
     let member = lookup(context, &class, &case_name(args, 0))?;
     Ok(Value::Bool(member.is_some_and(|member| member.enum_case)))
 }
 
-fn get_case(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]) -> NativeResult {
+fn get_case(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    args: &[Value],
+) -> NativeResult {
     let class = reflected_class(this)?;
     let name = case_name(args, 0);
     let member = lookup(context, &class, &name)?
@@ -196,7 +205,11 @@ fn get_case(context: &mut dyn Context, this: Option<&Rc<Object>>, args: &[Value]
     allocate_case(context, &class, member)
 }
 
-fn get_cases(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn get_cases(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let class = reflected_class(this)?;
     let constants = members(context, &class, MemberKind::Constant)?;
     let mut cases = PhpArray::new();
@@ -225,7 +238,7 @@ fn allocate_case(
 
 fn get_enum(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -235,14 +248,18 @@ fn get_enum(
     })
 }
 
-fn case_value(context: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn case_value(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    _: &[Value],
+) -> NativeResult {
     let case = member::reflected(this)?;
     engine(context)?.reflect_class_constant(&case.class, &case.name)
 }
 
 fn backing_value(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     args: &[Value],
 ) -> NativeResult {
     if let Value::Object(case) = case_value(context, this, args)?

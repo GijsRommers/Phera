@@ -6,7 +6,7 @@
 //! $reader->moveToElement();
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_ext_dom::tree::{Arena, NodeId};
 use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, args};
@@ -14,7 +14,7 @@ use phera_extension_api::{Context, NativeError, NativeResult, Object, Value, arg
 use crate::cursor::Position;
 use crate::state::data;
 
-pub type This<'a> = Option<&'a Rc<Object>>;
+pub type This<'a> = Option<&'a Shared<Object>>;
 
 #[derive(Clone, Copy)]
 enum Match<'a> {

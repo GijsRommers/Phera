@@ -1,6 +1,6 @@
 //! `$statement->getColumnMeta(0)` exposes the driver's result-column description.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, Value, args,
@@ -17,7 +17,7 @@ pub use phera_db_drivers::metadata::{Metadata, PostgresColumn, SqliteColumn};
 
 pub fn get<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {

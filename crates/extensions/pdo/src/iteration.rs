@@ -1,6 +1,6 @@
 //! `foreach ($pdo->query('SELECT 1') as $row)` reads the rows that are left, one by one.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::traversal::IteratorStep;
 use phera_extension_api::{
@@ -15,7 +15,7 @@ use crate::statement::state;
 
 pub fn iterator(
     _: &mut dyn Context,
-    object: Rc<Object>,
+    object: Shared<Object>,
 ) -> Result<Box<dyn NativeIterator>, NativeError> {
     initialized(&object)?;
     Ok(Box::new(Rows::new(object, false)))
@@ -25,7 +25,7 @@ pub fn iterator(
 /// before the iterator, so the first row is read here.
 pub fn get_iterator(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -37,7 +37,7 @@ pub fn get_iterator(
     })
 }
 
-fn initialized(object: &Rc<Object>) -> Result<(), NativeError> {
+fn initialized(object: &Shared<Object>) -> Result<(), NativeError> {
     state(Some(object)).map(drop).map_err(|_| {
         NativeError::error(format!(
             "{} object is uninitialized",
@@ -47,7 +47,7 @@ fn initialized(object: &Rc<Object>) -> Result<(), NativeError> {
 }
 
 struct Rows {
-    statement: Rc<Object>,
+    statement: Shared<Object>,
     /// Made by `getIterator()`, not by `foreach`.
     explicit: bool,
     current: Option<Value>,
@@ -62,7 +62,7 @@ struct Rows {
 }
 
 impl Rows {
-    fn new(statement: Rc<Object>, explicit: bool) -> Self {
+    fn new(statement: Shared<Object>, explicit: bool) -> Self {
         Self {
             statement,
             explicit,

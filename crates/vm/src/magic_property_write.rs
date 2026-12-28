@@ -1,7 +1,7 @@
 //! A retained property receiver can be written after a compound read or clone.
 //! `$proxy->child->count++` keeps the object returned by `__get('child')`.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{NativeError, NativePropertyMutation};
 use phera_value::{ArrayKey, Object, Value};
@@ -15,14 +15,14 @@ use crate::path_update::{PathKey, property_name};
 
 pub(crate) struct SelectedSetter {
     pub(crate) function: FunctionIndex,
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     pub(crate) argument: Value,
 }
 
 impl Vm {
     pub(crate) async fn plan_selected_property_write(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: ArrayKey,
         value: Value,
     ) -> Result<Option<SelectedSetter>, NativeError> {

@@ -1,6 +1,6 @@
 //! A suspended `$record->name` resumes with its already evaluated property name.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{BinaryOp, IterId, Reg};
 use phera_extension_api::reflection::{MemberInfo, PropertyRead, PropertyWrite};
@@ -18,16 +18,16 @@ pub(crate) enum LazyContinuation {
     Read(PathRead, ReadCompletion),
     Mutation(MutationPath, WriteCompletion),
     Reference(ReferencePath, ReferenceCompletion),
-    Iterate(IterId, Option<Reg>, Rc<Object>),
-    PropertyExists(Reg, Rc<Object>, phera_value::PhpString, NativeTrace),
-    Clone(Reg, Rc<Object>, Option<Value>),
+    Iterate(IterId, Option<Reg>, Shared<Object>),
+    PropertyExists(Reg, Shared<Object>, phera_value::PhpString, NativeTrace),
+    Clone(Reg, Shared<Object>, Option<Value>),
     Comparison(Reg, BinaryOp, Box<phera_value::LazyComparison>),
     NativeView(
         Reg,
         Box<phera_extension_api::PropertyViewRequest>,
         NativeTrace,
     ),
-    ObjectVars(Reg, Rc<Object>, NativeTrace),
+    ObjectVars(Reg, Shared<Object>, NativeTrace),
     Reflection(Reg, Box<ReflectedOperation>, NativeTrace),
 }
 
@@ -52,7 +52,7 @@ pub(crate) enum ReflectedOperation {
 }
 
 pub(crate) struct ReflectInitialize {
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     pub(crate) operation: ReflectedOperation,
 }
 
@@ -81,7 +81,7 @@ impl Vm {
     pub(crate) async fn lazy_property_exists(
         &mut self,
         destination: Reg,
-        original: Rc<Object>,
+        original: Shared<Object>,
         name: phera_value::PhpString,
     ) -> Result<(), NativeError> {
         let object = crate::lazy_objects::resolved_lazy_instance(original.clone());
@@ -103,7 +103,7 @@ impl Vm {
 
     pub(crate) fn lazy_property_exists_status(
         &self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
         name: &str,
     ) -> Result<(bool, bool), NativeError> {
         let class = self
@@ -120,7 +120,7 @@ impl Vm {
         &mut self,
         iterator: IterId,
         subject: Option<Reg>,
-        original: Rc<Object>,
+        original: Shared<Object>,
     ) -> Result<(), NativeError> {
         let object = crate::lazy_objects::resolved_lazy_instance(original.clone());
         if object.is_uninitialized_lazy() && !object.class.is_traversable() {
@@ -146,7 +146,7 @@ impl Vm {
     pub(crate) async fn lazy_object_vars(
         &mut self,
         destination: Reg,
-        original: Rc<Object>,
+        original: Shared<Object>,
     ) -> Result<(), NativeError> {
         let object = crate::lazy_objects::resolved_lazy_instance(original.clone());
         if object.is_uninitialized_lazy() {

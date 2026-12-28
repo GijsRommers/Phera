@@ -1,5 +1,6 @@
 //! Exercise the registered native methods with the same coercion as the CLI.
 
+use phera_extension_api::value::Shared;
 use std::{any::Any, fmt::Write, rc::Rc};
 
 use phera_ext_date::Date;
@@ -32,7 +33,7 @@ impl Native {
     pub fn call(
         &mut self,
         class: &str,
-        this: Option<&Rc<Object>>,
+        this: Option<&Shared<Object>>,
         method: &str,
         mut arguments: Vec<Value>,
     ) -> NativeResult {
@@ -135,10 +136,10 @@ impl ClassHandle for DateClass {
     }
 }
 
-fn object(class: &str, properties: PhpArray) -> Rc<Object> {
+fn object(class: &str, properties: PhpArray) -> Shared<Object> {
     let object = Object::new(1, Rc::new(DateClass(class.into())));
     object.update(|stored| stored.replace_all(properties));
-    Rc::new(object)
+    Shared::new(object)
 }
 
 pub struct Matrix {

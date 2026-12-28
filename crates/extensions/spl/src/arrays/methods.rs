@@ -5,7 +5,7 @@
 //! $old = $a->exchangeArray([2]); // [1]
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     Context, LocalFuture, MethodPreparation, NativeError, NativeResult, Object, Param, Value, args,
@@ -61,7 +61,7 @@ pub(super) fn construct_iterator(
 
 pub(super) fn construct_object(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -144,7 +144,7 @@ fn replace_storage(
 
 pub(super) fn append(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -251,7 +251,7 @@ pub(super) fn get_iterator(context: &mut dyn Context, this: This<'_>, _: &[Value
 
 pub(super) fn set_iterator_class(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

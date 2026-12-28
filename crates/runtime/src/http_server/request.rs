@@ -1,5 +1,6 @@
 //! The `Phera\Http\Request` class: a lazy handle on one request's bytes.
 
+use phera_value::Shared;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -22,7 +23,7 @@ pub(super) struct RequestData {
     route: Option<RouteId>,
     params: ParamRanges,
     /// Query string parsed on first use.
-    query: OnceCell<Rc<PhpArray>>,
+    query: OnceCell<Shared<PhpArray>>,
 }
 
 impl RequestData {
@@ -53,7 +54,7 @@ impl RequestData {
             .map(move |(name, &(start, end))| (&**name, &path[start as usize..end as usize]))
     }
 
-    fn query(&self) -> &Rc<PhpArray> {
+    fn query(&self) -> &Shared<PhpArray> {
         self.query.get_or_init(|| {
             let mut variables = PhpArray::new();
             parse_pairs(
@@ -62,7 +63,7 @@ impl RequestData {
                 b'&',
                 Duplicates::Replace,
             );
-            Rc::new(variables)
+            Shared::new(variables)
         })
     }
 
@@ -136,7 +137,7 @@ pub(super) fn new_object(context: &mut dyn Context, data: RequestData) -> Native
 }
 
 fn with_request<R>(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     read: impl FnOnce(&RequestData) -> R,
 ) -> Result<R, NativeError> {
     let object = this.ok_or_else(|| {
@@ -150,19 +151,19 @@ fn with_request<R>(
     Ok(read(data))
 }
 
-fn private_construct(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn private_construct(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Null)
 }
 
-fn method(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn method(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_request(this, |data| Value::from(data.request.method.as_str()))
 }
 
-fn path(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn path(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_request(this, |data| Value::from(data.request.path.as_str()))
 }
 
-fn uri(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn uri(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_request(this, |data| Value::from(data.request.target.as_str()))
 }
 
@@ -170,7 +171,7 @@ fn default_argument(arguments: &[Value]) -> Value {
     args::value(arguments, 1).clone()
 }
 
-fn param(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn param(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let name = args::bytes(arguments, 0);
     with_request(this, |data| {
         data.params()
@@ -180,7 +181,7 @@ fn param(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) ->
     })
 }
 
-fn params(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn params(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_request(this, |data| {
         let mut params = PhpArray::new();
         for (name, raw) in data.params() {
@@ -193,7 +194,7 @@ fn params(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Native
     })
 }
 
-fn query(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn query(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     with_request(this, |data| {
         let query = data.query();
         let Some(name) = args::string(arguments, 0) else {
@@ -207,7 +208,7 @@ fn query(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) ->
     })
 }
 
-fn header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn header(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let name = String::from_utf8_lossy(args::bytes(arguments, 0));
     with_request(this, |data| {
         data.header(&name)
@@ -216,7 +217,7 @@ fn header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -
     })
 }
 
-fn headers(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn headers(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_request(this, |data| {
         let mut headers = PhpArray::new();
         for (name, _) in &data.request.headers {
@@ -231,11 +232,15 @@ fn headers(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nativ
     })
 }
 
-fn body(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn body(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_request(this, |data| Value::from(data.request.body.as_slice()))
 }
 
-fn json(context: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn json(
+    context: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let associative = args::bool(arguments, 0).unwrap_or(true);
     with_request(this, |data| {
         if data.request.body.is_empty() {

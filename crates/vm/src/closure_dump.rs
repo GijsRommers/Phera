@@ -14,7 +14,7 @@
 //! A closure made of a function that has a name (`strlen(...)`) shows only
 //! that name, as `function`.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Instruction;
 use phera_extension_api::NativeError;
@@ -30,7 +30,7 @@ impl Vm {
     /// The entries PHP shows of `object`, or `None` if it is no closure.
     pub(crate) fn closure_dump(
         &self,
-        object: &Rc<Object>,
+        object: &Shared<Object>,
     ) -> Result<Option<PhpArray>, NativeError> {
         let native = object.native.borrow();
         let Some(closure) = native
@@ -39,7 +39,7 @@ impl Vm {
         else {
             return Ok(None);
         };
-        let info = self.reflection_function(&FunctionTarget::Closure(Rc::downgrade(object)))?;
+        let info = self.reflection_function(&FunctionTarget::Closure(Shared::downgrade(object)))?;
         let mut shown = PhpArray::new();
         let function = closure.user_function();
         let target = closure.describe(&self.code)?.target;
@@ -123,7 +123,7 @@ impl Vm {
 
 fn shared_or_value(value: &Value) -> Value {
     match value {
-        Value::Reference(cell) if Rc::strong_count(cell) > 1 => value.clone(),
+        Value::Reference(cell) if Shared::strong_count(cell) > 1 => value.clone(),
         _ => value.deref().clone(),
     }
 }

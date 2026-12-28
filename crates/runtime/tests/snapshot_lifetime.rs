@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_runtime::{BootReport, Runtime};
@@ -73,9 +74,9 @@ async fn recycled_forks_release_their_heap_and_request_budget() {
                 let Some(Value::Resource(stream)) = payload.value_at(2) else {
                     panic!("stream")
                 };
-                let object = Rc::downgrade(holder);
-                let resource = Rc::downgrade(stream);
-                let array = Rc::downgrade(&payload);
+                let object = Shared::downgrade(holder);
+                let resource = Shared::downgrade(stream);
+                let array = Shared::downgrade(&payload);
                 let memory = Rc::downgrade(&budget);
                 drop(payload);
                 drop(budget);

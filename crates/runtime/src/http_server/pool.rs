@@ -13,6 +13,7 @@
 //!   the instance alive; `exit()` or fatal state discards that instance cleanly
 //!   without stopping the worker.
 
+use phera_value::Shared;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -425,7 +426,9 @@ impl WebWorker {
     }
 }
 
-fn extract_router_callbacks(router_obj: &Rc<Object>) -> (Vec<Value>, Option<Value>, Vec<Value>) {
+fn extract_router_callbacks(
+    router_obj: &Shared<Object>,
+) -> (Vec<Value>, Option<Value>, Vec<Value>) {
     let native = router_obj.native.borrow();
     match native.as_ref().and_then(|n| n.downcast_ref::<RouterData>()) {
         Some(data) => (

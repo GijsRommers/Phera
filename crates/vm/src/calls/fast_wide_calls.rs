@@ -24,7 +24,7 @@
 //! a variadic parameter collects. The step that finds one has changed
 //! nothing, so the VM runs that instruction from its start.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{
     ArgumentLayout, CallbackArguments, Function, Instruction, NameId, Reg, TypeMask,
@@ -528,7 +528,7 @@ impl Machine<'_> {
         source: usize,
         callee: &WideCallee<'_>,
         call: &PreparedCall,
-    ) -> Option<Rc<PhpArray>> {
+    ) -> Option<Shared<PhpArray>> {
         let last = callee.body.parameters.last()?;
         if !callee.is_variadic()
             || call.sent as usize != callee.fixed()
@@ -569,7 +569,7 @@ impl Machine<'_> {
         position: Position,
         destination: Reg,
         (call, function, recorded): (PreparedCall, FunctionIndex, bool),
-        whole: Option<Rc<PhpArray>>,
+        whole: Option<Shared<PhpArray>>,
     ) -> Step {
         let facts = self.code.facts(function);
         let parameters = usize::from(facts.parameters);
@@ -624,7 +624,7 @@ impl Machine<'_> {
                 return PhpArray::empty_rc();
             }
             let values = (fixed..sent).map(|index| self.registers.take(callee.slot(index)));
-            Rc::new(PhpArray::from_values(values, count))
+            Shared::new(PhpArray::from_values(values, count))
         });
         self.start_wide(
             position,

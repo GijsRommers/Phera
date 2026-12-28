@@ -14,9 +14,9 @@
 
 use phera_bytecode::TypeMask;
 use phera_extension_api::{FunctionEntry, NativeFn, NativeId, Registry, StringWindowFn};
+use phera_value::Shared;
 use phera_value::{PhpArray, ShortStr, Value};
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use super::abi::{Aot2Exit, Aot2Res, Aot2Val};
@@ -862,7 +862,7 @@ impl Vm {
                 }
             } else if is_variable(index) {
                 let taken = self.request_heap_mut().take(arg);
-                *value = Some(Value::Reference(Rc::new(RefCell::new(taken))));
+                *value = Some(Value::Reference(Shared::new(RefCell::new(taken))));
             } else if take >> index & 1 != 0 && arg.is_rc() {
                 self.request_heap_mut().dec(arg);
             }
@@ -940,11 +940,11 @@ impl Vm {
                 _ => None,
             }
         });
-        let cell = Rc::new(RefCell::new(array.flatten()?));
-        values[0] = Some(Value::Reference(Rc::clone(&cell)));
+        let cell = Shared::new(RefCell::new(array.flatten()?));
+        values[0] = Some(Value::Reference(Shared::clone(&cell)));
         let answer = self.run_lean_quietly(body, &values[..count], true);
         values[0] = None;
-        let array = match Rc::try_unwrap(cell) {
+        let array = match Shared::try_unwrap(cell) {
             Ok(cell) => cell.into_inner(),
             Err(cell) => cell.borrow().clone(),
         };
@@ -970,7 +970,7 @@ impl Vm {
                 && !arg.is_ref()
                 && let Some(Value::Reference(cell)) = argument
             {
-                let value = match Rc::try_unwrap(cell) {
+                let value = match Shared::try_unwrap(cell) {
                     Ok(cell) => cell.into_inner(),
                     Err(cell) => cell.borrow().clone(),
                 };

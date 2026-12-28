@@ -1,6 +1,6 @@
 //! `new ReflectionGenerator($iterator)` inspects a generator without resuming it.
 
-use std::rc::{Rc, Weak};
+use phera_extension_api::value::{Shared, WeakValue};
 
 use phera_extension_api::reflection::GeneratorQuery;
 use phera_extension_api::{
@@ -67,24 +67,32 @@ pub(crate) fn register(registry: &mut Registry) {
     });
 }
 
-fn construct(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn construct(
+    _: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let object = receiver(this)?;
     let Some(Value::Object(generator)) = arguments.first() else {
         return Err(NativeError::error(
             "ReflectionGenerator requires a Generator",
         ));
     };
-    bind(object, None, Rc::downgrade(generator))?;
+    bind(object, None, Shared::downgrade(generator))?;
     keep(object, Value::Object(generator.clone()));
     Ok(Value::Null)
 }
 
-fn generator(this: Option<&Rc<Object>>) -> Result<Rc<Object>, NativeError> {
-    load::<Weak<Object>>(this)?
+fn generator(this: Option<&Shared<Object>>) -> Result<Shared<Object>, NativeError> {
+    load::<WeakValue<Object>>(this)?
         .upgrade()
         .ok_or_else(|| NativeError::error("Generator is unavailable"))
 }
 
-fn inspect(cx: &mut dyn Context, this: Option<&Rc<Object>>, query: GeneratorQuery) -> NativeResult {
+fn inspect(
+    cx: &mut dyn Context,
+    this: Option<&Shared<Object>>,
+    query: GeneratorQuery,
+) -> NativeResult {
     engine(cx)?.reflect_generator(&generator(this)?, query)
 }

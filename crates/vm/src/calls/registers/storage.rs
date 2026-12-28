@@ -1,5 +1,6 @@
 //! Direct PHP values are already addressable and form native argument slices.
 use super::{Read, Value};
+use phera_value::Shared;
 pub(crate) use phera_value::ValueRef as OperandRef;
 pub(crate) struct Operand<'a>(pub(super) &'a Slot);
 impl Operand<'_> {
@@ -50,7 +51,7 @@ impl<'a> Read<'a> {
 }
 
 #[inline(always)]
-pub(super) fn array_mut(slot: &mut Slot) -> Option<&mut std::rc::Rc<phera_value::PhpArray>> {
+pub(super) fn array_mut(slot: &mut Slot) -> Option<&mut Shared<phera_value::PhpArray>> {
     let Some(Value::Array(array)) = slot else {
         return None;
     };

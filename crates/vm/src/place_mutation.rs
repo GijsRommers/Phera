@@ -8,9 +8,10 @@ use crate::{
 };
 use phera_bytecode::{PathBase, Step};
 use phera_extension_api::{NativeError, NativeResult};
+use phera_value::Shared;
 use phera_value::Value;
 use phera_value::{ArrayKey, Flag};
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 impl Vm {
     /// Separate shared arrays on writes while preserving reference-cell identity.
@@ -35,7 +36,7 @@ impl Vm {
                 Value::Reference(cell) => Some(cell.clone()),
                 _ => None,
             };
-            Rc::make_mut(array).push(value)?;
+            Shared::make_mut(array).push(value)?;
             if let Some(reference) = reference {
                 self.state.track_cycle_reference(&reference);
             }
@@ -219,7 +220,7 @@ impl Vm {
                                 Missing::Silent,
                             )?
                             .unwrap_or_default();
-                        return Ok(Value::Reference(Rc::new(RefCell::new(value))));
+                        return Ok(Value::Reference(Shared::new(RefCell::new(value))));
                     }
                     let stored = crate::property_storage::read(&object, &key);
                     let uninitialized = stored.is_none();
@@ -238,7 +239,7 @@ impl Vm {
                             if value.deref().is_object()
                                 && (property.is_readonly || access.is_err())
                             {
-                                return Ok(Value::Reference(Rc::new(RefCell::new(
+                                return Ok(Value::Reference(Shared::new(RefCell::new(
                                     value.deref().clone(),
                                 ))));
                             }
@@ -272,7 +273,7 @@ impl Vm {
             }
             return Ok(raw);
         }
-        let reference = Value::Reference(Rc::new(RefCell::new(raw)));
+        let reference = Value::Reference(Shared::new(RefCell::new(raw)));
         if keys.iter().next().is_none() {
             self.write_place(place, reference.clone(), Binding::ByReference)?;
         } else {

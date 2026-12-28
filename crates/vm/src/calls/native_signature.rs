@@ -377,7 +377,9 @@ mod tests {
         assert!(call(&[Some(text.clone()), Some(text.clone())]).is_none());
         assert!(call(&[Some(Value::Int(4)), Some(Value::Int(1))]).is_none());
         assert!(call(&[Some(Value::Int(4)), None]).is_none());
-        let reference = Value::Reference(std::rc::Rc::new(std::cell::RefCell::new(Value::Int(4))));
+        let reference = Value::Reference(phera_value::Shared::new(std::cell::RefCell::new(
+            Value::Int(4),
+        )));
         assert!(call(&[Some(reference), Some(text)]).is_none());
     }
 }

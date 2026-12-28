@@ -18,7 +18,7 @@
 //! `with*()` methods return a changed copy, as in PSR-7; the body is shared
 //! between the copies, not copied.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, ConstantValue, Context, LocalFuture, MethodEntry, NativeError,
@@ -162,7 +162,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Responses are made by the static constructors only.
-fn private_construct(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn private_construct(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Ok(Value::Null)
 }
 
@@ -175,7 +175,7 @@ fn new_object(context: &mut dyn Context, data: ResponseData) -> NativeResult {
 }
 
 fn with_response<R>(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     read: impl FnOnce(&ResponseData) -> R,
 ) -> Result<R, NativeError> {
     let object = this.ok_or_else(|| {
@@ -225,24 +225,40 @@ fn build(
     new_object(context, data)
 }
 
-fn text(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn text(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let body = string_argument(arguments, 0);
     build(context, "text", body, Some(TEXT), arguments, 1)
 }
 
-fn html(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn html(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let body = string_argument(arguments, 0);
     build(context, "html", body, Some(HTML), arguments, 1)
 }
 
-fn bytes(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn bytes(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let body = string_argument(arguments, 0);
     let content_type = String::from_utf8_lossy(args::bytes(arguments, 1)).into_owned();
     check_header_value(content_type.as_bytes(), "bytes")?;
     build(context, "bytes", body, Some(&content_type), arguments, 2)
 }
 
-fn empty(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn empty(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let mut arguments = arguments.to_vec();
     if arguments.is_empty() {
         arguments.push(Value::Int(204));
@@ -251,7 +267,11 @@ fn empty(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value])
 }
 
 /// A response with exactly the headers given: no default `Content-Type`.
-fn make(context: &mut dyn Context, _: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn make(
+    context: &mut dyn Context,
+    _: Option<&Shared<Object>>,
+    arguments: &[Value],
+) -> NativeResult {
     let body = if args::given(arguments, 0) {
         string_argument(arguments, 0)
     } else {
@@ -278,7 +298,7 @@ pub(crate) fn received(
 
 fn json(
     context: &mut dyn Context,
-    _: Option<Rc<Object>>,
+    _: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -319,7 +339,7 @@ pub(crate) async fn encode_json(
 
 fn with_status(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let status = status_argument(arguments, 0, "withStatus")?;
@@ -330,7 +350,7 @@ fn with_status(
 
 fn with_header(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let name = header_name(args::bytes(arguments, 0), "withHeader")?;
@@ -341,13 +361,13 @@ fn with_header(
     new_object(context, data)
 }
 
-fn status(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn status(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_response(this, |data| Value::Int(i64::from(data.status)))
 }
 
 /// One header's lines joined by `", "`, as PSR-7's `getHeaderLine()`;
 /// `$default` when there is none.
-fn header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -> NativeResult {
+fn header(_: &mut dyn Context, this: Option<&Shared<Object>>, arguments: &[Value]) -> NativeResult {
     let name = String::from_utf8_lossy(args::bytes(arguments, 0)).to_ascii_lowercase();
     with_response(this, |data| {
         let mut lines = data
@@ -371,7 +391,7 @@ fn header(_: &mut dyn Context, this: Option<&Rc<Object>>, arguments: &[Value]) -
 }
 
 /// Every header as `name => [lines]`, as PSR-7's `getHeaders()`.
-fn headers(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn headers(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_response(this, |data| {
         let mut headers = PhpArray::new();
         for (name, value) in &data.headers {
@@ -387,7 +407,7 @@ fn headers(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> Nativ
     })
 }
 
-fn body(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn body(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     with_response(this, |data| Value::String(data.body.clone()))
 }
 
@@ -396,7 +416,7 @@ fn body(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeRe
 /// the static constructor.)
 fn decode_json(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let associative = args::bool(arguments, 0).unwrap_or(true);
@@ -533,8 +553,8 @@ pub(super) async fn from_handler_result(
 
 /// The data of a `Response` object: moved out when the handler made it
 /// for this request and nothing else holds it, copied otherwise.
-fn take_response(object: Rc<Object>) -> Option<ResponseData> {
-    if Rc::strong_count(&object) == 1 {
+fn take_response(object: Shared<Object>) -> Option<ResponseData> {
+    if Shared::strong_count(&object) == 1 {
         let native = object.native.borrow_mut().take()?;
         return native.downcast::<ResponseData>().ok().map(|data| *data);
     }

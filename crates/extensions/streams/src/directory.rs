@@ -1,7 +1,7 @@
 //! `readdir($directory)` consumes one directory entry, including "." and "..".
 
+use phera_extension_api::value::Shared;
 use std::io;
-use std::rc::Rc;
 
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param,
@@ -276,7 +276,7 @@ fn handle(
     context: &mut dyn Context,
     arguments: &[Value],
     function: &str,
-) -> Result<Rc<Resource>, NativeError> {
+) -> Result<Shared<Resource>, NativeError> {
     let handle = match args::value(arguments, 0) {
         Value::Resource(resource) => resource.clone(),
         Value::Null => {

@@ -1,6 +1,7 @@
 //! Included files share the caller symbol table, including dynamically created names.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_bytecode::{CompiledUnit, Reg};
 use phera_extension_api::NativeError;
@@ -123,7 +124,7 @@ impl Vm {
             if value.is_reference() {
                 value
             } else {
-                Value::Reference(Rc::new(RefCell::new(value)))
+                Value::Reference(Shared::new(RefCell::new(value)))
             }
         });
         *slot = reference.clone();

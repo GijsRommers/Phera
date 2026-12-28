@@ -1,9 +1,9 @@
 //! `ReflectionReference::fromArrayElement($array, $key)` compares reference identity.
 
+use phera_extension_api::value::{Shared, WeakValue};
 use std::cell::RefCell;
 use std::collections::{HashMap, hash_map::RandomState};
 use std::hash::{BuildHasher, Hasher};
-use std::rc::{Rc, Weak};
 
 use phera_extension_api::{
     ArrayKey, ClassEntry, ClassKind, Context, MethodEntry, NativeResult, Object, Param, ParamType,
@@ -21,7 +21,7 @@ pub(crate) struct ReferenceIds {
 
 struct ReferenceIdentity {
     // A weak owner keeps this address distinct even after the reference dies.
-    identity: Weak<RefCell<Value>>,
+    identity: WeakValue<RefCell<Value>>,
     id: [u8; 20],
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn register(registry: &mut Registry) {
 
 fn from_array(
     context: &mut dyn Context,
-    _: Option<&Rc<Object>>,
+    _: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let array = args::array(arguments, 0).ok_or_else(|| exception("Expected an array"))?;
@@ -70,15 +70,15 @@ fn from_array(
     let Value::Reference(reference) = value else {
         return Ok(Value::Null);
     };
-    if Rc::strong_count(reference) == 1 {
+    if Shared::strong_count(reference) == 1 {
         let recursive =
-            matches!(&*reference.borrow(), Value::Array(nested) if Rc::ptr_eq(array, nested));
+            matches!(&*reference.borrow(), Value::Array(nested) if Shared::ptr_eq(array, nested));
         if !recursive {
             return Ok(Value::Null);
         }
     }
     let ids = context.state().get_or_default::<ReferenceIds>();
-    let address = Rc::as_ptr(reference);
+    let address = Shared::as_ptr(reference);
     let id = if let Some(existing) = ids.entries.get(&address) {
         existing.id
     } else {
@@ -100,7 +100,7 @@ fn from_array(
         ids.entries.insert(
             address,
             ReferenceIdentity {
-                identity: Rc::downgrade(reference),
+                identity: Shared::downgrade(reference),
                 id,
             },
         );
@@ -113,7 +113,7 @@ fn from_array(
     Ok(reflected)
 }
 
-fn get_id(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+fn get_id(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     let id = load::<[u8; 20]>(this)?;
     Ok(Value::from(id.to_vec()))
 }

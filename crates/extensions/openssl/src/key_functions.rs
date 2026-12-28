@@ -1,6 +1,7 @@
 //! `openssl_pkey_export_to_file($key, 'private.pem', 'passphrase')` writes PEM.
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -98,7 +99,7 @@ enum GenerateKey {
 }
 
 impl GenerateKey {
-    fn new(context: &mut dyn Context, options: Option<&Rc<PhpArray>>) -> Option<Self> {
+    fn new(context: &mut dyn Context, options: Option<&Shared<PhpArray>>) -> Option<Self> {
         let value = |name| {
             options?
                 .get(&ArrayKey::str(name))

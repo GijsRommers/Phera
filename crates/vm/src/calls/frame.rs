@@ -21,7 +21,7 @@
 //! beside the frames instead (`CallStack::called`). A method's `$this` and a closure
 //! are in its window (see `window_context`); `FrameView` reads a frame.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Reg;
 use phera_value::PhpArray;
@@ -44,7 +44,7 @@ pub(crate) enum Walked {
     /// By value: the array as it was when the loop started. Holding it
     /// separates later writes from it (copy on write).
     Array {
-        array: Rc<PhpArray>,
+        array: Shared<PhpArray>,
         /// A bulk `$sum[$key] += $value` run
         /// (`iteration::keyed_add_loop_step`) spent its budget and goes on
         /// from `next`.
@@ -99,7 +99,7 @@ impl IteratorState {
     }
 
     #[inline(always)]
-    pub(crate) fn over_array(array: Rc<PhpArray>) -> Self {
+    pub(crate) fn over_array(array: Shared<PhpArray>) -> Self {
         Self::over(Walked::Array {
             array,
             bulk_resume: false,

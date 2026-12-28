@@ -20,10 +20,11 @@ mod properties;
 pub mod shared;
 mod xpath;
 
+use phera_extension_api::value::{Shared as Owner, WeakValue};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use phera_extension_api::{
     ClassEntry, ConstantValue, Context, Extension, NativeError, NativeResult, Object, PhpArray,
@@ -78,15 +79,15 @@ impl Extension for Libxml {
     }
 }
 
-type This<'a> = Option<&'a Rc<Object>>;
+type This<'a> = Option<&'a Owner<Object>>;
 type Shared = Rc<RefCell<DomState>>;
 
 struct DomState {
     document: Document,
     owned: bool,
-    wrappers: HashMap<NodeId, Weak<Object>>,
+    wrappers: HashMap<NodeId, WeakValue<Object>>,
     node_classes: HashMap<String, String>,
-    class_lists: HashMap<NodeId, Weak<Object>>,
+    class_lists: HashMap<NodeId, WeakValue<Object>>,
     detached: detached::Detached,
 }
 
@@ -139,11 +140,11 @@ impl Location {
 
 impl DomState {
     fn forked(&self, fork: &mut phera_extension_api::value::Fork<'_>) -> Self {
-        let mut wrappers = |map: &HashMap<NodeId, Weak<Object>>| {
+        let mut wrappers = |map: &HashMap<NodeId, WeakValue<Object>>| {
             map.iter()
                 .filter_map(|(id, wrapper)| {
                     let object = wrapper.upgrade()?;
-                    Some((*id, Rc::downgrade(&fork.object(&object))))
+                    Some((*id, Owner::downgrade(&fork.object(&object))))
                 })
                 .collect::<HashMap<_, _>>()
         };
@@ -185,7 +186,7 @@ impl Location {
         }
     }
 
-    fn bind(self, object: &Rc<Object>) {
+    fn bind(self, object: &Owner<Object>) {
         let handle = native::<NodeHandle>(object);
         if let Some(handle) = &handle {
             let previous = handle.current();
@@ -198,7 +199,7 @@ impl Location {
         self.shared
             .borrow_mut()
             .wrappers
-            .insert(self.id, Rc::downgrade(object));
+            .insert(self.id, Owner::downgrade(object));
         if let Some(handle) = handle {
             *handle.0.borrow_mut() = self;
         } else {
@@ -209,7 +210,7 @@ impl Location {
     fn wrap(self, context: &mut dyn Context) -> NativeResult {
         let class = {
             let state = self.shared.borrow();
-            if let Some(object) = state.wrappers.get(&self.id).and_then(Weak::upgrade) {
+            if let Some(object) = state.wrappers.get(&self.id).and_then(WeakValue::upgrade) {
                 return Ok(Value::Object(object));
             }
             let entry = &state.document.arena[self.id];
@@ -271,7 +272,7 @@ fn location(object: &Object) -> Result<Location, NativeError> {
     Ok(location)
 }
 
-fn receiver(this: This<'_>) -> Result<&Rc<Object>, NativeError> {
+fn receiver(this: This<'_>) -> Result<&Owner<Object>, NativeError> {
     this.ok_or_else(|| NativeError::error("DOM method requires an object"))
 }
 

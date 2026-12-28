@@ -13,8 +13,8 @@
 //! [settled](Heap::settle) or its place in the ring is needed. Taking a
 //! reference to it makes it an ordinary one.
 
+use phera_value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_value::{InternedStr, Object, PhpArray, ShortStr, StrRef, Value};
 
@@ -28,7 +28,7 @@ const PINNED: u32 = 1 << 30;
 
 /// A by-value `foreach` over an array.
 pub(super) struct ArrayIter {
-    pub(super) array: Rc<PhpArray>,
+    pub(super) array: Shared<PhpArray>,
     /// Where the next element is looked for.
     pub(super) next: Option<usize>,
     /// Where the last answered element is.
@@ -225,7 +225,7 @@ impl Heap {
 
     /// A PHP reference, on its way through a body that leaves with it.
     #[cold]
-    pub(super) fn import_reference(&mut self, cell: Rc<RefCell<Value>>) -> Aot2Val {
+    pub(super) fn import_reference(&mut self, cell: Shared<RefCell<Value>>) -> Aot2Val {
         let handle = self.alloc(Value::Reference(cell), 1);
         Aot2Val::other(Aot2Val::TAG_REF, handle)
     }
@@ -602,7 +602,7 @@ impl Heap {
     }
 
     #[inline(always)]
-    pub(super) fn object(&self, handle: u32) -> Option<&Rc<Object>> {
+    pub(super) fn object(&self, handle: u32) -> Option<&Shared<Object>> {
         match self.cells.get(handle as usize)?.as_ref() {
             Some(Value::Object(object)) => Some(object),
             _ => None,
@@ -614,7 +614,7 @@ impl Heap {
         value.is_iterator()
     }
 
-    pub(super) fn add_iter(&mut self, array: Rc<PhpArray>) -> Aot2Val {
+    pub(super) fn add_iter(&mut self, array: Shared<PhpArray>) -> Aot2Val {
         let iter = ArrayIter {
             next: array.first_position(),
             array,
@@ -640,7 +640,7 @@ impl Heap {
         let started = state.has_started();
         let array = match state.walked {
             crate::calls::frame::Walked::Array { array, .. } => array,
-            _ => Rc::default(),
+            _ => Shared::default(),
         };
         let next = array.live_from(state.next);
         let word = self.add_iter(array);
@@ -845,16 +845,16 @@ mod tests {
     #[test]
     fn the_iterator_and_value_tables_can_issue_the_same_handle() {
         let mut heap = Heap::default();
-        let cell = Rc::new(RefCell::new(Value::Int(12)));
+        let cell = Shared::new(RefCell::new(Value::Int(12)));
         let reference = heap.import_reference(cell.clone());
-        let iterator = heap.add_iter(Rc::new(PhpArray::from_values([Value::Null], 1)));
+        let iterator = heap.add_iter(Shared::new(PhpArray::from_values([Value::Null], 1)));
         assert_eq!(reference.handle(), iterator.handle());
         assert!(reference.is_ref() && !reference.is_iterator());
         assert!(iterator.is_iterator() && !iterator.is_ref());
         heap.dec(iterator);
-        assert_eq!(Rc::strong_count(&cell), 2);
+        assert_eq!(Shared::strong_count(&cell), 2);
         heap.dec(reference);
-        assert_eq!(Rc::strong_count(&cell), 1);
+        assert_eq!(Shared::strong_count(&cell), 1);
         let wide = heap.import(Value::Int(i64::MIN));
         assert!(wide.is_int() && !wide.is_ref() && !wide.is_iterator());
         assert!(matches!(heap.take(wide), Value::Int(i64::MIN)));
@@ -882,20 +882,20 @@ mod tests {
     #[test]
     fn a_scratch_value_is_released_unless_the_body_keeps_it() {
         let mut heap = Heap::default();
-        let array = Rc::new(PhpArray::from_values([Value::Int(1)], 1));
+        let array = Shared::new(PhpArray::from_values([Value::Int(1)], 1));
         let kept = heap.import_scratch(Value::Array(array.clone()));
         heap.import_scratch(Value::Array(array.clone()));
         heap.inc(kept);
-        assert_eq!(Rc::strong_count(&array), 3);
+        assert_eq!(Shared::strong_count(&array), 3);
         heap.settle();
-        assert_eq!(Rc::strong_count(&array), 2);
+        assert_eq!(Shared::strong_count(&array), 2);
         heap.dec(kept);
-        assert_eq!(Rc::strong_count(&array), 1);
+        assert_eq!(Shared::strong_count(&array), 1);
         // More than the ring holds.
         for _ in 0..40 {
             heap.import_scratch(Value::Array(array.clone()));
         }
-        assert_eq!(Rc::strong_count(&array), 1 + RING);
+        assert_eq!(Shared::strong_count(&array), 1 + RING);
     }
 
     #[test]

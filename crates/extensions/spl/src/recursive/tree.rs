@@ -4,11 +4,11 @@
 //! foreach (new RecursiveTreeIterator($nodes) as $line) echo $line, "\\n";
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, PhpArray, PhpString, Value, args,
     traversal::IteratorStep, value::to_bool,
 };
-use std::rc::Rc;
 
 use super::{
     TREE, at, depth,
@@ -33,7 +33,7 @@ fn tree(object: &Object) -> Result<Tree, NativeError> {
 
 pub(super) fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -94,7 +94,7 @@ async fn entry(context: &mut dyn Context, object: &Object, op: IteratorStep) -> 
 
 fn render<'a>(
     context: &'a mut dyn Context,
-    object: Option<Rc<Object>>,
+    object: Option<Shared<Object>>,
     op: IteratorStep,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
@@ -122,7 +122,7 @@ fn render<'a>(
 
 pub(super) fn current(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     render(context, this, IteratorStep::Current)
@@ -130,7 +130,7 @@ pub(super) fn current(
 
 pub(super) fn key(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     render(context, this, IteratorStep::Key)
@@ -138,7 +138,7 @@ pub(super) fn key(
 
 pub(super) fn get_entry(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move { entry(context, receiver(this.as_ref())?, IteratorStep::Current).await })
@@ -146,7 +146,7 @@ pub(super) fn get_entry(
 
 pub(super) fn get_prefix(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     _: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

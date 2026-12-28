@@ -5,11 +5,11 @@
 //! $page->seek(12);
 //! ```
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{
     Context, LocalFuture, NativeError, NativeResult, Object, Value, args, traversal::IteratorStep,
     value::to_bool,
 };
-use std::rc::Rc;
 
 use super::{Wrapper, clear, fetch, inner, new_wrapper, next, read, rewind, step, update};
 use crate::{This, receiver};
@@ -56,7 +56,7 @@ fn limit(object: &Object) -> Result<Limit, NativeError> {
 
 pub(super) fn construct(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -93,7 +93,7 @@ pub(super) fn construct(
 
 async fn seek_to(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     target: i64,
 ) -> Result<i64, NativeError> {
     clear(object)?;
@@ -127,7 +127,7 @@ async fn seek_to(
 
 pub(super) fn seek(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     let target = args::int(&arguments, 0).unwrap_or_default();
@@ -142,7 +142,7 @@ pub(super) fn seek(
 
 pub(super) fn on_rewind(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     super::forward_step(
@@ -160,7 +160,7 @@ pub(super) fn on_rewind(
 
 pub(super) fn on_next(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     super::forward_step(

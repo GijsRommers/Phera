@@ -25,7 +25,7 @@
 //! outside its functions, makes a copy of it first in the interpreter. The op
 //! makes none: that is only there again when the interpreter gets the frames.
 
-use std::rc::Rc;
+use phera_value::Shared;
 use std::sync::atomic::Ordering;
 
 use phera_value::{Object, Value};
@@ -75,7 +75,7 @@ impl DynamicCall {
 pub(crate) struct Callers<'s> {
     pub(crate) running: FunctionIndex,
     pub(crate) waiting: &'s [FastFrame],
-    pub(crate) closures: &'s mut Vec<Rc<Object>>,
+    pub(crate) closures: &'s mut Vec<Shared<Object>>,
 }
 
 /// What the value in register `callee` calls with `count` arguments. The
@@ -99,12 +99,12 @@ pub(crate) fn resolve<'a, const DUE: bool>(
     }
     let register = v[callee as usize] as u32;
     let called = match heap.get(register as usize)?.as_ref()? {
-        Value::Object(object) => Ok((Rc::clone(object), false)),
+        Value::Object(object) => Ok((Shared::clone(object), false)),
         // The closure may be gone from the variable when the call returns,
         // which then releases it.
         Value::Reference(_) if DUE => return None,
         Value::Reference(cell) => match &*cell.try_borrow().ok()? {
-            Value::Object(object) => Ok((Rc::clone(object), true)),
+            Value::Object(object) => Ok((Shared::clone(object), true)),
             other => Err(crate::fast::duplicate(other)),
         },
         other => Err(crate::fast::duplicate(other)),
@@ -184,7 +184,7 @@ fn enter<'a, const DUE: bool>(
     tables: &mut OopTables<'a>,
     running: (FunctionIndex, &[FastFrame]),
     window: Window<'_, DUE>,
-    (object, register): (&Rc<Object>, Option<u32>),
+    (object, register): (&Shared<Object>, Option<u32>),
     (count, first): (usize, usize),
 ) -> Option<DynamicCall> {
     let Window {
@@ -200,7 +200,7 @@ fn enter<'a, const DUE: bool>(
         let (this_slot, entered) = match register {
             Some(register) => (register, Entered::METHOD),
             None => {
-                let slot = put(heap, free_heap, Value::Object(Rc::clone(object)));
+                let slot = put(heap, free_heap, Value::Object(Shared::clone(object)));
                 (slot, Entered::owning_this(CallKind::Method))
             }
         };
@@ -274,7 +274,7 @@ fn enter<'a, const DUE: bool>(
     if let Some(this) = this
         && fast.leaf_body.is_none()
     {
-        this_slot = put(heap, free_heap, Value::Object(Rc::clone(this)));
+        this_slot = put(heap, free_heap, Value::Object(Shared::clone(this)));
         entered = Entered::owning_this(CallKind::Closure);
     }
     Some(DynamicCall {
@@ -332,9 +332,9 @@ fn adopt_scope(
 
 /// The object that a call of a value made its frame for, when that is written
 /// back for the interpreter: from the variable it was called through.
-pub(crate) fn closure_in(heap: &[Option<Value>], tag: u8, slot: u64) -> Option<Rc<Object>> {
+pub(crate) fn closure_in(heap: &[Option<Value>], tag: u8, slot: u64) -> Option<Shared<Object>> {
     match heap.get(slot as usize)?.as_ref()? {
-        Value::Object(object) if tag == TAG_HEAP => Some(Rc::clone(object)),
+        Value::Object(object) if tag == TAG_HEAP => Some(Shared::clone(object)),
         _ => None,
     }
 }
@@ -344,5 +344,5 @@ pub(crate) fn closure_this(closure: &Object) -> Option<Value> {
     let native = closure.native.borrow();
     let state = native.as_ref()?.downcast_ref::<ClosureState>()?;
     let this = state.context.as_ref()?.receiver.as_ref()?;
-    Some(Value::Object(Rc::clone(this)))
+    Some(Value::Object(Shared::clone(this)))
 }

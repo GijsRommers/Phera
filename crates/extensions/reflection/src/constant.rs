@@ -1,5 +1,6 @@
 //! `ReflectionConstant` exposes global names and values without fetching deprecated constants.
 
+use phera_extension_api::value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::reflection::ConstantInfo;
@@ -76,7 +77,7 @@ pub(crate) fn register(registry: &mut Registry) {
 
 fn construct(
     context: &mut dyn Context,
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     arguments: &[Value],
 ) -> NativeResult {
     let name = args::string(arguments, 0)
@@ -87,11 +88,11 @@ fn construct(
 }
 
 fn constant(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
 ) -> Result<Rc<ConstantInfo>, phera_extension_api::NativeError> {
     load(this)
 }
 
-fn read(this: Option<&Rc<Object>>, value: impl FnOnce(&ConstantInfo) -> Value) -> NativeResult {
+fn read(this: Option<&Shared<Object>>, value: impl FnOnce(&ConstantInfo) -> Value) -> NativeResult {
     Ok(value(&*constant(this)?))
 }

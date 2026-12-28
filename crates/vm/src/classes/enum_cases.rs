@@ -15,6 +15,7 @@
 //! be distinct, so a read before that still runs the check.
 
 use crate::classes::shared_values::Evaluated;
+use phera_value::Shared;
 use std::rc::Rc;
 
 use foldhash::{HashMap, HashMapExt, HashSet};
@@ -32,11 +33,11 @@ use crate::{
     initializer_tasks::{CaseLookup, Continuation, InitializerTask, Progress},
 };
 
-type BackingTable = HashMap<ArrayKey, Rc<Object>>;
+type BackingTable = HashMap<ArrayKey, Shared<Object>>;
 
 #[derive(Default)]
 pub(crate) struct EnumCases {
-    objects: HashMap<ClassIndex, HashMap<String, Rc<Object>>>,
+    objects: HashMap<ClassIndex, HashMap<String, Shared<Object>>>,
     initializing: HashSet<(ClassIndex, String)>,
     backed: HashMap<ClassIndex, BackingTable>,
     validating: HashSet<ClassIndex>,
@@ -136,7 +137,7 @@ impl Vm {
 
     /// From here on `Suit::Hearts` is read like any evaluated constant:
     /// the case object is in the constant's slot of this request.
-    fn publish_enum_case(&mut self, class: &Class, name: &str, object: &Rc<Object>) {
+    fn publish_enum_case(&mut self, class: &Class, name: &str, object: &Shared<Object>) {
         if let Some(constant) = class.constants.get(name)
             && let ConstantInitializer::EnumCase {
                 slot: Some(slot), ..

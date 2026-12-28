@@ -1,7 +1,7 @@
 //! `json_encode($row)` can wait for an initializer or property hook while
 //! retaining its encoder state outside the Rust callback stack.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::Reg;
 use phera_extension_api::{
@@ -140,7 +140,7 @@ impl Vm {
                 },
             };
             let previous = self.native_view_depth.replace(self.call_stack.depth());
-            let result = continuation.resume(self, Rc::new(properties)).await;
+            let result = continuation.resume(self, Shared::new(properties)).await;
             self.native_view_depth = previous;
             match result {
                 Ok(value) => return Ok(Some(value)),

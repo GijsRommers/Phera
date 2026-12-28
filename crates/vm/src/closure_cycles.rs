@@ -1,5 +1,6 @@
 //! Trace what a closure owns, as in `$object->callback = fn () => $object;`.
 
+use phera_value::Shared;
 use std::{any::Any, rc::Rc};
 
 use phera_value::{Object, Value};
@@ -26,7 +27,7 @@ pub(crate) fn trace(payload: &dyn Any, visit: &mut dyn FnMut(&Value)) -> bool {
     if let Some(statics) = &statics {
         statics.values().for_each(&mut *visit);
     }
-    let mut receiver = |object: &Rc<Object>| visit(&Value::Object(object.clone()));
+    let mut receiver = |object: &Shared<Object>| visit(&Value::Object(object.clone()));
     if let Some(object) = state
         .context
         .as_ref()

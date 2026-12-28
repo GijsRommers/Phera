@@ -2,8 +2,8 @@
 
 pub mod frameless;
 
+use phera_extension_api::value::Shared;
 use std::any::Any;
-use std::rc::Rc;
 
 use phera_extension_api::reflection::ReflectionContext;
 use phera_extension_api::{
@@ -123,17 +123,17 @@ fn exception(message: impl Into<String>) -> NativeError {
     NativeError::throw("ReflectionException", message)
 }
 
-fn receiver(this: Option<&Rc<Object>>) -> Result<&Rc<Object>, NativeError> {
+fn receiver(this: Option<&Shared<Object>>) -> Result<&Shared<Object>, NativeError> {
     this.ok_or_else(|| NativeError::error("Reflection requires an object"))
 }
 
-fn load<T: Any + Clone>(this: Option<&Rc<Object>>) -> Result<T, NativeError> {
+fn load<T: Any + Clone>(this: Option<&Shared<Object>>) -> Result<T, NativeError> {
     inspect(this, T::clone)
 }
 
 /// Quiet methods can borrow the state across MethodEnv operations because
 /// they cannot call PHP. A missing or busy receiver takes the normal path.
-fn quiet_state<T: Any>(this: Option<&Rc<Object>>) -> Option<std::cell::Ref<'_, T>> {
+fn quiet_state<T: Any>(this: Option<&Shared<Object>>) -> Option<std::cell::Ref<'_, T>> {
     std::cell::Ref::filter_map(this?.native.try_borrow().ok()?, |state| {
         state.as_ref()?.downcast_ref::<T>()
     })
@@ -143,7 +143,7 @@ fn quiet_state<T: Any>(this: Option<&Rc<Object>>) -> Option<std::cell::Ref<'_, T
 /// Read native reflector data without taking an owned copy. The reader
 /// works on the data only, since the reflector stays borrowed until it returns.
 fn inspect<T: Any, R>(
-    this: Option<&Rc<Object>>,
+    this: Option<&Shared<Object>>,
     read: impl FnOnce(&T) -> R,
 ) -> Result<R, NativeError> {
     receiver(this)?

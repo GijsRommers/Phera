@@ -15,7 +15,7 @@ mod render;
 mod skeleton;
 mod skeleton_fields;
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use icu_locale::Locale;
 use phera_ext_date::{ZoneKind, zone};
@@ -117,7 +117,7 @@ struct Formatter {
     error: (i32, Option<String>),
 }
 
-type Receiver<'a> = Option<&'a Rc<Object>>;
+type Receiver<'a> = Option<&'a Shared<Object>>;
 
 fn init(
     context: &mut dyn Context,

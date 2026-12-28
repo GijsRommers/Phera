@@ -1,5 +1,6 @@
 //! Constant callable expressions create objects without invoking them: `public $f = strlen(...);`.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{Instruction, Reg};
@@ -83,7 +84,7 @@ impl Vm {
         function: phera_bytecode::FunctionId,
         scope: &str,
         binding: phera_bytecode::ClosureBinding,
-    ) -> Result<Rc<phera_value::Object>, NativeError> {
+    ) -> Result<Shared<phera_value::Object>, NativeError> {
         let main = self.code.facts(*reference).unit_first;
         let index = self.code.declared(main, function.index());
         let context = self.classes.get(scope).map(|scope| MethodContext {

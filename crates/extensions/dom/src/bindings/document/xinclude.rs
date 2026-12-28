@@ -1,7 +1,7 @@
 //! Expand local XML and text resources in the existing DOM arena.
 
+use phera_extension_api::value::Shared;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use phera_extension_api::{Context, LocalFuture, NativeResult, Object, Value, args};
 use url::Url;
@@ -54,7 +54,7 @@ fn collect(arena: &Arena, root: NodeId, directory: &Path, depth: usize, work: &m
 
 pub(super) fn run(
     context: &mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

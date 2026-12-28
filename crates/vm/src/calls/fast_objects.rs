@@ -12,6 +12,7 @@
 //! inaccessible constructor) answers [`Step::Slow`] without having changed
 //! anything.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::{ClassKind, Instruction, Reg, SymbolId, Visibility};
@@ -237,7 +238,7 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         entry: phera_extension_api::MethodEntry,
-        object: &Rc<phera_value::Object>,
+        object: &Shared<phera_value::Object>,
     ) -> Option<usize> {
         use super::native_signature::{
             DIRECT_SITE_ARGUMENTS, direct_site, fits_positional, run_direct,

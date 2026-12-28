@@ -1,6 +1,6 @@
 //! Iterator state uses compiler-assigned dense slots rather than hashing IDs.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_value::PhpArray;
 
@@ -104,7 +104,7 @@ impl Iterators {
     /// Starts a by-value loop over `array` in a slot that holds no loop;
     /// `false`, with nothing changed, when it holds one.
     #[inline(always)]
-    pub(crate) fn start_array(&mut self, index: u16, array: &Rc<PhpArray>) -> bool {
+    pub(crate) fn start_array(&mut self, index: u16, array: &Shared<PhpArray>) -> bool {
         let index = usize::from(index);
         if self.slots.len() <= index {
             self.grow(index + 1);
@@ -142,7 +142,7 @@ impl Iterators {
     /// Takes a by-value loop over an array out, for Tier 2 to go on with: the
     /// array and where the next round starts. `Some(None)` for an empty slot,
     /// and `None`, leaving it in place, for any other loop.
-    pub(crate) fn take_array(&mut self, index: u16) -> Option<Option<(Rc<PhpArray>, usize)>> {
+    pub(crate) fn take_array(&mut self, index: u16) -> Option<Option<(Shared<PhpArray>, usize)>> {
         let Some(slot @ Some(_)) = self.slots.get_mut(usize::from(index)) else {
             return Some(None);
         };
@@ -157,7 +157,7 @@ impl Iterators {
         else {
             return None;
         };
-        let taken = (Rc::clone(array), *next);
+        let taken = (Shared::clone(array), *next);
         *slot = None;
         self.vacate(usize::from(index));
         Some(Some(taken))

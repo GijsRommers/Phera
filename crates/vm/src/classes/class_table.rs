@@ -1,5 +1,6 @@
 //! Request class lookup, leased object ids, and weak cycle-cleanup records.
 
+use phera_value::{Shared, WeakValue};
 use std::{
     cell::Cell,
     num::NonZeroU32,
@@ -146,11 +147,11 @@ enum Declared {
 }
 
 /// A dead, cleared plain object shell parked during a Tier-2 burst so the next
-/// same-class `new` can reuse its `Rc<Object>` allocation with zero allocator
+/// same-class `new` can reuse its `Shared<Object>` allocation with zero allocator
 /// traffic while preserving exact PHP 8.5 LIFO `spl_object_id` ordering.
 struct RecycledObject {
     class: ClassIndex,
-    object: Rc<Object>,
+    object: Shared<Object>,
     epoch: u64,
     free_len: u32,
 }
@@ -191,7 +192,7 @@ pub(crate) struct ClassTable {
     pub(crate) has_property_views: bool,
     pub(crate) has_lazy_objects: bool,
     native_count: Cell<Option<NonZeroU32>>,
-    pub(crate) objects: Vec<Weak<Object>>,
+    pub(crate) objects: Vec<WeakValue<Object>>,
     ids: Rc<ObjectIds>,
     /// Bounded LIFO recycle pool of cleared dead object shells (at most 4
     /// entries, flushed whenever Tier 2 returns/deopts or an allocation does
@@ -604,7 +605,7 @@ impl ClassTable {
         &mut self,
         kind: ReflectorKind,
         names: &[Value],
-    ) -> Option<Rc<Object>> {
+    ) -> Option<Shared<Object>> {
         let native = self.native.definitions();
         let class = native.reflectors.get(kind as usize)?.as_ref()?.clone();
         if names.len() != kind.properties().len() {
@@ -625,7 +626,7 @@ impl ClassTable {
     }
 
     /// Value-owned leases implement PHP's LIFO reuse without inspecting weak handles.
-    pub(crate) fn allocate(&mut self, class: Rc<Class>) -> Rc<Object> {
+    pub(crate) fn allocate(&mut self, class: Rc<Class>) -> Shared<Object> {
         let properties = phera_value::Properties::for_class(&*class);
         self.allocate_with_properties(class, properties)
     }
@@ -635,7 +636,7 @@ impl ClassTable {
         &mut self,
         class: Rc<Class>,
         properties: phera_value::Properties,
-    ) -> Rc<Object> {
+    ) -> Shared<Object> {
         self.has_dimensions |= class.operations.has(ClassOperations::DIMENSIONS);
         let has_destructor = class
             .magic
@@ -650,11 +651,11 @@ impl ClassTable {
         class: Rc<Class>,
         properties: phera_value::Properties,
         has_destructor: bool,
-    ) -> Rc<Object> {
+    ) -> Shared<Object> {
         if !self.recycled.is_empty() {
             self.flush_recycled();
         }
-        let object = Rc::new(Object::allocate_with(&self.ids, class, properties));
+        let object = Shared::new(Object::allocate_with(&self.ids, class, properties));
         if has_destructor {
             object.expect_destructor();
         }
@@ -669,14 +670,14 @@ impl ClassTable {
         &mut self,
         class: Rc<Class>,
         native: Box<dyn std::any::Any>,
-    ) -> Rc<Object> {
+    ) -> Shared<Object> {
         if !self.recycled.is_empty() {
             self.flush_recycled();
         }
         let mut object =
             Object::allocate_with(&self.ids, class, phera_value::Properties::default());
         object.native = std::cell::RefCell::new(Some(native));
-        let object = Rc::new(object);
+        let object = Shared::new(object);
         self.track(&object);
         self.count_allocation();
         object
@@ -693,11 +694,11 @@ impl ClassTable {
     }
 
     #[inline]
-    fn recycle_object_inner(&mut self, object: Rc<Object>) {
+    fn recycle_object_inner(&mut self, object: Shared<Object>) {
         if self.ids.free_epoch() == u64::MAX
             || self.recycled.len() >= 4
-            || Rc::strong_count(&object) != 1
-            || Rc::weak_count(&object) != 1
+            || Shared::strong_count(&object) != 1
+            || Shared::weak_count(&object) != 1
         {
             return;
         }
@@ -755,7 +756,7 @@ impl ClassTable {
     /// Pop the most recently freed object shell if it belongs to `class` and no
     /// newer object was freed into `ObjectIds` in between.
     #[inline(always)]
-    pub(crate) fn try_take_recycled(&mut self, class: ClassIndex) -> Option<Rc<Object>> {
+    pub(crate) fn try_take_recycled(&mut self, class: ClassIndex) -> Option<Shared<Object>> {
         let top = self.recycled.last()?;
         if top.class == class && top.epoch == self.ids.free_epoch() {
             let item = self.recycled.pop().expect("checked non-empty");
@@ -819,7 +820,7 @@ impl ClassTable {
 
     /// Every live object, each handle made as it is taken, for the cycle
     /// collector.
-    pub(crate) fn live_objects(&self) -> impl Iterator<Item = Rc<Object>> + '_ {
+    pub(crate) fn live_objects(&self) -> impl Iterator<Item = Shared<Object>> + '_ {
         self.objects.iter().filter_map(|weak| {
             let obj = weak.upgrade()?;
             if !self.recycled.is_empty() && self.recycled.iter().any(|r| r.object.id == obj.id) {
@@ -834,13 +835,13 @@ impl ClassTable {
     /// takes part in allocation or id selection. Always inlined: it is part
     /// of every allocation.
     #[inline(always)]
-    pub(crate) fn track(&mut self, object: &Rc<Object>) {
+    pub(crate) fn track(&mut self, object: &Shared<Object>) {
         let index = object.id.saturating_sub(1) as usize;
         if let Some(slot) = self.objects.get_mut(index) {
-            *slot = Rc::downgrade(object);
+            *slot = Shared::downgrade(object);
         } else {
-            self.objects.resize_with(index, Weak::new);
-            self.objects.push(Rc::downgrade(object));
+            self.objects.resize_with(index, WeakValue::new);
+            self.objects.push(Shared::downgrade(object));
         }
     }
 
@@ -867,7 +868,7 @@ impl Drop for ClassTable {
         // the pool first matters: an object queued for its destructor holds
         // the pool, which holds the queue, so an unclosed queue would leak.
         drop(self.ids.close());
-        for object in self.objects.iter().filter_map(Weak::upgrade) {
+        for object in self.objects.iter().filter_map(WeakValue::upgrade) {
             object.update(|properties| *properties = phera_value::Properties::default());
             drop(object.take_attachments());
             if let Ok(mut native) = object.native.try_borrow_mut() {
@@ -947,7 +948,7 @@ impl ClassTable {
     pub(crate) fn forked(
         &self,
         ids: Rc<ObjectIds>,
-        objects: Vec<Weak<Object>>,
+        objects: Vec<WeakValue<Object>>,
         recycled_local: Option<Vec<Option<Rc<Class>>>>,
     ) -> ClassTable {
         ClassTable {
@@ -1044,7 +1045,7 @@ mod tests {
         drop(first);
         let replacement = table.allocate(class);
         assert_eq!(replacement.id, 1);
-        assert_eq!(Rc::strong_count(&second), 1);
+        assert_eq!(phera_value::Shared::strong_count(&second), 1);
         let third = table.allocate(table.get("stdClass").unwrap());
         assert_eq!(third.id, 3);
         drop(replacement);
@@ -1065,7 +1066,8 @@ mod tests {
         let class = table.get("stdClass").unwrap();
         let mut head = Value::Null;
         for index in 0..1_000_000 {
-            let object = Rc::new(phera_value::Object::new(index + 1, class.clone()));
+            let object =
+                phera_value::Shared::new(phera_value::Object::new(index + 1, class.clone()));
             object.set(ArrayKey::str("next"), head);
             head = Value::Object(object);
         }

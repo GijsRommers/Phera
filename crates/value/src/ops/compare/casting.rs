@@ -1,7 +1,7 @@
 //! `[new Label] == ['label']` can pause at an element that needs __toString.
 //! The VM runs the method. The comparison retains its position on the heap.
 
-use std::rc::Rc;
+use crate::Shared;
 
 use crate::{Diagnostics, Object, OpError, PhpString, Value};
 
@@ -21,13 +21,13 @@ pub struct StringComparison {
 
 /// The exact object operands and parent table cursor survive initialization.
 pub struct LazyComparison {
-    left: Rc<Object>,
-    right: Rc<Object>,
+    left: Shared<Object>,
+    right: Shared<Object>,
     remaining: Option<TableComparison>,
 }
 
 impl LazyComparison {
-    pub fn pending(&self) -> Option<Rc<Object>> {
+    pub fn pending(&self) -> Option<Shared<Object>> {
         [&self.left, &self.right].into_iter().find_map(|original| {
             let mut object = original.clone();
             while let Some(instance) = object.lazy_instance() {
@@ -65,7 +65,7 @@ impl LazyComparison {
 }
 
 pub(super) struct CastPair {
-    object: Rc<Object>,
+    object: Shared<Object>,
     other: PhpString,
     side: Side,
 }
@@ -97,7 +97,7 @@ impl CastPair {
 }
 
 impl StringComparison {
-    pub fn object(&self) -> &Rc<Object> {
+    pub fn object(&self) -> &Shared<Object> {
         &self.pair.object
     }
 
@@ -145,7 +145,7 @@ pub fn compare_with_string_objects(
     }
     let (left, right) = match (&*left, &*right) {
         (Value::Array(left), Value::Array(right)) => {
-            if Rc::ptr_eq(left, right) {
+            if Shared::ptr_eq(left, right) {
                 return Ok(StringComparisonStep::Complete(0));
             }
             (Table::Array(left.clone()), Table::Array(right.clone()))

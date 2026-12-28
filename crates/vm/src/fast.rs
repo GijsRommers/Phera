@@ -12,6 +12,7 @@
 
 use crate::calls::registers::Tail;
 use phera_bytecode::{BinaryOp, IncDec, Instruction, Reg, RegisterSet, Target};
+use phera_value::Shared;
 use phera_value::Value;
 
 /// A fast instruction either completes or delegates PHP coercion to the slow handler.
@@ -150,10 +151,10 @@ pub(crate) fn owns_heap_values(slot: &Option<Value>) -> bool {
 #[inline(always)]
 pub(crate) fn frees_on_drop(slot: &Option<Value>) -> bool {
     match slot {
-        Some(Value::Array(array)) => std::rc::Rc::strong_count(array) == 1,
-        Some(Value::Object(object)) => std::rc::Rc::strong_count(object) == 1,
-        Some(Value::Resource(resource)) => std::rc::Rc::strong_count(resource) == 1,
-        Some(Value::Reference(cell)) => std::rc::Rc::strong_count(cell) == 1,
+        Some(Value::Array(array)) => Shared::strong_count(array) == 1,
+        Some(Value::Object(object)) => Shared::strong_count(object) == 1,
+        Some(Value::Resource(resource)) => Shared::strong_count(resource) == 1,
+        Some(Value::Reference(cell)) => Shared::strong_count(cell) == 1,
         _ => false,
     }
 }
@@ -377,7 +378,7 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             let Some(array) = slots.array_mut(local) else {
                 return ScalarStep::Fallback;
             };
-            match std::rc::Rc::make_mut(array).push(value) {
+            match Shared::make_mut(array).push(value) {
                 Ok(_) => ScalarStep::Complete,
                 Err(_) => ScalarStep::Fallback,
             }

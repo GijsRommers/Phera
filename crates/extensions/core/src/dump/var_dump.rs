@@ -1,6 +1,6 @@
 //! `var_dump(1.2345)` uses the same decimal precision setting as `serialize(1.2345)`.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::value::{PropertyScope, float_repr_with_precision, split_property_key};
 use phera_extension_api::{
@@ -154,7 +154,7 @@ impl<const COUNTS: bool> Style for VarDump<'_, COUNTS> {
         }
         let head = match container {
             Container::Array(array) if COUNTS => {
-                let count = Rc::strong_count(array).saturating_sub(1);
+                let count = Shared::strong_count(array).saturating_sub(1);
                 format!("array({len}) refcount({count}){{\n")
             }
             Container::Array(_) => format!("array({len}) {{\n"),
@@ -173,7 +173,7 @@ impl<const COUNTS: bool> Style for VarDump<'_, COUNTS> {
                     _ => "",
                 };
                 if COUNTS {
-                    let count = Rc::strong_count(object).saturating_sub(1);
+                    let count = Shared::strong_count(object).saturating_sub(1);
                     format!(
                         "{prefix}object({display})#{} ({len}) refcount({count}){{\n",
                         object.id

@@ -4,7 +4,8 @@
 //! keeps ownership of linked classes, function bytecode and access checks.
 
 use phera_value::Flag;
-use std::rc::{Rc, Weak};
+use phera_value::{Shared, WeakValue};
+use std::rc::Rc;
 
 use phera_value::{ClassHandle, Object, PhpArray, Value};
 
@@ -370,12 +371,13 @@ pub enum GeneratorQuery {
 }
 
 /// Finish a Reflection reader with the initialized instance after PHP has run.
-pub type LazyReflectionRead = Box<dyn FnOnce(&mut dyn crate::Context, Rc<Object>) -> NativeResult>;
+pub type LazyReflectionRead =
+    Box<dyn FnOnce(&mut dyn crate::Context, Shared<Object>) -> NativeResult>;
 
 /// Introspection and privileged operations requested by PHP's Reflection extension.
 pub trait ReflectionContext {
     /// Allocate a built-in reflector with its declared PHP slots populated.
-    fn reflect_allocate(&mut self, _: ReflectorKind, _: &[Value]) -> Option<Rc<Object>> {
+    fn reflect_allocate(&mut self, _: ReflectorKind, _: &[Value]) -> Option<Shared<Object>> {
         None
     }
 
@@ -402,7 +404,8 @@ pub trait ReflectionContext {
     ) -> Result<FunctionTarget, crate::NativeError>;
 
     /// Reads a live generator's location, receiver, delegate or backtrace.
-    fn reflect_generator(&mut self, object: &Rc<Object>, query: GeneratorQuery) -> NativeResult;
+    fn reflect_generator(&mut self, object: &Shared<Object>, query: GeneratorQuery)
+    -> NativeResult;
 
     /// Gets a declared global constant without emitting its read-time deprecation.
     fn reflect_constant(&self, name: &str) -> Result<ConstantInfo, crate::NativeError>;
@@ -420,7 +423,7 @@ pub trait ReflectionContext {
     fn reflect_invoke(
         &mut self,
         target: FunctionTarget,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         args: PhpArray,
     ) -> LocalFuture<'_, NativeResult>;
 
@@ -428,7 +431,7 @@ pub trait ReflectionContext {
     fn reflect_closure(
         &mut self,
         target: FunctionTarget,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
     ) -> NativeResult;
 
     /// Reads a closure's current lexical captures.
@@ -446,7 +449,7 @@ pub trait ReflectionContext {
     /// Writes a dynamic property through the engine's regular mutation rules.
     fn reflect_dynamic_property_write(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         name: &str,
         value: Value,
     ) -> NativeResult;
@@ -469,12 +472,16 @@ pub trait ReflectionContext {
     /// Reads a reflected object's stored properties, which initializes lazy objects.
     fn reflect_after_initialization(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         read: LazyReflectionRead,
     ) -> NativeResult;
 
     /// Checks for an instance property using the engine's property-existence rules.
-    fn reflect_instance_has_property(&mut self, object: Rc<Object>, name: String) -> NativeResult;
+    fn reflect_instance_has_property(
+        &mut self,
+        object: Shared<Object>,
+        name: String,
+    ) -> NativeResult;
 
     /// Reads a constant using its declaring scope rather than the caller's scope.
     fn reflect_class_constant(&mut self, class: &str, name: &str) -> NativeResult;
@@ -497,21 +504,21 @@ pub trait ReflectionContext {
 
     fn reflect_lazy_object(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         query: lazy::LazyClassQuery,
     ) -> NativeResult;
 
     fn reflect_lazy_property(
         &mut self,
         member: &MemberInfo,
-        object: Rc<Object>,
+        object: Shared<Object>,
         operation: lazy::LazyPropertyOperation,
     ) -> NativeResult;
 
     fn reflect_write_lazy_property(
         &mut self,
         member: Rc<MemberInfo>,
-        object: Rc<Object>,
+        object: Shared<Object>,
         value: Value,
     ) -> LocalFuture<'_, NativeResult>;
 
@@ -545,7 +552,7 @@ pub trait ReflectionContext {
     fn reflect_property_read(
         &mut self,
         member: &MemberInfo,
-        object: Option<Rc<Object>>,
+        object: Option<Shared<Object>>,
         mode: PropertyRead,
     ) -> NativeResult;
 
@@ -553,7 +560,7 @@ pub trait ReflectionContext {
     fn reflect_property_write(
         &mut self,
         member: &MemberInfo,
-        object: Option<Rc<Object>>,
+        object: Option<Shared<Object>>,
         value: Value,
         mode: PropertyWrite,
     ) -> NativeResult;
@@ -618,9 +625,9 @@ pub enum FunctionTarget {
         property: PropertyHandle,
         kind: PropertyHookKind,
     },
-    Closure(Weak<Object>),
+    Closure(WeakValue<Object>),
     /// The implicit __invoke method exists only on a concrete Closure object.
-    ClosureInvoke(Weak<Object>),
+    ClosureInvoke(WeakValue<Object>),
 }
 
 #[derive(Clone)]
@@ -678,7 +685,7 @@ pub struct FunctionInfo {
     pub is_static: bool,
     pub is_closure: bool,
     pub anonymous: bool,
-    pub closure_this: Option<Weak<Object>>,
+    pub closure_this: Option<WeakValue<Object>>,
     pub closure_scope: Option<Rc<dyn ClassHandle>>,
     pub closure_called: Option<Rc<dyn ClassHandle>>,
 }

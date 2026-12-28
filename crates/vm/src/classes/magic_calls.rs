@@ -1,6 +1,7 @@
 //! `parent::missing()` prefers __call on the current receiver and can also
 //! use the parent's __callStatic if there is no eligible instance handler.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_bytecode::ClassKind;
@@ -22,7 +23,7 @@ pub(crate) enum MethodSyntax {
 
 struct ForwardedMethod {
     class: Rc<Class>,
-    object: Rc<Object>,
+    object: Shared<Object>,
     resolved: Option<ResolvedMethod>,
 }
 
@@ -30,7 +31,7 @@ impl Vm {
     pub(crate) fn prepare_class_callback(
         &mut self,
         class: Rc<Class>,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         name: &str,
     ) -> Result<(), NativeError> {
         let resolved = self.find_method(&class, name, Invocation::Method);
@@ -41,7 +42,7 @@ impl Vm {
     pub(crate) fn prepare_typed_callback(
         &mut self,
         class: Rc<Class>,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         name: &str,
         syntax: MethodSyntax,
         scope: Option<&Rc<Class>>,
@@ -53,7 +54,7 @@ impl Vm {
     fn prepare_callable_method(
         &mut self,
         class: Rc<Class>,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         name: &str,
         syntax: MethodSyntax,
         resolved: Result<Option<ResolvedMethod>, NativeError>,
@@ -74,7 +75,7 @@ impl Vm {
     pub(super) fn prepare_method_lookup(
         &mut self,
         class: Rc<Class>,
-        receiver: Option<Rc<Object>>,
+        receiver: Option<Shared<Object>>,
         name: &str,
         syntax: MethodSyntax,
         resolved: Result<Option<ResolvedMethod>, NativeError>,
@@ -186,7 +187,7 @@ impl Vm {
     fn forward_method(
         &self,
         class: &Rc<Class>,
-        receiver: Option<&Rc<Object>>,
+        receiver: Option<&Shared<Object>>,
         name: &str,
     ) -> Result<Option<ForwardedMethod>, NativeError> {
         let Some(receiver) = receiver else {

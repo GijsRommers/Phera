@@ -2,15 +2,15 @@
 //! value by reference.
 
 use foldhash::{HashSet, HashSetExt};
+use phera_extension_api::value::Shared;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Object, Param,
     ParamType, Value, args,
 };
 
-type Cell = Rc<RefCell<Value>>;
+type Cell = Shared<RefCell<Value>>;
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[ARRAY_WALK, ARRAY_WALK_RECURSIVE];
 
@@ -71,8 +71,8 @@ fn array_walk_recursive(
 // Snapshot keys per level so callbacks that keep appending cannot prolong the
 // walk forever. PHP's live iteration of appended/replaced keys is not implemented.
 struct LazySource {
-    original: Rc<Object>,
-    instance: Rc<Object>,
+    original: Shared<Object>,
+    instance: Shared<Object>,
 }
 
 struct Frame {
@@ -132,7 +132,7 @@ impl Frame {
         let mut value = self.target.try_borrow_mut().map_err(|_| borrowed())?;
         match &mut *value {
             Value::Array(array) => {
-                let Some(element) = Rc::make_mut(array).get_mut(key) else {
+                let Some(element) = Shared::make_mut(array).get_mut(key) else {
                     return Ok(None);
                 };
                 Ok(Some(reference(context, element)))
@@ -141,7 +141,7 @@ impl Frame {
                 let lazy_source = self
                     .lazy_source
                     .as_ref()
-                    .filter(|source| Rc::ptr_eq(&source.original, object));
+                    .filter(|source| Shared::ptr_eq(&source.original, object));
                 let object = lazy_source.map_or(&*object, |source| &source.instance);
                 let Some(mut element) = object.get(key) else {
                     return Ok(None);
@@ -162,7 +162,7 @@ fn reference(context: &mut dyn Context, value: &mut Value) -> Cell {
     if let Value::Reference(cell) = value {
         return cell.clone();
     }
-    let cell = Rc::new(RefCell::new(value.clone()));
+    let cell = Shared::new(RefCell::new(value.clone()));
     context.state().track_cycle_reference(&cell);
     *value = Value::Reference(cell.clone());
     cell
@@ -212,7 +212,7 @@ async fn walk(context: &mut dyn Context, arguments: Vec<Value>, depth: Depth) ->
     while let Some(frame) = frames.last_mut() {
         let Some(key) = frame.keys.next() else {
             frame.ensure_container()?;
-            let finished = Rc::as_ptr(&frame.target);
+            let finished = Shared::as_ptr(&frame.target);
             frames.pop();
             if !frames.is_empty() {
                 active.remove(&finished);
@@ -227,7 +227,7 @@ async fn walk(context: &mut dyn Context, arguments: Vec<Value>, depth: Depth) ->
             Value::Array(_)
         );
         if depth == Depth::Recursive && is_array {
-            if !active.insert(Rc::as_ptr(&element)) {
+            if !active.insert(Shared::as_ptr(&element)) {
                 return Err(NativeError::error("Recursion detected"));
             }
             frames.push(Frame::new(element, None)?);

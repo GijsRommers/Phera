@@ -5,9 +5,9 @@
 //! [1, 'x' => 2] === ['x' => 2, 1]; // false
 //! ```
 
+use crate::Shared;
 use foldhash::{HashSet, HashSetExt};
 use std::ops::Deref;
-use std::rc::Rc;
 
 use crate::array::PhpArray;
 use crate::error::{Diagnostics, OpError};
@@ -36,11 +36,11 @@ impl Comparison<'_, '_> {
     /// Native handlers can also compare objects that have different class names.
     pub(super) fn objects(
         &mut self,
-        left: &Rc<Object>,
-        right: &Rc<Object>,
+        left: &Shared<Object>,
+        right: &Shared<Object>,
         diagnostics: &mut dyn Diagnostics,
     ) -> Result<Pair, OpError> {
-        if Rc::ptr_eq(left, right) {
+        if Shared::ptr_eq(left, right) {
             return Ok(Pair::Compared(0));
         }
         if matches!(self, Self::Strict) || left.class.is_enum() || right.class.is_enum() {
@@ -100,9 +100,9 @@ impl Comparison<'_, '_> {
 }
 
 pub(super) enum Table {
-    Array(Rc<PhpArray>),
-    Object(Rc<Object>),
-    Projected(Rc<Object>, PhpArray),
+    Array(Shared<PhpArray>),
+    Object(Shared<Object>),
+    Projected(Shared<Object>, PhpArray),
 }
 
 enum Entries<'a> {
@@ -149,9 +149,9 @@ impl Table {
 
     fn id(&self) -> TableId {
         match self {
-            Self::Array(array) => TableId::Array(Rc::as_ptr(array)),
+            Self::Array(array) => TableId::Array(Shared::as_ptr(array)),
             Self::Object(object) | Self::Projected(object, _) => {
-                TableId::Object(Rc::as_ptr(object))
+                TableId::Object(Shared::as_ptr(object))
             }
         }
     }
@@ -204,7 +204,7 @@ impl Frame {
 pub(super) enum CompareStep {
     Complete(i8),
     Cast(CastPair),
-    Initialize(Rc<Object>, Rc<Object>),
+    Initialize(Shared<Object>, Shared<Object>),
 }
 
 /// PHP protects only the active left table. Parents and the active set
@@ -300,7 +300,7 @@ impl TableComparison {
                 let right_value = right_value.try_deref()?;
                 let result = match (&*left_value, &*right_value) {
                     (Value::Array(a), Value::Array(b)) => {
-                        if Rc::ptr_eq(a, b) {
+                        if Shared::ptr_eq(a, b) {
                             continue;
                         }
                         child = Some((Table::Array(a.clone()), Table::Array(b.clone())));

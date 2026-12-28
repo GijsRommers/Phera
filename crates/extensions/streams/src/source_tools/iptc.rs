@@ -1,6 +1,6 @@
 //! `iptcparse($record)` decodes IPTC datasets. `iptcembed($record, 'photo.jpg')` uses JPEG APP13.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
     ArrayKey, ConstantValue, Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType,
@@ -54,7 +54,7 @@ fn parse(mut bytes: &[u8]) -> Value {
         if !payload.is_empty() {
             let value = Value::from(payload.to_vec());
             if let Some(Value::Array(values)) = tags.get_mut(&key) {
-                let _ = Rc::make_mut(values).push(value);
+                let _ = Shared::make_mut(values).push(value);
             } else {
                 tags.insert(key, Value::from(PhpArray::from_values([value], 1)));
             }

@@ -6,6 +6,7 @@
 //! xml_parse($parser, '<item/>', true);
 //! ```
 
+use phera_extension_api::value::Shared;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -58,13 +59,13 @@ fn state(object: &Object) -> Result<Rc<State>, NativeError> {
         .ok_or_else(|| NativeError::error("Invalid XMLParser object"))
 }
 
-pub fn receiver(arguments: &[Value]) -> Result<(&Rc<Object>, Rc<State>), NativeError> {
+pub fn receiver(arguments: &[Value]) -> Result<(&Shared<Object>, Rc<State>), NativeError> {
     let object =
         args::object(arguments, 0).ok_or_else(|| NativeError::error("Invalid XMLParser object"))?;
     Ok((object, state(object)?))
 }
 
-pub fn construct(_: &mut dyn Context, _: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {
+pub fn construct(_: &mut dyn Context, _: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
     Err(NativeError::error(
         "Cannot directly construct XMLParser, use xml_parser_create() or xml_parser_create_ns() instead",
     ))
@@ -143,19 +144,19 @@ pub fn parse_into_struct(
     })
 }
 
-fn prepare_output(argument: &Value) -> Option<Rc<PhpArray>> {
+fn prepare_output(argument: &Value) -> Option<Shared<PhpArray>> {
     let Value::Reference(output) = argument else {
         return None;
     };
-    let array = Rc::new(PhpArray::new());
+    let array = Shared::new(PhpArray::new());
     *output.borrow_mut() = Value::Array(array.clone());
     Some(array)
 }
 
-fn finish_output(argument: Option<&Value>, initial: Option<&Rc<PhpArray>>, value: Value) {
+fn finish_output(argument: Option<&Value>, initial: Option<&Shared<PhpArray>>, value: Value) {
     if let (Some(Value::Reference(output)), Some(initial)) = (argument, initial) {
         let mut target = output.borrow_mut();
-        if matches!(&*target, Value::Array(current) if Rc::ptr_eq(initial, current)) {
+        if matches!(&*target, Value::Array(current) if Shared::ptr_eq(initial, current)) {
             *target = value;
         }
     }
@@ -171,7 +172,7 @@ impl Drop for Parsing<'_> {
 
 async fn execute(
     context: &mut dyn Context,
-    object: &Rc<Object>,
+    object: &Shared<Object>,
     state: &State,
     bytes: &[u8],
     final_chunk: bool,

@@ -7,7 +7,8 @@
 
 use crate::{Context, LocalFuture, NativeError, NativeResult, Value};
 use phera_value::Object;
-use std::{future::Future, pin::Pin, rc::Rc, task::Poll};
+use phera_value::Shared;
+use std::{future::Future, pin::Pin, task::Poll};
 
 #[derive(Clone, Copy)]
 pub enum IteratorStep {
@@ -47,7 +48,7 @@ pub trait Traversal {
     }
 
     /// The VM can advance this cursor directly if its generator is suspended.
-    fn generator(&self) -> Option<&Rc<Object>> {
+    fn generator(&self) -> Option<&Shared<Object>> {
         None
     }
 

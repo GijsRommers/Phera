@@ -1,6 +1,7 @@
 //! Canned answers for `getmxrr('test', $hosts, $weights)`.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_extension_api::value::Shared;
+use std::cell::RefCell;
 
 use hickory_resolver::proto::op::Message;
 use phera_extension_api::Value;
@@ -24,8 +25,8 @@ fn mx_uses_only_mail_exchangers_in_successful_answers() {
             packet.extend_from_slice(answer);
         }
         let response = Message::from_vec(&packet).expect("valid canned response");
-        let hosts = Rc::new(RefCell::new(Value::from("previous")));
-        let weights = Rc::new(RefCell::new(Value::from("previous")));
+        let hosts = Shared::new(RefCell::new(Value::from("previous")));
+        let weights = Shared::new(RefCell::new(Value::from("previous")));
         let args = [
             Value::from("test"),
             Value::Reference(hosts.clone()),

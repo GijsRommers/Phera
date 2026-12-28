@@ -1,7 +1,8 @@
 //! An include at file scope can create `$x` for the rest of the request.
 //! `$x`, `$GLOBALS['x']` and a function's `global $x` use the same symbol.
 
-use std::{cell::RefCell, rc::Rc};
+use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_bytecode::Reg;
 use phera_extension_api::{NativeError, NativeResult};
@@ -72,7 +73,7 @@ impl Vm {
             let slot = &mut self.registers.one_mut(base + register.index())[0];
             let value = slot.get_or_insert(Value::Null);
             if !value.is_reference() {
-                *value = Value::Reference(Rc::new(RefCell::new(std::mem::take(value))));
+                *value = Value::Reference(Shared::new(RefCell::new(std::mem::take(value))));
             }
             value.clone()
         } else {
@@ -152,7 +153,7 @@ impl Vm {
                 }
             }
         }
-        Ok(Value::Array(Rc::new(values)))
+        Ok(Value::Array(Shared::new(values)))
     }
 
     /// Scratch registers exist only for evaluation and do not make a PHP alias.
@@ -173,13 +174,13 @@ impl Vm {
                     .dynamic
                     .iter()
                     .any(|(_, register)| register.index() == index)
-                    && matches!(slot.as_ref(), Some(Value::Reference(cell)) if Rc::ptr_eq(cell, reference))
+                    && matches!(slot.as_ref(), Some(Value::Reference(cell)) if Shared::ptr_eq(cell, reference))
                 {
                     internal_owners += 1;
                 }
             }
         }
-        if Rc::strong_count(reference) > internal_owners {
+        if Shared::strong_count(reference) > internal_owners {
             value.clone()
         } else {
             value.deref().clone()

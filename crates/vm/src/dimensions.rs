@@ -5,7 +5,7 @@
 //! isset($store[$object]); // offsetExists($object)
 //! ```
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_bytecode::{FetchMode, Step};
 use phera_extension_api::{
@@ -23,7 +23,7 @@ use crate::{
 };
 
 pub(crate) struct DimensionPath {
-    pub(crate) object: Rc<Object>,
+    pub(crate) object: Shared<Object>,
     pub(crate) offset: Value,
     pub(crate) suffix: Vec<Step>,
 }
@@ -107,7 +107,7 @@ impl Vm {
 
     pub(crate) async fn dimension_get(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         offset: Value,
     ) -> NativeResult {
         if let Some(native) = native(&object, NativeDimension::Get) {
@@ -140,7 +140,7 @@ impl Vm {
 
     async fn dimension_exists(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         offset: Value,
     ) -> Result<bool, NativeError> {
         if let Some(native) = native(&object, NativeDimension::Exists) {
@@ -156,7 +156,7 @@ impl Vm {
 
     pub(crate) async fn dimension_set(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         offset: Value,
         value: Value,
     ) -> Result<(), NativeError> {
@@ -171,7 +171,7 @@ impl Vm {
 
     pub(crate) async fn dimension_unset(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         offset: Value,
     ) -> Result<(), NativeError> {
         if let Some(native) = native(&object, NativeDimension::Unset) {
@@ -222,7 +222,7 @@ impl Vm {
 
     pub(crate) async fn read_dimension_mode(
         &mut self,
-        object: Rc<Object>,
+        object: Shared<Object>,
         offset: Value,
         mode: FetchMode,
         final_step: bool,

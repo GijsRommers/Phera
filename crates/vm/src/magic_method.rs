@@ -1,6 +1,7 @@
 //! An engine operation can enter a linked method without applying user-call
 //! visibility, for example `echo $object` running its __toString.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::{LocalFuture, NativeResult};
@@ -16,7 +17,7 @@ impl Vm {
         &'a mut self,
         method: Rc<Method>,
         called: Rc<Class>,
-        object: Rc<Object>,
+        object: Shared<Object>,
         arguments: impl IntoIterator<Item = Value> + 'a,
     ) -> LocalFuture<'a, NativeResult> {
         self.invoke_magic_method_from(ArgumentOrigin::Callback, method, called, object, arguments)
@@ -29,7 +30,7 @@ impl Vm {
         origin: ArgumentOrigin,
         method: Rc<Method>,
         called: Rc<Class>,
-        object: Rc<Object>,
+        object: Shared<Object>,
         arguments: impl IntoIterator<Item = Value> + 'a,
     ) -> LocalFuture<'a, NativeResult> {
         let Some(scope) = self.classes.get(&method.declaring) else {

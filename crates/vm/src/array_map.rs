@@ -1,12 +1,12 @@
 //! Mapping enters PHP through the shared resolver: `array_map(fn($x) => $x * 2, [1, 2])`.
 
-use std::rc::Rc;
+use phera_value::Shared;
 
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::{PhpArray, Value};
 use smallvec::SmallVec;
 
-type MapInputs = SmallVec<[Rc<PhpArray>; 2]>;
+type MapInputs = SmallVec<[Shared<PhpArray>; 2]>;
 
 use crate::Vm;
 
@@ -20,7 +20,7 @@ impl Vm {
         };
         let Some(callee) = callee.as_ref() else {
             let result = match arrays.as_slice() {
-                [array] => Ok(Value::Array(Rc::clone(array))),
+                [array] => Ok(Value::Array(Shared::clone(array))),
                 arrays => self.map_rows(None, arrays).await,
             };
             return self.finish_array_map(result, arguments);
@@ -77,7 +77,7 @@ impl Vm {
     async fn map_rows(
         &mut self,
         callee: Option<&crate::calls::call_state::Callee>,
-        arrays: &[Rc<PhpArray>],
+        arrays: &[Shared<PhpArray>],
     ) -> NativeResult {
         let length = arrays.iter().map(|array| array.len()).max().unwrap_or(0);
         let mut iterators: SmallVec<[_; 2]> = arrays.iter().map(|array| array.iter()).collect();
@@ -104,7 +104,7 @@ impl Vm {
             } else if arrays.len() == 1 {
                 values.next().unwrap_or_default()
             } else {
-                Value::Array(Rc::new(PhpArray::from_values(values, arrays.len())))
+                Value::Array(Shared::new(PhpArray::from_values(values, arrays.len())))
             };
             if arrays.len() == 1 {
                 if let Some(key) = key {
@@ -114,7 +114,7 @@ impl Vm {
                 let _ = result.push(value);
             }
         }
-        Ok(Value::Array(Rc::new(result)))
+        Ok(Value::Array(Shared::new(result)))
     }
 }
 

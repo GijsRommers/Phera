@@ -1,5 +1,6 @@
 //! Legacy callback scopes still work with deprecation: `Closure::fromCallable('self::method')`.
 
+use phera_value::Shared;
 use std::rc::Rc;
 
 use phera_extension_api::NativeError;
@@ -122,7 +123,7 @@ impl Vm {
     fn prepare_static_callback(
         &mut self,
         class: Rc<Class>,
-        receiver: Option<Rc<phera_value::Object>>,
+        receiver: Option<Shared<phera_value::Object>>,
         method: &str,
         usage: CallableUse<'_>,
     ) -> Result<(), NativeError> {

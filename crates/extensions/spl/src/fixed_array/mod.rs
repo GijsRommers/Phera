@@ -10,9 +10,8 @@ mod dimensions;
 mod iteration;
 mod registration;
 
+use phera_extension_api::value::Shared;
 pub(crate) use registration::register;
-
-use std::rc::Rc;
 
 use phera_extension_api::{
     ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, PropertyPurpose, Value, args,
@@ -142,7 +141,7 @@ fn invalid_keys() -> NativeError {
     )
 }
 
-fn clone_array(original: &Rc<Object>, copy: &Object) -> Result<(), NativeError> {
+fn clone_array(original: &Shared<Object>, copy: &Object) -> Result<(), NativeError> {
     store(copy, read(original, Clone::clone)?)
 }
 

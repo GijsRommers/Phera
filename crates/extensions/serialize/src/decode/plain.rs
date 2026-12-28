@@ -1,6 +1,6 @@
 //! A serialized array of scalars can be assembled directly into PHP arrays.
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::serialization::{ActiveUnserializePolicy, UnserializePolicy};
 use phera_extension_api::{ArrayKey, Context, MethodEnv, NativeResult, PhpArray, Value};
@@ -97,7 +97,7 @@ fn build(
             Token::String(value) => Value::String(php_string(value)),
             Token::Array(0) => {
                 reader.close()?;
-                Value::Array(Rc::default())
+                Value::Array(Shared::default())
             }
             Token::Array(remaining) => {
                 if policy.depth_exceeded(frames.len()) {
@@ -132,7 +132,7 @@ fn build(
             }
             reader.close()?;
             let frame = frames.pop().ok_or(ParseError)?;
-            value = Value::Array(Rc::new(frame.array));
+            value = Value::Array(Shared::new(frame.array));
         }
     }
 }

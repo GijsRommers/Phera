@@ -3,6 +3,7 @@
 use crate::calls::execution_loop::BatchExit;
 use phera_bytecode::{BinaryOp, CastKind, IncDec, Instruction, Reg, UnaryOp};
 use phera_extension_api::{Context, NativeError, NativeResult, PropertyPurpose};
+use phera_value::Shared;
 use phera_value::{StringComparisonStep, Value, to_string_value};
 
 use crate::integer_arithmetic::{OverflowOperation, overflow_value};
@@ -774,8 +775,8 @@ pub(crate) fn assign_array_union(
     let Value::Array(right) = &*right else {
         return false;
     };
-    if !std::rc::Rc::ptr_eq(left, right) {
-        std::rc::Rc::make_mut(left).merge_missing(right);
+    if !Shared::ptr_eq(left, right) {
+        Shared::make_mut(left).merge_missing(right);
     }
     true
 }

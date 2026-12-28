@@ -4,7 +4,7 @@
 //! $document->registerNodeClass(DOMElement::class, CustomElement::class);
 //! ```
 
-use std::rc::Rc;
+use phera_extension_api::value::Shared;
 
 use phera_extension_api::{Context, LocalFuture, NativeError, NativeResult, Object, Value};
 
@@ -12,7 +12,7 @@ use super::super::{factory, this_node};
 
 pub(super) fn register<'a>(
     context: &'a mut dyn Context,
-    this: Option<Rc<Object>>,
+    this: Option<Shared<Object>>,
     arguments: Vec<Value>,
 ) -> LocalFuture<'a, NativeResult> {
     Box::pin(async move {
