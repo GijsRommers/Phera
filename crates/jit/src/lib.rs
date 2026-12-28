@@ -20,10 +20,15 @@ use phera_value::{Shared, Value};
 pub mod aot;
 mod lower;
 mod multi;
-pub use multi::fold_operations;
+mod snapshot;
+pub use multi::{Argument, fold_operations, forwarded_argument};
+pub use snapshot::Snapshot;
 mod native;
 pub use native::live_code;
 
+// This is outside the bounded code range. Only a taken terminal
+// instruction may request a side effect, never a guard or a branch exit.
+const EFFECT: usize = u32::MAX as usize;
 const REGS: usize = 32;
 const INPUTS: usize = 8;
 const MAX_OPS: usize = 64;
@@ -36,9 +41,14 @@ const NULL: u64 = 1;
 const BOOL: u64 = 2;
 const INT: u64 = 3;
 const FLOAT: u64 = 4;
-// String payload is its truth value. Object casts can call PHP.
+// Counted values carry truth in bit 0, an input index in bits 1..4
+// and the byte/element length above it. Objects never run casts here.
 const STRING: u64 = 5;
-const HEAP: u64 = 6;
+const ARRAY: u64 = 6;
+const OBJECT: u64 = 7;
+const HEAP: u64 = 8;
+const LENGTH_SHIFT: u32 = 4;
+const _: () = assert!(INPUTS == 1 << (LENGTH_SHIFT - 1));
 
 #[repr(C)]
 struct Window {
@@ -75,10 +85,28 @@ impl Window {
             Some(Value::Int(v)) => (INT, *v as u64),
             Some(Value::Double(v)) => (FLOAT, v.get().to_bits()),
             Some(v @ (Value::InternedStr(_) | Value::String(_))) => {
-                (STRING, u64::from(phera_value::to_bool(v)))
+                let n = v.as_str_bytes().unwrap().len() as u64;
+                (
+                    STRING,
+                    (n << LENGTH_SHIFT) | u64::from(phera_value::to_bool(v)),
+                )
             }
+            Some(Value::Array(a)) => (ARRAY, (a.len() as u64) << LENGTH_SHIFT),
+            Some(Value::Object(_)) => (OBJECT, 0),
             _ => (HEAP, 0),
         };
+    }
+
+    fn stage(&mut self, i: usize, value: Value) -> Option<()> {
+        self.set(REGS + i, Some(&value));
+        if self.tags[REGS + i] >= STRING {
+            if matches!(value, Value::Reference(_)) {
+                return None;
+            }
+            self.bits[REGS + i] |= (i as u64) << 1;
+            self.retained[i] = Some(value);
+        }
+        Some(())
     }
 
     fn value(&self, i: usize) -> Option<Value> {
@@ -132,7 +160,7 @@ struct Layout {
     writes: u32,
     reads: u32,
     // Instructions with loop-invariant reads from the current request.
-    inputs: Vec<I>,
+    inputs: Vec<(usize, I)>,
     calls: Vec<(FunctionId, Leaf)>,
     fold: Option<multi::Fold>,
     literal_key: Option<I>,
@@ -140,6 +168,10 @@ struct Layout {
     // A single Move immediately returned by value may transfer a counted
     // input. Other moves must guard their source as scalar.
     return_only: bool,
+    iteration: Option<snapshot::Iteration>,
+    empty_end: Option<usize>,
+    effect: Option<usize>,
+    arguments: u32,
 }
 
 struct Plan<'a> {
@@ -174,7 +206,13 @@ impl<'a> Plan<'a> {
             || self.ops.iter().any(|op| {
                 matches!(
                     op,
-                    I::IssetLocal { .. }
+                    I::ReceiveDefault { .. }
+                        | I::FetchThis { .. }
+                        | I::New { .. }
+                        | I::IterStart { .. }
+                        | I::IterNext { .. }
+                        | I::IterNextKeyed { .. }
+                        | I::IssetLocal { .. }
                         | I::IssetPath { .. }
                         | I::Fetch { .. }
                         | I::AssignProp { .. }
@@ -192,6 +230,9 @@ impl<'a> Plan<'a> {
                         | I::AssignOpTake { .. }
                         | I::FetchIndex { .. }
                         | I::FetchProp { .. }
+                        | I::CallNativeDirect { .. }
+                        | I::GuardBuiltin { .. }
+                        | I::NamespacedBuiltin { .. }
                         | I::BuiltinUnary { .. }
                         | I::CallDirect { .. }
                         | I::CallMethod { .. }
@@ -225,6 +266,19 @@ impl<'a> Plan<'a> {
         {
             return Ok(p);
         }
+        let iteration = match code.get(start) {
+            Some(I::IterNext { iter, .. } | I::IterNextKeyed { iter, .. }) => {
+                if !code[..start]
+                    .iter()
+                    .rev()
+                    .any(|op| matches!(op,I::IterStart{iter:id,..} if id==iter))
+                {
+                    return Err((start, "non-snapshot iterator"));
+                }
+                true
+            }
+            _ => false,
+        };
         let mut layout = Layout::default();
         let mut invariant = 0;
         // One bit per instruction. No native edge may land in the site's
@@ -232,18 +286,63 @@ impl<'a> Plan<'a> {
         let mut skipped = 0u64;
         let mut input_mask = 0u64;
         let mut targets = 0u64;
+        let mut guard_call = None;
         let mut end = start;
         let mut backedge = false;
         let mut dimension = false;
-        for &op in code
+        'region: for &op in code
             .get(start..)
             .ok_or((start, "entry outside bytecode"))?
             .iter()
             .take(MAX_OPS)
         {
+            // Keep two borrowed string operands out of the scratch window.
+            // No edge may enter between setup and the verified pure call.
+            if start == 0
+                && (end == 0 || end == 1 && matches!(code[0], I::GuardBuiltin { .. }))
+                && let [
+                    I::Move { dst: first, src },
+                    second,
+                    I::CallNativeDirect {
+                        args,
+                        count: 2,
+                        result: CallResult::Used,
+                        ..
+                    },
+                    ..,
+                ] = &code[end..]
+                && first == args
+                && src < first
+                && match second {
+                    I::Move { dst, src } => dst.index() == first.index() + 1 && src < first,
+                    I::LoadConst { dst, .. } => dst.index() == first.index() + 1,
+                    _ => false,
+                }
+            {
+                skipped |= 3 << end;
+            }
             if skipped & (1 << (end - start)) != 0 {
                 end += 1;
                 continue;
+            }
+            // A snapshot entry may run only once. Never route a backedge
+            // to the same staged input, or admit speculative calls in the body.
+            if iteration
+                && end != start
+                && !matches!(
+                    op,
+                    I::Nop
+                        | I::AssignOp { .. }
+                        | I::Binary { .. }
+                        | I::BinaryInt { .. }
+                        | I::BuiltinUnary { .. }
+                        | I::LoadInt { .. }
+                        | I::LoadBool { .. }
+                        | I::LoadNull { .. }
+                        | I::IssetLocal { .. }
+                )
+            {
+                break;
             }
             let bit = |r| bit(r).ok_or((end, "register outside scalar window"));
             let mut input = false;
@@ -264,6 +363,18 @@ impl<'a> Plan<'a> {
                     input = true;
                     (0, bit(dst)?)
                 }
+                I::Move { dst, src } if matches!(code.get(end+1), Some(I::IterStart{src:array,..}) if *array==dst) =>
+                {
+                    input = true;
+                    invariant |= bit(src)?;
+                    (0, bit(dst)?)
+                }
+                I::CallNativeDirect { dst, .. }
+                    if start == 0 && matches!(end, 2 | 3) && skipped == 3 << (end - 2) =>
+                {
+                    input = true;
+                    (0, bit(dst)?)
+                }
                 I::Move { dst, src } | I::Assign { local: dst, src } => (bit(src)?, bit(dst)?),
                 I::AssignTake { local, src } if local != src => {
                     (bit(src)?, bit(local)? | bit(src)?)
@@ -280,6 +391,62 @@ impl<'a> Plan<'a> {
                     (bit(local)?, bit(local)?)
                 }
                 I::IssetLocal { dst, local } => (bit(local)?, bit(dst)?),
+                I::IterNext { value, .. } if iteration => (0, bit(value)?),
+                I::IterNextKeyed { value, key, .. } if iteration && key != value => {
+                    (0, bit(value)? | bit(key)?)
+                }
+                I::IterStart { src, iter, .. } => {
+                    match code.get(end + 1) {
+                        Some(
+                            I::IterNext {
+                                iter: id,
+                                end: done,
+                                ..
+                            }
+                            | I::IterNextKeyed {
+                                iter: id,
+                                end: done,
+                                ..
+                            },
+                        ) if *id == iter && done.index() > end && done.index() < code.len() => {
+                            layout.empty_end = Some(done.index())
+                        }
+                        _ => break,
+                    }
+                    (bit(src)?, 0)
+                }
+                I::FetchThis { dst } => {
+                    input = true;
+                    (0, bit(dst)?)
+                }
+                I::New { .. } => {
+                    // Only positional local/constant sends. The VM rechecks
+                    // the live class and constructor at the allocation edge.
+                    let mut reads = 0;
+                    let sends = &code[end + 1..];
+                    let Some(count) = sends
+                        .iter()
+                        .take(5)
+                        .position(|op| matches!(op, I::Call { .. }))
+                    else {
+                        // Keep a preceding branch even when only the VM
+                        // can evaluate the constructor on its slow arm.
+                        if targets != 0 {
+                            break;
+                        }
+                        return Err((end, "constructor call limit"));
+                    };
+                    for arg in &sends[..count] {
+                        match *arg {
+                            I::SendLocal { local } => reads |= bit(local)?,
+                            I::SendConst { .. } => {}
+                            _ if targets != 0 => break 'region,
+                            _ => return Err((end, "complex constructor arguments")),
+                        }
+                    }
+                    layout.arguments = reads;
+                    (reads, 0)
+                }
                 I::ReceiveDefault { param, passed } => {
                     branch = Some(passed);
                     (bit(param)?, 0)
@@ -320,13 +487,22 @@ impl<'a> Plan<'a> {
                     branch = Some(target);
                     (bit(lhs)?, 0)
                 }
-                I::BuiltinUnary {
-                    dst,
-                    src,
-                    op: BuiltinUnary::Strlen | BuiltinUnary::Count | BuiltinUnary::Sizeof,
-                } => {
+                I::GuardBuiltin { call, .. } if call.index() > end && call.index() < code.len() => {
                     input = true;
-                    invariant |= bit(src)?;
+                    // The slow arm always resumes in the VM at its InitCall.
+                    guard_call = Some(call.index());
+                    branch = Some(call);
+                    (0, 0)
+                }
+                I::BuiltinUnary { dst, src, op } | I::NamespacedBuiltin { dst, src, op }
+                    if matches!(
+                        op,
+                        BuiltinUnary::Strlen
+                            | BuiltinUnary::Count
+                            | BuiltinUnary::Sizeof
+                            | BuiltinUnary::TypeCheck(_)
+                    ) =>
+                {
                     (bit(src)?, bit(dst)?)
                 }
                 I::FetchProp {
@@ -466,7 +642,7 @@ impl<'a> Plan<'a> {
                 input_mask |= 1 << (end - start);
                 // The worker classification scan needs only the mask.
                 if resolve.is_some() {
-                    layout.inputs.push(op);
+                    layout.inputs.push((end, op));
                 }
             }
             layout.reads |= reads;
@@ -481,22 +657,47 @@ impl<'a> Plan<'a> {
                 backedge |= target.index() <= end && target.index() >= start;
             }
             end += 1;
-            if backedge || matches!(op, I::AssignProp { .. }) {
+            if backedge
+                || guard_call == Some(end)
+                || matches!(
+                    op,
+                    I::AssignProp { .. } | I::New { .. } | I::IterStart { .. }
+                )
+            {
                 break;
             }
+        }
+        if iteration {
+            layout.iteration = Some(snapshot::Iteration::new(code, start, end));
         }
         if backedge && dimension {
             return Err((start, "loop-variant array input"));
         }
+        if backedge
+            && layout
+                .inputs
+                .iter()
+                .any(|(_, op)| matches!(op, I::CallNativeDirect { .. }))
+        {
+            return Err((start, "loop-variant string predicate"));
+        }
         if invariant & layout.writes != 0 {
             return Err((end, "region mutates an invariant input"));
         }
-        let terminal_store = end > start && matches!(code[end - 1], I::AssignProp { .. });
+        let terminal_effect = end > start
+            && matches!(
+                code[end - 1],
+                I::AssignProp { .. } | I::New { .. } | I::IterStart { .. }
+            );
+        if terminal_effect {
+            layout.effect = Some(end - 1);
+        }
         // A taken branch may return or enter an interpreter-only arm.
         // Fallthrough always resumes at the first unexecuted instruction.
         if end >= code.len()
             || !backedge
-                && !terminal_store
+                && !terminal_effect
+                && !iteration
                 && targets == 0
                 && !matches!(
                     code[end],
@@ -517,7 +718,7 @@ impl<'a> Plan<'a> {
         }
         // A branch or a short complete body is useful at entry. Avoid paying for
         // a tiny fragment immediately before returning to the caller.
-        if !backedge && (start == end || (start != 0 && end - start < 4)) {
+        if !backedge && (start == end || (!iteration && start != 0 && end - start < 4)) {
             return Err((end, "short scalar prefix"));
         }
         if start == 0
@@ -611,20 +812,15 @@ impl Layout {
                 }
             }
         }
-        for (i, &input) in self.inputs.iter().enumerate() {
+        for (i, &(_, input)) in self.inputs.iter().enumerate() {
             let value = match input {
                 _ if self.fold.is_some() => property(i, input)?,
                 I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => {
                     duplicate_for_return(constants.get(constant.index())?)?
                 }
-                I::BuiltinUnary { op, src, .. } => {
-                    let source = slots.get(src.index())?.as_ref()?;
-                    let len = match (op, source) {
-                        (BuiltinUnary::Strlen, value) => value.as_str_bytes()?.len(),
-                        (BuiltinUnary::Sizeof | BuiltinUnary::Count, Value::Array(a)) => a.len(),
-                        _ => return None,
-                    };
-                    Value::Int(len as i64)
+                I::Move { src, .. } => duplicate_for_return(slots.get(src.index())?.as_ref()?)?,
+                I::CallNativeDirect { .. } | I::GuardBuiltin { .. } | I::FetchThis { .. } => {
+                    property(i, input)?
                 }
                 I::FetchIndex { base, index, .. } => {
                     let Value::Array(array) = slots.get(base.index())?.as_ref()? else {
@@ -644,18 +840,7 @@ impl Layout {
                 I::CallMethod { .. } => method_input.take()?,
                 _ => return None,
             };
-            w.set(REGS + i, Some(&value));
-            if w.tags[REGS + i] >= STRING {
-                // A heap input can only flow into its own destination.
-                // All further native copies require scalar tags.
-                if matches!(value, Value::Reference(_)) {
-                    return None;
-                }
-                // Low bit holds string truth. The remaining bits name
-                // the input owner, even across a control-flow merge.
-                w.bits[REGS + i] |= (i as u64) << 1;
-                w.retained[i] = Some(value);
-            }
+            w.stage(i, value)?;
         }
         Some(w)
     }
@@ -664,6 +849,9 @@ impl Layout {
 /// A completed prefix, including register writes through the instruction
 /// just before ip. The caller publishes this before any VM operation.
 pub struct Exit {
+    pub cursor: Option<usize>,
+    pub effect: bool,
+    pub trace: bool,
     pub ip: usize,
     pub work: usize,
     writes: u32,
@@ -674,7 +862,7 @@ impl Exit {
     pub fn commit(mut self, mut store: impl FnMut(usize, Option<Value>)) {
         for r in indices(self.writes) {
             let value = if self.window.tags[r] >= STRING {
-                let owner = (self.window.bits[r] >> 1) as usize;
+                let owner = (self.window.bits[r] >> 1) as usize & (INPUTS - 1);
                 Some(
                     self.window.retained[owner]
                         .take()
@@ -721,7 +909,7 @@ impl Cache {
     fn run(
         &mut self,
         request: Request<'_>,
-        property: impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
+        property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
         method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
     ) -> Option<Exit> {
         let Request {
@@ -732,6 +920,7 @@ impl Cache {
             budget,
             name,
             resolve,
+            snapshot,
         } = request;
         if budget == 0 || code.len() > MAX_FUNCTION || ip >= code.len() {
             return None;
@@ -772,7 +961,7 @@ impl Cache {
             let window = b.layout.load_with(
                 slots,
                 constants,
-                |i, op| property(op, Some(b.slots[i])).map(|(_, v)| v),
+                |i, op| property(b.layout.inputs[i].0, op, Some(b.slots[i])).map(|(_, v)| v),
                 &method,
             )?;
             (b, window)
@@ -794,7 +983,7 @@ impl Cache {
                 slots,
                 constants,
                 |i, op| {
-                    let (offset, value) = property(op, None)?;
+                    let (offset, value) = property(plan.layout.inputs[i].0, op, None)?;
                     offsets[i] = offset;
                     Some(value)
                 },
@@ -825,8 +1014,14 @@ impl Cache {
             })?;
             (b, window)
         };
-        let result = body.native.invoke(&mut window, budget as u64, slots);
+        let (result, cursor) =
+            body.layout
+                .invoke(&mut window, snapshot, budget as u64, |window, budget| {
+                    body.native.invoke(window, budget, slots)
+                })?;
         let next = result as u32 as usize;
+        let effect = next == EFFECT;
+        let next = if effect { body.layout.effect? } else { next };
         let work = budget - (result >> 32) as usize;
         if trace {
             eprintln!("jit exit {name} @{ip} -> {next} work={work}");
@@ -835,11 +1030,14 @@ impl Cache {
         // As in the VM's WORTH_ENTERING check, let Tier 2 run uninterrupted
         // after short slices. Only defer future attempts. This exit still
         // owns all writes up to the exact resume IP, even on a guard miss.
-        if ip != 0 && work < 64 && work < budget {
+        if ip != 0 && body.layout.iteration.is_none() && work < 64 && work < budget {
             self.heat[index].1 = u8::MAX;
         }
         Some(Exit {
             ip: next,
+            cursor,
+            trace,
+            effect,
             work,
             writes,
             window,
@@ -848,6 +1046,7 @@ impl Cache {
 }
 
 pub struct Request<'a> {
+    pub snapshot: Option<Snapshot<'a>>,
     pub code: &'a Code,
     pub ip: usize,
     pub slots: &'a [Option<Value>],
@@ -878,9 +1077,9 @@ thread_local! {
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
     run_guarded(
         request,
-        |op, _| property(op).map(|v| (0, v)),
+        |_, op, _| property(op).map(|v| (0, v)),
         |_, _| None,
-        |_, _| false,
+        |_, _, _| false,
     )
 }
 
@@ -888,9 +1087,9 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
 /// Slot numbers and method shapes are always checked against the live VM.
 pub fn run_guarded(
     request: Request<'_>,
-    property: impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
+    property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
-    forward: impl Fn(I, &Code) -> bool,
+    forward: impl Fn(I, &Code, bool) -> bool,
 ) -> Option<Exit> {
     #[cfg(not(target_os = "linux"))]
     let _ = forward;
@@ -910,6 +1109,19 @@ pub fn run_guarded(
                 .run(request, property, |site| method(site, None))
         })
         .ok()?
+}
+
+/// Leave delayed Tier 2 scheduling untouched when both native tiers are off.
+pub fn native_enabled(code: &Code) -> bool {
+    #[cfg(target_os = "linux")]
+    if aot::has_entry(code) {
+        return true;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = code;
+    CACHE
+        .try_with(|cache| cache.try_borrow().is_ok_and(|cache| cache.is_some()))
+        .unwrap_or(false)
 }
 
 /// Classify complete scalar bodies before declarations and site records exist.

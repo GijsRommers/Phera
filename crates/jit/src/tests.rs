@@ -271,6 +271,7 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
     let mut run = |slots: &[Option<Value>]| {
         cache.run(
             Request {
+                snapshot: None,
                 code: &code,
                 ip: 1,
                 slots,
@@ -279,7 +280,7 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
                 name: "short",
                 resolve: &|_| None,
             },
-            |_, _| None,
+            |_, _, _| None,
             |_| None,
         )
     };
@@ -323,6 +324,7 @@ fn short_bodies_and_stable_property_offsets() {
     let mut read = |slot, n| {
         cache.run(
             Request {
+                snapshot: None,
                 code: &code,
                 ip: 0,
                 slots: &[None],
@@ -331,7 +333,7 @@ fn short_bodies_and_stable_property_offsets() {
                 name: "read",
                 resolve: &|_| None,
             },
-            |_, expected| {
+            |_, _, expected| {
                 if expected.is_some_and(|s| slot != s) {
                     return None;
                 }
@@ -524,6 +526,9 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     assert_eq!(native.invoke(&mut window, 3, &[]), 2 << 32 | 2);
     let mut result = None;
     Exit {
+        effect: false,
+        cursor: None,
+        trace: false,
         ip: 2,
         work: 1,
         writes: plan.layout.writes,
@@ -569,6 +574,36 @@ fn forward_edges_return_to_the_correct_vm_arm() {
 }
 
 #[test]
+fn unsupported_constructor_preserves_the_branch_before_it() {
+    for count in [1, 5] {
+        let mut code = vec![
+            I::JumpIfNot {
+                condition: Reg(0),
+                target: Target(3 + count),
+            },
+            I::New {
+                class: phera_bytecode::SymbolId(0),
+            },
+        ];
+        code.extend((0..count).map(|_| I::SendTake {
+            src: Reg(1),
+            of_call: false,
+        }));
+        code.push(I::Call {
+            dst: Reg(2),
+            result: CallResult::Used,
+        });
+        code.push(I::ReturnNull);
+        for taken in [false, true] {
+            let mut args = [Some(Value::Bool(taken)), Some(Value::Int(7)), None];
+            let ip = if taken { 1 } else { code.len() - 1 };
+            assert_eq!(execute(code.clone(), &mut args, &[], 8), (ip, 0));
+            assert!(matches!(args[1], Some(Value::Int(7))));
+        }
+    }
+}
+
+#[test]
 fn folded_arguments_survive_late_overflow_and_budget_misses() {
     let code = vec![
         I::CallDirect {
@@ -606,4 +641,158 @@ fn folded_arguments_survive_late_overflow_and_budget_misses() {
     let mut window = load(&large);
     assert_eq!(native.invoke(&mut window, 2, &large), 2 << 32);
     assert!(window.value(4).is_none());
+}
+
+#[test]
+fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
+    let code: Code = vec![
+        I::IterStart {
+            iter: phera_bytecode::IterId(0),
+            src: Reg(3),
+            end: Target(0),
+        },
+        I::IterNextKeyed {
+            iter: phera_bytecode::IterId(0),
+            key: Reg(1),
+            value: Reg(2),
+            end: Target(4),
+        },
+        I::AssignOp {
+            op: Op::Add,
+            local: Reg(0),
+            src: Reg(2),
+        },
+        I::Jump { target: Target(1) },
+        I::Return { src: Reg(0) },
+    ]
+    .into();
+    let plan = Plan::new(&code, 1).unwrap();
+    let slots = [Some(Value::Int(0)), None, None];
+    let mut w = plan.layout.load(&slots, &[], &|_| None).unwrap();
+    let native = native::Native::compile(&plan, &w).unwrap();
+    let array = PhpArray::from_values([Value::Int(2), Value::Int(7), Value::from("3")], 3);
+    let run = |w: &mut Window, next, budget| {
+        plan.layout
+            .invoke(
+                w,
+                Some(Snapshot {
+                    array: &array,
+                    next,
+                }),
+                budget,
+                |w, n| native.invoke(w, n, &slots),
+            )
+            .unwrap()
+    };
+    assert_eq!(run(&mut w, 0, 2), (1, Some(2)));
+    assert!(matches!(w.value(0), Some(Value::Int(9))));
+    // The string must be committed as the third value before the VM
+    // retries addition with PHP's numeric-string conversion.
+    assert_eq!(run(&mut w, 2, 8), ((8 << 32) | 2, Some(3)));
+    assert!(matches!(w.value(1), Some(Value::Int(2))));
+    assert_eq!(run(&mut w, 3, 8), ((8 << 32) | 4, Some(usize::MAX)));
+    let mut out = [None, None, None];
+    Exit {
+        cursor: Some(usize::MAX),
+        effect: false,
+        trace: false,
+        ip: 3,
+        work: 0,
+        writes: plan.layout.writes,
+        window: w,
+    }
+    .commit(|r, v| out[r] = v);
+    assert_eq!(
+        out[2].as_ref().unwrap().as_str_bytes(),
+        Some(b"3".as_slice())
+    );
+}
+
+#[test]
+fn builtin_tags_distinguish_objects_from_arrays_and_scalars() {
+    use phera_bytecode::TypeMask;
+    for (value, mask) in [
+        (Value::Null, TypeMask::NULL),
+        (Value::Bool(false), TypeMask::BOOL),
+        (Value::Int(12), TypeMask::INT),
+        (Value::Float(f64::NAN), TypeMask::FLOAT),
+        (Value::from("0"), TypeMask::STRING),
+        (
+            Value::Array(PhpArray::from_values([], 0).into()),
+            TypeMask::ARRAY,
+        ),
+    ] {
+        let ops = vec![
+            I::BuiltinUnary {
+                op: BuiltinUnary::TypeCheck(mask),
+                src: Reg(0),
+                dst: Reg(1),
+            },
+            I::BuiltinUnary {
+                op: BuiltinUnary::TypeCheck(TypeMask::OBJECT),
+                src: Reg(0),
+                dst: Reg(2),
+            },
+            I::ReturnNull,
+        ];
+        let mut slots = [Some(value), None, None];
+        assert_eq!(execute(ops.clone(), &mut slots, &[], 3), (2, 0));
+        assert_eq!(slots[1], Some(Value::Bool(true)));
+        assert_eq!(slots[2], Some(Value::Bool(false)));
+        assert_eq!(execute(ops, &mut [None, None, None], &[], 3), (0, 0));
+    }
+}
+
+#[test]
+fn counted_length_and_truth_survive_nonzero_owner_index() {
+    let code: Code = vec![
+        I::LoadConst {
+            constant: ConstId(0),
+            dst: Reg(0),
+        },
+        I::LoadConst {
+            constant: ConstId(1),
+            dst: Reg(1),
+        },
+        I::BuiltinUnary {
+            op: BuiltinUnary::Strlen,
+            src: Reg(1),
+            dst: Reg(2),
+        },
+        I::JumpIfNot {
+            condition: Reg(1),
+            target: Target(5),
+        },
+        I::ReturnNull,
+        I::Return { src: Reg(1) },
+    ]
+    .into();
+    let p = Plan::new(&code, 0).unwrap();
+    let slots = [None, None, None];
+    let mut w = p
+        .layout
+        .load(&slots, &[Value::from("abc"), Value::from("0")], &|_| None)
+        .unwrap();
+    let native = native::Native::compile(&p, &w).unwrap();
+    assert_eq!(native.invoke(&mut w, 2, &slots), (2 << 32) | 5);
+    assert!(matches!(w.value(2), Some(Value::Int(1))));
+    let mut out = [None, None, None];
+    Exit {
+        cursor: None,
+        effect: false,
+        trace: false,
+        ip: 5,
+        work: 0,
+        writes: p.layout.writes,
+        window: w,
+    }
+    .commit(|i, v| out[i] = v);
+    assert_eq!(
+        out[0].as_ref().unwrap().as_str_bytes(),
+        Some(b"abc".as_slice())
+    );
+    assert_eq!(
+        out[1].as_ref().unwrap().as_str_bytes(),
+        Some(b"0".as_slice())
+    );
 }

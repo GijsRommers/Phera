@@ -63,17 +63,26 @@ pub(super) fn has_entry(code: &Code) -> bool {
 
 pub(super) fn run(
     req: &Request<'_>,
-    property: &impl Fn(I, Option<u16>) -> Option<(u16, Value)>,
+    property: &impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: &impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
-    forward: &impl Fn(I, &Code) -> bool,
+    forward: &impl Fn(I, &Code, bool) -> bool,
 ) -> Option<Exit> {
     let program = CURRENT.get()?.upgrade()?;
     let entry = program.entries.get(&key(req.code, req.ip))?;
-    if req.budget <= usize::from(entry.inlined)
-        || ((entry.inlined || entry.layout.fold.is_some() && entry.target.is_some())
-            && !forward(req.code[0], entry.target.as_ref()?))
-    {
+    if req.budget <= usize::from(entry.inlined) {
         return None;
+    }
+    if entry.inlined || entry.layout.fold.is_some() && entry.target.is_some() {
+        // Only a rewritten arithmetic body needs the integer signature
+        // guard. A live fold validates the actual body and all arguments.
+        let op = if entry.inlined {
+            req.code[0]
+        } else {
+            entry.layout.inputs.first()?.1
+        };
+        if !forward(op, entry.target.as_ref()?, entry.inlined) {
+            return None;
+        }
     }
     if entry
         .layout
@@ -88,16 +97,25 @@ pub(super) fn run(
         req.constants,
         |i, op| {
             let slot = entry.slots[i];
-            property(op, (slot != u16::MAX).then_some(slot)).map(|(_, v)| v)
+            property(
+                entry.layout.inputs[i].0,
+                op,
+                (slot != u16::MAX).then_some(slot),
+            )
+            .map(|(_, v)| v)
         },
         &|site| method(site, entry.target.as_ref()),
     )?;
-    let result =
-        program
-            .text
-            .as_ref()?
-            .invoke(entry.offset, &mut window, req.budget as u64, req.slots);
+    let text = program.text.as_ref()?;
+    let (result, cursor) = entry.layout.invoke(
+        &mut window,
+        req.snapshot,
+        req.budget as u64,
+        |window, budget| text.invoke(entry.offset, window, budget, req.slots),
+    )?;
     let ip = result as u32 as usize;
+    let effect = ip == super::EFFECT;
+    let ip = if effect { entry.layout.effect? } else { ip };
     if entry.inlined && ip == 0 {
         return None;
     }
@@ -106,6 +124,9 @@ pub(super) fn run(
         eprintln!("aot exit {} @{} -> {ip} work={work}", req.name, req.ip);
     }
     Some(Exit {
+        trace: program.trace,
+        cursor,
+        effect,
         ip,
         work,
         writes: entry.layout.writes,
@@ -167,11 +188,10 @@ impl Plan<'_> {
     /// Preserve the same input numbering as the emitter, including getter
     /// calls and excluding the general call sequence they bypass.
     fn inputs(&self) -> impl Iterator<Item = (usize, I)> + '_ {
-        self.ops
+        self.layout
+            .inputs
             .iter()
-            .copied()
-            .enumerate()
-            .filter(|(i, _)| self.input_mask & (1 << i) != 0)
+            .map(|&(ip, op)| (ip - self.start, op))
     }
 }
 
@@ -195,6 +215,7 @@ fn fixed_slots(unit: &CompiledUnit, ordinal: usize, plan: &Plan<'_>) -> [u16; IN
 }
 
 fn plan<'a>(
+    unit: &CompiledUnit,
     f: &'a Function,
     ip: usize,
     leaves: &[Option<ScalarLeaf>],
@@ -259,7 +280,20 @@ fn plan<'a>(
             })
         },
     )?;
+    if plan.layout.fold.is_some_and(|fold| !fold.valid_paths(f)) {
+        return Err((ip, "complex argument path"));
+    }
     for (offset, op) in plan.inputs() {
+        if let I::CallNativeDirect { function, .. } = op
+            && !unit.symbols.get(function.index()).is_some_and(|symbol| {
+                matches!(
+                    symbol.name.as_str(),
+                    "str_contains" | "str_starts_with" | "str_ends_with"
+                )
+            })
+        {
+            return Err((ip + offset, "unsupported direct native"));
+        }
         if let I::Fetch { path, .. } | I::IssetPath { path, .. } = op
             && !f.paths.get(path.index()).is_some_and(|p| {
                 matches!(
@@ -394,7 +428,14 @@ fn compile(
             )
         });
         for ip in native_entries(&f.instructions) {
-            let plan = match plan(f, ip, &leaves[id], method.as_ref(), rewritten.as_ref()) {
+            let plan = match plan(
+                unit,
+                f,
+                ip,
+                &leaves[id],
+                method.as_ref(),
+                rewritten.as_ref(),
+            ) {
                 Ok(p) => p,
                 Err((pc, reason)) => {
                     if explain {
@@ -479,7 +520,7 @@ fn compile(
                 .layout
                 .inputs
                 .iter()
-                .filter(|op| matches!(op, I::FetchProp { .. }))
+                .filter(|(_, op)| matches!(op, I::FetchProp { .. }))
                 .count();
             if explain {
                 eprintln!(

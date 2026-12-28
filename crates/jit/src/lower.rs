@@ -9,7 +9,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use phera_bytecode::{BinaryOp as Op, IncDec, Reg, Target};
+use phera_bytecode::{BinaryOp as Op, BuiltinUnary, IncDec, Reg, Target, TypeMask};
 
 use super::{BOOL, FLOAT, I, INPUTS, INT, NULL, Plan, REGS, STRING, UNDEF, Window, indices};
 
@@ -150,6 +150,57 @@ impl Lower<'_> {
         self.b.ins().icmp_imm_s(IntCC::NotEqual, bits, 0)
     }
 
+    fn builtin(&mut self, op: BuiltinUnary, src: Reg, dst: Reg) -> Option<()> {
+        match op {
+            BuiltinUnary::Count | BuiltinUnary::Sizeof | BuiltinUnary::Strlen => {
+                let expected = if op == BuiltinUnary::Strlen {
+                    STRING
+                } else {
+                    super::ARRAY
+                };
+                let bits = self.require(src, expected);
+                let len = self.b.ins().ushr_imm_s(bits, super::LENGTH_SHIFT as i64);
+                self.set(dst, INT, len);
+            }
+            BuiltinUnary::TypeCheck(mask) => {
+                let tag = self.get(src).tag;
+                let defined = self.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
+                self.guard(defined);
+                let test = match mask {
+                    TypeMask::NULL => NULL,
+                    TypeMask::INT => INT,
+                    TypeMask::FLOAT => FLOAT,
+                    TypeMask::BOOL => BOOL,
+                    TypeMask::STRING => STRING,
+                    TypeMask::ARRAY => super::ARRAY,
+                    TypeMask::OBJECT => super::OBJECT,
+                    _ if mask
+                        == TypeMask::BOOL
+                            .union(TypeMask::INT)
+                            .union(TypeMask::FLOAT)
+                            .union(TypeMask::STRING) =>
+                    {
+                        let offset = self.b.ins().iadd_imm_s(tag, -(BOOL as i64));
+                        let yes = self.b.ins().icmp_imm_s(
+                            IntCC::UnsignedLessThanOrEqual,
+                            offset,
+                            (STRING - BOOL) as i64,
+                        );
+                        let bits = self.b.ins().uextend(I64, yes);
+                        self.set(dst, BOOL, bits);
+                        return Some(());
+                    }
+                    _ => return None,
+                };
+                let yes = self.b.ins().icmp_imm_s(IntCC::Equal, tag, test as i64);
+                let bits = self.b.ins().uextend(I64, yes);
+                self.set(dst, BOOL, bits);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
     fn pair(&mut self, op: Op, a: Reg, b: Reg) -> Option<(Value, u64)> {
         use Op::*;
         if matches!(
@@ -266,13 +317,28 @@ impl Lower<'_> {
 
     // Two-bit operations come from the verified live leaf. Keep all
     // arguments and the full budget intact until the last guard passes.
-    fn fold(&mut self, fold: super::multi::Fold, encoded: Value) {
+    fn fold(&mut self, fold: super::multi::Fold, input: Scalar) {
         let remaining = self.b.use_var(self.budget);
         let fits = self
             .b
             .ins()
             .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
         self.guard(fits);
+        // An integer input describes an arithmetic body. A counted
+        // input is the verified, staged argument of an identity leaf.
+        let encoded = input.bits;
+        let projected = self.b.create_block();
+        let arithmetic = self.b.create_block();
+        let finish = self.b.create_block();
+        let counted =
+            self.b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, input.tag, STRING as i64);
+        self.b.ins().brif(counted, projected, &[], arithmetic, &[]);
+        self.b.switch_to_block(projected);
+        self.put(fold.dst, input, STRING);
+        self.b.ins().jump(finish, &[]);
+        self.b.switch_to_block(arithmetic);
         let mut acc = self.require(fold.args[0], INT);
         for (i, &arg) in fold.args[1..fold.count].iter().enumerate() {
             let x = self.require(arg, INT);
@@ -289,12 +355,14 @@ impl Lower<'_> {
             self.guard(ok);
             acc = self.b.ins().select(multiply, product, linear);
         }
+        self.set(fold.dst, INT, acc);
+        self.b.ins().jump(finish, &[]);
+        self.b.switch_to_block(finish);
         let remaining = self.b.ins().iadd_imm_s(remaining, -1);
         self.b.def_var(self.budget, remaining);
         for i in indices(fold.moved) {
             self.literal(Reg(i as u16), UNDEF, 0);
         }
-        self.set(fold.dst, INT, acc);
     }
 
     fn increment(&mut self, local: Reg, delta: i64) -> (Value, Value) {
@@ -392,7 +460,7 @@ pub(super) fn emit(
         if offset == 0
             && let Some(fold) = plan.layout.fold
         {
-            l.fold(fold, inputs[0].bits);
+            l.fold(fold, inputs[0]);
             l.b.ins().jump(next, &[]);
             continue;
         }
@@ -417,13 +485,73 @@ pub(super) fn emit(
                 let value = l.b.ins().uextend(I64, set);
                 l.set(dst, BOOL, value);
             }
+            I::IterNext { value, end, .. } | I::IterNextKeyed { value, end, .. } => {
+                let element = l.load(ptr, REGS);
+                let present =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::NotEqual, element.tag, UNDEF as i64);
+                let write = l.b.create_block();
+                let done = l.int(end.index() as i64);
+                l.b.ins().brif(present, write, &[], l.exit, &[done.into()]);
+                l.b.switch_to_block(write);
+                if let I::IterNextKeyed { key, .. } = op {
+                    let k = l.load(ptr, REGS + 1);
+                    let valid = l.b.ins().icmp_imm_s(IntCC::NotEqual, k.tag, UNDEF as i64);
+                    l.guard(valid);
+                    l.put(key, k, window.tags[REGS + 1]);
+                }
+                l.put(value, element, window.tags[REGS]);
+            }
+            I::IterStart { src, .. } => {
+                let bits = l.require(src, super::ARRAY);
+                let len = l.b.ins().ushr_imm_s(bits, super::LENGTH_SHIFT as i64);
+                let end = plan.layout.empty_end?;
+                let resume = l.int(super::EFFECT as i64);
+                let done = l.int(end as i64);
+                let to = l.b.ins().select(len, resume, done);
+                l.b.ins().jump(l.exit, &[to.into()]);
+                continue;
+            }
+            I::New { .. } => {
+                for reg in indices(plan.layout.arguments) {
+                    let tag = l.get(Reg(reg as u16)).tag;
+                    let present = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
+                    l.guard(present);
+                }
+                let remaining = l.b.use_var(l.budget);
+                let fits =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
+                l.guard(fits);
+                l.leave(super::EFFECT);
+                continue;
+            }
+            I::GuardBuiltin { call, .. } => {
+                let binding = inputs[input];
+                input += 1;
+                // An unseen non-entry guard may be on an untaken edge.
+                // Return to the guard itself for first-use resolution.
+                let known = l.b.ins().icmp_imm_s(IntCC::Equal, binding.tag, BOOL as i64);
+                l.guard(known);
+                let slow = l.int(call.index() as i64);
+                l.b.ins()
+                    .brif(binding.bits, next, &[], l.exit, &[slow.into()]);
+                continue;
+            }
+            I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
+                l.builtin(op, src, dst)?
+            }
             I::AssignProp { .. } => {
                 // Only this edge requests the VM store. A jump beyond it
                 // exits at the actual target without touching the property.
-                l.leave(l.ip);
+                l.leave(super::EFFECT);
                 continue;
             }
-            I::FetchIndex { dst, .. } | I::Fetch { dst, .. } | I::IssetPath { dst, .. }
+            I::Move { dst, .. }
+            | I::CallNativeDirect { dst, .. }
+            | I::FetchIndex { dst, .. }
+            | I::Fetch { dst, .. }
+            | I::IssetPath { dst, .. }
                 if plan.input_mask & (1 << offset) != 0 =>
             {
                 l.put(dst, inputs[input], window.tags[REGS + input]);
@@ -434,7 +562,7 @@ pub(super) fn emit(
             I::LoadBool { dst, value } => l.literal(dst, BOOL, value.into()),
             I::LoadConst { dst, .. }
             | I::AssignConst { local: dst, .. }
-            | I::BuiltinUnary { dst, .. }
+            | I::FetchThis { dst }
             | I::FetchProp { dst, .. } => {
                 l.put(dst, inputs[input], window.tags[REGS + input]);
                 input += 1;

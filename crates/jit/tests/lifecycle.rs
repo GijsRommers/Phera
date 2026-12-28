@@ -69,6 +69,7 @@ fn eviction_exit_and_worker_teardown() {
                 let execute = || {
                     run(
                         Request {
+                            snapshot: None,
                             code,
                             ip: 1,
                             slots: &slots,

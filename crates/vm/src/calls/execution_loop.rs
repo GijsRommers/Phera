@@ -1745,8 +1745,10 @@ impl<'a> Machine<'a> {
             if let Some(exit) = self.try_run_jit(position) {
                 return Some(exit);
             }
-            if self.code.facts(frame.function).fast_candidate
-                == crate::function_facts::FastCandidate::Native
+            use crate::function_facts::FastCandidate;
+            let candidate = self.code.facts(frame.function).fast_candidate;
+            if candidate == FastCandidate::Native
+                || candidate == FastCandidate::NativeLoop && position.ip == 0
             {
                 return None;
             }

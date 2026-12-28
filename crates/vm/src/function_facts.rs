@@ -63,6 +63,14 @@ pub(crate) enum FastCandidate {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     Native = 5,
+    /// Entry may set up a native array snapshot. Still allow the existing
+    /// Tier 2 loop when execution later reaches a work limit.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    NativeLoop = 6,
 }
 
 /// Where Tier 2 may take over a function that [`FastCandidate`] lets it run.
@@ -89,15 +97,20 @@ impl FastCandidate {
             target_pointer_width = "64",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if candidate == Self::None
+        if (candidate == Self::None || candidate == Self::Late && body.iterators > 0)
             // Native entry leaves PHP return, throw and finally dispatch
             // in the VM. Tier 2 keeps its own handler exclusion.
             && (body.handlers.is_empty() || body.name != "{main}")
             && !body.is_generator
             && !body.returns_reference
             && phera_jit::straight_line(&body.instructions)
+            && (candidate != Self::Late || phera_jit::native_enabled(&body.instructions))
         {
-            return Self::Native;
+            return if candidate == Self::Late {
+                Self::NativeLoop
+            } else {
+                Self::Native
+            };
         }
         candidate
     }
@@ -115,6 +128,12 @@ impl FastCandidate {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             5 => Self::Native,
+            #[cfg(all(
+                feature = "runtime-jit",
+                target_pointer_width = "64",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            6 => Self::NativeLoop,
             _ => Self::None,
         }
     }

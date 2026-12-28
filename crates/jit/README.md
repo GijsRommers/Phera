@@ -14,6 +14,7 @@ It never authorizes a call. A live site must resolve before compilation.
 Counter-only loops stay in Tier 2, which fuses
 increments. A resumed region that exits before 64 work units with budget
 remaining defers the next 253 attempts so Tier 2 can run uninterrupted.
+Array snapshot headers also run at the start of short calls and keep their heat.
 The JIT lowers up to 64 consecutive instructions
 with 32 registers and eight invariant inputs. Each taken backward
 branch spends one unit of the VM's cooperative budget. Direct calls reserve
@@ -40,6 +41,14 @@ or array traversal stay with the VM. For functions with exception handlers,
 entry regions leave throwing instructions, catch and finally dispatch to
 the interpreter at the original bytecode positions.
 
+A namespace guard resolves at entry or reads an existing binding. An
+unseen guard inside a region exits to the VM only if execution reaches
+it. This preserves first-use binding when code declares a shadowing
+function later. Native type tests compare tags. String byte lengths and
+plain array counts come from the input window. Two-argument string
+predicates use the live pure builtin link and accept only two strings.
+The original PHP call handles coercion, diagnostics and callbacks.
+
 An invariant one-dimensional array read can use the same borrowed
 integer or string key lookup as the VM. Missing keys, references and
 non-array bases decline before entry. The runtime JIT also has a helper
@@ -48,11 +57,22 @@ for changing integer keys inside loops.
 A load, getter or array read may produce a counted string, array, object
 or resource. Rust checks the u32 strong count before retaining through
 the shared owner. A maximum count declines before overflow. Each input
-owns its own value. The machine code copies a tag and input number with
-a low bit for string truth. A counted input flows only into its own
-destination. Further moves require scalars except for a single move
-immediately returned by value. Commit transfers surviving owners and
+owns its own value. The payload holds string truth in bit 0, the
+input number in bits 1 through 3 and length above bit 3. A counted
+input flows only into its own destination. The source copy for a
+by-value loop gets its own staged owner. Other moves require scalars
+except for a single move immediately returned by value. Commit transfers surviving owners and
 drops the rest. No existing heap owner can be overwritten by this step.
+
+By-value `foreach` checks the array tag before entering the VM's
+snapshot setup. Empty arrays skip the loop. Rust reads packed or
+associative entries from the snapshot in iteration order, skipping holes.
+The native header distinguishes exhaustion from a null element, binds
+the value and optional key, then runs the supported scalar body. A
+plain backedge spends a work unit and reuses the register window.
+A reference element exits before advancing. A guard miss after binding
+resumes in the body with the next cursor. Writes to the iterated array,
+object iteration and by-reference loops stay with the VM.
 
 A write to a declared property of the current receiver ends the region.
 The VM first commits the preceding registers, then validates the writable
@@ -60,11 +80,20 @@ site, class, scope, lazy state and type. A miss resumes at the assignment.
 A successful replacement drops the previous owner and returns to VM
 dispatch before another instruction can run.
 
+A taken `new` edge can allocate a user class with a literal property
+template or call the VM's verified promoted constructor helper. The
+class must already be linked. Magic methods, hooks, internal layouts,
+argument conversion and general constructors keep their PHP paths.
+The trace prints `native new` only after a successful allocation.
+
 A complete forwarding call can combine two to four integer arguments
 with checked addition, subtraction and multiplication in left-to-right
 order. The live body supplies two bits per operation. Actual sends or
 contiguous argument moves determine the operands. Overflow, a type miss
 or a frame limit leaves the whole call to PHP, including argument setup.
+A leaf that returns a string, array or object parameter by value can
+project it from the caller, including a direct send of `$this`. Even
+unused arguments must satisfy their declared types without coercion.
 
 One bit per instruction marks the general send and call sequence. A
 branch into that sequence rejects the region. The native call consumes
@@ -176,7 +205,9 @@ documented blocks in `src/native.rs`.
    both the register and array index. It cannot write to PHP memory. Neither
    pointer is retained. The VM commits only to prechecked non-heap slots.
 3. **Control flow.** Branches name generated blocks or return a checked PHP
-   IP. Every cycle contains a budget check. Arithmetic overflow and exceptional
+   IP. A terminal effect returns the reserved `u32::MAX` marker. The
+   host recovers its IP from the verified plan, commits the prefix and
+   tries the operation once. Every cycle contains a budget check. Arithmetic overflow and exceptional
    divisors branch before assignment. A failed operation leaves its own
    arguments intact. Earlier writes reach the VM once through the common SSA
    exit. Direct call chains contain at most four verified pure frames. Each

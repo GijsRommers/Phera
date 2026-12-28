@@ -2,7 +2,13 @@
 //! Map actual sends once. Revalidate the live declaration and each checked
 //! operation before omitting the callee. Nothing is consumed on a miss.
 use super::{BinaryOp, CallResult, Code, I, Layout, Plan, Reg, bit};
-use phera_bytecode::{Function, SiteArgument};
+use phera_bytecode::{FetchMode, Function, PathBase, SiteArgument};
+
+#[derive(Clone, Copy)]
+pub enum Argument {
+    Local(Reg),
+    This,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Fold {
@@ -38,13 +44,19 @@ impl Fold {
                 // The compiler copies local sends into consecutive scratch
                 // registers and consumes them. No observer sees those temps.
                 for (i, &operation) in moves.iter().enumerate() {
-                    let I::Move { dst: tmp, src } = operation else {
-                        return None;
+                    // A plain $this fetch is checked against the caller's
+                    // path table before use. Its own temporary identifies
+                    // it unambiguously because locals precede this range.
+                    let (tmp, src) = match operation {
+                        I::Move { dst, src } if src.index() < first.index() => (dst, src),
+                        I::Fetch {
+                            dst,
+                            mode: FetchMode::Read,
+                            ..
+                        } => (dst, dst),
+                        _ => return None,
                     };
-                    if tmp.index() != first.index() + i
-                        || tmp == *dst
-                        || src.index() >= first.index()
-                    {
+                    if tmp.index() != first.index() + i || tmp == *dst {
                         return None;
                     }
                     args[i] = src;
@@ -121,6 +133,25 @@ impl Fold {
         })
     }
 
+    pub(super) fn valid_paths(&self, caller: &Function) -> bool {
+        self.moved == 0
+            || caller.instructions[..self.count].iter().all(|op| match op {
+                I::Fetch { path, .. } => caller
+                    .paths
+                    .get(path.index())
+                    .is_some_and(|p| matches!(p.base, PathBase::This { .. }) && p.steps.is_empty()),
+                _ => true,
+            })
+    }
+
+    fn argument(&self, reg: Reg) -> Argument {
+        if self.moved & bit(reg).unwrap_or_default() != 0 {
+            Argument::This
+        } else {
+            Argument::Local(reg)
+        }
+    }
+
     pub(super) fn plan(code: &Code, materialize: bool) -> Option<Plan<'_>> {
         let fold = Self::parse(code)?;
         let reads = fold.args[..fold.count]
@@ -134,11 +165,14 @@ impl Fold {
             ..Layout::default()
         };
         if materialize {
-            layout.inputs.push(if fold.moved == 0 {
-                code[0]
-            } else {
-                *ops.last()?
-            });
+            layout.inputs.push((
+                0,
+                if fold.moved == 0 {
+                    code[0]
+                } else {
+                    *ops.last()?
+                },
+            ));
         }
         Some(Plan {
             start: 0,
@@ -151,11 +185,11 @@ impl Fold {
 }
 
 /// The VM supplies the live callee after checking scope, declaration,
-/// arity policy, accepted types and frame limits. Return two bits per
-/// operation, starting at the least significant pair.
-pub fn fold_operations(caller: &Function, callee: &Function) -> Option<i64> {
+/// arity policy, accepted types and frame limits.
+fn verified(caller: &Function, callee: &Function) -> Option<Fold> {
     let fold = Fold::parse(&caller.instructions)?;
-    if callee.parameters.len() != fold.count
+    if !fold.valid_paths(caller)
+        || callee.parameters.len() != fold.count
         || callee.returns_reference
         || callee.is_generator
         || callee.captures != 0
@@ -179,10 +213,44 @@ pub fn fold_operations(caller: &Function, callee: &Function) -> Option<i64> {
             return None;
         }
     }
+    Some(fold)
+}
+
+/// Resolve a complete projection of a parameter, preserving argument
+/// permutations. The VM checks *all* arguments, including unused ones.
+pub fn forwarded_argument(
+    caller: &Function,
+    callee: &Function,
+    accepts: impl Fn(usize, Argument) -> bool,
+) -> Option<Argument> {
+    let fold = verified(caller, callee)?;
+    let parameter = match body(&callee.instructions) {
+        [I::Return { src }] => *src,
+        [I::Move { dst, src }, I::Return { src: out }] if dst == out => *src,
+        _ => return None,
+    };
+    let args = &fold.args[..fold.count];
+    if !args
+        .iter()
+        .enumerate()
+        .all(|(i, &r)| accepts(i, fold.argument(r)))
+    {
+        return None;
+    }
+    Some(fold.argument(*args.get(parameter.index())?))
+}
+
+/// Return two bits per checked operation, starting at the low pair.
+pub fn fold_operations(caller: &Function, callee: &Function) -> Option<i64> {
+    let fold = verified(caller, callee)?;
     let [ops @ .., I::Return { src }] = body(&callee.instructions) else {
         return None;
     };
-    if ops.len() + 1 != fold.count {
+    if ops.len() + 1 != fold.count
+        || fold.args[..fold.count]
+            .iter()
+            .any(|&r| matches!(fold.argument(r), Argument::This))
+    {
         return None;
     }
     let mut previous = Reg(0);
