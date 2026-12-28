@@ -649,10 +649,18 @@ fn single_byte_replacement_handles_a_denied_copy() {
 
     let mut subject = [b'-'; 64];
     subject[32] = b'a';
-    let mut count = 0;
-    let _guard = ActiveGuard::enter(Rc::new(Cell::new(BudgetSnapshot::new(1))));
-    let result = phera_ext_standard::frameless::str_replace(b"a", b"b", &subject, &mut count);
-    assert!(result.is_err());
-    assert!(memory::is_exceeded());
-    assert_eq!(count, 0);
+    for replacement in [b"b".as_slice(), b"&amp;", b""] {
+        let _guard = ActiveGuard::enter(Rc::new(Cell::new(BudgetSnapshot::new(1))));
+        let mut count = 0;
+        let replace = phera_ext_standard::frameless::str_replace;
+        assert!(
+            replace(b"x", replacement, &subject, &mut count)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!memory::is_exceeded());
+        assert!(replace(b"a", replacement, &subject, &mut count).is_err());
+        assert!(memory::is_exceeded());
+        assert_eq!(count, 0);
+    }
 }
