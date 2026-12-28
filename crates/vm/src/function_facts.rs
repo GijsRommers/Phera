@@ -103,8 +103,7 @@ impl FastCandidate {
             && (body.handlers.is_empty() || body.name != "{main}")
             && !body.is_generator
             && !body.returns_reference
-            && phera_jit::straight_line(&body.instructions)
-            && (candidate != Self::Late || phera_jit::native_enabled(&body.instructions))
+            && phera_jit::entry_candidate(body)
         {
             return if candidate == Self::Late {
                 Self::NativeLoop
