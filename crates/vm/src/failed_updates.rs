@@ -289,7 +289,11 @@ impl Vm {
     /// when the property has one: what holds that reference converts it, each
     /// from the same value. One that they do not take stays as it is, for the
     /// write to refuse.
-    pub(crate) fn convert_for_reference(&mut self, held: &Rc<RefCell<Value>>, value: &mut Value) {
+    pub(crate) fn convert_for_reference(
+        &mut self,
+        held: &Shared<RefCell<Value>>,
+        value: &mut Value,
+    ) {
         if let Ok(converted) = self.check_reference_assignment(held, value.clone()) {
             *value = converted;
         }

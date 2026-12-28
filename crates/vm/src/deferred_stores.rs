@@ -5,9 +5,8 @@
 //! queues its diagnostics, so it queues its stores along with them, and
 //! [`Vm::drain_error_handlers`] makes them once every handler returned.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use phera_value::Shared;
+use std::cell::RefCell;
 
 use phera_bytecode::{Reg, Target};
 use phera_extension_api::NativeError;
@@ -46,7 +45,7 @@ pub(crate) struct StaticStore {
 pub(crate) enum Local {
     Variable(Reg),
     /// The one that it was a name of before the handlers ran.
-    Reference(Rc<RefCell<Value>>),
+    Reference(Shared<RefCell<Value>>),
 }
 
 /// One queued store of the current frame.

@@ -59,7 +59,7 @@ impl PlainProperty {
             .with_properties(|properties| {
                 matches!(
                     properties.get_at(&self.key, self.slot_hint),
-                    Some(Value::Reference(cell)) if Rc::strong_count(cell) > 1
+                    Some(Value::Reference(cell)) if Shared::strong_count(cell) > 1
                 )
             })
             .unwrap_or_default()

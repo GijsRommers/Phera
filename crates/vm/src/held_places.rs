@@ -12,11 +12,10 @@
 //! declared type, so it is enough to hold the object or the reference.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
-use phera_value::{ArrayKey, Object, Value};
+use phera_value::{ArrayKey, Object, Shared, Value};
 
 use crate::Vm;
 use crate::access_mode::Mutation;
@@ -35,7 +34,7 @@ pub(crate) struct HeldPlace {
 }
 
 impl HeldPlace {
-    pub(crate) fn reference(cell: Rc<RefCell<Value>>) -> Self {
+    pub(crate) fn reference(cell: Shared<RefCell<Value>>) -> Self {
         Self {
             root: Value::Reference(cell),
             keys: InlineStack::new(),
@@ -115,7 +114,7 @@ impl Vm {
         let given = own_type(&value);
         // PHP code released every other owner: the object goes unchanged.
         if let Value::Object(object) = &place.root
-            && Rc::strong_count(object) == 1
+            && Shared::strong_count(object) == 1
         {
             return match (place.updates, place.keys.iter().last()) {
                 (false, Some(PathKey::Property(key))) => Err(released(object, key)),
