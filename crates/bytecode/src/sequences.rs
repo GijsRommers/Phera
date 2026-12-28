@@ -5,8 +5,10 @@
 use crate::{BinaryOp, ConstId, Instruction as I, PathId, Reg, SymbolId};
 
 /// A call replaces the argument loads, native call and any jump over
-/// an inline namespace fallback. The low two bits
-/// of `registers` distinguish register indices from signed immediates.
+/// an inline namespace fallback. The first operand fits in a byte and
+/// the other two in signed words. In `registers`, bits 0..=1 mark extra
+/// register operands, 2..=4 mark pool indices and 5..=6 mark extra
+/// boolean operands. Untagged extras are signed immediate integers.
 #[derive(Clone, Copy, Debug)]
 pub struct Call {
     pub function: SymbolId,
@@ -18,6 +20,42 @@ pub struct Call {
     pub count: u8,
     pub registers: u8,
     pub guarded: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Register(Reg),
+    Constant(ConstId),
+    Integer(i32),
+    Boolean(bool),
+}
+
+impl Call {
+    const CONSTANT: u8 = 1 << 2;
+    const BOOLEAN: u8 = 1 << 5;
+
+    /// Decode one of the first `count` arguments.
+    #[inline]
+    pub fn input(&self, index: usize) -> Input {
+        if index == 0 {
+            return if self.registers & Self::CONSTANT != 0 {
+                Input::Constant(ConstId(u32::from(self.source)))
+            } else {
+                Input::Register(Reg(u16::from(self.source)))
+            };
+        }
+        let extra = index - 1;
+        let value = self.integers[extra];
+        if self.registers & (1 << extra) != 0 {
+            Input::Register(Reg(value as u16))
+        } else if self.registers & (Self::CONSTANT << index) != 0 {
+            Input::Constant(ConstId(value as u32))
+        } else if self.registers & (Self::BOOLEAN << extra) != 0 {
+            Input::Boolean(value != 0)
+        } else {
+            Input::Integer(value)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -213,7 +251,15 @@ fn lower(code: &[I], pc: usize) -> Option<Op> {
             let n = code[pc..]
                 .iter()
                 .take(3)
-                .take_while(|i| matches!(i, I::Move { .. } | I::LoadInt { .. }))
+                .take_while(|i| {
+                    matches!(
+                        i,
+                        I::Move { .. }
+                            | I::LoadInt { .. }
+                            | I::LoadConst { .. }
+                            | I::LoadBool { .. }
+                    )
+                })
                 .count();
             let end = pc + n + 1;
             Op::Call(lower_call(code.get(pc..end)?, end as u16, false)?)
@@ -305,8 +351,7 @@ fn lower(code: &[I], pc: usize) -> Option<Op> {
 
 fn lower_call(path: &[I], next: u16, guarded: bool) -> Option<Call> {
     let [
-        I::Move { dst: first, src },
-        rest @ ..,
+        loads @ ..,
         I::CallNativeDirect {
             function,
             args,
@@ -318,34 +363,44 @@ fn lower_call(path: &[I], next: u16, guarded: bool) -> Option<Call> {
     else {
         return None;
     };
-    if first != args
-        || rest.len() > 2
-        || rest.len() + 1 != usize::from(*count)
-        || args.index() + usize::from(*count) > 256
-    {
+    let scratch = args.index()..args.index() + usize::from(*count);
+    if !(1..=3).contains(count) || loads.len() != usize::from(*count) || scratch.end > 256 {
         return None;
     }
     let mut call = Call {
         function: *function,
         integers: [0; 2],
+        source: 0,
+        registers: 0,
+        guarded,
         next,
-        source: src.0.try_into().ok()?,
         base: args.0 as u8,
         dst: dst.0.try_into().ok()?,
         count: *count as u8,
-        registers: 0,
-        guarded,
     };
-    for (i, load) in rest.iter().enumerate() {
-        let expected = args.index() + 1 + i;
-        call.integers[i] = match *load {
-            I::LoadInt { dst, value } if dst.index() == expected => value,
-            I::Move { dst, src } if dst.index() == expected && src.index() < 256 => {
-                call.registers |= 1 << i;
-                i32::from(src.0)
+    for (i, load) in loads.iter().enumerate() {
+        let (dst, kind, value) = match *load {
+            I::Move { dst, src } if src.index() < 256 && !scratch.contains(&src.index()) => {
+                (dst, if i == 0 { 0 } else { 1 << (i - 1) }, i32::from(src.0))
+            }
+            I::LoadConst { dst, constant } => {
+                (dst, Call::CONSTANT << i, constant.0.try_into().ok()?)
+            }
+            I::LoadInt { dst, value } if i != 0 => (dst, 0, value),
+            I::LoadBool { dst, value } if i != 0 => {
+                (dst, Call::BOOLEAN << (i - 1), i32::from(value))
             }
             _ => return None,
         };
+        if dst.index() != args.index() + i {
+            return None;
+        }
+        call.registers |= kind;
+        if i == 0 {
+            call.source = value.try_into().ok()?;
+        } else {
+            call.integers[i - 1] = value;
+        }
     }
     Some(call)
 }
@@ -611,5 +666,86 @@ mod tests {
             path: PathId(7),
         };
         assert!(Program::compile(&code).at(0).is_none());
+    }
+
+    #[test]
+    fn guarded_and_nested_calls_preserve_literal_kinds() {
+        let code = [
+            guard(6),
+            I::LoadConst {
+                dst: Reg(8),
+                constant: ConstId(255),
+            },
+            I::Move {
+                dst: Reg(9),
+                src: Reg(1),
+            },
+            I::LoadInt {
+                dst: Reg(10),
+                value: i32::MIN,
+            },
+            call(3),
+            I::Jump { target: Target(7) },
+            I::ReturnNull,
+            I::Move {
+                dst: Reg(8),
+                src: Reg(2),
+            },
+            I::LoadConst {
+                dst: Reg(9),
+                constant: ConstId(i32::MAX as u32),
+            },
+            I::LoadBool {
+                dst: Reg(10),
+                value: true,
+            },
+            call(3),
+            I::ReturnNull,
+        ];
+        let program = Program::compile(&code);
+        let Some(Op::Call(first)) = program.at(0) else {
+            panic!()
+        };
+        assert!(first.guarded);
+        assert_eq!(first.next, 7);
+        assert_eq!(first.input(0), Input::Constant(ConstId(255)));
+        assert_eq!(first.input(1), Input::Register(Reg(1)));
+        assert_eq!(first.input(2), Input::Integer(i32::MIN));
+        let Some(Op::Call(second)) = program.at(7) else {
+            panic!()
+        };
+        assert!(!second.guarded);
+        assert_eq!(second.next, 11);
+        assert_eq!(second.input(0), Input::Register(Reg(2)));
+        assert_eq!(second.input(1), Input::Constant(ConstId(i32::MAX as u32)));
+        assert_eq!(second.input(2), Input::Boolean(true));
+    }
+
+    #[test]
+    fn reject_wide_indices_gaps_and_reads_of_skipped_writes() {
+        let load = |dst, index| I::LoadConst {
+            dst: Reg(dst),
+            constant: ConstId(index),
+        };
+        let mut path = [load(8, 0), load(9, 1), call(2)];
+        assert!(lower_call(&path, 3, true).is_some());
+        for invalid in [
+            load(10, 0),
+            load(9, i32::MAX as u32 + 1),
+            I::Move {
+                dst: Reg(9),
+                src: Reg(8),
+            },
+            I::Move {
+                dst: Reg(9),
+                src: Reg(256),
+            },
+        ] {
+            path[1] = invalid;
+            assert!(lower_call(&path, 3, true).is_none());
+        }
+        path[1] = load(9, 1);
+        path[0] = load(8, 256);
+        assert!(lower_call(&path, 3, true).is_none());
     }
 }

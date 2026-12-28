@@ -154,3 +154,64 @@ fn literal_arms_write_the_same_destination_after_a_guarded_native_condition() {
     assert_eq!(loads.len(), 2);
     assert_eq!(loads[0], loads[1]);
 }
+
+#[test]
+fn guarded_literals_go_straight_to_the_call_window_before_boolean_casts() {
+    let natives = NativeFunctions {
+        lookup: &|name| {
+            Some(NativeFunction::Direct {
+                positional: match name {
+                    "str_starts_with" => 2,
+                    "in_array" => 3,
+                    _ => return None,
+                },
+                by_reference: 0,
+            })
+        },
+        parameters: &|_| vec![],
+        fold_string_call: &|_, _| None,
+        class_constant: &|_, _| None,
+    };
+    let unit = phera_compiler::compile_bytes_with_natives(
+        br#"<?php namespace App;
+            function f($path,$map) {
+                return str_starts_with($path,'/') && in_array($path, $map, true);
+            }"#,
+        "test.php",
+        &natives,
+    )
+    .unwrap();
+    let code = &unit.functions[0].instructions;
+    let mut arms = code.iter().enumerate().filter_map(|(pc, op)| {
+        let I::GuardBuiltin { call, .. } = op else {
+            return None;
+        };
+        assert!(matches!(code[call.index()], I::InitCall { .. }));
+        Some(&code[pc + 1..call.index()])
+    });
+    let Some(
+        [
+            I::Move { .. },
+            I::LoadConst { dst, .. },
+            I::CallNativeDirect { args, count: 2, .. },
+            ..,
+        ],
+    ) = arms.next()
+    else {
+        panic!("{code:?}");
+    };
+    assert_eq!(dst.index(), args.index() + 1);
+    let Some(
+        [
+            I::Move { .. },
+            I::Move { .. },
+            I::LoadBool { dst, value: true },
+            I::CallNativeDirect { args, count: 3, .. },
+            ..,
+        ],
+    ) = arms.next()
+    else {
+        panic!("{code:?}");
+    };
+    assert_eq!(dst.index(), args.index() + 2);
+}
