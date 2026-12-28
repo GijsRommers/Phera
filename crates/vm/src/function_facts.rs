@@ -90,7 +90,9 @@ impl FastCandidate {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if candidate == Self::None
-            && body.handlers.is_empty()
+            // Native entry leaves PHP return, throw and finally dispatch
+            // in the VM. Tier 2 keeps its own handler exclusion.
+            && (body.handlers.is_empty() || body.name != "{main}")
             && !body.is_generator
             && !body.returns_reference
             && phera_jit::straight_line(&body.instructions)

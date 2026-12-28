@@ -1666,6 +1666,11 @@ impl<'a> Machine<'a> {
                         self.code.rest_from_fast(left, entered);
                     }
                     if yield_now {
+                        // A terminal native store can release the last
+                        // owner. Its successor has already been published.
+                        if GUARDED && self.ids.has_doomed() {
+                            return Err(destructors_due());
+                        }
                         return Err(LoopExit::Yield);
                     }
                     return self.after_fast_chain::<GUARDED>(position, start, compiled, count);
@@ -1725,7 +1730,7 @@ impl<'a> Machine<'a> {
                             || extras.holds_magic_entry()
                     }));
         if extras_blocked
-            || frame.passed().is_some()
+            || (frame.passed().is_some() && position.ip != 0)
             || matches!(frame.kind(), CallKind::Closure | CallKind::Constructor)
             || self.stack.has_calls_from(frame.start())
         {
@@ -1745,6 +1750,10 @@ impl<'a> Machine<'a> {
             {
                 return None;
             }
+        }
+        // Only the native entry handles omitted arguments here.
+        if frame.passed().is_some() {
+            return None;
         }
         let table = self.code.ensure_fast(frame.function)?;
         let crate::fast_tier::FastEntry::Compiled(entry_fast) =

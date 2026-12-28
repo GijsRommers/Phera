@@ -70,7 +70,8 @@ pub(super) fn run(
     let program = CURRENT.get()?.upgrade()?;
     let entry = program.entries.get(&key(req.code, req.ip))?;
     if req.budget <= usize::from(entry.inlined)
-        || (entry.inlined && !forward(req.code[0], entry.target.as_ref()?))
+        || ((entry.inlined || entry.layout.fold.is_some() && entry.target.is_some())
+            && !forward(req.code[0], entry.target.as_ref()?))
     {
         return None;
     }
@@ -200,13 +201,19 @@ fn plan<'a>(
     method: Option<&'a MethodPlan>,
     rewritten: Option<&'a Code>,
 ) -> Result<Plan<'a>, (usize, &'static str)> {
+    if f.name
+        .rsplit_once("::")
+        .is_some_and(|(_, name)| name.eq_ignore_ascii_case("__construct"))
+    {
+        return Err((ip, "constructor frame"));
+    }
     if f.is_generator {
         return Err((ip, "generator"));
     }
     if f.returns_reference {
         return Err((ip, "returns a reference"));
     }
-    if !f.handlers.is_empty() {
+    if !f.handlers.is_empty() && (f.name == "{main}" || ip != 0) {
         return Err((ip, "exception handlers"));
     }
     if f.captures != 0 || f.name.starts_with("{closure") {
@@ -252,11 +259,27 @@ fn plan<'a>(
             })
         },
     )?;
+    for (offset, op) in plan.inputs() {
+        if let I::Fetch { path, .. } | I::IssetPath { path, .. } = op
+            && !f.paths.get(path.index()).is_some_and(|p| {
+                matches!(
+                    (p.base, p.steps.as_slice()),
+                    (
+                        phera_bytecode::PathBase::Register(_),
+                        [phera_bytecode::Step::Index(_)]
+                    )
+                )
+            })
+        {
+            return Err((ip + offset, "complex array path"));
+        }
+    }
     if !plan.worth_compiling() {
         return Err((ip, "counter or copy-only region stays in Tier 2"));
     }
     if let Some(at) = plan.ops.iter().enumerate().find_map(|(i, op)| {
-        (plan.skipped & (1 << i) == 0 && matches!(op, I::FetchIndex { .. })).then_some(i)
+        ((plan.skipped | plan.input_mask) & (1 << i) == 0 && matches!(op, I::FetchIndex { .. }))
+            .then_some(i)
     }) {
         return Err((ip + at, "array access requires runtime helper"));
     }
@@ -302,7 +325,7 @@ fn hints(unit: &CompiledUnit, ordinal: usize, f: &Function, plan: &Plan<'_>) -> 
     Window {
         bits: [0; REGS + INPUTS],
         tags,
-        retained: None,
+        retained: [const { None }; INPUTS],
     }
 }
 
@@ -345,6 +368,14 @@ fn compile(
     for (_, id, ordinal) in work {
         let unit = &input.units[id];
         let f = body(unit, ordinal).expect("enumerated function");
+        if explain && !f.handlers.is_empty() {
+            eprintln!(
+                "{} {} keeps {} exception handlers in the VM",
+                unit.file,
+                f.name,
+                f.handlers.len()
+            );
+        }
         let before = out.stats.regions;
         let method = specialize(&input.files, unit, id as u32, ordinal, |target| {
             input.units.get(target as usize).cloned()
@@ -378,29 +409,6 @@ fn compile(
                     continue;
                 }
             };
-            if !plan.layout.return_only
-                && let Some((at, op)) = plan.inputs().find(|(_, op)| match op {
-                    I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => matches!(
-                        unit.constants.get(constant.index()),
-                        Some(
-                            phera_bytecode::Constant::Array(_)
-                                | phera_bytecode::Constant::String(_)
-                        )
-                    ),
-                    _ => false,
-                })
-            {
-                if explain {
-                    *reasons.entry("heap constant").or_default() += 1;
-                    eprintln!(
-                        "fallback {} {} @{}: heap constant {op:?}",
-                        unit.file,
-                        f.name,
-                        ip + at
-                    );
-                }
-                continue;
-            }
             let inlined = rewritten.is_some();
             let mut types = hints(unit, ordinal, f, &plan);
             if inlined {
@@ -430,7 +438,7 @@ fn compile(
                 );
             }
             let target = target
-                .filter(|_| inlined || plan.layout.method.is_some())
+                .filter(|_| inlined || plan.layout.fold.is_some() || plan.layout.method.is_some())
                 .unwrap_or_default();
             out.index.extend_from_slice(&target.unit.0.to_le_bytes());
             out.index.extend_from_slice(&target.function.to_le_bytes());
@@ -457,10 +465,13 @@ fn compile(
             let fixed = slots.iter().filter(|&&slot| slot != u16::MAX).count();
             let methods = usize::from(
                 plan.layout.method.is_some()
-                    || inlined && matches!(f.instructions[0], I::CallMethod { .. }),
+                    || (inlined || plan.layout.fold.is_some())
+                        && matches!(f.instructions[0], I::CallMethod { .. }),
             );
-            let direct =
-                plan.layout.calls.len() + usize::from(plan.layout.method.is_some() || inlined);
+            let direct = plan.layout.calls.len()
+                + usize::from(
+                    plan.layout.method.is_some() || inlined || plan.layout.fold.is_some(),
+                );
             out.stats.fixed_slots += fixed;
             out.stats.methods += methods;
             out.stats.direct_calls += direct;

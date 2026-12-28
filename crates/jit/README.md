@@ -15,7 +15,7 @@ Counter-only loops stay in Tier 2, which fuses
 increments. A resumed region that exits before 64 work units with budget
 remaining defers the next 253 attempts so Tier 2 can run uninterrupted.
 The JIT lowers up to 64 consecutive instructions
-with 32 registers and eight invariant scalar inputs. Each taken backward
+with 32 registers and eight invariant inputs. Each taken backward
 branch spends one unit of the VM's cooperative budget. Direct calls reserve
 one unit per omitted frame and decline if the VM would need to yield there.
 The first unsupported instruction, including the final PHP return, stays
@@ -23,21 +23,48 @@ with the VM. PHP instruction counting bypasses native execution.
 
 A region can inline one non-consuming method site on an invariant receiver.
 Each invocation checks the current class and scope, lazy state, frame
-budget and the resolved method. For an arithmetic method the complete
-body must be one checked integer operation on a local argument. A
+budget and the resolved method. An arithmetic method can use a
+checked integer operation on one local argument. A
 zero-argument getter needs the VM’s plain property getter record and a
 fresh slot value that satisfies its return type. References, hooks
 and missing or uninitialized slots stay in the VM. Ordinary property reads
 also check the slot offset chosen at compilation against the live site.
 A change of receiver can use a body only if the new site's guards pass.
 
-A single load, move or getter immediately returned by value can also
-produce a counted string, array, object or resource. Rust checks the
-strong count before retaining through the typed shared owner. The Header
-uses a u32 count and aborts on overflow. A maximum count declines the
-region. The machine code copies only a tag and zero bits. A request-local
-owner moves into one empty or scalar destination on commit and drops
-automatically on a guard miss. References stay with the VM.
+Forward branches can leave at a PHP return or the start of an unsupported
+arm. Optional parameters branch on presence, including explicit null.
+Quiet tests distinguish missing slots from ordinary reads. Float truth
+treats both zero signs as false and defers NaN diagnostics to PHP. String truth uses PHP’s
+empty-string and single-zero rules. Comparisons requiring object casts
+or array traversal stay with the VM. For functions with exception handlers,
+entry regions leave throwing instructions, catch and finally dispatch to
+the interpreter at the original bytecode positions.
+
+An invariant one-dimensional array read can use the same borrowed
+integer or string key lookup as the VM. Missing keys, references and
+non-array bases decline before entry. The runtime JIT also has a helper
+for changing integer keys inside loops.
+
+A load, getter or array read may produce a counted string, array, object
+or resource. Rust checks the u32 strong count before retaining through
+the shared owner. A maximum count declines before overflow. Each input
+owns its own value. The machine code copies a tag and input number with
+a low bit for string truth. A counted input flows only into its own
+destination. Further moves require scalars except for a single move
+immediately returned by value. Commit transfers surviving owners and
+drops the rest. No existing heap owner can be overwritten by this step.
+
+A write to a declared property of the current receiver ends the region.
+The VM first commits the preceding registers, then validates the writable
+site, class, scope, lazy state and type. A miss resumes at the assignment.
+A successful replacement drops the previous owner and returns to VM
+dispatch before another instruction can run.
+
+A complete forwarding call can combine two to four integer arguments
+with checked addition, subtraction and multiplication in left-to-right
+order. The live body supplies two bits per operation. Actual sends or
+contiguous argument moves determine the operands. Overflow, a type miss
+or a frame limit leaves the whole call to PHP, including argument setup.
 
 One bit per instruction marks the general send and call sequence. A
 branch into that sequence rejects the region. The native call consumes
@@ -140,7 +167,7 @@ documented blocks in `src/native.rs`.
    never crosses the Rust boundary. Local callees live in the same module.
 2. **Memory.** The only IR loads and stores use the original exclusive
    pointer to the two initialized u64 arrays at the start of a C-layout
-   window. The optional Rust owner that follows is outside those arrays.
+   window. The Rust owners that follow are outside those arrays.
    Each offset comes from `slot`, which bounds the index to 0 through 39
    before computing a constant byte offset. No register supplies an address.
    All bit patterns in the arrays are valid. The scalar copy is disjoint from the VM slots.
