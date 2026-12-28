@@ -297,12 +297,12 @@ fn name_of(key: ArrayKey) -> Value {
     }
 }
 
-/// The name in a mangled key. A class's own names are interned already, so
-/// this copies no string for them.
+/// The name in a mangled key: a string of its own, as PHP makes one, where a
+/// public property's name is the class's (`debug_zval_dump` tells them apart).
 #[inline(never)]
 fn unmangled(key: &ArrayKey) -> Value {
     let name = phera_value::split_property_key(key.as_str_bytes().unwrap_or_default()).0;
-    ArrayKey::property_name(name).to_name_value()
+    Value::String(phera_value::PhpString::from(name))
 }
 
 /// `IterNext` and `IterNextKeyed` of a loop over a plain object: the
