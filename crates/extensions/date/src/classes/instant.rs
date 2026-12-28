@@ -56,9 +56,15 @@ impl Instant {
     /// The parser already validated every field and the four-digit year
     /// keeps the wall timestamp well within i64. Only a gap can move it.
     pub(super) fn from_complete(civil: Civil, micros: i64, zone: ZoneKind) -> Self {
-        let wall = civil.timestamp() as i64;
-        let timestamp = zone.resolve_wall(wall, None);
-        let offset = zone.local_offset(timestamp);
+        let wall = crate::calendar::narrow_days(civil.year, civil.month, civil.day) * 86400
+            + civil.hour * 3600
+            + civil.minute * 60
+            + civil.second;
+        let (timestamp, offset) = match &zone {
+            ZoneKind::Identifier(id) => super::wall_time::resolve_offset(id, wall, None),
+            _ => (zone.resolve_wall(wall, None), None),
+        };
+        let offset = offset.unwrap_or_else(|| zone.local_offset(timestamp));
         let local = timestamp.wrapping_add(i64::from(offset.seconds));
         let civil = if local == wall {
             civil

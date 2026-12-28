@@ -223,8 +223,9 @@ fn execute(
             }
         })),
         Order::Pattern => {
-            // Store spans for all matches in one buffer for transposition.
-            let mut spans = Vec::new();
+            // Keep short scans inline. Grow only when the number of
+            // matches times the number of groups exceeds eight.
+            let mut spans = smallvec::SmallVec::<[Option<(usize, usize)>; 8]>::new();
             let mut marks = Vec::new();
             while let Some(found) = scanner.next_with_mark(|locations, mark| {
                 spans.extend((0..locations.len()).map(|index| locations.get(index)));

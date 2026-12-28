@@ -865,6 +865,12 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
                 return None;
             };
             let glue = first.as_str_bytes()?;
+            if array.len() >= 16
+                && let Some((_, slots)) = array.dense_slots()
+                && let Some(joined) = join_strings(glue, slots)
+            {
+                return Some(joined);
+            }
             // Each piece is read once, into the result's own inline buffer
             // while it fits (see `StringBuilder`).
             let mut out = phera_value::StringBuilder::new();
@@ -1305,6 +1311,32 @@ fn literal_constant(name: &str) -> Option<Value> {
     } else {
         None
     }
+}
+
+/// Large lists of strings can fill one buffer without growing it between
+/// pieces. Decline before allocation for any value that needs conversion.
+fn join_strings(glue: &[u8], slots: &[Option<Value>]) -> Option<Value> {
+    let separators = glue.len().checked_mul(slots.len().saturating_sub(1))?;
+    let length = slots.iter().try_fold(separators, |length, slot| {
+        length.checked_add(slot.as_ref()?.as_str_bytes()?.len())
+    })?;
+    let string = phera_value::PhpString::filled(length, |mut out| {
+        for (index, slot) in slots.iter().enumerate() {
+            if index != 0 {
+                let (separator, tail) = out.split_at_mut(glue.len());
+                separator.copy_from_slice(glue);
+                out = tail;
+            }
+            let bytes = slot
+                .as_ref()
+                .and_then(Value::as_str_bytes)
+                .expect("checked string");
+            let (piece, tail) = out.split_at_mut(bytes.len());
+            piece.copy_from_slice(bytes);
+            out = tail;
+        }
+    })?;
+    Some(Value::String(string))
 }
 
 #[cfg(test)]
