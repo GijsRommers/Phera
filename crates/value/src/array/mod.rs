@@ -90,9 +90,10 @@ const PREFLIGHT_BYTES: usize = 512;
 #[inline]
 fn reserve_slots<T>(count: usize) -> Option<Vec<T>> {
     let bytes = count.saturating_mul(std::mem::size_of::<T>());
-    if bytes >= PREFLIGHT_BYTES {
-        crate::memory::growth_capacity(0, 0, bytes, bytes)?;
+    if bytes < PREFLIGHT_BYTES {
+        return Some(Vec::with_capacity(count));
     }
+    crate::memory::growth_capacity(0, 0, bytes, bytes)?;
     let mut slots = Vec::new();
     slots.try_reserve_exact(count).ok()?;
     Some(slots)

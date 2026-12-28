@@ -1981,6 +1981,9 @@ impl<'a> Machine<'a> {
             | Instruction::UnsetPath { .. } => {
                 self.write_place::<GUARDED>(instruction, position, facts)
             }
+            Instruction::ArraySpread { .. } => {
+                self.unpack_arrays::<GUARDED>(instruction, position, facts)
+            }
             Instruction::NewArray { .. }
             | Instruction::ArraySet { .. }
             | Instruction::ArrayPush { .. } => {
