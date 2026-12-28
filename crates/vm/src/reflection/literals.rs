@@ -153,9 +153,11 @@ pub(crate) fn new_instance_args(
     let receiver = context.receiver.as_ref()?;
     let caller = position.frame.function;
     let base = position.frame.base();
-    let [I::NewArray { dst: array, .. }, rest @ ..] =
-        code.instructions(caller).get(position.ip..)?
-    else {
+    let written = code.instructions(caller).get(position.ip..)?;
+    if matches!(written, [I::LoadConst { .. }, ..]) {
+        return new_instance_filled(position, code, classes, registers, receiver);
+    }
+    let [I::NewArray { dst: array, .. }, rest @ ..] = written else {
         return None;
     };
     let (key, rest) = match rest {
@@ -218,6 +220,61 @@ pub(crate) fn new_instance_args(
     }
     registers.put(base + dst.index(), result);
     Some(position.ip + 5 + usize::from(key.is_some()))
+}
+
+/// [`new_instance_args`] with one named argument: its name is in a constant
+/// array, and `ArrayFill` puts the variable in that.
+#[inline(never)]
+fn new_instance_filled(
+    position: Position,
+    code: &CodeTable,
+    classes: &mut ClassTable,
+    registers: &mut Registers,
+    receiver: &Object,
+) -> Option<usize> {
+    let caller = position.frame.function;
+    let base = position.frame.base();
+    let &[
+        I::LoadConst {
+            dst: array,
+            constant,
+        },
+        I::ArrayFill {
+            array: filled,
+            src: local,
+            position: 0,
+        },
+        I::SendTake { src: sent, .. },
+        I::Call { dst, .. },
+        ..,
+    ] = code.instructions(caller).get(position.ip..)?
+    else {
+        return None;
+    };
+    if [filled, sent, dst] != [array; 3]
+        || local == array
+        || !holds_plain(registers.stored_at(base + array.index())?)
+    {
+        return None;
+    }
+    let Value::Array(shape) = code.cache(caller).constants.get(constant.index())? else {
+        return None;
+    };
+    if shape.len() != 1 {
+        return None;
+    }
+    let (key, _) = shape.first()?;
+    let name = key.as_str_bytes()?;
+    let value = registers.stored_at(base + local.index())?.as_ref()?;
+    if value.is_reference() {
+        return None;
+    }
+    let state = receiver.native.try_borrow().ok()?;
+    let info = state.as_ref()?.downcast_ref::<Rc<ClassInfo>>()?;
+    let inputs = Inputs::Single(Some(name), value);
+    let result = construct_plain(code, classes, info.id, inputs, true)?;
+    registers.put(base + dst.index(), result);
+    Some(position.ip + 4)
 }
 
 /// A computed value has no method site. When an integer operation can run
