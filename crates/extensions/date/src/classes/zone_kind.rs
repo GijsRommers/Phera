@@ -1,6 +1,8 @@
 //! `EDT` stays four hours west of UTC in winter, while an identifier follows its rules.
 use std::borrow::Cow;
 
+use phera_extension_api::Value;
+
 use crate::{
     calendar::Civil,
     format::{DateFormat, write_fixed_zone, write_offset},
@@ -50,6 +52,12 @@ impl ZoneKind {
             }
             _ => self.label().expect("named timezone").to_owned(),
         }
+    }
+
+    /// [`Self::name`] as a PHP string, without a Rust one in between.
+    pub(super) fn name_value(&self) -> Value {
+        self.label()
+            .map_or_else(|| Value::from(self.name()), Value::from)
     }
 
     pub(super) fn label(&self) -> Option<&str> {

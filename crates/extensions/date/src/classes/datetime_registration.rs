@@ -112,11 +112,13 @@ const ADD: MethodEntry = MethodEntry::public("add", &[INTERVAL], interval_arithm
 const SUB: MethodEntry = MethodEntry::public("sub", &[INTERVAL], interval_arithmetic::sub);
 const DIFF: MethodEntry =
     MethodEntry::public("diff", &[TARGET, ABSOLUTE], interval_arithmetic::diff)
+        .with_quiet(interval_arithmetic::quiet_diff)
         .tentative_return("DateInterval");
 const FORMAT_DATE: MethodEntry = MethodEntry::public("format", &[FORMAT], datetime::format)
     .with_reading_direct(datetime::direct_format)
     .tentative_return("string");
 const TIMEZONE: MethodEntry = MethodEntry::public("getTimezone", &[], datetime::timezone)
+    .with_quiet(datetime::quiet_timezone)
     .tentative_return("DateTimeZone|false");
 const OFFSET: MethodEntry = MethodEntry::public("getOffset", &[], datetime::offset)
     .with_reading_direct(datetime::direct_offset)
@@ -223,7 +225,9 @@ const IMMUTABLE_METHODS: &[MethodEntry] = &[
     MODIFY.tentative_return(IMMUTABLE),
     ADD.tentative_return(IMMUTABLE),
     SUB.tentative_return(IMMUTABLE),
-    SET_ZONE.tentative_return(IMMUTABLE),
+    SET_ZONE
+        .with_quiet(datetime::quiet_set_zone)
+        .tentative_return(IMMUTABLE),
     SET_TIME.tentative_return(IMMUTABLE),
     SET_DATE.tentative_return(IMMUTABLE),
     SET_ISO.tentative_return(IMMUTABLE),

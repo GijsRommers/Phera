@@ -35,9 +35,11 @@ const METHODS: &[MethodEntry] = &[
         "__construct",
         &[Param::new("duration", ParamType::String)],
         interval::construct,
-    ),
+    )
+    .with_quiet(interval::quiet_construct),
     MethodEntry::public("createFromDateString", DATETIME, interval::from_string).static_(),
-    MethodEntry::public("format", &[FORMAT], interval::format),
+    MethodEntry::public("format", &[FORMAT], interval::format)
+        .with_reading_direct(interval::direct_format),
     MethodEntry::public("__serialize", &[], interval_serialization::serialize),
     MethodEntry::public(
         "__unserialize",

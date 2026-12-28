@@ -120,10 +120,7 @@ impl Instant {
     }
 
     pub(crate) fn borrow(object: &Object) -> Result<Ref<'_, Self>, NativeError> {
-        Ref::filter_map(object.native.borrow(), |state| {
-            state.as_ref()?.downcast_ref::<Self>()
-        })
-        .map_err(|_| Self::uninitialized(object))
+        super::borrow(object).ok_or_else(|| Self::uninitialized(object))
     }
 
     #[cold]

@@ -2,7 +2,10 @@
 
 use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, Object, Value, args};
 
-use super::{This, assoc, catalog::Location, instant::Instant, make, receiver, state, store};
+use super::{
+    This, assoc, borrow, catalog::Location, instant::Instant, make, receiver, state, store,
+    uninitialized,
+};
 use super::{transition_list, zone_kind::ZoneKind};
 
 const CLASS: &str = "DateTimeZone";
@@ -87,7 +90,16 @@ pub fn open(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 pub fn name(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    Ok(state::<ZoneKind>(receiver(this)?, CLASS)?.name().into())
+    let object = receiver(this)?;
+    let state = borrow::<ZoneKind>(object).ok_or_else(|| uninitialized(object, CLASS))?;
+    Ok(state.name_value())
+}
+
+/// `getName()` run by a method site on its receiver. A zone that its
+/// constructor left uninitialized declines, for the general call to throw.
+pub(super) fn direct_name(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    let [] = arguments else { return None };
+    Some(borrow::<ZoneKind>(object)?.name_value())
 }
 
 pub fn offset(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {

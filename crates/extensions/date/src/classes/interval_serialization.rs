@@ -13,8 +13,7 @@ use super::{
 
 pub fn serialize(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     let object = receiver(this)?;
-    let interval = Interval::read(object)?;
-    let mut properties = interval::serialization(&interval);
+    let mut properties = interval::serialization(&*Interval::borrow(object)?);
     for (key, value) in object.to_array().iter() {
         if properties.get(&key).is_none() {
             properties.insert(key, value.clone());

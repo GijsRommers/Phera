@@ -218,10 +218,10 @@ fn interval_view(
     object: &Object,
     _: PropertyPurpose,
 ) -> Result<PhpArray, NativeError> {
-    let Ok(interval) = Interval::read(object) else {
+    let Ok(projected) = Interval::borrow(object).map(|interval| interval::serialization(&interval))
+    else {
         return Ok(object.to_array());
     };
-    let projected = interval::serialization(&interval);
     // PHP exposes these properties for subsequent reads once it has enumerated them.
     object
         .update(|stored| {

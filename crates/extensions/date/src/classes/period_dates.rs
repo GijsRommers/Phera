@@ -55,7 +55,7 @@ fn uninitialized() -> NativeError {
 fn advance(period: &mut Period) -> Result<(), NativeError> {
     let date = period.current.as_mut().ok_or_else(uninitialized)?;
     let interval = period.interval.as_ref().ok_or_else(uninitialized)?;
-    apply_relative(date, interval.relative.clone());
+    apply_relative(date, interval.relative);
     Ok(())
 }
 
@@ -115,20 +115,19 @@ fn dates(period: &Period) -> impl Iterator<Item = Instant> + '_ {
         .interval
         .as_ref()
         .expect("initialized period")
-        .relative
-        .clone();
+        .relative;
     let mut index = 0;
     let mut current = period.start.clone();
     if !period.include_start
         && let Some(current) = &mut current
     {
-        apply_relative(current, relative.clone());
+        apply_relative(current, relative);
     }
     std::iter::from_fn(move || {
         let date = current.as_mut()?;
         if contains(period, date, index) {
             let next = date.clone();
-            apply_relative(date, relative.clone());
+            apply_relative(date, relative);
             index += 1;
             Some(next)
         } else {

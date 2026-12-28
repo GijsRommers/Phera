@@ -1,8 +1,10 @@
 //! `modify('+1 month')` edits a DateTime and returns a new DateTimeImmutable.
 
-use phera_extension_api::{Context, NativeError, NativeResult, Value, args};
+use phera_extension_api::{Context, MethodEnv, NativeError, NativeResult, Value, args};
 
-use super::{This, datetime_factory, instant::Instant, make, receiver, state, zone_kind::ZoneKind};
+use super::{
+    This, datetime_factory, instant::Instant, make, receiver, state, store, zone_kind::ZoneKind,
+};
 use crate::{calendar::Civil, parse, parse_format::result::ParsedZone};
 
 pub fn format(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
@@ -68,6 +70,20 @@ pub fn timezone(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> Nativ
     make(context, "DateTimeZone", zone)
 }
 
+/// `getTimezone()` on an initialized date only makes the zone's object.
+pub(super) fn quiet_timezone(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [] = args else { return None };
+    let zone = Instant::borrow(this?).ok()?.zone().clone();
+    let object = env.allocate("DateTimeZone")?;
+    store(&object, zone);
+    Some(Value::Object(object))
+}
+
 pub fn modify(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     modify_with_site(context, this, arguments, false)
 }
@@ -116,7 +132,7 @@ pub fn modify_with_site(
 }
 
 pub(super) fn quiet_set_zone(
-    _: &mut dyn phera_extension_api::MethodEnv,
+    env: &mut dyn MethodEnv,
     this: This<'_>,
     _: &str,
     args: &[Option<Value>],
@@ -125,12 +141,24 @@ pub(super) fn quiet_set_zone(
         return None;
     };
     let object = this?;
-    if !zone.class.is_instance_of("DateTimeZone")
-        || Instant::class_of(object) != super::instant::MUTABLE
-    {
+    if !zone.class.is_instance_of("DateTimeZone") {
         return None;
     }
     let zone = super::read_timezone(zone).ok()?;
+    if Instant::class_of(object) != super::instant::MUTABLE {
+        // The result takes over the properties of a subclass and dynamic
+        // ones; only a plain date is known to have none.
+        if object.class.name() != super::instant::IMMUTABLE
+            || object.with_properties(|properties| properties.is_empty()) != Some(true)
+        {
+            return None;
+        }
+        let mut date = Instant::read(object).ok()?;
+        date.set_zone(Some(zone));
+        let moved = env.allocate(super::instant::IMMUTABLE)?;
+        store(&moved, date);
+        return Some(Value::Object(moved));
+    }
     let mut state = object.native.borrow_mut();
     let date = state.as_mut()?.downcast_mut::<Instant>()?;
     date.set_zone(Some(zone));
