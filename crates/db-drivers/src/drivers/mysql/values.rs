@@ -25,6 +25,7 @@ pub(super) fn parameter(value: &BoundValue) -> Parameter<&[u8]> {
     match value {
         BoundValue::Null => Parameter::Null,
         BoundValue::Int(value) => Parameter::Int(*value),
+        BoundValue::Double(value) => Parameter::Double(*value),
         BoundValue::Bool(value) => Parameter::Int(i64::from(*value)),
         BoundValue::String(value) | BoundValue::Blob(value) => Parameter::Bytes(value),
     }

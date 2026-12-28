@@ -610,6 +610,33 @@ impl Context for Vm {
         self.create_linked_object(class, properties)
     }
 
+    fn create_objects(
+        &mut self,
+        name: &str,
+        rows: &mut dyn Iterator<Item = phera_value::PhpArray>,
+        objects: &mut phera_value::PhpArray,
+    ) -> Result<(), NativeError> {
+        let class = self.factory_class(name)?;
+        if class.is_throwable || !class.defaults.is_empty() {
+            for row in rows {
+                objects.push(self.create_linked_object(class.clone(), row)?)?;
+            }
+            return Ok(());
+        }
+        for row in rows {
+            let properties = if row.is_empty() {
+                phera_value::Properties::default()
+            } else {
+                phera_value::Properties::from_array(row)
+            };
+            let object = self
+                .classes
+                .allocate_with_properties(class.clone(), properties);
+            objects.push(Value::Object(object))?;
+        }
+        Ok(())
+    }
+
     fn create_row_object(
         &mut self,
         name: &str,

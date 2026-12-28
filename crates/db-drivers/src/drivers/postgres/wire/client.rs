@@ -314,6 +314,7 @@ fn check_bind(name: &str, sql: Option<&str>, values: &[BoundValue]) -> Result<()
             let length = match value {
                 BoundValue::String(bytes) | BoundValue::Blob(bytes) => bytes.len(),
                 BoundValue::Int(_) => 20,
+                BoundValue::Double(value) => value.to_string().len(),
                 BoundValue::Bool(_) => 1,
                 BoundValue::Null => 0,
             };
@@ -339,6 +340,7 @@ fn text_parameter(
         BoundValue::Null => return Ok(IsNull::Yes),
         BoundValue::String(bytes) | BoundValue::Blob(bytes) => out.extend_from_slice(bytes),
         BoundValue::Int(value) => out.extend_from_slice(value.to_string().as_bytes()),
+        BoundValue::Double(value) => out.extend_from_slice(value.to_string().as_bytes()),
         BoundValue::Bool(value) => out.put_u8(if *value { b't' } else { b'f' }),
     }
     Ok(IsNull::No)

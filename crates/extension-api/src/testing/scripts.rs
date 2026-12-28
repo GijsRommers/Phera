@@ -111,9 +111,9 @@ impl Comparison {
             }
         }
         let problem = if !php.status.success() {
-            Some("PHP failed".to_owned())
+            Some(format!("PHP failed, {}", ending(php)))
         } else if !phera.status.success() {
-            Some("Phera failed".to_owned())
+            Some(format!("Phera failed, {}", ending(phera)))
         } else if php.stdout != phera.stdout {
             Some(format!(
                 "stdout differs\n{}",
@@ -289,6 +289,36 @@ fn first_difference(php: &[u8], phera: &[u8]) -> String {
         same + 1,
         shown(&php),
         shown(&phera)
+    )
+}
+
+/// How a run that failed stopped, and the last that it printed: a crash of
+/// PHP on the Linux runner says nothing else.
+///
+/// ```text
+/// signal: 11 (SIGSEGV)
+///   stdout: mode 12: true
+///   stderr: (empty)
+/// ```
+fn ending(output: &Output) -> String {
+    const LINES_SHOWN: usize = 4;
+    let last = |bytes: &[u8]| -> String {
+        let text = String::from_utf8_lossy(bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        let lines = &lines[lines.len().saturating_sub(LINES_SHOWN)..];
+        if lines.is_empty() {
+            return "(empty)".to_owned();
+        }
+        let short = lines
+            .iter()
+            .map(|line| line.chars().take(300).collect::<String>());
+        short.collect::<Vec<_>>().join("\n          ")
+    };
+    format!(
+        "{}\n  stdout: {}\n  stderr: {}",
+        output.status,
+        last(&output.stdout),
+        last(&output.stderr)
     )
 }
 
