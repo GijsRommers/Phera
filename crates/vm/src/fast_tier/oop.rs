@@ -15,6 +15,7 @@ use phera_bytecode::{
 use phera_value::{Object, Properties, SlotRead, Value};
 
 use crate::calls::call_stack::CallStack;
+use crate::calls::call_view::CallView;
 use crate::calls::method_steps::{self, MethodStep};
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
 use crate::calls::registers::Registers;
@@ -2579,44 +2580,34 @@ pub(crate) fn materialize_pending_news<const DUE: bool>(
             MethodBody::User(f) => Some(f),
             _ => None,
         });
-        match ctor {
-            Some(function) => {
-                let start = registers.len();
-                let window = crate::calls::pending::php_window(code, function);
-                registers.grow_to(start + CallKind::Constructor.prefix() + window);
-                registers.put_empty(start, Value::Object(object));
-                let mut call = PreparedCall::of_kind(
-                    PreparedCallee::Php(function),
-                    CallKind::Constructor,
-                    start,
-                );
-                let first = call.base();
-                for j in 0..pending.arg_count as usize {
-                    if let Some(val) =
-                        fast_stack.take_value(pending.arg_tags[j], pending.arg_bits[j], consts)
-                    {
-                        registers.put_empty(first + j, val);
-                        call.mark_sent(j, true);
-                    }
-                }
-                if pending.arg_count > 0 {
-                    call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                    call.flags.insert(CallFlags::CODE_ARGUMENT);
-                }
-                stack.push_call(call, None);
-            }
-            None => {
-                let start = registers.len();
-                registers.grow_to(start + 2);
-                registers.put_empty(start, Value::Object(object));
-                let call = PreparedCall::of_kind(
-                    PreparedCallee::Constructed,
-                    CallKind::Constructor,
-                    start,
-                );
-                stack.push_call(call, None);
+        let (callee, window) = match ctor {
+            Some(function) => (
+                PreparedCallee::Php(function),
+                crate::calls::pending::php_window(code, function),
+            ),
+            None => (PreparedCallee::Constructed, 1),
+        };
+        let start = registers.len();
+        registers.grow_to(start + CallKind::Constructor.prefix() + window);
+        registers.put_empty(start, Value::Object(object));
+        let mut call = PreparedCall::of_kind(callee, CallKind::Constructor, start);
+        // Those that no parameter gets go behind the window, as when the
+        // interpreter sends them.
+        let slots = CallView::new(code, call, None, None).slots();
+        for index in 0..pending.arg_count as usize {
+            let (tag, bits) = (pending.arg_tags[index], pending.arg_bits[index]);
+            if let Some(value) = fast_stack.take_value(tag, bits, consts) {
+                let slot = slots.slot(index);
+                registers.grow_to(slot + 1);
+                registers.put(slot, value);
+                call.mark_sent(index, true);
             }
         }
+        if ctor.is_some() && pending.arg_count > 0 {
+            call.flags.insert(CallFlags::DEFERRED_CHECKS);
+            call.flags.insert(CallFlags::CODE_ARGUMENT);
+        }
+        stack.push_call(call, None);
     }
 }
 
