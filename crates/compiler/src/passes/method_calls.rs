@@ -49,8 +49,8 @@ struct FoundCall {
     /// Each `Send`, with what the site records for it.
     sends: Vec<(usize, SiteArgument)>,
     call: usize,
-    /// Literal loads into a register the call already loaded, with the
-    /// send that reads them: each gets a register of its own.
+    /// Literal loads into a register the call already loaded, paired
+    /// with the index in `sends` that must follow the renamed load.
     renamed: Vec<(usize, usize)>,
     /// The receiver is the `FetchThis` just before `init`, into a
     /// temporary nothing else reads: the site reads `$this` itself, and
@@ -62,7 +62,11 @@ struct FoundCall {
 /// its other passes have run.
 pub(crate) fn rewrite(function: &mut Function) {
     let mut calls = find_calls(function);
-    calls.retain_mut(|call| give_own_registers(function, call));
+    // These sites never overlap: find_calls resumes after the Call, and
+    // neither the quick entry nor its general sends read a literal after
+    // that. The widest site determines the extra register count.
+    let first = function.registers;
+    calls.retain_mut(|call| give_own_registers(function, call, first));
     if calls.is_empty() {
         return;
     }
@@ -173,17 +177,16 @@ pub(crate) fn rewrite(function: &mut Function) {
 /// `$o->m(1, 2)` may load both into one) moves to a register of its own,
 /// with the send that reads it. `false`, having changed nothing for the
 /// call, when the function has no register left.
-fn give_own_registers(function: &mut Function, call: &mut FoundCall) -> bool {
-    let needed = u16::try_from(call.renamed.len()).ok();
-    if needed
-        .and_then(|needed| function.registers.checked_add(needed))
-        .is_none()
-    {
+fn give_own_registers(function: &mut Function, call: &mut FoundCall, first: u16) -> bool {
+    let Some(end) = u16::try_from(call.renamed.len())
+        .ok()
+        .and_then(|needed| first.checked_add(needed))
+    else {
         return false;
-    }
-    for &(load, send) in &call.renamed {
-        let fresh = Reg(function.registers);
-        function.registers += 1;
+    };
+    function.registers = function.registers.max(end);
+    for (&(load, argument), fresh) in call.renamed.iter().zip((first..end).map(Reg)) {
+        let (send, source) = &mut call.sends[argument];
         function.instructions[load] = match function.instructions[load] {
             Instruction::LoadInt { value, .. } => Instruction::LoadInt { dst: fresh, value },
             Instruction::LoadConst { constant, .. } => Instruction::LoadConst {
@@ -195,15 +198,11 @@ fn give_own_registers(function: &mut Function, call: &mut FoundCall) -> bool {
             other => other,
         };
         // A literal, so not the result of a call.
-        function.instructions[send] = Instruction::SendValue {
+        function.instructions[*send] = Instruction::SendValue {
             src: fresh,
             of_call: false,
         };
-        for (index, argument) in &mut call.sends {
-            if *index == send {
-                *argument = SiteArgument::Value(fresh);
-            }
-        }
+        *source = SiteArgument::Value(fresh);
     }
     true
 }
@@ -276,7 +275,7 @@ fn plain_call(
                     .rev()
                     .find(|(register, ..)| *register == src)?;
                 if again {
-                    renamed.push((load, index));
+                    renamed.push((load, sends.len()));
                 }
                 sends.push((index, SiteArgument::Value(src)));
             }

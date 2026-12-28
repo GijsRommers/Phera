@@ -571,5 +571,6 @@ pub(crate) fn lower(
         .into_iter()
         .map(|index| phera_bytecode::ClassId(index as u32))
         .collect();
+    super::array_returns::rewrite(&mut tables.unit);
     tables.unit
 }

@@ -107,6 +107,14 @@ impl Compiler<'_> {
         arm: &ast::Expression,
         line: usize,
     ) -> Result<(), CompileError> {
+        // A literal has no operands to release. Load it directly into
+        // the register shared by the arms, even across a branch target.
+        if matches!(arm.kind, ast::ExpressionKind::Literal(_))
+            && let Some(value) = crate::helpers::constant(arm)
+        {
+            self.load_literal(dst, value, self.lines.line(arm.span.start));
+            return Ok(());
+        }
         let mark = self.temporaries_start();
         let (source, line) = if let Some(local) = self.compiled_variable(arm)? {
             // Read the variable straight into `dst`, on its own line.
