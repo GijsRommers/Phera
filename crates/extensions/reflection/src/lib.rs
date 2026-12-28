@@ -249,6 +249,7 @@ fn allocate_reflector<T: Any>(
 }
 
 /// [`allocate_reflector`] from a quiet method.
+#[inline]
 fn quiet_reflector<T: Any>(
     env: &mut dyn phera_extension_api::MethodEnv,
     kind: phera_extension_api::reflection::ReflectorKind,
@@ -258,6 +259,23 @@ fn quiet_reflector<T: Any>(
     let object = env.reflector(kind, names)?;
     *object.native.try_borrow_mut().ok()? = Some(Box::new(state));
     Some(Value::Object(object))
+}
+
+/// Size the packed vector once from the remaining declaration slice. A
+/// filter that finds nothing never allocates a vector or an array.
+fn collect_reflectors<T>(
+    mut items: impl Iterator<Item = T>,
+    mut make: impl FnMut(T) -> Option<Value>,
+) -> Option<Value> {
+    let Some(first) = items.next() else {
+        return Some(Value::empty_array());
+    };
+    let mut slots = Vec::with_capacity(1 + items.size_hint().1.unwrap_or(0));
+    slots.push(Some(make(first)?));
+    for item in items {
+        slots.push(Some(make(item)?));
+    }
+    Some(PhpArray::from_list_slots(slots).into())
 }
 
 /// Packed reflector results are dense. Empty selections can share the

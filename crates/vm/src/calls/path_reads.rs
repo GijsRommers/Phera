@@ -20,18 +20,19 @@
 //! does not know or that may not be read directly.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
-use phera_bytecode::{FetchMode, Instruction, Path, PathBase, Step};
+use phera_bytecode::{FetchMode, Instruction, Path, PathBase, Reg, Step};
 use phera_value::{KeyRef, Value};
 
 use crate::calls::access_steps::{Named, Running};
 use crate::calls::registers::Tail;
-use crate::fast::{ScalarStep, null_test, read_result, store};
+use crate::fast::{ScalarStep, duplicate, null_test, read_result, store};
 use crate::unit_caches::PropSite;
 
 /// Runs the `Fetch` `instruction` of `frame`, when its path names an element
-/// of an array in a local, a declared property or a static property, a whole
-/// static property, or a property whose name is a value. Also says where the
+/// of an array in a local or a declared property, or a property whose name
+/// is a value. Also says where the
 /// loop goes on; `ip` is the next instruction.
 #[inline]
 pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
@@ -55,16 +56,6 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
     let read = match (body.base, body.steps.as_slice()) {
         (PathBase::Register(root), steps @ [Step::Index(_), ..]) => {
             walk(slots, steps, slots.stored(root), quiet, result)
-        }
-        (PathBase::NamedStaticProperty { .. }, steps) => {
-            running.static_site(path).and_then(|site| {
-                let cell = running.static_cell(site)?.try_borrow().ok()?;
-                let value = cell.try_borrow().ok()?;
-                if steps.is_empty() {
-                    return (!value.is_reference()).then(|| result(Some(&*value)));
-                }
-                walk(slots, steps, Some(&*value), quiet, result)
-            })
         }
         (base, [Step::DynamicProperty(name), steps @ ..]) => running
             .named(slots, base, *name)
@@ -108,6 +99,51 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
         Some((None, next)) => (ScalarStep::Complete, next),
         None => (ScalarStep::Fallback, ip),
     }
+}
+
+/// Runs a `Fetch` in `mode` to `dst`, of the static property in `cell` or of
+/// the element at `steps` below it. Apart from [`path_read_step`], whose
+/// paths are read more often. `None` has done nothing.
+#[inline(always)]
+pub(super) fn static_read_step<const GUARDED: bool, const FIXED: bool>(
+    cell: &RefCell<Rc<RefCell<Value>>>,
+    steps: &[Step],
+    (dst, mode): (Reg, FetchMode),
+    instructions: &[Instruction],
+    mut slots: Tail<'_, FIXED>,
+    ip: usize,
+) -> Option<usize> {
+    let slots = &mut slots;
+    if steps.is_empty() && mode == FetchMode::Read {
+        let value = {
+            let cell = cell.try_borrow().ok()?;
+            let value = cell.try_borrow().ok()?;
+            (!value.is_reference()).then(|| duplicate(&value))?
+        };
+        let stored = store::<GUARDED, _>(slots, dst, value);
+        return (!matches!(stored, ScalarStep::Fallback)).then_some(ip);
+    }
+    let quiet = matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty);
+    let test = match quiet {
+        true => null_test(instructions, ip, dst, slots),
+        false => None,
+    };
+    let result = |found: Option<&Value>| read_result(found, test, instructions, ip);
+    let (value, next) = {
+        let cell = cell.try_borrow().ok()?;
+        let value = cell.try_borrow().ok()?;
+        match steps {
+            [] if value.is_reference() => return None,
+            [] => result(Some(&*value)),
+            steps => walk(slots, steps, Some(&*value), quiet, result)?,
+        }
+    };
+    if let Some(value) = value
+        && matches!(store::<GUARDED, _>(slots, dst, value), ScalarStep::Fallback)
+    {
+        return None;
+    }
+    Some(next)
 }
 
 /// Lends the element that is at `steps`, all of them `[$key]`, below `root`

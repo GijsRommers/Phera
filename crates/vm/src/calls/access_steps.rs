@@ -162,17 +162,32 @@ impl Running<'_> {
     #[inline(always)]
     pub(super) fn static_site(&self, path: PathId) -> Option<PropSite> {
         let site = self.sites.get(path.index())?.get();
-        (site.class == PropSite::STATIC
-            && site.scope_flags == self.scope()? | PropSite::PROP_READABLE)
+        let scope = self.scope()?;
+        (self.statics.serves(site) && site.scope_flags == scope | PropSite::PROP_READABLE)
             .then_some(site)
     }
 
     /// The value of the static property of `site`, once it has one.
     #[inline(always)]
     pub(super) fn static_cell(&self, site: PropSite) -> Option<&RefCell<Rc<RefCell<Value>>>> {
-        let property = self
-            .statics
-            .existing_slot(StaticSlot(u32::from(site.slot)))?;
+        self.statics.value(StaticSlot(u32::from(site.slot)))
+    }
+}
+
+impl ClassStates {
+    /// Whether `site` is that of a static property which its path names for
+    /// every called class.
+    #[inline(always)]
+    pub(super) fn serves(&self, site: PropSite) -> bool {
+        site.class == PropSite::STATIC
+            || site.class == PropSite::LATE_STATIC
+                && !self.varies_by_called(StaticSlot(u32::from(site.slot)))
+    }
+
+    /// The value of the static property in `slot`, once it has one.
+    #[inline(always)]
+    pub(super) fn value(&self, slot: StaticSlot) -> Option<&RefCell<Rc<RefCell<Value>>>> {
+        let property = self.existing_slot(slot)?;
         (property.initialized.get() && property.value_initialized.get())
             .then_some(&property.reference)
     }

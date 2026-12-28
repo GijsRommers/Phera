@@ -1,0 +1,20 @@
+{% inside frame %}
+{% block title %}Planning of {{ $week['monday'] }}{% end %}
+{% block body %}
+<h1>{{ $days | count }} days</h1>
+{% each $days as $day => $jobs %}
+<h2>{{ $day }}</h2>
+<ol>
+{% each $jobs as $job %}
+<li style="color: {{ $job['colour'] }}"{% if isset($job['place']) %} title="{{ $job['place'] }}"{% end %}>{{ $job['person'] }}, {{ $job['length'] }}: <code>{{ $job['line'] | upper }}</code></li>
+{% end %}
+</ol>
+{% end %}
+<table>
+{% each $busy as $person => $minutes %}
+<tr><th>{{ $person }}</th><td>{{ $minutes }}</td><td>{{ $minutes / 60 | money('') }}</td></tr>
+{% end %}
+</table>
+<p>{{ $late | join }}</p>
+<p>{{ $texts | join('; ') | short(200) }}</p>
+{% end %}

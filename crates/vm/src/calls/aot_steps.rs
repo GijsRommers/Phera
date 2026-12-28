@@ -170,7 +170,8 @@ impl Machine<'_> {
         variable: StaticId,
         initialized: Target,
     ) -> Step {
-        self.bind_initialized_static::<G>(position, local, variable, initialized)
+        // Generated code has a single branch target for this binding.
+        self.bind_initialized_static::<G, false>(position, local, variable, initialized)
     }
 
     /// `SendSpread` of a list array into a positional call.

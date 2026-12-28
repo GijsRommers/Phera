@@ -72,7 +72,7 @@ fn write(slot: &SlotAccess, object: &Object, value: &Value) -> Option<Value> {
                 None if object.class.has_property_magic() => return None,
                 _ => {}
             }
-            *entry = Some(value.clone());
+            *entry = Some(value.duplicate());
             Some(Value::Null)
         })
         .flatten()
@@ -117,7 +117,11 @@ fn get(
             return None;
         }
         read(slot, object, |value| {
-            value.map(|value| value.deref().clone())
+            let value = value?;
+            if value.is_reference() {
+                return Some(value.try_deref().ok()?.duplicate());
+            }
+            Some(value.duplicate())
         })
     })
 }

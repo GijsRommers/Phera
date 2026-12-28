@@ -24,6 +24,7 @@ mod constants;
 mod construction;
 mod functions;
 pub(crate) mod hook_calls;
+mod indexed;
 pub(crate) mod initializers;
 mod lazy;
 mod literals;
@@ -33,8 +34,9 @@ mod property_hooks;
 
 pub(crate) use cache::ReflectionCache;
 pub(crate) use construction::construct_plain;
+pub(crate) use indexed::Indexed;
 pub(crate) use initializers::cached_literal;
-pub(crate) use literals::{call_with_literal, new_reflection_class};
+pub(crate) use literals::{new_instance_args, new_reflector, write_computed};
 
 enum Construction {
     Reflection,

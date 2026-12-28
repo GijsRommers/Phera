@@ -426,11 +426,23 @@ impl PropSite {
     }
 
     /// The `class` of a site whose path starts at a static property that it
-    /// names for any called class (not `static::$name`). No class has this
-    /// address. `slot` is the property's storage in the request's
+    /// names for any called class (not `static::$name`, see
+    /// [`PropSite::LATE_STATIC`]). No class has this address. `slot` is the
+    /// property's storage in the request's
     /// [`ClassStates`](crate::classes::class_state::ClassStates), the type
     /// mask what a write may store without a look at the declaration.
     pub(crate) const STATIC: usize = 1;
+
+    /// The `class` of a site whose path starts at `static::$name`: `slot` is
+    /// that of the running method's own class. A called class has the same
+    /// one unless
+    /// [`ClassStates::varies_by_called`](crate::classes::class_state::ClassStates::varies_by_called).
+    pub(crate) const LATE_STATIC: usize = 3;
+
+    /// The `class` of a site in a closure whose path starts at
+    /// `static::$name`. A closure can be bound to any class, so the rest of
+    /// the site says nothing: each read asks the called class.
+    pub(crate) const CLOSURE_STATIC: usize = 5;
 
     /// Whether this is the site of an undeclared property that `access` can
     /// reach directly, for an object of the class at `class` in the scope
@@ -610,7 +622,10 @@ pub(crate) enum SiteOutcome {
     Direct(Getter, crate::calls::native_signature::DirectMasks),
     /// A public native method with a quiet handler, which the site runs
     /// (`$parameter->getAttributes()`).
-    Quiet(phera_extension_api::QuietMethod),
+    Quiet(
+        phera_extension_api::QuietMethod,
+        Option<crate::reflection::Indexed>,
+    ),
     /// A public native method that needs the whole VM but waits for nothing
     /// (`$class->getConstructor()`): the batch loop calls it at the site
     /// (`crate::calls::native_sites`).

@@ -28,7 +28,7 @@ pub(crate) fn instance_method<'a>(
     scope: Option<&'a Class>,
 ) -> Option<&'a Rc<Method>> {
     scope
-        .filter(|scope| class.derives_from_index(scope.index))
+        .filter(|scope| !std::ptr::eq(*scope, class) && class.derives_from_index(scope.index))
         .and_then(|scope| {
             let method = scope.methods.get(lower)?;
             (method.visibility == Visibility::Private && method.declaring == scope.name)

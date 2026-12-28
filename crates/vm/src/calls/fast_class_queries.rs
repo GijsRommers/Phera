@@ -90,9 +90,12 @@ impl ClassTable {
         name: &Value,
     ) -> Option<Value> {
         let class = self.borrow_for_object(object)?;
+        let bytes = name.as_str_bytes()?;
+        if class.methods.short_lookup(bytes).is_some() {
+            return Some(Value::Bool(true));
+        }
         let mut buffer = [0; 64];
-        let lower =
-            crate::class_member_queries::lowercase_method_bytes(name.as_str_bytes()?, &mut buffer)?;
+        let lower = crate::class_member_queries::lowercase_method_bytes(bytes, &mut buffer)?;
         Some(Value::Bool(crate::class_member_queries::method_exists(
             class, true, lower,
         )))

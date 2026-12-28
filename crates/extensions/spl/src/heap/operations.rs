@@ -71,28 +71,26 @@ pub(super) fn insert_direct(object: &Object, args: &[Option<Value>]) -> Option<V
             priority: None,
         },
         [Some(data), Some(priority)] if sift::direct_weight(priority) => Entry {
-            data: data.deref().duplicate(),
+            data: crate::native_state::copy_value(data),
             priority: Some(priority.duplicate()),
         },
         _ => return None,
     };
-    update(object, |heap| {
+    crate::native_state::update_present(object, |heap| {
         sift::apply_direct(heap, Change::Insert(entry), reverse)?;
         Some(Value::Bool(true))
     })
-    .ok()?
 }
 
 pub(super) fn extract_direct(object: &Object, _: &[Option<Value>]) -> Option<Value> {
     let reverse = native_order(object)?;
-    crate::native_state::update_present_state(object, |heap: &mut super::Heap| {
+    crate::native_state::update_present(object, |heap: &mut super::Heap| {
         let entry = sift::apply_direct(heap, Change::Remove, reverse)??;
         Some(match heap.extract {
             Extract::Heap | Extract::Data if !entry.data.is_reference() => entry.data,
             flags => flags.project(&entry),
         })
     })
-    .ok()??
 }
 
 enum Peek {

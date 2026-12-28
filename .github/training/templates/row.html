@@ -1,0 +1,11 @@
+<section class="{{ $number % 2 === 0 ? 'even' : 'odd' }} {{ $order->state->value }}">
+<h2><a href="{{ $address('order.show', id: $order->id) }}">Order {{ $order->id }}</a> for {{ $order->customer->name ?? 'nobody' | upper }}</h2>
+<p>{{ $order->placed_at->say('l j F Y', $language) }}, {{ $order->placed_at->since($now) }}, {{ $order->state->label() }}</p>
+{% if $order->note %}<blockquote>{! \Training\Theme\rich($order->note) !}</blockquote>{% end %}
+<table>
+{% each $order->lines as $line %}
+<tr{% if $loop->last %} class="last"{% end %}><td>{{ $loop->number }}</td><td>{{ $line->product->name | short(18) }}</td><td>{{ $line->product->labels | join }}</td><td>{{ $line->quantity }}</td><td>{{ $line->amount() | money }}</td></tr>
+{% end %}
+</table>
+<p>{{ $order->total | money }}{% if $order->total > 100 %} (free delivery){% end %}</p>
+</section>

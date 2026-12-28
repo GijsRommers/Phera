@@ -182,6 +182,9 @@ pub(crate) struct Machine<'a> {
     /// avoiding a `RefCell::borrow()` on every `run_batch_loop` iteration.
     pub(super) property_references:
         &'a std::rc::Rc<std::cell::RefCell<crate::reference_holders::ReferenceHolders>>,
+    /// Whether a construction trace includes arguments. None when the VM
+    /// must supply extra frames or a diagnostic location.
+    pub(super) exception_args: Option<bool>,
     /// Active `finally` continuations for in-loop non-throwing `FinallyCall` /
     /// `FinallyReturn` / `FinallyDiscard` without exiting to `Vm::execute`.
     pub(crate) finally_stack: &'a mut Vec<crate::finally::SavedFinally>,
@@ -330,6 +333,7 @@ impl Vm {
         // loop for a callback or an attribute (see `Vm::strict_types`).
         let lean = self.argument_origin == crate::calls::callback_binding::ArgumentOrigin::Php;
         loop {
+            let exception_args = self.construction_trace_args();
             let mut machine = Machine {
                 code: &self.code,
                 classes: &mut self.classes,
@@ -352,6 +356,7 @@ impl Vm {
                 constants: &self.constants,
                 property_references: &self.property_references,
                 finally_stack: &mut self.finally_stack,
+                exception_args,
                 property_guards: &mut self.property_guards,
                 callback_sites: &mut self.native_callback_sites,
                 unset_typed_properties: &self.unset_typed_properties,
@@ -1033,6 +1038,7 @@ impl<'a> Machine<'a> {
                                             self.classes,
                                             facts,
                                             instruction,
+                                            (!self.count_instructions).then_some(&mut ip),
                                             &mut slots.lent(),
                                         )
                                     }
@@ -1257,7 +1263,12 @@ impl<'a> Machine<'a> {
                 local,
                 variable,
                 initialized,
-            } => self.bind_initialized_static::<GUARDED>(position, local, variable, initialized),
+            } => self.bind_initialized_static::<GUARDED, true>(
+                position,
+                local,
+                variable,
+                initialized,
+            ),
             _ => Step::Slow,
         }
     }

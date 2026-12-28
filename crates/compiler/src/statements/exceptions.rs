@@ -167,19 +167,11 @@ impl Compiler<'_> {
                 ) {
                     return Err(self.error("Bad class name in the catch statement", line));
                 }
-                let destination = self.allocate_register()?;
                 let (class, _) = self.resolve(name, NameKind::Class);
-                self.emit(
-                    Instruction::InstanceOf {
-                        destination,
+                matches.push(self.emit(
+                    Instruction::BranchInstanceOf {
                         source: exception,
                         class,
-                    },
-                    line,
-                );
-                matches.push(self.emit(
-                    Instruction::Branch {
-                        value: destination,
                         target: Target(0),
                         when: true,
                     },

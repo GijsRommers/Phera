@@ -59,9 +59,9 @@ async fn open(dsn: &Dsn) -> Result<Box<dyn Socket>, DbError> {
 
 /// The statements that give a session after `COM_RESET_CONNECTION` what a new
 /// one has.
-fn after_reset(charset: Option<Charset>, options: &MysqlOptions) -> Vec<String> {
+fn after_reset(charset: Option<Charset>, maria: bool, options: &MysqlOptions) -> Vec<String> {
     let mut statements = Vec::new();
-    statements.extend(charset.map(|charset| charset.set_names()));
+    statements.extend(charset.map(|charset| charset.set_names(maria)));
     if options.ignore_space {
         statements.push(
             "SET sql_mode = CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'IGNORE_SPACE')".to_owned(),
@@ -104,7 +104,7 @@ impl Mysql {
                 },
                 host: dsn.get("host", "localhost"),
                 options,
-                charset: asked.map(|charset| charset.number.into()),
+                charset: asked,
                 private: dsn.fields.contains_key("unix_socket"),
             };
             log_in(open(dsn).await?, login).await.map_err(|error| {
@@ -121,12 +121,11 @@ impl Mysql {
                 .map_err(|_| failure(2002, "Connection timed out"))??
         };
         configure(&mut client, options).await?;
-        let greeted = || Charset::numbered(u8::try_from(client.charset()).ok()?);
-        let charset = asked.or_else(greeted);
+        let charset = client.charset();
+        let again = client.other_charset().then_some(charset);
+        let maria = client.version().contains("MariaDB");
         Ok(Self {
-            encoding: charset
-                .map(|charset| Encoding::of(charset.name()))
-                .unwrap_or_default(),
+            encoding: Encoding::of(charset.name()),
             version: client.version().to_owned(),
             client: Box::new(client),
             active: None,
@@ -135,7 +134,7 @@ impl Mysql {
             pending_exec_rows: false,
             db_changed: false,
             session_dirty: false,
-            after_reset: after_reset(asked, options),
+            after_reset: after_reset(again, maria, options),
             charset,
             database: dsn.get("dbname", "").to_owned(),
             options: options.clone(),

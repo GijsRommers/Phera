@@ -24,12 +24,12 @@
 //! linked by one request of the worker has slots that mean the same in
 //! every other: a request's tables grow to a slot when it first uses it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use phera_value::Value;
 
-use super::class::{ConstantState, PropertyDefault};
+use super::class::{Class, ConstantState, PropertyDefault};
 use crate::reference_holders::StaticProperty;
 
 /// The number of a static property's storage in [`ClassStates`].
@@ -51,6 +51,10 @@ pub(crate) struct SlotNumbers {
     statics: Cell<u32>,
     constants: Cell<u32>,
     defaults: Cell<u32>,
+    /// A bit for each static property that a class below its own declares
+    /// again. Set when such a class links, so before any request of the
+    /// worker can use that class.
+    redeclared: RefCell<Vec<u64>>,
 }
 
 impl SlotNumbers {
@@ -67,6 +71,11 @@ pub(crate) struct ClassStates {
     statics: Vec<Option<Rc<StaticProperty>>>,
     constants: Rc<Vec<ConstantState>>,
     numbers: Rc<SlotNumbers>,
+    /// Whether the request bound a closure to an object that is not of the
+    /// closure's scope. `self::method()` in such a closure hands the object's
+    /// class on as the called class of a method that this class does not
+    /// have, so `static::$name` there names a property of another family.
+    unrelated_called: Cell<bool>,
     /// The clones whose `clone with` updates are running, in which each
     /// readonly property may change once. Kept here, where the interpreter
     /// loop already looks, so that its readonly initialization can leave
@@ -96,6 +105,7 @@ impl ClassStates {
             statics: Vec::new(),
             constants: Rc::new(Vec::new()),
             numbers: numbers.clone(),
+            unrelated_called: Cell::new(false),
             clone_scopes: Default::default(),
         }
     }
@@ -107,6 +117,43 @@ impl ClassStates {
 
     pub(crate) fn new_static(&mut self) -> StaticSlot {
         StaticSlot(SlotNumbers::next(&self.numbers.statics))
+    }
+
+    /// Notes that a class declares static property `name` again, of which
+    /// it inherits `inherited`.
+    pub(crate) fn redeclare_static(&mut self, name: &str, inherited: &[PropertyDefault]) {
+        let mut redeclared = self.numbers.redeclared.borrow_mut();
+        for property in inherited.iter().filter(|property| property.name == name) {
+            if let Some(StaticSlot(slot)) = property.static_storage {
+                let word = slot as usize / 64;
+                if redeclared.len() <= word {
+                    redeclared.resize(word + 1, 0);
+                }
+                redeclared[word] |= 1 << (slot % 64);
+            }
+        }
+    }
+
+    /// Notes that code with the called class `called` runs in the scope
+    /// `scope`: every such pair starts as a closure's binding.
+    pub(crate) fn note_called(&self, called: &Class, scope: &Class) {
+        if !called.derives_from_index(scope.index) {
+            self.unrelated_called.set(true);
+        }
+    }
+
+    /// Whether `static::$name` in a method can name another property than the
+    /// one of the method's own class, which is in `slot`: some class declares
+    /// it again, or a called class need not have the method at all.
+    #[inline(always)]
+    pub(crate) fn varies_by_called(&self, StaticSlot(slot): StaticSlot) -> bool {
+        if self.unrelated_called.get() {
+            return true;
+        }
+        let redeclared = self.numbers.redeclared.borrow();
+        redeclared
+            .get(slot as usize / 64)
+            .is_some_and(|word| word >> (slot % 64) & 1 != 0)
     }
 
     /// A new evaluated constant's slot, for a declaration being linked.
@@ -220,6 +267,7 @@ impl crate::snapshot::ForkCopy for ClassStates {
             statics,
             constants,
             numbers: self.numbers.clone(),
+            unrelated_called: self.unrelated_called.clone(),
             clone_scopes: Default::default(),
         }
     }

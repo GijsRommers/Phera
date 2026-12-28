@@ -1,0 +1,14 @@
+{% inside frame %}
+{% block title %}Orders, page {{ $page }}{% end %}
+{% block body %}
+<h1>{{ $total }} orders</h1>
+{% each $orders as $order %}
+{% part row ['order' => $order, 'number' => $loop->number] %}
+{% end %}
+<p>
+{% each range(1, $pages) as $number %}
+{% if $number === $page %}<b>{{ $number }}</b>{% elseif abs($number - $page) < 3 %}<a href="{{ $link($number) }}">{{ $number }}</a>{% else %}·{% end %}
+{% end %}
+</p>
+<script>const states = {! $states | json !};</script>
+{% end %}

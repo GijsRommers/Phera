@@ -67,7 +67,10 @@ impl ReflectionCache {
     }
 
     pub(crate) fn info(&self, index: ClassIndex) -> Option<Rc<ClassInfo>> {
-        self.class(index)?.info.clone()
+        self.info_ref(index).cloned()
+    }
+    pub(super) fn info_ref(&self, index: ClassIndex) -> Option<&Rc<ClassInfo>> {
+        self.class(index)?.info.as_ref()
     }
     pub(crate) fn named_function(&self, name: &str) -> Option<Rc<FunctionInfo>> {
         self.functions
@@ -91,7 +94,10 @@ impl ReflectionCache {
         methods.get(name.to_ascii_lowercase().as_str())
     }
     pub(crate) fn properties(&self, index: ClassIndex) -> Option<Members> {
-        self.class(index)?.properties.clone()
+        self.properties_ref(index).cloned()
+    }
+    pub(super) fn properties_ref(&self, index: ClassIndex) -> Option<&Members> {
+        self.class(index)?.properties.as_ref()
     }
 }
 
