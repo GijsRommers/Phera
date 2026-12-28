@@ -11,13 +11,57 @@ concurrency:
   group: benchmarks-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  # The same variables as in ci.yml: they are part of the key of the build
+  # cache, and the builds here start from the release cache that ci.yml saves
+  # on main. This workflow never runs on main, so it has no cache of its own
+  # that another pull request could read.
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
-  compare:
-    name: Benchmark comparison (informational)
+  # The two release builds run side by side. One after the other on the
+  # runner of the comparison they took 22 to 27 minutes.
+  build:
+    name: Benchmark build (${{ matrix.side.name }})
     # Not for drafts: see the note in ci.yml.
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     # Shared runners are noisy; benchmark observations never block the gate.
+    continue-on-error: true
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side:
+          - name: base
+            ref: ${{ github.event.pull_request.base.sha }}
+          - name: head
+            ref: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.side.ref }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: linux-release
+          save-if: false
+      - run: cargo build --locked --release -p phera-cli
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phera-${{ matrix.side.name }}
+          path: target/release/phera
+          if-no-files-found: error
+          retention-days: 1
+
+  compare:
+    name: Benchmark comparison (informational)
+    needs: build
+    runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 30
     steps:
@@ -28,26 +72,18 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: .benchmark-base
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      # Both executables run on this one runner, so the comparison is as fair
+      # as before. An artifact does not keep the executable bit.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: '1.99.1'
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: |
-            . -> target
-            .benchmark-base -> target
-          shared-key: benchmarks
-      - name: Build base release
-        working-directory: .benchmark-base
-        run: cargo build --locked --release -p phera-cli
-      - name: Build head release
-        run: cargo build --locked --release -p phera-cli
+          path: ${{ runner.temp }}/benchmark-builds
+      - run: chmod +x "$RUNNER_TEMP"/benchmark-builds/phera-{base,head}/phera
       # A PR comment needs pull-requests:write; keep the default read-only token.
       - name: Compare medians using hrtime inside the PHP process
         run: >-
           python3 .github/scripts/benchmark.py
-          --base .benchmark-base/target/release/phera
-          --head target/release/phera
+          --base "$RUNNER_TEMP/benchmark-builds/phera-base/phera"
+          --head "$RUNNER_TEMP/benchmark-builds/phera-head/phera"
           --base-benchmarks .benchmark-base/benchmarks
           --runs 5
           --base-sha '${{ github.event.pull_request.base.sha }}'
