@@ -54,6 +54,29 @@ impl Compiler<'_> {
         value: &ast::Expression,
         line: usize,
     ) -> Result<Reg, CompileError> {
+        if let Some(local) = self.compiled_variable(value)? {
+            // Null is tested first: that does not warn about a variable
+            // without a value.
+            let dst = self.literal(Constant::Bool(true), line)?;
+            let null = self.emit(
+                Instruction::BranchNull {
+                    value: local,
+                    target: Target(0),
+                    quiet: true,
+                },
+                line,
+            );
+            self.emit(
+                Instruction::Unary {
+                    destination: dst,
+                    operator: Unary::Not,
+                    source: local,
+                },
+                line,
+            );
+            self.patch(null, self.position());
+            return Ok(dst);
+        }
         let src = self.quiet_access(value, FetchMode::Empty)?;
         let dst = self.allocate_register()?;
         self.emit(
@@ -77,11 +100,12 @@ impl Compiler<'_> {
         let mut ends = vec![];
         for value in values {
             let mark = self.mark_temporaries();
-            let register = self.quiet_access(value, FetchMode::Isset)?;
+            let (value, quiet) = self.null_tested(value, FetchMode::Isset)?;
             ends.push(self.emit(
                 Instruction::BranchNull {
-                    value: register,
+                    value,
                     target: Target(0),
+                    quiet,
                 },
                 line,
             ));

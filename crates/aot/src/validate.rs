@@ -525,10 +525,12 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
         | Instruction::JumpIfNull {
             value: state,
             target,
+            ..
         }
         | Instruction::JumpIfNotNull {
             value: state,
             target,
+            ..
         }
         | Instruction::ReceiveDefault {
             param: state,

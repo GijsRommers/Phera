@@ -404,11 +404,13 @@ impl Compiler<'_> {
                     Instruction::BranchNull {
                         value,
                         target: Target(0),
+                        quiet: false,
                     }
                 } else {
                     Instruction::BranchNotNull {
                         value,
                         target: Target(0),
+                        quiet: false,
                     }
                 };
                 return Ok(vec![self.emit(instruction, operation_line)]);
@@ -484,11 +486,12 @@ impl Compiler<'_> {
             let mut patches = Vec::with_capacity(values.len());
             for value in values {
                 let mark = self.mark_temporaries();
-                let register = self.quiet_access(value, FetchMode::Isset)?;
+                let (value, quiet) = self.null_tested(value, FetchMode::Isset)?;
                 patches.push(self.emit(
                     Instruction::BranchNull {
-                        value: register,
+                        value,
                         target: Target(0),
+                        quiet,
                     },
                     line,
                 ));
@@ -498,11 +501,12 @@ impl Compiler<'_> {
         }
         if let [value] = values {
             let mark = self.mark_temporaries();
-            let register = self.quiet_access(value, FetchMode::Isset)?;
+            let (value, quiet) = self.null_tested(value, FetchMode::Isset)?;
             let branch = self.emit(
                 Instruction::BranchNotNull {
-                    value: register,
+                    value,
                     target: Target(0),
+                    quiet,
                 },
                 line,
             );
@@ -512,11 +516,12 @@ impl Compiler<'_> {
         let mut ends = Vec::with_capacity(values.len());
         for value in values {
             let mark = self.mark_temporaries();
-            let register = self.quiet_access(value, FetchMode::Isset)?;
+            let (value, quiet) = self.null_tested(value, FetchMode::Isset)?;
             ends.push(self.emit(
                 Instruction::BranchNull {
-                    value: register,
+                    value,
                     target: Target(0),
+                    quiet,
                 },
                 line,
             ));
@@ -530,23 +535,57 @@ impl Compiler<'_> {
         Ok(vec![jump])
     }
 
+    /// What a null test of `isset()` or `??` reads: a variable where it is,
+    /// and anything else in a temporary, from a quiet read. Also says whether
+    /// the test itself has to be quiet, about a variable without a value.
+    pub(super) fn null_tested(
+        &mut self,
+        expression: &ast::Expression,
+        mode: FetchMode,
+    ) -> Result<(Reg, bool), CompileError> {
+        match self.compiled_variable(expression)? {
+            Some(local) => Ok((local, true)),
+            None => Ok((self.quiet_access(expression, mode)?, false)),
+        }
+    }
+
     /// `empty(...)` as a condition: the quiet empty read branches on the
-    /// inverted truthiness directly, without the `Unary Not`.
+    /// inverted truthiness directly, without the `Unary Not`. A variable is
+    /// tested where it is: for null first, which does not warn when it has no
+    /// value.
     fn compile_empty_condition(
         &mut self,
         value: &ast::Expression,
         when: bool,
         line: usize,
     ) -> Result<Vec<usize>, CompileError> {
-        let register = self.quiet_access(value, FetchMode::Empty)?;
-        Ok(vec![self.emit(
+        let (value, is_local) = self.null_tested(value, FetchMode::Empty)?;
+        let null = is_local.then(|| {
+            self.emit(
+                Instruction::BranchNull {
+                    value,
+                    target: Target(0),
+                    quiet: true,
+                },
+                line,
+            )
+        });
+        let decided = self.emit(
             Instruction::Branch {
-                value: register,
+                value,
                 target: Target(0),
                 when: !when,
             },
             line,
-        )])
+        );
+        match null {
+            Some(null) if when => Ok(vec![null, decided]),
+            Some(null) => {
+                self.patch(null, self.position());
+                Ok(vec![decided])
+            }
+            None => Ok(vec![decided]),
+        }
     }
 
     /// `??` as a condition: when the left is set and not null, its truthiness
@@ -559,11 +598,12 @@ impl Compiler<'_> {
         when: bool,
         line: usize,
     ) -> Result<Vec<usize>, CompileError> {
-        let value = self.quiet(left)?;
+        let (value, quiet) = self.null_tested(left, FetchMode::Quiet)?;
         let to_right = self.emit(
             Instruction::BranchNull {
                 value,
                 target: Target(0),
+                quiet,
             },
             line,
         );

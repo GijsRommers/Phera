@@ -389,12 +389,22 @@ impl Tables<'_> {
                     }
                 }
             }
-            Old::BranchNull { value, target } => Instruction::JumpIfNull {
+            Old::BranchNull {
                 value,
+                target,
+                quiet,
+            } => Instruction::JumpIfNull {
+                value,
+                quiet,
                 target: Target(target.0 as u32),
             },
-            Old::BranchNotNull { value, target } => Instruction::JumpIfNotNull {
+            Old::BranchNotNull {
                 value,
+                target,
+                quiet,
+            } => Instruction::JumpIfNotNull {
+                value,
+                quiet,
                 target: Target(target.0 as u32),
             },
             Old::GuardBuiltin {

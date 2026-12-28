@@ -66,8 +66,13 @@ impl Vm {
     }
 
     /// Implements PHP JumpIfNull semantics outside the dispatch loop.
-    pub(crate) fn jump_if_null(&mut self, value: Reg, target: Target) -> Result<(), NativeError> {
-        if self.read_local(value).is_null() {
+    pub(crate) fn jump_if_null(
+        &mut self,
+        value: Reg,
+        target: Target,
+        quiet: bool,
+    ) -> Result<(), NativeError> {
+        if self.tests_null(value, quiet) {
             self.jump(target)?;
         }
         Ok(())
@@ -78,11 +83,22 @@ impl Vm {
         &mut self,
         value: Reg,
         target: Target,
+        quiet: bool,
     ) -> Result<(), NativeError> {
-        if !self.read_local(value).is_null() {
+        if !self.tests_null(value, quiet) {
             self.jump(target)?;
         }
         Ok(())
+    }
+
+    /// Only a test that is not `quiet` warns about a variable without a value.
+    fn tests_null(&mut self, register: Reg, quiet: bool) -> bool {
+        match quiet {
+            true => self
+                .read_defined_local(register)
+                .is_none_or(|value| value.is_null()),
+            false => self.read_local(register).is_null(),
+        }
     }
 }
 

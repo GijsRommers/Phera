@@ -428,17 +428,17 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
         let value = fast_u0_f5::<G>(ctx, f, this.get(), called, depth, l0.get(), ctx.direct_copy(Reg(1)), ctx.direct_copy(Reg(2)));
         ctx.direct_unlend(Reg(0), l0);
         ctx.direct_unlend_this(this);
-        if let Some(value) = value { return ctx.direct_entered(10, value); }
+        if let Some(value) = value { return ctx.direct_entered(11, value); }
     }
     if !G { return CompiledExit::InterpretFrame { ip: resume }; }
-    'b10: {    'b8: {    'b6: {    'b4: {    'b2: {    'b0: {
+    'b11: {    'b9: {    'b8: {    'b4: {    'b2: {    'b0: {
     match resume {
         0 => break 'b0,
         2 => break 'b2,
         4 => break 'b4,
-        6 => break 'b6,
         8 => break 'b8,
-        10 => break 'b10,
+        9 => break 'b9,
+        11 => break 'b11,
         _ => return CompiledExit::Interpret { ip: resume },
     }
     }
@@ -459,19 +459,20 @@ pub fn phera_aot_u0_f5<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, _base: 
     if ctx.load_null(Reg(2)) { return CompiledExit::Destructors { ip: 4 }; }
     }
     if let Err(exit) = ctx.concat(4, Reg(3), Reg(0), Reg(1)) { return exit; }
-    if let Err(exit) = ctx.fetch_path(5, Reg(4), PathId(0), FetchMode::Quiet) { return exit; }
-    }
-    match ctx.is_null(6, Reg(4)) {
-        Ok(false) => { break 'b8; }
-        Ok(true) => {}
+    match ctx.is_null_or_unset(5, Reg(2)) {
+        Ok(true) => { break 'b8; }
+        Ok(false) => {}
         Err(exit) => return exit,
     }
-    if let Err(exit) = ctx.load_const(7, Reg(4), ConstId(3)) { return exit; }
+    if let Err(exit) = ctx.move_reg(6, Reg(4), Reg(2)) { return exit; }
+    break 'b9;
     }
-    if let Err(exit) = ctx.concat(8, Reg(3), Reg(3), Reg(4)) { return exit; }
-    return ctx.return_at(9, Some(Reg(3)));
+    if let Err(exit) = ctx.load_const(8, Reg(4), ConstId(3)) { return exit; }
     }
-    return ctx.return_at(10, None);
+    if let Err(exit) = ctx.concat(9, Reg(3), Reg(3), Reg(4)) { return exit; }
+    return ctx.return_at(10, Some(Reg(3)));
+    }
+    return ctx.return_at(11, None);
 }
 
 pub(crate) static RESTARTS_U0_F5: Restarts = Restarts::new();
@@ -506,9 +507,12 @@ fn fast_u0_f5_body<const G: bool>(ctx: &mut NativeAotCtx<'_, '_, G>, f: DirectFn
     { let value = Value::Null; direct::set(&mut r2, value); }
     }
     { let value = direct::binary(BinaryOp::Concat, r0?, r1.as_ref()?)?; direct::set(&mut r3, value); }
-    { let value = r2.as_ref().map_or(Value::Null, direct::copy); direct::set(&mut r4, value); }
+    'b9: {
     'b8: {
-    if !direct::is_null(r4.as_ref()?) { break 'b8; }
+    if r2.as_ref().is_none_or(direct::is_null) { break 'b8; }
+    { let value = direct::copy(r2.as_ref()?); direct::set(&mut r4, value); }
+    break 'b9;
+    }
     { let value = ctx.direct_const(f, ConstId(3))?; direct::set(&mut r4, value); }
     }
     { let value = direct::binary(BinaryOp::Concat, r3.as_ref()?, r4.as_ref()?)?; direct::set(&mut r3, value); }

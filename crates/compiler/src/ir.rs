@@ -325,16 +325,19 @@ pub enum Instruction {
         target: Target,
         when: bool,
     },
-    /// Branch when the value is null; emits JumpIfNull.
+    /// Branch when the value is null; emits JumpIfNull. A `quiet` one does not
+    /// warn about a variable without a value.
     BranchNull {
         value: Reg,
         target: Target,
+        quiet: bool,
     },
     /// Branch when the value is not null; emits JumpIfNotNull. A condition
     /// `$x === null` / `$x !== null` lowers to `BranchNull`/`BranchNotNull`.
     BranchNotNull {
         value: Reg,
         target: Target,
+        quiet: bool,
     },
     /// Compare two registers and branch on the result; emits BinaryBranch.
     /// Used where the comparison's value is only a condition's decision.
