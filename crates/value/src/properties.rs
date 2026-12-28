@@ -163,6 +163,23 @@ impl HeapSlots {
         }
     }
 
+    /// Mutable access to `slot` of slots that are shared, which then get
+    /// storage of their own, or of which one has no value yet. `None` for
+    /// that one.
+    #[cold]
+    #[inline(never)]
+    fn entry_mut_unless_deferred(&mut self, slot: usize) -> Option<&mut Option<Value>> {
+        if let Self::Deferred {
+            deferred: Some(entry),
+            ..
+        } = self
+            && entry.index == slot
+        {
+            return None;
+        }
+        self.as_mut_slice(Some(slot)).get_mut(slot)
+    }
+
     #[cold]
     #[inline(never)]
     fn detach(&mut self) -> &mut [Option<Value>] {
@@ -527,11 +544,15 @@ impl Properties {
                     None
                 }
             }
-            PropertySlots::Heap(HeapSlots::Deferred {
-                deferred: Some(entry),
-                ..
-            }) if entry.index == slot => None,
-            PropertySlots::Heap(slots) => slots.as_slice().get(slot),
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => slots.get(slot),
+            PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => slots.get(slot),
+            PropertySlots::Heap(HeapSlots::Deferred { slots, deferred }) => {
+                if deferred.as_ref().is_some_and(|entry| entry.index == slot) {
+                    None
+                } else {
+                    slots.get(slot)
+                }
+            }
             PropertySlots::Empty => None,
         }
     }
@@ -547,11 +568,8 @@ impl Properties {
                     None
                 }
             }
-            PropertySlots::Heap(HeapSlots::Deferred {
-                deferred: Some(entry),
-                ..
-            }) if entry.index == slot => None,
-            PropertySlots::Heap(slots) => slots.as_mut_slice(Some(slot)).get_mut(slot),
+            PropertySlots::Heap(HeapSlots::Owned(slots)) => slots.get_mut(slot),
+            PropertySlots::Heap(slots) => slots.entry_mut_unless_deferred(slot),
             PropertySlots::Empty => None,
         }
     }
@@ -824,6 +842,20 @@ impl Properties {
     /// The same, writable.
     pub fn others_mut(&mut self) -> Option<&mut PhpArray> {
         self.others.as_mut().map(Rc::make_mut)
+    }
+
+    /// The undeclared property `key`, a string, and its position among the
+    /// undeclared ones. `near`, where it was in another object, is looked at
+    /// first.
+    #[inline(always)]
+    pub fn other_near(&self, key: &ArrayKey, near: usize) -> Option<(usize, &Value)> {
+        self.others.as_deref()?.get_near(key, near)
+    }
+
+    /// [`Properties::other_near`], to write the value.
+    #[inline(always)]
+    pub fn other_near_mut(&mut self, key: &ArrayKey, near: usize) -> Option<(usize, &mut Value)> {
+        Rc::make_mut(self.others.as_mut()?).get_near_mut(key, near)
     }
 
     /// The table of the properties that are not declared.

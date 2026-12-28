@@ -30,8 +30,9 @@ use crate::fast_tier::{
     TAG_UNINIT,
 };
 use crate::function_facts::FunctionLeaf;
+use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
 use crate::unit_caches::{
-    CachedSite, MethodExpression, PropSite, SiteOutcome, SiteRecord, StaticCallCache,
+    CachedSite, MethodExpression, PropSite, PropSiteCell, SiteOutcome, SiteRecord, StaticCallCache,
     StaticCallMode, StaticSlot, UnitCache,
 };
 
@@ -42,7 +43,7 @@ use crate::unit_caches::{
 pub(crate) struct FrameOop<'a> {
     pub(crate) cache: &'a UnitCache,
     pub(crate) consts: &'a [Value],
-    pub(crate) prop_sites: &'a [Cell<PropSite>],
+    pub(crate) prop_sites: &'a [PropSiteCell],
     pub(crate) method_sites: &'a [MethodSite],
     pub(crate) site_args: &'a [SiteArgument],
     pub(crate) site_records: &'a [Cell<SiteRecord>],
@@ -188,6 +189,19 @@ impl<const DUE: bool> Window<'_, DUE> {
         true
     }
 
+    /// Writes any value into register `dst`.
+    #[inline(always)]
+    fn write_value(&mut self, dst: usize, value: Value) -> bool {
+        let (tag, bits) = match value {
+            Value::Null => (TAG_NULL, 0),
+            Value::Boolean(boolean) => (TAG_BOOL, u64::from(boolean.get())),
+            Value::Int(integer) => (TAG_INT, integer as u64),
+            Value::Double(float) => (TAG_FLOAT, float.get().to_bits()),
+            value => return self.write_heap(dst, value),
+        };
+        self.write_scalar(dst, tag, bits)
+    }
+
     /// Writes a heap value into register `dst`, reusing the heap slot it held.
     #[inline(always)]
     fn write_heap(&mut self, dst: usize, value: Value) -> bool {
@@ -218,14 +232,15 @@ impl<const DUE: bool> Window<'_, DUE> {
 
 /// Cold property-site resolver for Tier 2 (`FetchProp`, `AssignProp`,
 /// `IncDecProp`, `PropArrPush`, `ArrPropGet`): populates `site_cell` in place
-/// so hot loops warm up on iteration 0 without deopting.
+/// so hot loops warm up on iteration 0 without deopting. `None` for a property
+/// that is not declared; the cell then has its site, if it has one.
 #[cold]
 #[inline(never)]
-pub(crate) fn fill_prop_site_fast(
+fn fill_prop_site_fast(
     at: PropScope<'_, '_>,
     path_idx: usize,
     object: &Object,
-    site_cell: &Cell<PropSite>,
+    site_cell: &PropSiteCell,
     allow_chain: bool,
 ) -> Option<PropSite> {
     let PropScope {
@@ -257,7 +272,19 @@ pub(crate) fn fill_prop_site_fast(
     let class = classes.class(ClassIndex::from_number(class_num));
     let table = class.property_table();
     let key = code.unit_prop_key(function, prop_name);
-    let packed = table.resolve(key, scope)?;
+    let Some(packed) = table.resolve(key, scope) else {
+        if named_last(&path_body.steps).is_some() {
+            fill_undeclared(
+                (code, classes),
+                function,
+                object,
+                prop_name,
+                scope,
+                site_cell,
+            );
+        }
+        return None;
+    };
     if !packed.visible_to(scope, classes) || packed.slot() >= usize::from(PropSite::UNDECLARED) {
         return None;
     }
@@ -300,6 +327,211 @@ pub(crate) fn fill_prop_site_fast(
     Some(site)
 }
 
+/// What a path names in an object that its site was not filled for.
+enum PastSite<'a> {
+    Declared(PropSite),
+    Undeclared(Undeclared<'a>),
+}
+
+/// How an op uses a property: the flag that the site of a declared one needs,
+/// and what the site of an undeclared one must allow.
+#[derive(Clone, Copy)]
+struct Access {
+    declared: u32,
+    undeclared: u16,
+}
+
+impl Access {
+    const READ: Self = Self {
+        declared: PropSite::PROP_READABLE,
+        undeclared: PropSite::READS,
+    };
+    const WRITE: Self = Self {
+        declared: PropSite::PROP_WRITABLE,
+        undeclared: PropSite::WRITES,
+    };
+    const CHANGE: Self = Self {
+        declared: PropSite::PROP_WRITABLE,
+        undeclared: PropSite::READS | PropSite::WRITES,
+    };
+}
+
+/// The property that path `path_idx` names in `object`, whose class or scope
+/// the path's site was not filled for, or whose class does not declare it.
+/// `None` when the running scope cannot use it directly.
+#[inline(always)]
+fn past_site<'a>(
+    at: PropScope<'_, 'a>,
+    path_idx: usize,
+    object: &Object,
+    access: Access,
+    allow_chain: bool,
+) -> Option<PastSite<'a>> {
+    let cell = at.oop.prop_sites.get(path_idx)?;
+    let class = SiteRecord::address(&object.class);
+    let undeclared = |site: PropSite| {
+        let steps = &at.code.function(at.function).paths.get(path_idx)?.steps;
+        Undeclared::new(at.oop.cache, named_last(steps)?, cell, site).map(PastSite::Undeclared)
+    };
+    let last = cell.get();
+    if last.is_undeclared(class, at.oop.scope_bits, access.undeclared) {
+        if at.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        return undeclared(last);
+    }
+    if let Some(site) = fill_prop_site_fast(at, path_idx, object, cell, allow_chain) {
+        return (site.scope_flags & access.declared != 0).then_some(PastSite::Declared(site));
+    }
+    let site = cell.get();
+    site.is_undeclared(class, at.oop.scope_bits, access.undeclared)
+        .then(|| undeclared(site))?
+}
+
+/// `Op::FetchProp` of the object in heap slot `object_slot`, when the path's
+/// site is not one of a declared property of its class. Cold like the other
+/// calls on a miss: a call in `run_fast` that is not makes the compiler keep
+/// the loop's position in memory, which every op then pays for.
+#[cold]
+#[inline(never)]
+pub(crate) fn fetch_prop_past_site<const DUE: bool>(
+    at: PropScope<'_, '_>,
+    window: &mut Window<'_, DUE>,
+    object_slot: usize,
+    op: FastOp,
+) -> bool {
+    let quiet = op.c & 2 != 0;
+    let Some(Some(Value::Object(object))) = window.heap.get(object_slot) else {
+        return false;
+    };
+    match read_past_site(at, op.imm as usize, object, quiet, false) {
+        Some(value) => window.write_value(op.a as usize, value),
+        None => false,
+    }
+}
+
+/// The value of path `path_idx` of `object`, null for none in a `quiet` read,
+/// when the path's site is not one of a declared property of its class.
+#[cold]
+#[inline(never)]
+fn read_past_site(
+    at: PropScope<'_, '_>,
+    path_idx: usize,
+    object: &Object,
+    quiet: bool,
+    allow_chain: bool,
+) -> Option<Value> {
+    match past_site(at, path_idx, object, Access::READ, allow_chain)? {
+        PastSite::Declared(site) => read_declared(object, usize::from(site.slot), quiet, site),
+        PastSite::Undeclared(property) => read_undeclared(object, property, quiet),
+    }
+}
+
+/// The value in declared slot `slot`, null for none in a `quiet` read.
+#[inline(always)]
+fn read_declared(object: &Object, slot: usize, quiet: bool, site: PropSite) -> Option<Value> {
+    match object.read_slot_fast(slot) {
+        SlotRead::Int(integer) => Some(Value::Int(integer)),
+        SlotRead::Float(float) => Some(Value::Float(float)),
+        SlotRead::Value(value) => Some(value),
+        SlotRead::Missing if quiet && site.scope_flags & PropSite::PROP_QUIET_NULL != 0 => {
+            Some(Value::Null)
+        }
+        SlotRead::Missing | SlotRead::Slow => None,
+    }
+}
+
+/// The value of an undeclared property, null for none in a `quiet` read.
+#[inline(always)]
+fn read_undeclared(object: &Object, property: Undeclared<'_>, quiet: bool) -> Option<Value> {
+    property.read(object, |value| match value {
+        Some(value) => Some(crate::fast::duplicate(value)),
+        None => quiet.then_some(Value::Null),
+    })?
+}
+
+/// `Op::AssignProp` of the value `(tag, bits)` to path `path_idx` of `object`,
+/// when the path's site is not one of a declared property of its class.
+#[cold]
+#[inline(never)]
+pub(crate) fn assign_prop_past_site<const DUE: bool>(
+    at: PropScope<'_, '_>,
+    object: &Object,
+    path_idx: usize,
+    (tag, bits): (u8, u64),
+    heap: &[Option<Value>],
+) -> bool {
+    match past_site(at, path_idx, object, Access::WRITE, false) {
+        Some(PastSite::Declared(site)) => {
+            assign_prop_other_fast::<DUE>(at.classes, object, site, tag, bits, heap, at.oop.consts)
+        }
+        Some(PastSite::Undeclared(property)) => {
+            match value_of_register(tag, bits, heap, at.oop.consts) {
+                Some(value) => property.write::<DUE>(object, value),
+                None => false,
+            }
+        }
+        None => false,
+    }
+}
+
+/// `Op::IncDecProp` of the object in heap slot `object_slot`, when the path's
+/// site is not one of a declared property of its class.
+#[cold]
+#[inline(never)]
+pub(crate) fn inc_dec_prop_past_site<const DUE: bool>(
+    at: PropScope<'_, '_>,
+    window: &mut Window<'_, DUE>,
+    object_slot: usize,
+    op: FastOp,
+) -> bool {
+    let (delta, post) = (if op.c & 3 < 2 { 1 } else { -1 }, op.c & 1 != 0);
+    let Some(Some(Value::Object(object))) = window.heap.get(object_slot) else {
+        return false;
+    };
+    let result = match past_site(at, op.imm as usize, object, Access::CHANGE, false) {
+        Some(PastSite::Declared(site)) => {
+            let integers = PropSite::PROP_UNTYPED | PropSite::PROP_ALLOWS_INT;
+            if site.scope_flags & integers == 0 {
+                return false;
+            }
+            object.inc_dec_slot_int_fast(usize::from(site.slot), delta, post)
+        }
+        Some(PastSite::Undeclared(property)) => property.change_integer(object, |old| {
+            let new = old.checked_add(delta)?;
+            Some((new, if post { old } else { new }))
+        }),
+        None => None,
+    };
+    match result {
+        Some(result) => window.write_scalar(op.a as usize, TAG_INT, result as u64),
+        None => false,
+    }
+}
+
+/// The value that a register holds; `None` for one without a value or with a
+/// PHP reference.
+#[inline(always)]
+fn value_of_register(
+    tag: u8,
+    bits: u64,
+    heap: &[Option<Value>],
+    consts: &[Value],
+) -> Option<Value> {
+    Some(match tag {
+        TAG_INT => Value::Int(bits as i64),
+        TAG_FLOAT => Value::Float(f64::from_bits(bits)),
+        TAG_NULL => Value::Null,
+        TAG_BOOL => Value::Bool(bits != 0),
+        TAG_CONST => consts.get(bits as usize)?.clone(),
+        TAG_HEAP => match heap.get(bits as usize)?.as_ref()? {
+            Value::Reference(_) => return None,
+            value => crate::fast::duplicate(value),
+        },
+        _ => return None,
+    })
+}
+
 /// Cold fallback for `Op::PropAddAssign` when `site_cell` misses, the target
 /// local is not `TAG_INT`, the property is not `Value::Int`, or `i64` addition
 /// overflows to `f64`.
@@ -313,32 +545,28 @@ pub(crate) fn prop_add_assign_slow(
     v: &mut Bits,
     heap: &[Option<Value>],
 ) -> bool {
-    let (classes, oop) = (at.classes, at.oop);
     let (rt, rb) = {
         let Some(Some(Value::Object(object))) = heap.get(obj_heap_idx) else {
             return false;
         };
-        if classes.has_lazy_objects && object.lazy().is_some() {
+        if at.classes.has_lazy_objects && object.lazy().is_some() {
             return false;
         }
-        let Some(site_cell) = oop.prop_sites.get(path_idx) else {
+        let found = match past_site(at, path_idx, object, Access::READ, false) {
+            Some(PastSite::Declared(site)) => {
+                Some(object.read_slot_copy_fast(usize::from(site.slot)))
+            }
+            Some(PastSite::Undeclared(property)) => property.read(object, |value| match value {
+                Some(Value::Int(integer)) => (TAG_INT, *integer as u64),
+                Some(Value::Double(float)) => (TAG_FLOAT, float.get().to_bits()),
+                _ => (TAG_UNINIT, 0),
+            }),
+            None => None,
+        };
+        let Some(found) = found else {
             return false;
         };
-        let expected = oop.scope_bits | PropSite::PROP_READABLE;
-        let addr = SiteRecord::address(&object.class);
-        let mut cached = site_cell.get();
-        if cached.class != addr
-            || (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)) != expected
-        {
-            let Some(filled) = fill_prop_site_fast(at, path_idx, object, site_cell, false) else {
-                return false;
-            };
-            if (filled.scope_flags & PropSite::PROP_READABLE) == 0 {
-                return false;
-            }
-            cached = filled;
-        }
-        object.read_slot_copy_fast(cached.slot as usize)
+        found
     };
     let lt = t[loc];
     if lt == TAG_INT && rt == TAG_INT {
@@ -450,6 +678,7 @@ pub(crate) fn arr_prop_get_fast<const DUE: bool>(
     enum Got {
         Scalar(u8, u64),
         Heap(Value),
+        Any(Value),
         Bail,
     }
     let got = {
@@ -472,33 +701,21 @@ pub(crate) fn arr_prop_get_fast<const DUE: bool>(
                     Got::Bail
                 } else if let Some(site_cell) = oop.prop_sites.get(path_idx) {
                     let expected = oop.scope_bits | PropSite::PROP_READABLE;
-                    let addr = SiteRecord::address(&object.class);
-                    let mut cached = site_cell.get();
-                    let ok = if cached.class == addr
+                    let cached = site_cell.get();
+                    if cached.class == SiteRecord::address(&object.class)
                         && (cached.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE))
                             == expected
                     {
-                        true
-                    } else if let Some(filled) =
-                        fill_prop_site_fast(at, path_idx, object, site_cell, true)
-                        && (filled.scope_flags & PropSite::PROP_READABLE) != 0
-                    {
-                        cached = filled;
-                        true
-                    } else {
-                        false
-                    };
-                    if ok {
-                        let (rt, rb) = object.read_slot_copy_fast(cached.slot as usize);
-                        if rt != 0 {
-                            Got::Scalar(rt, rb)
+                        let slot = usize::from(cached.slot);
+                        let (tag, bits) = object.read_slot_copy_fast(slot);
+                        if tag != 0 {
+                            Got::Scalar(tag, bits)
                         } else {
-                            match object.read_slot_fast(cached.slot as usize) {
-                                SlotRead::Value(val) => Got::Heap(val),
+                            match object.read_slot_fast(slot) {
+                                SlotRead::Value(value) => Got::Heap(value),
                                 SlotRead::Missing
                                     if quiet
-                                        && (cached.scope_flags & PropSite::PROP_QUIET_NULL)
-                                            != 0 =>
+                                        && cached.scope_flags & PropSite::PROP_QUIET_NULL != 0 =>
                                 {
                                     Got::Scalar(TAG_NULL, 0)
                                 }
@@ -506,7 +723,10 @@ pub(crate) fn arr_prop_get_fast<const DUE: bool>(
                             }
                         }
                     } else {
-                        Got::Bail
+                        match read_past_site(at, path_idx, object, quiet, true) {
+                            Some(value) => Got::Any(value),
+                            None => Got::Bail,
+                        }
                     }
                 } else {
                     Got::Bail
@@ -517,8 +737,9 @@ pub(crate) fn arr_prop_get_fast<const DUE: bool>(
         }
     };
     match got {
-        Got::Scalar(rt, rb) => window.write_scalar(dst, rt, rb),
-        Got::Heap(val) => window.write_heap(dst, val),
+        Got::Scalar(tag, bits) => window.write_scalar(dst, tag, bits),
+        Got::Heap(value) => window.write_heap(dst, value),
+        Got::Any(value) => window.write_value(dst, value),
         Got::Bail => false,
     }
 }
@@ -537,20 +758,8 @@ pub(crate) fn assign_prop_other_fast<const DUE: bool>(
     heap: &[Option<Value>],
     consts: &[Value],
 ) -> bool {
-    let value = match tag {
-        TAG_INT => Value::Int(bit as i64),
-        TAG_FLOAT => Value::Float(f64::from_bits(bit)),
-        TAG_NULL => Value::Null,
-        TAG_BOOL => Value::Bool(bit != 0),
-        TAG_CONST => match consts.get(bit as usize) {
-            Some(v) => v.clone(),
-            None => return false,
-        },
-        TAG_HEAP => match heap.get(bit as usize).and_then(Option::as_ref) {
-            Some(v) if !v.is_reference() => crate::fast::duplicate(v),
-            _ => return false,
-        },
-        _ => return false,
+    let Some(value) = value_of_register(tag, bit, heap, consts) else {
+        return false;
     };
     assign_value_fast::<DUE>(classes, object, cached, value)
 }
@@ -649,20 +858,8 @@ pub(crate) fn prop_arr_push_fast(
     {
         return false;
     }
-    let val = match t[src_reg] {
-        TAG_INT => Value::Int(v[src_reg] as i64),
-        TAG_FLOAT => Value::Float(f64::from_bits(v[src_reg])),
-        TAG_BOOL => Value::Bool(v[src_reg] != 0),
-        TAG_NULL => Value::Null,
-        TAG_CONST => match oop.consts.get(v[src_reg] as usize) {
-            Some(v) => v.clone(),
-            None => return false,
-        },
-        TAG_HEAP => match heap.get(v[src_reg] as usize).and_then(Option::as_ref) {
-            Some(v) if !v.is_reference() => crate::fast::duplicate(v),
-            _ => return false,
-        },
-        _ => return false,
+    let Some(val) = value_of_register(t[src_reg], v[src_reg], heap, oop.consts) else {
+        return false;
     };
     let slot = cached.slot as usize;
     object
