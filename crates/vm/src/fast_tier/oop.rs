@@ -5,7 +5,7 @@
 //! `exec::run_fast`'s hot dispatch loop so scalar/array kernels stay compact.
 
 use phera_value::Shared;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use phera_bytecode::{
@@ -20,6 +20,7 @@ use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCal
 use crate::calls::registers::Registers;
 use crate::calls::step_operands::{self, Operand};
 use crate::classes::class::ClassOrigin;
+use crate::classes::class_state::ClassStates;
 use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
@@ -27,8 +28,8 @@ use crate::fast_tier::stack::{
     Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags, WINDOW,
 };
 use crate::fast_tier::{
-    FastEntry, FastFunction, FastOp, MAX_ARGUMENTS, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP,
-    TAG_INT, TAG_NULL, TAG_UNINIT,
+    FastEntry, FastFunction, FastOp, MAX_ARGUMENTS, STATIC_READ, STATIC_WRITE, TAG_BOOL, TAG_CONST,
+    TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 use crate::function_facts::FunctionLeaf;
 use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
@@ -512,6 +513,75 @@ pub(crate) fn inc_dec_prop_past_site<const DUE: bool>(
         Some(result) => window.write_scalar(op.a as usize, TAG_INT, result as u64),
         None => false,
     }
+}
+
+/// `Op::StaticProp`: reads, writes or steps the static property of path
+/// `op.imm`, by the storage slot that the interpreter left in the path's site.
+/// Answers `false`, with nothing changed, for a site it left none in or whose
+/// property depends on the called class, for a property without a value yet,
+/// for a write that needs a conversion or has a reference to look after, and
+/// (with `DUE`) when the old value or register would run PHP code.
+#[inline(never)]
+pub(crate) fn static_prop_fast<const DUE: bool>(
+    statics: &ClassStates,
+    oop: &FrameOop<'_>,
+    window: &mut Window<'_, DUE>,
+    op: FastOp,
+) -> bool {
+    let Some(site) = oop.prop_sites.get(op.imm as usize).map(PropSiteCell::get) else {
+        return false;
+    };
+    if site.scope_flags != oop.scope_bits | PropSite::PROP_READABLE || !statics.serves(site) {
+        return false;
+    }
+    let slot = crate::classes::class_state::StaticSlot(u32::from(site.slot));
+    let Some(Ok(cell)) = statics.value(slot).map(RefCell::try_borrow) else {
+        return false;
+    };
+    let dst = op.a as usize;
+    if op.c == STATIC_READ {
+        let value = match cell.try_borrow().as_deref() {
+            Ok(Value::Reference(_)) | Err(_) => return false,
+            Ok(value) => crate::fast::duplicate(value),
+        };
+        return window.write_value(dst, value);
+    }
+    // Another holder of the cell can have a type of its own.
+    if Shared::strong_count(&cell) != 1 {
+        return false;
+    }
+    let Ok(mut current) = cell.try_borrow_mut() else {
+        return false;
+    };
+    if op.c == STATIC_WRITE {
+        let (tag, bits) = (window.t[op.b as usize], window.v[op.b as usize]);
+        let Some(value) = value_of_register(tag, bits, window.heap, oop.consts) else {
+            return false;
+        };
+        if current.is_reference()
+            || !site.type_mask.intersects(crate::types::own_type(&value))
+            || DUE && current.release_runs_code()
+        {
+            return false;
+        }
+        let old = std::mem::replace(&mut *current, value);
+        // Nothing holds the cell while the old value goes.
+        drop(current);
+        drop(old);
+        return true;
+    }
+    let (delta, post) = (if op.c & 3 < 2 { 1 } else { -1 }, op.c & 1 != 0);
+    if window.is_kept(dst) || !site.type_mask.intersects(TypeMask::INT) {
+        return false;
+    }
+    let Value::Int(old) = *current else {
+        return false;
+    };
+    let Some(new) = old.checked_add(delta) else {
+        return false;
+    };
+    *current = Value::Int(new);
+    window.write_scalar(dst, TAG_INT, if post { old } else { new } as u64)
 }
 
 /// The value that a register holds; `None` for one without a value or with a

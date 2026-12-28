@@ -18,8 +18,8 @@ use crate::code_table::CodeTable;
 use crate::fast_tier::oop::takes_value;
 use crate::fast_tier::stack::{Bits, Entered, FastFrame, FastStack, Tags, WINDOW};
 use crate::fast_tier::{
-    CALL_ASSIGNS, CALL_COPIES, FastFunction, FastOp, Op, StaticCall, TAG_CONST, TAG_HEAP,
-    TAG_UNINIT,
+    CALL_ASSIGNS, CALL_COPIES, FastFunction, FastOp, Op, STATIC_WRITE, StaticCall, TAG_CONST,
+    TAG_HEAP, TAG_UNINIT,
 };
 
 /// One bit per register that `ops` never write, empty or change in place, of
@@ -164,8 +164,11 @@ fn changed_by(op: FastOp, static_calls: &[StaticCall], argument_registers: &[u8]
         Op::CallMethod => bit(a),
         Op::CallStatic | Op::CallDynamic => bit(a) | taken_by(op.imm),
 
+        Op::StaticProp if c != STATIC_WRITE => bit(a),
+
         // A named variable keeps its value when a property gets it.
         Op::AssignProp
+        | Op::StaticProp
         | Op::PropArrPush
         | Op::Echo
         | Op::BeginNew
