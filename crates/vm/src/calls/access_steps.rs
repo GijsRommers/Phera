@@ -193,7 +193,21 @@ impl ClassStates {
     }
 }
 
-impl Machine<'_> {
+impl<'a> Machine<'a> {
+    /// What the steps need of the frame at `position`, whose function has
+    /// `facts`.
+    #[inline(always)]
+    pub(super) fn running(&mut self, position: &Position, facts: &'a FunctionFacts) -> Running<'a> {
+        Running {
+            code: self.code,
+            facts,
+            frame: position.frame,
+            sites: self.prop_sites_of(position.frame.function),
+            statics: self.class_states,
+            lazy: self.classes.has_lazy_objects,
+        }
+    }
+
     /// Runs `step` on the running frame. It says how it went and where the
     /// loop goes on; `None` when it declines.
     #[inline(always)]
@@ -202,15 +216,8 @@ impl Machine<'_> {
         position: Position,
         step: impl FnOnce(&Running<'_>, Tail<'_>, usize) -> (ScalarStep, usize),
     ) -> Option<Step> {
-        let function = position.frame.function;
-        let running = Running {
-            code: self.code,
-            facts: self.code.facts(function),
-            frame: position.frame,
-            sites: self.prop_sites_of(function),
-            statics: self.class_states,
-            lazy: self.classes.has_lazy_objects,
-        };
+        let facts = self.code.facts(position.frame.function);
+        let running = self.running(&position, facts);
         let slots = self.registers.frame_mut(position.frame.base());
         match step(&running, slots, position.ip) {
             (ScalarStep::Fallback, _) => None,
