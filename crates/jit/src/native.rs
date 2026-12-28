@@ -54,8 +54,18 @@ impl Native {
     }
 
     pub fn compile(plan: &Plan<'_>, window: &Window) -> Option<Self> {
-        let mut builder =
-            JITBuilder::with_flags(&[("opt_level", "speed")], default_libcall_names()).ok()?;
+        // Cranelift 0.139's x64 return_call epilogue requires frame
+        // pointers, even for a forwarder with no stack arguments.
+        let frames = if plan.layout.calls.is_empty() {
+            "false"
+        } else {
+            "true"
+        };
+        let mut builder = JITBuilder::with_flags(
+            &[("opt_level", "speed"), ("preserve_frame_pointers", frames)],
+            default_libcall_names(),
+        )
+        .ok()?;
         builder.symbol("phera_read_int", read_int as *const u8);
         let mut owner = Owner {
             module: Some(JITModule::new(builder)),
