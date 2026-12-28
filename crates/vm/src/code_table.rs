@@ -1843,6 +1843,19 @@ impl LoadParts {
             .iter_mut()
             .zip(std::iter::once(&unit.main).chain(&unit.functions))
         {
+            #[cfg(all(
+                feature = "runtime-jit",
+                target_pointer_width = "64",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            if facts.fast_candidate == crate::function_facts::FastCandidate::None
+                && body.handlers.is_empty()
+                && !body.is_generator
+                && !body.returns_reference
+                && phera_jit::straight_line(&facts.instructions)
+            {
+                facts.fast_candidate = crate::function_facts::FastCandidate::Native;
+            }
             facts.first_site = first_site;
             first_site += body.method_sites.len() as u32;
         }

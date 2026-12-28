@@ -1,0 +1,63 @@
+use super::super::Served;
+
+#[test]
+fn jit_worker_reuses_code_without_snapshot_state() {
+    let site = r#"<?php
+class Boxed {
+    public static int $calls = 0;
+    public int $n = 0;
+}
+class Guard {
+    public function __destruct() { echo "drop"; }
+}
+function score(int $seed, int $n) {
+    for ($i = 0; $i < $n; ++$i) {
+        $seed += $i % 7;
+    }
+    return $seed;
+}
+$box = new Boxed;
+$total = 0;
+$alias =& $total;
+$apply = function($n) use (&$alias, $box) { $alias += $n; $box->n++; };
+Phera\snapshot();
+$n = (int) $_GET['n'];
+$guard = new Guard;
+$apply($n);
+echo ++Boxed::$calls, '/', $box->n, '/', $total, '/', $_SERVER['CUSTOM'] ?? '-', '/';
+$_SERVER['CUSTOM'] = $n;
+try {
+    echo score($n, 4096), '/';
+    if ($n % 2) throw new Exception('odd');
+} catch (Exception $e) { echo $e->getMessage(); }
+unset($guard);
+"#;
+    let trace = tempfile::NamedTempFile::new().unwrap();
+    let served = Served::start_with_env(
+        "jit-snapshot",
+        1,
+        &[("public/index.php", site)],
+        "public/index.php",
+        &["-d", "opcache.validate_timestamps=0"],
+        trace.reopen().unwrap().into(),
+        &[("PHERA_JIT", "1"), ("PHERA_JIT_TRACE", "1")],
+    );
+    let sum: i32 = (0..4096).map(|i| i % 7).sum();
+    for i in 0..128 {
+        let n = (i * 17) % 37;
+        let odd = if n % 2 == 1 { "odd" } else { "" };
+        assert_eq!(
+            served.get(&format!("/?n={n}")),
+            (200, format!("1/1/{n}/-/{}/{odd}drop", n + sum))
+        );
+    }
+    #[cfg(all(
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        let log = std::fs::read_to_string(trace.path()).unwrap();
+        assert_eq!(log.matches("jit compile score ").count(), 1, "{log}");
+        assert!(log.matches("jit exit score ").count() >= 100, "{log}");
+    }
+}

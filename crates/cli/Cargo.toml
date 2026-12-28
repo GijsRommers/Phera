@@ -36,7 +36,7 @@ phera-native-gen.workspace = true
 phera-bytecode.workspace = true
 phera-analyzer.workspace = true
 phera-value.workspace = true
-phera-vm.workspace = true
+phera-vm = { workspace = true, features = ["runtime-jit"] }
 phera-runtime.workspace = true
 phera-server.workspace = true
 tokio.workspace = true

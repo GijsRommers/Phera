@@ -1,0 +1,487 @@
+//! One SSA pair per touched register. Hints pick a specialization, never
+//! establish correctness: each consumer guards the actual incoming tag.
+//! The shared exit block gets the SSA state *before* a failing instruction.
+
+use cranelift_codegen::ir::{
+    Block, FuncRef, Function, InstBuilder, MemFlagsData, Value,
+    condcodes::{FloatCC, IntCC},
+    types::{F64, I64},
+};
+use cranelift_codegen::isa::TargetFrontendConfig;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use phera_bytecode::{BinaryOp as Op, IncDec, Reg, Target};
+
+use super::{BOOL, FLOAT, I, INPUTS, INT, NULL, Plan, REGS, UNDEF, Window, indices};
+
+#[derive(Clone, Copy)]
+struct Pair<T> {
+    tag: T,
+    bits: T,
+}
+
+type Scalar = Pair<Value>;
+
+struct Lower<'a> {
+    b: FunctionBuilder<'a>,
+    vars: [Option<Pair<Variable>>; REGS],
+    hints: [u64; REGS + INPUTS],
+    budget: Variable,
+    exit: Block,
+    ip: usize,
+    helper: FuncRef,
+    slots: Value,
+}
+
+fn slot(i: usize) -> Pair<i32> {
+    assert!(i < REGS + INPUTS);
+    Pair {
+        bits: (std::mem::offset_of!(Window, bits) + 8 * i) as i32,
+        tag: (std::mem::offset_of!(Window, tags) + 8 * i) as i32,
+    }
+}
+
+impl Lower<'_> {
+    fn int(&mut self, n: i64) -> Value {
+        self.b.ins().iconst(I64, n)
+    }
+
+    fn load(&mut self, ptr: Value, i: usize) -> Scalar {
+        let at = slot(i);
+        Scalar {
+            tag: self.b.ins().load(I64, MemFlagsData::new(), ptr, at.tag),
+            bits: self.b.ins().load(I64, MemFlagsData::new(), ptr, at.bits),
+        }
+    }
+
+    fn get(&mut self, r: Reg) -> Scalar {
+        let vars = self.vars[r.index()].unwrap();
+        Scalar {
+            tag: self.b.use_var(vars.tag),
+            bits: self.b.use_var(vars.bits),
+        }
+    }
+
+    fn put(&mut self, r: Reg, v: Scalar, hint: u64) {
+        let vars = self.vars[r.index()].unwrap();
+        self.b.def_var(vars.tag, v.tag);
+        self.b.def_var(vars.bits, v.bits);
+        self.hints[r.index()] = hint;
+    }
+
+    fn set(&mut self, r: Reg, tag: u64, bits: Value) {
+        let tag_value = self.int(tag as i64);
+        self.put(
+            r,
+            Scalar {
+                tag: tag_value,
+                bits,
+            },
+            tag,
+        );
+    }
+
+    fn literal(&mut self, r: Reg, tag: u64, n: i64) {
+        let bits = self.int(n);
+        self.set(r, tag, bits);
+    }
+
+    fn leave(&mut self, ip: usize) {
+        let resume = self.int(ip as i64);
+        self.b.ins().jump(self.exit, &[resume.into()]);
+    }
+
+    fn guard(&mut self, ok: Value) {
+        let next = self.b.create_block();
+        let resume = self.int(self.ip as i64);
+        self.b
+            .ins()
+            .brif(ok, next, &[], self.exit, &[resume.into()]);
+        self.b.switch_to_block(next);
+    }
+
+    fn require(&mut self, r: Reg, expected: u64) -> Value {
+        let v = self.get(r);
+        let ok = self.b.ins().icmp_imm(IntCC::Equal, v.tag, expected as i64);
+        self.guard(ok);
+        v.bits
+    }
+
+    fn number(&mut self, r: Reg) -> (Value, u64) {
+        let tag = if self.hints[r.index()] == FLOAT {
+            FLOAT
+        } else {
+            INT
+        };
+        (self.require(r, tag), tag)
+    }
+
+    fn as_float(&mut self, (bits, tag): (Value, u64)) -> Value {
+        if tag == FLOAT {
+            self.b.ins().bitcast(F64, MemFlagsData::new(), bits)
+        } else {
+            self.b.ins().fcvt_from_sint(F64, bits)
+        }
+    }
+
+    fn binary(&mut self, op: Op, left: (Value, u64), right: (Value, u64)) -> Option<(Value, u64)> {
+        use Op::*;
+        let cmp = match op {
+            Equal | Identical => Some((IntCC::Equal, FloatCC::Equal)),
+            NotEqual | NotIdentical => Some((IntCC::NotEqual, FloatCC::NotEqual)),
+            Less => Some((IntCC::SignedLessThan, FloatCC::LessThan)),
+            LessEqual => Some((IntCC::SignedLessThanOrEqual, FloatCC::LessThanOrEqual)),
+            Greater => Some((IntCC::SignedGreaterThan, FloatCC::GreaterThan)),
+            GreaterEqual => Some((IntCC::SignedGreaterThanOrEqual, FloatCC::GreaterThanOrEqual)),
+            _ => None,
+        };
+        let (a, b) = (left.0, right.0);
+        if left.1 == INT && right.1 == INT {
+            if let Some((cc, _)) = cmp {
+                let v = self.b.ins().icmp(cc, a, b);
+                return Some((self.b.ins().uextend(I64, v), BOOL));
+            }
+            let v = match op {
+                BitwiseAnd => self.b.ins().band(a, b),
+                BitwiseOr => self.b.ins().bor(a, b),
+                BitwiseXor => self.b.ins().bxor(a, b),
+                Modulo => {
+                    let ok = self.b.ins().icmp_imm(IntCC::NotEqual, b, 0);
+                    self.guard(ok);
+                    // Avoid the hardware MIN / -1 trap on every backend.
+                    let ok = self.b.ins().icmp_imm(IntCC::NotEqual, b, -1);
+                    self.guard(ok);
+                    self.b.ins().srem(a, b)
+                }
+                Add | Subtract | Multiply => {
+                    let (v, overflow) = match op {
+                        Add => self.b.ins().sadd_overflow(a, b),
+                        Subtract => self.b.ins().ssub_overflow(a, b),
+                        _ => self.b.ins().smul_overflow(a, b),
+                    };
+                    let ok = self.b.ins().icmp_imm(IntCC::Equal, overflow, 0);
+                    self.guard(ok);
+                    v
+                }
+                _ => return None,
+            };
+            return Some((v, INT));
+        }
+        let (a, b) = (self.as_float(left), self.as_float(right));
+        if let Some((_, cc)) = cmp {
+            if left.1 != right.1 && matches!(op, Identical | NotIdentical) {
+                return Some((self.int(i64::from(op == NotIdentical)), BOOL));
+            }
+            let v = self.b.ins().fcmp(cc, a, b);
+            return Some((self.b.ins().uextend(I64, v), BOOL));
+        }
+        let result = match op {
+            Add => self.b.ins().fadd(a, b),
+            Subtract => self.b.ins().fsub(a, b),
+            Multiply => self.b.ins().fmul(a, b),
+            Divide => {
+                let zero = self.b.ins().f64const(0.0);
+                let ok = self.b.ins().fcmp(FloatCC::OrderedNotEqual, b, zero);
+                self.guard(ok);
+                self.b.ins().fdiv(a, b)
+            }
+            _ => return None,
+        };
+        Some((
+            self.b.ins().bitcast(I64, MemFlagsData::new(), result),
+            FLOAT,
+        ))
+    }
+
+    fn increment(&mut self, local: Reg, delta: i64) -> (Value, Value) {
+        let old = self.require(local, INT);
+        let step = self.int(delta);
+        let (new, overflow) = self.b.ins().sadd_overflow(old, step);
+        let ok = self.b.ins().icmp_imm(IntCC::Equal, overflow, 0);
+        self.guard(ok);
+        self.set(local, INT, new);
+        (old, new)
+    }
+
+    fn branch(
+        &mut self,
+        condition: Option<Value>,
+        target: Target,
+        start: usize,
+        blocks: &[Block],
+        next: Block,
+    ) {
+        if let Some(c) = condition {
+            let taken = self.b.create_block();
+            self.b.ins().brif(c, taken, &[], next, &[]);
+            self.b.switch_to_block(taken);
+        }
+        let to = target.index();
+        if to <= self.ip {
+            let remaining = self.b.use_var(self.budget);
+            let remaining = self.b.ins().iadd_imm(remaining, -1);
+            self.b.def_var(self.budget, remaining);
+            let resume = self.int(to as i64);
+            let more = self.b.create_block();
+            self.b
+                .ins()
+                .brif(remaining, more, &[], self.exit, &[resume.into()]);
+            self.b.switch_to_block(more);
+        }
+        if let Some(&block) = to.checked_sub(start).and_then(|i| blocks.get(i)) {
+            self.b.ins().jump(block, &[]);
+        } else {
+            self.leave(to);
+        }
+    }
+}
+
+pub(super) fn emit(
+    func: &mut Function,
+    config: TargetFrontendConfig,
+    plan: &Plan<'_>,
+    window: &Window,
+    helper: FuncRef,
+    calls: &[FuncRef],
+) -> Option<()> {
+    let mut context = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(func, &mut context);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let [ptr, limit, slots] = *b.block_params(entry).first_chunk::<3>()?;
+    let exit = b.create_block();
+    b.append_block_param(exit, I64);
+    let budget = b.declare_var(I64);
+    b.def_var(budget, limit);
+    let mut l = Lower {
+        b,
+        vars: [None; REGS],
+        hints: window.tags,
+        budget,
+        exit,
+        ip: plan.start,
+        helper,
+        slots,
+    };
+    for i in indices(plan.layout.reads | plan.layout.writes) {
+        l.vars[i] = Some(Pair {
+            tag: l.b.declare_var(I64),
+            bits: l.b.declare_var(I64),
+        });
+        let v = l.load(ptr, i);
+        l.put(Reg(i as u16), v, window.tags[i]);
+    }
+    let inputs: Vec<_> = (0..plan.layout.inputs.len())
+        .map(|i| l.load(ptr, REGS + i))
+        .collect();
+    let mut input = 0;
+    let mut call_index = 0;
+    let blocks: Vec<_> = (0..=plan.ops.len()).map(|_| l.b.create_block()).collect();
+    l.b.ins().jump(blocks[0], &[]);
+    for (offset, &op) in plan.ops.iter().enumerate() {
+        l.ip = plan.start + offset;
+        l.b.switch_to_block(blocks[offset]);
+        let next = blocks[offset + 1];
+        let mut branch = None;
+        match op {
+            I::Nop => {}
+            I::LoadInt { dst, value } => l.literal(dst, INT, value.into()),
+            I::LoadNull { dst } => l.literal(dst, NULL, 0),
+            I::LoadBool { dst, value } => l.literal(dst, BOOL, value.into()),
+            I::LoadConst { dst, .. }
+            | I::AssignConst { local: dst, .. }
+            | I::BuiltinUnary { dst, .. }
+            | I::FetchProp { dst, .. } => {
+                l.put(dst, inputs[input], window.tags[REGS + input]);
+                input += 1;
+            }
+            I::CallDirect {
+                args, dst, by_copy, ..
+            } => {
+                let depth = i64::from(plan.layout.calls[call_index].1.depth);
+                let remaining = l.b.use_var(l.budget);
+                let fits =
+                    l.b.ins()
+                        .icmp_imm(IntCC::UnsignedGreaterThan, remaining, depth);
+                l.guard(fits);
+                let arg = l.require(args, INT);
+                let call = l.b.ins().call(calls[call_index], &[arg]);
+                call_index += 1;
+                let [value, overflow] = *l.b.inst_results(call).first_chunk::<2>()?;
+                let ok = l.b.ins().icmp_imm(IntCC::Equal, overflow, 0);
+                l.guard(ok);
+                let remaining = l.b.ins().iadd_imm(remaining, -depth);
+                l.b.def_var(l.budget, remaining);
+                if !by_copy {
+                    l.literal(args, UNDEF, 0)
+                }
+                l.set(dst, INT, value);
+            }
+            I::FetchIndex {
+                dst, base, index, ..
+            } => {
+                let key = l.require(index, INT);
+                let reg = l.int(base.0.into());
+                let call = l.b.ins().call(l.helper, &[l.slots, reg, key]);
+                let value = l.b.inst_results(call)[0];
+                let ok = l.b.ins().icmp_imm(IntCC::NotEqual, value, i64::MIN);
+                l.guard(ok);
+                l.set(dst, INT, value);
+            }
+            I::Clear { reg } => l.literal(reg, UNDEF, 0),
+            I::ClearSet { registers } => {
+                for r in registers.iter() {
+                    l.literal(r, UNDEF, 0)
+                }
+            }
+            I::Move { dst, src }
+            | I::Assign { local: dst, src }
+            | I::AssignTake { local: dst, src } => {
+                let v = l.get(src);
+                let defined = l.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, v.tag, 0);
+                l.guard(defined);
+                let scalar =
+                    l.b.ins()
+                        .icmp_imm(IntCC::UnsignedLessThanOrEqual, v.tag, FLOAT as i64);
+                l.guard(scalar);
+                l.put(dst, v, l.hints[src.index()]);
+                if matches!(op, I::AssignTake { .. }) {
+                    l.literal(src, UNDEF, 0)
+                }
+            }
+            I::Binary { op, dst, lhs, .. } | I::BinaryInt { op, dst, lhs, .. } => {
+                let left = l.number(lhs);
+                let right = match plan.ops[offset] {
+                    I::BinaryInt { rhs, .. } => (l.int(rhs.into()), INT),
+                    I::Binary { rhs, .. } => l.number(rhs),
+                    _ => unreachable!(),
+                };
+                let (v, tag) = l.binary(op, left, right)?;
+                l.set(dst, tag, v);
+            }
+            I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
+                let (a, b) = (l.number(local), l.number(src));
+                let (v, tag) = l.binary(op, a, b)?;
+                l.set(local, tag, v);
+                if matches!(plan.ops[offset], I::AssignOpTake { .. }) {
+                    l.literal(src, UNDEF, 0)
+                }
+            }
+            I::IncDecLocal { dst, local, mode } => {
+                let inc = matches!(mode, IncDec::PreIncrement | IncDec::PostIncrement);
+                let (old, new) = l.increment(local, if inc { 1 } else { -1 });
+                let post = matches!(mode, IncDec::PostIncrement | IncDec::PostDecrement);
+                l.set(dst, INT, if post { old } else { new });
+            }
+            I::IncLocalJump {
+                local,
+                delta,
+                target,
+            } => {
+                l.increment(local, delta.into());
+                branch = Some((None, target));
+            }
+            I::Jump { target } => branch = Some((None, target)),
+            I::JumpIf { condition, target } | I::JumpIfNot { condition, target } => {
+                let v = l.get(condition);
+                let tag = l.b.ins().iadd_imm(v.tag, -1);
+                let ok = l.b.ins().icmp_imm(IntCC::UnsignedLessThan, tag, INT as i64);
+                l.guard(ok);
+                let cc = if matches!(op, I::JumpIf { .. }) {
+                    IntCC::NotEqual
+                } else {
+                    IntCC::Equal
+                };
+                branch = Some((Some(l.b.ins().icmp_imm(cc, v.bits, 0)), target));
+            }
+            I::JumpIfNull {
+                value,
+                target,
+                quiet,
+            }
+            | I::JumpIfNotNull {
+                value,
+                target,
+                quiet,
+            } => {
+                let tag = l.get(value).tag;
+                let ok =
+                    l.b.ins()
+                        .icmp_imm(IntCC::UnsignedLessThanOrEqual, tag, FLOAT as i64);
+                l.guard(ok);
+                if !quiet {
+                    let ok = l.b.ins().icmp_imm(IntCC::NotEqual, tag, 0);
+                    l.guard(ok)
+                }
+                let cc = if matches!(op, I::JumpIfNull { .. }) {
+                    IntCC::UnsignedLessThanOrEqual
+                } else {
+                    IntCC::UnsignedGreaterThan
+                };
+                branch = Some((Some(l.b.ins().icmp_imm(cc, tag, NULL as i64)), target));
+            }
+            I::BinaryBranch {
+                op: cmp,
+                lhs,
+                target,
+                ..
+            }
+            | I::BinaryBranchIf {
+                op: cmp,
+                lhs,
+                target,
+                ..
+            }
+            | I::BinaryIntBranch {
+                op: cmp,
+                lhs,
+                target,
+                ..
+            }
+            | I::BinaryIntBranchIf {
+                op: cmp,
+                lhs,
+                target,
+                ..
+            } => {
+                let left = l.number(lhs);
+                let right = match op {
+                    I::BinaryBranch { rhs, .. } | I::BinaryBranchIf { rhs, .. } => l.number(rhs),
+                    I::BinaryIntBranch { rhs, .. } | I::BinaryIntBranchIf { rhs, .. } => {
+                        (l.int(rhs.into()), INT)
+                    }
+                    _ => unreachable!(),
+                };
+                let (v, BOOL) = l.binary(cmp, left, right)? else {
+                    return None;
+                };
+                let when = matches!(op, I::BinaryBranchIf { .. } | I::BinaryIntBranchIf { .. });
+                let c = l.b.ins().icmp_imm(IntCC::Equal, v, i64::from(when));
+                branch = Some((Some(c), target));
+            }
+            _ => return None,
+        }
+        if let Some((c, target)) = branch {
+            l.branch(c, target, plan.start, &blocks, next);
+        } else {
+            l.b.ins().jump(next, &[]);
+        }
+    }
+    l.b.switch_to_block(blocks[plan.ops.len()]);
+    l.leave(plan.start + plan.ops.len());
+    l.b.switch_to_block(exit);
+    let ip = l.b.block_params(exit)[0];
+    for i in indices(plan.layout.writes) {
+        let v = l.get(Reg(i as u16));
+        let at = slot(i);
+        l.b.ins().store(MemFlagsData::new(), v.tag, ptr, at.tag);
+        l.b.ins().store(MemFlagsData::new(), v.bits, ptr, at.bits);
+    }
+    let remaining = l.b.use_var(budget);
+    let high = l.b.ins().ishl_imm(remaining, 32);
+    let result = l.b.ins().bor(high, ip);
+    l.b.ins().return_(&[result]);
+    l.b.seal_all_blocks();
+    l.b.finalize(config);
+    Some(())
+}

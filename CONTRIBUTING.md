@@ -1,7 +1,7 @@
 # Contributing to Phera
 
-Phera has two hard rules: no `unsafe` in workspace code, and PHP behavior is
-verified against real PHP 8.5. Preserve the oracle tests and their expectations.
+Use safe Rust throughout the workspace. Only the [runtime JIT boundary](crates/jit/README.md)
+may use documented `unsafe` blocks. Verify PHP behavior against real PHP 8.5. Preserve the oracle tests and their expectations.
 
 Install Rust with rustup; `rust-toolchain.toml` selects **1.99.1**, including
 rustfmt and Clippy. This matches development and supports edition 2024 and
@@ -20,7 +20,7 @@ make ci
 All test suites resolve PHP through the same helper: `PHERA_PHP`, then
 `/opt/homebrew/bin/php`, then `php` on `PATH`. For `make ci` the preflight command
 uses `PHERA_PHP` or `php` on `PATH`; set `PHERA_PHP` explicitly for exact parity.
-`make ci` checks formatting, Clippy, the no-unsafe guard, and prerequisites, then
+`make ci` checks formatting, Clippy, the Rust safety guard, and prerequisites, then
 runs `cargo test --workspace --no-fail-fast` without setting `PHERA_BIN`. Native PDO
 tests against both databases remain in this gate. CI uses a PHP wrapper that loads
 only the required shared modules even with `-n`; preflight also runs with `-n`.

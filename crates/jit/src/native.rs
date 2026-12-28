@@ -1,0 +1,136 @@
+//! The only module that can invoke or release machine code. A module owns
+//! exactly one entry and is never shared, mutated after publication, or
+//! handed to PHP. Even failed definitions and failed finalization run Drop.
+#![allow(unsafe_code)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use cranelift_codegen::ir::{AbiParam, types::I64};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
+use phera_value::Value;
+
+use super::{Plan, Window, lower};
+mod leaf;
+
+static MODULES: AtomicUsize = AtomicUsize::new(0);
+static BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Exact live module count and emitted code bytes, excluding page rounding.
+pub fn live_code() -> (usize, usize) {
+    (
+        MODULES.load(Ordering::Relaxed),
+        BYTES.load(Ordering::Relaxed),
+    )
+}
+
+struct Owner {
+    module: Option<JITModule>,
+    bytes: usize,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if let Some(module) = self.module.take() {
+            // invoke borrows this owner for the entire synchronous call. No
+            // pointer is cached, published, or returned, and the sole helper
+            // has returned before this exclusive drop can begin.
+            // SAFETY: No executable address escapes or can be in use at exclusive owner destruction.
+            unsafe { module.free_memory() };
+            BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
+            MODULES.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(super) struct Native {
+    owner: Owner,
+    entry: FuncId,
+}
+
+impl Native {
+    pub fn bytes(&self) -> usize {
+        self.owner.bytes
+    }
+
+    pub fn compile(plan: &Plan<'_>, window: &Window) -> Option<Self> {
+        let mut builder =
+            JITBuilder::with_flags(&[("opt_level", "speed")], default_libcall_names()).ok()?;
+        builder.symbol("phera_read_int", read_int as *const u8);
+        let mut owner = Owner {
+            module: Some(JITModule::new(builder)),
+            bytes: 0,
+        };
+        MODULES.fetch_add(1, Ordering::Relaxed);
+        let module = owner.module.as_mut()?;
+        let mut sig = module.make_signature();
+        sig.params.extend([AbiParam::new(I64); 3]);
+        sig.returns.push(AbiParam::new(I64));
+        let entry = module.declare_anonymous_function(&sig).ok()?;
+        let mut ctx = module.make_context();
+        ctx.func.signature = sig.clone();
+        let helper = module
+            .declare_function("phera_read_int", Linkage::Import, &sig)
+            .ok()?;
+        let helper = module.declare_func_in_func(helper, &mut ctx.func);
+        let mut calls = Vec::with_capacity(plan.layout.calls.len());
+        let mut bytes = 0;
+        for &(_, target) in &plan.layout.calls {
+            let id = leaf::define(module, target, &mut bytes)?;
+            calls.push(module.declare_func_in_func(id, &mut ctx.func));
+        }
+        lower::emit(
+            &mut ctx.func,
+            module.target_config(),
+            plan,
+            window,
+            helper,
+            &calls,
+        )?;
+        module.define_function(entry, &mut ctx).ok()?;
+        owner.bytes = bytes + ctx.compiled_code()?.code_buffer().len();
+        BYTES.fetch_add(owner.bytes, Ordering::Relaxed);
+        module.finalize_definitions().ok()?;
+        Some(Self { owner, entry })
+    }
+
+    pub fn invoke(&self, window: &mut Window, budget: u64, slots: &[Option<Value>]) -> u64 {
+        type Entry = extern "C" fn(*mut Window, u64, *const &[Option<Value>]) -> u64;
+        let address = self
+            .owner
+            .module
+            .as_ref()
+            .unwrap()
+            .get_finalized_function(self.entry);
+        // The module produces a host-aligned entry with the target C ABI,
+        // three 64-bit arguments and one 64-bit result. Window consists only
+        // of initialized u64s. All offsets are bounded by lower::slot and
+        // the input table limit. The only other pointer is a disjoint shared
+        // borrow used synchronously by read_int, which contains all panics.
+        // SAFETY: Finalized private entry has exactly Entry's ABI and stays mapped throughout this borrow.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
+        entry(window, budget, &slots)
+    }
+}
+
+// A missing key, reference, other type or actual MIN takes the same side
+// exit. The VM runs the original read, including any diagnostics.
+extern "C" fn read_int(slots: *const &[Option<Value>], base: u64, key: i64) -> i64 {
+    std::panic::catch_unwind(|| {
+        // Only lower::emit calls this symbol, with the third argument of
+        // Entry unchanged. It points at invoke's aligned local shared slice,
+        // which outlives this call and does not overlap the mutable Window.
+        // SAFETY: Synchronous, immutable borrow of the exact slice supplied by invoke, never retained.
+        let slots = unsafe { *slots };
+        let Value::Array(array) = slots.get(base as usize)?.as_ref()? else {
+            return None;
+        };
+        let Value::Int(value) = array.get_int(key)? else {
+            return None;
+        };
+        Some(*value)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(i64::MIN)
+}

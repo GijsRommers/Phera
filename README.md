@@ -646,7 +646,7 @@ differ from PHP.
 - 🐘 **Framework-driven scope.** Symfony, Laravel and WordPress set the bar for what has to work. If nothing modern uses it, it probably isn't in.
 - 🚀 **High concurrency.** Serve many requests in parallel from a single process.
 - 🧱 **Clean layering.** Each stage of the pipeline is its own crate with strict, one-way dependencies.
-- 🦀 **Safe Rust.** No `unsafe` in Phera's own code, and no C libraries for parsing what comes from the network.
+- 🦀 **Rust safety.** Phera confines `unsafe` to the [runtime JIT boundary](crates/jit/README.md) and uses no C libraries to parse network input.
 - 🌐 **Batteries included.** `phera serve` is the web server; no PHP-FPM and no separate server in front.
 
 ### What's left out on purpose

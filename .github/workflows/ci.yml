@@ -312,11 +312,12 @@ jobs:
           PHERA_BIN: ${{ github.workspace }}/target/release/phera
 
   safe-rust:
-    name: No unsafe Rust (including cfg-disabled code)
+    name: Audit JIT boundary and forbid unsafe Rust elsewhere
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Scan tokens as a second guard beyond workspace unsafe_code = "forbid".
+      - run: python3 .github/scripts/test-check-unsafe.py
       - run: python3 .github/scripts/check-unsafe.py
 
   advisories:

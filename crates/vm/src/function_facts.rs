@@ -56,6 +56,13 @@ pub(crate) enum FastCandidate {
     /// Every instruction is natively handled by Tier 2 (zero `Op::Deopt`).
     /// Safe to enter on any call entry or return.
     All = 4,
+    /// A straight-line scalar function entered only at IP zero by the JIT.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    Native = 5,
 }
 
 /// Where Tier 2 may take over a function that [`FastCandidate`] lets it run.

@@ -8,13 +8,17 @@ import sys
 RAW_STRING = re.compile(r'(?:br|cr|r)(#*)"')
 CHARACTER = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'")
 IDENTIFIER = re.compile(r'\w+')
+ALLOWLIST = (pathlib.Path('crates/jit'),)
+SAFETY = re.compile(r'// SAFETY:[ \t]*\S')
 
 
-def unsafe_offsets(source):
+def unsafe_offsets(source, proofs):
     offset = 0
     while offset < len(source):
         if source.startswith('//', offset):
             end = source.find('\n', offset)
+            if SAFETY.match(source, offset) and not source[source.rfind('\n', 0, offset)+1:offset].strip():
+                proofs.add(end + 1)
             offset = len(source) if end == -1 else end
         elif source.startswith('/*', offset):
             depth = 1
@@ -55,13 +59,26 @@ def unsafe_offsets(source):
             offset += 1
 
 
+def violations(path, source):
+    proofs = set()
+    allowed = any(root in path.parents for root in ALLOWLIST)
+    for offset in unsafe_offsets(source, proofs):
+        line = source.count('\n', 0, offset) + 1
+        start = source.rfind('\n', 0, offset) + 1
+        if not allowed:
+            yield f'{path}:{line}: unsafe Rust is forbidden outside crates/jit'
+        elif not re.match(r'unsafe\s*\{', source[offset:]):
+            yield f'{path}:{line}: only isolated unsafe blocks are allowed'
+        elif start not in proofs:
+            yield f'{path}:{line}: missing immediately preceding // SAFETY: proof'
+        proofs.discard(start)
+
+
 def main():
     failed = False
     for path in sorted(pathlib.Path('crates').rglob('*.rs')):
-        source = path.read_text()
-        for offset in unsafe_offsets(source):
-            line = source.count('\n', 0, offset) + 1
-            print(f'{path}:{line}: unsafe Rust is forbidden in Phera', file=sys.stderr)
+        for error in violations(path, path.read_text()):
+            print(error, file=sys.stderr)
             failed = True
     return int(failed)
 

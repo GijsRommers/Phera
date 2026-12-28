@@ -2,7 +2,7 @@
 
 ## Non-Negotiable Rules
 
-1. **Keep the entire workspace in safe Rust.** Use `#![forbid(unsafe_code)]`. Never introduce `unsafe`, even behind `#[cfg(...)]`. Run `python3 .github/scripts/check-unsafe.py`, `cargo fmt --check` and `cargo clippy -- -D warnings`.
+1. **Keep Rust safe outside the audited JIT boundary.** Every crate except `crates/jit/` must use `#![forbid(unsafe_code)]` and contain no `unsafe` tokens, even behind `#[cfg(...)]`. Only `crates/jit/` may use isolated blocks for finalized native calls, executable memory release or proven runtime helper pointer access. Document each block immediately above it with `// SAFETY:` and the invariants that make it sound. Run `python3 .github/scripts/check-unsafe.py`, `cargo fmt --check` and `cargo clippy -- -D warnings`.
 2. **Match PHP 8.5's observable behavior.** Use real PHP 8.5 (`PHERA_PHP`) as the oracle. Preserve the oracle tests and `.phpt` coverage. Phera can use a different implementation, representation or execution order wherever PHP code cannot tell the difference. Check output, warnings, exceptions, backtraces, reference identity, copy-on-write, callback reentry and destructor order. A fallback must resume at the correct instruction without repeating effects.
 3. **Prevent regressions across workloads.** Only implement general optimizations. Never special-case benchmark applications, inputs or routes. Measure CLI workloads, `Zend/bench.php` and HTTP routes including `/plaintext`, `/json`, `/db` and `/fortunes`. Use `perf stat` where relevant. Keep cold branches and unnecessary code out of the Tier-1 loops in `Machine::run` and `fast_calls.rs`.
 
