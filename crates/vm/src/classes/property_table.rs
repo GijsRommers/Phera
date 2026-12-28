@@ -231,6 +231,10 @@ pub(crate) struct PropertyTable {
 impl PropertyTable {
     pub(crate) fn build(class: &Class) -> Self {
         let facts = class.property_facts();
+        let native_names = class
+            .hooks
+            .as_ref()
+            .and_then(|hooks| hooks.native_property_names);
         let mut table_flags = 0u16;
         if class.property_access.is_some() || phera_value::ClassHandle::has_native_properties(class)
         {
@@ -272,8 +276,9 @@ impl PropertyTable {
             || class.defaults.is_empty()
             || class.defaults.len() > u16::MAX as usize
             // A native enumeration view does not intercept writes to
-            // declared PHP slots. Native access handlers still do.
-            || class.property_access.is_some()
+            // declared PHP slots. Native access handlers still do, unless
+            // they say which names they handle.
+            || (class.property_access.is_some() && native_names.is_none())
         {
             return Self {
                 slots: Box::new([]),
@@ -295,6 +300,10 @@ impl PropertyTable {
 
         for (slot_index, (prop, key)) in class.defaults.iter().zip(keys.iter().copied()).enumerate()
         {
+            // Left out, so that only the general path finds it.
+            if native_names.is_some_and(|names| names.contains(&prop.name.as_str())) {
+                continue;
+            }
             let owner = resolve_owner(class, &prop.declaring);
             let mut flags = match prop.visibility {
                 Visibility::Public => VIS_PUBLIC,
@@ -579,9 +588,10 @@ impl PropertyTable {
     /// Resolve a declared property by interned [`PropKey`] and caller scope.
     /// Handles lexical private shadowing identically to PHP.
     ///
-    /// A class whose built-in code answers for its properties has no entries
-    /// (see [`Self::build`]). One that only adds to what a listing of the
-    /// object shows does (`$parameter->name` of a `ReflectionParameter`).
+    /// A class whose built-in code answers for its properties has no entries,
+    /// or none for the names that code handles (see [`Self::build`]). One
+    /// whose code only adds to what a listing of the object shows does
+    /// (`$parameter->name` of a `ReflectionParameter`).
     #[inline]
     pub(crate) fn resolve(&self, key: PropKey, scope: Option<ClassIndex>) -> Option<PackedProp> {
         let entry = self.find_primary(key.0)?;

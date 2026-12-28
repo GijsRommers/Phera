@@ -46,6 +46,8 @@ pub(super) const INTERVAL: ClassHooks = ClassHooks {
     compare: Some(compare_intervals),
     properties: Some(interval_view),
     property_access: Some(&interval_properties::ACCESS),
+    native_property_names: Some(&interval_properties::NAMES),
+    read_native_property: Some(interval_properties::read_field),
     ..ClassHooks::EMPTY
 };
 

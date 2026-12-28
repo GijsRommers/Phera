@@ -820,9 +820,34 @@ impl Machine<'_> {
                 if self.store_slot::<GUARDED>(destination, read, site, mode) {
                     return Step::Done(position.ip);
                 }
+            } else if mode == FetchMode::Read
+                && let Some(value) = self.read_native_field(function, path, object)
+            {
+                let slots = &mut self.registers.tail_mut(destination);
+                if store::<GUARDED, _>(slots, Reg(0), value) != ScalarStep::Fallback {
+                    return Step::Done(position.ip);
+                }
             }
         }
         self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode)
+    }
+
+    /// `$this->y` of a `DateInterval`: a property that the object's built-in
+    /// code keeps, and can read without anything but the object.
+    #[inline]
+    fn read_native_field(
+        &self,
+        function: FunctionIndex,
+        path: PathId,
+        object: &Object,
+    ) -> Option<Value> {
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let read = class.hooks.as_ref()?.read_native_property?;
+        let body = self.code.function(function).paths.get(path.index())?;
+        let [PathStep::Property(name)] = body.steps.as_slice() else {
+            return None;
+        };
+        read(object, self.code.unit(function).names.get(name.index())?)
     }
 
     /// Fast out-of-line `AssignProp` using `Machine`'s cached flat `prop_sites`
