@@ -90,9 +90,10 @@ const PREFLIGHT_BYTES: usize = 512;
 #[inline]
 fn reserve_slots<T>(count: usize) -> Option<Vec<T>> {
     let bytes = count.saturating_mul(std::mem::size_of::<T>());
-    if bytes >= PREFLIGHT_BYTES {
-        crate::memory::growth_capacity(0, 0, bytes, bytes)?;
+    if bytes < PREFLIGHT_BYTES {
+        return Some(Vec::with_capacity(count));
     }
+    crate::memory::growth_capacity(0, 0, bytes, bytes)?;
     let mut slots = Vec::new();
     slots.try_reserve_exact(count).ok()?;
     Some(slots)
@@ -274,7 +275,7 @@ impl PhpArray {
         Self::with_capacity_for(capacity, is_string_key)
     }
 
-    fn with_capacity_for(capacity: usize, is_string_key: bool) -> Self {
+    pub fn with_capacity_for(capacity: usize, is_string_key: bool) -> Self {
         if is_string_key {
             Self::with_map_capacity(capacity)
         } else {

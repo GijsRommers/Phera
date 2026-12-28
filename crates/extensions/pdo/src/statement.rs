@@ -1,6 +1,7 @@
 //! Prepared statements retain their PDO connection: `$stmt = $pdo->prepare('SELECT :id')`.
 
 use phera_extension_api::Flag;
+use phera_extension_api::value::to_bool;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,14 +12,17 @@ use phera_extension_api::{
 
 use crate::column_keys::ColumnKeys;
 use crate::connection::{Session, session};
-use crate::constants::PARAM_STR;
+use crate::constants::{
+    FETCH_ASSOC, FETCH_BOTH, FETCH_KEY_PAIR, FETCH_NAMED, FETCH_NUM, FETCH_OBJ, PARAM_STR,
+};
 use crate::drivers::{Prepared, RowBuffer, Rows};
 use crate::dsn::DriverName;
-use crate::errors::{DbError, ErrorState, unsupported};
+use crate::errors::{DbError, ErrorMode, ErrorState, PdoError, unsupported};
 use crate::fetch::FetchMode;
+use crate::native_parameters::{has_name, has_position};
 use crate::parameters::{self, Binding, Bindings, Key, ParameterType};
 use crate::placeholders::Sql;
-use crate::statement_execute::{execute_named, fail};
+use crate::statement_execute::{execute_named, fail, keep_error};
 
 /// `This command is not supported in the prepared statement protocol yet`.
 const NOT_IN_PREPARED: i64 = 1295;
@@ -225,6 +229,7 @@ async fn create(
         crate::fetch_options::Configuration {
             mode: attributes.fetch,
             column: 0,
+            has_column: true,
             flags: attributes.fetch_flags,
         }
     };
@@ -387,6 +392,7 @@ fn create_now(
         crate::fetch_options::Configuration {
             mode: attributes.fetch,
             column: 0,
+            has_column: true,
             flags: attributes.fetch_flags,
         }
     };
@@ -481,32 +487,126 @@ fn insert(
     method: &str,
 ) -> NativeResult {
     let state = state(this)?;
-    let invalid = {
-        let statement = state.borrow();
-        if matches!(
-            statement.prepared,
-            Prepared::PostgresDeferred { .. } | Prepared::Postgres { .. }
-        ) {
-            let valid = crate::native_parameters::valid_key(&statement.sql, &key)
-                || (statement.sql.parameters.is_empty() && key.index().is_some());
-            if valid {
-                None
-            } else {
-                let detail = match args::value(arguments, 0) {
-                    Value::InternedStr(_) | Value::String(_) => format!(":{key}"),
-                    _ => "parameter was not defined".into(),
-                };
-                Some(DbError::parameter(&detail))
-            }
-        } else {
-            None
-        }
-    };
-    if let Some(error) = invalid {
-        return fail(&state, context, error, method);
+    let name = args::value(arguments, 0).as_str_bytes().is_some();
+    if !takes_key(&state.borrow(), &key, name) {
+        return refuse_key(&state, context, &key, name, method);
     }
-    state.borrow_mut().bindings.insert(key, binding);
+    add(&mut state.borrow_mut(), key, binding);
     Ok(Value::Bool(true))
+}
+
+#[cold]
+fn refuse_key(
+    state: &RefCell<Statement>,
+    context: &mut dyn Context,
+    key: &Key,
+    name: bool,
+    method: &str,
+) -> NativeResult {
+    let connection = state.borrow().connection.clone();
+    let mysql = connection.name == DriverName::Mysql;
+    let has_names = state.borrow().sql.has_names();
+    let error = DbError::parameter(&if mysql && !has_names {
+        String::new()
+    } else if !mysql && name {
+        format!(":{key}")
+    } else {
+        "parameter was not defined".into()
+    });
+    if connection.name == DriverName::Postgres {
+        // For its driver this is an error of the connection.
+        *connection.last_error.borrow_mut() = Some(error.clone());
+    }
+    let mode = connection.attributes.borrow().errors;
+    if mysql && has_names && matches!(mode, ErrorMode::Silent) {
+        // PDO itself looks for the name, and warns in the silent mode as well.
+        return keep_error(state, error).report(context, ErrorMode::Warning, method);
+    }
+    fail(state, context, error, method)
+}
+
+fn add(statement: &mut Statement, key: Key, mut binding: Binding) {
+    if statement.connection.name == DriverName::Postgres
+        && matches!(statement.prepared, Prepared::Emulated)
+        && binding.kind == ParameterType::Bool
+    {
+        // The SQL text gets what the value is now, also of a variable.
+        let value = to_bool(&binding.value.deref());
+        binding = Binding {
+            value: Value::from(if value { "t" } else { "f" }),
+            kind: ParameterType::String,
+        };
+    }
+    statement.bindings.insert(key, binding);
+}
+
+/// Statements that a server prepared refuse a parameter that they do not have
+/// here, the others in `execute()`. For them the name `'1'` is no position.
+fn takes_key(statement: &Statement, key: &Key, name: bool) -> bool {
+    let sql = &statement.sql;
+    match statement.prepared {
+        Prepared::PostgresDeferred { .. }
+        | Prepared::Postgres { .. }
+        | Prepared::PostgresUnnamed => {
+            has_name(sql, key) || !name && (sql.parameters.is_empty() || has_position(sql, key))
+        }
+        Prepared::Mysql(_) => has_name(sql, key) || !name && has_position(sql, key),
+        _ => true,
+    }
+}
+
+/// `bindValue(1, $id, PDO::PARAM_INT)` in the interpreter loop. `None`, with
+/// nothing changed, for what can warn, fail or run PHP code.
+pub fn bind_value_directly(this: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    let (key, value, kind) = match arguments {
+        [Some(key), Some(value)] => (key, value, PARAM_STR),
+        [Some(key), Some(value), Some(Value::Int(kind))] => (key, value, *kind),
+        _ => return None,
+    };
+    let name = key.as_str_bytes().is_some();
+    let key = parameters::key(key, Some(BIND_VALUE)).ok()?;
+    let mut binding = Binding {
+        kind: ParameterType::parse(kind).ok()?,
+        value: value.clone(),
+    };
+    if !binding.register_silently() {
+        return None;
+    }
+    let native = this.native.try_borrow().ok()?;
+    let mut statement = native
+        .as_ref()?
+        .downcast_ref::<Rc<RefCell<Statement>>>()?
+        .try_borrow_mut()
+        .ok()?;
+    if !takes_key(&statement, &key, name) {
+        return None;
+    }
+    add(&mut statement, key, binding);
+    Some(Value::Bool(true))
+}
+
+/// `setFetchMode(PDO::FETCH_OBJ)` in the interpreter loop, for the modes that
+/// have no other arguments.
+pub fn set_mode_directly(this: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    let [Some(Value::Int(number))] = arguments else {
+        return None;
+    };
+    if !matches!(
+        *number,
+        FETCH_ASSOC | FETCH_NUM | FETCH_BOTH | FETCH_OBJ | FETCH_NAMED | FETCH_KEY_PAIR
+    ) {
+        return None;
+    }
+    let native = this.native.try_borrow().ok()?;
+    let mut statement = native
+        .as_ref()?
+        .downcast_ref::<Rc<RefCell<Statement>>>()?
+        .try_borrow_mut()
+        .ok()?;
+    statement.fetch = FetchMode::parse(*number, statement.fetch).ok()?;
+    statement.column = 0;
+    statement.fetch_flags = 0;
+    Some(Value::Bool(true))
 }
 
 pub fn row_count(_: &mut dyn Context, this: Option<&Rc<Object>>, _: &[Value]) -> NativeResult {

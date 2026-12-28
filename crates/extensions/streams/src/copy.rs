@@ -165,7 +165,10 @@ fn rename(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, N
             Err(error) => Err(error),
         };
         match result {
-            Ok(()) => Ok(Value::Bool(true)),
+            Ok(()) => {
+                crate::user_stat::invalidate_paths(context);
+                Ok(Value::Bool(true))
+            }
             Err(error) => warn_false(
                 context,
                 format!(

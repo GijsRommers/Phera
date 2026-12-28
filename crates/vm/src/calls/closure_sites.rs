@@ -18,7 +18,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{Function, MethodSite, Reg};
+use phera_bytecode::{MethodSite, Reg, SiteArgument};
 use phera_value::{Object, PhpArray, Value};
 
 use crate::calls::closure_calls::{MethodCall, method_context};
@@ -73,7 +73,7 @@ impl Machine<'_> {
     pub(super) fn call_closure_site(
         &mut self,
         position: Position,
-        (body, site): (&Function, &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         (receiver, method): (usize, ClosureSite),
         destination: Reg,
     ) -> Step {
@@ -83,11 +83,13 @@ impl Machine<'_> {
         let closure = closure.clone();
         let made = match method {
             ClosureSite::Invoke => {
-                self.invoke_closure(position, (body, site), &closure, destination)
+                self.invoke_closure(position, (site_arguments, site), &closure, destination)
             }
-            ClosureSite::BindTo => self.bind_closure(position, (body, site), &closure, destination),
+            ClosureSite::BindTo => {
+                self.bind_closure(position, (site_arguments, site), &closure, destination)
+            }
             ClosureSite::Call => {
-                self.call_bound_closure(position, (body, site), &closure, destination)
+                self.call_bound_closure(position, (site_arguments, site), &closure, destination)
             }
         };
         let Some(step) = made else {
@@ -104,13 +106,13 @@ impl Machine<'_> {
     fn bind_closure(
         &mut self,
         position: Position,
-        (body, site): (&Function, &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         closure: &Rc<Object>,
         destination: Reg,
     ) -> Option<Step> {
         let base = position.frame.base();
         let value = |index: usize| {
-            let argument = body.site_arguments.get(site.argument_range())?.get(index)?;
+            let argument = site_arguments.get(site.argument_range())?.get(index)?;
             self.registers.value_at(base + argument.register().index())
         };
         let this = value(0)?.try_deref().ok()?;
@@ -133,7 +135,7 @@ impl Machine<'_> {
     fn invoke_closure(
         &mut self,
         position: Position,
-        site: (&Function, &MethodSite),
+        site: (&[SiteArgument], &MethodSite),
         closure: &Rc<Object>,
         destination: Reg,
     ) -> Option<Step> {
@@ -185,16 +187,12 @@ impl Machine<'_> {
     fn call_bound_closure(
         &mut self,
         position: Position,
-        site: (&Function, &MethodSite),
+        site: (&[SiteArgument], &MethodSite),
         closure: &Rc<Object>,
         destination: Reg,
     ) -> Option<Step> {
         let base = position.frame.base();
-        let first = site
-            .0
-            .site_arguments
-            .get(site.1.argument_range())?
-            .first()?;
+        let first = site.0.get(site.1.argument_range())?.first()?;
         let object = match &*self
             .registers
             .value_at(base + first.register().index())?
@@ -244,11 +242,11 @@ impl Machine<'_> {
     fn enter_invoked(
         &mut self,
         position: Position,
-        (body, site): (&Function, &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         (entry, called): (Entry<'_>, &Rc<Object>),
         destination: Reg,
     ) -> Option<Step> {
-        let all = body.site_arguments.get(site.argument_range())?;
+        let all = site_arguments.get(site.argument_range())?;
         let arguments = &all[usize::from(entry.bound)..];
         let count = arguments.len();
         let function = entry.function;

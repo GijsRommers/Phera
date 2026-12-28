@@ -7,12 +7,12 @@ use std::rc::Rc;
 use phera_bytecode::Instruction as I;
 use phera_extension_api::MethodEntry;
 use phera_extension_api::reflection::{ClassInfo, ReflectorKind};
-use phera_value::{Object, Value};
+use phera_value::{Object, PhpArray, Value};
 
 use super::ReflectionCache;
 use super::construction::{Inputs, construct_plain};
 use crate::calls::{execution_loop::Position, registers::Registers};
-use crate::classes::{ClassTable, MethodContext};
+use crate::classes::{ClassIndex, ClassTable, MethodContext};
 use crate::code_table::CodeTable;
 use crate::fast::holds_plain;
 
@@ -27,6 +27,44 @@ pub(super) fn bound_reflector<T: 'static>(
     let object = classes.allocate_reflector(kind, names)?;
     *object.native.borrow_mut() = Some(Box::new(state));
     Some(Value::Object(object))
+}
+
+/// `getMethods()` of a class whose methods were all reflected before: the
+/// list is made from the class's column of them.
+pub(crate) fn method_list(
+    cache: &ReflectionCache,
+    classes: &mut ClassTable,
+    class: ClassIndex,
+    filter: Option<i64>,
+) -> Option<Value> {
+    let (members, functions) = cache.method_functions(class)?;
+    let wanted = |modifiers: i64| filter.is_none_or(|filter| modifiers & filter != 0);
+    // Whether every one is there comes first: a list that is given up
+    // halfway would have used object ids.
+    let mut count = 0;
+    for (index, member) in members.iter().enumerate() {
+        if wanted(member.modifiers) {
+            functions.get(index)?.as_ref()?.member.as_ref()?;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Some(Value::empty_array());
+    }
+    let mut list = Vec::with_capacity(count);
+    for (member, function) in members.iter().zip(functions) {
+        if wanted(member.modifiers)
+            && let Some(function) = function
+        {
+            list.push(Some(bound_reflector(
+                classes,
+                ReflectorKind::Method,
+                function.names(),
+                function.clone(),
+            )?));
+        }
+    }
+    Some(PhpArray::from_list_slots(list).into())
 }
 
 /// Read simple positional operands without preparing a native constructor.

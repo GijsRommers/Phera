@@ -15,11 +15,12 @@
 //! first register holds `$this`. Everything else answers [`Step::Slow`]
 //! without having changed anything, and `Vm::execute` applies every rule.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use phera_bytecode::{
-    ClassBinding, Instruction, MethodSite, MethodSiteId, NameId, Reg, Step as PathStep, SymbolId,
-    TypeMask, Visibility,
+    ClassBinding, Instruction, MethodSite, MethodSiteId, NameId, Reg, SiteArgument,
+    Step as PathStep, SymbolId, TypeMask, Visibility,
 };
 use phera_value::{KeyRef, Object, SlotRead, Value};
 
@@ -35,6 +36,7 @@ use crate::code_table::{FunctionIndex, FunctionShape, NameKey};
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
 use crate::unit_caches::{
     LeafLiteral, PropSite, SiteOutcome, SiteRecord, StaticCallCache, StaticCallMode, StaticSite,
+    UnitCache,
 };
 
 impl Machine<'_> {
@@ -367,371 +369,593 @@ impl Machine<'_> {
         }
     }
 
-    /// `CallMethod`: what method site `site` found for the receiver's class
-    /// the last time (its record) or else finds now. Kept out of `Machine::run`
-    /// so `Machine::run` stays register-lean while `call_method` uses its own
-    /// registers with `Machine`'s 1-entry inline method-site cache and
-    /// `SiteOutcome::EnterPlain` (with inline `param0_mask` for 1-arg typed
-    /// and untyped methods).
-    #[inline(never)]
+    /// `CallMethod`: goes where the record of site `site_id` says for the
+    /// class of the receiver, or finds that out. `facts`, those of the
+    /// running function, lead straight to the site and its record.
+    #[inline(always)]
     pub(crate) fn call_method<const GUARDED: bool>(
         &mut self,
         position: &Position,
+        facts: &FunctionFacts,
         site_id: MethodSiteId,
         destination: Reg,
         work: &mut usize,
     ) -> Step {
-        let position = *position;
-        let tables = self.method_sites_of(position.frame.function);
-        let scope_index = self.caller_scope_index(position);
-        let (method_sites, site_arguments, site_records) =
-            (tables.sites, tables.arguments, tables.records);
-        let Some(site) = method_sites.get(site_id.index()) else {
+        if position.frame.kind() == CallKind::Closure {
+            self.call_in_closure::<GUARDED>(position, facts, site_id, destination, work)
+        } else {
+            self.call_in_function::<GUARDED>(position, facts, site_id, destination, work)
+        }
+    }
+
+    /// [`Self::call_method`] for compiled code: inlined, because the
+    /// function it is in does nothing else.
+    #[inline(always)]
+    pub(crate) fn call_compiled_method<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        facts: &FunctionFacts,
+        site_id: MethodSiteId,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        if position.frame.kind() == CallKind::Closure {
+            return self.call_in_closure::<GUARDED>(position, facts, site_id, destination, work);
+        }
+        let scope = code_scope(position.frame, facts);
+        self.call_in_scope::<GUARDED>(position, facts, (site_id, scope), destination, work)
+    }
+
+    /// [`Self::call_method`] in a function or method, whose class scope is
+    /// that of its code.
+    ///
+    /// Only the way to the record, and each way on from it in a function of
+    /// its own: the ways most calls take do not pay for what the others need.
+    #[inline(never)]
+    fn call_in_function<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        facts: &FunctionFacts,
+        site_id: MethodSiteId,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        let scope = code_scope(position.frame, facts);
+        self.call_in_scope::<GUARDED>(position, facts, (site_id, scope), destination, work)
+    }
+
+    /// [`Self::call_method`] in a closure, which has a class scope of its own.
+    #[inline(never)]
+    fn call_in_closure<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        facts: &FunctionFacts,
+        site_id: MethodSiteId,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        let scope = self.closure_scope(position.frame);
+        self.call_in_scope::<GUARDED>(position, facts, (site_id, scope), destination, work)
+    }
+
+    #[inline(always)]
+    fn call_in_scope<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        facts: &FunctionFacts,
+        (site_id, scope): (MethodSiteId, Option<ClassIndex>),
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        let cache = self.code.unit_cache(facts);
+        let at = facts.first_site as usize + site_id.index();
+        if let Some(site) = cache.method_sites.get(at)
+            && let Some(record) = cache.made_site_records().get(at)
+            && let Some(receiver) = site_receiver(*position, site)
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
+            && record.get().holds_for(object, scope)
+        {
+            return self.follow_record::<GUARDED>(
+                position,
+                cache,
+                (site, receiver),
+                record,
+                destination,
+                work,
+            );
+        }
+        self.call_other_site::<GUARDED>(position, facts, (site_id, scope), destination, work)
+    }
+
+    /// [`Self::call_method`] for the class before the last one, and for a
+    /// class the site has no record of.
+    #[inline(never)]
+    fn call_other_site<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        facts: &FunctionFacts,
+        (site_id, scope): (MethodSiteId, Option<ClassIndex>),
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        let cache = self.code.unit_cache(facts);
+        let at = facts.first_site as usize + site_id.index();
+        let (Some(site), Some(record)) = (cache.method_sites.get(at), cache.site_records().get(at))
+        else {
             return Step::Slow;
         };
-        let base = position.frame.base();
-        let Some(receiver) = site_receiver(position, site) else {
+        let Some(receiver) = site_receiver(*position, site) else {
             return Step::Done(position.ip);
         };
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
             return Step::Done(position.ip);
         };
-        let address = SiteRecord::address(&object.class);
-        let mut resolved = None;
-        if let Some(record) = site_records.get(site_id.index()) {
-            let mut cached = record.get();
-            if cached.class != 0 && (cached.class != address || cached.scope != scope_index) {
-                let (_, cache, facts) = self.code.function_parts(position.frame.function);
-                if let Some(other) = cache.alternate_record(facts, site_id) {
-                    cached = other;
-                }
+        // The copy is of a record that a snapshot may share, which stays as
+        // it is.
+        let other;
+        let record = if record.get().holds_for(object, scope) {
+            record
+        } else if record.get().class != 0
+            && let Some(before) = cache
+                .alternate_record(facts, site_id)
+                .filter(|before| before.get().holds_for(object, scope))
+        {
+            other = before.clone();
+            &other
+        } else {
+            self.work = *work;
+            let step =
+                self.resolve_and_call::<GUARDED>(*position, (facts, site_id), scope, destination);
+            *work = self.work;
+            return step;
+        };
+        self.follow_record::<GUARDED>(position, cache, (site, receiver), record, destination, work)
+    }
+
+    /// Does what `record` has for the object in register slot `receiver`.
+    #[inline(always)]
+    fn follow_record<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        cache: &UnitCache,
+        (site, receiver): (&MethodSite, usize),
+        record: &Cell<SiteRecord>,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        match record.get().outcome {
+            SiteOutcome::EnterPlain { .. } => self.enter_site::<GUARDED>(
+                position,
+                cache,
+                (site, receiver),
+                record,
+                destination,
+                work,
+            ),
+            SiteOutcome::PropGetter { .. } => self.answer_with_property::<GUARDED>(
+                position,
+                cache,
+                (site, receiver),
+                record,
+                destination,
+                work,
+            ),
+            SiteOutcome::Getter(getter) => {
+                self.answer_with_getter(position, site, receiver, getter, destination)
             }
-            if cached.class == address && cached.scope == scope_index {
-                let slow_enter_function = match cached.outcome {
-                    SiteOutcome::Vm => return Step::Slow,
-                    SiteOutcome::PropGetter {
-                        function,
-                        slot,
-                        return_mask,
-                        parameters,
-                        flags,
-                    } => {
-                        if self.may_skip_frame::<GUARDED>()
-                            && site.arguments == 0
-                            && parameters == 0
-                            && self.stack.depth() < self.frame_limit
-                            && !(self.classes.has_lazy_objects && object.lazy().is_some())
-                        {
-                            let untyped = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
-                            let dst_idx = base + destination.index();
-                            if flags & SiteOutcome::LEAF_CONSUMER != 0 {
-                                if let Some(value) =
-                                    Self::consumed_property(object, slot, untyped, return_mask)
-                                {
-                                    if site.receiver_taken {
-                                        drop(self.registers.take_defined(receiver));
-                                    }
-                                    self.work = *work;
-                                    let step = self.finish_leaf::<GUARDED>(
-                                        Position {
-                                            ip: site.after.index(),
-                                            ..position
-                                        },
-                                        destination,
-                                        value,
-                                        function,
-                                    );
-                                    *work = self.work;
-                                    return step;
-                                }
-                            } else {
-                                let hit = match object.read_slot_fast(slot as usize) {
-                                    SlotRead::Int(integer)
-                                        if untyped || return_mask.intersects(TypeMask::INT) =>
-                                    {
-                                        if site.receiver_taken {
-                                            drop(self.registers.take_defined(receiver));
-                                        }
-                                        self.registers.put_fast(dst_idx, Value::Int(integer));
-                                        true
-                                    }
-                                    SlotRead::Float(float)
-                                        if untyped || return_mask.intersects(TypeMask::FLOAT) =>
-                                    {
-                                        if site.receiver_taken {
-                                            drop(self.registers.take_defined(receiver));
-                                        }
-                                        self.registers.put_fast(dst_idx, Value::Float(float));
-                                        true
-                                    }
-                                    SlotRead::Value(value)
-                                        if untyped
-                                            || return_mask
-                                                .intersects(crate::types::own_type(&value)) =>
-                                    {
-                                        if site.receiver_taken {
-                                            drop(self.registers.take_defined(receiver));
-                                        }
-                                        self.registers.put_fast(dst_idx, value);
-                                        true
-                                    }
-                                    _ => false,
-                                };
-                                if hit {
-                                    self.code.record_hot_if_enabled(function);
-                                    if !self.no_destructor_waits::<GUARDED>() {
-                                        return Step::Done(site.after.index());
-                                    }
-                                    *work += 1;
-                                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                        *work = 0;
-                                        self.publish(site.after.index());
-                                        return Step::Yield;
-                                    }
-                                    return Step::Done(site.after.index());
-                                }
-                            }
-                        }
-                        Some(function)
-                    }
-                    SiteOutcome::Expression {
-                        function,
-                        expression,
-                    } => {
-                        let extra = usize::from(matches!(
-                            expression,
-                            crate::unit_caches::MethodExpression::Forward { .. }
-                        ));
-                        // A temporary depth or work limit must not disable the
-                        // site after the scheduler resumes the ordinary call.
-                        if self.may_skip_frame::<GUARDED>()
-                            && self.stack.depth() + extra < self.frame_limit
-                            && *work + extra < super::execution_loop::YIELD_AFTER_STEPS
-                        {
-                            if let Some(value) = self.method_expression(
-                                object,
-                                function,
-                                expression,
-                                base,
-                                site,
-                                site_arguments,
-                            ) {
-                                if site.receiver_taken {
-                                    drop(self.registers.take_defined(receiver));
-                                }
-                                self.work = *work + extra;
-                                let step = self.finish_leaf::<GUARDED>(
-                                    Position {
-                                        ip: site.after.index(),
-                                        ..position
-                                    },
-                                    destination,
-                                    value,
-                                    function,
-                                );
-                                *work = self.work;
-                                return step;
-                            }
-                            SiteRecord::use_frame(self.code, record, function);
-                        }
-                        Some(function)
-                    }
-                    SiteOutcome::IssetElement {
-                        function,
-                        slot,
-                        key,
-                        accepts,
-                    } => {
-                        if self.may_skip_frame::<GUARDED>()
-                            && self.stack.depth() < self.frame_limit
-                            && let Some(result) =
-                                self.isset_element(position, object, slot, key, accepts)
-                        {
-                            if site.receiver_taken {
-                                drop(self.registers.take_defined(receiver));
-                            }
-                            self.work = *work;
-                            let step = self.finish_leaf::<GUARDED>(
-                                Position {
-                                    ip: site.after.index(),
-                                    ..position
-                                },
-                                destination,
-                                Value::Bool(result),
-                                function,
-                            );
-                            *work = self.work;
-                            return step;
-                        }
-                        Some(function)
-                    }
-                    SiteOutcome::LeafParam {
-                        function,
-                        param0_mask,
-                        return_mask,
-                        parameters,
-                        flags,
-                    } => {
-                        return self.call_method_leaf_param::<GUARDED>(
-                            position,
-                            (site_arguments, site),
-                            (receiver, destination),
-                            (function, param0_mask, return_mask, parameters, flags),
-                            work,
-                        );
-                    }
-                    SiteOutcome::LeafInt {
-                        function,
-                        value,
-                        return_mask,
-                        parameters,
-                        flags,
-                    } => {
-                        if self.may_skip_frame::<GUARDED>()
-                            && site.arguments == 0
-                            && parameters == 0
-                            && self.stack.depth() < self.frame_limit
-                            && !(self.classes.has_lazy_objects && object.lazy().is_some())
-                            && ((flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0
-                                || return_mask.intersects(TypeMask::INT))
-                        {
-                            if site.receiver_taken {
-                                drop(self.registers.take_defined(receiver));
-                            }
-                            self.registers
-                                .put_fast(base + destination.index(), Value::Int(i64::from(value)));
-                            self.code.record_hot_if_enabled(function);
-                            if !self.no_destructor_waits::<GUARDED>() {
-                                return Step::Done(site.after.index());
-                            }
-                            *work += 1;
-                            if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                *work = 0;
-                                self.publish(site.after.index());
-                                return Step::Yield;
-                            }
-                            return Step::Done(site.after.index());
-                        }
-                        Some(function)
-                    }
-                    SiteOutcome::Getter(getter) => {
-                        if self.classes.has_lazy_objects && object.lazy().is_some() {
-                            return Step::Done(position.ip);
-                        }
-                        let Some(value) = getter(object, &[]) else {
-                            return Step::Done(position.ip);
-                        };
-                        if site.receiver_taken {
-                            drop(self.registers.take_defined(receiver));
-                        }
-                        self.registers.put_fast(base + destination.index(), value);
-                        return Step::Done(site.after.index());
-                    }
-                    SiteOutcome::Quiet(handler, indexed) => {
-                        let object = object.clone();
-                        return self.call_site_quiet(
-                            position,
-                            (site_arguments, site),
-                            &object,
-                            (handler, indexed),
-                            destination,
-                        );
-                    }
-                    SiteOutcome::Direct(handler, masks) => {
-                        return self.call_site_direct(
-                            position,
-                            (site_arguments, site),
-                            (handler, &masks),
-                            destination,
-                        );
-                    }
-                    SiteOutcome::EnterPlain {
-                        function,
-                        registers,
-                        param0_mask,
-                        parameters,
-                        required,
-                        flags,
-                    } => {
-                        let count = site.arguments as usize;
-                        let fast_return = flags & SiteOutcome::PLAIN_FAST_RETURN != 0;
-                        if count >= required as usize
-                            && count <= parameters as usize
-                            && self.stack.depth() < self.frame_limit
-                        {
-                            let start = self.registers.len();
-                            let first = start + CallKind::Method.prefix();
-                            let window = (registers.max(u16::from(parameters)) as usize).max(1);
-                            let keep = (!site.receiver_taken).then(|| object.clone());
-                            self.registers.grow_to(first + window);
-                            // Fill the final window before consuming the receiver.
-                            // On a miss only copies exist in the new frame. Discard
-                            // those and let the ordinary sends bind or coerce.
-                            let filled = count == 0
-                                || match site_arguments.get(site.argument_range()) {
-                                    Some(args) if flags & SiteOutcome::PLAIN_VALUES_ONLY != 0 => {
-                                        self.copy_site_arguments(
-                                            args,
-                                            base,
-                                            first,
-                                            function,
-                                            (flags & SiteOutcome::PLAIN_UNTYPED == 0)
-                                                .then_some(param0_mask),
-                                        )
-                                    }
-                                    _ => false,
-                                };
-                            if filled {
-                                if let Some(object) = keep {
-                                    self.registers.put_receiver(start, object);
-                                } else {
-                                    self.registers.move_slot(receiver, start);
-                                }
-                                self.publish(site.after.index());
-                                let mut frame = Frame::of_kind(
-                                    function,
-                                    CallKind::Method,
-                                    first,
-                                    Some(destination),
-                                )
-                                .with_fast_return(fast_return);
-                                if count < parameters as usize {
-                                    frame = frame.with_passed(count);
-                                }
-                                self.stack.push(frame);
-                                *work += 1;
-                                if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
-                                    *work = 0;
-                                    return Step::Yield;
-                                }
-                                return Step::Switched(0);
-                            }
-                            self.registers.truncate(start);
-                        }
-                        Some(function)
-                    }
-                    _ => {
-                        resolved = Some(cached.outcome);
-                        None
-                    }
-                };
-                if let Some(function) = slow_enter_function {
-                    self.work = *work;
-                    let step = self.call_method_slow_enter(
-                        position,
-                        site_arguments,
+            SiteOutcome::Expression { .. } => self.answer_with_expression::<GUARDED>(
+                position,
+                cache,
+                (site, receiver),
+                record,
+                destination,
+                work,
+            ),
+            SiteOutcome::Direct(..) | SiteOutcome::Quiet(..) => {
+                self.answer_with_native(position, cache, (site, receiver), record, destination)
+            }
+            _ => self.answer_site::<GUARDED>(
+                position,
+                cache,
+                (site, receiver),
+                record,
+                destination,
+                work,
+            ),
+        }
+    }
+
+    /// Enters the plain PHP method ([`SiteOutcome::EnterPlain`]) that
+    /// `record` has for the receiver of `site`.
+    #[inline(always)]
+    fn enter_site<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        cache: &UnitCache,
+        (site, receiver): (&MethodSite, usize),
+        record: &Cell<SiteRecord>,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        if let SiteOutcome::EnterPlain {
+            function,
+            registers: window,
+            param0_mask,
+            parameters,
+            required,
+            flags,
+        } = record.get().outcome
+            && let count = site.arguments as usize
+            && count >= required as usize
+            && count <= parameters as usize
+            && self.stack.depth() < self.frame_limit
+        {
+            let start = self.registers.len();
+            let first = start + CallKind::Method.prefix();
+            self.registers.grow_to(first + window as usize);
+            // The window is filled before the receiver is given up. On a
+            // miss only copies are in it: they go, and the ordinary sends
+            // bind or coerce.
+            if count == 0
+                || (flags & SiteOutcome::PLAIN_VALUES_ONLY != 0
+                    && self.copy_site_arguments(
+                        position.frame.base(),
+                        cache,
                         site,
-                        receiver,
+                        first,
                         function,
+                        (flags & SiteOutcome::PLAIN_UNTYPED == 0).then_some(param0_mask),
+                    ))
+            {
+                self.registers
+                    .place_receiver(receiver, start, site.receiver_taken);
+                self.publish(site.after.index());
+                let mut frame =
+                    Frame::of_kind(function, CallKind::Method, first, Some(destination))
+                        .with_fast_return(flags & SiteOutcome::PLAIN_FAST_RETURN != 0);
+                if count < parameters as usize {
+                    frame = frame.with_passed(count);
+                }
+                self.stack.push(frame);
+                *work += 1;
+                if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                    *work = 0;
+                    return Step::Yield;
+                }
+                return Step::Switched(0);
+            }
+            self.registers.truncate(start);
+        }
+        self.answer_site::<GUARDED>(position, cache, (site, receiver), record, destination, work)
+    }
+
+    /// Answers a call of a native method that only reads its object
+    /// ([`SiteOutcome::Getter`]).
+    #[inline(never)]
+    fn answer_with_getter(
+        &mut self,
+        position: &Position,
+        site: &MethodSite,
+        receiver: usize,
+        getter: crate::unit_caches::Getter,
+        destination: Reg,
+    ) -> Step {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return Step::Done(position.ip);
+        };
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return Step::Done(position.ip);
+        }
+        let Some(value) = getter(object, &[]) else {
+            return Step::Done(position.ip);
+        };
+        if site.receiver_taken {
+            drop(self.registers.take_defined(receiver));
+        }
+        self.registers
+            .put_fast(position.frame.base() + destination.index(), value);
+        Step::Done(site.after.index())
+    }
+
+    /// Answers a call of a PHP method that only returns a property
+    /// ([`SiteOutcome::PropGetter`]), without a frame where that is possible.
+    #[inline(never)]
+    fn answer_with_property<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        cache: &UnitCache,
+        (site, receiver): (&MethodSite, usize),
+        record: &Cell<SiteRecord>,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        if let SiteOutcome::PropGetter {
+            function,
+            slot,
+            return_mask,
+            parameters,
+            flags,
+        } = record.get().outcome
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
+            && self.may_skip_frame::<GUARDED>()
+            && site.arguments == 0
+            && parameters == 0
+            && self.stack.depth() < self.frame_limit
+            && !(self.classes.has_lazy_objects && object.lazy().is_some())
+        {
+            let untyped = (flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0;
+            let dst_idx = position.frame.base() + destination.index();
+            if flags & SiteOutcome::LEAF_CONSUMER != 0 {
+                if let Some(value) = Self::consumed_property(object, slot, untyped, return_mask) {
+                    if site.receiver_taken {
+                        drop(self.registers.take_defined(receiver));
+                    }
+                    self.work = *work;
+                    let step = self.finish_leaf::<GUARDED>(
+                        Position {
+                            ip: site.after.index(),
+                            ..*position
+                        },
                         destination,
+                        value,
+                        function,
                     );
                     *work = self.work;
                     return step;
                 }
+            } else {
+                let hit = match object.read_slot_fast(slot as usize) {
+                    SlotRead::Int(integer) if untyped || return_mask.intersects(TypeMask::INT) => {
+                        if site.receiver_taken {
+                            drop(self.registers.take_defined(receiver));
+                        }
+                        self.registers.put_fast(dst_idx, Value::Int(integer));
+                        true
+                    }
+                    SlotRead::Float(float)
+                        if untyped || return_mask.intersects(TypeMask::FLOAT) =>
+                    {
+                        if site.receiver_taken {
+                            drop(self.registers.take_defined(receiver));
+                        }
+                        self.registers.put_fast(dst_idx, Value::Float(float));
+                        true
+                    }
+                    SlotRead::Value(value)
+                        if untyped || return_mask.intersects(crate::types::own_type(&value)) =>
+                    {
+                        if site.receiver_taken {
+                            drop(self.registers.take_defined(receiver));
+                        }
+                        self.registers.put_fast(dst_idx, value);
+                        true
+                    }
+                    _ => false,
+                };
+                if hit {
+                    self.code.record_hot_if_enabled(function);
+                    if !self.no_destructor_waits::<GUARDED>() {
+                        return Step::Done(site.after.index());
+                    }
+                    *work += 1;
+                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                        *work = 0;
+                        self.publish(site.after.index());
+                        return Step::Yield;
+                    }
+                    return Step::Done(site.after.index());
+                }
             }
         }
+        self.answer_site::<GUARDED>(position, cache, (site, receiver), record, destination, work)
+    }
+
+    /// Answers a call of a PHP method that is one expression
+    /// ([`SiteOutcome::Expression`]), without a frame where that is possible.
+    #[inline(never)]
+    fn answer_with_expression<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        cache: &UnitCache,
+        (site, receiver): (&MethodSite, usize),
+        record: &Cell<SiteRecord>,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        if let SiteOutcome::Expression {
+            function,
+            expression,
+        } = record.get().outcome
+            && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
+        {
+            let extra = usize::from(matches!(
+                expression,
+                crate::unit_caches::MethodExpression::Forward { .. }
+            ));
+            // A temporary depth or work limit must not disable the
+            // site after the scheduler resumes the ordinary call.
+            if self.may_skip_frame::<GUARDED>()
+                && self.stack.depth() + extra < self.frame_limit
+                && *work + extra < super::execution_loop::YIELD_AFTER_STEPS
+            {
+                if let Some(value) = self.method_expression(
+                    object,
+                    function,
+                    expression,
+                    position.frame.base(),
+                    site,
+                    &cache.site_arguments,
+                ) {
+                    if site.receiver_taken {
+                        drop(self.registers.take_defined(receiver));
+                    }
+                    self.work = *work + extra;
+                    let step = self.finish_leaf::<GUARDED>(
+                        Position {
+                            ip: site.after.index(),
+                            ..*position
+                        },
+                        destination,
+                        value,
+                        function,
+                    );
+                    *work = self.work;
+                    return step;
+                }
+                SiteRecord::use_frame(self.code, record, function);
+            }
+        }
+        self.answer_site::<GUARDED>(position, cache, (site, receiver), record, destination, work)
+    }
+
+    /// Calls the native method of [`SiteOutcome::Direct`] or
+    /// [`SiteOutcome::Quiet`].
+    #[inline(never)]
+    fn answer_with_native(
+        &mut self,
+        position: &Position,
+        cache: &UnitCache,
+        (site, receiver): (&MethodSite, usize),
+        record: &Cell<SiteRecord>,
+        destination: Reg,
+    ) -> Step {
+        let site = (&*cache.site_arguments, site);
+        match record.get().outcome {
+            SiteOutcome::Direct(handler, masks) => {
+                self.call_site_direct(*position, site, (handler, &masks), destination)
+            }
+            SiteOutcome::Quiet(handler, indexed)
+                if let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) =>
+            {
+                let object = object.clone();
+                self.call_site_quiet(*position, site, &object, (handler, indexed), destination)
+            }
+            _ => Step::Done(position.ip),
+        }
+    }
+
+    /// Does what `record` has for the receiver of `site`, without a frame
+    /// where that is possible.
+    #[inline(never)]
+    fn answer_site<const GUARDED: bool>(
+        &mut self,
+        position: &Position,
+        cache: &UnitCache,
+        (site, receiver): (&MethodSite, usize),
+        record: &Cell<SiteRecord>,
+        destination: Reg,
+        work: &mut usize,
+    ) -> Step {
+        let position = *position;
+        let outcome = record.get().outcome;
+        let base = position.frame.base();
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return Step::Done(position.ip);
+        };
+        let function = match outcome {
+            SiteOutcome::Vm => return Step::Slow,
+            SiteOutcome::IssetElement {
+                function,
+                slot,
+                key,
+                accepts,
+            } => {
+                if self.may_skip_frame::<GUARDED>()
+                    && self.stack.depth() < self.frame_limit
+                    && let Some(result) = self.isset_element(position, object, slot, key, accepts)
+                {
+                    if site.receiver_taken {
+                        drop(self.registers.take_defined(receiver));
+                    }
+                    self.work = *work;
+                    let step = self.finish_leaf::<GUARDED>(
+                        Position {
+                            ip: site.after.index(),
+                            ..position
+                        },
+                        destination,
+                        Value::Bool(result),
+                        function,
+                    );
+                    *work = self.work;
+                    return step;
+                }
+                function
+            }
+            SiteOutcome::LeafParam {
+                function,
+                param0_mask,
+                return_mask,
+                parameters,
+                flags,
+            } => {
+                return self.call_method_leaf_param::<GUARDED>(
+                    position,
+                    (&cache.site_arguments, site),
+                    (receiver, destination),
+                    (function, param0_mask, return_mask, parameters, flags),
+                    work,
+                );
+            }
+            SiteOutcome::LeafInt {
+                function,
+                value,
+                return_mask,
+                parameters,
+                flags,
+            } => {
+                if self.may_skip_frame::<GUARDED>()
+                    && site.arguments == 0
+                    && parameters == 0
+                    && self.stack.depth() < self.frame_limit
+                    && !(self.classes.has_lazy_objects && object.lazy().is_some())
+                    && ((flags & SiteOutcome::LEAF_UNTYPED_RETURN) != 0
+                        || return_mask.intersects(TypeMask::INT))
+                {
+                    if site.receiver_taken {
+                        drop(self.registers.take_defined(receiver));
+                    }
+                    self.registers
+                        .put_fast(base + destination.index(), Value::Int(i64::from(value)));
+                    self.code.record_hot_if_enabled(function);
+                    if !self.no_destructor_waits::<GUARDED>() {
+                        return Step::Done(site.after.index());
+                    }
+                    *work += 1;
+                    if *work >= crate::calls::execution_loop::YIELD_AFTER_STEPS {
+                        *work = 0;
+                        self.publish(site.after.index());
+                        return Step::Yield;
+                    }
+                    return Step::Done(site.after.index());
+                }
+                function
+            }
+            // Neither could their own ways: the ordinary sends.
+            SiteOutcome::EnterPlain { function, .. }
+            | SiteOutcome::PropGetter { function, .. }
+            | SiteOutcome::Expression { function, .. } => function,
+            _ => {
+                self.work = *work;
+                let step = self.site_outcome::<GUARDED>(
+                    position,
+                    (&cache.site_arguments, site),
+                    receiver,
+                    (outcome, destination),
+                );
+                *work = self.work;
+                return step;
+            }
+        };
         self.work = *work;
-        let step = self.call_method_slow::<GUARDED>(position, site_id, destination, resolved);
+        let step = self.call_method_slow_enter(
+            position,
+            &cache.site_arguments,
+            site,
+            receiver,
+            function,
+            destination,
+        );
         *work = self.work;
         step
     }
@@ -856,7 +1080,7 @@ impl Machine<'_> {
     fn call_method_leaf_param<const GUARDED: bool>(
         &mut self,
         position: Position,
-        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         (receiver, destination): (usize, Reg),
         (function, param0_mask, return_mask, parameters, flags): (
             FunctionIndex,
@@ -944,7 +1168,7 @@ impl Machine<'_> {
     fn call_leaf_literal<const GUARDED: bool>(
         &mut self,
         position: Position,
-        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         (receiver, destination): (usize, Reg),
         (function, literal): (FunctionIndex, LeafLiteral),
     ) -> Step {
@@ -1021,19 +1245,25 @@ impl Machine<'_> {
         true
     }
 
+    /// Copies the arguments of `site`, in `caller`, to the window at `first`.
     /// The site supplies parameter zero's type. Only a typed call with
     /// further arguments needs to consult the function's mask table.
-    #[inline]
+    #[inline(never)]
     fn copy_site_arguments(
         &mut self,
-        args: &[phera_bytecode::SiteArgument],
         caller: usize,
+        cache: &UnitCache,
+        site: &MethodSite,
         first: usize,
         function: FunctionIndex,
         first_mask: Option<TypeMask>,
     ) -> bool {
+        let code = self.code;
+        let Some(args) = cache.site_arguments.get(site.argument_range()) else {
+            return false;
+        };
         let masks = if first_mask.is_some() && args.len() > 1 {
-            self.code.parameter_masks(function)
+            code.parameter_masks(function)
         } else {
             &[]
         };
@@ -1051,7 +1281,7 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn copy_checked_arguments(
         &mut self,
-        args: &[phera_bytecode::SiteArgument],
+        args: &[SiteArgument],
         caller: usize,
         first: usize,
         function: FunctionIndex,
@@ -1100,7 +1330,7 @@ impl Machine<'_> {
     fn call_method_slow_enter(
         &mut self,
         position: Position,
-        site_arguments: &[phera_bytecode::SiteArgument],
+        site_arguments: &[SiteArgument],
         site: &MethodSite,
         receiver: usize,
         function: FunctionIndex,
@@ -1119,22 +1349,20 @@ impl Machine<'_> {
         )
     }
 
-    /// A site whose record is for another class or scope (resolved again
-    /// here), or one the loop above does not take: a
-    /// [`SiteOutcome::LeafLiteral`] has no arm there, because one more arm
-    /// made `call_method` save more registers on every call it enters.
+    /// Finds what site `site_id` calls for the class of its receiver,
+    /// remembers it, and does it.
     #[cold]
     #[inline(never)]
-    fn call_method_slow<const GUARDED: bool>(
+    fn resolve_and_call<const GUARDED: bool>(
         &mut self,
         position: Position,
-        site_id: MethodSiteId,
+        (facts, site_id): (&FunctionFacts, MethodSiteId),
+        scope: Option<ClassIndex>,
         destination: Reg,
-        resolved: Option<SiteOutcome>,
     ) -> Step {
-        let code = self.code;
-        let (body, cache, facts) = code.function_parts(position.frame.function);
-        let Some(site) = body.method_sites.get(site_id.index()) else {
+        let cache = self.code.unit_cache(facts);
+        let at = facts.first_site as usize + site_id.index();
+        let Some(site) = cache.method_sites.get(at) else {
             return Step::Slow;
         };
         let Some(receiver) = site_receiver(position, site) else {
@@ -1143,35 +1371,48 @@ impl Machine<'_> {
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
             return Step::Done(position.ip);
         };
-        let outcome = if let Some(outcome) = resolved {
-            outcome
-        } else {
-            let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
-                return Step::Done(position.ip);
-            };
-            let outcome = self.resolve_site(position, site, class, destination);
-            if let Some(record) = cache.site_record(facts, body.method_sites.len(), site_id) {
-                let previous = record.get();
-                if previous.class != 0 {
-                    cache.remember_alternate(facts, site_id, previous);
-                }
-                record.set(SiteRecord {
-                    class: SiteRecord::address(&object.class),
-                    scope: self.caller_scope_index(position),
-                    outcome,
-                });
-                cache.note_classes(
-                    self.classes,
-                    std::iter::once(class.index).chain(self.caller_scope_index(position)),
-                );
+        let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
+            return Step::Done(position.ip);
+        };
+        let outcome = self.resolve_site(position, site, class, destination);
+        if let Some(record) = cache.site_record(facts, site_id) {
+            let previous = record.get();
+            if previous.class != 0 {
+                cache.remember_alternate(facts, site_id, previous);
             }
-            outcome
+            record.set(SiteRecord {
+                class: SiteRecord::address(&object.class),
+                scope,
+                outcome,
+            });
+            cache.note_classes(self.classes, std::iter::once(class.index).chain(scope));
+        }
+        self.site_outcome::<GUARDED>(
+            position,
+            (&cache.site_arguments, site),
+            receiver,
+            (outcome, destination),
+        )
+    }
+
+    /// Does what `site` found for the object in register slot `receiver`,
+    /// with a frame for any PHP method but a literal's.
+    #[inline(never)]
+    fn site_outcome<const GUARDED: bool>(
+        &mut self,
+        position: Position,
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
+        receiver: usize,
+        (outcome, destination): (SiteOutcome, Reg),
+    ) -> Step {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return Step::Done(position.ip);
         };
         match outcome {
             SiteOutcome::Vm => Step::Slow,
             SiteOutcome::LeafLiteral { function, literal } => self.call_leaf_literal::<GUARDED>(
                 position,
-                (&body.site_arguments, site),
+                (site_arguments, site),
                 (receiver, destination),
                 (function, literal),
             ),
@@ -1185,15 +1426,19 @@ impl Machine<'_> {
                 let keep = (!site.receiver_taken).then(|| object.clone());
                 self.enter_site_method(
                     position,
-                    (&body.site_arguments, site),
+                    (site_arguments, site),
                     function,
                     (receiver, keep),
                     destination,
                 )
             }
-            SiteOutcome::MagicCall(function) => {
-                self.enter_site_magic_call(position, (body, site), function, receiver, destination)
-            }
+            SiteOutcome::MagicCall(function) => self.enter_site_magic_call(
+                position,
+                (site_arguments, site),
+                function,
+                receiver,
+                destination,
+            ),
             SiteOutcome::Getter(getter) => {
                 if self.classes.has_lazy_objects && object.lazy().is_some() {
                     return Step::Done(position.ip);
@@ -1210,7 +1455,7 @@ impl Machine<'_> {
             }
             SiteOutcome::Direct(handler, masks) => self.call_site_direct(
                 position,
-                (&body.site_arguments, site),
+                (site_arguments, site),
                 (handler, &masks),
                 destination,
             ),
@@ -1218,7 +1463,7 @@ impl Machine<'_> {
                 let object = object.clone();
                 self.call_site_quiet(
                     position,
-                    (&body.site_arguments, site),
+                    (site_arguments, site),
                     &object,
                     (handler, indexed),
                     destination,
@@ -1226,36 +1471,26 @@ impl Machine<'_> {
             }
             SiteOutcome::Sync => {
                 let object = object.clone();
-                self.call_site_sync(position, (body, site), object, destination)
+                self.call_site_sync(position, (site_arguments, site), object, destination)
             }
-            SiteOutcome::Generator(call) => {
-                let base = position.frame.base();
-                let sent = match body.site_arguments.get(site.argument_range()) {
-                    None | Some([]) => None,
-                    Some([argument, ..]) => {
-                        let slot = self.registers.stored_at(base + argument.register().index());
-                        let Some(Some(value)) = slot else {
-                            return Step::Slow;
-                        };
-                        Some(value.deref().clone())
-                    }
-                };
-                let receiver = (receiver, site.receiver_taken);
-                self.call_generator::<GUARDED>(
-                    site.after.index(),
+            SiteOutcome::Generator(call) => self
+                .call_generator::<GUARDED>(
+                    position,
+                    (site_arguments, site),
                     call,
                     receiver,
-                    sent,
                     destination,
                 )
-                .unwrap_or(Step::Slow)
-            }
-            SiteOutcome::Closure(method) => {
-                self.call_closure_site(position, (body, site), (receiver, method), destination)
-            }
+                .unwrap_or(Step::Slow),
+            SiteOutcome::Closure(method) => self.call_closure_site(
+                position,
+                (site_arguments, site),
+                (receiver, method),
+                destination,
+            ),
             SiteOutcome::Native if !site.receiver_taken => {
                 let object = object.clone();
-                self.call_site_native(position, (body, site), &object, destination)
+                self.call_site_native(position, (site_arguments, site), &object, destination)
             }
             SiteOutcome::Native => {
                 let object = match self.registers.take_defined(receiver) {
@@ -1267,7 +1502,8 @@ impl Machine<'_> {
                         return Step::Done(position.ip);
                     }
                 };
-                let step = self.call_site_native(position, (body, site), &object, destination);
+                let step =
+                    self.call_site_native(position, (site_arguments, site), &object, destination);
                 if matches!(step, Step::Slow) || matches!(step, Step::Done(ip) if ip == position.ip)
                 {
                     self.registers.put(receiver, Value::Object(object));
@@ -1522,7 +1758,7 @@ impl Machine<'_> {
     fn call_site_native(
         &mut self,
         position: Position,
-        (body, site): (&phera_bytecode::Function, &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         object: &Rc<Object>,
         destination: Reg,
     ) -> Step {
@@ -1552,7 +1788,7 @@ impl Machine<'_> {
         }
         // The sends, as the loop makes them; if any is refused, none is
         // made and the written-out sends make them all.
-        let Some(arguments) = body.site_arguments.get(site.argument_range()) else {
+        let Some(arguments) = site_arguments.get(site.argument_range()) else {
             return Step::Done(sends.ip);
         };
         // Every argument is tested before any is sent: `send` writes at the
@@ -1619,7 +1855,7 @@ impl Machine<'_> {
     fn enter_site_method(
         &mut self,
         position: Position,
-        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         function: FunctionIndex,
         (receiver, keep): (usize, Option<Rc<Object>>),
         destination: Reg,
@@ -1771,7 +2007,7 @@ impl Machine<'_> {
     fn enter_site_magic_call(
         &mut self,
         position: Position,
-        (body, site): (&phera_bytecode::Function, &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         function: FunctionIndex,
         receiver: usize,
         destination: Reg,
@@ -1779,7 +2015,7 @@ impl Machine<'_> {
         if self.stack.depth() >= self.frame_limit {
             return Step::Done(position.ip);
         }
-        let Some(arguments) = body.site_arguments.get(site.argument_range()) else {
+        let Some(arguments) = site_arguments.get(site.argument_range()) else {
             return Step::Done(position.ip);
         };
         let base = position.frame.base();
@@ -2183,7 +2419,7 @@ impl Machine<'_> {
             .site_position(facts, position.ip)
             .and_then(|at| cache.static_sites_at(at))
             .and_then(|(last, before)| {
-                [Some(last), before.map(std::cell::Cell::get)]
+                [Some(last), before.map(Cell::get)]
                     .into_iter()
                     .flatten()
                     .find(|site| self.static_site_holds(site, scope))
@@ -2925,6 +3161,15 @@ pub(super) fn site_receiver(position: Position, site: &MethodSite) -> Option<usi
         site.receiver.index()
     };
     Some(base.wrapping_add(offset))
+}
+
+/// The class scope of `frame`, which is no closure's.
+#[inline(always)]
+fn code_scope(frame: Frame, facts: &FunctionFacts) -> Option<ClassIndex> {
+    match frame.kind() {
+        CallKind::Function => None,
+        _ => facts.class(),
+    }
 }
 
 /// Where the written-out sends of method site `site` start: after its

@@ -1829,7 +1829,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     units: &[
         UnitRow { hash: [77, 204, 128, 146, 148, 196, 167, 23, 146, 73, 23, 15, 137, 110, 101, 222], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
     ],
-    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 11, names: 24, symbols: 9, types: 7, functions: 14, sites: 0 },
+    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 10, names: 24, symbols: 9, types: 7, functions: 14, sites: 0 },
     sites: 0,
     classes: &[
         ClassRow { name: "built", unit: 0, class: 2, layout: 12095795384019743705 },

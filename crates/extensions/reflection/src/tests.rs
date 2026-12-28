@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{
-    AttributeSite, ClassInfo, ClassSelector, ConstantInfo, ExtensionInfo, FunctionInfo,
-    FunctionTarget, GeneratorQuery, Initializer, LazyReflectionRead, MemberInfo, MemberKind,
-    Members, ParameterDefault, ParameterInfo, PropertyHandle, PropertyHookKind, PropertyRead,
-    PropertyWrite, ReflectedClassKind, ReflectionContext, SourceInfo, lazy,
+    AttributeSite, ClassInfo, ClassSelector, ConstantInfo, DeclaredType, ExtensionInfo,
+    FunctionDeclaration, FunctionInfo, FunctionTarget, GeneratorQuery, Initializer,
+    LazyReflectionRead, MemberInfo, MemberKind, Members, ParameterDefault, ParameterInfo,
+    PropertyHandle, PropertyHookKind, PropertyRead, PropertyWrite, ReflectedClassKind,
+    ReflectionContext, SourceInfo, lazy,
 };
 use phera_extension_api::testing::{TestContext, call_method, instantiate};
 use phera_extension_api::{
@@ -150,29 +151,24 @@ fn sample_function_info(
 ) -> Rc<FunctionInfo> {
     Rc::new(FunctionInfo {
         target: FunctionTarget::Named(name.to_owned()),
-        name: name.to_owned(),
         member,
-        source: Some(SourceInfo {
-            file: "app.php".into(),
-            start_line: 1,
-            end_line: 5,
-            doc_comment: None,
+        declaration: Rc::new(FunctionDeclaration {
+            name: name.to_owned(),
+            source: Some(SourceInfo {
+                file: "app.php".into(),
+                start_line: 1,
+                end_line: 5,
+                doc_comment: None,
+            }),
+            parameters,
+            ..FunctionDeclaration::default()
         }),
-        extension: None,
-        parameters,
-        returns_reference: false,
-        return_type: None,
-        tentative_return_type: None,
+        is_static,
         is_closure: false,
         anonymous: false,
-        is_static,
-        is_generator: false,
-        deprecated: false,
         closure_this: None,
         closure_scope: None,
         closure_called: None,
-        attributes: Vec::new(),
-        names: std::cell::OnceCell::new(),
     })
 }
 
@@ -329,7 +325,8 @@ fn reflection_type_direct_getters_match_general_and_edge_cases() {
         "mixed",
         "static",
     ] {
-        let Value::Object(object) = crate::types::make(&mut context, Some(spec)).unwrap() else {
+        let Value::Object(object) = crate::types::make(&mut context, Some(&spec.into())).unwrap()
+        else {
             panic!("expected ReflectionNamedType object for {spec}");
         };
         assert_eq!(object.class.name(), "ReflectionNamedType");
@@ -337,7 +334,8 @@ fn reflection_type_direct_getters_match_general_and_edge_cases() {
     }
 
     for spec in ["int|string|null", "int|string", "Countable&Iterator"] {
-        let Value::Object(object) = crate::types::make(&mut context, Some(spec)).unwrap() else {
+        let Value::Object(object) = crate::types::make(&mut context, Some(&spec.into())).unwrap()
+        else {
             panic!("expected ReflectionType object for {spec}");
         };
         assert_direct_matches_general(&registry, &object, &type_methods);
@@ -734,7 +732,7 @@ impl ReflectionContext for RecordingContext {
         unreachable!()
     }
 
-    fn reflect_property_settable_type(&self, _: &MemberInfo) -> Option<String> {
+    fn reflect_property_settable_type(&self, _: &MemberInfo) -> Option<DeclaredType> {
         unreachable!()
     }
 

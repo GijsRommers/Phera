@@ -21,10 +21,12 @@ pub const FORMAT_VERSION: u16 = 2;
 /// Revisions 10 and 11 do so for what a condition or a loop's subject leaves,
 /// and read the variables among the keys of a path after all of its keys.
 /// Revisions 12 and 13 report errors and undefined variables where PHP does.
+/// Revisions 14 and 15 test the variable of `??`, `isset()` and `empty()`
+/// where it is.
 pub const BYTECODE_REVISION: u32 = if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
-    13
+    15
 } else {
-    12
+    14
 };
 
 /// Fixed header size in bytes.

@@ -14,7 +14,7 @@ use rustix::fs::{Access, access, statvfs};
 
 use crate::errors::{check_path, reason, warn_false, wrapper_warning};
 use crate::handles::{FILENAME, STREAM};
-use crate::request::{bytes, canonical, directory, path};
+use crate::request::{directory, path};
 use crate::resource::{argument_resource, stream_arg, with_stream};
 use crate::user_wrappers::{self, UserWrapper};
 use crate::wrapper::Target;
@@ -489,12 +489,10 @@ fn realpath(context: &mut dyn Context, args: &[Value]) -> NativeResult {
 }
 
 pub(crate) fn real_path(context: &mut dyn Context, name: &[u8]) -> Value {
-    directory(context)
-        .resolve(path(name))
-        .and_then(|path| canonical(&path))
-        .map_or(Value::Bool(false), |path| {
-            Value::from(bytes(&path).to_vec())
-        })
+    use std::os::unix::ffi::OsStringExt;
+    crate::realpath::resolve(context, name).map_or(Value::Bool(false), |path| {
+        Value::from(path.into_os_string().into_vec())
+    })
 }
 
 fn disk_free_space(context: &mut dyn Context, args: &[Value]) -> NativeResult {

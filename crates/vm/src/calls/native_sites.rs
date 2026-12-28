@@ -27,7 +27,7 @@
 
 use std::rc::Rc;
 
-use phera_bytecode::{Function, MethodSite, NameKey, Reg};
+use phera_bytecode::{MethodSite, NameKey, Reg, SiteArgument};
 use phera_extension_api::{NativeError, NativeMethod, QuietMethod};
 use phera_value::{Object, Value};
 
@@ -62,7 +62,7 @@ impl Machine<'_> {
     pub(super) fn call_site_quiet(
         &mut self,
         position: Position,
-        (site_arguments, site): (&[phera_bytecode::SiteArgument], &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         object: &Rc<Object>,
         (handler, indexed): (QuietMethod, Option<crate::reflection::Indexed>),
         destination: Reg,
@@ -123,8 +123,12 @@ impl Machine<'_> {
             }
         };
         let Some(value) = value else {
-            let body = self.code.function(position.frame.function);
-            return self.call_site_sync(position, (body, site), object.clone(), destination);
+            return self.call_site_sync(
+                position,
+                (site_arguments, site),
+                object.clone(),
+                destination,
+            );
         };
         if site.receiver_taken {
             drop(self.registers.take_defined(base + site.receiver.index()));
@@ -138,11 +142,11 @@ impl Machine<'_> {
     pub(super) fn call_site_sync(
         &mut self,
         position: Position,
-        (body, site): (&Function, &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         receiver: Rc<Object>,
         destination: Reg,
     ) -> Step {
-        self.take_site_call(position, (body, site), receiver, destination)
+        self.take_site_call(position, (site_arguments, site), receiver, destination)
             .map_or(Step::Done(position.ip), |call| {
                 self.publish(site.after.index());
                 self.stack.handed_back = Some(HandedBack::Method(Box::new(call)));
@@ -153,7 +157,7 @@ impl Machine<'_> {
     fn take_site_call(
         &mut self,
         position: Position,
-        (body, site): (&Function, &MethodSite),
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         receiver: Rc<Object>,
         destination: Reg,
     ) -> Option<SiteCall> {
@@ -172,7 +176,7 @@ impl Machine<'_> {
         if entry.ready.is_none() && !matches!(entry.handler, NativeMethod::Sync(_)) {
             return None;
         }
-        let sent = body.site_arguments.get(site.argument_range())?;
+        let sent = site_arguments.get(site.argument_range())?;
         let base = position.frame.base();
         let mut arguments = [const { Value::Null }; SYNC_SITE_ARGUMENTS];
         for ((slot, argument), parameter) in arguments.iter_mut().zip(sent).zip(entry.params) {

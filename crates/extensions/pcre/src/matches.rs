@@ -163,15 +163,24 @@ pub(crate) fn pattern_table(
     flags: CaptureFlags,
 ) -> Value {
     let names = &compiled.names;
-    let capacity = names.len() + compiled.named_groups + usize::from(!marks.is_empty());
-    let mut result = if compiled.named_groups == 0 && marks.is_empty() {
-        PhpArray::with_capacity(capacity)
-    } else {
-        PhpArray::with_map_capacity(capacity)
+    let column = |index: usize| {
+        if spans.is_empty() {
+            return Value::empty_array();
+        }
+        list(
+            spans
+                .chunks_exact(names.len())
+                .map(|row| captured(subject, row[index], flags)),
+        )
     };
-    let rows = spans.chunks_exact(names.len());
+    // Without aliases or marks, the outer table is a dense list too.
+    if compiled.named_groups == 0 && marks.is_empty() {
+        return list((0..names.len()).map(column));
+    }
+    let capacity = names.len() + compiled.named_groups + usize::from(!marks.is_empty());
+    let mut result = PhpArray::with_map_capacity(capacity);
     for (index, name) in names.iter().enumerate() {
-        let column = list(rows.clone().map(|row| captured(subject, row[index], flags)));
+        let column = column(index);
         if let Some(key) = name {
             result.insert(key.clone(), column.clone());
         }

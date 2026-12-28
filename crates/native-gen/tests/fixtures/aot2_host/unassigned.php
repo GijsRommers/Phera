@@ -46,8 +46,12 @@ function others($k) { $w[$k] = 1; $v['x']['y'] = 2; $u[] = $k; $t ??= 3; return 
 function nulls($k) { $w = null; unset($w[$k]); $v = []; unset($v[$k]); return [$w, $v]; }
 function shared($k) { $f = function () use (&$w) { return $w; }; unset($w[$k]); $w = [$k, 1]; unset($w[0]); return $f(); }
 
+// A null test warns, and `??`, `isset()` and `empty()` do not. The variable has no value after them either.
+function tested($k) { if ($k > 1) { $w = null; } return [$w === null ? 'null' : 'set', $w ?? 'd', isset($w) ? 1 : $w, empty($w) ? $w : 2]; }
+function filled($k) { if ($k > 1) { $w = $k; } return [null !== $w ? 'set' : 'null', $w ?? 'd', isset($w) ? $w : 0, !empty($w) ? $w : 2]; }
+
 for ($round = 0; $round < 3; $round++) {
-    foreach (['single', 'named', 'deep', 'property', 'turns', 'counted', 'caught', 'assigned', 'sometimes', 'reused', 'again', 'loud', 'others', 'nulls', 'shared'] as $function) {
+    foreach (['single', 'named', 'deep', 'property', 'turns', 'counted', 'caught', 'assigned', 'sometimes', 'reused', 'again', 'loud', 'others', 'nulls', 'shared', 'tested', 'filled'] as $function) {
         echo $function, ' ';
         show($function($round));
     }

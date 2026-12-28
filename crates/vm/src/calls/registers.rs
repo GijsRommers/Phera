@@ -523,12 +523,18 @@ impl Registers {
         storage::write_new(&mut self.slots[index], value);
     }
 
-    /// The caller has just grown a fresh method window. No receiver slot
-    /// is shared with the caller, even if an argument names the receiver.
+    /// Gives the fresh method window at `start` its `$this`: the object in
+    /// register `receiver`, moved if the call has `taken` it.
     #[inline(always)]
-    pub(super) fn put_receiver(&mut self, index: usize, object: std::rc::Rc<phera_value::Object>) {
-        self.put_empty(index, Value::Object(object));
+    pub(super) fn place_receiver(&mut self, receiver: usize, start: usize, taken: bool) {
+        if taken {
+            self.move_slot(receiver, start);
+        } else if let Some(Some(Value::Object(object))) = self.slots.get(receiver) {
+            let object = object.clone();
+            self.put_empty(start, Value::Object(object));
+        }
     }
+
     #[inline(always)]
     pub(crate) fn put_fast(&mut self, index: usize, value: Value) {
         storage::write_return(&mut self.slots[index], value);

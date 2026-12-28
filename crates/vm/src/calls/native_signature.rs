@@ -154,11 +154,19 @@ fn takes_positional(entry: MethodEntry, arguments: usize) -> bool {
 /// method's preparation is for.
 pub(crate) fn fits_positional(entry: MethodEntry, arguments: usize) -> bool {
     arguments <= entry.params.len()
-        && !entry
-            .params
-            .iter()
-            .any(|param| param.by_ref || param.variadic)
+        && has_plain_parameters(entry, arguments)
         && entry.params[arguments..].iter().all(|param| param.optional)
+}
+
+/// Whether every parameter takes one value, for a call that passes this
+/// number of arguments. A variadic parameter that gets none of them makes no
+/// difference: `$statement->setFetchMode(PDO::FETCH_OBJ)`.
+pub(crate) fn has_plain_parameters(entry: MethodEntry, arguments: usize) -> bool {
+    entry
+        .params
+        .iter()
+        .enumerate()
+        .all(|(index, param)| !param.by_ref && (!param.variadic || index >= arguments))
 }
 
 /// Runs a direct handler on `object` with `arguments`, if each has a type
@@ -301,6 +309,10 @@ mod tests {
         Param::new("name", ParamType::String).optional(),
     ];
     const BY_REFERENCE: &[Param] = &[Param::new("id", ParamType::Int).by_ref()];
+    const INT_AND_VARIADIC: &[Param] = &[
+        Param::new("mode", ParamType::Int),
+        Param::new("args", ParamType::Mixed).variadic(),
+    ];
 
     fn entry(params: &'static [Param]) -> MethodEntry {
         MethodEntry::public("m", params, |_, _, _| Ok(Value::Null))
@@ -337,6 +349,16 @@ mod tests {
         assert!(direct_site(direct, 2).is_some());
         assert!(direct_site(direct, 3).is_none());
         assert!(direct_site(entry(BY_REFERENCE).with_direct(double), 1).is_none());
+    }
+
+    /// A variadic parameter counts only when the call passes it something.
+    #[test]
+    fn a_direct_call_can_leave_out_a_variadic_parameter() {
+        let direct = entry(INT_AND_VARIADIC).with_direct(double);
+        assert!(direct_site(direct, 0).is_none());
+        assert!(direct_site(direct, 1).is_some());
+        assert!(direct_site(direct, 2).is_none());
+        assert!(direct_site(direct, 3).is_none());
     }
 
     /// An argument of a type the parameter does not take as it is, and a

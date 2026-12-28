@@ -536,8 +536,8 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             }
             ScalarStep::Complete
         }
-        Instruction::JumpIfNull { value, target }
-        | Instruction::JumpIfNotNull { value, target } => {
+        Instruction::JumpIfNull { value, target, .. }
+        | Instruction::JumpIfNotNull { value, target, .. } => {
             let operand = slots.slot(value);
             let Some(Some(slot)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
@@ -890,8 +890,10 @@ pub(crate) fn null_test<const FIXED: bool>(
     slots: &Tail<'_, FIXED>,
 ) -> Option<(usize, usize)> {
     let (null, other) = match *code.get(at)? {
-        Instruction::JumpIfNull { value, target } if value == register => (target.index(), at + 1),
-        Instruction::JumpIfNotNull { value, target } if value == register => {
+        Instruction::JumpIfNull { value, target, .. } if value == register => {
+            (target.index(), at + 1)
+        }
+        Instruction::JumpIfNotNull { value, target, .. } if value == register => {
             (at + 1, target.index())
         }
         _ => return None,

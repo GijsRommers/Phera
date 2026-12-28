@@ -258,7 +258,8 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
         ],
         statement::bind_value,
     )
-    .with_ready(statement::bind_value_now),
+    .with_ready(statement::bind_value_now)
+    .with_direct(statement::bind_value_directly),
     MethodEntry::public_async(
         "bindParam",
         &[
@@ -304,7 +305,8 @@ const STATEMENT_METHODS: &[MethodEntry] = &[
             Param::new("args", ParamType::Mixed).variadic(),
         ],
         crate::drivers::sqlite::fetch::set_mode,
-    ),
+    )
+    .with_direct(statement::set_mode_directly),
     MethodEntry::public_async("closeCursor", &[], crate::drivers::sqlite::fetch::close)
         .with_ready(crate::drivers::sqlite::now::close),
     MethodEntry::public("columnCount", &[], statement::column_count),

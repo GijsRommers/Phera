@@ -19,7 +19,7 @@ mod temporaries;
 mod tests;
 
 pub use compile_error::CompileError;
-pub use passes::{register_operands, string_scratch_dead};
+pub use passes::{register_operands, return_type_proven, string_scratch_dead};
 pub use reflection_initializer::compile_reflection_initializer;
 
 use context::{Compiler, Loop};

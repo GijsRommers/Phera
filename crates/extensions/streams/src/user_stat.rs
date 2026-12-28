@@ -23,8 +23,16 @@ pub(crate) fn register_fork(registry: &mut phera_extension_api::Registry) {
     registry.fork_state::<StatusCache>(phera_extension_api::fresh_state);
 }
 
-pub(crate) fn clear(context: &mut dyn Context, _: &[Value]) -> NativeResult {
+pub(crate) fn invalidate_paths(context: &mut dyn Context) {
     context.state().take::<StatusCache>();
+    crate::realpath::clear(context, None);
+}
+
+pub(crate) fn clear(context: &mut dyn Context, args: &[Value]) -> NativeResult {
+    context.state().take::<StatusCache>();
+    if phera_extension_api::args::bool(args, 0) == Some(true) {
+        crate::realpath::clear(context, args.get(1).and_then(Value::as_str_bytes));
+    }
     Ok(Value::Null)
 }
 

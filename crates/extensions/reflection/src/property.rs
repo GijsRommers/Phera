@@ -171,15 +171,15 @@ pub(crate) fn register(registry: &mut Registry) {
                     m.declared_type.is_some()
                 )),
                 MethodEntry::public("getType", &[], |c, o, _| {
-                    crate::types::make(c, reflected(o)?.declared_type.as_deref())
+                    crate::types::make(c, reflected(o)?.declared_type.as_ref())
                 })
                 .with_quiet(|env, this, _, _| {
                     let property = reflected(this).ok()?;
-                    crate::types::quiet_make(env, property.declared_type.as_deref())
+                    crate::types::quiet_make(env, property.declared_type.as_ref())
                 }),
                 MethodEntry::public("getSettableType", &[], |c, o, _| {
                     let ty = engine(c)?.reflect_property_settable_type(&*reflected(o)?);
-                    crate::types::make(c, ty.as_deref())
+                    crate::types::make(c, ty.as_ref())
                 })
                 .returning("?ReflectionType"),
                 MethodEntry::public("hasHooks", &[], |c, o, _| {

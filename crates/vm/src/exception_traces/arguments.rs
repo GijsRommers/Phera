@@ -5,18 +5,28 @@ use smallvec::SmallVec;
 
 use crate::{
     Vm,
-    calls::frame::FrameView,
+    calls::{frame::FrameView, registers::Arguments},
     classes::ClassTable,
     code_table::{CodeTable, FunctionIndex},
 };
 
 impl Vm {
     /// PHP snapshots live parameters and the original variadic list.
-    pub(super) fn trace_arguments(&mut self, depth: usize) -> Value {
+    /// `sensitive`: whether a parameter of the function may be sensitive.
+    pub(super) fn trace_arguments(&mut self, depth: usize, sensitive: bool) -> Value {
         let Some(frame) = self.frame_at(depth) else {
-            return Value::from(PhpArray::new());
+            return Value::empty_array();
         };
-        let snapshot = self.frame_trace_arguments(frame, true);
+        if let Some(slots) = frame.positional_arguments(sensitive) {
+            return match slots.as_slice() {
+                [] => Value::empty_array(),
+                slots => {
+                    let values = slots.iter().map(argument_value);
+                    Value::from(PhpArray::from_values(values, slots.len()))
+                }
+            };
+        }
+        let snapshot = self.frame_trace_arguments(frame, sensitive);
         materialize_trace_arguments(&mut self.classes, snapshot)
     }
 
@@ -30,29 +40,31 @@ impl Vm {
     }
 }
 
-impl FrameView<'_> {
+impl<'a> FrameView<'a> {
+    /// The registers of the arguments, when they are all that a trace shows:
+    /// none is sensitive, named, surplus or kept elsewhere.
+    #[inline]
+    fn positional_arguments(self, sensitive: bool) -> Option<Arguments<'a>> {
+        if sensitive
+            || self.frame.has_extras()
+            || self.frame.keeps_arguments()
+            || self.function().argument_layout == phera_bytecode::ArgumentLayout::Variadic
+        {
+            return None;
+        }
+        let count = self
+            .supplied_arguments()
+            .min(self.function().parameters.len());
+        Some(self.registers.values(self.base(), count))
+    }
+
     /// Snapshot from the live register window, including in the interpreter loop.
     pub(super) fn snapshot_arguments(self, sensitive: bool) -> TraceArguments {
         let frame = self;
-        if !sensitive
-            && !frame.frame.has_extras()
-            && !frame.frame.keeps_arguments()
-            && frame.function().argument_layout != phera_bytecode::ArgumentLayout::Variadic
-        {
+        if let Some(slots) = frame.positional_arguments(sensitive) {
             // The ordinary positional window already has its final size.
             // Fill the inline case without a growable iterator or a heap buffer.
-            let count = frame
-                .supplied_arguments()
-                .min(frame.function().parameters.len());
-            let slots = frame.registers.values(frame.base(), count);
-            let capture = |slot: &Option<Value>| {
-                let value = match slot {
-                    None => Value::Null,
-                    Some(value @ Value::Reference(_)) => value.deref().clone(),
-                    Some(value) => value.duplicate(),
-                };
-                (None, value, false)
-            };
+            let capture = |slot: &Option<Value>| (None, argument_value(slot), false);
             return match slots.as_slice() {
                 [] => TraceArguments::new(),
                 [one] => TraceArguments::from_buf([capture(one)]),
@@ -75,6 +87,16 @@ impl FrameView<'_> {
                 .values(frame.base() + frame.count(), frame.surplus()),
             frame.collected().map(|collected| &**collected),
         )
+    }
+}
+
+/// What a trace shows of the argument in a register.
+#[inline]
+fn argument_value(slot: &Option<Value>) -> Value {
+    match slot {
+        None => Value::Null,
+        Some(value @ Value::Reference(_)) => value.deref().clone(),
+        Some(value) => value.duplicate(),
     }
 }
 
@@ -124,7 +146,7 @@ pub(crate) fn materialize_trace_arguments(
     classes: &mut ClassTable,
     snapshot: TraceArguments,
 ) -> Value {
-    let mut arguments = PhpArray::new();
+    let mut arguments = PhpArray::with_capacity(snapshot.len());
     for (key, value, sensitive) in snapshot {
         let value = if sensitive {
             crate::sensitive_parameters::wrap_value(classes, value)

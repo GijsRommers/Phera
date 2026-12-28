@@ -60,7 +60,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     data(o, |m| Value::Bool(m.declared_type.is_some()))
                 }),
                 MethodEntry::public("getType", &[], |c, o, _| {
-                    crate::types::make(c, reflected(o)?.declared_type.as_deref())
+                    crate::types::make(c, reflected(o)?.declared_type.as_ref())
                 }),
                 MethodEntry::public("isDeprecated", &[], |_, o, _| {
                     data(o, |m| {

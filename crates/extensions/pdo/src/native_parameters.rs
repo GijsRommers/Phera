@@ -58,10 +58,15 @@ pub fn ordered<'a>(
     Ok(ordered)
 }
 
-pub fn valid_key(sql: &Sql, key: &Key) -> bool {
-    if matches!(key, Key::Position(index) if *index < sql.parameters.len()) {
-        return true;
-    }
+fn valid_key(sql: &Sql, key: &Key) -> bool {
+    has_position(sql, key) || has_name(sql, key)
+}
+
+pub fn has_position(sql: &Sql, key: &Key) -> bool {
+    matches!(key, Key::Position(index) if *index < sql.parameters.len())
+}
+
+pub fn has_name(sql: &Sql, key: &Key) -> bool {
     sql.parameters
         .iter()
         .any(|parameter| matches!(parameter, Parameter::Name(name) if Key::named(name) == *key))

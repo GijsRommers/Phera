@@ -841,6 +841,22 @@ pub trait Context: NativeEnv {
         )))
     }
 
+    /// Adds an object of the class to `objects` for each of `rows`, which are
+    /// its properties as for [`Context::create_object`]. None of their values
+    /// is a PHP reference. This is `$statement->fetchAll(PDO::FETCH_OBJ)`,
+    /// where the class is the same for all rows.
+    fn create_objects(
+        &mut self,
+        class: &str,
+        rows: &mut dyn Iterator<Item = PhpArray>,
+        objects: &mut PhpArray,
+    ) -> Result<(), NativeError> {
+        for row in rows {
+            objects.push(self.create_object(class, row)?)?;
+        }
+        Ok(())
+    }
+
     /// Creates an object from the columns of a database row, which are set as
     /// the class itself would set its properties: private ones too, and
     /// converted to their types. None of the values is a PHP reference.

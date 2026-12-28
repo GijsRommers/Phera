@@ -1197,6 +1197,7 @@ mod tests {
                 I::JumpIfNotNull {
                     value,
                     target: Target(4),
+                    quiet: false,
                 },
                 I::Clear { reg: value },
                 I::ReturnNull,

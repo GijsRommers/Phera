@@ -133,6 +133,7 @@ impl Compiler<'_> {
                     Instruction::BranchNull {
                         value: current,
                         target: Target(0),
+                        quiet: false,
                     },
                     line,
                 ));

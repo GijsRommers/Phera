@@ -209,11 +209,8 @@ async fn alternating_receivers_keep_both_method_outcomes() {
             _ => None,
         })
         .unwrap();
-    let primary = cache
-        .site_record(facts, body.method_sites.len(), site)
-        .unwrap()
-        .get();
-    let other = cache.alternate_record(facts, site).unwrap();
+    let primary = cache.site_record(facts, site).unwrap().get();
+    let other = cache.alternate_record(facts, site).unwrap().get();
     assert_ne!(primary.class, 0);
     assert_ne!(other.class, 0);
     assert_ne!(primary.class, other.class);
@@ -251,13 +248,9 @@ async fn forwarded_method_keeps_the_wrapper_as_its_fallback() {
         .iter()
         .position(|f| f.name == "show")
         .unwrap();
-    let (body, cache, facts) = vm.code.function_parts(vm.code.index_in(&unit, Some(local)));
+    let (_, cache, facts) = vm.code.function_parts(vm.code.index_in(&unit, Some(local)));
     let record = cache
-        .site_record(
-            facts,
-            body.method_sites.len(),
-            phera_bytecode::MethodSiteId(0),
-        )
+        .site_record(facts, phera_bytecode::MethodSiteId(0))
         .unwrap();
     let SiteOutcome::Expression {
         function,
@@ -269,11 +262,7 @@ async fn forwarded_method_keeps_the_wrapper_as_its_fallback() {
     assert_eq!(vm.code.function(function).name, "Calc::outer");
     assert_eq!(vm.code.function(target).name, "Calc::inner");
     let write = cache
-        .site_record(
-            facts,
-            body.method_sites.len(),
-            phera_bytecode::MethodSiteId(1),
-        )
+        .site_record(facts, phera_bytecode::MethodSiteId(1))
         .unwrap();
     let SiteOutcome::Expression {
         function,

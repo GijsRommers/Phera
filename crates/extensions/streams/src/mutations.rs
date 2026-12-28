@@ -174,7 +174,10 @@ async fn remove(
         Err(error) => Err(error),
     };
     match result {
-        Ok(()) => Ok(Value::Bool(true)),
+        Ok(()) => {
+            crate::user_stat::invalidate_paths(context);
+            Ok(Value::Bool(true))
+        }
         Err(_) if matches!(Target::parse(name), Target::Data(_) | Target::Php(_)) => {
             if function == "unlink" {
                 let wrapper = if matches!(Target::parse(name), Target::Data(_)) {
@@ -252,20 +255,12 @@ async fn link(
     let destination = args::bytes(&arguments, 1);
     check_path(function, "#1 ($target)", name)?;
     check_path(function, "#2 ($link)", destination)?;
-    let result = match link {
-        Link::Hard => local(context, function, name),
-        // The relative path is stored verbatim and resolved relative to the link on lookup.
-        Link::Symbolic => Ok(path(name).to_owned()),
-    };
-    let result = result.and_then(|name| {
-        local(context, function, destination).map(|destination| (name, destination))
-    });
-    let result = match result {
+    let result = match link_paths(context, function, &link, name, destination) {
         Ok((name, destination)) => {
             IoPolicy::Blocking
                 .run(move || match link {
                     Link::Hard => hard_link(&name, &destination),
-                    Link::Symbolic => symlink(name, link_destination(destination)?),
+                    Link::Symbolic => symlink(name, destination),
                 })
                 .await?
         }
@@ -282,30 +277,41 @@ fn hard_link(name: &Path, destination: &Path) -> io::Result<()> {
     if destination.symlink_metadata().is_ok() {
         return Err(rustix::io::Errno::EXIST.into());
     }
-    fs::hard_link(name, destination)
+    // PHP calls link(2), whose handling of a symlink source varies by OS.
+    // std::fs::hard_link leaves the source symlink unresolved on macOS.
+    rustix::fs::link(name, destination).map_err(Into::into)
 }
 
-fn link_destination(mut destination: PathBuf) -> io::Result<PathBuf> {
-    // PHP expands the destination first, including a final dangling link.
-    for _ in 0..40 {
-        match destination.read_link() {
-            Ok(target) if target.is_absolute() => destination = target,
-            Ok(target) => {
-                destination.pop();
-                destination.push(target);
+fn link_paths(
+    context: &mut dyn Context,
+    function: &str,
+    link: &Link,
+    target: &[u8],
+    destination: &[u8],
+) -> io::Result<(PathBuf, PathBuf)> {
+    // PHP expands both paths before the syscall, destination first. This
+    // admits existing components even when link creation ultimately fails.
+    let destination = local(context, function, destination)?;
+    let expanded =
+        crate::realpath::expand_filepath(context, &destination).ok_or(rustix::io::Errno::NOENT)?;
+    match link {
+        Link::Hard => {
+            let target = local(context, function, target)?;
+            crate::realpath::expand_filepath(context, &target).ok_or(rustix::io::Errno::NOENT)?;
+            Ok((target, destination))
+        }
+        Link::Symbolic => {
+            if target.is_empty() {
+                return Err(rustix::io::Errno::NOENT.into());
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
-                ) =>
-            {
-                return Ok(destination);
-            }
-            Err(error) => return Err(error),
+            // Resolve relative to the link's directory but store the exact
+            // target text supplied by PHP, including any relative components.
+            let target = path(target);
+            let absolute = expanded.parent().unwrap_or(&expanded).join(target);
+            crate::realpath::expand_filepath(context, &absolute).ok_or(rustix::io::Errno::NOENT)?;
+            Ok((target.to_owned(), expanded))
         }
     }
-    Err(rustix::io::Errno::LOOP.into())
 }
 
 fn readlink(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {

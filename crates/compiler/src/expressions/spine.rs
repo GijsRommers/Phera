@@ -167,10 +167,7 @@ impl Compiler<'_> {
             let mut first_local = if spine.last().is_some_and(|step| {
                 !matches!(
                     step.operator,
-                    ast::BinaryOperator::And
-                        | ast::BinaryOperator::Or
-                        | ast::BinaryOperator::NullCoalesce
-                        | ast::BinaryOperator::Pipe
+                    ast::BinaryOperator::And | ast::BinaryOperator::Or | ast::BinaryOperator::Pipe
                 )
             }) {
                 self.compiled_variable(node)?
@@ -222,7 +219,10 @@ impl Compiler<'_> {
                     ast::BinaryOperator::And
                     | ast::BinaryOperator::Or
                     | ast::BinaryOperator::NullCoalesce => {
-                        lhs = self.compile_short_circuit_step(operator, lhs, right, line)?;
+                        lhs = match first_local.take() {
+                            Some(local) => self.compile_variable_or(lhs, local, right, line)?,
+                            None => self.compile_short_circuit_step(operator, lhs, right, line)?,
+                        };
                     }
                     ast::BinaryOperator::Pipe => {
                         lhs = self.compile_pipe_step(operator, lhs, right, line)?;

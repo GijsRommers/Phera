@@ -121,6 +121,13 @@ pub(crate) enum FunctionLeaf {
     ReturnIsset(phera_bytecode::PathId),
     /// `return $this->map[$key];`, or any other path read as it is.
     ReturnPath(phera_bytecode::PathId),
+    /// A strict comparison of the sole parameter to a literal selects a
+    /// plain path read. Only that arm can skip the method frame.
+    ReturnPathIfKey {
+        path: phera_bytecode::PathId,
+        literal: u16,
+        equal: bool,
+    },
     /// The non-null arm of a quiet fetch returns its result directly.
     ReturnNonNullPath(phera_bytecode::PathId),
     /// `return $this->map[$key] ?? null;`
@@ -167,11 +174,14 @@ pub(crate) struct FunctionFacts {
     pub(crate) parameters: u16,
     /// Parameters before the last one without a default value.
     pub(crate) required: u16,
-    /// One bit per parameter with a declared type (the first 64).
-    typed: u64,
-    /// One bit per parameter that takes a reference or is variadic (the
-    /// first 64): a `Send` to it is not a plain copy.
-    special: u64,
+    /// One bit per parameter with a declared type (see [`Self::MASKED`]).
+    typed: u32,
+    /// One bit per parameter that takes a reference or is variadic (see
+    /// [`Self::MASKED`]): a `Send` to it is not a plain copy.
+    special: u32,
+    /// Where the function's method sites start among its file's
+    /// ([`crate::unit_caches::UnitCache::method_sites`]).
+    pub(crate) first_site: u32,
     /// The declared return type's built-in types, when there is a return type.
     pub(crate) return_mask: Option<TypeMask>,
     pub(crate) shape: FunctionShape,
@@ -214,6 +224,11 @@ impl ColdFacts {
 
 impl FunctionFacts {
     const NO_LOCAL: u32 = u32::MAX;
+
+    /// How many parameters [`Self::typed`] and [`Self::special`] have a bit
+    /// for. A function with more is never [`FunctionShape::Plain`]: the
+    /// binder takes its arguments, as it does a variadic function's.
+    pub(crate) const MASKED: usize = u32::BITS as usize;
 
     /// Set only after every guard in the group has bound globally. The
     /// separate bitmap fits in the padding of the 64-byte facts record.
@@ -269,12 +284,14 @@ impl FunctionFacts {
 
     /// Declared-type bits for a caller checking positional arguments in order.
     pub(crate) fn typed_parameters(&self) -> u64 {
-        self.typed
+        u64::from(self.typed)
     }
 
-    /// Whether parameter `index` has a declared type.
+    /// Whether parameter `index` has a declared type. Also true for every
+    /// parameter of a function with more than [`Self::MASKED`]: their
+    /// `parameter_masks` tell.
     pub(crate) fn is_typed(&self, index: usize) -> bool {
-        index < 64 && self.typed & (1 << index) != 0
+        index >= Self::MASKED || self.typed & (1 << index) != 0
     }
 
     /// `None` for a file's top-level code, else the function's number
@@ -301,18 +318,18 @@ impl FunctionFacts {
     /// is by reference or variadic), so that no argument can be one a
     /// reference was expected for.
     pub(crate) fn takes_values_only(&self) -> bool {
-        self.special == 0 && self.parameters <= 64
+        self.special == 0 && self.parameters as usize <= Self::MASKED
     }
 
     /// The same for every parameter but the first.
     pub(crate) fn takes_values_after_first(&self) -> bool {
-        self.special & !1 == 0 && self.parameters <= 64
+        self.special & !1 == 0 && self.parameters as usize <= Self::MASKED
     }
 
     /// Whether parameter `index` is declared and takes a copy of its
     /// argument: it is neither by reference nor variadic.
     pub(crate) fn takes_value(&self, index: usize) -> bool {
-        index < self.parameters as usize && index < 64 && self.special & (1 << index) == 0
+        index < (self.parameters as usize).min(Self::MASKED) && self.special & (1 << index) == 0
     }
 
     /// The facts at a number of a function the request has not loaded: no
@@ -350,9 +367,13 @@ impl FunctionFacts {
 
     fn bind_code(
         (unit, unit_first, local): (UnitIndex, FunctionIndex, Option<u32>),
-        signature: FunctionSignature,
+        mut signature: FunctionSignature,
         instructions: Code,
     ) -> (Self, ColdFacts) {
+        if signature.parameters as usize > Self::MASKED {
+            signature.shape = FunctionShape::General;
+            signature.typed = u64::MAX;
+        }
         let mut call_flags = 0u8;
         if signature.shape == FunctionShape::Plain {
             call_flags |= Self::CALL_PLAIN;
@@ -419,7 +440,7 @@ impl FunctionFacts {
                         path,
                         mode: FetchMode::Isset,
                     },
-                    I::JumpIfNull { value, target },
+                    I::JumpIfNull { value, target, .. },
                     I::LoadBool {
                         dst: yes,
                         value: true,
@@ -440,7 +461,7 @@ impl FunctionFacts {
                         path,
                         mode: FetchMode::Quiet,
                     },
-                    I::JumpIfNull { value, target },
+                    I::JumpIfNull { value, target, .. },
                     I::Jump { target: done },
                     ..,
                 ] if dst == value
@@ -455,7 +476,7 @@ impl FunctionFacts {
                         path,
                         mode: FetchMode::Quiet,
                     },
-                    I::JumpIfNotNull { value, target },
+                    I::JumpIfNotNull { value, target, .. },
                     otherwise @ ..,
                 ] if dst == value
                     && matches!(body.get(target.index()), Some(I::Return { src }) if src == dst) =>
@@ -523,6 +544,13 @@ impl FunctionFacts {
                 [I::Binary { op, dst, lhs, rhs }, I::Return { src }] if dst == src => {
                     FunctionLeaf::ReturnBinary(*op, *lhs, *rhs)
                 }
+                [
+                    I::LoadConst { .. },
+                    I::BinaryBranch { .. } | I::BinaryBranchIf { .. },
+                    ..,
+                ] if signature.parameters == 1 => {
+                    guarded::keyed_path(body).unwrap_or(FunctionLeaf::None)
+                }
                 _ if signature.parameters != 0 => {
                     GuardedReturn::classify(body, signature.parameters)
                         .map_or(FunctionLeaf::None, FunctionLeaf::GuardedReturn)
@@ -557,8 +585,11 @@ impl FunctionFacts {
             registers: signature.registers,
             parameters: signature.parameters,
             required: signature.required,
-            typed: signature.typed,
-            special: signature.special,
+            // The low bits: of a function with more parameters, `typed` is
+            // all ones and `takes_values_only` is false.
+            typed: signature.typed as u32,
+            special: signature.special as u32,
+            first_site: 0,
             return_mask: signature.return_mask,
             shape: signature.shape,
             call_flags: std::cell::Cell::new(call_flags),

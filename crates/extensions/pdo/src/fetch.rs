@@ -124,6 +124,20 @@ impl<'a> Plain<'a> {
     }
 }
 
+/// What the rows of `fetchAll(PDO::FETCH_OBJ)` have in common, if they become
+/// objects without a look at their values.
+pub fn object_shape<'a>(
+    layout: Layout<'a>,
+    mode: FetchMode,
+    attributes: ValueOptions,
+) -> Option<&'a RowShape> {
+    if matches!(mode, FetchMode::Object) && attributes.keep_values() {
+        layout.shape(mode)
+    } else {
+        None
+    }
+}
+
 pub fn convert(
     context: &mut dyn Context,
     mut row: impl ExactSizeIterator<Item = Value>,
@@ -406,15 +420,18 @@ pub async fn set_mode(
     arguments: &[Value],
 ) -> NativeResult {
     let state = state(this)?;
-    let (mode, column, flags) = {
+    // `setFetchMode(PDO::FETCH_DEFAULT)` goes back to what the connection
+    // has by now.
+    let (mode, flags) = {
         let statement = state.borrow();
-        (statement.fetch, statement.column, statement.fetch_flags)
+        let attributes = statement.connection.attributes.borrow();
+        (attributes.fetch, attributes.fetch_flags)
     };
     let configuration = crate::fetch_options::validate(
         crate::fetch_options::Method::SetMode,
         arguments,
         mode,
-        column,
+        0,
         flags,
     )?;
     let class = crate::fetch_class::RowClass::configured(

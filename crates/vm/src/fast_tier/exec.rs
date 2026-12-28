@@ -3596,6 +3596,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 Op::JumpIfNull | Op::JumpIfNotNull => {
                     let is_null = match t[op.a as usize] {
                         tag if tag == op.c => true,
+                        TAG_UNINIT if op.b != 0 => true,
                         TAG_UNINIT => break 'frame_loop,
                         TAG_HEAP => match heap.get(v[op.a as usize] as usize) {
                             Some(Some(val)) if !val.is_reference() => {
@@ -4105,19 +4106,30 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     }
 
                     if DUE {
-                        if return_runs_code(
-                            fast_stack,
-                            (stack, registers),
-                            (entry_frame, entry_vm_base),
-                            Returning {
-                                base,
-                                registers: cur_fn.reg_count,
-                                has_heap: cur_has_heap,
-                                result: (op.op == Op::ReturnReg).then_some(op.a),
-                                this_slot: cur_this_slot,
-                                entered: cur_entered,
-                            },
-                        ) {
+                        // Most returns give up nothing: the frame has no
+                        // value in the heap, `$this` is the caller's, and a
+                        // scalar is what the result replaces.
+                        let releases = cur_has_heap
+                            || cur_entered.owns_any()
+                            || fast_stack.frames.last().is_none_or(|caller| {
+                                let dst = caller.base as usize + caller.return_dst as usize;
+                                fast_stack.tags[dst] == TAG_HEAP
+                            });
+                        if releases
+                            && return_runs_code(
+                                fast_stack,
+                                (stack, registers),
+                                (entry_frame, entry_vm_base),
+                                Returning {
+                                    base,
+                                    registers: cur_fn.reg_count,
+                                    has_heap: cur_has_heap,
+                                    result: (op.op == Op::ReturnReg).then_some(op.a),
+                                    this_slot: cur_this_slot,
+                                    entered: cur_entered,
+                                },
+                            )
+                        {
                             break 'frame_loop;
                         }
                         t = (&mut fast_stack.tags[base..base + WINDOW])
@@ -4579,6 +4591,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     // The call gives up its receiver, and replaces what
                     // `dst` holds.
                     if DUE
+                        && (receiver_taken || dst != recv_r && t[dst] == TAG_HEAP)
                         && registers_run_code(
                             (t, v),
                             heap,

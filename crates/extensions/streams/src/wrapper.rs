@@ -258,13 +258,17 @@ async fn open_file(
         )));
     };
     let include = include_path.then(|| (context.include_path(), context.script_path()));
-    let directory = directory(context);
     let found = include
-        .and_then(|(include, script)| search(directory, filename, &include, script.as_deref()));
+        .and_then(|(include, script)| search(context, filename, &include, script.as_deref()));
     let found_by_include = found.is_some();
-    let filename = match found.map_or_else(|| directory.resolve(path(filename)), Ok) {
+    let filename = match found.map_or_else(|| directory(context).resolve(path(filename)), Ok) {
         Ok(filename) => filename,
         Err(error) => return Ok(Err(OpenFailure::new(reason(&error)))),
+    };
+    let filename = if found_by_include {
+        filename
+    } else {
+        crate::realpath::expand_filepath(context, &filename).unwrap_or(filename)
     };
     let mode = mode[..mode.len().min(15)].to_vec();
     let uri = uri.to_vec();

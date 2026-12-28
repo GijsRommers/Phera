@@ -1581,36 +1581,30 @@ pub fn aot2_u0_f22_a0<R: Aot2Runtime>(rt: &mut R, this: u32) -> Aot2Exit {
     let mut i2 = 0i64;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r0 = Aot2Val(0xfffb800000000000);
-            r1 = Aot2Val(0xfffb81000000007e);
-            let t7 = rt.append(r0, r1);
-            if t7.declined() {
+            let t6 = rt.peek_prop_slot(this, 0);
+            if t6.declined() {
                 break 'd 0;
             }
-            r0 = t7.val();
-            let t8 = rt.peek_prop_slot(this, 0);
+            i2 = as_int(rt, t6.val());
+            r0 = Aot2Val(0xfffb81000000007e);
+            let t7 = box_int(rt, i2);
+            let t8 = rt.append(r0, t7);
+            drop_ref(rt, t7);
             if t8.declined() {
                 break 'd 1;
             }
-            i2 = as_int(rt, t8.val());
-            let t9 = box_int(rt, i2);
-            let t10 = rt.append(r0, t9);
-            drop_ref(rt, t9);
-            if t10.declined() {
+            r0 = t8.val();
+            r1 = Aot2Val(0xfffb810000000020);
+            let t9 = rt.append(r0, r1);
+            if t9.declined() {
                 break 'd 2;
             }
-            r0 = t10.val();
-            r1 = Aot2Val(0xfffb810000000020);
-            let t11 = rt.append(r0, r1);
-            if t11.declined() {
+            r0 = t9.val();
+            let t10 = rt.echo(r0);
+            if !t10 {
                 break 'd 3;
             }
-            r0 = t11.val();
-            let t12 = rt.echo(r0);
-            if !t12 {
-                break 'd 4;
-            }
-            if !release(rt, r0) { break 'x (5, Aot2Exit::Return(Aot2Val::NULL)); }
+            if !release(rt, r0) { break 'x (4, Aot2Exit::Return(Aot2Val::NULL)); }
             r0 = Aot2Val::UNDEF;
             return Aot2Exit::Return(Aot2Val::NULL);
         };
@@ -1628,16 +1622,17 @@ static AOT2_U0_F22: Aot2Fn = Aot2Fn {
     params: 0,
     slots: &[0, 1, 2],
     sites: &[
-        Aot2Site::new(2, 0, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
-        Aot2Site::new(3, 0, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(4, 0, 0, 0, 1, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(6, 0, 0, 0, 1, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(7, 0, 0, 0, 1, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
-        Aot2Site::new(9, 0, 0, 0, 0, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
+        Aot2Site::new(2, 0, 0, 0, 1, 0, SlotMask::low(0x0), SlotMask::low(0x0)),
+        Aot2Site::new(4, 0, 0, 0, 2, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(5, 0, 0, 0, 2, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
+        Aot2Site::new(7, 0, 0, 0, 3, 0, SlotMask::low(0x1), SlotMask::low(0x0)),
     ],
     reps: &[
-        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x0), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[(0, 23)] },
+        RepSet { boxed: SlotMask::low(0x1), int: SlotMask::low(0x4), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x4), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
+        RepSet { boxed: SlotMask::low(0x3), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
     ],
     pending: &[&[]],
     statics: &[],
@@ -2754,7 +2749,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     units: &[
         UnitRow { hash: [80, 226, 91, 49, 37, 225, 202, 244, 209, 7, 56, 193, 159, 171, 209, 54], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
     ],
-    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 27, names: 36, symbols: 25, types: 32, functions: 30, sites: 0 },
+    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 26, names: 36, symbols: 25, types: 32, functions: 30, sites: 0 },
     sites: 0,
     classes: &[
         ClassRow { name: "loud", unit: 0, class: 0, layout: 3133790766199404813 },
