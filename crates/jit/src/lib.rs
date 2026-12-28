@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use phera_bytecode::{
-    BinaryOp, BuiltinUnary, CallResult, Code, FetchMode, FunctionId, Instruction as I,
+    BinaryOp, BuiltinUnary, CallResult, Code, FetchMode, Function, FunctionId, Instruction as I,
     MethodSiteId, Reg,
 };
 use phera_value::{Shared, Value};
@@ -35,6 +35,8 @@ const MAX_OPS: usize = 64;
 const MAX_FUNCTION: usize = 1024;
 const MAX_BODIES: usize = 64;
 const MAX_BYTES: usize = 512 * 1024;
+// Match the VM's threshold for paying the Tier 2 transition cost.
+const WORTH_ENTERING: usize = 64;
 
 const UNDEF: u64 = 0;
 const NULL: u64 = 1;
@@ -200,14 +202,29 @@ fn indices(mut mask: u32) -> impl Iterator<Item = usize> {
 impl<'a> Plan<'a> {
     // Tier 2 already fuses counter-only loops, including adjacent increments.
     // Crossing the native boundary also breaks up surrounding nested loops.
-    fn worth_compiling(&self) -> bool {
+    fn worth_compiling(&self, packaged: bool) -> bool {
         self.layout.fold.is_some()
             || self.layout.return_only
-            || self.ops.iter().any(|op| {
+            || self.ops.iter().enumerate().any(|(i, op)| {
+                // A loop's terminating comparison alone cannot amortize
+                // runtime compilation. A forward branch can skip VM work.
+                match op {
+                    I::ReceiveDefault { .. } => return packaged,
+                    I::JumpIf { target, .. }
+                    | I::JumpIfNot { target, .. }
+                    | I::JumpIfNull { target, .. }
+                    | I::JumpIfNotNull { target, .. }
+                    | I::BinaryBranch { target, .. }
+                    | I::BinaryBranchIf { target, .. }
+                    | I::BinaryIntBranch { target, .. }
+                    | I::BinaryIntBranchIf { target, .. } => {
+                        return packaged || target.index() > self.start + i;
+                    }
+                    _ => {}
+                }
                 matches!(
                     op,
-                    I::ReceiveDefault { .. }
-                        | I::FetchThis { .. }
+                    I::FetchThis { .. }
                         | I::New { .. }
                         | I::IterStart { .. }
                         | I::IterNext { .. }
@@ -216,14 +233,6 @@ impl<'a> Plan<'a> {
                         | I::IssetPath { .. }
                         | I::Fetch { .. }
                         | I::AssignProp { .. }
-                        | I::JumpIf { .. }
-                        | I::JumpIfNot { .. }
-                        | I::JumpIfNull { .. }
-                        | I::JumpIfNotNull { .. }
-                        | I::BinaryBranch { .. }
-                        | I::BinaryBranchIf { .. }
-                        | I::BinaryIntBranch { .. }
-                        | I::BinaryIntBranchIf { .. }
                         | I::Binary { .. }
                         | I::BinaryInt { .. }
                         | I::AssignOp { .. }
@@ -436,6 +445,14 @@ impl<'a> Plan<'a> {
                         }
                         return Err((end, "constructor call limit"));
                     };
+                    // The allocation helper excludes Throwable. At worker
+                    // scan time, avoid scheduling a prefix just to transfer
+                    // both arms of a conditional throw back to the VM.
+                    if resolve.is_none()
+                        && matches!(&sends[count..], [I::Call { dst, .. }, I::Throw { source }, ..] if dst == source)
+                    {
+                        return Err((end, "throw construction"));
+                    }
                     for arg in &sends[..count] {
                         match *arg {
                             I::SendLocal { local } => reads |= bit(local)?,
@@ -925,6 +942,13 @@ impl Cache {
         if budget == 0 || code.len() > MAX_FUNCTION || ip >= code.len() {
             return None;
         }
+        // A one-instruction foreach would cross the Rust/native boundary
+        // for every element. Tier 2 keeps the cursor and body together.
+        if snapshot.is_some_and(|s| s.array.len() >= WORTH_ENTERING)
+            && matches!(code.get(ip + 2), Some(I::Jump { target }) if target.index() == ip)
+        {
+            return None;
+        }
         let key = (code.as_ptr() as usize).rotate_right(4) ^ ip.wrapping_mul(0x9e3779b1);
         let index = key.wrapping_mul(0x9e3779b97f4a7c15) >> 56;
         let heat = &mut self.heat[index];
@@ -970,7 +994,7 @@ impl Cache {
             let Some(plan) =
                 Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
                     .ok()
-                    .filter(Plan::worth_compiling)
+                    .filter(|p| p.worth_compiling(false))
             else {
                 if trace {
                     eprintln!("jit miss {name} @{ip} {:?}", code[ip]);
@@ -1030,7 +1054,7 @@ impl Cache {
         // As in the VM's WORTH_ENTERING check, let Tier 2 run uninterrupted
         // after short slices. Only defer future attempts. This exit still
         // owns all writes up to the exact resume IP, even on a guard miss.
-        if ip != 0 && body.layout.iteration.is_none() && work < 64 && work < budget {
+        if ip != 0 && body.layout.iteration.is_none() && work < WORTH_ENTERING && work < budget {
             self.heat[index].1 = u8::MAX;
         }
         Some(Exit {
@@ -1058,7 +1082,7 @@ pub struct Request<'a> {
 
 impl Cache {
     fn for_worker() -> Option<Self> {
-        if std::env::var_os("PHERA_JIT").as_deref() == Some("0".as_ref()) {
+        if !runtime_enabled() {
             return None;
         }
         Some(Self {
@@ -1071,6 +1095,8 @@ impl Cache {
 }
 
 thread_local! {
+    // Candidate scans must not allocate the code cache on a cold worker.
+    static ENABLED: bool = std::env::var_os("PHERA_JIT").as_deref() != Some("0".as_ref());
     static CACHE: RefCell<Option<Cache>> = RefCell::new(Cache::for_worker());
 }
 
@@ -1111,38 +1137,66 @@ pub fn run_guarded(
         .ok()?
 }
 
-/// Leave delayed Tier 2 scheduling untouched when both native tiers are off.
-pub fn native_enabled(code: &Code) -> bool {
-    #[cfg(target_os = "linux")]
-    if aot::has_entry(code) {
-        return true;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = code;
-    CACHE
-        .try_with(|cache| cache.try_borrow().is_ok_and(|cache| cache.is_some()))
-        .unwrap_or(false)
+#[inline]
+fn runtime_enabled() -> bool {
+    ENABLED.try_with(|enabled| *enabled).unwrap_or(false)
 }
 
-/// Classify complete scalar bodies before declarations and site records exist.
-/// Loop and recursion candidates already have their own entry classification.
-pub fn straight_line(code: &Code) -> bool {
+/// Tier 2 has its own candidates even with native dispatch disabled. Check
+/// before constructing a request or borrowing the VM register window.
+#[inline]
+pub fn native_enabled() -> bool {
     #[cfg(target_os = "linux")]
-    if aot::has_entry(code) {
+    if aot::installed() {
         return true;
     }
-    let body = code;
-    if code.len() < 2 || code.len() > MAX_FUNCTION {
+    runtime_enabled()
+}
+
+fn constructor(f: &Function) -> bool {
+    f.name
+        .rsplit_once("::")
+        .is_some_and(|(_, name)| name.eq_ignore_ascii_case("__construct"))
+}
+
+fn complex_dimension(f: &Function, op: I) -> bool {
+    let (I::Fetch { path, .. } | I::IssetPath { path, .. }) = op else {
+        return false;
+    };
+    !f.paths.get(path.index()).is_some_and(|p| {
+        matches!(
+            (p.base, p.steps.as_slice()),
+            (
+                phera_bytecode::PathBase::Register(_),
+                [phera_bytecode::Step::Index(_)]
+            )
+        )
+    })
+}
+
+/// A packaged entry has already been compiled. Runtime-only candidates
+/// must justify entering the cold chain on every call, even before tier-up.
+pub fn entry_candidate(f: &Function) -> bool {
+    #[cfg(target_os = "linux")]
+    if aot::has_entry(&f.instructions) {
+        return true;
+    }
+    runtime_enabled() && runtime_candidate(f)
+}
+
+fn runtime_candidate(f: &Function) -> bool {
+    let code = &f.instructions;
+    if code.len() < 2 || code.len() > MAX_FUNCTION || constructor(f) {
         return false;
     }
     // The VM's method table is not available during the worker scan.
     // Count only a plausible getter or single-local call, then inspect
     // the rest of the body. Compilation always uses a resolved site.
-    Plan::inspect(code, 0, None, &|id| {
-        let at = body
+    let Ok(plan) = Plan::inspect(code, 0, None, &|id| {
+        let at = code
             .iter()
             .position(|op| matches!(op, I::CallMethod { site, .. } if *site == id))?;
-        let mut slow = &body[at + 1..];
+        let mut slow = &code[at + 1..];
         if let [I::FetchThis { .. }, tail @ ..] = slow {
             slow = tail;
         }
@@ -1161,11 +1215,51 @@ pub fn straight_line(code: &Code) -> bool {
         };
         Some(Method {
             receiver: None,
-            after: body.len() - rest.len(),
+            after: code.len() - rest.len(),
             kind: MethodKind::Getter,
         })
-    })
-    .is_ok_and(|p| p.worth_compiling())
+    }) else {
+        return false;
+    };
+    // A branch directly back to the VM saves no register writes. Default
+    // loads alone also cost less than preparing a native window.
+    if !plan.worth_compiling(false) || (plan.layout.writes == 0 && plan.layout.effect.is_none()) {
+        return false;
+    }
+    // Avoid repeatedly probing an input the host can never supply or
+    // retrying code generation for an unsupported scalar operation.
+    for (i, &op) in plan.ops.iter().enumerate() {
+        if plan.skipped & (1 << i) != 0 {
+            continue;
+        }
+        if plan.layout.fold.is_none() && complex_dimension(f, op) {
+            return false;
+        }
+        if let I::Binary { op, .. }
+        | I::BinaryInt { op, .. }
+        | I::AssignOp { op, .. }
+        | I::AssignOpTake { op, .. } = op
+            && matches!(
+                op,
+                BinaryOp::Concat
+                    | BinaryOp::Power
+                    | BinaryOp::ShiftLeft
+                    | BinaryOp::ShiftRight
+                    | BinaryOp::LogicalXor
+                    | BinaryOp::Spaceship
+                    | BinaryOp::Coalesce
+            )
+        {
+            return false;
+        }
+    }
+    // A snapshot that hands straight back to PHP for each element
+    // should keep its original delayed Tier 2 schedule.
+    if matches!(plan.ops.last(), Some(I::IterStart { .. })) {
+        return Plan::inspect(code, plan.ops.len(), None, &|_| None)
+            .is_ok_and(|p| p.layout.iteration.is_some_and(|i| i.backedge.is_some()));
+    }
+    true
 }
 
 #[cfg(test)]

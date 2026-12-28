@@ -3,7 +3,10 @@
 The CLI enables the VM's `runtime-jit` feature on x86-64 and AArch64 with
 64-bit pointers. It works for scripts and each worker of `phera serve`.
 `PHERA_JIT=0` disables runtime compilation. `PHERA_JIT_TRACE=1` writes
-compilation times, exits and rejected hot positions to stderr.
+compilation times, exits and rejected hot positions to stderr. With the
+JIT disabled the worker skips runtime candidate selection, and ordinary
+Tier 2 transitions bypass the native call boundary. An embedded AOT
+image can still supply its own compiled entries.
 
 The VM tries the JIT at the existing cold tier transition. A candidate
 needs 16 entries at IP zero or two visits to a resumed IP. A visit can be
@@ -11,6 +14,12 @@ a whole Tier 2 work slice. The same threshold applies to short scalar
 functions and methods, including single-operation returns. The worker
 scan can recognize a method call from its general bytecode sequence.
 It never authorizes a call. A live site must resolve before compilation.
+Runtime entry skips branches with no register writes or effects, isolated
+default-argument setup, constructors and statically unsupported inputs
+or operations. A by-value array loop can start at entry when its native
+body can reach the backedge. Otherwise it keeps its VM loop schedule.
+At 64 elements or more, a single-instruction snapshot body stays with
+Tier 2 so that each element avoids a separate native call.
 Counter-only loops stay in Tier 2, which fuses
 increments. A resumed region that exits before 64 work units with budget
 remaining defers the next 253 attempts so Tier 2 can run uninterrupted.

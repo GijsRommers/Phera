@@ -248,7 +248,26 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
         target: Target(1),
     };
     let counters = vec![I::Nop, count, I::ReturnNull].into();
-    assert!(!Plan::new(&counters, 1).unwrap().worth_compiling());
+    assert!(!Plan::new(&counters, 1).unwrap().worth_compiling(false));
+    let comparison = vec![
+        I::Nop,
+        I::IncDecLocal {
+            local: Reg(0),
+            dst: Reg(1),
+            mode: phera_bytecode::IncDec::PostIncrement,
+        },
+        I::BinaryIntBranchIf {
+            op: Op::Less,
+            lhs: Reg(0),
+            rhs: 100,
+            target: Target(1),
+        },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::new(&comparison, 1).unwrap();
+    assert!(!plan.worth_compiling(false));
+    assert!(plan.worth_compiling(true));
 
     let code = vec![
         I::Nop,
@@ -306,8 +325,121 @@ fn method_call() -> I {
 }
 
 #[test]
+fn disabled_worker_does_not_schedule_native_entries() {
+    // Isolate the environment from parallel tests and initialize the TLS
+    // switch exactly as the CLI does.
+    if std::env::var_os("PHERA_JIT").as_deref() != Some("0".as_ref()) {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::disabled_worker_does_not_schedule_native_entries",
+            ])
+            .env("PHERA_JIT", "0")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    let f = Function {
+        instructions: vec![
+            I::BinaryInt {
+                op: Op::Add,
+                lhs: Reg(0),
+                rhs: 1,
+                dst: Reg(1),
+            },
+            I::Return { src: Reg(1) },
+        ]
+        .into(),
+        ..Function::default()
+    };
+    assert!(runtime_candidate(&f));
+    assert!(!native_enabled());
+    assert!(!entry_candidate(&f));
+}
+
+#[test]
+fn entry_scan_keeps_cheap_and_unsupported_prefixes_out_of_dispatch() {
+    let candidate = |ops: Vec<I>| {
+        runtime_candidate(&Function {
+            instructions: ops.into(),
+            ..Function::default()
+        })
+    };
+    let branch = I::BinaryBranch {
+        op: Op::Less,
+        lhs: Reg(0),
+        rhs: Reg(1),
+        target: Target(2),
+    };
+    let ret = I::Return { src: Reg(0) };
+    assert!(!candidate(vec![branch, ret, I::ReturnNull]));
+    let alloc = I::New {
+        class: phera_bytecode::SymbolId(0),
+    };
+    let call = I::Call {
+        dst: Reg(1),
+        result: CallResult::Used,
+    };
+    assert!(candidate(vec![alloc, call, I::Return { src: Reg(1) }]));
+    assert!(!candidate(vec![
+        alloc,
+        call,
+        I::Throw { source: Reg(1) },
+        I::ReturnNull
+    ]));
+    let default = I::ReceiveDefault {
+        param: Reg(0),
+        passed: Target(2),
+    };
+    let init = I::LoadNull { dst: Reg(0) };
+    assert!(!candidate(vec![default, init, ret]));
+    let binary = |op| I::Binary {
+        op,
+        lhs: Reg(0),
+        rhs: Reg(1),
+        dst: Reg(0),
+    };
+    assert!(!candidate(vec![default, init, binary(Op::Concat), ret]));
+    assert!(candidate(vec![default, init, binary(Op::Add), ret]));
+    let mut read = Function {
+        instructions: vec![
+            I::Fetch {
+                dst: Reg(0),
+                path: PathId(0),
+                mode: FetchMode::Read,
+            },
+            ret,
+        ]
+        .into(),
+        paths: vec![phera_bytecode::Path {
+            base: phera_bytecode::PathBase::Register(Reg(1)),
+            steps: vec![phera_bytecode::Step::Index(Reg(2))],
+        }],
+        ..Function::default()
+    };
+    assert!(runtime_candidate(&read));
+    read.paths[0]
+        .steps
+        .push(phera_bytecode::Step::Index(Reg(3)));
+    assert!(!runtime_candidate(&read));
+    let store = I::AssignProp {
+        object: Reg(0),
+        src: Reg(0),
+        path: PathId(0),
+        is_this: true,
+    };
+    assert!(candidate(vec![store, I::ReturnNull]));
+    assert!(!runtime_candidate(&Function {
+        name: "Foo::__construct".into(),
+        instructions: vec![store, I::ReturnNull].into(),
+        ..Function::default()
+    }));
+}
+
+#[test]
 fn short_bodies_and_stable_property_offsets() {
-    let code = vec![
+    let code: Code = vec![
         I::FetchProp {
             dst: Reg(0),
             object: Reg(1),
@@ -319,7 +451,10 @@ fn short_bodies_and_stable_property_offsets() {
         I::ReturnNull,
     ]
     .into();
-    assert!(straight_line(&code));
+    assert!(runtime_candidate(&Function {
+        instructions: code.clone(),
+        ..Function::default()
+    }));
     let mut cache = Cache::for_worker().unwrap();
     let mut read = |slot, n| {
         cache.run(
@@ -666,11 +801,44 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
         I::Return { src: Reg(0) },
     ]
     .into();
+    assert!(runtime_candidate(&Function {
+        instructions: code.clone(),
+        ..Function::default()
+    }));
+    let mut slow = code.to_vec();
+    slow[2] = method_call();
+    assert!(!runtime_candidate(&Function {
+        instructions: slow.into(),
+        ..Function::default()
+    }));
     let plan = Plan::new(&code, 1).unwrap();
     let slots = [Some(Value::Int(0)), None, None];
     let mut w = plan.layout.load(&slots, &[], &|_| None).unwrap();
     let native = native::Native::compile(&plan, &w).unwrap();
     let array = PhpArray::from_values([Value::Int(2), Value::Int(7), Value::from("3")], 3);
+    // Even an already hot header leaves a long, single-op loop to Tier 2.
+    let mut cache = Cache::for_worker().unwrap();
+    let mut probe = |array: &PhpArray| {
+        cache.run(
+            Request {
+                snapshot: Some(Snapshot { array, next: 0 }),
+                code: &code,
+                ip: 1,
+                slots: &slots,
+                constants: &[],
+                budget: 128,
+                name: "snapshot",
+                resolve: &|_| None,
+            },
+            |_, _, _| None,
+            |_| None,
+        )
+    };
+    assert!(probe(&array).is_none());
+    assert_eq!(probe(&array).unwrap().work, 2);
+    let long = PhpArray::from_values((0..WORTH_ENTERING).map(|_| Value::Int(1)), WORTH_ENTERING);
+    assert!(probe(&long).is_none());
+    assert_eq!(probe(&array).unwrap().work, 2);
     let run = |w: &mut Window, next, budget| {
         plan.layout
             .invoke(

@@ -13,7 +13,7 @@ pub struct Snapshot<'a> {
 pub(super) struct Iteration {
     start: usize,
     keyed: bool,
-    backedge: Option<usize>,
+    pub(super) backedge: Option<usize>,
 }
 
 impl Iteration {

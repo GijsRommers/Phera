@@ -1741,7 +1741,7 @@ impl<'a> Machine<'a> {
             target_pointer_width = "64",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if !self.count_instructions && !self.ids.has_doomed() {
+        if !self.count_instructions && !self.ids.has_doomed() && phera_jit::native_enabled() {
             if let Some(exit) = self.try_run_jit(position) {
                 return Some(exit);
             }

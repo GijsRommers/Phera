@@ -54,6 +54,11 @@ fn key(code: &Code, ip: usize) -> (usize, usize) {
     (code.as_ptr() as usize, ip)
 }
 
+#[inline]
+pub(super) fn installed() -> bool {
+    CURRENT.get().is_some()
+}
+
 pub(super) fn has_entry(code: &Code) -> bool {
     CURRENT
         .get()
@@ -222,10 +227,7 @@ fn plan<'a>(
     method: Option<&'a MethodPlan>,
     rewritten: Option<&'a Code>,
 ) -> Result<Plan<'a>, (usize, &'static str)> {
-    if f.name
-        .rsplit_once("::")
-        .is_some_and(|(_, name)| name.eq_ignore_ascii_case("__construct"))
-    {
+    if super::constructor(f) {
         return Err((ip, "constructor frame"));
     }
     if f.is_generator {
@@ -294,21 +296,11 @@ fn plan<'a>(
         {
             return Err((ip + offset, "unsupported direct native"));
         }
-        if let I::Fetch { path, .. } | I::IssetPath { path, .. } = op
-            && !f.paths.get(path.index()).is_some_and(|p| {
-                matches!(
-                    (p.base, p.steps.as_slice()),
-                    (
-                        phera_bytecode::PathBase::Register(_),
-                        [phera_bytecode::Step::Index(_)]
-                    )
-                )
-            })
-        {
+        if super::complex_dimension(f, op) {
             return Err((ip + offset, "complex array path"));
         }
     }
-    if !plan.worth_compiling() {
+    if !plan.worth_compiling(true) {
         return Err((ip, "counter or copy-only region stays in Tier 2"));
     }
     if let Some(at) = plan.ops.iter().enumerate().find_map(|(i, op)| {
