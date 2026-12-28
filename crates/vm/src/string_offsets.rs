@@ -70,7 +70,7 @@ impl Vm {
             .ok()
             .and_then(|position| string.get(position));
         Ok(match byte {
-            Some(byte) => Value::from(vec![*byte]),
+            Some(byte) => Value::InternedStr(phera_value::InternedStr::byte(*byte)),
             None if asking_whether_it_exists => Value::Null,
             None => {
                 self.warn(format!("Uninitialized string offset {index}"));

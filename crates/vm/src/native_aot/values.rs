@@ -776,7 +776,7 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         array: Reg,
     ) -> Result<(), CompiledExit> {
         let slots = &mut self.machine.registers.tail_mut(self.base);
-        let step = array_key_exists::<G>(slots, dst, key, array);
+        let step = array_key_exists::<G, _>(slots, dst, key, array);
         self.after_value_step(ip, step)
     }
 

@@ -31,7 +31,7 @@ use crate::calls::native_sorts::NativeSort;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::{WINDOW, Window};
 use crate::code_table::CodeTable;
-use crate::fast::{ScalarStep, array_index_step, quiet_index_step, scalar_step_with_reads};
+use crate::fast::{ScalarStep, any_index_step, quiet_index_step, scalar_step_with_reads};
 use crate::fast_values::order_step;
 use crate::function_facts::FunctionFacts;
 
@@ -187,8 +187,12 @@ impl<'a> Machine<'a> {
                                 step
                             }
                             Instruction::FetchIndex {
-                                dst, base, index, ..
-                            } => array_index_step::<GUARDED, _>(dst, base, index, slots.lent()),
+                                dst,
+                                base,
+                                index,
+                                mode,
+                                ..
+                            } => any_index_step::<GUARDED, _>(dst, base, index, mode, slots),
                             Instruction::Binary {
                                 op: BinaryOp::Spaceship,
                                 dst,

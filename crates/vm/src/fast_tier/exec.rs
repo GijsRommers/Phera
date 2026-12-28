@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use phera_bytecode::{Reg, SymbolId, TypeMask};
-use phera_value::{Object, PhpArray, PhpString, Value};
+use phera_value::{InternedStr, Object, PhpArray, PhpString, Value};
 
 use crate::calls::call_stack::CallStack;
 use crate::calls::execution_loop::{Position, YIELD_AFTER_STEPS};
@@ -667,7 +667,7 @@ fn arr_get_int_helper<const DUE: bool>(
 
     let resolve_bytes = |bytes: &[u8]| -> Found {
         if key >= 0 && (key as usize) < bytes.len() {
-            Found::Heap(Value::String(PhpString::from(vec![bytes[key as usize]])))
+            Found::Heap(Value::InternedStr(InternedStr::byte(bytes[key as usize])))
         } else {
             Found::Bail
         }

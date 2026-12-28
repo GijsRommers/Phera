@@ -33,7 +33,8 @@ use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast::scalar_step_with_reads;
 use crate::fast::{
-    ScalarStep, any_index_step, array_index_step, assign_literal, quiet_index_step, scalar_step,
+    ScalarStep, any_index_step, array_index_step, assign_literal, list_index_step,
+    quiet_index_step, scalar_step,
 };
 use crate::function_facts::FastState;
 use crate::object_iteration::property_step;
@@ -993,12 +994,20 @@ impl<'a> Machine<'a> {
                                     }
                                     Instruction::FetchIndex {
                                         dst, base, index, ..
-                                    } => array_index_step::<GUARDED, _>(
+                                    } => list_index_step::<GUARDED, _>(
                                         dst,
                                         base,
                                         index,
                                         slots.lent(),
                                     ),
+                                    Instruction::ArrayKeyExists { dst, key, array } => {
+                                        crate::fast_values::key_exists_step::<GUARDED, _>(
+                                            &mut slots.lent(),
+                                            dst,
+                                            key,
+                                            array,
+                                        )
+                                    }
                                     Instruction::CallNativeDirect { .. } => {
                                         super::window_natives::call_in_window::<GUARDED, _>(
                                             &mut self.natives,
