@@ -1,0 +1,69 @@
+made: [2,103,2]
+late: [[7,7,5,5],[110,110,108,108],[4,4,2,2]]
+null: [null,1,1]
+float: [0.5,3.5,5.25]
+int sum: int sum: TypeError: Cannot assign float to property Counters\Base::$top of type int, line 57
+int step: int step: TypeError: Cannot increment property Counters\Base::$top of type int past its maximal value, line 58
+int kept: 9223372036854775807
+text: ["ab","ab7"]
+text sum: text sum: TypeError: Unsupported operand types: string + int, line 61
+any: [Increment on non-numeric string is deprecated, use str_increment() instead] ["az","ba","ba!"]
+either: [5,"6x",5]
+guarded: guarded: Error: Cannot indirectly modify private(set) property Counters\Base::$guarded from global scope, line 64
+guarded op: guarded op: Error: Cannot indirectly modify private(set) property Counters\Base::$guarded from global scope, line 65
+guard: 2
+list: {"0":1,"4":2}
+list step: list step: TypeError: Cannot increment array, line 68
+unset: unset: Error: Typed static property Counters\Base::$unset must not be accessed before initialization, line 69
+unset op: unset op: Error: Typed static property Counters\Base::$unset must not be accessed before initialization, line 70
+missing: missing: Error: Access to undeclared static property Counters\Base::$nothing, line 71
+protected: protected: Error: Cannot access protected property Counters\Base::$made, line 72
+own: [12,14]
+zero: zero: DivisionByZeroError: Modulo by zero, line 74
+made: [4,111,4]
+late: [[9,9,7,7],[118,118,116,116],[6,6,4,4]]
+null: [0,1,1]
+float: [5.25,8.25,12.375]
+int sum: int sum: TypeError: Cannot assign float to property Counters\Base::$top of type int, line 57
+int step: int step: TypeError: Cannot increment property Counters\Base::$top of type int past its maximal value, line 58
+int kept: 9223372036854775807
+text: ["ab7b","ab7b7"]
+text sum: text sum: TypeError: Unsupported operand types: string + int, line 61
+any: [Increment on non-numeric string is deprecated, use str_increment() instead] ["ba!","ba!","ba!!"]
+either: [0,"1x",5]
+guarded: guarded: Error: Cannot indirectly modify private(set) property Counters\Base::$guarded from global scope, line 64
+guarded op: guarded op: Error: Cannot indirectly modify private(set) property Counters\Base::$guarded from global scope, line 65
+guard: 3
+list: {"0":1,"4":2}
+list step: list step: TypeError: Cannot increment array, line 68
+unset: unset: Error: Typed static property Counters\Base::$unset must not be accessed before initialization, line 69
+unset op: unset op: Error: Typed static property Counters\Base::$unset must not be accessed before initialization, line 70
+missing: missing: Error: Access to undeclared static property Counters\Base::$nothing, line 71
+protected: protected: Error: Cannot access protected property Counters\Base::$made, line 72
+own: [16,18]
+zero: zero: DivisionByZeroError: Modulo by zero, line 74
+made: [6,119,6]
+late: [[11,11,9,9],[126,126,124,124],[8,8,6,6]]
+null: [0,1,1]
+float: [12.375,15.375,23.0625]
+int sum: int sum: TypeError: Cannot assign float to property Counters\Base::$top of type int, line 57
+int step: int step: TypeError: Cannot increment property Counters\Base::$top of type int past its maximal value, line 58
+int kept: 9223372036854775807
+text: ["ab7b7b","ab7b7b7"]
+text sum: text sum: TypeError: Unsupported operand types: string + int, line 61
+any: [Increment on non-numeric string is deprecated, use str_increment() instead] ["ba!!","ba!!","ba!!!"]
+either: [0,"1x",5]
+guarded: guarded: Error: Cannot indirectly modify private(set) property Counters\Base::$guarded from global scope, line 64
+guarded op: guarded op: Error: Cannot indirectly modify private(set) property Counters\Base::$guarded from global scope, line 65
+guard: 4
+list: {"0":1,"4":2}
+list step: list step: TypeError: Cannot increment array, line 68
+unset: unset: Error: Typed static property Counters\Base::$unset must not be accessed before initialization, line 69
+unset op: unset op: Error: Typed static property Counters\Base::$unset must not be accessed before initialization, line 70
+missing: missing: Error: Access to undeclared static property Counters\Base::$nothing, line 71
+protected: protected: Error: Cannot access protected property Counters\Base::$made, line 72
+own: [20,22]
+zero: zero: DivisionByZeroError: Modulo by zero, line 74
+alias: [1,"1y","1y"]
+typed: [25.0625,25.0625]
+after: [25.0625,26.0625,"1yz"]
