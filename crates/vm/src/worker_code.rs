@@ -52,15 +52,9 @@ impl FastCandidates {
                 words[offset / 16] |= u64::from(kind as u8) << ((offset % 16) * 4);
             }
         };
-        mark(
-            0,
-            crate::fast_tier::lower::classify_fast_candidate(&unit.main, None),
-        );
+        mark(0, FastCandidate::classify(&unit.main, None));
         for (idx, func) in unit.functions.iter().enumerate() {
-            mark(
-                idx + 1,
-                crate::fast_tier::lower::classify_fast_candidate(func, Some(idx as u32)),
-            );
+            mark(idx + 1, FastCandidate::classify(func, Some(idx as u32)));
         }
         match words.as_slice() {
             _ if words.iter().all(|&word| word == 0) => Self::None,

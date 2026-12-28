@@ -194,3 +194,48 @@ fn native_forwarders_guard_the_whole_call_before_moving_the_argument() {
         assert!(matches!((w.value(0),w.value(1)),(Some(Value::Int(arg)),None) if arg==n));
     }
 }
+
+#[test]
+fn same_code_reloads_request_inputs_and_guards_changed_types() {
+    let code = vec![
+        I::LoadConst {
+            dst: Reg(1),
+            constant: ConstId(0),
+        },
+        I::FetchProp {
+            dst: Reg(2),
+            object: Reg(3),
+            path: PathId(0),
+            mode: FetchMode::Read,
+            is_this: true,
+        },
+        I::Binary {
+            op: Op::Add,
+            dst: Reg(0),
+            lhs: Reg(1),
+            rhs: Reg(2),
+        },
+        I::Jump { target: Target(0) },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::new(&code, 0).unwrap();
+    let load = |constant, property: i64| {
+        plan.layout
+            .load(&[None, None, None], &[constant], &|_| {
+                Some(Value::Int(property))
+            })
+            .unwrap()
+    };
+    let mut first = load(Value::Int(100), 42);
+    let native = native::Native::compile(&plan, &first).unwrap();
+    native.invoke(&mut first, 1, &[]);
+    assert!(matches!(first.value(0), Some(Value::Int(142))));
+    let mut second = load(Value::Int(5), 7);
+    native.invoke(&mut second, 1, &[]);
+    assert!(matches!(second.value(0), Some(Value::Int(12))));
+    let mut third = load(Value::Float(5.5), 12);
+    assert_eq!(native.invoke(&mut third, 1, &[]), (1 << 32) | 2);
+    assert!(third.value(0).is_none());
+    assert!(matches!(third.value(1),Some(Value::Double(v)) if v.get()==5.5));
+}

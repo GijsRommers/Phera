@@ -378,6 +378,13 @@ impl Cache {
         }
         let trace = self.trace;
         let threshold = if ip == 0 { 16 } else { 2 };
+        // Rejected sites skip both the code search and planning. Retry
+        // after a bounded interval: an allocation can be reused by eval,
+        // or a new request can have different property sites and values.
+        if heat.1 > threshold {
+            heat.1 -= 1;
+            return None;
+        }
         if heat.1 < threshold {
             heat.1 += 1;
             if heat.1 < threshold {
@@ -398,9 +405,6 @@ impl Cache {
             }
             (b, b.layout.load(slots, constants, &property)?)
         } else {
-            if heat.1 == u8::MAX {
-                return None;
-            }
             heat.1 = u8::MAX;
             let Some(plan) = Plan::resolve(code, ip, &resolve) else {
                 if trace {
@@ -408,9 +412,16 @@ impl Cache {
                 }
                 return None;
             };
+            heat.1 = threshold + 8;
             let window = plan.layout.load(slots, constants, &property)?;
+            heat.1 = u8::MAX;
             let timer = trace.then(Instant::now);
-            let native = native::Native::compile(&plan, &window)?;
+            let Some(native) = native::Native::compile(&plan, &window) else {
+                if trace {
+                    eprintln!("jit decline {name} @{ip}");
+                }
+                return None;
+            };
             if let Some(t) = timer {
                 eprintln!(
                     "jit compile {name} @{ip} {} bytes {} us",
@@ -452,12 +463,22 @@ pub struct Request<'a> {
     pub resolve: &'a dyn Fn(FunctionId) -> Option<Leaf>,
 }
 
-thread_local! {
-    static CACHE:RefCell<Option<Cache>> = RefCell::new(
-        (std::env::var_os("PHERA_JIT").as_deref()!=Some("0".as_ref())).then(|| Cache {
-            trace:std::env::var_os("PHERA_JIT_TRACE").is_some(), bodies:VecDeque::new(), bytes:0, heat:Box::new([(0,0);256])
+impl Cache {
+    fn for_worker() -> Option<Self> {
+        if std::env::var_os("PHERA_JIT").as_deref() == Some("0".as_ref()) {
+            return None;
+        }
+        Some(Self {
+            trace: std::env::var_os("PHERA_JIT_TRACE").is_some(),
+            bodies: VecDeque::new(),
+            bytes: 0,
+            heat: Box::new([(0, 0); 256]),
         })
-    );
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<Option<Cache>> = RefCell::new(Cache::for_worker());
 }
 
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
