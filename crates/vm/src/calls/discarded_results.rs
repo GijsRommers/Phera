@@ -23,8 +23,18 @@ use phera_bytecode::{Instruction, Reg};
 use phera_value::Value;
 
 /// Whether the caller's instructions from `ip` on clear `destination`
-/// before doing anything else.
+/// before doing anything else. Nearly every caller goes on with something
+/// else than a clear, which one look tells.
+#[inline(always)]
 pub(crate) fn result_discarded(caller: &[Instruction], ip: usize, destination: Reg) -> bool {
+    matches!(
+        caller.get(ip),
+        Some(Instruction::Clear { .. } | Instruction::ClearSet { .. })
+    ) && clears(caller, ip, destination)
+}
+
+#[inline(never)]
+fn clears(caller: &[Instruction], ip: usize, destination: Reg) -> bool {
     caller
         .iter()
         .skip(ip)

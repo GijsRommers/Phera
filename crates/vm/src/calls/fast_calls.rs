@@ -241,9 +241,13 @@ impl Machine<'_> {
             && let Some(register) = source
             && let Some(value) = self.registers.value_at(frame.base() + register.index())
             && frees_on_drop(value)
-            && self.discards_result(*frame, *caller, source, frame.result_register())
+            && result_discarded(
+                self.code.instructions(caller.function),
+                ip,
+                frame.result_register(),
+            )
         {
-            return None;
+            return self.drop_result(frame, register, accepts).then_some(ip);
         }
         let window = (frame.base(), frame.kind());
         if !self
@@ -254,6 +258,34 @@ impl Machine<'_> {
         }
         self.stack.pop_bare();
         Some(ip)
+    }
+
+    /// The part of [`Self::hand_back`] for a call used as a statement, such
+    /// as `$query->where($x);` of a method that returns `$this`: the caller
+    /// gets nothing. False, with nothing changed, for a result that
+    /// `accepts` refuses, a reference or an undefined variable.
+    #[inline(never)]
+    fn drop_result(&mut self, frame: &Frame, source: Reg, accepts: TypeMask) -> bool {
+        let base = frame.base();
+        let Some(slot) = self.registers.stored_at(base + source.index()) else {
+            return false;
+        };
+        if !accepts.contains(crate::types::whole_kind(slot)) {
+            return false;
+        }
+        self.drop_temporary(frame, source);
+        self.stack.pop_bare();
+        self.registers.release_frame(self.ids, frame.start(), base);
+        true
+    }
+
+    /// Frees an unused result before the variables of its function. One that
+    /// is a variable itself goes with the others, in its own place.
+    #[inline(always)]
+    fn drop_temporary(&mut self, frame: &Frame, source: Reg) {
+        if source.index() >= self.code.function(frame.function).locals.len() {
+            drop(self.registers.take_defined(frame.base() + source.index()));
+        }
     }
 
     /// Empties the registers of `frame`, which the call stack has let go,
@@ -410,6 +442,27 @@ impl Machine<'_> {
             MagicResult::Value
         };
         let returns_this = result == MagicResult::This;
+        // An unused result goes before the registers. PHP itself takes the
+        // result of a magic method. A frame with side state can hold the
+        // arguments of a variadic parameter, which go after its variables.
+        if GUARDED
+            && !returns_this
+            && !magic
+            && let Some(source) = source
+            && let Some(value) = self.registers.value_at(frame.base() + source.index())
+            && (frame.has_extras() || frees_on_drop(value))
+            && result_discarded(
+                self.code.instructions(caller.function),
+                caller.ip(),
+                destination,
+            )
+        {
+            self.drop_temporary(&frame, source);
+            self.keep_collected(frame);
+            self.stack.pop_for_return();
+            self.registers.release_frame(self.ids, start, frame.base());
+            return Step::Switched(caller.ip());
+        }
         let value = match (returns_this, source) {
             (true, _) => self.registers.take(frame.base() - 1),
             (_, Some(source)) => self.registers.take(frame.base() + source.index()),
@@ -420,20 +473,6 @@ impl Machine<'_> {
         } else {
             value
         };
-        // An unused temporary result that is the last handle on its value
-        // is freed before the registers, the slower way out (see
-        // `leave_plain`). PHP itself takes the result of a magic method. A
-        // frame with side state can hold the arguments of a variadic
-        // parameter, which go after its variables.
-        if GUARDED && !returns_this {
-            let source = source.filter(|_| !magic);
-            if frame.has_extras()
-                || (frees_on_drop(&value)
-                    && self.discards_result(frame, caller, source, destination))
-            {
-                return self.leave_in_order(frame, caller, (source, destination), value);
-            }
-        }
         if GUARDED {
             self.keep_collected(frame);
         }
@@ -496,43 +535,6 @@ impl Machine<'_> {
         let guards = extras.take_magic_guards();
         self.pop_guards(guards);
         Some(result)
-    }
-
-    /// A plain return whose unused result is the last handle on its value: a
-    /// temporary is freed first (see `discarded_results`), then the
-    /// variables, a returned one in its own place, then `$this` and the
-    /// closure.
-    #[cold]
-    #[inline(never)]
-    fn leave_in_order(
-        &mut self,
-        frame: Frame,
-        caller: Frame,
-        (source, destination): (Option<Reg>, Reg),
-        value: Value,
-    ) -> Step {
-        let value = if self.discards_result(frame, caller, source, destination) {
-            match source {
-                Some(source)
-                    if source.index() < self.code.function(frame.function).locals.len() =>
-                {
-                    self.registers.put(frame.base() + source.index(), value);
-                }
-                _ => drop(value),
-            }
-            None
-        } else {
-            Some(value)
-        };
-        self.keep_collected(frame);
-        self.stack.pop_for_return();
-        self.registers
-            .release_frame(self.ids, frame.start(), frame.base());
-        if let Some(value) = value {
-            self.registers
-                .put(caller.base() + destination.index(), value);
-        }
-        Step::Switched(caller.ip())
     }
 
     /// A plain return of the function native code called (a callback of
@@ -648,26 +650,6 @@ impl Machine<'_> {
             let collected = self.stack.current_extras_mut().take_outliving();
             self.registers.keep_past_locals(frame.start(), collected);
         }
-    }
-
-    /// Whether the caller throws away what `frame` returns.
-    #[inline(never)]
-    fn discards_result(
-        &self,
-        frame: Frame,
-        caller: Frame,
-        source: Option<Reg>,
-        destination: Reg,
-    ) -> bool {
-        matches!(
-            frame.kind(),
-            CallKind::Function | CallKind::Method | CallKind::Closure
-        ) && source.is_some()
-            && result_discarded(
-                self.code.instructions(caller.function),
-                caller.ip(),
-                destination,
-            )
     }
 }
 
