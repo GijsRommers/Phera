@@ -226,8 +226,8 @@ fn dead_after_from(
                         return false;
                     }
                 }
-                Instruction::JumpIfNull { value, target }
-                | Instruction::JumpIfNotNull { value, target } => {
+                Instruction::JumpIfNull { value, target, .. }
+                | Instruction::JumpIfNotNull { value, target, .. } => {
                     if value == register {
                         return false;
                     }

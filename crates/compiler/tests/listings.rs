@@ -57,3 +57,13 @@ fn concatenated_argument_is_built_in_place() {
         assert_eq!(register(join, "lhs"), register(call, "args"), "{run}");
     }
 }
+
+#[test]
+fn interpolation_seeds_the_accumulator_with_its_literal_prefix() {
+    let unit = phera_compiler::compile(
+        r#"<?php function label($value) { return "id=$value!"; }"#,
+        "prefix.php",
+    )
+    .expect("valid PHP");
+    assert_eq!(unit.to_string().matches("op: Concat").count(), 2);
+}

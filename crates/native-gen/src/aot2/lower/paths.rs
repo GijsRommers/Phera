@@ -221,8 +221,8 @@ impl Body<'_> {
         let (reg, target, on_null, when): (Reg, Target, bool, bool) = match op {
             I::JumpIf { condition, target } => (condition, target, false, true),
             I::JumpIfNot { condition, target } => (condition, target, false, false),
-            I::JumpIfNull { value, target } => (value, target, true, true),
-            I::JumpIfNotNull { value, target } => (value, target, true, false),
+            I::JumpIfNull { value, target, .. } => (value, target, true, true),
+            I::JumpIfNotNull { value, target, .. } => (value, target, true, false),
             _ => return None,
         };
         let jump = self.flow.step_at(target)?;

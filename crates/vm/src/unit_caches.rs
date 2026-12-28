@@ -7,7 +7,8 @@ use std::{
     sync::Arc,
 };
 
-use phera_bytecode::{CompiledUnit, Constant};
+use phera_bytecode::{CompiledUnit, Constant, MethodSite, SiteArgument};
+use phera_extension_api::reflection::FunctionDeclaration;
 use phera_value::{PhpArray, Value};
 
 use crate::calls::call_state::Callee;
@@ -35,6 +36,9 @@ impl UnitName {
         }
     }
 }
+
+/// A closure's reflected declaration and the class scope it was made for.
+type ScopedDeclaration = (Option<crate::classes::ClassIndex>, Rc<FunctionDeclaration>);
 
 pub(crate) struct UnitCache {
     /// Throwable properties and trace entries share the unit's immutable filename.
@@ -86,16 +90,18 @@ pub(crate) struct UnitCache {
     /// What each method site (`CallMethod`) of the file found the last time
     /// it ran: one flat array for the whole file, one fixed entry per site,
     /// made when the first of the file's sites runs, so a file whose sites
-    /// never run in a request costs nothing. A function's sites start at
-    /// its entry in `record_starts`.
+    /// never run in a request costs nothing. As `method_sites`.
     records: Records,
     /// Allocated only for files with a polymorphic method site. Keep the
     /// first way contiguous for monomorphic callers and native code.
     alternate_records: Records,
-    /// Where each function's sites start in `records`: the top-level code's
-    /// at 0, function `i`'s at `record_starts[i]`, and the total last. Made
-    /// with the file, shared by every fork.
-    record_starts: Rc<[u32]>,
+    /// The method sites of every function of the file, one after the other:
+    /// a function's start at its [`FunctionFacts::first_site`]. A call finds
+    /// its site, the site's arguments and its record with that one number.
+    /// Made with the file, shared by every fork.
+    pub(crate) method_sites: Rc<[MethodSite]>,
+    /// The arguments of `method_sites`, each at the site's own range.
+    pub(crate) site_arguments: Rc<[SiteArgument]>,
     /// Flat per-path property site cache (`FetchProp` / `AssignProp` / `IncDecProp`),
     /// indexed by `prop_site_starts[fn] + path.index()`. Lazily allocated on
     /// first property access in the file; zero `RefCell` borrows.
@@ -104,6 +110,9 @@ pub(crate) struct UnitCache {
     /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
     prop_site_starts: Rc<[u32]>,
     closure_signatures: OnceCell<Box<[OnceCell<Rc<Callee>>]>>,
+    /// What reflection says of each function of the file that made a
+    /// closure, for the class scope of the first closure reflected.
+    closure_declarations: OnceCell<Box<[OnceCell<ScopedDeclaration>]>>,
     /// What each function symbol of the file calls, as the interpreter
     /// loop prepares it (see [`NamedCalls`]). Made at the file's first
     /// linked call in a request; until then a fork reads its snapshot's.
@@ -320,6 +329,17 @@ impl SiteRecord {
     #[inline(always)]
     pub(crate) fn address(class: &std::rc::Rc<dyn phera_value::ClassHandle>) -> usize {
         std::rc::Rc::as_ptr(class).cast::<()>() as usize
+    }
+
+    /// Whether this is the record of `object`'s class for a call in the
+    /// class scope `scope`.
+    #[inline(always)]
+    pub(crate) fn holds_for(
+        &self,
+        object: &phera_value::Object,
+        scope: Option<crate::classes::ClassIndex>,
+    ) -> bool {
+        self.class == Self::address(&object.class) && self.scope == scope
     }
 }
 
@@ -561,6 +581,7 @@ pub(crate) enum SiteOutcome {
     /// calls skip reading `CodeTable::facts(callee)`.
     EnterPlain {
         function: crate::code_table::FunctionIndex,
+        /// How many registers its window has, at least one.
         registers: u16,
         param0_mask: phera_bytecode::TypeMask,
         parameters: u8,
@@ -1127,25 +1148,27 @@ impl UnitCache {
         self.static_slots.take();
     }
 
-    /// The record of method site `site` of the function `facts` describes,
-    /// which has `sites` method sites.
+    /// The records of `method_sites`, at the same numbers, or none if no
+    /// site of the file has run yet.
+    #[inline(always)]
+    pub(crate) fn made_site_records(&self) -> &[Cell<SiteRecord>] {
+        self.records.get().map_or(&[], |records| records)
+    }
+
+    /// The records of `method_sites`, made if they are not there yet.
+    #[inline(always)]
+    pub(crate) fn site_records(&self) -> &[Cell<SiteRecord>] {
+        self.records.get_or_init(|| self.make_records())
+    }
+
+    /// The record of method site `site` of the function `facts` describes.
     pub(crate) fn site_record(
         &self,
-        facts: &crate::function_facts::FunctionFacts,
-        sites: usize,
+        facts: &FunctionFacts,
         site: phera_bytecode::MethodSiteId,
     ) -> Option<&Cell<SiteRecord>> {
-        let start = match facts.local() {
-            Some(function) => *self.record_starts.get(function as usize)? as usize,
-            None => 0,
-        };
-        if site.index() >= sites {
-            return None;
-        }
-        let total = self.record_starts.last().copied().unwrap_or(0) as usize;
-        self.records
-            .get_or_init(|| self.make_records(total))
-            .get(start + site.index())
+        self.site_records()
+            .get(facts.first_site as usize + site.index())
     }
 
     /// Look up the second way only on a primary miss. A fork reads the
@@ -1153,29 +1176,22 @@ impl UnitCache {
     #[inline(never)]
     pub(crate) fn alternate_record(
         &self,
-        facts: &crate::function_facts::FunctionFacts,
+        facts: &FunctionFacts,
         site: phera_bytecode::MethodSiteId,
-    ) -> Option<SiteRecord> {
+    ) -> Option<&Cell<SiteRecord>> {
         let records = self
             .alternate_records
             .get()
             .or_else(|| self.base.as_ref()?.alternate_records.get())?;
-        let start = match facts.local() {
-            Some(function) => *self.record_starts.get(function as usize)? as usize,
-            None => 0,
-        };
-        records.get(start + site.index()).map(Cell::get)
+        records.get(facts.first_site as usize + site.index())
     }
 
     pub(crate) fn remember_alternate(
         &self,
-        facts: &crate::function_facts::FunctionFacts,
+        facts: &FunctionFacts,
         site: phera_bytecode::MethodSiteId,
         previous: SiteRecord,
     ) {
-        let start = facts
-            .local()
-            .map_or(0, |f| self.record_starts[f as usize] as usize);
         let records = self.alternate_records.get_or_init(|| {
             if let Some(inherited) = self
                 .base
@@ -1184,35 +1200,24 @@ impl UnitCache {
             {
                 return inherited.clone();
             }
-            vec![
-                Cell::new(SiteRecord::EMPTY);
-                self.record_starts.last().copied().unwrap_or(0) as usize
-            ]
-            .into_boxed_slice()
+            vec![Cell::new(SiteRecord::EMPTY); self.method_sites.len()].into_boxed_slice()
         });
-        records[start + site.index()].set(previous);
+        records[facts.first_site as usize + site.index()].set(previous);
     }
 
-    /// The method-site record slice for `facts` (loaded once per frame switch).
+    /// The records of the `sites` method sites of the function `facts`
+    /// describes.
     #[inline(always)]
     pub(crate) fn site_records_slice(
         &self,
-        facts: &crate::function_facts::FunctionFacts,
+        facts: &FunctionFacts,
         sites: usize,
     ) -> &[Cell<SiteRecord>] {
         if sites == 0 {
             return &[];
         }
-        let start = match facts.local() {
-            Some(function) => match self.record_starts.get(function as usize) {
-                Some(&start) => start as usize,
-                None => return &[],
-            },
-            None => 0,
-        };
-        let total = self.record_starts.last().copied().unwrap_or(0) as usize;
-        let all = self.records.get_or_init(|| self.make_records(total));
-        all.get(start..start + sites).unwrap_or(&[])
+        let start = facts.first_site as usize;
+        self.site_records().get(start..start + sites).unwrap_or(&[])
     }
 
     /// The property-site slice for `facts` (indexed by `PathId`, loaded once
@@ -1269,7 +1274,8 @@ impl UnitCache {
     /// the snapshot's, which a fork shares), or empty ones.
     #[cold]
     #[inline(never)]
-    fn make_records(&self, total: usize) -> Box<[Cell<SiteRecord>]> {
+    fn make_records(&self) -> Box<[Cell<SiteRecord>]> {
+        let total = self.method_sites.len();
         let known = self.base.as_ref().and_then(|base| base.records.get());
         match known {
             Some(cells) if cells.len() == total => {
@@ -1529,16 +1535,24 @@ impl UnitCache {
             static_slots: OnceCell::new(),
             records: Records::new(),
             alternate_records: Records::new(),
-            record_starts: {
-                let mut next = unit.main.method_sites.len() as u32;
-                let mut starts = Vec::with_capacity(unit.functions.len() + 1);
-                for function in &unit.functions {
-                    starts.push(next);
-                    next += function.method_sites.len() as u32;
-                }
-                starts.push(next);
-                starts.into()
+            method_sites: {
+                let mut first_argument = 0;
+                std::iter::once(&unit.main)
+                    .chain(&unit.functions)
+                    .flat_map(|function| {
+                        let moved = first_argument;
+                        first_argument += function.site_arguments.len() as u32;
+                        function.method_sites.iter().map(move |site| MethodSite {
+                            first_argument: moved + site.first_argument,
+                            ..*site
+                        })
+                    })
+                    .collect()
             },
+            site_arguments: std::iter::once(&unit.main)
+                .chain(&unit.functions)
+                .flat_map(|function| function.site_arguments.iter().copied())
+                .collect(),
             prop_sites: OnceCell::new(),
             prop_site_starts: {
                 let mut next = unit.main.paths.len() as u32;
@@ -1551,6 +1565,7 @@ impl UnitCache {
                 starts.into()
             },
             closure_signatures: OnceCell::new(),
+            closure_declarations: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: {
                 let mut next = unit.main.instructions.len() as u32 + 1;
@@ -1638,6 +1653,7 @@ impl UnitCache {
         self.global_constants.take();
         self.global_bindings.take();
         self.closure_signatures.take();
+        self.closure_declarations.take();
     }
 
     /// A cache for the same file with nothing filled: the values made from
@@ -1662,10 +1678,12 @@ impl UnitCache {
             static_slots: OnceCell::new(),
             records: Records::new(),
             alternate_records: Records::new(),
-            record_starts: self.record_starts.clone(),
+            method_sites: self.method_sites.clone(),
+            site_arguments: self.site_arguments.clone(),
             prop_sites: OnceCell::new(),
             prop_site_starts: self.prop_site_starts.clone(),
             closure_signatures: OnceCell::new(),
+            closure_declarations: OnceCell::new(),
             named_calls: OnceCell::new(),
             instruction_starts: self.instruction_starts.clone(),
             static_sites: OnceCell::new(),
@@ -1785,6 +1803,29 @@ impl UnitCache {
         cell.get()
     }
 
+    /// The reflected declaration of function `local` for closures of the
+    /// class `scope`, from `build` when it is not the one kept here.
+    pub(crate) fn closure_declaration(
+        &self,
+        local: usize,
+        scope: Option<crate::classes::ClassIndex>,
+        build: impl Fn() -> Rc<FunctionDeclaration>,
+    ) -> Rc<FunctionDeclaration> {
+        let kept = self
+            .closure_declarations
+            .get_or_init(|| {
+                (1..self.prop_site_starts.len())
+                    .map(|_| OnceCell::new())
+                    .collect()
+            })
+            .get(local)
+            .map(|kept| kept.get_or_init(|| (scope, build())));
+        match kept {
+            Some((known, declaration)) if *known == scope => Rc::clone(declaration),
+            _ => build(),
+        }
+    }
+
     /// Lexical signatures contain code and argument metadata, with no request values.
     pub(crate) fn closure_signature(
         &self,
@@ -1792,7 +1833,7 @@ impl UnitCache {
         build: impl FnOnce() -> Rc<Callee>,
     ) -> Rc<Callee> {
         let signatures = self.closure_signatures.get_or_init(|| {
-            (1..self.record_starts.len())
+            (1..self.prop_site_starts.len())
                 .map(|_| OnceCell::new())
                 .collect()
         });

@@ -265,18 +265,16 @@ impl crate::code_table::CodeTable {
         function: FunctionIndex,
         closure: &ClosureState,
     ) -> PhpArray {
-        let unit = self.unit(function);
+        let names = &self.cache(function).names;
         let body = self.function(function);
-        let mut values = PhpArray::new();
-        for (name, value) in body
-            .locals
-            .iter()
-            .skip(body.parameters.len())
-            .zip(&closure.captures)
-        {
-            let key = ArrayKey::str(unit.names[name.index()].as_str());
+        let captures = &closure.captures;
+        if captures.iter().all(Option::is_none) {
+            return PhpArray::new();
+        }
+        let mut values = PhpArray::with_capacity_for(captures.len(), true);
+        for (name, value) in body.locals.iter().skip(body.parameters.len()).zip(captures) {
             if let Some(value) = value {
-                values.insert(key, value.clone());
+                values.insert(names[name.index()].key.clone(), value.clone());
             }
         }
         values

@@ -18,7 +18,7 @@ use std::rc::Rc;
 use phera_bytecode::{Instruction, PathBase, PathId, Reg};
 use phera_value::{ArrayKey, Object, Value};
 
-use crate::calls::array_literals::array_literal_step;
+use crate::calls::array_literals::{array_literal_step, unpack, unpack_all};
 use crate::calls::element_write_steps::{OneElement, element_write_step, one_element_step};
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
@@ -270,6 +270,33 @@ impl Machine<'_> {
         .unwrap_or_else(|| self.further_step::<GUARDED>(instruction, position))
     }
 
+    /// `[...$first, ...$second]`: an `ArraySpread`, or the `NewArray` of a
+    /// literal that has one, together with those that follow it at once.
+    #[inline(never)]
+    pub(super) fn unpack_arrays<const GUARDED: bool>(
+        &mut self,
+        instruction: &Instruction,
+        position: &Position,
+        facts: &FunctionFacts,
+    ) -> Step {
+        let mut slots = self.registers.frame_mut(position.frame.base());
+        match *instruction {
+            Instruction::NewArray { dst, capacity } => {
+                let code = &facts.instructions[..];
+                let next = unpack_all(dst, code, slots.lent(), position.ip);
+                if next.is_none() {
+                    let array = crate::arrays::new_array(capacity);
+                    crate::fast::store::<GUARDED, _>(&mut slots, dst, array);
+                }
+                Step::Done(next.unwrap_or(position.ip))
+            }
+            Instruction::ArraySpread { array, src } if unpack(slots, array, src) => {
+                Step::Done(position.ip)
+            }
+            _ => Step::Slow,
+        }
+    }
+
     /// `NewArray`, `ArrayFill`, and an `ArraySet` or `ArrayPush` on its own.
     #[inline(never)]
     pub(super) fn build_array<const GUARDED: bool>(
@@ -290,6 +317,9 @@ impl Machine<'_> {
         let ip = position.ip;
         match array_literal_step::<GUARDED, _>(instruction, (code, constants), slots, ip) {
             Some(next) => Step::Done(next),
+            None if matches!(instruction, Instruction::NewArray { .. }) => {
+                self.unpack_arrays::<GUARDED>(instruction, position, facts)
+            }
             None => self.value_step::<GUARDED>(instruction, position),
         }
     }

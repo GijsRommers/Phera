@@ -508,12 +508,12 @@ impl Resolver<'_> {
                 when: true,
                 target: forward(target)?,
             },
-            I::JumpIfNull { value, target } => LeafStep::IfNull {
+            I::JumpIfNull { value, target, .. } => LeafStep::IfNull {
                 value: register(value)?,
                 null: true,
                 target: forward(target)?,
             },
-            I::JumpIfNotNull { value, target } => LeafStep::IfNull {
+            I::JumpIfNotNull { value, target, .. } => LeafStep::IfNull {
                 value: register(value)?,
                 null: false,
                 target: forward(target)?,

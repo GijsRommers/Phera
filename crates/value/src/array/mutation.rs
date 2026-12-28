@@ -69,6 +69,29 @@ pub struct DistinctEntries {
 }
 
 impl DistinctEntries {
+    /// No entries yet, with room for `capacity` of them.
+    #[inline]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            storage: super::recycle::entries(capacity),
+            next_free: None,
+        }
+    }
+
+    /// The entries pushed so far, in order.
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = (&ArrayKey, &Value)> {
+        let entries = self.storage.iter();
+        entries.filter_map(|entry| Some((&entry.key, entry.value.as_ref()?)))
+    }
+
+    /// The array of these entries, which takes over their storage.
+    #[inline]
+    pub fn into_array(self) -> PhpArray {
+        let (list_start, storage) = Storage::from_entries(self.storage);
+        PhpArray::from_storage(storage, list_start, self.next_free)
+    }
+
     /// Appends an entry whose key is not among those pushed before.
     #[inline]
     pub fn push(&mut self, key: ArrayKey, value: Value) {
@@ -372,13 +395,9 @@ impl PhpArray {
     /// entries go straight into the array's storage, with no iterator and no
     /// result in between.
     pub fn build_distinct(capacity: usize, fill: impl FnOnce(&mut DistinctEntries)) -> Self {
-        let mut entries = DistinctEntries {
-            storage: Vec::with_capacity(capacity),
-            next_free: None,
-        };
+        let mut entries = DistinctEntries::with_capacity(capacity);
         fill(&mut entries);
-        let (list_start, storage) = Storage::from_entries(entries.storage);
-        Self::from_storage(storage, list_start, entries.next_free)
+        entries.into_array()
     }
 
     /// Replaces the value of an existing key in place, or appends the entry

@@ -3,7 +3,7 @@
 use crate::column_keys::Layout;
 use crate::constants::FETCH_GROUP;
 use crate::drivers::sqlite::statement::{take_rows, value};
-use crate::fetch::{FetchMode, ValueOptions, convert, group_key, stringify};
+use crate::fetch::{FetchMode, ValueOptions, convert, group_key, object_shape, stringify};
 use crate::fetch_options::Configuration;
 use crate::statement::{Statement, state};
 use phera_sqlite::Batch;
@@ -26,7 +26,7 @@ pub fn all(
     let state = state(this)?;
     let mut statement = state.borrow_mut();
     let configuration = configuration(&statement, arguments)?;
-    rows(context, &mut statement, arguments, &configuration, None)
+    rows(context, &mut statement, &configuration, None)
 }
 
 pub fn configuration(
@@ -47,7 +47,6 @@ pub fn configuration(
 pub fn rows(
     context: &mut dyn Context,
     statement: &mut Statement,
-    arguments: &[Value],
     configuration: &Configuration,
     one: Option<usize>,
 ) -> NativeResult {
@@ -72,7 +71,6 @@ pub fn rows(
     let result = collect(
         context,
         statement,
-        arguments,
         configuration,
         one,
         left,
@@ -91,7 +89,6 @@ pub fn rows(
 fn collect(
     context: &mut dyn Context,
     statement: &mut Statement,
-    arguments: &[Value],
     configuration: &Configuration,
     one: Option<usize>,
     left: usize,
@@ -105,7 +102,6 @@ fn collect(
         rows,
         keys,
         cursor,
-        fetch_flags,
         ..
     } = statement;
     let attributes = ValueOptions::from(&*connection.attributes.borrow());
@@ -115,6 +111,24 @@ fn collect(
         Layout::default()
     };
     let mut result = PhpArray::with_capacity(left);
+    if matches!(grouping, Grouping::None)
+        && let Some(shape) = object_shape(keys, mode, attributes)
+    {
+        let mut received = std::iter::from_fn(|| {
+            let row = rows.values.get_mut(*cursor)?;
+            *cursor += 1;
+            Some(shape.row(row.iter_mut().map(std::mem::take)))
+        });
+        context.create_objects("stdClass", &mut received, &mut result)?;
+        let mut read = std::iter::from_fn(|| {
+            (*next < batch.len()).then(|| {
+                *next += 1;
+                shape.row(batch.take_row(*next - 1).map(value))
+            })
+        });
+        context.create_objects("stdClass", &mut read, &mut result)?;
+        return Ok(Value::from(result));
+    }
     while let Some(row) = rows.values.get_mut(*cursor) {
         *cursor += 1;
         match grouping {
@@ -143,10 +157,7 @@ fn collect(
                     continue;
                 };
                 let (key, value) = if matches!(mode, FetchMode::Column) {
-                    let explicit = arguments.len() > 1
-                        || (*fetch_flags != 0
-                            && (arguments.is_empty()
-                                || matches!(arguments.first(), Some(Value::Int(0)))));
+                    let explicit = configuration.has_column;
                     let key_column = if matches!(grouping, Grouping::Group) && explicit {
                         column
                     } else {

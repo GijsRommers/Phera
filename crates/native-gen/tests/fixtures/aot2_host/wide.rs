@@ -2429,7 +2429,7 @@ pub fn aot2_u0_f9_a1<R: Aot2Runtime>(rt: &mut R, this: u32, a0: Aot2Val) -> Aot2
             r1 = Aot2Val::UNDEF;
             r2 = Aot2Val::UNDEF;
             let mut t4 = [r1, r2, r0];
-            let t5 = bridge(rt, &AOT2_U0_F9, 0, this, 8, 2, &[1, 2, 0], &mut t4, &[r0]);
+            let t5 = bridge(rt, &AOT2_U0_F9, 0, this, 6, 2, &[1, 2, 0], &mut t4, &[r0]);
             r1 = t4[0];
             r2 = t4[1];
             let t6 = match t5 {
@@ -2456,7 +2456,7 @@ static AOT2_U0_F9: Aot2Fn = Aot2Fn {
     slots: &[0, 1, 2],
     sites: &[
         Aot2Site::new(0, 0, 0, 0, 0, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
-        Aot2Site::new(8, 0, 0, 0, 0, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
+        Aot2Site::new(6, 0, 0, 0, 0, 0, SlotMask::low(0x7), SlotMask::low(0x0)),
     ],
     reps: &[
         RepSet { boxed: SlotMask::low(0x7), int: SlotMask::low(0x0), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },

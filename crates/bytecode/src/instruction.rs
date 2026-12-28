@@ -266,14 +266,17 @@ pub enum Instruction {
         condition: Reg,
         target: Target,
     },
-    /// For `??` and `?->`.
+    /// For `??`, `isset()`, `?->` and `=== null`. A variable without a value
+    /// is null, with a warning unless `quiet`.
     JumpIfNull {
         value: Reg,
         target: Target,
+        quiet: bool,
     },
     JumpIfNotNull {
         value: Reg,
         target: Target,
+        quiet: bool,
     },
     /// Read the current method receiver, failing outside instance context.
     FetchThis {

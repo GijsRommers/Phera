@@ -33,12 +33,14 @@ use phera_bytecode::{
 use phera_value::{ArrayKey, Object, SlotRead, StrRef, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
+use crate::calls::frame::Frame;
 use crate::calls::path_reads::path_read_step;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex, ClassTable};
 use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
+use crate::function_facts::FunctionFacts;
 use crate::magic_properties::PropertyHook;
 use crate::unit_caches::{PropSite, SiteRecord};
 
@@ -139,12 +141,16 @@ impl Machine<'_> {
     /// Class scope index of the running frame without building a `WindowContext`.
     #[inline(always)]
     pub(crate) fn caller_scope_index(&self, position: Position) -> Option<ClassIndex> {
-        match position.frame.kind() {
+        self.scope_index_of(position.frame, self.code.facts(position.frame.function))
+    }
+
+    /// [`Self::caller_scope_index`] with the facts of `frame`'s function.
+    #[inline(always)]
+    pub(super) fn scope_index_of(&self, frame: Frame, facts: &FunctionFacts) -> Option<ClassIndex> {
+        match frame.kind() {
             CallKind::Function => None,
-            CallKind::Method | CallKind::Constructor => {
-                self.code.facts(position.frame.function).class()
-            }
-            CallKind::Closure => self.closure_scope(position.frame),
+            CallKind::Method | CallKind::Constructor => facts.class(),
+            CallKind::Closure => self.closure_scope(frame),
         }
     }
 
@@ -2305,10 +2311,12 @@ fn null_successor(
     let test @ (I::JumpIfNull {
         value: operand,
         target,
+        ..
     }
     | I::JumpIfNotNull {
         value: operand,
         target,
+        ..
     }) = code.get(branch)?
     else {
         return None;

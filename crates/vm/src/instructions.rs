@@ -384,8 +384,16 @@ impl Vm {
             I::Jump { target } => self.execute_jump(target, work)?,
             I::JumpIf { condition, target } => self.jump_if(condition, target, work)?,
             I::JumpIfNot { condition, target } => self.jump_if_not(condition, target, work)?,
-            I::JumpIfNull { value, target } => self.jump_if_null(value, target)?,
-            I::JumpIfNotNull { value, target } => self.jump_if_not_null(value, target)?,
+            I::JumpIfNull {
+                value,
+                target,
+                quiet,
+            } => self.jump_if_null(value, target, quiet)?,
+            I::JumpIfNotNull {
+                value,
+                target,
+                quiet,
+            } => self.jump_if_not_null(value, target, quiet)?,
             I::BeginSilence => self.begin_silence(),
             I::EndSilence => self.end_silence(),
             I::Raise { detail, .. } => self.raise_match_error(detail)?,

@@ -126,6 +126,7 @@ pub struct WebWorker {
     environment: Rc<PhpArray>,
     server_storage: Rc<std::cell::Cell<http::ServerStorage>>,
     snapshots: Rc<snapshots::WorkerSnapshots>,
+    realpaths: phera_ext_streams::RealpathCache,
     /// Whether this worker runs on a `LocalSet`, where a boot can run in
     /// the background (`phera serve`); see [`WebWorker::with_background_boots`].
     background_boots: bool,
@@ -506,6 +507,7 @@ impl Runtime {
             environment: self.inherited_environment(),
             server_storage: Default::default(),
             snapshots: Default::default(),
+            realpaths: Default::default(),
             background_boots: false,
             code: Rc::new(WorkerCodeCache::new(self.web_cache.clone())),
             output_factory: None,
@@ -853,6 +855,7 @@ impl Runtime {
 
     fn new_web_vm(&self, worker: &WebWorker) -> Vm {
         let mut vm = self.new_vm(&worker.native, Sapi::Web, worker.environment.clone());
+        worker.realpaths.attach(vm.state_mut());
         if let Some(profile) = &worker.hot_profile {
             vm.set_hot_profile(profile.clone());
         }

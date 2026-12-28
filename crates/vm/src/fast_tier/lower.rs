@@ -1153,18 +1153,32 @@ fn lower_body(
                 bc_ip.push(i as u32);
                 patch_jumps.push((op_pos, target.index(), JumpPatch::Imm));
             }
-            I::JumpIfNull { value, target } => {
+            I::JumpIfNull {
+                value,
+                target,
+                quiet,
+            } => {
                 let op_pos = ops.len();
-                ops.push(FastOp::new(Op::JumpIfNull, value.0 as u8, 0, TAG_NULL, 0));
+                ops.push(FastOp::new(
+                    Op::JumpIfNull,
+                    value.0 as u8,
+                    u8::from(quiet),
+                    TAG_NULL,
+                    0,
+                ));
                 bc_ip.push(i as u32);
                 patch_jumps.push((op_pos, target.index(), JumpPatch::Imm));
             }
-            I::JumpIfNotNull { value, target } => {
+            I::JumpIfNotNull {
+                value,
+                target,
+                quiet,
+            } => {
                 let op_pos = ops.len();
                 ops.push(FastOp::new(
                     Op::JumpIfNotNull,
                     value.0 as u8,
-                    0,
+                    u8::from(quiet),
                     TAG_NULL,
                     0,
                 ));

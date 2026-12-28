@@ -900,47 +900,41 @@ pub fn aot2_u0_f30_a2<R: Aot2Runtime>(rt: &mut R, this: u32, a0: i64, a1: Aot2Va
     let mut r3 = Aot2Val::UNDEF;
     let (site, exit) = 'x: {
         let site: u32 = 'd: {
-            r2 = Aot2Val(0xfffb800000000000);
-            r3 = Aot2Val(0xfffb81000000005b);
-            let t9 = rt.append(r2, r3);
+            r2 = Aot2Val(0xfffb81000000005b);
+            let t8 = box_int(rt, i0);
+            let t9 = rt.append(r2, t8);
+            drop_ref(rt, t8);
             if t9.declined() {
                 break 'd 0;
             }
             r2 = t9.val();
-            let t10 = box_int(rt, i0);
-            let t11 = rt.append(r2, t10);
-            drop_ref(rt, t10);
-            if t11.declined() {
+            r3 = Aot2Val(0xfffb810000000020);
+            let t10 = rt.append(r2, r3);
+            if t10.declined() {
                 break 'd 1;
             }
-            r2 = t11.val();
-            r3 = Aot2Val(0xfffb810000000020);
-            let t12 = rt.append(r2, r3);
-            if t12.declined() {
+            r2 = t10.val();
+            let t11 = rt.append(r2, r1);
+            if t11.declined() {
                 break 'd 2;
             }
-            r2 = t12.val();
-            let t13 = rt.append(r2, r1);
-            if t13.declined() {
+            r2 = t11.val();
+            r3 = Aot2Val(0xfffb81000000005d);
+            let t12 = rt.append(r2, r3);
+            if t12.declined() {
                 break 'd 3;
             }
-            r2 = t13.val();
-            r3 = Aot2Val(0xfffb81000000005d);
-            let t14 = rt.append(r2, r3);
-            if t14.declined() {
+            r2 = t12.val();
+            let t13 = rt.echo(r2);
+            if !t13 {
                 break 'd 4;
-            }
-            r2 = t14.val();
-            let t15 = rt.echo(r2);
-            if !t15 {
-                break 'd 5;
             }
             drop_ref(rt, r2);
             r2 = Aot2Val::raw_bool(true);
-            let t16 = Aot2Exit::Return(Aot2Val::bool(r2.to_raw_bool()));
-            if !release(rt, r1) { break 'x (6, t16); }
+            let t14 = Aot2Exit::Return(Aot2Val::bool(r2.to_raw_bool()));
+            if !release(rt, r1) { break 'x (5, t14); }
             r1 = Aot2Val::UNDEF;
-            return t16;
+            return t14;
         };
         (site, Aot2Exit::DECLINED)
     };
@@ -957,15 +951,15 @@ static AOT2_U0_F30: Aot2Fn = Aot2Fn {
     params: 2,
     slots: &[0, 1, 2, 3],
     sites: &[
-        Aot2Site::new(2, 0, 0, 0, 0, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
-        Aot2Site::new(3, 0, 0, 0, 0, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
-        Aot2Site::new(5, 0, 0, 0, 0, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
-        Aot2Site::new(6, 0, 0, 0, 0, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
-        Aot2Site::new(8, 0, 0, 0, 0, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
-        Aot2Site::new(9, 0, 0, 0, 0, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
-        Aot2Site::new(12, 0, 0, 0, 1, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
+        Aot2Site::new(1, 0, 0, 0, 0, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
+        Aot2Site::new(3, 0, 0, 0, 1, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
+        Aot2Site::new(4, 0, 0, 0, 1, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
+        Aot2Site::new(6, 0, 0, 0, 1, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
+        Aot2Site::new(7, 0, 0, 0, 1, 0, SlotMask::low(0x6), SlotMask::low(0x0)),
+        Aot2Site::new(10, 0, 0, 0, 2, 0, SlotMask::low(0x2), SlotMask::low(0x0)),
     ],
     reps: &[
+        RepSet { boxed: SlotMask::low(0x6), int: SlotMask::low(0x1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0xe), int: SlotMask::low(0x1), boolean: SlotMask::low(0x0), float: SlotMask::low(0x0), literals: &[] },
         RepSet { boxed: SlotMask::low(0x2), int: SlotMask::low(0x1), boolean: SlotMask::low(0x4), float: SlotMask::low(0x0), literals: &[] },
     ],
@@ -1230,7 +1224,7 @@ pub static TABLES: ProgramTables = ProgramTables {
     units: &[
         UnitRow { hash: [142, 17, 154, 204, 186, 1, 210, 32, 21, 172, 194, 158, 43, 199, 143, 78], constants: 0, names: 0, symbols: 0, types: 0, functions: 0, sites: 0 },
     ],
-    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 28, names: 40, symbols: 18, types: 17, functions: 34, sites: 0 },
+    totals: UnitRow { hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], constants: 27, names: 40, symbols: 18, types: 17, functions: 34, sites: 0 },
     sites: 0,
     classes: &[
         ClassRow { name: "backedenum", unit: 4294967295, class: 0, layout: 0 },

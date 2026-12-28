@@ -768,13 +768,13 @@ impl Machine<'_> {
                 let truthy = self.heap.truthy(self.get(frame, condition));
                 return Ok(Self::jump_if(!truthy, target));
             }
-            I::JumpIfNull { value, target } => {
+            I::JumpIfNull { value, target, .. } => {
                 return Ok(Self::jump_if(
                     self.heap.within(frame.regs[value.index()]).is_unset(),
                     target,
                 ));
             }
-            I::JumpIfNotNull { value, target } => {
+            I::JumpIfNotNull { value, target, .. } => {
                 return Ok(Self::jump_if(
                     !self.heap.within(frame.regs[value.index()]).is_unset(),
                     target,

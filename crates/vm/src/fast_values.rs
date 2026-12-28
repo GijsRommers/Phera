@@ -177,10 +177,16 @@ pub(crate) fn value_step<const GUARDED: bool>(
         }
         Instruction::Unary { op, dst, src } => unary_value::<GUARDED>(slots, op, dst, src),
         Instruction::Cast { to, dst, src } => cast_value::<GUARDED>(slots, to, dst, src),
-        Instruction::JumpIfNull { value, target } => jump_on_null(slots, value, target, true, ip),
-        Instruction::JumpIfNotNull { value, target } => {
-            jump_on_null(slots, value, target, false, ip)
-        }
+        Instruction::JumpIfNull {
+            value,
+            target,
+            quiet,
+        } => jump_on_null(slots, (value, quiet), target, true, ip),
+        Instruction::JumpIfNotNull {
+            value,
+            target,
+            quiet,
+        } => jump_on_null(slots, (value, quiet), target, false, ip),
         Instruction::NewArray { dst, capacity } => {
             store::<GUARDED, _>(slots, dst, crate::arrays::new_array(capacity))
         }
@@ -500,8 +506,7 @@ pub(crate) fn append_operand(target: &mut Value, operand: &Value) -> bool {
     };
     if left.is_empty() {
         *target = if matches!(operand, Value::Int(_)) {
-            phera_value::to_string_value(operand, &mut phera_value::NoDiagnostics)
-                .expect("integer converts to string")
+            Value::from(more)
         } else {
             operand.clone()
         };
@@ -620,23 +625,23 @@ pub(crate) fn array_key_exists<const GUARDED: bool>(
     store::<GUARDED, _>(slots, dst, Value::Bool(found))
 }
 
-/// `JumpIfNull` (`when_null`) or `JumpIfNotNull`. An unset register falls
-/// back: the general handler reads it as null, warning when it is a named
-/// local, as in PHP for `$undef === null` (a `??` always tests a register a
-/// quiet read filled).
+/// `JumpIfNull` (`when_null`) or `JumpIfNotNull`. An unset register is null
+/// for a `quiet` test (`$undef ?? 1`). Any other test of one falls back: the
+/// general handler warns when it is a named local, as in PHP for
+/// `$undef === null`.
 #[inline(always)]
 fn jump_on_null(
     slots: &crate::calls::registers::Tail<'_>,
-    register: Reg,
+    (register, quiet): (Reg, bool),
     target: Target,
     when_null: bool,
     ip: &mut usize,
 ) -> ScalarStep {
-    let operand = slots.get(register.index());
-    let Some(Some(value)) = operand.as_deref() else {
-        return ScalarStep::Fallback;
+    let is_null = match slots.get(register.index()).as_deref() {
+        Some(Some(value)) => value.is_null(),
+        Some(None) if quiet => true,
+        _ => return ScalarStep::Fallback,
     };
-    let is_null = value.is_null();
     if is_null == when_null {
         *ip = target.index();
     }

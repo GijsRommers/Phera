@@ -96,7 +96,6 @@ impl Vm {
             unset_typed_properties: &self.unset_typed_properties,
             echo: None,
             prop_sites: None,
-            method_sites: None,
             pending_error: None,
             generator_releases: None,
             natives: Natives {

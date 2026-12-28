@@ -134,13 +134,7 @@ impl Vm {
                     SpreadTarget::Array(register),
                 ));
             };
-            for (key, value) in source.iter() {
-                if matches!(key, ArrayKey::Int(_)) {
-                    array.push(value.clone())?;
-                } else {
-                    array.insert(key, value.clone());
-                }
-            }
+            array.unpack(source)?;
         } else if let Some(key) = key {
             array.insert(key, value);
         } else {

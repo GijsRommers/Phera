@@ -155,6 +155,18 @@ impl<'a> DateFormat<'a> {
     }
 
     pub(crate) fn render_into(&self, format: &[u8], output: &mut impl FormatOutput) {
+        // Emit a complete ISO or database timestamp as a single chunk,
+        // then continue with the normal directives for any suffix.
+        let mut format = format;
+        if (0..10_000).contains(&self.civil.year) {
+            if let Some(tail) = format.strip_prefix(b"Y-m-d H:i:s") {
+                output.extend_from_slice(&date_clock(self.civil, b' '));
+                format = tail;
+            } else if let Some(tail) = format.strip_prefix(br"Y-m-d\TH:i:s") {
+                output.extend_from_slice(&date_clock(self.civil, b'T'));
+                format = tail;
+            }
+        }
         let mut bytes = format.iter();
         while let Some(&byte) = bytes.next() {
             // Separators and control bytes cannot be format directives.
@@ -259,10 +271,14 @@ impl<'a> DateFormat<'a> {
             }
             b'Z' => signed(output, i64::from(self.offset.seconds), 0),
             b'c' => {
-                write_composite_year(output, c.year);
-                write_month_day(output, c);
-                output.push(b'T');
-                write_clock(output, c);
+                if (0..10_000).contains(&c.year) {
+                    output.extend_from_slice(&date_clock(c, b'T'));
+                } else {
+                    write_composite_year(output, c.year);
+                    write_month_day(output, c);
+                    output.push(b'T');
+                    write_clock(output, c);
+                }
                 write_offset(output, self.offset.seconds, true);
             }
             b'U' => signed(output, self.timestamp, 0),
@@ -325,6 +341,20 @@ fn write_composite_year(output: &mut impl FormatOutput, year: i64) {
     } else {
         signed(output, year, 4);
     }
+}
+
+/// Four-digit years only. Signed and expanded years have different
+/// widths for the composite and individual directives.
+fn date_clock(c: Civil, separator: u8) -> [u8; 19] {
+    let [y1, y2, y3, y4] = four_digits(c.year as u16);
+    let [m1, m2] = digit_pair(c.month as u8);
+    let [d1, d2] = digit_pair(c.day as u8);
+    let [h1, h2] = digit_pair(c.hour as u8);
+    let [i1, i2] = digit_pair(c.minute as u8);
+    let [s1, s2] = digit_pair(c.second as u8);
+    [
+        y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2, separator, h1, h2, b':', i1, i2, b':', s1, s2,
+    ]
 }
 
 fn write_month_day(output: &mut impl FormatOutput, civil: Civil) {

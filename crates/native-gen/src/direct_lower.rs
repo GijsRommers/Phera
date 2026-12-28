@@ -2595,17 +2595,27 @@ impl Direct<'_> {
                 let goto = self.goto(ip, target.0);
                 self.line(&format!("if {test} {{ {goto} }}"));
             }
-            I::JumpIfNull { value, target } | I::JumpIfNotNull { value, target } => {
-                let value_text = self.read(value);
+            I::JumpIfNull {
+                value,
+                target,
+                quiet,
+            }
+            | I::JumpIfNotNull {
+                value,
+                target,
+                quiet,
+            } => {
                 let not = if matches!(inst, I::JumpIfNotNull { .. }) {
                     "!"
                 } else {
                     ""
                 };
                 let goto = self.goto(ip, target.0);
-                self.line(&format!(
-                    "if {not}direct::is_null({value_text}) {{ {goto} }}"
-                ));
+                let test = match quiet {
+                    true => format!("{}.is_none_or(direct::is_null)", self.opt(value)),
+                    false => format!("direct::is_null({})", self.read(value)),
+                };
+                self.line(&format!("if {not}{test} {{ {goto} }}"));
             }
             I::BinaryBranch {
                 op,

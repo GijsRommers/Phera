@@ -640,6 +640,15 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         }
     }
 
+    /// [`Self::is_null`] for a quiet test, to which an unset register is null.
+    #[inline(never)]
+    pub fn is_null_or_unset(&mut self, ip: u32, reg: Reg) -> Result<bool, CompiledExit> {
+        match self.slot(reg).as_deref() {
+            Some(None) => Ok(true),
+            _ => self.is_null(ip, reg),
+        }
+    }
+
     /// `BinaryBranch` / `BinaryBranchIf`: whether `lhs <op> rhs` holds.
     #[inline(never)]
     pub fn compare_branch(

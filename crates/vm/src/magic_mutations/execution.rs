@@ -17,7 +17,7 @@ impl Vm {
     ) -> Result<MutationPath, NativeError> {
         let creation = match operation {
             PropertyMutation::Write(..) => Creation::Create,
-            PropertyMutation::Unset => Creation::Existing,
+            PropertyMutation::Unset => crate::static_places::unset_root(place.base()?),
         };
         let register = if place.steps()?.next().is_some() {
             self.base_register(&place, creation, Missing::Silent)?

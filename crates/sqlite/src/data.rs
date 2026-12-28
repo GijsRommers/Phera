@@ -78,6 +78,9 @@ const FULL: usize = 8 << 20;
 /// string.
 const LONG: usize = 1024;
 
+/// The rows that a batch makes room for when a second one comes.
+const MORE_ROWS: usize = 24;
+
 /// The buffers that an empty batch keeps.
 const KEPT_CELLS: usize = 1024;
 const KEPT_BYTES: usize = 64 * 1024;
@@ -184,6 +187,12 @@ impl Batch {
     }
 
     pub(crate) fn start_row(&mut self, width: usize) {
+        if self.rows == 1 {
+            // Mostly a list follows, whose rows are about as long.
+            self.cells.reserve(MORE_ROWS * width);
+            self.bytes
+                .reserve((MORE_ROWS * self.bytes.len()).min(KEPT_BYTES));
+        }
         self.width = width;
         self.rows += 1;
     }

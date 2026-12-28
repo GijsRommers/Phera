@@ -10,6 +10,8 @@
 
 use phera_bytecode::{NameId, PathBase, Reg, SymbolId};
 
+use crate::access_mode::Creation;
+
 /// The class of a static property access.
 #[derive(Clone, Copy)]
 pub(crate) enum StaticClass {
@@ -38,5 +40,15 @@ pub(crate) fn static_base(base: PathBase) -> Option<(StaticClass, StaticName)> {
             Some((StaticClass::Named(class), StaticName::Named(name)))
         }
         _ => None,
+    }
+}
+
+/// How `unset()` looks for the root of its place. A variable that is not there
+/// is no error, but a static property has to be declared and accessible.
+pub(crate) fn unset_root(base: PathBase) -> Creation {
+    if static_base(base).is_some() {
+        Creation::Create
+    } else {
+        Creation::Existing
     }
 }

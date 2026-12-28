@@ -1,7 +1,7 @@
 //! Operations on whole ranges of integer-keyed arrays. A packed array can
 //! start at a nonzero key and can contain holes left by unset.
 
-use super::storage::{Entry, OrderedMap};
+use super::storage::{Entry, OrderedMap, SCAN_LIMIT};
 use super::{ArrayKey, PhpArray, Storage, reserve_slots};
 use crate::Value;
 use std::ops::Range;
@@ -242,6 +242,42 @@ impl PhpArray {
         if let Some(only) = Self::merged_with_empty(arrays.clone()) {
             return only;
         }
+        Self::joined(arrays, total).map_or_else(Self::empty_rc, Rc::new)
+    }
+
+    /// `[...$first, ...$second]`: the entries of all arrays in order, with the
+    /// keys and values of [`PhpArray::merged`], and always a new array: the
+    /// internal pointer of an operand does not come along. `None` when the
+    /// memory limit refuses it.
+    pub fn unpacked<'a>(arrays: impl Iterator<Item = &'a Rc<Self>> + Clone) -> Option<Rc<Self>> {
+        let total = arrays.clone().map(|array| array.len()).sum();
+        if total == 0 {
+            return Some(Rc::new(Self::new()));
+        }
+        Self::joined(arrays, total).map(Rc::new)
+    }
+
+    /// `['id' => 1, ...$source]`: adds the entries of `source` to an array
+    /// that is being built. An integer key becomes the next free one, which
+    /// fails when there is none.
+    pub fn unpack(&mut self, source: &Self) -> Result<(), crate::OpError> {
+        for (key, value) in source.iter() {
+            let value = source.copy_element(value);
+            if matches!(key, ArrayKey::Int(_)) {
+                self.push(value)?;
+            } else {
+                self.insert(key, value);
+            }
+        }
+        Ok(())
+    }
+
+    /// The `total` entries of `arrays`, one after another. `None` when the
+    /// memory limit refuses them.
+    fn joined<'a>(
+        arrays: impl Iterator<Item = &'a Rc<Self>> + Clone,
+        total: usize,
+    ) -> Option<Self> {
         let mut keyed = arrays
             .clone()
             .enumerate()
@@ -252,11 +288,9 @@ impl PhpArray {
         if keyed.next().is_some() {
             // No key can repeat before the second input with string keys.
             let distinct = keyed.next().unwrap_or(usize::MAX);
-            return Rc::new(Self::merged_map(arrays, total, distinct));
+            return Self::merged_map(arrays, total, distinct);
         }
-        let Some(mut slots) = reserve_slots(total) else {
-            return Self::empty_rc();
-        };
+        let mut slots = reserve_slots(total)?;
         for array in arrays {
             match &array.storage {
                 Storage::List(values) if array.dead == 0 => {
@@ -280,7 +314,7 @@ impl PhpArray {
                 }
             }
         }
-        Rc::new(Self::from_list_slots(slots))
+        Some(Self::from_list_slots(slots))
     }
 
     /// The other of two arrays of which one is empty, when a merge would not
@@ -320,12 +354,17 @@ impl PhpArray {
     /// keys has no duplicates of its own. Copy that entire prefix directly
     /// into the final entries before building the index for later inputs.
     fn merged_map<'a>(
-        mut arrays: impl Iterator<Item = &'a Rc<Self>>,
+        arrays: impl Iterator<Item = &'a Rc<Self>>,
         total: usize,
         distinct: usize,
-    ) -> Self {
-        let Some(mut entries) = reserve_slots(total) else {
-            return Self::new();
+    ) -> Option<Self> {
+        // The first loop can meet the end of the arrays, and the second asks
+        // for more. Not every iterator, `map_while` for one, stays ended.
+        let mut arrays = arrays.fuse();
+        let mut entries = if total <= SCAN_LIMIT {
+            super::recycle::entries(total)
+        } else {
+            reserve_slots(total)?
         };
         let mut next = 0;
         for array in arrays.by_ref().take(distinct) {
@@ -339,14 +378,24 @@ impl PhpArray {
         let mut result = OrderedMap::from_prefix(entries, total);
         for array in arrays {
             array.merge_entries(&mut next, |key, value| {
-                if matches!(key, ArrayKey::Int(_)) {
-                    result.append(key, value);
-                } else {
-                    result.insert(key, value);
+                // Without an index, most keys are found or not by address.
+                let place = match &key {
+                    ArrayKey::Int(_) => None,
+                    _ if result.index.is_some() => {
+                        result.insert(key, value);
+                        return;
+                    }
+                    ArrayKey::Interned(key) => result.find_interned(key),
+                    ArrayKey::String(key) => result.find_str(key),
+                };
+                match place {
+                    Some(place) => result.entries[place].value = Some(value),
+                    None => result.append(key, value),
                 }
             });
         }
-        Self::from_storage(Storage::Map(result), 0, (next > 0).then_some(next))
+        let next = (next > 0).then_some(next);
+        Some(Self::from_storage(Storage::Map(result), 0, next))
     }
 
     /// Copy the live entries in order, renumbering only integer keys.

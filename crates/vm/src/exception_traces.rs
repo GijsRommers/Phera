@@ -3,9 +3,10 @@
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use phera_value::{ArrayKey, InternedStr, PhpArray, Value};
+use phera_value::{ArrayKey, DistinctEntries, InternedStr, PhpArray, Value};
 
 use crate::calls::prepared_call::CallKind;
+use crate::unit_caches::TraceName;
 use crate::{Vm, calls::frame::FrameView};
 
 mod arguments;
@@ -128,6 +129,11 @@ impl Vm {
             arguments,
             limit,
         };
+        let trace = if trace.is_empty() {
+            PhpArray::with_capacity(limit.min(self.call_stack.depth()))
+        } else {
+            trace
+        };
         let mut trace = self.capture_stack_trace(trace, options);
         if trace.len() < limit {
             self.append_fiber_caller(&mut trace, options);
@@ -243,9 +249,10 @@ impl Vm {
                 add_location(&mut entry, caller);
             }
             if function {
-                add_function(&mut entry, callee, objects);
+                let sensitive = add_function(&mut entry, callee, objects);
                 if arguments {
-                    entry.put(Field::Args, self.trace_arguments(depth));
+                    let arguments = self.trace_arguments(depth, sensitive);
+                    entry.put(Field::Args, arguments);
                 }
             } else if let Some(kind) = caller.and_then(scoped_unit_name) {
                 // The include path comes from its child frame's call site. PHP omits it
@@ -487,7 +494,17 @@ fn add_location(entry: &mut impl FrameFields, caller: FrameView<'_>) {
     entry.put(Field::Line, Value::Int(caller.line() as i64));
 }
 
-fn add_function(entry: &mut impl FrameFields, callee: FrameView<'_>, objects: bool) {
+/// Says whether a parameter of the function may be `#[SensitiveParameter]`.
+fn add_function(entry: &mut impl FrameFields, callee: FrameView<'_>, objects: bool) -> bool {
+    if callee.frame.kind() != CallKind::Closure
+        && let Some(name) = TraceName::of(callee.code, callee.frame.function)
+    {
+        entry.put(Field::Function, name.function.clone());
+        if let Some(class) = &name.class {
+            add_class(entry, class.clone(), callee.this(), objects);
+        }
+        return name.sensitive;
+    }
     let function = callee.code.function_name(callee.frame.function);
     // `format(...)` that was bound runs in the scope it was bound in.
     let scope = if callee.frame.kind() == CallKind::Closure {
@@ -496,6 +513,21 @@ fn add_function(entry: &mut impl FrameFields, callee: FrameView<'_>, objects: bo
         None
     };
     add_trace_function(entry, function, scope, callee.this(), objects);
+    true
+}
+
+/// The class of a method, the object it runs on and the operator that calls it.
+fn add_class(
+    entry: &mut impl FrameFields,
+    class: Value,
+    object: Option<&Rc<phera_value::Object>>,
+    objects: bool,
+) {
+    entry.put(Field::Class, class);
+    if objects && let Some(object) = object {
+        entry.put(Field::Object, Value::Object(Rc::clone(object)));
+    }
+    entry.put(Field::Type, call_operator(object.is_some()));
 }
 
 /// The class and the name in the name of a function that is no closure.
@@ -525,12 +557,7 @@ pub(crate) fn add_trace_function(
     };
     entry.put(Field::Function, name_value(name));
     if let Some(class) = class {
-        entry.put(Field::Class, name_value(class));
-        if objects && let Some(object) = object {
-            entry.put(Field::Object, Value::Object(Rc::clone(object)));
-        }
-        let kind = if object.is_some() { "->" } else { "::" };
-        entry.put(Field::Type, name_value(kind));
+        add_class(entry, name_value(class), object, objects);
     }
 }
 
@@ -590,6 +617,21 @@ fn name_value(name: &str) -> Value {
     Value::interned(name.as_bytes())
 }
 
+/// `->` for a method of an object, `::` for a static one, interned once for
+/// the process.
+fn call_operator(instance: bool) -> Value {
+    static OPERATORS: LazyLock<[Option<&'static InternedStr>; 2]> = LazyLock::new(|| {
+        [
+            InternedStr::try_intern(b"::"),
+            InternedStr::try_intern(b"->"),
+        ]
+    });
+    match OPERATORS[usize::from(instance)] {
+        Some(operator) => Value::InternedStr(operator),
+        None => Value::from(if instance { "->" } else { "::" }),
+    }
+}
+
 /// The keys of a trace frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Field {
@@ -634,39 +676,31 @@ impl FrameFields for PhpArray {
     }
 }
 
-/// A trace frame's fields, gathered on the stack in PHP's order and made an
-/// array in one go: each key comes at most once, so building the array
-/// needs no lookups.
-#[derive(Default)]
-struct Fields {
-    list: [Option<(Field, Value)>; 7],
-    len: usize,
+/// A trace frame's fields, put straight into the storage of the array they
+/// become: each key comes at most once, so that takes no lookups.
+struct Fields(DistinctEntries);
+
+impl Default for Fields {
+    fn default() -> Self {
+        Self(DistinctEntries::with_capacity(Field::NAMES.len()))
+    }
 }
 
 impl FrameFields for Fields {
     fn put(&mut self, field: Field, value: Value) {
         debug_assert!(self.get(field).is_none(), "a trace field set twice");
-        if let Some(slot) = self.list.get_mut(self.len) {
-            *slot = Some((field, value));
-            self.len += 1;
-        }
+        self.0.push(field.key(), value);
     }
 }
 
 impl Fields {
     fn get(&self, wanted: Field) -> Option<&Value> {
-        self.list
-            .iter()
-            .flatten()
-            .find(|(field, _)| *field == wanted)
-            .map(|(_, value)| value)
+        let wanted = wanted.key();
+        let mut fields = self.0.iter();
+        fields.find_map(|(key, value)| (*key == wanted).then_some(value))
     }
 
     fn into_array(self) -> PhpArray {
-        PhpArray::build_distinct(self.len, |entries| {
-            for (field, value) in self.list.into_iter().flatten() {
-                entries.push(field.key(), value);
-            }
-        })
+        self.0.into_array()
     }
 }

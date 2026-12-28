@@ -770,10 +770,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         dst: Reg,
         expected: usize,
     ) -> Entered<u32> {
+        let facts = self.machine.code.facts(self.frame.function);
         let mut work = self.machine.work;
-        let step = self
-            .machine
-            .call_method::<G>(&self.position(ip), site, dst, &mut work);
+        let step =
+            self.machine
+                .call_compiled_method::<G>(&self.position(ip), facts, site, dst, &mut work);
         self.machine.work = work;
         match self.expected_callee(&step, expected) {
             Some(next) => Entered::Known(next),
@@ -790,10 +791,11 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         site: MethodSiteId,
         dst: Reg,
     ) -> Result<u32, CompiledExit> {
+        let facts = self.machine.code.facts(self.frame.function);
         let mut work = self.machine.work;
-        let step = self
-            .machine
-            .call_method::<G>(&self.position(ip), site, dst, &mut work);
+        let step =
+            self.machine
+                .call_compiled_method::<G>(&self.position(ip), facts, site, dst, &mut work);
         self.machine.work = work;
         self.finish_at(ip, step)
     }
