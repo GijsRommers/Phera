@@ -299,6 +299,52 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
     None
 }
 
+/// Whether no object is made or freed while the arguments of a `new` are
+/// worked out. `arguments` starts behind the `New` and has its `Call`.
+///
+/// PHP makes the object first. Tier 2 makes it last, with its properties in
+/// place, which only `spl_object_id` can tell, and only when an argument
+/// takes or frees an id:
+///
+/// ```php
+/// new Line($a, $this->b, 2 * $c);  // yes
+/// new Line(new Point(1, 2), $b);   // no: the line has the lower id
+/// new Line($a = 1, $b);            // no: frees what `$a` held
+/// ```
+fn arguments_keep_ids(function: &Function, arguments: &[I]) -> bool {
+    let temporary = |dst: Reg| dst.index() >= function.locals.len();
+    for &inst in arguments {
+        match inst {
+            I::Call { .. } => return true,
+            I::Nop
+            | I::SendValue { .. }
+            | I::SendLocal { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. } => {}
+            I::LoadInt { dst, .. }
+            | I::LoadBool { dst, .. }
+            | I::LoadNull { dst }
+            | I::LoadConst { dst, .. }
+            | I::Move { dst, .. }
+            | I::Binary { dst, .. }
+            | I::BinaryInt { dst, .. }
+            | I::Unary { dst, .. }
+            | I::Cast { dst, .. }
+            | I::BuiltinUnary { dst, .. }
+            | I::FetchIndex { dst, .. }
+            | I::Fetch { dst, .. }
+            | I::FetchProp { dst, .. }
+            | I::FetchThis { dst }
+            // `$n++`: what the variable holds before and after is no object.
+            | I::IncDecLocal { dst, .. }
+                if temporary(dst) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The end of the static call, or the call by name or of a value, that starts
 /// at `start`, if its arguments can be worked out more than once: the interpreter starts
 /// at the first instruction again when Tier 2 cannot finish the call.
@@ -743,6 +789,9 @@ fn lower_body(
     let mut direct_callees: Vec<FunctionIndex> = Vec::new();
     let mut patch_jumps: Vec<(usize, usize, JumpPatch)> = Vec::new();
     let mut new_depth: usize = 0;
+    // One bit for each open `new`, the innermost lowest: whether its object
+    // is made before the arguments.
+    let mut made_first: u8 = 0;
     // How many registers above the frame the arguments of a `new` need.
     let mut sent_above: usize = 0;
     let mut argument_registers: Vec<u8> = function
@@ -1748,7 +1797,14 @@ fn lower_body(
                     && !is_target[i + 1..end].iter().any(|&t| t)
                 {
                     new_depth += 1;
-                    ops.push(FastOp::new(Op::BeginNew, 0, 0, 0, class.0 as i32));
+                    let first = !arguments_keep_ids(function, &instructions[i + 1..end]);
+                    made_first = made_first << 1 | u8::from(first);
+                    let begin = if first {
+                        Op::BeginOuterNew
+                    } else {
+                        Op::BeginNew
+                    };
+                    ops.push(FastOp::new(begin, 0, 0, 0, class.0 as i32));
                     bc_ip.push(i as u32);
                 } else {
                     ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
@@ -1784,6 +1840,8 @@ fn lower_body(
             }
             I::Call { dst, .. } if new_depth > 0 => {
                 new_depth -= 1;
+                let made = made_first & 1;
+                made_first >>= 1;
                 if new_depth == 0
                     && let Some(&I::AssignTake { local, src }) = instructions.get(i + 1)
                     && !is_target[i + 1]
@@ -1791,12 +1849,12 @@ fn lower_body(
                     && dst.index() >= locals
                     && temp_dead_after(instructions, &is_target, i + 1, dst, function)
                 {
-                    ops.push(FastOp::new(Op::FinishNew, local.0 as u8, 0, 1, 0));
+                    ops.push(FastOp::new(Op::FinishNew, local.0 as u8, made, 1, 0));
                     bc_ip.push(i as u32);
                     i += 2;
                     continue;
                 }
-                ops.push(FastOp::new(Op::FinishNew, dst.0 as u8, 0, 0, 0));
+                ops.push(FastOp::new(Op::FinishNew, dst.0 as u8, made, 0, 0));
                 bc_ip.push(i as u32);
             }
             I::AssignOpPath {

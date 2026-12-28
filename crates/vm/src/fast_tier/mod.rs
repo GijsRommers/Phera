@@ -229,6 +229,9 @@ pub(crate) enum Op {
     CallDynamic,
     NewObj0,
     BeginNew,
+    /// [`Op::BeginNew`] that makes the object first, for arguments that make
+    /// or free other objects.
+    BeginOuterNew,
     SendNew,
     FinishNew,
 

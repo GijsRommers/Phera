@@ -169,6 +169,7 @@ fn changed_by(op: FastOp, static_calls: &[StaticCall], argument_registers: &[u8]
         | Op::PropArrPush
         | Op::Echo
         | Op::BeginNew
+        | Op::BeginOuterNew
         | Op::Jump
         | Op::JumpIf
         | Op::JumpIfNot

@@ -166,9 +166,28 @@ impl FastFrame {
 #[derive(Clone, Copy)]
 pub(crate) struct PendingNew {
     pub(crate) class: crate::classes::ClassIndex,
+    /// The heap slot of the object, when it was made before the arguments
+    /// ([`Op::BeginOuterNew`](crate::fast_tier::Op::BeginOuterNew)), or
+    /// [`PendingNew::NOT_MADE`].
+    pub(crate) made: u32,
     pub(crate) arg_count: u8,
     pub(crate) arg_tags: [u8; 4],
     pub(crate) arg_bits: [u64; 4],
+}
+
+impl PendingNew {
+    pub(crate) const NOT_MADE: u32 = u32::MAX;
+
+    #[inline(always)]
+    pub(crate) fn of(class: crate::classes::ClassIndex) -> Self {
+        Self {
+            class,
+            made: Self::NOT_MADE,
+            arg_count: 0,
+            arg_tags: [TAG_UNINIT; 4],
+            arg_bits: [0; 4],
+        }
+    }
 }
 
 /// Cold scratch buffers shared behind one pointer in `run_fast` so list-loop
