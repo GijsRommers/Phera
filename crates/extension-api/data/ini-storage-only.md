@@ -60,8 +60,6 @@ engine behavior. A directive is visible only when its owning module is loaded.
 - `output_buffering`
 - `output_handler`
 - `pdo_mysql.default_socket`
-- `realpath_cache_size`
-- `realpath_cache_ttl`
 - `redis.arrays.algorithm`
 - `redis.arrays.auth`
 - `redis.arrays.autorehash`

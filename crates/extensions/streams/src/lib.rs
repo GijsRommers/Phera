@@ -38,6 +38,7 @@ mod mutations;
 pub mod native;
 mod path_text;
 mod pattern;
+mod realpath;
 mod request;
 mod resource;
 mod scan;
@@ -68,6 +69,7 @@ pub use child_pipe::{
 };
 pub use input::RequestInput;
 pub use path_text::parent as dirname_parent;
+pub use realpath::RealpathCache;
 pub use request::{creation_mask, new_resource};
 pub use request::{request_input, set_request, track_standard};
 pub use socket::descriptor::{
