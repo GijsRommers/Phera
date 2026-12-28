@@ -1,6 +1,8 @@
 //! Phera's static checker: `new Missing;` is diagnosed without running the file.
 //! Parsing, declaration collection, flow analysis and rules share the runtime AST.
 
+#![forbid(unsafe_code)]
+
 mod analysis;
 pub mod baseline;
 pub mod builtins;

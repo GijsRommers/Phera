@@ -51,6 +51,40 @@ use phera_bytecode::{
 use super::CompiledWorldUnit;
 use super::declarations::Declarations;
 
+/// Search the class body for a lowercased method name.
+pub(super) fn declared_method<'a>(
+    layout: &'a AotClassLayout,
+    lower: &str,
+) -> Option<&'a AotMethod> {
+    let i = layout
+        .methods
+        .binary_search_by(|m| m.name.as_ref().cmp(lower))
+        .ok()?;
+    Some(&layout.methods[i])
+}
+
+/// Public instance lookup before any caller-specific binding guards.
+pub(super) fn instance_method(
+    p: &phera_bytecode::facts::ProgramFacts,
+    mut id: ClassRef,
+    lower: &str,
+) -> Option<FunctionRef> {
+    loop {
+        let layout = p.classes.get(id.0 as usize)?;
+        // Exact layouts have a finite, fully known parent chain.
+        if !layout.flags.contains(ClassFlags::LAYOUT_EXACT) {
+            return None;
+        }
+        if let Some(m) = declared_method(layout, lower) {
+            return (m.flags.contains(MethodFlags::PUBLIC)
+                && !m.flags.contains(MethodFlags::STATIC)
+                && !m.flags.contains(MethodFlags::ABSTRACT))
+            .then_some(m.function);
+        }
+        id = layout.parent?;
+    }
+}
+
 /// The flags that warn about a class: what its instances may do behind a
 /// plain-looking property access or call.
 const HAZARDS: ClassFlags = ClassFlags(

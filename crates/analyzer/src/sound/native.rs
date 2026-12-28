@@ -1,9 +1,28 @@
 //! Scalar callees for native regions. Only a checked integer result can
 //! bypass a frame. The runtime still verifies the live declaration and
 //! remaining frame budget before entering a region.
+//!
+//! Specialization candidates for **already bound** PHP calls. A summary proves
+//! a bounded body shape, never purity. Keep the original argument and return
+//! checks, visibility, called scope, receiver and method identity guards.
+//! A frameless entry must reconstruct the frame before any observable event
+//! (including reentry, diagnostics, coercions and destruction) or decline.
+//! Exit at the current PC, never replay a completed write or a forwarded call.
+//!
+//! The image retains FAST_CANDIDATE for successful summaries and INLINE_LEAF
+//! for the small straight-line subset. Check FunctionFlags::type_needs first.
+//! The richer shape, rejection and slot data live on the analyzed world.
+
+mod body;
+mod members;
+#[cfg(test)]
+mod tests;
+
+use super::{AnalyzedWorld, CompiledWorldUnit, declarations::ClassSite, type_facts::SEALED};
+use phera_bytecode::{facts::*, *};
 
 pub use super::type_facts::refine_returns;
-use phera_bytecode::{BinaryOp, CallResult, CompiledUnit, Instruction as I, Reg, TypeMask};
+use phera_bytecode::Instruction as I;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScalarLeaf {
@@ -29,22 +48,12 @@ pub fn scalar_leaves(unit: &CompiledUnit) -> Vec<Option<ScalarLeaf>> {
                     .is_some_and(|ty| ty.mask.intersects(TypeMask::INT))
             })
         };
-        if f.is_generator
-            || f.returns_reference
-            || !f.handlers.is_empty()
-            || arg.variadic
-            || arg.by_reference
-            || !accepts_int(arg.ty)
-            || !accepts_int(f.return_type)
-        {
+        if !accepts_int(arg.ty) || !accepts_int(f.return_type) {
             continue;
         }
-        // The PHP compiler appends an implicit null return after a final
-        // explicit return. It is unreachable in both straight-line shapes.
-        let code = f
-            .instructions
-            .strip_suffix(&[I::ReturnNull])
-            .unwrap_or(&f.instructions);
+        let Ok(code) = body::body_code(f) else {
+            continue;
+        };
         match *code {
             [
                 I::BinaryInt {
@@ -191,4 +200,219 @@ pub fn method_plan(
         receiver: (!s.this).then_some(s.receiver),
         at,
     })
+}
+
+/// Includes fallback instructions. The only omitted PC is the compiler's
+/// unreachable final ReturnNull. PCs and counts therefore fit in a byte.
+const MAX_BODY: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    StraightLine,
+    Branching,
+    /// Exactly one call, returning the result of a small non-forwarding body.
+    Forward(FunctionRef),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub shape: Shape,
+    pub instructions: u8,
+    /// UNIT_LOADED refers to the forwarded target. Establish this at the
+    /// call site or perform ordinary PHP lookup before using the target.
+    pub needs: Assumptions,
+}
+
+impl Summary {
+    /// Inline only the smaller bodies. A wrapper still has a logical PHP frame.
+    pub fn inlineable(self) -> bool {
+        self.instructions <= 8
+    }
+
+    /// A forwarding wrapper can inline its callee but requires a call boundary.
+    pub fn frameless(self) -> bool {
+        !matches!(self.shape, Shape::Forward(_))
+    }
+}
+
+/// First reason a body was excluded from direct native entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    NotNamed,
+    OpenWorld,
+    Declaration,
+    Trait,
+    Layout,
+    Magic,
+    Override,
+    Visibility,
+    Readonly,
+    Uninitialized,
+    Reference,
+    Arguments,
+    Frame,
+    ControlFlow,
+    TooLarge,
+    Unsupported,
+    Callee,
+}
+
+/// The first step of a `$this` path. All possible receivers have this slot.
+/// The value may still be unset, lazy, deferred, or a reference. Check those
+/// states, property types and array keys before proceeding. A static read
+/// uses request-local static storage and never yields an instance slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedSlot {
+    pub at: u8,
+    pub slot: u16,
+    pub write: bool,
+}
+
+type Candidate = Result<Summary, Rejection>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unit {
+    functions: Box<[Candidate]>,
+    // Sparse, sorted by (function, PC). No per-function property allocation.
+    slots: Vec<(u32, FixedSlot)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeFacts {
+    units: Box<[Unit]>,
+}
+
+impl NativeFacts {
+    /// Success means a direct-native candidate, subject to the module's guards.
+    pub fn summary(&self, at: FunctionRef) -> Result<Summary, Rejection> {
+        self.units
+            .get(at.unit.0 as usize)
+            .and_then(|u| u.functions.get(at.function as usize))
+            .copied()
+            .unwrap_or(Err(Rejection::NotNamed))
+    }
+
+    pub fn slots(&self, at: FunctionRef) -> impl Iterator<Item = FixedSlot> + '_ {
+        let slots = self
+            .units
+            .get(at.unit.0 as usize)
+            .map_or(&[][..], |u| &u.slots[..]);
+        slots[slots.partition_point(|(id, _)| *id < at.function)..]
+            .iter()
+            .take_while(move |(id, _)| *id == at.function)
+            .map(|(_, slot)| *slot)
+    }
+}
+
+impl AnalyzedWorld {
+    /// Public instance dispatch for this class and all its subtypes. Retain
+    /// normal binding (including lazy receivers) and guard the loaded unit.
+    pub fn sealed_method(&self, class: ClassRef, name: &str) -> Option<FunctionRef> {
+        let target = super::hierarchy::instance_method(
+            &self.program_facts,
+            class,
+            &name.to_ascii_lowercase(),
+        )?;
+        self.native.summary(target).ok()?;
+        Some(target)
+    }
+}
+
+struct Context<'a> {
+    program: &'a ProgramFacts,
+    units: &'a [CompiledWorldUnit],
+    sites: &'a [Option<ClassSite>],
+}
+
+#[derive(Clone, Copy)]
+struct Owner {
+    class: ClassRef,
+    is_static: bool,
+}
+
+pub(super) fn analyze(
+    units: &[CompiledWorldUnit],
+    program: &ProgramFacts,
+    all: &mut [UnitBuildFacts],
+    sites: &[Option<ClassSite>],
+) -> NativeFacts {
+    let cx = Context {
+        program,
+        units,
+        sites,
+    };
+    let mut result = NativeFacts {
+        units: units
+            .iter()
+            .map(|world| Unit {
+                functions: vec![Err(Rejection::NotNamed); world.unit.functions.len() + 1].into(),
+                slots: Vec::new(),
+            })
+            .collect(),
+    };
+    for (_, decl, at) in &program.functions {
+        let unit = &mut result.units[at.unit.0 as usize];
+        let entry = &mut unit.functions[at.function as usize];
+        *entry = if matches!(decl, DeclUniqueness::Unique { hoisted: true, .. }) {
+            cx.body(*at, None, &mut unit.slots)
+        } else {
+            Err(Rejection::Declaration)
+        };
+    }
+    for (facts, out) in all.iter().zip(&mut result.units) {
+        let unit = &units[facts.unit.0 as usize].unit;
+        for (i, (d, &class)) in unit.classes.iter().zip(&facts.classes).enumerate() {
+            if sites[class.0 as usize]
+                .is_some_and(|s| s.unit != facts.unit.0 || s.class.index() != i)
+            {
+                continue;
+            }
+            let family = cx.family(class);
+            for m in &d.methods {
+                let at = FunctionRef {
+                    unit: facts.unit,
+                    function: m.function.0 + 1,
+                };
+                let Some(entry) = out.functions.get_mut(at.function as usize) else {
+                    continue;
+                };
+                let start = out.slots.len();
+                *entry = family.and_then(|()| {
+                    cx.method(class, unit, m)?;
+                    let owner = Owner {
+                        class,
+                        is_static: m.is_static,
+                    };
+                    cx.body(at, Some(owner), &mut out.slots)
+                });
+                if entry.is_err() {
+                    out.slots.truncate(start);
+                }
+            }
+        }
+        out.slots.sort_unstable_by_key(|(id, slot)| (*id, slot.at));
+    }
+    // A single second pass handles forward references, mutual recursion and
+    // declaration order. A forwarding target must itself be a leaf.
+    for (index, facts) in all.iter_mut().enumerate() {
+        for (i, f) in facts.functions.iter_mut().enumerate() {
+            let Ok(summary) = result.units[index].functions[i] else {
+                continue;
+            };
+            if let Shape::Forward(target) = summary.shape
+                && !result.summary(target).is_ok_and(Summary::frameless)
+            {
+                result.units[index].functions[i] = Err(Rejection::Callee);
+                continue;
+            }
+            f.flags = f
+                .flags
+                .union(FunctionFlags::FAST_CANDIDATE)
+                .with_type_needs(summary.needs);
+            if summary.inlineable() && summary.shape == Shape::StraightLine {
+                f.flags = f.flags.union(FunctionFlags::INLINE_LEAF);
+            }
+        }
+    }
+    result
 }

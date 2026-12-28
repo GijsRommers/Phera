@@ -118,6 +118,8 @@ pub struct AnalyzedWorld {
     /// Sorted by relative path. The index of a unit is its [`UnitRef`].
     pub units: Vec<CompiledWorldUnit>,
     pub program_facts: ProgramFacts,
+    /// Small bodies and their guarded specialization opportunities.
+    pub native: native::NativeFacts,
     /// Aligned 1:1 with `units`.
     pub unit_facts: Vec<UnitBuildFacts>,
     /// Sorted classmap entries: `(lowercased_class_name, file_index, class_id, class_ref)`.
@@ -222,8 +224,22 @@ where
         descendants: hierarchy.descendants,
         audit,
     };
-    type_facts::populate(&units, &mut program_facts, &mut unit_facts);
+    // Use the very same declaration as the hierarchy. A tool-only
+    // declaration behind if (false) can share its name, even in one file.
+    let sites: Vec<_> = program_facts
+        .classes
+        .iter()
+        .map(|layout| {
+            let [site] = declarations.classes.get(layout.name.as_ref())?.as_slice() else {
+                return None;
+            };
+            Some(*site)
+        })
+        .collect();
+    type_facts::populate(&units, &mut program_facts, &mut unit_facts, &sites);
+    let native = native::analyze(&units, &program_facts, &mut unit_facts, &sites);
     Ok(AnalyzedWorld {
+        native,
         world: closed.world,
         units,
         program_facts,
