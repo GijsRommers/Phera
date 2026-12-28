@@ -24,29 +24,31 @@ pub(crate) type Tags = [u8; WINDOW];
 /// The bits of a [`WINDOW`] of registers.
 pub(crate) type Bits = [u64; WINDOW];
 
-/// How a frame was entered, in one byte: its [`CallKind`], whether it owns
-/// its `$this`, and, while it waits for a call, whether one of its registers
-/// may hold a heap value.
+/// How a frame was entered: its [`CallKind`], whether it owns its `$this`,
+/// and, while it waits for a call, whether one of its registers may hold a
+/// heap value of its own. In the upper byte, one bit per parameter whose heap
+/// value is its caller's (see `borrowed.rs`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Entered(u8);
+pub(crate) struct Entered(u16);
 
 impl Entered {
     /// A function: there is no `$this`.
-    pub(crate) const FUNCTION: Self = Self(CallKind::Function as u8);
+    pub(crate) const FUNCTION: Self = Self(CallKind::Function as u16);
     /// A method whose `$this` stays in the heap slot of a frame below it, or
     /// a static method, whose slot number is `u32::MAX`.
-    pub(crate) const METHOD: Self = Self(CallKind::Method as u8);
-    const KIND: u8 = 3;
-    const OWNS_THIS: u8 = 1 << 2;
-    const HAS_HEAP: u8 = 1 << 3;
-    const KEEPS_CLOSURE: u8 = 1 << 4;
+    pub(crate) const METHOD: Self = Self(CallKind::Method as u16);
+    const KIND: u16 = 3;
+    const OWNS_THIS: u16 = 1 << 2;
+    const HAS_HEAP: u16 = 1 << 3;
+    const KEEPS_CLOSURE: u16 = 1 << 4;
+    const BORROWED: u32 = 8;
     /// A closure without `$this`, or whose body does not ask for it.
-    pub(crate) const CLOSURE: Self = Self(CallKind::Closure as u8);
+    pub(crate) const CLOSURE: Self = Self(CallKind::Closure as u16);
 
     /// A frame of `kind` that has the only use of the slot of its `$this`.
     #[inline(always)]
     pub(crate) const fn owning_this(kind: CallKind) -> Self {
-        Self(kind as u8 | Self::OWNS_THIS)
+        Self(kind as u16 | Self::OWNS_THIS)
     }
 
     /// The frame of a closure that is in [`FastStack::closures`]: the
@@ -61,10 +63,10 @@ impl Entered {
         self.0 & Self::KEEPS_CLOSURE != 0
     }
 
-    /// Whether a return has more to release than the registers.
+    /// Whether a return has more to see to than the values of the registers.
     #[inline(always)]
-    pub(crate) fn owns_any(self) -> bool {
-        self.0 & (Self::OWNS_THIS | Self::KEEPS_CLOSURE) != 0
+    pub(crate) fn holds_any(self) -> bool {
+        self.0 & !(Self::KIND | Self::HAS_HEAP) != 0
     }
 
     #[inline(always)]
@@ -75,7 +77,7 @@ impl Entered {
     /// The frame of a `new`, which evaluates to `$this`.
     #[inline(always)]
     pub(crate) fn is_constructor(self) -> bool {
-        self.0 & Self::KIND == CallKind::Constructor as u8
+        self.0 & Self::KIND == CallKind::Constructor as u16
     }
 
     pub(crate) fn kind(self) -> CallKind {
@@ -85,6 +87,19 @@ impl Entered {
             2 => CallKind::Constructor,
             _ => CallKind::Closure,
         }
+    }
+
+    /// The frame when what its `parameter`, of the first eight, holds is its
+    /// caller's.
+    #[inline(always)]
+    pub(crate) fn borrowing(self, parameter: usize) -> Self {
+        Self(self.0 | (1 << Self::BORROWED) << (parameter & 7))
+    }
+
+    /// One bit per parameter whose heap value is the caller's.
+    #[inline(always)]
+    pub(crate) fn borrowed(self) -> u8 {
+        (self.0 >> Self::BORROWED) as u8
     }
 
     #[inline(always)]

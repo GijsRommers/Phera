@@ -1251,26 +1251,40 @@ pub(crate) struct Params<'c> {
 impl Params<'_> {
     /// Whether parameter `index` takes the PHP value `value`.
     fn take_value(&self, index: usize, value: &Value) -> bool {
-        let mask = self
-            .func
+        takes_value(self.code, self.classes, self.func, index, value)
+    }
+}
+
+/// Whether parameter `index` of `callee` takes the PHP value `value` as it is.
+#[inline(always)]
+pub(crate) fn takes_value(
+    code: &CodeTable,
+    classes: &ClassTable,
+    callee: &FastFunction,
+    index: usize,
+    value: &Value,
+) -> bool {
+    callee.typed_params >> (index & 63) & 1 == 0
+        || callee
             .param_masks
             .get(index)
-            .copied()
-            .unwrap_or(TypeMask(0));
-        self.func.typed_params & (1u64 << index) == 0
-            || mask.intersects(crate::types::own_type(value))
-            || self.code.function(self.func.index).parameters[index]
-                .ty
-                .is_some_and(|declared| {
-                    crate::class_types::fast_class_type_matches(
-                        self.code,
-                        self.classes,
-                        self.func.index,
-                        declared,
-                        value,
-                    )
-                })
-    }
+            .is_some_and(|mask| mask.intersects(crate::types::own_type(value)))
+        || takes_object(code, classes, callee, index, value)
+}
+
+/// The rest of [`takes_value`], for a type that names a class.
+#[inline(never)]
+fn takes_object(
+    code: &CodeTable,
+    classes: &ClassTable,
+    callee: &FastFunction,
+    index: usize,
+    value: &Value,
+) -> bool {
+    let declared = code.function(callee.index).parameters[index].ty;
+    declared.is_some_and(|declared| {
+        crate::class_types::fast_class_type_matches(code, classes, callee.index, declared, value)
+    })
 }
 
 /// Validate one argument `(tag, bit)` against parameter `index` and give what
@@ -1351,7 +1365,7 @@ fn prepare_arg_fast<const DUE: bool>(
 pub(crate) fn pass_arguments<const DUE: bool>(
     params: Params<'_>,
     window: Window<'_, DUE>,
-    arguments: &[u8],
+    (arguments, done): (&[u8], usize),
     taken: u16,
     first: usize,
 ) -> Option<bool> {
@@ -1363,7 +1377,7 @@ pub(crate) fn pass_arguments<const DUE: bool>(
         ..
     } = window;
     let mut has_heap = false;
-    for (index, &register) in arguments.iter().enumerate() {
+    for (index, &register) in arguments.iter().enumerate().skip(done) {
         let from = register as usize;
         let slots = (&mut *heap, &mut *free_heap);
         let taken = taken >> index & 1 != 0;

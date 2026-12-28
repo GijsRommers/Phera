@@ -21,6 +21,7 @@ use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::classes::ClassTable;
 use crate::code_table::{CodeTable, FunctionIndex};
+use crate::fast_tier::borrowed;
 use crate::fast_tier::dynamic_calls;
 use crate::fast_tier::foreach;
 use crate::fast_tier::int_rec::run_int_rec_entry;
@@ -1660,6 +1661,14 @@ struct Returning {
     entered: Entered,
 }
 
+impl Returning {
+    /// Whether the register at `at` holds what is the caller's.
+    fn borrows(&self, at: usize) -> bool {
+        let parameter = at - self.base;
+        parameter < 8 && self.entered.borrowed() >> parameter & 1 != 0
+    }
+}
+
 /// Whether a return would run PHP code: the frame gives up its registers and
 /// its `$this`, and the result replaces what the caller has there.
 ///
@@ -1688,6 +1697,7 @@ fn return_runs_code<const DUE: bool>(
     };
     for at in frame.base..frame.base + count {
         if Some(at) != result
+            && !frame.borrows(at)
             && let Some(value) = in_register(at)
             && value.is_owned()
         {
@@ -4130,7 +4140,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         // value in the heap, `$this` is the caller's, and a
                         // scalar is what the result replaces.
                         let releases = cur_has_heap
-                            || cur_entered.owns_any()
+                            || cur_entered.holds_any()
                             || fast_stack.frames.last().is_none_or(|caller| {
                                 let dst = caller.base as usize + caller.return_dst as usize;
                                 fast_stack.tags[dst] == TAG_HEAP
@@ -4159,12 +4169,17 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
 
                     if let Some(caller) = fast_stack.frames.pop() {
                         let (mut result_t, mut result_b) = (ret_t, ret_b);
-                        if cur_has_heap || cur_entered.owns_any() {
+                        if cur_has_heap || cur_entered.holds_any() {
                             if cur_entered.is_constructor() {
                                 (result_t, result_b) = (TAG_HEAP, u64::from(cur_this_slot));
                             } else {
+                                if cur_entered.borrowed() != 0 {
+                                    let result = (ret_t == TAG_HEAP).then_some(op.a);
+                                    let frame = (base, cur_entered);
+                                    result_b = fast_stack.give_back(frame, result, ret_b);
+                                }
                                 if ret_t == TAG_HEAP {
-                                    t[op.a as usize] = TAG_UNINIT;
+                                    fast_stack.tags[base + op.a as usize] = TAG_UNINIT;
                                 }
                                 if cur_entered.owns_this() {
                                     fast_stack.free_heap_slot_recycling(cur_this_slot, classes);
@@ -5401,26 +5416,43 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
             index += 1;
         }
         let mut has_heap = call.has_heap;
+        let mut entered = call.entered;
         if !scalars {
-            let params = oop::Params {
-                code,
-                classes,
-                func: call.callee,
-                consts: cur_oop!().consts,
-                foreign,
-            };
-            let Some(passed) =
-                oop::pass_arguments(params, window!(), call.arguments, call.taken, first)
-            else {
-                break 'frame_loop;
-            };
-            has_heap |= passed;
+            // Heap values that the callee only reads stay the caller's.
+            if t[call.arguments[index] as usize] == TAG_HEAP
+                && (call.callee.kept_params & !call.taken) >> (index & 15) & 1 != 0
+            {
+                let arguments = (call.arguments, call.taken);
+                let scope = (code, &*classes, call.callee);
+                let window = (&mut *t, &mut *v, &heap[..]);
+                (index, entered) =
+                    borrowed::lend(scope, arguments, window, (first, index), entered);
+            }
+            if index < count {
+                let params = oop::Params {
+                    code,
+                    classes,
+                    func: call.callee,
+                    consts: cur_oop!().consts,
+                    foreign,
+                };
+                let Some(owned) = oop::pass_arguments(
+                    params,
+                    window!(),
+                    (call.arguments, index),
+                    call.taken,
+                    first,
+                ) else {
+                    break 'frame_loop;
+                };
+                has_heap |= owned;
+            }
         }
 
         // A body that only answers a scalar needs no frame.
         if let Some(leaf) = call.callee.leaf_body
             && !has_heap
-            && !call.entered.owns_any()
+            && !entered.holds_any()
             && t[dst] != TAG_HEAP
             && let Some((tag, bit)) = leaf_value(leaf, t, v, first)
             && call.callee.returns >> (tag & 7) & 1 != 0
@@ -5453,7 +5485,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
             }
         }
-        if call.entered.owns_this() {
+        if entered.owns_this() {
             t[call.receiver as usize & (WINDOW - 1)] = TAG_UNINIT;
         }
         // Few callees need more empty registers than one fixed store
@@ -5467,7 +5499,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
         fast_stack
             .frames
             .push(FastFrame::waiting(running!(), ip, count, call.dst));
-        enter_frame!(call.callee, has_heap, call.this_slot, call.entered);
+        enter_frame!(call.callee, has_heap, call.this_slot, entered);
     }
 
     // Yields and what Tier 2 is known not to run (`Op::Deopt` in the entry
@@ -5612,6 +5644,7 @@ fn materialize_deopt<const DUE: bool>(
         .unwrap_or(cur_fn.bc_to_fast.len());
 
     let saved: Vec<FastFrame> = std::mem::take(&mut fast_stack.frames);
+    fast_stack.own_borrowed(&saved, (running.base, running.entered));
     let mut callees = callees_of(fast_stack, fast_table, &saved, running).into_iter();
     // The copy that the interpreter's frame at `base` has of what it called.
     let put_copy = |registers: &mut Registers,
