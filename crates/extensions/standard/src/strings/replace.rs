@@ -1,11 +1,12 @@
 //! `str_replace("fox", "cat", "the fox")` is `"the cat"`.
 
+use phera_extension_api::value::StringBuilder;
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
     PhpString, Registry, Value, args, finish_now,
 };
 
-use super::{CaseSensitivity, check_size};
+use super::{CaseSensitivity, SHORT_HAYSTACK, check_size};
 use crate::arguments::stringify;
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[STR_REPLACE, STR_IREPLACE];
@@ -309,7 +310,7 @@ fn replace_all(
     needle: &[u8],
     replacement: &[u8],
 ) -> Result<Option<PhpString>, NativeError> {
-    if needle.is_empty() {
+    if needle.is_empty() || needle.len() > subject.len() {
         return Ok(None);
     }
     if let ([search], [replacement]) = (needle, replacement) {
@@ -331,9 +332,75 @@ fn replace_all(
         };
         return Ok(Some(result));
     }
-    let mut result = phera_extension_api::value::StringBuilder::new();
+    if let [byte] = needle
+        && (case == CaseSensitivity::Sensitive || !byte.is_ascii_alphabetic())
+    {
+        return replace_single(count, subject, *byte, replacement);
+    }
+
+    // Keep the cheap prefix test for adjacent matches, and prepare
+    // the substring search only once when we have to scan ahead.
+    if case == CaseSensitivity::Sensitive && subject.len() > SHORT_HAYSTACK {
+        let finder = memchr::memmem::Finder::new(needle);
+        return replace_matches(count, subject, needle.len(), replacement, |rest| {
+            if rest.starts_with(needle) {
+                Some(0)
+            } else {
+                finder.find(rest)
+            }
+        });
+    }
+    replace_matches(count, subject, needle.len(), replacement, |rest| {
+        case.find(rest, needle)
+    })
+}
+
+/// The number of one-byte hits gives the exact output length. In particular,
+/// escaping punctuation needs no intermediate growth or per-hit size checks.
+fn replace_single(
+    count: &mut i64,
+    subject: &[u8],
+    search: u8,
+    replacement: &[u8],
+) -> Result<Option<PhpString>, NativeError> {
+    let mut positions = memchr::memchr_iter(search, subject);
+    let Some(first) = positions.next() else {
+        return Ok(None);
+    };
+    // Count only the suffix. A sparse hit never rescans a long prefix.
+    let hits = 1 + positions.clone().count();
+    let length = (subject.len() - hits).saturating_add(hits.saturating_mul(replacement.len()));
+    if length > super::MAX_STRING_BYTES {
+        // Preserve the count reached at the point of the size error.
+        return replace_matches(count, subject, 1, replacement, |rest| {
+            memchr::memchr(search, rest)
+        });
+    }
+    let mut result = StringBuilder::for_length(length)
+        .ok_or_else(|| NativeError::error("Could not allocate string"))?;
+    result.push(&subject[..first]);
+    result.push(replacement);
+    let mut next = first + 1;
+    for at in positions {
+        result.push(&subject[next..at]);
+        result.push(replacement);
+        next = at + 1;
+    }
+    result.push(&subject[next..]);
+    *count += hits as i64;
+    Ok(Some(result.finish()))
+}
+
+fn replace_matches(
+    count: &mut i64,
+    subject: &[u8],
+    width: usize,
+    replacement: &[u8],
+    mut find: impl FnMut(&[u8]) -> Option<usize>,
+) -> Result<Option<PhpString>, NativeError> {
+    let mut result = StringBuilder::new();
     let mut rest = subject;
-    while let Some(position) = case.find(rest, needle) {
+    while let Some(position) = find(rest) {
         check_size(
             result
                 .len()
@@ -344,7 +411,7 @@ fn replace_all(
             result.push(&rest[..position]);
         }
         result.push(replacement);
-        rest = &rest[position + needle.len()..];
+        rest = &rest[position + width..];
         *count += 1;
     }
     if rest.len() == subject.len() {
@@ -368,4 +435,66 @@ fn replace_byte<const MASK: u8>(bytes: &mut [u8], search: u8, replacement: u8) -
         hits += u32::from(hit);
     }
     i64::from(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_matches_a_byte_at_a_time_scan() {
+        let needles: &[&[u8]] = &[
+            b"",
+            b"a",
+            b"AA",
+            b"aaab",
+            b"B\0",
+            b"\0",
+            b"\xff",
+            b"\xff[",
+            b"[",
+            b"aaaaaaaaaaaaaaaaa",
+            b"absent",
+        ];
+        for length in [0, 1, 15, 16, 255, 256, 257, 1024] {
+            for pattern in [b"aaAab\0\xff[{".as_slice(), b"a", b"\xff[\0B"] {
+                let subject: Vec<_> = pattern.iter().copied().cycle().take(length).collect();
+                for &needle in needles {
+                    for replacement in [b"".as_slice(), b"X", b"aaa", b"\0\xff"] {
+                        for case in [CaseSensitivity::Sensitive, CaseSensitivity::Insensitive] {
+                            check_replace(&subject, needle, replacement, case);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_replace(subject: &[u8], needle: &[u8], replacement: &[u8], case: CaseSensitivity) {
+        let mut rest = subject;
+        let mut expected = Vec::new();
+        let mut hits = 0;
+        while !rest.is_empty() {
+            if !needle.is_empty()
+                && rest.get(..needle.len()).is_some_and(|window| match case {
+                    CaseSensitivity::Sensitive => window == needle,
+                    CaseSensitivity::Insensitive => window.eq_ignore_ascii_case(needle),
+                })
+            {
+                expected.extend_from_slice(replacement);
+                rest = &rest[needle.len()..];
+                hits += 1;
+            } else {
+                expected.push(rest[0]);
+                rest = &rest[1..];
+            }
+        }
+        let mut count = 7;
+        let result = replace_all(case, &mut count, subject, needle, replacement).unwrap();
+        assert_eq!(count, 7 + hits);
+        assert_eq!(
+            result.as_ref().map(PhpString::as_bytes),
+            (hits != 0).then_some(expected.as_slice())
+        );
+    }
 }
