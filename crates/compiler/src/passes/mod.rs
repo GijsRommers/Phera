@@ -14,6 +14,7 @@ pub(crate) mod optimize;
 pub(crate) mod register_mapping;
 pub(crate) mod takes;
 
+mod array_returns;
 mod callee_operands;
 mod clear_flow;
 mod clear_sets;
