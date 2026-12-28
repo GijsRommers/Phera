@@ -2,7 +2,9 @@
 //! bytecode stays intact: another edge can still enter any interior PC.
 //! Only simple value loads can be replaced by borrowed operands. The VM
 //! checks the actual binding and the scratch window before every call.
-use crate::{BinaryOp, ConstId, Instruction as I, PathId, Reg, SymbolId};
+use crate::{
+    BinaryOp, BuiltinUnary, CastKind, ConstId, Instruction as I, PathId, Reg, SymbolId, TypeMask,
+};
 
 /// A call replaces the argument loads, native call and any jump over
 /// an inline namespace fallback. The first operand fits in a byte and
@@ -76,8 +78,42 @@ pub struct OutputCall {
     pub next: u16,
 }
 
+/// The global arm of a namespace guard. Only the null branch has no
+/// destination. Every other result must remain available on either edge.
+#[derive(Clone, Copy, Debug)]
+pub enum Predicate {
+    Null(Reg),
+    Type {
+        src: Reg,
+        mask: TypeMask,
+        dst: Reg,
+    },
+    Key {
+        key: Reg,
+        array: Reg,
+        dst: Reg,
+    },
+    Contains {
+        needle: Reg,
+        haystack: ConstId,
+        strict: bool,
+        dst: Reg,
+    },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
+    Predicate {
+        test: Predicate,
+        yes: u16,
+        no: u16,
+    },
+    Unary {
+        op: BuiltinUnary,
+        dst: Reg,
+        src: Reg,
+        next: u16,
+    },
     Call(Call),
     Output(OutputCall),
     /// Load a constant and test identity in one operation. Keep the write
@@ -176,6 +212,11 @@ impl Program {
                 }
             };
             match op {
+                Op::Predicate { yes, no, .. } => {
+                    reach(yes.into());
+                    reach(no.into());
+                }
+                Op::Unary { next, .. } => reach(next.into()),
                 Op::Call(call) => reach(call.next.into()),
                 Op::Output(call) => reach(call.next.into()),
                 Op::Jump(target) => reach(target.into()),
@@ -225,19 +266,15 @@ fn lower(code: &[I], pc: usize) -> Option<Op> {
     let ins = code[pc];
     Some(match ins {
         I::GuardBuiltin { call, .. } => {
-            // The namespace fallback may have moved to the end of the
-            // function. In that case the hot arm falls through directly
-            // after the call. Fold a jump only when it skips an inline arm.
             let arm = code.get(pc + 1..call.index())?;
+            if let Some(op) = guarded_scalar(code, pc, arm) {
+                return Some(op);
+            }
             let end = arm
                 .iter()
                 .take(4)
                 .position(|op| matches!(op, I::CallNativeDirect { .. }))?;
-            let next = match &arm[end + 1..] {
-                [I::Jump { target }] if target.index() >= call.index() => forward(*target)?,
-                [I::Jump { .. }] | [] => return None,
-                _ => (pc + 2 + end) as u16,
-            };
+            let next = guard_resume(code, pc, arm, end + 1)?;
             let path = &arm[..=end];
             if let Some(call) = lower_output(path, next) {
                 Op::Output(call)
@@ -346,6 +383,104 @@ fn lower(code: &[I], pc: usize) -> Option<Op> {
         I::Clear { reg } => Op::Clear(reg),
         I::Jump { target } => Op::Jump(forward(target)?),
         _ => return None,
+    })
+}
+
+/// A split fallback leaves the hot arm contiguous. For an inline
+/// fallback also consume the jump over it, never a backedge.
+fn guard_resume(code: &[I], pc: usize, arm: &[I], consumed: usize) -> Option<u16> {
+    let fallback = pc + 1 + arm.len();
+    match arm.get(consumed..)? {
+        [I::Jump { target }] if (fallback..=code.len()).contains(&target.index()) => {
+            Some(target.0 as u16)
+        }
+        [] | [I::Jump { .. }] => None,
+        _ => Some((pc + 1 + consumed) as u16),
+    }
+}
+
+/// Keep the fallback and its continuation bytecode intact. Only the
+/// globally bound arm is known to return a boolean at the shared cast.
+fn guarded_scalar(code: &[I], pc: usize, arm: &[I]) -> Option<Op> {
+    let op = *arm.first()?;
+    let next = guard_resume(code, pc, arm, 1)?;
+    let (test, dst) = match op {
+        I::JumpIfNull { value, target, .. } | I::JumpIfNotNull { value, target, .. } => {
+            if target.index() <= pc + 1 || target.index() > code.len() {
+                return None;
+            }
+            let (taken, fallthrough) = (target.0 as u16, next);
+            let (yes, no) = if matches!(op, I::JumpIfNull { .. }) {
+                (taken, fallthrough)
+            } else {
+                (fallthrough, taken)
+            };
+            return Some(Op::Predicate {
+                test: Predicate::Null(value),
+                yes,
+                no,
+            });
+        }
+        I::NamespacedBuiltin {
+            op: BuiltinUnary::TypeCheck(mask),
+            src,
+            dst,
+        } => (Predicate::Type { src, mask, dst }, dst),
+        I::ArrayKeyExists { key, array, dst } => (Predicate::Key { key, array, dst }, dst),
+        I::InLiteralArray {
+            needle,
+            haystack,
+            strict,
+            dst,
+        } => (
+            Predicate::Contains {
+                needle,
+                haystack,
+                strict,
+                dst,
+            },
+            dst,
+        ),
+        I::NamespacedBuiltin { op, src, dst }
+            if matches!(
+                op,
+                BuiltinUnary::Count
+                    | BuiltinUnary::Sizeof
+                    | BuiltinUnary::Strlen
+                    | BuiltinUnary::StrToLower
+            ) =>
+        {
+            return Some(Op::Unary { op, src, dst, next });
+        }
+        _ => return None,
+    };
+    // A cast into a different register has a second observable write.
+    let next = usize::from(next);
+    let branch = match code.get(next) {
+        Some(I::Cast {
+            to: CastKind::Bool,
+            src,
+            dst: out,
+        }) if *src == dst && *out == dst => next + 1,
+        _ => next,
+    };
+    let (yes, no) = match code.get(branch) {
+        Some(I::JumpIf { condition, target })
+            if *condition == dst && target.index() > branch && target.index() <= code.len() =>
+        {
+            (target.index(), branch + 1)
+        }
+        Some(I::JumpIfNot { condition, target })
+            if *condition == dst && target.index() > branch && target.index() <= code.len() =>
+        {
+            (branch + 1, target.index())
+        }
+        _ => (branch, branch),
+    };
+    Some(Op::Predicate {
+        test,
+        yes: yes as u16,
+        no: no as u16,
     })
 }
 
@@ -583,6 +718,99 @@ mod tests {
             dst: Reg(2),
             result: CallResult::Used,
         }
+    }
+
+    #[test]
+    fn only_the_bound_arm_skips_the_shared_boolean_cast_and_branch() {
+        let mut code = [
+            guard(3),
+            I::NamespacedBuiltin {
+                op: BuiltinUnary::TypeCheck(TypeMask::STRING),
+                src: Reg(0),
+                dst: Reg(1),
+            },
+            I::Jump { target: Target(4) },
+            I::ReturnNull,
+            I::Cast {
+                to: CastKind::Bool,
+                dst: Reg(1),
+                src: Reg(1),
+            },
+            I::JumpIfNot {
+                condition: Reg(1),
+                target: Target(7),
+            },
+            I::Clear { reg: Reg(1) },
+            I::ReturnNull,
+        ];
+        let program = Program::compile(&code);
+        assert!(matches!(
+            program.at(0),
+            Some(Op::Predicate {
+                test: Predicate::Type { dst: Reg(1), .. },
+                yes: 6,
+                no: 7
+            })
+        ));
+        assert!(matches!(program.at(6), Some(Op::Clear(Reg(1)))));
+        assert!(program.at(3).is_none());
+        assert!(program.at(4).is_none());
+
+        code[4] = I::Cast {
+            to: CastKind::Bool,
+            dst: Reg(2),
+            src: Reg(1),
+        };
+        assert!(matches!(
+            Program::compile(&code).at(0),
+            Some(Op::Predicate { yes: 4, no: 4, .. })
+        ));
+        code[4] = I::JumpIf {
+            condition: Reg(1),
+            target: Target(0),
+        };
+        assert!(matches!(
+            Program::compile(&code).at(0),
+            Some(Op::Predicate { yes: 4, no: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn split_guards_keep_forward_edges_and_exit_before_backedges() {
+        let mut code = [
+            guard(6),
+            I::JumpIfNotNull {
+                value: Reg(0),
+                target: Target(4),
+                quiet: false,
+            },
+            guard(6),
+            I::NamespacedBuiltin {
+                op: BuiltinUnary::Count,
+                src: Reg(0),
+                dst: Reg(1),
+            },
+            I::Clear { reg: Reg(1) },
+            I::ReturnNull,
+            I::ReturnNull,
+        ];
+        let program = Program::compile(&code);
+        assert!(matches!(
+            program.at(0),
+            Some(Op::Predicate {
+                test: Predicate::Null(Reg(0)),
+                yes: 2,
+                no: 4
+            })
+        ));
+        assert!(matches!(program.at(2), Some(Op::Unary { next: 4, .. })));
+        assert!(matches!(program.at(4), Some(Op::Clear(Reg(1)))));
+        code[1] = I::JumpIfNull {
+            value: Reg(0),
+            target: Target(1),
+            quiet: false,
+        };
+        assert!(Program::compile(&code).at(0).is_none());
     }
 
     #[test]

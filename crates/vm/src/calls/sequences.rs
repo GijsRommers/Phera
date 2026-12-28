@@ -11,7 +11,7 @@ use crate::{
 };
 use phera_bytecode::{
     PathBase, Reg,
-    sequences::{Call, Input, Op, OutputCall, Source},
+    sequences::{Call, Input, Op, OutputCall, Predicate, Source},
 };
 use phera_extension_api::{Registry, RequestState};
 use phera_value::Value;
@@ -36,6 +36,26 @@ pub(super) fn run(
     // here makes small branches load and spill the native call fields too.
     while let Some(op) = program.at(pc) {
         pc = match *op {
+            Op::Predicate { test, yes, no } => {
+                if pc != entry && !facts.builtin_bound(pc + 1) {
+                    break;
+                }
+                let Some(result) = predicate(slots, &cache.constants, test) else {
+                    break;
+                };
+                if result { yes.into() } else { no.into() }
+            }
+            Op::Unary { op, dst, src, next } => {
+                if pc != entry && !facts.builtin_bound(pc + 1) {
+                    break;
+                }
+                if crate::fast::builtin_step::<false, _>(op, dst, src, slots)
+                    != ScalarStep::Complete
+                {
+                    break;
+                }
+                next.into()
+            }
             Op::Call(ref call) => {
                 // The caller already resolved the entry guard. A later one
                 // may still bind to a namespaced function in this request.
@@ -168,6 +188,39 @@ pub(super) fn run(
     }
     // A caller entering on a Move must execute it on an immediate miss.
     pc
+}
+
+/// Decline before the first write. The interpreter still owns coercion,
+/// undefined-local warnings, references and comparisons that may call PHP.
+#[inline]
+fn predicate(slots: &mut Window, constants: &[Value], test: Predicate) -> Option<bool> {
+    let read = |reg| slots.stored(reg).filter(|v| !v.is_reference());
+    let (dst, result) = match test {
+        Predicate::Null(value) => return Some(read(value)?.is_null()),
+        Predicate::Type { src, mask, dst } => {
+            (dst, mask.intersects(crate::types::own_type(read(src)?)))
+        }
+        Predicate::Key { key, array, dst } => (
+            dst,
+            crate::fast_values::key_exists(read(key)?, read(array)?)?,
+        ),
+        Predicate::Contains {
+            needle,
+            haystack,
+            strict,
+            dst,
+        } => {
+            let Value::Array(values) = constants.get(haystack.index())? else {
+                return None;
+            };
+            (
+                dst,
+                super::fast_natives::literal_contains(values, read(needle)?, strict)?,
+            )
+        }
+    };
+    slots.store::<false>(dst, Value::Bool(result));
+    Some(result)
 }
 
 #[inline(always)]
@@ -336,6 +389,51 @@ mod tests {
     use super::super::registers::Registers;
     use super::*;
     use phera_bytecode::ConstId;
+
+    #[test]
+    fn predicates_leave_unsupported_inputs_and_the_destination_untouched() {
+        let mut registers = Registers::new();
+        registers.grow_to(4);
+        let cell = phera_value::Shared::new(std::cell::RefCell::new(Value::Null));
+        registers.put_fast(0, Value::Reference(cell.clone()));
+        registers.put_fast(2, Value::Int(7));
+        let _writer = cell.borrow_mut();
+        let mut slots = registers.window_at(0).unwrap();
+        for src in [Reg(0), Reg(1)] {
+            assert_eq!(predicate(&mut slots, &[], Predicate::Null(src)), None);
+            assert_eq!(
+                predicate(
+                    &mut slots,
+                    &[],
+                    Predicate::Type {
+                        src,
+                        mask: phera_bytecode::TypeMask::INT,
+                        dst: Reg(2)
+                    }
+                ),
+                None
+            );
+        }
+        let key = Predicate::Key {
+            key: Reg(2),
+            array: Reg(2),
+            dst: Reg(2),
+        };
+        assert_eq!(predicate(&mut slots, &[], key), None);
+        let contains = Predicate::Contains {
+            needle: Reg(2),
+            haystack: ConstId(0),
+            strict: true,
+            dst: Reg(2),
+        };
+        assert_eq!(predicate(&mut slots, &[], contains), None);
+        assert_eq!(slots.integer(Reg(2)), Some(7));
+        let array = Value::Array(phera_value::Shared::new(
+            phera_value::PhpArray::from_values([Value::Int(7)], 1),
+        ));
+        assert_eq!(predicate(&mut slots, &[array], contains), Some(true));
+        assert!(matches!(slots.stored(Reg(2)),Some(Value::Boolean(flag)) if flag.get()));
+    }
 
     #[test]
     fn borrowed_arguments_decline_before_reading_a_reference_or_writing_scratch() {
