@@ -7,13 +7,15 @@
 //! mb_strimwidth('日本語', 0, 5, '');   // "日本": each counts as two
 //! ```
 
+use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
+    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
+    args,
 };
 
 use crate::codec::{Substitute, boundaries, decode, encode};
 use crate::encoding::{ByteOrder, Encoding, Family};
-use crate::text::{bounds, decode_argument, encode_result};
+use crate::text::{bounds, char_offset, encode_result, mb_strlen_utf8, text_value};
 use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
@@ -154,12 +156,24 @@ const MB_STRIMWIDTH: &[Param] = &[
     ENCODING,
 ];
 
+const START_RANGE: &str = "mb_strimwidth(): Argument #2 ($start) is out of range";
+const WIDTH_RANGE: &str = "mb_strimwidth(): Argument #3 ($width) is out of range";
+const NEGATIVE_WIDTH: &str =
+    "mb_strimwidth(): passing a negative integer to argument #3 ($width) is deprecated";
+
 /// `mb_strimwidth(string $string, int $start, int $width, string $trim_marker = "",
 /// ?string $encoding = null): string`: the string from character `$start`,
 /// cut to `$width` columns including the marker, which is added only when
 /// something was cut.
 fn mb_strimwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
-    let (points, encoding) = decode_argument(ctx, a, 4, "mb_strimwidth")?;
+    let encoding = crate::encoding::argument(ctx, a, 4, "mb_strimwidth")?;
+    if encoding == Encoding::Utf8
+        && let Some(string) = args::string(a, 0)
+        && string.text().is_utf8()
+    {
+        return trim_width_utf8(ctx, a, string);
+    }
+    let points = decode(args::bytes(a, 0), encoding);
     let start = args::int(a, 1).unwrap_or(0);
     let start = if start < 0 {
         (points.len() as i64).saturating_add(start)
@@ -167,9 +181,7 @@ fn mb_strimwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
         start
     };
     if start < 0 || start > points.len() as i64 {
-        return Err(NativeError::value_error(
-            "mb_strimwidth(): Argument #2 ($start) is out of range",
-        ));
+        return Err(NativeError::value_error(START_RANGE));
     }
     let start = start as usize;
     let width_of = |points: &[u32]| {
@@ -180,17 +192,12 @@ fn mb_strimwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     };
     let mut width = args::int(a, 2).unwrap_or(0);
     if width < 0 {
-        ctx.deprecated(
-            "mb_strimwidth(): passing a negative integer to argument #3 ($width) is deprecated"
-                .into(),
-        );
+        ctx.deprecated(NEGATIVE_WIDTH.into());
         // A negative width counts back from the end of the string.
         width += width_of(&points) as i64 - width_of(&points[..start]) as i64;
     }
     if width < 0 {
-        return Err(NativeError::value_error(
-            "mb_strimwidth(): Argument #3 ($width) is out of range",
-        ));
+        return Err(NativeError::value_error(WIDTH_RANGE));
     }
     let width = width as usize;
     let rest = &points[start..];
@@ -210,4 +217,71 @@ fn mb_strimwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let mut trimmed = encode_result(ctx, &rest[..kept], encoding);
     trimmed.extend_from_slice(marker);
     Ok(Value::from(trimmed))
+}
+
+/// [`mb_strimwidth`] of valid UTF-8, which is cut without decoding it.
+fn trim_width_utf8(ctx: &mut dyn NativeEnv, a: &[Value], string: StrRef<'_>) -> NativeResult {
+    let (bytes, text) = (string.as_bytes(), string.text());
+    let count = mb_strlen_utf8(bytes, Some(text)) as i64;
+    let start = args::int(a, 1).unwrap_or(0);
+    let start = if start < 0 {
+        count.saturating_add(start)
+    } else {
+        start
+    };
+    if start < 0 || start > count {
+        return Err(NativeError::value_error(START_RANGE));
+    }
+    let start = if text == TextKind::Ascii {
+        start as usize
+    } else {
+        char_offset(bytes, 0, start as usize)
+    };
+    let rest = &bytes[start..];
+    let available = unicode::width_utf8(rest, text);
+    let mut width = args::int(a, 2).unwrap_or(0);
+    if width < 0 {
+        ctx.deprecated(NEGATIVE_WIDTH.into());
+        // A negative width counts back from the end of the string.
+        width += available as i64;
+    }
+    if width < 0 {
+        return Err(NativeError::value_error(WIDTH_RANGE));
+    }
+    let width = width as usize;
+    if available <= width {
+        return Ok(if start == 0 {
+            args::value(a, 0).clone()
+        } else {
+            text_value(rest, text)
+        });
+    }
+    let (marker, marker_text) = args::string(a, 3).map_or((&[][..], TextKind::Ascii), |marker| {
+        (marker.as_bytes(), marker.text())
+    });
+    let budget = width.saturating_sub(unicode::width_utf8(marker, marker_text));
+    let kept = &rest[..fitting(rest, text, budget)];
+    if marker.is_empty() {
+        return Ok(text_value(kept, text));
+    }
+    Ok(Value::from([kept, marker].concat()))
+}
+
+/// How many bytes of valid UTF-8 fit in `budget` columns.
+fn fitting(bytes: &[u8], text: TextKind, budget: usize) -> usize {
+    if text == TextKind::Ascii {
+        return budget.min(bytes.len());
+    }
+    let mut used = 0;
+    let mut end = 0;
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            used += unicode::width(u32::from(character));
+            if used > budget {
+                return end;
+            }
+            end += character.len_utf8();
+        }
+    }
+    end
 }

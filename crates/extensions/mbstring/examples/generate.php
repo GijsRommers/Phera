@@ -3,7 +3,7 @@
 if (PHP_VERSION_ID < 80500 || PHP_VERSION_ID >= 80600) throw new Exception('PHP 8.5 required');
 $dir = $argv[1];
 $maps = array_fill(0, 8, '');
-$width = ''; $properties = '';
+$wide = []; $properties = '';
 for ($cp = 0; $cp <= 0x10FFFF; $cp++) {
     if ($cp >= 0xD800 && $cp <= 0xDFFF) continue;
     $s = mb_chr($cp, 'UTF-8');
@@ -14,7 +14,10 @@ for ($cp = 0; $cp <= 0x10FFFF; $cp++) {
             $maps[$mode] .= pack('V4', $cp, ...array_pad($points, 3, 0xFFFFFFFF));
         }
     }
-    if (mb_strwidth($s) == 2) $width .= pack('V', $cp);
+    if (mb_strwidth($s) == 2) {
+        if ($wide && end($wide)[1] === $cp - 1) $wide[array_key_last($wide)][1] = $cp;
+        else $wide[] = [$cp, $cp];
+    }
     // Infer title-casing boundary properties through the actual PHP algorithm.
     $first = mb_convert_case('1'.$s.'B', MB_CASE_TITLE);
     $second = mb_convert_case('A'.$s.'B', MB_CASE_TITLE);
@@ -23,7 +26,7 @@ for ($cp = 0; $cp <= 0x10FFFF; $cp++) {
     if ($flags) $properties .= pack('VC', $cp, $flags);
 }
 foreach ($maps as $mode => $map) file_put_contents("$dir/case-$mode.bin", $map);
-file_put_contents("$dir/width.bin", $width);
+file_put_contents("$dir/width.bin", implode('', array_map(fn($range) => pack('V2', ...$range), $wide)));
 file_put_contents("$dir/properties.bin", $properties);
 // Single-byte tables; Phera's own list of names is in src/encoding.rs.
 foreach (mb_list_encodings() as $name) {

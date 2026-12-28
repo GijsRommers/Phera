@@ -406,7 +406,7 @@ pub(crate) fn negative_offset(bytes: &[u8], offset: i64) -> Option<usize> {
 /// end of the text: the offset of the `count`th byte from `from` on that
 /// does not continue a character (`0b10xxxxxx`). In valid UTF-8 that is a
 /// character boundary; in other bytes the caller's validation fails.
-fn char_offset(bytes: &[u8], from: usize, mut count: usize) -> usize {
+pub(crate) fn char_offset(bytes: &[u8], from: usize, mut count: usize) -> usize {
     if count == 0 {
         return from;
     }
@@ -530,8 +530,17 @@ const MB_STRWIDTH: &[Param] = &[STRING, ENCODING];
 /// `mb_strwidth(string $string, ?string $encoding = null): int`: East Asian
 /// wide and full-width characters count as two.
 fn mb_strwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
-    let (points, _) = decode_argument(ctx, a, 1, "mb_strwidth")?;
-    let width: usize = points.into_iter().map(unicode::width).sum();
+    let encoding = encoding::argument(ctx, a, 1, "mb_strwidth")?;
+    let bytes = args::bytes(a, 0);
+    let width = if encoding == Encoding::Utf8 {
+        let text = args::string(a, 0).map_or(TextKind::Ascii, StrRef::text);
+        unicode::width_utf8(bytes, text)
+    } else {
+        decode(bytes, encoding)
+            .into_iter()
+            .map(unicode::width)
+            .sum()
+    };
     Ok(Value::Int(width as i64))
 }
 
@@ -539,14 +548,20 @@ const MB_ORD: &[Param] = &[STRING, ENCODING];
 
 /// `mb_ord(string $string, ?string $encoding = null): int|false`
 fn mb_ord(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
-    let (points, encoding) = decode_argument(ctx, a, 1, "mb_ord")?;
+    let encoding = encoding::argument(ctx, a, 1, "mb_ord")?;
     reject_stateful(encoding, "mb_ord")?;
-    match points.first() {
+    let bytes = args::bytes(a, 0);
+    let first = if encoding == Encoding::Utf8 {
+        crate::codec::utf8_points(bytes).next()
+    } else {
+        decode(bytes, encoding).first().copied()
+    };
+    match first {
         None => Err(NativeError::value_error(
             "mb_ord(): Argument #1 ($string) must not be empty",
         )),
-        Some(&BAD) => Ok(Value::Bool(false)),
-        Some(&point) => Ok(Value::Int(i64::from(point))),
+        Some(BAD) => Ok(Value::Bool(false)),
+        Some(point) => Ok(Value::Int(i64::from(point))),
     }
 }
 
@@ -587,7 +602,13 @@ const MB_SCRUB: &[Param] = &[STRING, ENCODING];
 /// `mb_scrub(string $string, ?string $encoding = null): string`: invalid
 /// sequences become the substitute character.
 fn mb_scrub(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
-    let (points, encoding) = decode_argument(ctx, a, 1, "mb_scrub")?;
+    let encoding = encoding::argument(ctx, a, 1, "mb_scrub")?;
+    if encoding == Encoding::Utf8
+        && args::string(a, 0).is_some_and(|string| string.text().is_utf8())
+    {
+        return Ok(args::value(a, 0).clone());
+    }
+    let points = decode(args::bytes(a, 0), encoding);
     let scrubbed = match encoding.transfer() {
         // PHP encodes the raw bytes again for these two...
         Some(Transfer::Base64 | Transfer::QuotedPrintable) => {

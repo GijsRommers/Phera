@@ -8,13 +8,14 @@
 //!
 //! The mappings themselves are in [`crate::unicode`].
 
+use phera_extension_api::value::TextKind;
 use phera_extension_api::{
     FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, Value, args,
 };
 
 use crate::codec::decode;
 use crate::encoding::{self, Encoding};
-use crate::text::{decode_argument, encode_result, substring};
+use crate::text::{encode_result, substring, text_value};
 use crate::unicode::{self, Case};
 use crate::{ENCODING, STRING};
 
@@ -69,7 +70,19 @@ fn mb_convert_case(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
             "mb_convert_case(): Argument #2 ($mode) must be one of the MB_CASE_* constants",
         )
     })?;
-    let (points, encoding) = decode_argument(ctx, a, 2, "mb_convert_case")?;
+    let encoding = encoding::argument(ctx, a, 2, "mb_convert_case")?;
+    let bytes = args::bytes(a, 0);
+    if encoding == Encoding::Utf8 {
+        if bytes.is_ascii() {
+            return Ok(text_value(
+                &unicode::case_ascii(bytes, case),
+                TextKind::Ascii,
+            ));
+        }
+        let substitute = crate::frameless::substitute(ctx);
+        return Ok(Value::from(unicode::case_utf8(bytes, case, &substitute)));
+    }
+    let points = decode(bytes, encoding);
     Ok(Value::from(encode_result(
         ctx,
         &unicode::convert(&points, case),
@@ -103,8 +116,28 @@ fn change_case(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, case: Case)
 /// Changes the first character and copies the rest as it is, so invalid
 /// bytes after it survive.
 fn change_first(ctx: &mut dyn NativeEnv, a: &[Value], function: &str, case: Case) -> NativeResult {
-    let (points, encoding) = decode_argument(ctx, a, 1, function)?;
+    let encoding = encoding::argument(ctx, a, 1, function)?;
     let bytes = args::bytes(a, 0);
+    // An ASCII letter changes alone, unless invalid bytes after it need
+    // the substitute character.
+    if encoding == Encoding::Utf8
+        && let Some((first, _)) = bytes.split_first()
+        && first.is_ascii()
+        && args::string(a, 0).is_some_and(|string| string.text().is_utf8())
+    {
+        let changed = if case == Case::Lower {
+            first.to_ascii_lowercase()
+        } else {
+            first.to_ascii_uppercase()
+        };
+        if changed == *first {
+            return Ok(args::value(a, 0).clone());
+        }
+        let mut output = bytes.to_vec();
+        output[0] = changed;
+        return Ok(Value::from(output));
+    }
+    let points = decode(bytes, encoding);
     if let Some(quirk) = uuencode_quirk(&points, encoding, bytes) {
         return Ok(quirk);
     }
