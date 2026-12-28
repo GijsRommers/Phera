@@ -1,5 +1,7 @@
 //! Foreach snapshots and live reference traversal.
 
+mod key_filter;
+
 use phera_bytecode::{IterId, Reg, Target};
 use phera_extension_api::NativeError;
 use phera_value::{ArrayKey, LiveWalk, Value};

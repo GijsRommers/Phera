@@ -14,7 +14,9 @@ use std::process::Command;
 use phera_runtime::{BootReport, HttpRequest, Runtime, WebWorker};
 
 mod snapshots {
+    mod hostile;
     mod inherited_autoload;
+    mod key_filter;
     mod streams;
 }
 
