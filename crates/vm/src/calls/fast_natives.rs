@@ -887,9 +887,7 @@ fn eval_two(pure: PureNative, first: &Value, second: &Value) -> Option<Value> {
             let (Value::Array(a), Value::Array(b)) = (first, second) else {
                 return None;
             };
-            // The merge clones its iterator to inspect keys and capacity.
-            // Keep those cursors over one borrowed pair of input handles.
-            let merged = PhpArray::merged([a, b].iter().copied());
+            let merged = PhpArray::merged([a, b].into_iter());
             if merged.is_empty() && phera_value::memory::is_exceeded() {
                 return None;
             }
@@ -1059,10 +1057,6 @@ fn contains_value<'a>(
     strict: bool,
 ) -> Option<Value> {
     let bytes = needle.as_str_bytes();
-    let maybe_numeric = !strict
-        && bytes
-            .and_then(|text| text.first())
-            .is_some_and(|byte| *byte <= b'9');
     let mut numeric = None;
     for slot in candidates {
         let borrowed;
@@ -1101,7 +1095,7 @@ fn contains_value<'a>(
             _ => {
                 if let (Some(left), Some(right)) = (bytes, candidate.as_str_bytes()) {
                     left == right
-                        || (maybe_numeric
+                        || (left.first().is_some_and(|byte| *byte <= b'9')
                             && right.first().is_some_and(|byte| *byte <= b'9')
                             && phera_value::smart_strcmp(left, right) == 0)
                 } else {
