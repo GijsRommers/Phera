@@ -275,7 +275,7 @@ impl PhpArray {
         Self::with_capacity_for(capacity, is_string_key)
     }
 
-    fn with_capacity_for(capacity: usize, is_string_key: bool) -> Self {
+    pub fn with_capacity_for(capacity: usize, is_string_key: bool) -> Self {
         if is_string_key {
             Self::with_map_capacity(capacity)
         } else {

@@ -91,6 +91,10 @@ pub trait MethodEnv {
     /// The value of an initializer that was compiled to a literal before.
     fn initializer_literal(&self, initializer: &crate::reflection::Initializer) -> Option<&Value>;
     fn properties(&self, class: u32) -> Option<crate::reflection::Members>;
+    /// The list of `ReflectionMethod`s of the class with this number, of
+    /// those with one of the modifiers in `filter`. `None` before anything
+    /// is made, when a method was not reflected before.
+    fn methods(&mut self, class: u32, filter: Option<i64>) -> Option<Value>;
     fn function_info(&self, value: &Value) -> Option<Rc<crate::reflection::FunctionInfo>>;
     fn plain_fields(
         &self,

@@ -5,7 +5,7 @@ use std::{cell::OnceCell, rc::Rc};
 use phera_bytecode::PropertyHook;
 use phera_extension_api::NativeError;
 use phera_extension_api::reflection::{
-    FunctionTarget, MemberInfo, PropertyHandle, PropertyHookKind, PropertySlot,
+    DeclaredType, FunctionTarget, MemberInfo, PropertyHandle, PropertyHookKind, PropertySlot,
 };
 
 use crate::Vm;
@@ -110,7 +110,10 @@ impl Vm {
             })
     }
 
-    pub(super) fn reflection_property_settable_type(&self, member: &MemberInfo) -> Option<String> {
+    pub(super) fn reflection_property_settable_type(
+        &self,
+        member: &MemberInfo,
+    ) -> Option<DeclaredType> {
         let Some(property) = member.property else {
             return member.declared_type.clone();
         };
@@ -122,7 +125,7 @@ impl Vm {
             return body.parameters.first().and_then(|parameter| {
                 parameter
                     .ty
-                    .map(|ty| unit.types[ty.index()].display.clone())
+                    .map(|ty| unit.types[ty.index()].display.as_str().into())
             });
         }
         if declaration

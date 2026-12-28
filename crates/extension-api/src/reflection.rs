@@ -6,7 +6,7 @@
 use phera_value::Flag;
 use std::rc::{Rc, Weak};
 
-use phera_value::{Object, PhpArray, Value};
+use phera_value::{ClassHandle, Object, PhpArray, Value};
 
 use crate::{LocalFuture, NativeResult};
 
@@ -99,7 +99,7 @@ pub struct MemberInfo {
     pub lookup_class: String,
     pub source: Option<SourceInfo>,
     pub attributes: Vec<Rc<AttributeInfo>>,
-    pub declared_type: Option<String>,
+    pub declared_type: Option<DeclaredType>,
     pub enum_case: bool,
     pub promoted: bool,
     pub has_default: bool,
@@ -113,6 +113,62 @@ pub struct MemberInfo {
     pub slot_access: Option<SlotAccess>,
     /// PHP strings shared by property reflectors of this declaration.
     pub property_names: Option<[Value; 2]>,
+}
+
+/// A declared type as PHP code wrote it (`?int`, `Foo|null`), with what its
+/// reflectors show. Each `getType()` makes a new object, which only shares
+/// that: it is worked out once.
+#[derive(Clone, Debug, Default)]
+pub struct DeclaredType {
+    text: String,
+    reflected: std::cell::OnceCell<Rc<ReflectedType>>,
+}
+
+impl DeclaredType {
+    /// What the type's reflectors show, from `describe` the first time.
+    pub fn reflected(&self, describe: impl FnOnce(&str) -> ReflectedType) -> &Rc<ReflectedType> {
+        self.reflected.get_or_init(|| Rc::new(describe(&self.text)))
+    }
+}
+
+impl From<String> for DeclaredType {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            reflected: std::cell::OnceCell::new(),
+        }
+    }
+}
+
+impl From<&str> for DeclaredType {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl std::ops::Deref for DeclaredType {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for DeclaredType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// What a `ReflectionType` shows of its type.
+#[derive(Debug)]
+pub struct ReflectedType {
+    /// `?int`, `int|string`.
+    pub text: String,
+    /// The class of the reflector.
+    pub kind: ReflectorKind,
+    /// The name without the `?`, as a PHP value (`getName()`).
+    pub name: Value,
 }
 
 /// The reflector classes the engine makes objects of often: it finds each by
@@ -483,7 +539,7 @@ pub trait ReflectionContext {
         kind: PropertyHookKind,
     ) -> Option<FunctionTarget>;
 
-    fn reflect_property_settable_type(&self, member: &MemberInfo) -> Option<String>;
+    fn reflect_property_settable_type(&self, member: &MemberInfo) -> Option<DeclaredType>;
 
     /// Reads a live object property, with no caller visibility check.
     fn reflect_property_read(
@@ -590,7 +646,7 @@ impl From<AttributeValue> for ParameterDefault {
 pub struct ParameterInfo {
     pub name: String,
     pub position: usize,
-    pub declared_type: Option<String>,
+    pub declared_type: Option<DeclaredType>,
     pub by_reference: bool,
     pub can_pass_by_value: bool,
     pub variadic: bool,
@@ -612,25 +668,42 @@ impl ParameterInfo {
     }
 }
 
+/// A function as one reflector shows it: what its declaration says, and the
+/// class or the closure it was reflected through.
 #[derive(Clone)]
 pub struct FunctionInfo {
     pub target: FunctionTarget,
-    pub name: String,
     pub member: Option<MemberInfo>,
+    pub declaration: Rc<FunctionDeclaration>,
+    pub is_static: bool,
+    pub is_closure: bool,
+    pub anonymous: bool,
+    pub closure_this: Option<Weak<Object>>,
+    pub closure_scope: Option<Rc<dyn ClassHandle>>,
+    pub closure_called: Option<Rc<dyn ClassHandle>>,
+}
+
+impl std::ops::Deref for FunctionInfo {
+    type Target = FunctionDeclaration;
+
+    fn deref(&self) -> &FunctionDeclaration {
+        &self.declaration
+    }
+}
+
+/// What the declaration of a function says, shared by the reflectors of all
+/// closures it made.
+#[derive(Default)]
+pub struct FunctionDeclaration {
+    pub name: String,
     pub source: Option<SourceInfo>,
     pub extension: Option<String>,
     pub parameters: Vec<ParameterInfo>,
     pub returns_reference: bool,
-    pub return_type: Option<String>,
-    pub tentative_return_type: Option<String>,
-    pub is_closure: bool,
-    pub anonymous: bool,
-    pub is_static: bool,
+    pub return_type: Option<DeclaredType>,
+    pub tentative_return_type: Option<DeclaredType>,
     pub is_generator: bool,
     pub deprecated: bool,
-    pub closure_this: Option<Weak<Object>>,
-    pub closure_scope: Option<String>,
-    pub closure_called: Option<String>,
     pub attributes: Vec<Rc<AttributeInfo>>,
     /// See [`FunctionInfo::names`].
     pub names: std::cell::OnceCell<[Value; 2]>,

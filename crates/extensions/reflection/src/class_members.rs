@@ -74,6 +74,10 @@ pub(crate) const METHODS: [MethodEntry; 17] = [
     }),
     MethodEntry::public("getMethods", FILTER, |c, o, a| {
         all(c, o, a, MemberKind::Method)
+    })
+    .with_quiet(|env, this, _, args| {
+        let class = inspect_class(this, |class| class.id).ok()?;
+        env.methods(class, quiet_filter(args)?)
     }),
     MethodEntry::public("getProperties", FILTER, properties).with_quiet(quiet_properties),
     MethodEntry::public("getReflectionConstants", FILTER, |c, o, a| {
@@ -430,6 +434,15 @@ fn quiet_property(
     ))
 }
 
+/// The modifiers that a list is asked for, `Some(None)` for all.
+fn quiet_filter(args: &[Option<Value>]) -> Option<Option<i64>> {
+    match args {
+        [] | [Some(Value::Null)] => Some(None),
+        [Some(Value::Int(filter))] => Some(Some(*filter)),
+        _ => None,
+    }
+}
+
 /// `getProperties()` of a class whose properties were reflected before.
 fn quiet_properties(
     env: &mut dyn phera_extension_api::MethodEnv,
@@ -437,11 +450,7 @@ fn quiet_properties(
     _: &str,
     args: &[Option<Value>],
 ) -> Option<Value> {
-    let filter = match args {
-        [] | [Some(Value::Null)] => None,
-        [Some(Value::Int(filter))] => Some(*filter),
-        _ => return None,
-    };
+    let filter = quiet_filter(args)?;
     let class = crate::quiet_state::<Rc<ClassInfo>>(this)?;
     let declared = env.properties(class.id)?;
     let members = declared

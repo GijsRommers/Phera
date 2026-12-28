@@ -133,21 +133,25 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
         })
     }),
     MethodEntry::public_async("getClosureScopeClass", &[], |c, o, _| {
-        class(c, o, |f| f.closure_scope.as_deref())
+        class(c, o, |f| f.closure_scope.as_ref().map(|class| class.name()))
     }),
     MethodEntry::public_async("getClosureCalledClass", &[], |c, o, _| {
-        class(c, o, |f| f.closure_called.as_deref())
+        class(c, o, |f| {
+            f.closure_called.as_ref().map(|class| class.name())
+        })
     })
-    .with_quiet(
-        |env, this, _, _| match reflected(this).ok()?.closure_called.as_deref() {
-            Some(name) => crate::class::quiet_class(env, name),
+    .with_quiet(|env, this, _, _| {
+        match &crate::quiet_state::<Rc<FunctionInfo>>(this)?.closure_called {
+            Some(class) => crate::class::quiet_class(env, class.name()),
             None => Some(Value::Null),
-        },
-    ),
+        }
+    }),
     MethodEntry::public("getClosureUsedVariables", &[], |c, o, _| {
         engine(c)?.reflect_closure_uses(&reflected(o)?.target)
     })
-    .with_quiet(|env, this, _, _| env.closure_uses(&reflected(this).ok()?.target)),
+    .with_quiet(|env, this, _, _| {
+        env.closure_uses(&crate::quiet_state::<Rc<FunctionInfo>>(this)?.target)
+    }),
     MethodEntry::public("getFileName", &[], |_, o, _| {
         data(o, |f| {
             f.source
@@ -212,16 +216,17 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
     })
     .with_direct(direct_has_return_type),
     MethodEntry::public("getReturnType", &[], |c, o, _| {
-        crate::types::make(c, reflected(o)?.return_type.as_deref())
+        crate::types::make(c, reflected(o)?.return_type.as_ref())
     })
     .with_quiet(|env, this, _, _| {
-        crate::types::quiet_make(env, reflected(this).ok()?.return_type.as_deref())
+        let function = crate::quiet_state::<Rc<FunctionInfo>>(this)?;
+        crate::types::quiet_make(env, function.return_type.as_ref())
     }),
     MethodEntry::public("hasTentativeReturnType", &[], |_, o, _| {
         data(o, |f| Value::Bool(f.tentative_return_type.is_some()))
     }),
     MethodEntry::public("getTentativeReturnType", &[], |c, o, _| {
-        crate::types::make(c, reflected(o)?.tentative_return_type.as_deref())
+        crate::types::make(c, reflected(o)?.tentative_return_type.as_ref())
     }),
     MethodEntry::public_async("getAttributes", crate::attribute::FILTER, attributes)
         .with_quiet(quiet_attributes),

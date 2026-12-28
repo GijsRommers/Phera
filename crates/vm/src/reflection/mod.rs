@@ -5,9 +5,9 @@ use std::rc::Rc;
 use phera_bytecode::Visibility;
 use phera_extension_api::reflection::{
     AttributeInfo, AttributeSite, AttributeTarget, ClassInfo, ClassSelector, ConstructionArguments,
-    ExtensionInfo, FunctionTarget, GeneratorQuery, Initializer, MemberInfo, MemberKind, Members,
-    PropertyHandle, PropertyHookKind, PropertyRead, PropertyWrite, ReflectedClassKind,
-    ReflectionContext, ReflectorKind, SourceInfo,
+    DeclaredType, ExtensionInfo, FunctionTarget, GeneratorQuery, Initializer, MemberInfo,
+    MemberKind, Members, PropertyHandle, PropertyHookKind, PropertyRead, PropertyWrite,
+    ReflectedClassKind, ReflectionContext, ReflectorKind, SourceInfo,
 };
 use phera_extension_api::{LocalFuture, NativeError, NativeResult};
 use phera_value::{Object, PhpArray, Value};
@@ -36,7 +36,7 @@ pub(crate) use cache::ReflectionCache;
 pub(crate) use construction::construct_plain;
 pub(crate) use indexed::Indexed;
 pub(crate) use initializers::cached_literal;
-pub(crate) use literals::{new_instance_args, new_reflector, write_computed};
+pub(crate) use literals::{method_list, new_instance_args, new_reflector, write_computed};
 
 enum Construction {
     Reflection,
@@ -410,7 +410,7 @@ impl ReflectionContext for Vm {
         self.reflection_hook_prototype(property, kind)
     }
 
-    fn reflect_property_settable_type(&self, member: &MemberInfo) -> Option<String> {
+    fn reflect_property_settable_type(&self, member: &MemberInfo) -> Option<DeclaredType> {
         self.reflection_property_settable_type(member)
     }
 
