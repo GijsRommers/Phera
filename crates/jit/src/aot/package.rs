@@ -172,7 +172,7 @@ fn bind(
             .map(|(u, n)| body(u, *n).ok_or("invalid sealed target"))
             .transpose()?;
         let rewritten = callee.and_then(|t| super::strict::inline(f, t));
-        let plan = plan(f, ip, targets, method.as_ref(), rewritten.as_ref())
+        let plan = plan(&unit, f, ip, targets, method.as_ref(), rewritten.as_ref())
             .map_err(|(_, reason)| format!("invalid native plan: {reason}"))?;
         let slots = std::array::from_fn(|i| u16::from_le_bytes([row[24 + 2 * i], row[25 + 2 * i]]));
         let method_guard = method

@@ -1,7 +1,7 @@
 //! The native tier borrows the same canonical window as NativeAotCtx.
 //! Returning from a native prefix resumes at the first unexecuted instruction.
 
-use super::{CallKind, Instruction, Machine, Position, Value, YIELD_AFTER_STEPS};
+use super::{CallKind, Instruction, Machine, Position, Step, Value, Walked, YIELD_AFTER_STEPS};
 use crate::code_table::FunctionIndex;
 use crate::fast_tier::FastExit;
 use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord};
@@ -15,13 +15,30 @@ enum UnaryBody {
 
 impl Machine<'_> {
     #[inline(never)]
-    pub(super) fn try_run_jit(&mut self, mut position: Position) -> Option<FastExit> {
+    pub(super) fn try_run_jit(&mut self, position: Position) -> Option<FastExit> {
+        let exit = self.jit_region(position)?;
+        // IterStart installed the snapshot. Try its first header once,
+        // keeping subsequent loop scheduling with the normal VM budget.
+        if !position.frame.has_iterators()
+            && let FastExit::Deopt {
+                position: next,
+                yield_now: false,
+                ..
+            } = &exit
+            && next.frame.has_iterators()
+            && let Some(round) = self.jit_region(*next)
+        {
+            return Some(round);
+        }
+        Some(exit)
+    }
+
+    fn jit_region(&mut self, mut position: Position) -> Option<FastExit> {
         let frame = position.frame;
         let facts = self.code.facts(frame.function);
         let base = frame.base();
         let count = usize::from(facts.registers);
         if base + count > self.registers.len()
-            || frame.has_iterators()
             || frame.passed().is_some()
                 && !matches!(
                     facts.instructions.first(),
@@ -30,8 +47,33 @@ impl Machine<'_> {
         {
             return None;
         }
+        let op = *facts.instructions.get(position.ip)?;
+        let iteration = match op {
+            Instruction::IterNext { iter, .. } | Instruction::IterNextKeyed { iter, .. }
+                if frame.has_iterators() =>
+            {
+                let state = self.stack.current_iterators_present()?.get_mut(iter.0)?;
+                let Walked::Array {
+                    array,
+                    bulk_resume: false,
+                } = &state.walked
+                else {
+                    return None;
+                };
+                if phera_value::Shared::strong_count(array) >= u32::MAX as usize {
+                    return None;
+                }
+                Some((iter, state.next, array.clone()))
+            }
+            Instruction::IterNext { .. } | Instruction::IterNextKeyed { .. } => return None,
+            _ if frame.has_iterators() => return None,
+            _ => None,
+        };
         let slots = self.registers.values(base, count);
         let request = phera_jit::Request {
+            snapshot: iteration
+                .as_ref()
+                .map(|(_, next, array)| phera_jit::Snapshot { array, next: *next }),
             code: &facts.instructions,
             resolve: &|id| self.jit_leaf(position, id),
             ip: position.ip,
@@ -42,50 +84,152 @@ impl Machine<'_> {
         };
         let exit = phera_jit::run_guarded(
             request,
-            |op, slot| match op {
+            |ip, op, slot| match op {
+                Instruction::CallNativeDirect {
+                    function,
+                    args,
+                    count: 2,
+                    ..
+                } => {
+                    use super::super::sync_native::PureNative;
+                    let cache = self.code.unit_cache(facts);
+                    let link = cache.direct_native(function.index())?;
+                    if !link.runs_in_place(2)
+                        || !matches!(
+                            link.pure,
+                            Some(
+                                PureNative::StrStartsWith
+                                    | PureNative::StrContains
+                                    | PureNative::StrEndsWith
+                            )
+                        )
+                        || !slots
+                            .get(args.index()..args.index() + 2)?
+                            .iter()
+                            .all(Option::is_none)
+                    {
+                        return None;
+                    }
+                    let mut operands = [None, None];
+                    for (dst, op) in operands.iter_mut().zip(&facts.instructions[ip - 2..ip]) {
+                        let value = match *op {
+                            Instruction::Move { src, .. } => slots.get(src.index())?.as_ref()?,
+                            Instruction::LoadConst { constant, .. } => {
+                                cache.constants.get(constant.index())?
+                            }
+                            _ => return None,
+                        };
+                        value.as_str_bytes()?;
+                        *dst = Some(phera_jit::duplicate_for_return(value)?);
+                    }
+                    Some((
+                        0,
+                        super::super::fast_natives::eval_pure_native(link.pure?, &operands)?,
+                    ))
+                }
+                Instruction::FetchThis { .. } if frame.kind() == CallKind::Method => {
+                    let value = self.registers.stored_at(base.checked_sub(1)?)?.as_ref()?;
+                    if !matches!(value, Value::Object(_)) {
+                        return None;
+                    }
+                    Some((0, phera_jit::duplicate_for_return(value)?))
+                }
+                Instruction::GuardBuiltin { .. } => {
+                    use crate::builtin_guards::Resolution;
+                    let after = ip + 1;
+                    // Eagerly binding an untaken site would make a later
+                    // namespaced declaration invisible to the first call.
+                    let binding = if ip == position.ip {
+                        Value::Bool(
+                            self.code.guard_target(
+                                self.natives.functions,
+                                self.registry,
+                                frame.function,
+                                after,
+                            )? == after,
+                        )
+                    } else if facts.builtin_bound(after) {
+                        Value::Bool(true)
+                    } else {
+                        match self.code.builtin_resolution(frame.function, after) {
+                            Some(Resolution::Builtin) => Value::Bool(true),
+                            Some(Resolution::Namespaced) => Value::Bool(false),
+                            None => Value::Null,
+                        }
+                    };
+                    Some((0, binding))
+                }
                 Instruction::CallMethod { .. }
                 | Instruction::CallDirect { .. }
-                | Instruction::InitCall { .. } => {
-                    let index = self.jit_integer_target(position, op)?;
-                    let operations = phera_jit::fold_operations(
-                        self.code.function(frame.function),
-                        self.code.function(index),
-                    )?;
-                    Some((0, Value::Int(operations)))
-                }
+                | Instruction::InitCall { .. } => self.jit_forwarded(position, op).map(|v| (0, v)),
                 _ => self.jit_property(position, op, slot),
             },
             |site, target| self.jit_method(position, site, target),
-            |op, target| {
-                self.jit_integer_target(position, op).is_some_and(|index| {
-                    self.code.facts(index).instructions.as_ptr() == target.as_ptr()
+            |op, target, arithmetic| {
+                self.jit_target(position, op).is_some_and(|index| {
+                    (!arithmetic || self.jit_accepts_ints(index))
+                        && self.code.facts(index).instructions.as_ptr() == target.as_ptr()
                 })
             },
         )?;
         let (ip, work) = (exit.ip, exit.work);
-        let store = facts
-            .instructions
-            .get(ip)
-            .copied()
-            .filter(|op| matches!(op, Instruction::AssignProp { is_this: true, .. }));
-        if ip == position.ip && work == 0 && store.is_none() {
+        let exit_trace = exit.trace;
+        let effect = exit.effect.then(|| facts.instructions[ip]);
+        if ip == position.ip && work == 0 && effect.is_none() {
             return None;
+        }
+        if let Some((iter, _, _)) = iteration {
+            let next = exit.cursor?;
+            // No PHP code ran between peek and commit. A failed guard in
+            // the body resumes after the iterator, with its new cursor.
+            self.stack
+                .current_iterators_present()?
+                .get_mut(iter.0)?
+                .next = next;
         }
         exit.commit(|r, v| *self.registers.slot_mut_at(base + r).unwrap() = v);
         self.work += work;
         let mut next = ip;
-        if let Some(op) = store
+        if let Some(op) = effect
             && self.work < YIELD_AFTER_STEPS
         {
-            if self.jit_store(position, op).is_some() {
-                next += 1;
-            } else if ip == position.ip && work == 0 {
-                return None;
+            let after = Position {
+                ip: ip + 1,
+                ..position
+            };
+            let step = match op {
+                Instruction::AssignProp { .. } => self
+                    .jit_store(position, op)
+                    .map_or(Step::Slow, |()| Step::Done(ip + 1)),
+                Instruction::IterStart { iter, src, .. } => {
+                    self.start_array_iteration::<true>(after, iter, src, false)
+                }
+                Instruction::New { class } => self.jit_new(after, class).unwrap_or(Step::Slow),
+                _ => unreachable!(),
+            };
+            match step {
+                Step::Done(to) => {
+                    if matches!(op, Instruction::New { .. }) && exit_trace {
+                        eprintln!(
+                            "native new {} @{ip} -> {to}",
+                            self.code.function(frame.function).name
+                        );
+                    }
+                    next = to
+                }
+                Step::Switched(to) => {
+                    // Array iteration marks the current frame.
+                    position.frame = *self.stack.current().expect("active iterator frame");
+                    next = to;
+                }
+                Step::Slow if ip == position.ip && work == 0 => return None,
+                Step::Slow => {}
+                Step::Yield => unreachable!("construction reserves work before committing"),
             }
         }
         position.ip = next;
         let spent = self.work >= YIELD_AFTER_STEPS;
-        let yield_now = spent || (store.is_some() && self.ids.has_doomed());
+        let yield_now = spent || (effect.is_some() && self.ids.has_doomed());
         if spent {
             self.work = 0;
         }
@@ -98,6 +242,58 @@ impl Machine<'_> {
             left_again: None,
             compile_callee: None,
         })
+    }
+
+    /// Only a literal property template and a proven promoted constructor
+    /// can allocate here. No autoload, user callback or partially sent call
+    /// may survive a declined construction.
+    fn jit_new(&mut self, after: Position, symbol: phera_bytecode::SymbolId) -> Option<Step> {
+        let function = after.frame.function;
+        let class = self
+            .code
+            .unit_symbol_class(function, symbol, self.classes)?
+            .clone();
+        if class.origin != crate::classes::class::ClassOrigin::User
+            || class.kind != phera_bytecode::ClassKind::Class
+            || class.is_abstract
+            || class.is_throwable
+            || class.has_native_layout
+            || class.magic.is_some()
+            || class.hooks.is_some()
+            || class.defaults.iter().any(|d| d.hooks.is_some())
+            || class.property_template.is_none()
+        {
+            return None;
+        }
+        if let Some(ctor) = class.constructor.as_ref() {
+            if ctor.visibility != phera_bytecode::Visibility::Public
+                || ctor.is_abstract
+                || ctor.is_static
+                || !matches!(ctor.body, crate::classes::MethodBody::User(_))
+                || !self.may_skip_frame::<true>()
+                || self.stack.depth() >= self.frame_limit
+                || self.work + 1 >= YIELD_AFTER_STEPS
+            {
+                return None;
+            }
+            let promoted = class.promoted_ctor(self.code, self.classes)?;
+            return self.construct_promoted::<true>(after, &class, promoted);
+        }
+        let Instruction::Call {
+            dst,
+            result: CallResult::Used,
+        } = *self.code.instructions(function).get(after.ip)?
+        else {
+            return None;
+        };
+        let slot = after.frame.base() + dst.index();
+        if self.registers.stored_at(slot)?.is_some() {
+            return None;
+        }
+        let properties = class.property_template.clone()?;
+        let object = self.classes.allocate_with_properties(class, properties);
+        self.registers.put(slot, Value::Object(object));
+        Some(Step::Done(after.ip + 1))
     }
 
     /// Only pure wrappers and one checked integer operation can omit PHP
@@ -182,7 +378,7 @@ impl Machine<'_> {
     /// A sealed target can still be undefined in this request (UNIT_LOADED).
     /// Resolve only live declarations. Any diagnostic, coercion or hook must
     /// execute the original call with the original sends and PHP frame.
-    fn jit_integer_target(&self, position: Position, op: Instruction) -> Option<FunctionIndex> {
+    fn jit_target(&self, position: Position, op: Instruction) -> Option<FunctionIndex> {
         if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
             return None;
         }
@@ -208,17 +404,66 @@ impl Machine<'_> {
             },
             _ => return None,
         };
+        Some(index)
+    }
+
+    fn jit_forwarded(&self, position: Position, op: Instruction) -> Option<Value> {
+        let index = self.jit_target(position, op)?;
+        let caller = self.code.function(position.frame.function);
+        let callee = self.code.function(index);
+        if let Some(ops) = phera_jit::fold_operations(caller, callee) {
+            return self.jit_accepts_ints(index).then_some(Value::Int(ops));
+        }
+        let facts = self.code.facts(index);
+        if !facts.takes_values_only() {
+            return None;
+        }
+        let masks = self.code.parameter_masks(index);
+        let read = |arg| {
+            let frame = position.frame;
+            let at = match arg {
+                phera_jit::Argument::Local(r) => frame.base() + r.index(),
+                phera_jit::Argument::This if frame.kind() == CallKind::Method => {
+                    frame.base().checked_sub(1)?
+                }
+                _ => return None,
+            };
+            let v = self.registers.stored_at(at)?.as_ref()?;
+            if matches!(arg, phera_jit::Argument::This) && !matches!(v, Value::Object(_)) {
+                return None;
+            }
+            Some(v)
+        };
+        let arg = phera_jit::forwarded_argument(caller, callee, |i, r| {
+            read(r).is_some_and(|v| {
+                masks
+                    .get(i)
+                    .is_some_and(|m| m.intersects(crate::types::own_type(v)))
+            })
+        })?;
+        let result = read(arg)?;
+        if !matches!(
+            result,
+            Value::Array(_) | Value::Object(_) | Value::String(_) | Value::InternedStr(_)
+        ) || facts
+            .return_mask
+            .is_some_and(|m| !m.intersects(crate::types::own_type(result)))
+        {
+            return None;
+        }
+        phera_jit::duplicate_for_return(result)
+    }
+
+    fn jit_accepts_ints(&self, index: FunctionIndex) -> bool {
         let facts = self.code.facts(index);
         let masks = self.code.parameter_masks(index);
-        (facts.takes_values_only()
+        facts.takes_values_only()
             && masks
-                .get(..usize::from(facts.parameters))?
-                .iter()
-                .all(|m| m.intersects(TypeMask::INT))
+                .get(..usize::from(facts.parameters))
+                .is_some_and(|masks| masks.iter().all(|m| m.intersects(TypeMask::INT)))
             && facts
                 .return_mask
-                .is_none_or(|m| m.intersects(TypeMask::INT)))
-        .then_some(index)
+                .is_none_or(|m| m.intersects(TypeMask::INT))
     }
 
     fn jit_site(
