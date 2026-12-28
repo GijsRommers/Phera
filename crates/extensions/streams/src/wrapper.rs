@@ -265,12 +265,10 @@ async fn open_file(
         Ok(filename) => filename,
         Err(error) => return Ok(Err(OpenFailure::new(reason(&error)))),
     };
-    // A missing file may be created by the open itself. Preserve its
-    // original path and the open operation's diagnostics in that case.
     let filename = if found_by_include {
         filename
     } else {
-        crate::realpath::expand(context, &filename).unwrap_or(filename)
+        crate::realpath::for_open(context, filename)
     };
     let mode = mode[..mode.len().min(15)].to_vec();
     let uri = uri.to_vec();

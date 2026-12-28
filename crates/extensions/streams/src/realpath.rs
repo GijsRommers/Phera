@@ -50,16 +50,32 @@ pub(crate) fn resolve(context: &mut dyn Context, name: &[u8]) -> Option<PathBuf>
         ));
         return None;
     }
-    cached(context, absolute)
+    cached(context, absolute, Resolution::Existing)
 }
 
-/// Include search and local stream opens also expand their file names.
-/// A restricted request keeps using the uncached resolver.
+/// Include searches require an existing file, just like realpath().
 pub(crate) fn expand(context: &mut dyn Context, absolute: &Path) -> Option<PathBuf> {
     if restricted(context) {
         return crate::request::canonical(absolute).ok();
     }
-    cached(context, bytes(absolute))
+    cached(context, bytes(absolute), Resolution::Existing)
+}
+
+/// PHP expands a local stream path before opening it, even for read-only
+/// modes. Missing components are kept for the OS but never cached.
+pub(crate) fn for_open(context: &mut dyn Context, absolute: PathBuf) -> PathBuf {
+    if restricted(context) {
+        return crate::request::canonical(&absolute).unwrap_or(absolute);
+    }
+    let name = bytes(&absolute);
+    let Some(mut expanded) = cached(context, name, Resolution::Open) else {
+        return absolute;
+    };
+    // A trailing slash must still require a directory at open time.
+    if name.ends_with(b"/") {
+        expanded.push("");
+    }
+    expanded
 }
 
 fn restricted(context: &dyn Context) -> bool {
@@ -68,10 +84,16 @@ fn restricted(context: &dyn Context) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
-fn cached(context: &mut dyn Context, absolute: &[u8]) -> Option<PathBuf> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    Existing,
+    Open,
+}
+
+fn cached(context: &mut dyn Context, absolute: &[u8], mode: Resolution) -> Option<PathBuf> {
     with_cache(context, |cache, now| {
         cache
-            .resolve(absolute, false, now, &mut 0)
+            .resolve(absolute, mode, false, now, &mut 0)
             .map(|(resolved, _)| resolved)
     })
 }
@@ -99,7 +121,7 @@ fn with_cache<T>(context: &mut dyn Context, action: impl FnOnce(&mut Cache, i64)
         && cache.limit > 0
         && let Some(entry) = context.entry_script_path()
     {
-        cache.resolve(bytes(&entry), false, now, &mut 0);
+        cache.resolve(bytes(&entry), Resolution::Existing, false, now, &mut 0);
     }
     action(cache, now)
 }
@@ -264,6 +286,7 @@ impl Cache {
     fn resolve(
         &mut self,
         name: &[u8],
+        mode: Resolution,
         mut directory: bool,
         now: i64,
         links: &mut u8,
@@ -277,7 +300,7 @@ impl Cache {
                 end: usize,
                 start: usize,
                 hash: u64,
-                is_dir: bool,
+                is_dir: Option<bool>,
             },
         }
         let mut pending = Vec::new();
@@ -299,27 +322,33 @@ impl Cache {
                         }
                         break (path(entry.resolved()).to_owned(), entry.is_dir);
                     }
-                    let metadata = std::fs::symlink_metadata(path(prefix)).ok()?;
-                    if metadata.is_symlink() {
-                        if *links == 32 {
-                            return None;
+                    let is_dir = match std::fs::symlink_metadata(path(prefix)) {
+                        // Continue up to the nearest existing ancestor. Only
+                        // components with metadata qualify for admission.
+                        Err(_) if mode == Resolution::Open => None,
+                        Err(_) => return None,
+                        Ok(metadata) if metadata.is_symlink() => {
+                            if *links == 32 {
+                                return None;
+                            }
+                            *links += 1;
+                            let target = std::fs::read_link(path(prefix)).ok()?;
+                            let target = path(&prefix[..start]).join(target);
+                            let (resolved, is_dir) =
+                                self.resolve(bytes(&target), mode, directory, now, links)?;
+                            self.add(hash, prefix, bytes(&resolved), is_dir, now);
+                            break (resolved, is_dir);
                         }
-                        *links += 1;
-                        let target = std::fs::read_link(path(prefix)).ok()?;
-                        let target = path(&prefix[..start]).join(target);
-                        let (resolved, is_dir) =
-                            self.resolve(bytes(&target), directory, now, links)?;
-                        self.add(hash, prefix, bytes(&resolved), is_dir, now);
-                        break (resolved, is_dir);
-                    }
-                    if directory && !metadata.is_dir() {
+                        Ok(metadata) => Some(metadata.is_dir()),
+                    };
+                    if directory && is_dir == Some(false) {
                         return None;
                     }
                     pending.push(Step::Append {
                         end: prefix.len(),
                         start,
                         hash,
-                        is_dir: metadata.is_dir(),
+                        is_dir,
                     });
                 }
             }
@@ -342,8 +371,10 @@ impl Cache {
                     if bytes(&resolved).len() >= MAX_PATH - 1 {
                         return None;
                     }
-                    is_dir = dir;
-                    self.add(hash, &name[..end], bytes(&resolved), dir, now);
+                    is_dir = dir.unwrap_or(false);
+                    if let Some(dir) = dir {
+                        self.add(hash, &name[..end], bytes(&resolved), dir, now);
+                    }
                 }
             }
         }
