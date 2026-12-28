@@ -61,21 +61,24 @@ pub(crate) fn expand(context: &mut dyn Context, absolute: &Path) -> Option<PathB
     cached(context, bytes(absolute), Resolution::Existing)
 }
 
-/// PHP expands a local stream path before opening it, even for read-only
-/// modes. Missing components are kept for the OS but never cached.
-pub(crate) fn for_open(context: &mut dyn Context, absolute: PathBuf) -> PathBuf {
-    if restricted(context) {
-        return crate::request::canonical(&absolute).unwrap_or(absolute);
-    }
-    let name = bytes(&absolute);
-    let Some(mut expanded) = cached(context, name, Resolution::Open) else {
-        return absolute;
+/// PHP expands paths before opening a stream or creating a link. Missing
+/// components are kept for the OS but never cached.
+pub(crate) fn expand_filepath(context: &mut dyn Context, absolute: &Path) -> Option<PathBuf> {
+    let name = bytes(absolute);
+    let mut expanded = if restricted(context) {
+        // Resolve even dangling destinations without consulting or
+        // populating the worker's cache. The default has a zero byte limit.
+        Cache::default()
+            .resolve(name, Resolution::FilePath, false, 0, &mut 0)?
+            .0
+    } else {
+        cached(context, name, Resolution::FilePath)?
     };
-    // A trailing slash must still require a directory at open time.
+    // A trailing slash must still require a directory.
     if name.ends_with(b"/") {
         expanded.push("");
     }
-    expanded
+    Some(expanded)
 }
 
 fn restricted(context: &dyn Context) -> bool {
@@ -87,7 +90,7 @@ fn restricted(context: &dyn Context) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resolution {
     Existing,
-    Open,
+    FilePath,
 }
 
 fn cached(context: &mut dyn Context, absolute: &[u8], mode: Resolution) -> Option<PathBuf> {
@@ -190,6 +193,7 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
 struct Cache {
     buckets: Vec<Vec<Entry>>,
     used: usize,
@@ -207,10 +211,9 @@ impl Cache {
         let limit = setting(b"realpath_cache_size", 4096 * 1024).max(0) as usize;
         let ttl = setting(b"realpath_cache_ttl", 120);
         Self {
-            buckets: Vec::new(),
-            used: 0,
             limit,
             ttl,
+            ..Self::default()
         }
     }
 
@@ -325,7 +328,7 @@ impl Cache {
                     let is_dir = match std::fs::symlink_metadata(path(prefix)) {
                         // Continue up to the nearest existing ancestor. Only
                         // components with metadata qualify for admission.
-                        Err(_) if mode == Resolution::Open => None,
+                        Err(_) if mode == Resolution::FilePath => None,
                         Err(_) => return None,
                         Ok(metadata) if metadata.is_symlink() => {
                             if *links == 32 {
@@ -388,10 +391,9 @@ mod tests {
 
     fn cache(limit: usize, ttl: i64) -> Cache {
         Cache {
-            buckets: Vec::new(),
-            used: 0,
             limit,
             ttl,
+            ..Cache::default()
         }
     }
 

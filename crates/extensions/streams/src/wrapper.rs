@@ -268,7 +268,7 @@ async fn open_file(
     let filename = if found_by_include {
         filename
     } else {
-        crate::realpath::for_open(context, filename)
+        crate::realpath::expand_filepath(context, &filename).unwrap_or(filename)
     };
     let mode = mode[..mode.len().min(15)].to_vec();
     let uri = uri.to_vec();
