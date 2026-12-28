@@ -27,11 +27,7 @@ impl OutputSink for Stdout {
     }
 }
 
-pub(crate) fn script(
-    options: RunOptions,
-    native_registry: crate::LinkedRegistry,
-    embedded: Option<&'static [u8]>,
-) -> ExitCode {
+pub(crate) fn script(options: RunOptions) -> ExitCode {
     let RunOptions {
         script,
         arguments,
@@ -42,8 +38,7 @@ pub(crate) fn script(
         hot_profile,
     } = options;
     let script = script.as_str();
-    let image_source = crate::ImageSource::new(image.as_deref(), embedded);
-    let loaded_image = match image_source.load(phera_aot::ImageTarget::Cli) {
+    let loaded_image = match crate::load_image(image.as_deref(), phera_aot::ImageTarget::Cli) {
         Ok(image) => image,
         Err(error) => {
             eprintln!("{error}");
@@ -196,9 +191,6 @@ pub(crate) fn script(
     if let Some(image) = loaded_image {
         runtime = runtime.with_image(image);
     }
-    if let Some(registry) = native_registry.for_target(phera_aot::ImageTarget::Cli) {
-        runtime = runtime.with_native_registry(registry.clone());
-    }
     if let Some(debug_cfg) = debug {
         runtime = runtime.with_debug(debug_cfg);
     }
@@ -220,7 +212,7 @@ pub(crate) fn script(
             image,
         );
         options.hot_profile = hot_profile;
-        return crate::serve::serve(options, native_registry, embedded);
+        return crate::serve::serve(options);
     }
     if let Some(profile) = hot_profile
         && let Err(error) = profile.write()

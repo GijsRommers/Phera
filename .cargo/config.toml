@@ -4,9 +4,8 @@
 # every function is aligned to a 64-byte cache line, so hot code never shares
 # an L1I line with cold code. Scoped to Linux x86_64 (ELF) where LLVM MFS is
 # supported; macOS Mach-O / Windows builds stay untouched. The PGO passes in
-# `.github/scripts/build-pgo.sh` and the native builds of `phera build` add the
-# same flags to their own `RUSTFLAGS`, because an env `RUSTFLAGS` overrides
-# this config.
+# `.github/scripts/build-pgo.sh` add the same flags to their own `RUSTFLAGS`,
+# because an env `RUSTFLAGS` overrides this config.
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))']
 rustflags = [
     "-Cllvm-args=-split-machine-functions",

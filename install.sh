@@ -85,14 +85,7 @@ fi
 tar -xOzf "$work/$archive" phera > "$work/phera" || fail "Could not extract $archive."
 [ -s "$work/phera" ] || fail "No Phera binary in $archive."
 chmod 755 "$work/phera"
-# What `phera build` compiles native executables with. Releases before it have none.
-profile=$(tar -tzf "$work/$archive" | grep -Ex 'phera-runtime-[0-9a-f]{16}\.profdata' | head -n 1) || profile=
-if [ -n "$profile" ]; then
-    tar -xOzf "$work/$archive" "$profile" > "$work/$profile" || fail "Could not extract $archive."
-fi
 mv -f "$work/phera" "$bin_dir/phera"
-rm -f "$bin_dir"/phera-runtime-*.profdata
-[ -z "$profile" ] || mv -f "$work/$profile" "$bin_dir/$profile"
 printf 'Installed Phera %s in %s\n' "$version" "$bin_dir"
 
 case ":${PATH:-}:" in

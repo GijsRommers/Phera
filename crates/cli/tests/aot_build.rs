@@ -252,7 +252,7 @@ entries = ["public/index.php"]
 
     // Build using `[build]` from phera.toml.
     let build = Command::new(phera_bin())
-        .args(["build", "--bytecode", "--verify"])
+        .args(["build", "--verify"])
         .arg(root)
         .output()
         .expect("build from phera.toml");
@@ -1021,23 +1021,156 @@ fn serve_never_exposes_phb_image_as_static_file() {
 }
 
 #[test]
-fn bytecode_build_uses_default_image_path_without_cargo() {
+fn build_uses_default_image_path_without_a_rust_toolchain() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write_file(&root.join("index.php"), "<?php echo 42;");
+    let image = root.join("var/phera/app.phb");
 
-    let output = Command::new(phera_bin())
-        .current_dir(root)
-        .env("CARGO", root.join("missing-cargo"))
-        .env("PHERA_WORKSPACE_ROOT", root.join("missing-workspace"))
-        .args(["build", "--bytecode", "--target", "cli", "--verify"])
-        .output()
-        .expect("run bytecode build");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(root.join("var/phera/app.phb").is_file());
-    assert!(!root.join("var/phera/native").exists());
+    for args in [
+        &["--verify", "index.php"][..],
+        &["--bytecode", "--target", "cli", "--verify", "index.php"],
+    ] {
+        let output = Command::new(phera_bin())
+            .current_dir(root)
+            .env("PATH", "")
+            .env("CARGO", root.join("missing-cargo"))
+            .env("RUSTC", root.join("missing-rustc"))
+            .env("PHERA_WORKSPACE_ROOT", root.join("missing-workspace"))
+            .arg("build")
+            .args(args)
+            .output()
+            .expect("run build");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!root.join("var/phera/native").exists());
+        assert!(!root.join("var/phera/app").exists());
+
+        let run = Command::new(phera_bin())
+            .current_dir(root)
+            .args(["run", "--image"])
+            .arg(&image)
+            .output()
+            .expect("run default entry");
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, b"42");
+        std::fs::remove_file(&image).unwrap();
+    }
+}
+
+#[test]
+fn removed_codegen_options_are_errors_before_building() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(&dir.path().join("index.php"), "<?php echo 42;");
+    for flag in [
+        "--native",
+        "--native-out",
+        "--native-bodies",
+        "--native-lto",
+        "--lto",
+        "--aot2",
+        "--aot2-budget",
+        "--aot2-all",
+        "--emit-rust-only",
+        "--emit-guarded",
+        "--hot",
+        "--train",
+        "--train-script",
+        "--no-profile",
+        "--write-runtime-profile",
+        "--pgo-use",
+        "--pgo-generate",
+    ] {
+        for option in [None, Some("--bytecode")] {
+            let output = Command::new(phera_bin())
+                .current_dir(dir.path())
+                .arg("build")
+                .args(option)
+                .arg(flag)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{flag}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                error.contains(flag) && error.contains("removed") && error.contains(".phb"),
+                "{error}"
+            );
+        }
+    }
+    assert!(!dir.path().join("var").exists());
+}
+
+#[test]
+fn bytecode_entries_match_source_and_php() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/aot")
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("suite.phb");
+    let mut scripts = Vec::new();
+    for folder in [root.clone(), root.join("aot2"), root.join("aot2_host")] {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "php")
+                && !path.ends_with("parity_cross_lib.php")
+            {
+                scripts.push(path);
+            }
+        }
+    }
+    scripts.sort();
+    assert_eq!(scripts.len(), 50);
+    let mut build = Command::new(phera_bin());
+    build
+        .current_dir(&root)
+        .args(["build", "--verify", "--target", "cli", "-o"])
+        .arg(&image);
+    for script in &scripts {
+        build
+            .arg("--entry")
+            .arg(script.strip_prefix(&root).unwrap());
+    }
+    let output = build.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let bundle = phera_runtime::image::open_image(&image).unwrap();
+    let php = phera_extension_api::testing::oracle::find_php().expect("PHP 8.5 required");
+    for script in scripts {
+        let name = script.display();
+        // A hybrid build may skip individual files. Require a CLI unit for each fixture.
+        assert!(
+            bundle
+                .find_canonical(&script)
+                .is_some_and(|entry| entry.unit_cli.is_some()),
+            "{name}"
+        );
+        let source = Command::new(phera_bin())
+            .current_dir(&root)
+            .arg("run")
+            .arg(&script)
+            .output()
+            .unwrap();
+        let packaged = Command::new(phera_bin())
+            .current_dir(&root)
+            .args(["run", "--image"])
+            .arg(&image)
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert_eq!(packaged.status, source.status, "{name}");
+        assert_eq!(packaged.stdout, source.stdout, "{name}");
+        assert_eq!(packaged.stderr, source.stderr, "{name}");
+
+        let oracle = Command::new(&php)
+            .current_dir(&root)
+            .arg("-n")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert_eq!(packaged.status, oracle.status, "{name}");
+        assert_eq!(packaged.stdout, oracle.stdout, "{name}");
+    }
 }

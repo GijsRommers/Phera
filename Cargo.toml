@@ -4,7 +4,6 @@ resolver = "3"
 members = [
     "crates/cli",
     "crates/aot",
-    "crates/native-gen",
     "crates/packages",
     "crates/dotenv",
     "crates/analyzer",
@@ -76,7 +75,6 @@ phera-source = { path = "crates/source" }
 phera-value = { path = "crates/value" }
 phera-bytecode = { path = "crates/bytecode" }
 phera-aot = { path = "crates/aot" }
-phera-native-gen = { path = "crates/native-gen" }
 phera-compiler = { path = "crates/compiler" }
 phera-vm = { path = "crates/vm" }
 phera-runtime = { path = "crates/runtime" }
@@ -258,10 +256,7 @@ tzdb_data = "=0.2.7"
 # threads of one process and catches a panicking request with
 # `catch_unwind` (`crates/server/src/response_task.rs`, guarded by
 # `crates/server/tests/panic_recovery.rs`), and `panic = "abort"` would take
-# every worker down with the first panic. The `phera build` AOT binaries do
-# get `panic = "abort"` in their own generated `[profile.release]`
-# (`crates/native-gen/src/project.rs`), which drops the ~4 MiB of `.eh_frame`
-# and every landing pad from their hot VM code.
+# every worker down with the first panic.
 [profile.release]
 lto = "fat"
 codegen-units = 1

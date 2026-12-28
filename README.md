@@ -92,8 +92,7 @@ those constructs.
 | Command | What it does |
 | --- | --- |
 | `phera file.php` | Runs a script (pass `--image app.phb` to run from an AOT image) |
-| `phera build [PATH]` | Builds a native AOT executable with an embedded bytecode image |
-| `phera build --bytecode [PATH]` | Writes a `.phb` image for `phera run --image` or `phera serve --image` without invoking Cargo |
+| `phera build [PATH]` | Writes a precompiled bytecode image for `phera run --image` or `phera serve --image` |
 | `phera serve public` | Serves a directory over HTTP: one process, one worker thread per core, many requests per thread (pass `--image app.phb` to serve pre-compiled bytecode) |
 | `phera new shop` | Starts a project: a small JSON application, or Symfony's or Laravel's official one |
 | `phera check src` | Type-checks PHP and PHPDoc at levels 0–10 (`--level max`) and reads PHPStan baselines |
@@ -102,15 +101,11 @@ those constructs.
 | `phera upgrade` | Updates Phera. Use `--check` to see the available version or `--version X` to install a specific release |
 | `phera --dump file.php` | Prints the compiled bytecode |
 
-Native builds write `var/phera/app` (`app.exe` on Windows). Run `phera build script.php` to build a CLI script, then launch the executable to run its embedded entrypoint. Directory builds target the web by default. From the project root, run `var/phera/app serve public` for a project with a `public/` document root. Use `--target cli` for a CLI project or `--target both` to include CLI bytecode alongside the native web build.
+`phera build` writes `var/phera/app.phb` by default. It runs without a Rust toolchain or a Phera source checkout. Use `--verify` to check every compiled unit before writing the image. Existing commands using `--bytecode` keep working.
 
-A native build compiles the runtime again together with the application, with a profile of the runtime that ships next to `phera`. The profile is for one Rust version and one state of the Phera sources; without a match the build says so in one line and goes on without it. In a source checkout, `.github/scripts/build-runtime-profile.sh target/release/phera` makes it.
+For a CLI script, run `phera build --verify script.php` and then `phera run --image var/phera/app.phb`. Directory builds target the web by default. From the project root, run `phera build --verify .` and then `phera serve --image var/phera/app.phb public` for a project with a `public/` document root.
 
-Without a recording, a build cannot know which functions of a framework run. In a large application it compiles only the few that look worth it from the code alone, so that the build fits in memory; the rest is interpreted.
-
-`phera build --train /articles --train /articles/1` builds for how your application runs. It requests these routes to learn which functions are hot, builds an instrumented executable, requests them again and builds with that profile. This takes about twice as long and needs `rustup component add llvm-tools`. **The routes really run, 100 times each, with your environment**: use a test database, and no route that sends mail or charges money. A route that answers with an error stops the build; write `--train 404:/missing` for one that should. For requests with a login or a body, add `--train-script warm.php`: a PHP script that finds the server in `PHERA_TRAIN_URL`. What the training found stays in `var/phera/native/profile`. Give both files to a later build, without running the routes again, for the same executable from the same sources: `phera build --hot var/phera/native/profile/hot.json --pgo-use var/phera/native/profile/trained-….profdata`.
-
-Bytecode-only builds write `var/phera/app.phb`. In either mode, `-o FILE` (or `[build].output` in `phera.toml`) selects the output, with relative paths resolved from the project root. Native builds require Cargo, Rust, and the Phera workspace sources. Set `PHERA_WORKSPACE_ROOT` if Phera cannot find those sources. With a compiler profile the executable is linked with thin LTO, which needs about 3 GB of memory; `--lto fat` makes it a few percent faster but links longer and needs about 6 GB. Without a profile the default is fat. Use `--lto thin` for a faster build or `--emit-rust-only` to generate the crate and its image without linking. Use `--emit-guarded` to compile the native bodies used when live objects have destructors.
+Use `--target cli` for a CLI project or `--target both` for a project with web and CLI entry points. Set the image path with `-o FILE` or `[build].output` in `phera.toml`. Relative paths resolve from the project root.
 
 The checker recognizes Doctrine ORM mapping attributes as property reads
 and writes, including generated identifiers and associations. It also
