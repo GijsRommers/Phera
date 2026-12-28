@@ -1,12 +1,12 @@
 //! `PT24H` adds 24 elapsed hours, while `P1D` advances one calendar day.
 
-use phera_extension_api::{Context, NativeError, NativeResult, Value, args};
+use phera_extension_api::{Context, Flag, MethodEnv, NativeError, NativeResult, Value, args};
 
 use super::{
     This,
     instant::Instant,
-    interval::{Arithmetic, Interval},
-    interval_diff, receiver,
+    interval::{Arithmetic, CLASS, Interval, Relative},
+    interval_diff, receiver, store,
 };
 use crate::parse::state::State;
 
@@ -43,8 +43,9 @@ fn change(
 ) -> NativeResult {
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
-    let interval = Interval::read(args::object(arguments, 0).expect("interval argument"))?;
+    let interval = Interval::borrow(args::object(arguments, 0).expect("interval argument"))?;
     if direction == Direction::Subtract && interval.special() {
+        drop(interval);
         let reason = "Only non-special relative time specifications are supported for subtraction";
         if procedural {
             context.warning(format!("date_sub(): {reason}"));
@@ -55,11 +56,12 @@ fn change(
             format!("{}::sub(): {reason}", date.base_class()),
         ));
     }
-    apply(&mut date, interval, direction);
+    apply(&mut date, &interval, direction);
+    drop(interval);
     date.changed(context, object)
 }
 
-fn apply(date: &mut Instant, interval: Interval, direction: Direction) {
+fn apply(date: &mut Instant, interval: &Interval, direction: Direction) {
     if interval.special() {
         apply_relative(date, interval.relative);
         return;
@@ -74,10 +76,9 @@ fn apply(date: &mut Instant, interval: Interval, direction: Direction) {
             .map(|field| field.wrapping_mul(sign));
         apply_relative(
             date,
-            State {
+            Relative {
                 delta,
-                relative: true,
-                ..State::default()
+                ..Relative::default()
             },
         );
         return;
@@ -86,10 +87,9 @@ fn apply(date: &mut Instant, interval: Interval, direction: Direction) {
         let delta = [years, months, days, 0, 0, 0, 0].map(|field| field.wrapping_mul(sign));
         apply_relative(
             date,
-            State {
+            Relative {
                 delta,
-                relative: true,
-                ..State::default()
+                ..Relative::default()
             },
         );
     }
@@ -105,7 +105,8 @@ fn apply(date: &mut Instant, interval: Interval, direction: Direction) {
     }
 }
 
-pub fn apply_relative(date: &mut Instant, mut relative: State) {
+pub fn apply_relative(date: &mut Instant, relative: Relative) {
+    let mut relative = State::from(relative);
     relative.parsed.microsecond = Some(date.micros);
     date.apply(&relative, date.civil(), Some(date.offset.daylight), None);
 }
@@ -115,4 +116,28 @@ pub fn diff(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> N
     let target = Instant::borrow(args::object(arguments, 0).expect("target date"))?;
     let absolute = args::bool(arguments, 1).unwrap_or(false);
     Interval::from_difference(interval_diff::difference(&date, &target, absolute)).make(context)
+}
+
+/// `diff()` between two initialized dates only makes the interval's object.
+pub(super) fn quiet_diff(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let (target, absolute) = match args {
+        [Some(Value::Object(target))] => (target, false),
+        [Some(Value::Object(target)), Some(Value::Boolean(absolute))] => {
+            (target, *absolute == Flag::True)
+        }
+        _ => return None,
+    };
+    let interval = {
+        let date = Instant::borrow(this?).ok()?;
+        let target = Instant::borrow(target).ok()?;
+        Interval::from_difference(interval_diff::difference(&date, &target, absolute))
+    };
+    let object = env.allocate(CLASS)?;
+    store(&object, interval);
+    Some(Value::Object(object))
 }

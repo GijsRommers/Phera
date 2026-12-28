@@ -29,8 +29,9 @@ mod transition_list;
 mod wall_time;
 mod zone_kind;
 
-use phera_extension_api::value::Shared;
+use std::cell::Ref;
 
+use phera_extension_api::value::Shared;
 use phera_extension_api::{ArrayKey, ClassEntry, Context, NativeError, NativeResult, Object};
 use phera_extension_api::{PhpArray, Registry, Value};
 
@@ -146,13 +147,17 @@ fn uninitialized(object: &Object, base: &str) -> NativeError {
     )
 }
 
+/// The native state of an object, or `None` before its constructor ran.
+fn borrow<T: 'static>(object: &Object) -> Option<Ref<'_, T>> {
+    Ref::filter_map(object.native.borrow(), |state| {
+        state.as_ref()?.downcast_ref::<T>()
+    })
+    .ok()
+}
+
 fn state<T: Clone + 'static>(object: &Object, base: &str) -> Result<T, NativeError> {
-    object
-        .native
-        .borrow()
-        .as_ref()
-        .and_then(|data| data.downcast_ref::<T>())
-        .cloned()
+    borrow::<T>(object)
+        .map(|state| state.clone())
         .ok_or_else(|| uninitialized(object, base))
 }
 

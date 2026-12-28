@@ -1,6 +1,10 @@
 //! A DateInterval keeps numeric fields in native state, so `$interval->d = 10` affects add.
 
-use phera_extension_api::{ArrayKey, Context, NativeError, NativeResult, Object, PhpArray, Value};
+use std::cell::Ref;
+
+use phera_extension_api::{
+    ArrayKey, Context, MethodEnv, NativeError, NativeResult, Object, PhpArray, Value,
+};
 use phera_extension_api::{
     args,
     value::{NoDiagnostics, to_float, to_int},
@@ -8,7 +12,11 @@ use phera_extension_api::{
 
 use super::{This, assoc, datetime_factory, interval_diff, interval_iso};
 use super::{instant::Instant, make, receiver, state, store, zone_kind::ZoneKind};
-use crate::parse::{self, state::State, token::Special};
+use crate::parse::{
+    self,
+    state::State,
+    token::{Special, WeekdayBehavior},
+};
 
 pub const CLASS: &str = "DateInterval";
 pub(super) const FIELDS: [&str; 6] = ["y", "m", "d", "h", "i", "s"];
@@ -20,9 +28,33 @@ pub enum Arithmetic {
     ElapsedClock,
 }
 
+/// What an interval changes of a date: `+1 month`, `next weekday`.
+#[derive(Clone, Copy, Default)]
+pub struct Relative {
+    pub delta: [i64; 7],
+    pub weekday: Option<i64>,
+    pub behavior: WeekdayBehavior,
+    pub special: Special,
+    pub month_edge: Option<bool>,
+}
+
+impl From<Relative> for State {
+    fn from(relative: Relative) -> Self {
+        Self {
+            relative: true,
+            delta: relative.delta,
+            weekday: relative.weekday,
+            behavior: relative.behavior,
+            special: relative.special,
+            month_edge: relative.month_edge,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Interval {
-    pub relative: State,
+    pub relative: Relative,
     pub invert: i64,
     pub days: Option<i64>,
     pub arithmetic: Arithmetic,
@@ -32,10 +64,9 @@ pub struct Interval {
 impl Interval {
     pub fn new(fields: [i64; 7], arithmetic: Arithmetic) -> Self {
         Self {
-            relative: State {
-                relative: true,
+            relative: Relative {
                 delta: fields,
-                ..State::default()
+                ..Relative::default()
             },
             invert: 0,
             days: None,
@@ -56,6 +87,11 @@ impl Interval {
         state(object, CLASS)
     }
 
+    /// [`Self::read`] without the copy, for what does not run PHP meanwhile.
+    pub fn borrow(object: &Object) -> Result<Ref<'_, Self>, NativeError> {
+        super::borrow(object).ok_or_else(|| super::uninitialized(object, CLASS))
+    }
+
     pub fn make(self, context: &mut dyn Context) -> NativeResult {
         make(context, CLASS, self)
     }
@@ -71,15 +107,33 @@ impl Interval {
 
 pub fn construct(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let input = args::bytes(arguments, 0);
-    let shown = displayed(input);
-    let malformed = |reason| {
+    let interval = from_iso(input).map_err(|reason| {
         NativeError::throw(
             "DateMalformedIntervalStringException",
-            format!("{reason} ({shown})"),
+            format!("{reason} ({})", displayed(input)),
         )
-    };
-    let iso = interval_iso::parse_iso(input).map_err(|()| malformed("Unknown or bad format"))?;
-    let interval = if let Some(fields) = iso.fields {
+    })?;
+    interval.store(receiver(this)?);
+    Ok(Value::Null)
+}
+
+/// A duration PHP accepts needs nothing but its text. Any other argument
+/// declines, for the ordinary constructor to convert it or to throw.
+pub(super) fn quiet_construct(
+    _: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(input)] = args else { return None };
+    from_iso(input.as_str_bytes()?).ok()?.store(this?);
+    Some(Value::Null)
+}
+
+/// `P1DT2H`, or the time between two dates. The error is PHP's reason.
+fn from_iso(input: &[u8]) -> Result<Interval, &'static str> {
+    let iso = interval_iso::parse_iso(input).map_err(|()| "Unknown or bad format")?;
+    Ok(if let Some(fields) = iso.fields {
         Interval::new(fields, Arithmetic::ElapsedClock)
     } else if let (Some(start), Some(end)) = (iso.start, iso.end) {
         let start = Instant::new(start, 0, ZoneKind::Fixed(0));
@@ -89,10 +143,8 @@ pub fn construct(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> Na
         interval.arithmetic = Arithmetic::ElapsedClock;
         interval
     } else {
-        return Err(malformed("Failed to parse interval"));
-    };
-    interval.store(receiver(this)?);
-    Ok(Value::Null)
+        return Err("Failed to parse interval");
+    })
 }
 
 pub fn from_string(context: &mut dyn Context, _: This<'_>, arguments: &[Value]) -> NativeResult {
@@ -134,14 +186,12 @@ pub fn relative(input: &[u8], reject_absolute: bool) -> Result<Interval, String>
             displayed(input)
         ));
     }
-    let relative = State {
-        relative: true,
+    let relative = Relative {
         delta: parsed.delta,
         weekday: parsed.weekday,
         behavior: parsed.behavior,
         special: parsed.special,
         month_edge: parsed.month_edge,
-        ..State::default()
     };
     Ok(Interval {
         relative,
@@ -151,12 +201,26 @@ pub fn relative(input: &[u8], reject_absolute: bool) -> Result<Interval, String>
 }
 
 pub fn format(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
-    let interval = Interval::read(receiver(this)?)?;
-    let mut result = Vec::new();
+    let interval = Interval::borrow(receiver(this)?)?;
+    Ok(render(&interval, args::bytes(arguments, 0)))
+}
+
+/// `format()` run by a method site on its receiver. An interval that its
+/// constructor left uninitialized declines, for the general call to throw.
+pub(super) fn direct_format(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    let [Some(format)] = arguments else {
+        return None;
+    };
+    let interval = super::borrow::<Interval>(object)?;
+    Some(render(&interval, format.as_str_bytes()?))
+}
+
+fn render(interval: &Interval, format: &[u8]) -> Value {
+    let mut result = Vec::with_capacity(format.len());
     let mut escaped = false;
-    for &byte in args::bytes(arguments, 0) {
+    for &byte in format {
         if escaped {
-            format_code(&mut result, &interval, byte);
+            format_code(&mut result, interval, byte);
             escaped = false;
         } else if byte == b'%' {
             escaped = true;
@@ -164,7 +228,7 @@ pub fn format(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> Nativ
             result.push(byte);
         }
     }
-    Ok(result.into())
+    result.into()
 }
 
 fn format_code(result: &mut Vec<u8>, interval: &Interval, code: u8) {

@@ -29,20 +29,22 @@ impl ZoneId {
         Self(index as u16)
     };
 
+    /// In any case, as PHP finds them: `europe/brussels`.
     fn find(name: &[u8]) -> Option<Self> {
-        if name == b"UTC" {
-            return Some(Self::UTC);
+        if name.len() > LONGEST_NAME {
+            return None;
         }
-        // The bundle's list is sorted case-insensitively.
-        let index = tzdb_data::TZ_NAMES
-            .binary_search_by(|candidate| {
-                candidate
-                    .bytes()
-                    .map(|byte| byte.to_ascii_lowercase())
-                    .cmp(name.iter().map(u8::to_ascii_lowercase))
-            })
-            .ok()?;
-        Some(Self(index as u16))
+        let mut slot = name_slot(name);
+        loop {
+            // At most half of the slots are taken, so a vacant one ends
+            // the search for a name that is not there.
+            let id = NAME_SLOTS[slot];
+            let candidate = tzdb_data::TZ_NAMES.get(usize::from(id))?;
+            if candidate.as_bytes().eq_ignore_ascii_case(name) {
+                return Some(Self(id));
+            }
+            slot = (slot + 1) % NAME_SLOTS.len();
+        }
     }
 
     fn name(self) -> &'static str {
@@ -65,7 +67,49 @@ impl ZoneId {
     }
 }
 
-const _: () = assert!(tzdb_data::TZ_NAMES.len() <= u16::MAX as usize + 1);
+/// Not the index of a name (see the assertion below).
+const VACANT: u16 = u16::MAX;
+
+/// The index of every name, in the first free slot from [`name_slot`] on.
+/// Built by the compiler, so that a lookup only reads it.
+static NAME_SLOTS: [u16; 2048] = {
+    let mut slots = [VACANT; 2048];
+    let mut index = 0;
+    while index < tzdb_data::TZ_NAMES.len() {
+        let mut slot = name_slot(tzdb_data::TZ_NAMES[index].as_bytes());
+        while slots[slot] != VACANT {
+            slot = (slot + 1) % slots.len();
+        }
+        slots[slot] = index as u16;
+        index += 1;
+    }
+    slots
+};
+
+const LONGEST_NAME: usize = {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < tzdb_data::TZ_NAMES.len() {
+        if tzdb_data::TZ_NAMES[index].len() > longest {
+            longest = tzdb_data::TZ_NAMES[index].len();
+        }
+        index += 1;
+    }
+    longest
+};
+
+/// FNV-1a of the name in lowercase, down to the 11 bits of a slot.
+const fn name_slot(name: &[u8]) -> usize {
+    let mut hash = 0x811c_9dc5_u32;
+    let mut index = 0;
+    while index < name.len() {
+        hash = (hash ^ name[index].to_ascii_lowercase() as u32).wrapping_mul(0x0100_0193);
+        index += 1;
+    }
+    ((hash ^ (hash >> 16)) % 2048) as usize
+}
+
+const _: () = assert!(tzdb_data::TZ_NAMES.len() <= 1024);
 
 struct ZoneRules {
     historical: &'static TimeZoneRef<'static>,
@@ -166,7 +210,7 @@ impl Zone {
     /// Whether `name` is a known identifier, without building its zone.
     pub fn exists(name: &[u8]) -> bool {
         let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-        tzdb_data::find_tz(name).is_some()
+        ZoneId::find(name).is_some()
     }
 
     pub fn offset(&self, timestamp: i64) -> Offset {
@@ -395,5 +439,25 @@ mod tests {
             assert_eq!(usize::from(zone.id.0), index, "{name}");
             assert_eq!(zone.name(), lowercase);
         }
+    }
+
+    #[test]
+    fn names_outside_the_database_are_not_found() {
+        let longer = "Europe/Brussels".repeat(200);
+        for name in [
+            "",
+            "/",
+            "Europe/",
+            "Europe/Brussel",
+            "Europe/Brusselss",
+            &longer,
+        ] {
+            assert!(Zone::named(name.as_bytes()).is_none(), "{name}");
+            assert!(!Zone::exists(name.as_bytes()), "{name}");
+            assert!(tzdb_data::find_tz(name.as_bytes()).is_none(), "{name}");
+        }
+        assert!(Zone::named(b"Europe/\xffrussels").is_none());
+        // The lookup stops at a NUL byte, as in PHP.
+        assert_eq!(Zone::named(b"UTC\0x").unwrap().name(), "UTC");
     }
 }
