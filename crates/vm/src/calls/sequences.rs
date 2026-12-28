@@ -11,7 +11,7 @@ use crate::{
 };
 use phera_bytecode::{
     PathBase, Reg,
-    sequences::{Call, Op, OutputCall, Source},
+    sequences::{Call, Input, Op, OutputCall, Source},
 };
 use phera_extension_api::{Registry, RequestState};
 use phera_value::Value;
@@ -185,28 +185,39 @@ fn invoke(
         return None;
     }
     if let Some(pure) = link.pure {
-        let operand = slots.get(call.source.into())?;
-        let first = operand.as_ref();
-        if first.as_ref()?.is_reference() {
-            return None;
+        // Keep register-only calls free of owned literal temporaries.
+        if let Input::Register(reg) = call.input(0) {
+            let first = register(slots, reg)?;
+            if count == 1 {
+                return eval_borrowed(pure, &[first.as_ref()]);
+            }
+            if count == 2
+                && let Input::Register(reg) = call.input(1)
+            {
+                let second = register(slots, reg)?;
+                return eval_borrowed(pure, &[first.as_ref(), second.as_ref()]);
+            }
+            return invoke_multi(slots, cache, call, pure, first.as_ref());
         }
+        let first = argument(slots, &cache.constants, call.input(0))?;
         if count == 1 {
-            return eval_borrowed(pure, &[first]);
+            return eval_borrowed(pure, &[first.get()]);
         }
-        return invoke_multi(slots, call, pure, first);
+        return invoke_multi(slots, cache, call, pure, first.get());
     }
     if !link.accepts_string_window(count) {
         return None;
     }
     let body = registry.string_window_body(link.id)?;
-    let text = slots.string(Reg(u16::from(call.source)))?;
-    let integer = |i: usize| {
-        let n = call.integers[i];
-        if call.registers & (1 << i) == 0 {
-            Some(i64::from(n))
-        } else {
-            slots.integer(Reg(n as u16))
-        }
+    let text = match call.input(0) {
+        Input::Register(reg) => slots.string(reg)?,
+        Input::Constant(id) => cache.constants.get(id.index())?.str_ref()?,
+        _ => return None,
+    };
+    let integer = |i: usize| match call.input(i + 1) {
+        Input::Integer(n) => Some(i64::from(n)),
+        Input::Register(reg) => slots.integer(reg),
+        _ => None,
     };
     match count {
         1 => body(state, text, &[]),
@@ -216,42 +227,67 @@ fn invoke(
     }
 }
 
-/// The argument moves are by value. References, undefined inputs and a
-/// dependency on an earlier scratch write must replay the original moves.
-/// Every scratch slot was checked empty before looking at the sources.
+#[inline]
+fn register<'a>(slots: &'a Window, reg: Reg) -> Option<super::registers::Operand<'a>> {
+    let operand = slots.get(reg.index())?;
+    if operand.as_ref().as_ref()?.is_reference() {
+        return None;
+    }
+    Some(operand)
+}
+
+enum Argument<'a> {
+    Literal(Option<Value>),
+    Register(super::registers::Operand<'a>),
+}
+
+impl Argument<'_> {
+    fn get(&self) -> &Option<Value> {
+        match self {
+            Self::Literal(value) => value,
+            Self::Register(operand) => operand.as_ref(),
+        }
+    }
+}
+
+/// Read-only inputs only. An interned literal needs just its static handle.
+/// Leave other pool entries, references and undefined locals to the original
+/// argument loads, before any scratch write or native call has taken place.
+#[inline]
+fn argument<'a>(slots: &'a Window, constants: &[Value], input: Input) -> Option<Argument<'a>> {
+    let literal = match input {
+        Input::Register(reg) => return Some(Argument::Register(register(slots, reg)?)),
+        Input::Constant(id) => {
+            let Value::InternedStr(text) = constants.get(id.index())? else {
+                return None;
+            };
+            Value::InternedStr(text)
+        }
+        Input::Integer(n) => Value::Int(i64::from(n)),
+        Input::Boolean(value) => Value::Bool(value),
+    };
+    Some(Argument::Literal(Some(literal)))
+}
+
 #[inline(never)]
 fn invoke_multi(
     slots: &Window,
+    cache: &UnitCache,
     call: &Call,
     pure: super::sync_native::PureNative,
     first: &Option<Value>,
 ) -> Option<Value> {
-    let extra = |i: usize| {
-        let n = call.integers[i];
-        if call.registers & (1 << i) == 0 {
-            return Some(Argument::Literal(Some(Value::Int(i64::from(n)))));
-        }
-        let source = slots.get(n as usize)?;
-        if source.as_ref().as_ref()?.is_reference() {
-            return None;
-        }
-        Some(Argument::Register(source))
-    };
-    enum Argument<'a> {
-        Literal(Option<Value>),
-        Register(super::registers::Operand<'a>),
-    }
-    impl Argument<'_> {
-        fn get(&self) -> &Option<Value> {
-            match self {
-                Self::Literal(value) => value,
-                Self::Register(operand) => operand.as_ref(),
-            }
-        }
-    }
+    let second = argument(slots, &cache.constants, call.input(1))?;
     match call.count {
-        2 => eval_borrowed(pure, &[first, extra(0)?.get()]),
-        3 => eval_borrowed(pure, &[first, extra(0)?.get(), extra(1)?.get()]),
+        2 => eval_borrowed(pure, &[first, second.get()]),
+        3 => eval_borrowed(
+            pure,
+            &[
+                first,
+                second.get(),
+                argument(slots, &cache.constants, call.input(2))?.get(),
+            ],
+        ),
         _ => None,
     }
 }
@@ -293,4 +329,36 @@ fn invoke_output(
     };
     let second = slots.string(Reg(u16::from(call.second)))?;
     handler(state, first, second, cell)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::registers::Registers;
+    use super::*;
+    use phera_bytecode::ConstId;
+
+    #[test]
+    fn borrowed_arguments_decline_before_reading_a_reference_or_writing_scratch() {
+        let mut registers = Registers::new();
+        registers.grow_to(4);
+        let cell = phera_value::Shared::new(std::cell::RefCell::new(Value::Int(1)));
+        registers.put_fast(0, Value::Reference(cell.clone()));
+        let _writer = cell.borrow_mut();
+        let slots = registers.window_at(0).unwrap();
+        let constants = [Value::interned(b"/"), Value::Int(1)];
+        let read = |input| argument(&slots, &constants, input);
+        assert!(read(Input::Register(Reg(0))).is_none());
+        assert!(read(Input::Register(Reg(1))).is_none());
+        assert!(read(Input::Constant(ConstId(1))).is_none());
+        assert!(read(Input::Constant(ConstId(2))).is_none());
+        assert!(matches!(
+            read(Input::Constant(ConstId(0))).unwrap().get(),
+            Some(Value::InternedStr(_))
+        ));
+        assert!(matches!(
+            read(Input::Boolean(false)).unwrap().get(),
+            Some(Value::Boolean(flag)) if !flag.get()
+        ));
+        assert!(slots.empty_range(1, 3));
+    }
 }

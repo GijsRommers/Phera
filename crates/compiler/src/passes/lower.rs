@@ -344,7 +344,11 @@ impl Tables<'_> {
         );
         crate::passes::optimize::optimize(&mut function);
         if let Some(areas) = areas
-            && crate::passes::direct_calls::write_arguments_in_place(&mut function, areas)
+            && crate::passes::direct_calls::write_arguments_in_place(
+                &mut function,
+                areas,
+                &self.unit.constants,
+            )
         {
             // Removes the moves that became `Nop`.
             crate::passes::optimize::optimize(&mut function);

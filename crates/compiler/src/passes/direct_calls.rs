@@ -168,7 +168,11 @@ pub(crate) fn rewrite(
 /// into the argument area, compute it into the area instead:
 /// `BinaryInt r5 = $n - 1; Move r9, r5` becomes `BinaryInt r9 = $n - 1`.
 /// Returns whether anything changed, leaving `Nop`s behind.
-pub(crate) fn write_arguments_in_place(function: &mut Function, area: usize) -> bool {
+pub(crate) fn write_arguments_in_place(
+    function: &mut Function,
+    area: usize,
+    constants: &[Constant],
+) -> bool {
     let mut changed = false;
     let targets = BlockBoundaries::jumps(function);
     for index in 1..function.instructions.len() {
@@ -179,8 +183,28 @@ pub(crate) fn write_arguments_in_place(function: &mut Function, area: usize) -> 
             || src.index() < function.locals.len()
             || src.index() >= area
             || targets.contains(index)
-            || !crate::passes::integer_operands::dead_after(function, index, src)
         {
+            continue;
+        }
+        // The private temporary of a string or boolean literal cannot own
+        // a reference or run a destructor. As for computed strings, a later
+        // cast only blocks this fold when it actually reads the temporary.
+        let literal = match function.instructions[index - 1] {
+            Instruction::LoadConst { dst, constant } if dst == src => {
+                matches!(
+                    constants.get(constant.index()),
+                    Some(Constant::String(_) | Constant::Bool(_))
+                )
+            }
+            Instruction::LoadBool { dst, .. } => dst == src,
+            _ => false,
+        };
+        let dead = if literal {
+            super::integer_operands::string_dead_after(function, index, src)
+        } else {
+            super::integer_operands::dead_after(function, index, src)
+        };
+        if !dead {
             continue;
         }
         match concatenation(function, index, (src, dst), &targets) {
@@ -660,4 +684,39 @@ fn load(dst: Reg, value: &Constant, constants: &mut Vec<Constant>) -> Instructio
             }
         }
     }
+}
+
+#[test]
+fn literal_argument_stays_in_its_temporary_when_a_later_cast_reads_it() {
+    use phera_bytecode::{CastKind, Instruction as I, Target};
+    let mut function = Function {
+        instructions: vec![
+            I::LoadConst {
+                dst: Reg(0),
+                constant: ConstId(0),
+            },
+            I::Move {
+                dst: Reg(2),
+                src: Reg(0),
+            },
+            I::JumpIf {
+                condition: Reg(2),
+                target: Target(4),
+            },
+            I::ReturnNull,
+            I::Cast {
+                dst: Reg(1),
+                src: Reg(0),
+                to: CastKind::Bool,
+            },
+            I::Return { src: Reg(1) },
+        ]
+        .into(),
+        registers: 3,
+        lines: vec![1; 6],
+        ..Function::default()
+    };
+    let constants = [Constant::String(b"/".to_vec())];
+    assert!(!write_arguments_in_place(&mut function, 2, &constants));
+    assert!(matches!(function.instructions[1], I::Move { .. }));
 }
