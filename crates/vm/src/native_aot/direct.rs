@@ -1329,24 +1329,6 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         })
     }
 
-    /// [`Self::direct_prop_write`] of a value that is read again as the
-    /// result of the assignment: `None` also when the property's type makes
-    /// another value of it, which is then the result.
-    #[inline(never)]
-    pub fn direct_prop_write_as_is(
-        &self,
-        function: DirectFn,
-        path: PathId,
-        object: &Value,
-        value: &Value,
-    ) -> Option<PropWrite> {
-        let write = self.direct_prop_write(function, path, object, value)?;
-        if matches!((value, &write.value), (Value::Int(_), Value::Double(_))) {
-            return None;
-        }
-        Some(write)
-    }
-
     /// Whether the class-typed property of `site` on `object` takes object
     /// `value` by its class (`private ?WrapperClock $clock`), as the typed
     /// loop checks it.
