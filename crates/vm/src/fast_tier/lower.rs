@@ -230,12 +230,15 @@ fn classify(
 }
 
 /// Match a straight-line `New ... Send* ... Call` span starting at `start`
-/// (`<= 4` nested `New`s, `<= 4` args each, no branches or non-Tier-2 ops).
+/// (`<= 4` nested `New`s, `<= 4` args each, no branches or non-Tier-2 ops),
+/// with room for one register above the frame.
 fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) -> Option<usize> {
     let I::New { class } = *insts.get(start)? else {
         return None;
     };
-    if class.index() > i32::MAX as usize {
+    if class.index() > i32::MAX as usize
+        || function.registers as usize + foreach_registers(function) >= MAX_FAST_REGS
+    {
         return None;
     }
     let mut depth = 1usize;
@@ -250,7 +253,12 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
                 args[depth] = 0;
                 depth += 1;
             }
-            I::SendValue { .. } | I::SendLocal { .. } | I::SendTake { .. } => {
+            I::SendPath { path } if lower_sent_path(function, 0, path).is_none() => return None,
+            I::SendValue { .. }
+            | I::SendLocal { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. } => {
                 if args[depth - 1] >= 4 {
                     return None;
                 }
@@ -735,6 +743,8 @@ fn lower_body(
     let mut direct_callees: Vec<FunctionIndex> = Vec::new();
     let mut patch_jumps: Vec<(usize, usize, JumpPatch)> = Vec::new();
     let mut new_depth: usize = 0;
+    // How many registers above the frame the arguments of a `new` need.
+    let mut sent_above: usize = 0;
     let mut argument_registers: Vec<u8> = function
         .site_arguments
         .iter()
@@ -1757,6 +1767,21 @@ fn lower_body(
                 ops.push(FastOp::new(Op::SendNew, src.0 as u8, 1, 0, 0));
                 bc_ip.push(i as u32);
             }
+            // A value that is in no register yet, such as `$this->width`,
+            // goes through the first one above the frame.
+            I::SendConst { .. } | I::SendPath { .. } if new_depth > 0 => {
+                let above = frame_registers as u8;
+                ops.push(match inst {
+                    I::SendPath { path } => lower_sent_path(function, above, path)?,
+                    I::SendConst { constant } => {
+                        lower_load_const(above, constant.0, unit, &mut f64_consts)
+                    }
+                    _ => return None,
+                });
+                ops.push(FastOp::new(Op::SendNew, above, 1, 0, 0));
+                bc_ip.resize(ops.len(), i as u32);
+                sent_above = 1;
+            }
             I::Call { dst, .. } if new_depth > 0 => {
                 new_depth -= 1;
                 if new_depth == 0
@@ -2075,7 +2100,7 @@ fn lower_body(
             },
             clean: (frame_registers
                 + if static_calls.is_empty() {
-                    inlined.registers
+                    inlined.registers.max(sent_above)
                 } else {
                     inlined.registers.max(MAX_ARGUMENTS)
                 }) as u16,

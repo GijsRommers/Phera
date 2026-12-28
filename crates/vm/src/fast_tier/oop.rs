@@ -1853,7 +1853,7 @@ pub(crate) const NEW_CLASS_NO_CTOR_BIT: u32 = 1 << 30;
 pub(crate) const NEW_CLASS_NUM_MASK: u32 = (1 << 30) - 1;
 
 #[inline(always)]
-fn is_plain_new_class(class: &Class) -> bool {
+fn is_plain_new_class(code: &CodeTable, class: &Class) -> bool {
     class.origin == ClassOrigin::User
         && class.kind == ClassKind::Class
         && !class.is_abstract
@@ -1866,7 +1866,10 @@ fn is_plain_new_class(class: &Class) -> bool {
         && class.constructor.as_ref().is_none_or(|ctor| {
             ctor.visibility == Visibility::Public
                 && !ctor.is_abstract
-                && matches!(ctor.body, MethodBody::User(_))
+                // The arguments are sent before the constructor is looked at,
+                // by value: one that takes a reference is not for Tier 2.
+                && matches!(ctor.body, MethodBody::User(function)
+                    if code.facts(function).takes_values_only())
         })
 }
 
@@ -1918,7 +1921,7 @@ fn resolve_plain_new_class_index(
             scope.oop.scope_index?
         };
         let class = classes.class(idx);
-        return is_plain_new_class(class).then_some(idx);
+        return is_plain_new_class(code, class).then_some(idx);
     }
     resolve_plain_new_class_index_cold(code, classes, cells, scope, heap, symbol)
 }
@@ -1941,7 +1944,7 @@ fn resolve_plain_new_class_index_cold(
         }
         let idx = scope.static_class(heap)?;
         let class = classes.class(idx);
-        return is_plain_new_class(class).then_some(idx);
+        return is_plain_new_class(code, class).then_some(idx);
     }
     if key == key_self() {
         if let Some(cell) = cells.get(symbol.index()) {
@@ -1949,10 +1952,10 @@ fn resolve_plain_new_class_index_cold(
         }
         let idx = scope.oop.scope_index?;
         let class = classes.class(idx);
-        return is_plain_new_class(class).then_some(idx);
+        return is_plain_new_class(code, class).then_some(idx);
     }
     let named = code.unit_symbol_class(scope.function, symbol, classes)?;
-    if !is_plain_new_class(named) {
+    if !is_plain_new_class(code, named) {
         return None;
     }
     let num = named.index.number();
