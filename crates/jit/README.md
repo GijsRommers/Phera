@@ -7,7 +7,10 @@ compilation times, exits and rejected hot positions to stderr.
 
 The VM tries the JIT at the existing cold tier transition. A candidate
 needs 16 entries at IP zero or two visits to a resumed IP. A visit can be
-a whole Tier 2 work slice. The JIT lowers up to 64 consecutive instructions
+a whole Tier 2 work slice. Counter-only loops stay in Tier 2, which fuses
+increments. A resumed region that exits before 64 work units with budget
+remaining defers the next 253 attempts so Tier 2 can run uninterrupted.
+The JIT lowers up to 64 consecutive instructions
 with 32 registers and eight invariant scalar inputs. Each taken backward
 branch spends one unit of the VM's cooperative budget. Direct calls reserve
 one unit per omitted frame and decline if the VM would need to yield there.

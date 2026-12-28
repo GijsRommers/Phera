@@ -104,6 +104,24 @@ fn indices(mut mask: u32) -> impl Iterator<Item = usize> {
 }
 
 impl<'a> Plan<'a> {
+    // Tier 2 already fuses counter-only loops, including adjacent increments.
+    // Crossing the native boundary also breaks up surrounding nested loops.
+    fn worth_compiling(&self) -> bool {
+        self.ops.iter().any(|op| {
+            matches!(
+                op,
+                I::Binary { .. }
+                    | I::BinaryInt { .. }
+                    | I::AssignOp { .. }
+                    | I::AssignOpTake { .. }
+                    | I::FetchIndex { .. }
+                    | I::FetchProp { .. }
+                    | I::BuiltinUnary { .. }
+                    | I::CallDirect { .. }
+            )
+        })
+    }
+
     fn new(code: &'a Code, start: usize) -> Option<Self> {
         Self::resolve(code, start, &|_| None)
     }
@@ -372,7 +390,8 @@ impl Cache {
             return None;
         }
         let key = (code.as_ptr() as usize).rotate_right(4) ^ ip.wrapping_mul(0x9e3779b1);
-        let heat = &mut self.heat[key.wrapping_mul(0x9e3779b97f4a7c15) >> 56];
+        let index = key.wrapping_mul(0x9e3779b97f4a7c15) >> 56;
+        let heat = &mut self.heat[index];
         if heat.0 != key {
             *heat = (key, 0)
         }
@@ -406,7 +425,7 @@ impl Cache {
             (b, b.layout.load(slots, constants, &property)?)
         } else {
             heat.1 = u8::MAX;
-            let Some(plan) = Plan::resolve(code, ip, &resolve) else {
+            let Some(plan) = Plan::resolve(code, ip, &resolve).filter(Plan::worth_compiling) else {
                 if trace {
                     eprintln!("jit miss {name} @{ip} {:?}", code[ip]);
                 }
@@ -444,10 +463,17 @@ impl Cache {
         if trace {
             eprintln!("jit exit {name} @{ip} -> {next} work={work}");
         }
+        let writes = body.layout.writes;
+        // As in the VM's WORTH_ENTERING check, let Tier 2 run uninterrupted
+        // after short slices. Only defer future attempts. This exit still
+        // owns all writes up to the exact resume IP, even on a guard miss.
+        if ip != 0 && work < 64 && work < budget {
+            self.heat[index].1 = u8::MAX;
+        }
         Some(Exit {
             ip: next,
             work,
-            writes: body.layout.writes,
+            writes,
             window,
         })
     }

@@ -239,3 +239,58 @@ fn same_code_reloads_request_inputs_and_guards_changed_types() {
     assert!(third.value(0).is_none());
     assert!(matches!(third.value(1),Some(Value::Double(v)) if v.get()==5.5));
 }
+
+#[test]
+fn short_loop_exit_commits_before_cooling_down_and_retrying() {
+    let count = I::IncLocalJump {
+        local: Reg(0),
+        delta: 1,
+        target: Target(1),
+    };
+    let counters = vec![I::Nop, count, I::ReturnNull].into();
+    assert!(!Plan::new(&counters, 1).unwrap().worth_compiling());
+
+    let code = vec![
+        I::Nop,
+        I::BinaryInt {
+            op: Op::Add,
+            dst: Reg(0),
+            lhs: Reg(0),
+            rhs: 1,
+        },
+        I::BinaryIntBranchIf {
+            op: Op::Less,
+            lhs: Reg(0),
+            rhs: 3,
+            target: Target(1),
+        },
+        I::ReturnNull,
+    ]
+    .into();
+    let mut cache = Cache::for_worker().unwrap();
+    let mut run = |slots: &[Option<Value>]| {
+        cache.run(
+            Request {
+                code: &code,
+                ip: 1,
+                slots,
+                constants: &[],
+                budget: 128,
+                name: "short",
+                resolve: &|_| None,
+            },
+            |_| None,
+        )
+    };
+    let mut slots = [Some(Value::Int(0))];
+    assert!(run(&slots).is_none());
+    let exit = run(&slots).unwrap();
+    assert_eq!((exit.ip, exit.work), (3, 2));
+    exit.commit(|r, v| slots[r] = v);
+    assert!(matches!(slots[0], Some(Value::Int(3))));
+    slots[0] = Some(Value::Int(-500));
+    assert!(run(&slots).is_none());
+    let retry = (0..256).find_map(|_| run(&slots)).unwrap();
+    assert_eq!((retry.ip, retry.work), (1, 128));
+    assert!(run(&slots).is_some());
+}
