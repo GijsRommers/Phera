@@ -1,4 +1,5 @@
 <?php
+setlocale(LC_CTYPE, 'C');
 
 // Text that fits in a word, single bytes of a text, and arrays with keys.
 
