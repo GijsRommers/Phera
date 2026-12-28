@@ -524,6 +524,8 @@ impl PropSite {
 #[derive(Clone, Copy)]
 pub(crate) enum MethodExpression {
     Constant(phera_bytecode::PropKey),
+    /// Up to three literal or declared-property reads into a fresh list.
+    List([u16; 3]),
     EmptyIteration(u16),
     Integers(IntegerMethod),
     /// One operator on properties and arguments, and one write.
@@ -551,6 +553,8 @@ pub(crate) enum ForwardedMethod {
     Integers(IntegerMethod),
     Write(IntegerWrite),
     Property(u8),
+    /// A property sent to a one-argument leaf on the same receiver.
+    Apply(u8),
     Builtin,
 }
 
@@ -1034,6 +1038,9 @@ pub(crate) enum CachedSite {
     /// What an unqualified built-in call in a namespace found when it first
     /// ran (see `crate::builtin_guards`).
     BuiltinGuard(crate::builtin_guards::Resolution),
+    /// A named send's target and fixed parameter position. Request-local
+    /// bindings are cleared by keep_sites before function numbers are reused.
+    Parameter(crate::code_table::FunctionIndex, u16),
     Function(Box<crate::calls::pending::LinkedFunction>),
     /// The call found the global function in an earlier request. This one
     /// still has to look, but only whether it declared any function.
@@ -1880,6 +1887,7 @@ impl CachedSite {
             }
             CachedSite::Property(entry) => CachedSite::Property(entry.clone()),
             CachedSite::BuiltinGuard(resolution) => CachedSite::BuiltinGuard(*resolution),
+            CachedSite::Parameter(function, index) => CachedSite::Parameter(*function, *index),
             CachedSite::Function(linked) => match linked.shared() {
                 Some(linked) => CachedSite::Function(Box::new(linked)),
                 None => CachedSite::Empty,

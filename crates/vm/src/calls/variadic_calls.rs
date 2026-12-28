@@ -17,14 +17,15 @@
 //! would be the same.
 //!
 //! The first instruction that is anything else (another call among the
-//! arguments, a named argument, a type to convert) stops this as it stops
-//! any other call (`calls::direct_entry`), and the arguments collected so
+//! arguments, a type to convert) stops this as it stops any other call
+//! (`calls::direct_entry`), and the arguments collected so
 //! far go where a prepared call has them (`calls::fast_wide_calls`).
 
 use std::rc::Rc;
 
-use phera_bytecode::{CallbackArguments, Instruction, Reg};
+use phera_bytecode::{CallbackArguments, Instruction, Reg, TypeId, TypeMask};
 use phera_value::{ArrayKey, PhpArray, Value};
+use smallvec::SmallVec;
 
 use crate::calls::direct_entry::Sent;
 use crate::calls::execution_loop::{Machine, Position, Step};
@@ -79,7 +80,9 @@ impl Machine<'_> {
                 return self.stop_filling::<GUARDED>(position, call, recorded);
             }
         }
-        let mask = last.ty.map(|_| self.code.parameter_masks(function)[fixed]);
+        let declared = last
+            .ty
+            .map(|id| (id, self.code.parameter_masks(function)[fixed]));
         // Where a prepared call has the arguments from `fixed` on: the first
         // in the parameter's own register, the others past the window.
         let past = base + super::pending::window_of(facts);
@@ -87,6 +90,7 @@ impl Machine<'_> {
             0 => base + fixed,
             _ => past + offset - 1,
         };
+        // This vector becomes the packed array's backing storage.
         let mut values: Vec<Option<Value>> = (0..sent - fixed)
             .map(|offset| self.registers.take_defined(slot(offset)))
             .collect();
@@ -121,7 +125,7 @@ impl Machine<'_> {
                     match self.registers.stored_at(place) {
                         Some(Some(stored))
                             if !stored.is_reference()
-                                && mask.is_none_or(|mask| mask.intersects(own_type(stored))) => {}
+                                && self.variadic_fits(function, declared, stored) => {}
                         _ => break,
                     }
                     values.push(self.registers.take_defined(place));
@@ -142,8 +146,15 @@ impl Machine<'_> {
                 | Instruction::SendUserCallback {
                     src,
                     arguments: CallbackArguments::Array,
-                } if mask.is_none() => {
-                    let Some(list) = self.plain_list(caller_base + src.index()) else {
+                } => {
+                    let source = caller_base + src.index();
+                    let list = match declared {
+                        None => self.plain_list(source),
+                        Some(_) => self.list_fitting(source, |value| {
+                            self.variadic_fits(function, declared, value)
+                        }),
+                    };
+                    let Some(list) = list else {
                         break;
                     };
                     if values.is_empty()
@@ -161,6 +172,18 @@ impl Machine<'_> {
                     }
                     ip += 1;
                     continue;
+                }
+                Instruction::NameArgument { .. } if self.stack.depth() < self.frame_limit => {
+                    if let Some(step) = self.start_named_variadic(
+                        after(0),
+                        (call, function, recorded),
+                        fixed,
+                        declared,
+                        &mut values,
+                    ) {
+                        return step;
+                    }
+                    break;
                 }
                 Instruction::Call { dst, .. } if self.stack.depth() < self.frame_limit => {
                     let sent = fixed + values.len();
@@ -201,7 +224,7 @@ impl Machine<'_> {
                     continue;
                 }
             };
-            if mask.is_some_and(|mask| !mask.intersects(own_type(&value))) {
+            if !self.variadic_fits(function, declared, &value) {
                 break;
             }
             values.push(Some(value));
@@ -219,19 +242,129 @@ impl Machine<'_> {
         self.stop_filling::<GUARDED>(position, call, recorded)
     }
 
+    /// Only exact fits can be copied as-is. Conversions, including integer
+    /// widening, stay with the ordinary binder.
+    #[inline]
+    fn variadic_fits(
+        &self,
+        function: FunctionIndex,
+        declared: Option<(TypeId, TypeMask)>,
+        value: &Value,
+    ) -> bool {
+        declared.is_none_or(|(id, mask)| {
+            mask.intersects(own_type(value))
+                || value.is_object() && self.accepts_declared_object(function, id, value)
+        })
+    }
+
+    /// Read a trailing group of named arguments without consuming a send.
+    /// Stop at anything that may require a diagnostic or user code. The
+    /// caller resumes at the first NameArgument on failure.
+    #[inline(never)]
+    fn start_named_variadic(
+        &mut self,
+        position: Position,
+        entering: (PreparedCall, FunctionIndex, bool),
+        fixed: usize,
+        declared: Option<(TypeId, TypeMask)>,
+        values: &mut Vec<Option<Value>>,
+    ) -> Option<Step> {
+        let function = entering.1;
+        let caller = position.frame.function;
+        let code = self.code.instructions(caller);
+        let mut ip = position.ip;
+        let mut named = NamedValues::new();
+        while let Some(&Instruction::NameArgument { name }) = code.get(ip) {
+            if named.len() == named.inline_size() {
+                return None;
+            }
+            let key = self.code.unit_prop_key(caller, name);
+            if self.code.function(function).parameters[..fixed]
+                .iter()
+                .any(|parameter| self.code.unit_prop_key(function, parameter.name) == key)
+                || named
+                    .iter()
+                    .any(|(prior, _)| self.code.unit_prop_key(caller, *prior) == key)
+            {
+                return None;
+            }
+            let value = match *code.get(ip + 1)? {
+                Instruction::SendLocal { local: src } | Instruction::SendValue { src, .. } => {
+                    let value = self
+                        .registers
+                        .value_at(position.frame.base() + src.index())?;
+                    duplicate(&*value.try_deref().ok()?)
+                }
+                Instruction::SendConst { constant } => self
+                    .code
+                    .cache(caller)
+                    .constants
+                    .get(constant.index())?
+                    .clone(),
+                _ => return None,
+            };
+            if !self.variadic_fits(function, declared, &value) {
+                return None;
+            }
+            named.push((name, value));
+            ip += 2;
+        }
+        let &Instruction::Call { dst, .. } = code.get(ip)? else {
+            return None;
+        };
+        let positional = fixed + values.len();
+        let sent = positional + named.len();
+        let mut list = PhpArray::with_capacity_for(sent - fixed, true);
+        for (i, value) in values.drain(..).flatten().enumerate() {
+            list.insert(ArrayKey::Int(i as i64), value);
+        }
+        let names = &self.code.cache(caller).names;
+        for (name, value) in named {
+            list.insert(names[name.index()].key.clone(), value);
+        }
+        let step = self.start_wide(
+            Position {
+                ip: ip + 1,
+                ..position
+            },
+            dst,
+            entering,
+            sent,
+            Some(Rc::new(list)),
+        );
+        // The trace includes named extras. func_num_args() and
+        // func_get_args() see only the positional prefix.
+        self.stack.current_extras_mut().arguments = ArgumentFacts {
+            supplied: Some(sent),
+            count: Some(positional),
+        };
+        Some(step)
+    }
+
     /// The array in register `source`, when each of its elements can be an
     /// argument by position as it is: none has a name or is a reference.
     pub(super) fn plain_list(&self, source: usize) -> Option<Rc<PhpArray>> {
+        self.list_fitting(source, |_| true)
+    }
+
+    pub(super) fn list_fitting(
+        &self,
+        source: usize,
+        fits: impl Fn(&Value) -> bool,
+    ) -> Option<Rc<PhpArray>> {
         let operand = self.registers.slot_at(source);
         let value = operand.as_deref()?.as_ref()?.try_deref().ok()?;
         let Value::Array(array) = &*value else {
             return None;
         };
         let (_, elements) = array.list_slots()?;
-        (!elements
+        elements
             .iter()
-            .any(|element| matches!(element, None | Some(Value::Reference(_)))))
-        .then(|| array.clone())
+            .all(|element| match element {
+                None | Some(Value::Reference(_)) => false,
+                Some(value) => fits(value),
+            })
+            .then(|| array.clone())
     }
 
     /// Pushes the frame of `call`, a call of `function` that the stack of
@@ -292,6 +425,8 @@ impl Machine<'_> {
         Step::Switched(0)
     }
 }
+
+type NamedValues = SmallVec<[(phera_bytecode::NameId, Value); 4]>;
 
 /// Whether `list` is just what a variadic parameter makes of its elements:
 /// `current()` in the function starts at the first one.

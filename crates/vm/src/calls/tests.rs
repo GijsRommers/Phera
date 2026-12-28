@@ -278,3 +278,63 @@ async fn forwarded_method_keeps_the_wrapper_as_its_fallback() {
     assert_eq!(vm.code.function(function).name, "Calc::apply");
     assert_eq!(vm.code.function(target).name, "Calc::add");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn property_arguments_and_returned_lists_keep_the_current_receiver() {
+    use crate::unit_caches::{ForwardedMethod, MethodExpression, SiteOutcome};
+    let source = r#"<?php
+        class Reading {
+            protected int $n = 8;
+            private const OFFSET = 7;
+            private function scale(int $value): int { return $value + 1; }
+            function shifted(): int { return self::OFFSET - $this->scale($this->n); }
+            function pair(): array { return [$this->n, "units"]; }
+            function advance(): void { ++$this->n; }
+        }
+        function show($object) {
+            try {
+                for ($i = 0; $i < 3; ++$i) {
+                    $n = $object->shifted();
+                    $pair = $object->pair();
+                    echo $n, "/", $pair[0], $pair[1], " ";
+                    $object->advance();
+                }
+            } finally { echo "done"; }
+        }
+        show(new Reading);
+    "#;
+    let unit = Arc::new(phera_compiler::compile(source, "reading.php").unwrap());
+    let mut vm = Vm::new(Arc::new(Registry::new()));
+    assert_eq!(vm.run(unit.clone()).await, 0);
+    assert_eq!(vm.output, b"-2/8units -3/9units -4/10units done");
+    let local = unit
+        .functions
+        .iter()
+        .position(|f| f.name == "show")
+        .unwrap();
+    let (_, cache, facts) = vm.code.function_parts(vm.code.index_in(&unit, Some(local)));
+    let outcome = |index| {
+        cache
+            .site_record(facts, phera_bytecode::MethodSiteId(index))
+            .unwrap()
+            .get()
+            .outcome
+    };
+    assert!(matches!(
+        outcome(0),
+        SiteOutcome::Expression {
+            expression: MethodExpression::Forward {
+                plan: ForwardedMethod::Apply(_),
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        outcome(1),
+        SiteOutcome::Expression {
+            expression: MethodExpression::List(_),
+            ..
+        }
+    ));
+}
