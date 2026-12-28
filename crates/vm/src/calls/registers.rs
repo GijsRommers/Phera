@@ -270,15 +270,9 @@ impl Registers {
             self.release_frame(ids, base - kind.prefix(), base);
             return true;
         }
-        for slot in window {
-            if slot.is_some() {
-                let frees = GUARDED && crate::fast::frees_on_drop(slot);
-                crate::fast::write_slot(slot, None);
-                if frees && ids.has_doomed() {
-                    self.release_frame(ids, base - kind.prefix(), base);
-                    return true;
-                }
-            }
+        if release_each::<GUARDED>(ids, window).is_some() {
+            self.release_frame(ids, base - kind.prefix(), base);
+            return true;
         }
         self.top = base;
         if kind == CallKind::Method {
@@ -320,15 +314,8 @@ impl Registers {
             if ids.has_doomed() {
                 return self.release_in_order(ids, start, base, first);
             }
-            for (offset, slot) in slots.iter_mut().enumerate() {
-                if slot.is_none() {
-                    continue;
-                }
-                let frees = crate::fast::frees_on_drop(slot);
-                crate::fast::write_slot(slot, None);
-                if frees && ids.has_doomed() {
-                    return self.release_in_order(ids, start, base, first + offset + 1);
-                }
+            if let Some(count) = release_each::<true>(ids, slots) {
+                return self.release_in_order(ids, start, base, first + count);
             }
         }
         self.top = start;
@@ -888,6 +875,27 @@ impl crate::snapshot::ForkCopy for Registers {
         }
         copy
     }
+}
+
+/// Empties `slots` in order. `GUARDED` where a value can have a destructor:
+/// how many slots are empty when one is due, which has to run before the rest
+/// goes. The queue was empty before, and one flag says whether it still is.
+#[inline(always)]
+fn release_each<const GUARDED: bool>(
+    ids: &ObjectIds,
+    slots: &mut [Option<Value>],
+) -> Option<usize> {
+    for (index, slot) in slots.iter_mut().enumerate() {
+        if slot.is_none() {
+            continue;
+        }
+        let queues = GUARDED && crate::fast::owns_heap_values(slot);
+        crate::fast::write_slot(slot, None);
+        if queues && ids.has_doomed() {
+            return Some(index + 1);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
