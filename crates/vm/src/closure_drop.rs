@@ -86,6 +86,9 @@ impl ClosureState {
 
     #[inline(never)]
     fn release(&mut self) {
+        if self.release_at_once() {
+            return;
+        }
         let mut pending = Vec::new();
         drain_state(self, &mut pending);
         if pending.is_empty() {
@@ -96,6 +99,68 @@ impl ClosureState {
             None => release_deep(pending),
         }
     }
+}
+
+impl ClosureState {
+    /// Frees the captured variables and then `$this`, as long as each of them
+    /// goes without a list of what it held in its turn.
+    ///
+    /// ```php
+    /// fn ($request) => $pipe($request, $next);   // $next is a closure
+    /// ```
+    ///
+    /// `false` when something is left for the list; what is gone was before
+    /// it in PHP's order.
+    fn release_at_once(&mut self) -> bool {
+        if self.described.is_some() || self.statics.is_some() {
+            return false;
+        }
+        let Some(_nested) = Nested::enter() else {
+            return false;
+        };
+        for slot in &mut self.captures {
+            if slot.as_ref().is_some_and(|value| !goes_at_once(value)) {
+                return false;
+            }
+            drop(slot.take());
+        }
+        let context = self.context.as_mut();
+        if let Some(receiver) = context.and_then(|context| context.receiver.take()) {
+            if object_goes_at_once(&receiver) {
+                drop(receiver);
+            } else {
+                // Also with another owner: that one can go in a destructor
+                // that a captured variable left waiting.
+                release_values(vec![Value::Object(receiver)]);
+            }
+        }
+        true
+    }
+}
+
+/// Whether dropping the value frees nothing else, or only what a closure
+/// holds, which the closure's own drop frees in order.
+#[inline]
+fn goes_at_once(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => object_goes_at_once(object),
+        Value::Array(array) => Shared::strong_count(array) > 1,
+        Value::Reference(reference) => Shared::strong_count(reference) > 1,
+        value => !is_owner(value),
+    }
+}
+
+/// The same for an object. One behind releases that wait for the interpreter
+/// waits too.
+#[inline]
+fn object_goes_at_once(object: &Shared<Object>) -> bool {
+    !object.waits_for_releases()
+        && (Shared::strong_count(object) > 1
+            // A closure has no properties and no destructor.
+            || object
+                .native
+                .try_borrow()
+                .is_ok_and(|native| native.as_ref().is_some_and(|state| state.is::<ClosureState>())))
 }
 
 /// Frees the values, the last one first, and what they are the last owners

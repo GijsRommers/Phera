@@ -301,10 +301,41 @@ fn take_captures(pending: &mut Vec<PendingCapture>, count: usize) -> Option<Clos
         let captures = pending.drain(first..).map(|capture| capture.value);
         return Some(captures.collect());
     }
-    let mut last = pending[first..].iter_mut();
-    let inline = std::array::from_fn(|_| last.next().and_then(|capture| capture.value.take()));
-    pending.truncate(first);
+    // Each one moves out of the list whole, the last one first, so nothing
+    // is left behind there to drop.
+    let mut inline = [const { None }; INLINE_CAPTURES];
+    for slot in inline[..count].iter_mut().rev() {
+        *slot = pending.pop()?.value;
+    }
     Some(ClosureCaptures::from_buf_and_len(inline, count))
+}
+
+/// The class context of a closure made in `frame`: its scope, and its `$this`
+/// unless the closure is static. The frame is asked once for each.
+#[inline]
+fn lexical_context(
+    frame: &crate::calls::frame_view::FrameView<'_>,
+    binding: ClosureBinding,
+) -> Option<MethodContext> {
+    use crate::calls::prepared_call::CallKind;
+    if frame.frame.kind() == CallKind::Function {
+        return None;
+    }
+    let window = frame.context();
+    let index = window.scope_index()?;
+    let scope = frame.classes.class(index);
+    let this = window.this();
+    let called = match this {
+        // Nearly always the scope itself, or a class with a number.
+        Some(this) if this.class.class_index() == index.number() => scope.clone(),
+        _ => window.called().unwrap_or_else(|| scope.clone()),
+    };
+    Some(MethodContext {
+        receiver: this.filter(|_| binding != ClosureBinding::Static).cloned(),
+        called,
+        scope: scope.clone(),
+        invocation: crate::classes::Invocation::Method,
+    })
 }
 
 pub(crate) fn lexical_state(
@@ -321,16 +352,7 @@ pub(crate) fn lexical_state(
     let body = frame.code.function(index);
     let capture_count = body.captures as usize;
     let statics = (!body.statics.is_empty()).then(|| Rc::new(RefCell::new(HashMap::new())));
-    let context = frame.context();
-    let context = context.scope().map(|scope| MethodContext {
-        receiver: match binding {
-            ClosureBinding::Static => None,
-            _ => context.this().cloned(),
-        },
-        called: context.called().unwrap_or_else(|| scope.clone()),
-        scope: scope.clone(),
-        invocation: crate::classes::Invocation::Method,
-    });
+    let context = lexical_context(&frame, binding);
     let captures = match capture_count {
         0 => ClosureCaptures::new(),
         count => take_captures(pending, count).ok_or_else(|| internal_error!("capture count"))?,
@@ -362,6 +384,11 @@ pub(crate) fn captured_values(object: &phera_value::Object) -> Vec<Value> {
 impl ClosureState {
     /// PHP clone and bind copy the current static values into independent reference cells.
     pub(crate) fn duplicate(&self) -> Self {
+        self.duplicate_in(self.context.clone())
+    }
+
+    /// The same, bound to another `$this` and scope.
+    pub(crate) fn duplicate_in(&self, context: Option<MethodContext>) -> Self {
         let described = self.described.as_ref().map(|shared| {
             let mut callee = Rc::clone(shared);
             match &callee.target {
@@ -400,7 +427,7 @@ impl ClosureState {
             binding: self.binding,
             described,
             captures: self.captures.clone(),
-            context: self.context.clone(),
+            context,
             statics,
         }
     }
