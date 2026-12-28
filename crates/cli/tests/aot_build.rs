@@ -252,7 +252,7 @@ entries = ["public/index.php"]
 
     // Build using `[build]` from phera.toml.
     let build = Command::new(phera_bin())
-        .args(["build", "--verify"])
+        .args(["build", "--phb", "--verify"])
         .arg(root)
         .output()
         .expect("build from phera.toml");
@@ -413,6 +413,7 @@ fn composer_psr4_and_autoload_files_discovery_and_audit_only() {
         "--audit-only must not write an image"
     );
     assert!(!root.join("var/phera/native").exists());
+    assert!(!root.join("var/phera/app").exists());
     let report = String::from_utf8_lossy(&audit.stdout);
     assert!(
         report.contains("files") || report.contains("Files"),
@@ -1027,9 +1028,16 @@ fn build_uses_default_image_path_without_a_rust_toolchain() {
     write_file(&root.join("index.php"), "<?php echo 42;");
     let image = root.join("var/phera/app.phb");
 
-    for args in [
-        &["--verify", "index.php"][..],
-        &["--bytecode", "--target", "cli", "--verify", "index.php"],
+    for flag in [
+        Some("--phb"),
+        Some("--no-native"),
+        Some("--bytecode"),
+        #[cfg(not(all(
+            target_os = "linux",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        None,
     ] {
         let output = Command::new(phera_bin())
             .current_dir(root)
@@ -1038,7 +1046,8 @@ fn build_uses_default_image_path_without_a_rust_toolchain() {
             .env("RUSTC", root.join("missing-rustc"))
             .env("PHERA_WORKSPACE_ROOT", root.join("missing-workspace"))
             .arg("build")
-            .args(args)
+            .args(flag)
+            .args(["--verify", "index.php"])
             .output()
             .expect("run build");
         assert!(
@@ -1141,7 +1150,7 @@ fn bytecode_entries_match_source_and_php() {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{output:?}");
     };
-    build(&image, &[]);
+    build(&image, &["--phb"]);
     let app = tmp.path().join("suite");
     let native = cfg!(all(
         target_os = "linux",
@@ -1149,7 +1158,7 @@ fn bytecode_entries_match_source_and_php() {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ));
     if native {
-        build(&app, &["--cranelift"]);
+        build(&app, &[]);
     }
     let bundle = phera_runtime::image::open_image(&image).unwrap();
     let php = phera_extension_api::testing::oracle::find_php().expect("PHP 8.5 required");

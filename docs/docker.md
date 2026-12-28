@@ -174,19 +174,33 @@ sets `APP_RUNTIME` to its own runtime and boots the kernel once per worker.
 
 ### Ahead-of-time images
 
-`phera build` compiles a project into a `.phb` bytecode image that
-`phera serve --image` runs without reading PHP sources at start. Add it to the
-build stage:
+On Linux x86-64 and AArch64, `phera build` produces a native executable by
+default. Build for the same architecture as the final stage. Keep the same
+project root and copy the application files, including public assets and any
+files read at run time.
 
 ```dockerfile
-RUN phera build --no-dev -o var/phera/app.phb
-# ...
-CMD ["serve", "--image", "var/phera/app.phb", "public"]
+# In the SDK stage, after copying the application and installing dependencies
+RUN phera build --no-dev --verify
+
+FROM ghcr.io/gijsrommers/phera:0.2
+COPY --from=build --chown=phera:phera /app /app
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/var/phera/app"]
+CMD ["serve", "public"]
 ```
 
-A later `phera build` will produce one native executable. The final stage can
-then copy only that file onto a minimal base image; this page will show that
-pattern when it ships.
+The build needs `/proc/self/maps` and `/proc/self/exe`. The package needs
+`/proc/self/exe` and executable memory mappings at run time. To use the
+standard Phera entry point and a bytecode image instead, explicitly select
+`--phb` (`--no-native` and `--bytecode` are aliases).
+
+```dockerfile
+RUN phera build --phb --no-dev --verify
+
+FROM ghcr.io/gijsrommers/phera:0.2
+COPY --from=build --chown=phera:phera /app /app
+CMD ["serve", "--image", "var/phera/app.phb", "public"]
+```
 
 ## Building the images yourself
 

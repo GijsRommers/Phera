@@ -1,4 +1,4 @@
-//! Closed-world discovery, whole-program audit, and bytecode image builds.
+//! Closed-world discovery, whole-program audit, and native or PHB builds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,12 +20,16 @@ pub(crate) const HELP: &str = "\
 Usage:
   phera build [OPTIONS] [PATH]            compile a project into a .phb image or native executable
 
+Defaults:
+  Linux x86-64 and AArch64                native executable at var/phera/app
+  Other platforms                         bytecode image at var/phera/app.phb
+
 Options:
-  -o, --output FILE                       output path relative to the project root (default: var/phera/app.phb)
-  --cranelift                             write a native package (Linux x86-64 or AArch64, default: var/phera/app)
+  -o, --output FILE                       output path relative to the project root
+  --phb, --no-native, --bytecode          write only a .phb bytecode image
+  --cranelift                             explicitly request a native executable
   --explain                               explain native regions and VM fallback (implies --cranelift)
   --aot-order FILE                        order regions by --record-hot counts (implies --cranelift)
-  --bytecode                              explicitly select the default bytecode output
   --mode hybrid|strict                    build mode (default: hybrid)
   --entry PATH                            entrypoint PHP script (repeatable)
   --include GLOB                          extra PHP files/globs to include (repeatable)
@@ -95,14 +99,14 @@ impl BuildOptions {
             aot_order: None,
         };
         let mut path_given = false;
-        let mut bytecode = false;
+        let mut bytecode = None;
         while let Some(arg) = arguments.next() {
             match arg.as_str() {
                 "-o" | "--output" => {
                     let value = arguments.next().ok_or("--output needs a file path.")?;
                     options.output = Some(PathBuf::from(value));
                 }
-                "--bytecode" => bytecode = true,
+                "--phb" | "--no-native" | "--bytecode" => bytecode = Some(arg),
                 "--cranelift" => options.cranelift = true,
                 "--explain" => options.explain = true,
                 "--aot-order" => {
@@ -130,7 +134,7 @@ impl BuildOptions {
                 | "--pgo-use"
                 | "--pgo-generate" => {
                     return Err(format!(
-                        "{arg} was removed with the Rust code generator. Use `phera build` to write a .phb image."
+                        "{arg} was removed with the Rust code generator. Use `phera build --phb` to write a .phb image."
                     ));
                 }
                 "--mode" => {
@@ -212,8 +216,18 @@ impl BuildOptions {
             }
         }
         options.cranelift |= options.explain || options.aot_order.is_some();
-        if options.cranelift && bytecode {
-            return Err("--cranelift cannot be combined with --bytecode.".into());
+        if let Some(flag) = bytecode {
+            if options.cranelift {
+                return Err(format!(
+                    "{flag} cannot be combined with --cranelift, --explain or --aot-order."
+                ));
+            }
+        } else {
+            options.cranelift |= cfg!(all(
+                target_os = "linux",
+                target_pointer_width = "64",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ));
         }
         Ok(options)
     }
@@ -472,6 +486,8 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 |h, i| counts.get(&(h, i)).copied().unwrap_or_default(),
                 options.explain,
             )?;
+            phera_aot::package::stamp(out.as_file())
+                .map_err(|e| format!("cannot mark native package: {e}"))?;
             out.as_file()
                 .set_permissions(fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
@@ -480,8 +496,10 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
             if options.audit.is_none() {
                 println!("{}", output_path.display());
             }
+            let total = stats.compiled + stats.fallback;
+            let coverage = 100.0 * stats.compiled as f64 / total.max(1) as f64;
             eprintln!(
-                "Cranelift: {} functions compiled, {} left to VM, {} regions ({} bytes), {} direct calls ({} methods), {} guarded property reads ({} fixed slots) in {} ms",
+                "Cranelift: {} functions compiled, {} left to VM ({coverage:.1}% compiled), {} regions ({} bytes), {} direct calls ({} methods), {} guarded property reads ({} fixed slots) in {} ms",
                 stats.compiled,
                 stats.fallback,
                 stats.regions,
