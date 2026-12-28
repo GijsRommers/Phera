@@ -299,6 +299,36 @@ impl OrderedMap {
         Self { entries, index }
     }
 
+    /// Whether the live entry at `position` has this key. Arrays that are
+    /// merged often have the same keys in the same order, so the place after
+    /// the last key found is worth a look before the index.
+    #[inline(always)]
+    pub fn is_at(&self, position: usize, key: &ArrayKey) -> bool {
+        self.entries
+            .get(position)
+            .is_some_and(|entry| entry.value.is_some() && entry.key == *key)
+    }
+
+    /// Whether other maps have the index of this one.
+    #[inline]
+    pub fn shares_index(&self) -> bool {
+        self.index
+            .as_ref()
+            .is_some_and(|index| Rc::strong_count(index) != 1)
+    }
+
+    /// Gives this map an index of its own with room for `capacity` keys.
+    pub fn own_index(&mut self, capacity: usize) {
+        match &mut self.index {
+            Some(shared) if shared.positions.capacity() >= capacity => {
+                Rc::make_mut(shared);
+            }
+            // In the order of the entries: walking the old table instead
+            // takes fewer instructions but more cycles.
+            _ => self.index = Index::build_with_capacity(&self.entries, capacity),
+        }
+    }
+
     /// Position of the live entry with this key.
     #[inline]
     pub fn find(&self, key: &ArrayKey) -> Option<usize> {

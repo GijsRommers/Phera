@@ -12,7 +12,7 @@
 
 use super::key::numeric_string_key;
 use super::lookup::list_position;
-use super::storage::{Entry, SCAN_LIMIT, Storage, list_index, list_key};
+use super::storage::{Entry, OrderedMap, SCAN_LIMIT, Storage, list_index, list_key};
 use super::{ArrayKey, KeyRef, PhpArray, push_list_tracked};
 use crate::error::OpError;
 use crate::intern::InternedStr;
@@ -163,8 +163,22 @@ impl PhpArray {
                     }
                     return;
                 }
+                if self.merge_into_few(source, map) {
+                    return;
+                }
+                // Where the next key is while both have the same order.
+                let mut near = Some(0);
                 for entry in &map.entries {
                     if let Some(value) = &entry.value {
+                        if let Some(position) = near
+                            && let Storage::Map(own) = &self.storage
+                        {
+                            if own.is_at(position, &entry.key) {
+                                near = Some(position + 1);
+                                continue;
+                            }
+                            near = None;
+                        }
                         let value = match value {
                             Value::Reference(_) => &source.copy_element(value),
                             _ => value,
@@ -174,6 +188,73 @@ impl PhpArray {
                 }
             }
         }
+    }
+
+    /// [`PhpArray::merge_missing`] of `map`, the indexed storage of `source`,
+    /// into a map small enough to have no index:
+    ///
+    /// ```php
+    /// $options = ['id' => 7] + $defaults;
+    /// ```
+    ///
+    /// Only the few keys here can be in both, so those are looked up in
+    /// `map`, and no key of `map` is. `false` has done nothing.
+    fn merge_into_few(&mut self, source: &Self, map: &OrderedMap) -> bool {
+        let Storage::Map(own) = &mut self.storage else {
+            return false;
+        };
+        let few = own.entries.len();
+        if self.dead != 0 || self.pos != 0 || own.index.is_some() || map.index.is_none() {
+            return false;
+        }
+        debug_assert!(few <= SCAN_LIMIT);
+        let mut common = [usize::MAX; SCAN_LIMIT];
+        // Whether the entries here are the first ones of `map`, in order.
+        let mut leads = source.dead == 0;
+        for (position, entry) in own.entries.iter().enumerate() {
+            let found = match map.is_at(position, &entry.key) {
+                true => Some(position),
+                false => map.find(&entry.key),
+            };
+            leads &= found == Some(position);
+            common[position] = found.unwrap_or(usize::MAX);
+        }
+        let common = &mut common[..few];
+        common.sort_unstable();
+
+        let address = own.entries.as_ptr() as usize;
+        let old_bytes = Self::map_bytes(own.entries.capacity(), 0);
+        let both = common.iter().filter(|&&at| at != usize::MAX).count();
+        own.entries.reserve(source.len() - both);
+        let mut largest = None;
+        let mut from = 0;
+        for &until in common.iter().chain([&usize::MAX]) {
+            let until = until.min(map.entries.len());
+            for entry in map.entries.get(from..until).unwrap_or_default() {
+                let Some(value) = &entry.value else { continue };
+                if let ArrayKey::Int(key) = entry.key {
+                    largest = largest.max(Some(key));
+                }
+                own.entries.push(Entry {
+                    key: entry.key.clone(),
+                    value: Some(source.copy_element(value)),
+                });
+            }
+            from = until + 1;
+        }
+        let entries = std::mem::take(&mut own.entries);
+        *own = match leads {
+            true => OrderedMap {
+                entries,
+                index: map.index.clone(),
+            },
+            false => OrderedMap::new(entries),
+        };
+        self.sync_memory(old_bytes, address);
+        if let Some(key) = largest {
+            self.note_int_key(key);
+        }
+        true
     }
 
     /// Appends `(key, value)` only when no live entry with `key` exists,

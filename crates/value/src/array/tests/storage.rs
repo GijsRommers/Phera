@@ -297,3 +297,93 @@ fn fresh_arrays_distinguish_no_integer_key_from_next_key_zero() {
     drop((list, reordered));
     assert_eq!(active_used(), 0);
 }
+
+/// Merges with an indexed array take several paths: a shared index, an index
+/// of their own, a few keys against many. Each gives what inserting one key
+/// after another gives, and leaves the operands as they were.
+#[test]
+fn merges_with_indexed_arrays_equal_inserting_key_by_key() {
+    use crate::memory::{ActiveGuard, BudgetSnapshot, active_used};
+    use std::{cell::Cell, rc::Rc};
+
+    fn build(keys: &[i64], text: bool, base: i64, hole: Option<usize>) -> PhpArray {
+        let mut array = PhpArray::new();
+        // A string key first: always a map.
+        for (at, &key) in keys.iter().enumerate() {
+            let key = match text || at == 0 {
+                true => ks(&format!("k{key}")),
+                false => k(key * 3 - 9),
+            };
+            array.insert(key, vi(base + at as i64));
+        }
+        let hole = hole.and_then(|hole| array.keys().nth(hole));
+        if let Some(key) = hole {
+            array.remove(&key);
+        }
+        array
+    }
+    let entries = |array: &PhpArray| {
+        let pairs = array.iter().map(|(key, value)| (key, value.clone()));
+        pairs.collect::<Vec<_>>()
+    };
+    let orders: [Vec<i64>; 9] = [
+        vec![],
+        vec![0],
+        vec![0, 1, 2],
+        vec![2, 0, 1],
+        vec![40, 3, 41],
+        (0..8).collect(),
+        (0..12).collect(),
+        (0..12).rev().collect(),
+        (6..40).collect(),
+    ];
+    let _guard = ActiveGuard::enter(Rc::new(Cell::new(BudgetSnapshot::new(1 << 24))));
+    for (a, b) in orders
+        .iter()
+        .flat_map(|a| orders.iter().map(move |b| (a, b)))
+    {
+        for case in 0..16 {
+            let hole = |on: bool| on.then_some(1);
+            let left = Shared::new(build(a, case & 1 == 0, 100, hole(case & 2 != 0)));
+            let right = Shared::new(build(b, case & 4 == 0, 500, hole(case & 8 != 0)));
+            let before = (entries(&left), entries(&right));
+
+            let mut expected = PhpArray::clone(&left);
+            for (key, value) in right.iter() {
+                if !expected.contains_key(&key) {
+                    expected.insert(key, value.clone());
+                }
+            }
+            let mut union = PhpArray::union(&left, &right);
+            assert_eq!(entries(&union), entries(&expected), "{a:?} + {b:?}, {case}");
+            assert_eq!(union.next_free_index(), expected.next_free_index());
+
+            let mut in_order = PhpArray::new();
+            for (key, value) in left.iter().chain(right.iter()) {
+                match key {
+                    crate::ArrayKey::Int(_) => drop(in_order.push(value.clone())),
+                    key => drop(in_order.insert(key, value.clone())),
+                }
+            }
+            let mut merged = PhpArray::merged([&left, &right].into_iter());
+            assert_eq!(entries(&merged), entries(&in_order), "{a:?}, {b:?}, {case}");
+
+            // Every key is found, and a write does not reach an operand.
+            for result in [&mut union, &mut merged] {
+                let result = PhpArray::separate(result);
+                for key in result.keys().collect::<Vec<_>>() {
+                    assert!(result.contains_key(&key));
+                    assert!(result.insert(key, vi(-1)).is_some());
+                }
+                result.insert(ks("new"), vi(-2));
+                assert_eq!(result.get(&ks("new")), Some(&vi(-2)));
+            }
+            assert!(!left.contains_key(&ks("new")) && !right.contains_key(&ks("new")));
+            assert_eq!((entries(&left), entries(&right)), before);
+            for (key, _) in &before.0 {
+                assert!(left.contains_key(key));
+            }
+        }
+    }
+    assert_eq!(active_used(), 0);
+}
