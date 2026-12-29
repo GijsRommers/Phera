@@ -1,7 +1,7 @@
 //! Reading by key: `$a[5]`, `$a['name']`, `isset($a['name'])`.
 
 use super::key::numeric_string_key;
-use super::storage::{Storage, list_index};
+use super::storage::{Entry, Storage, list_index};
 use super::{ArrayKey, PhpArray};
 use crate::intern::InternedStr;
 use crate::string::PhpString;
@@ -14,6 +14,15 @@ pub(super) fn list_position(start: i32, key: &ArrayKey) -> Option<usize> {
         ArrayKey::Int(index) => list_index(start, *index),
         ArrayKey::Interned(_) | ArrayKey::String(_) => None,
     }
+}
+
+/// The value whose key has the text of `key` in a string of its own.
+#[inline(never)]
+fn find_interned_text<'a>(entries: &'a [Entry], key: &'static InternedStr) -> Option<&'a Value> {
+    entries
+        .iter()
+        .filter(|entry| matches!(&entry.key, ArrayKey::String(text) if text.eq_interned(key)))
+        .find_map(|entry| entry.value.as_ref())
 }
 
 impl PhpArray {
@@ -71,16 +80,45 @@ impl PhpArray {
         }
     }
 
-    /// Borrowed lookup by an interned string: uses the pre-computed numeric
-    /// classification and hash with zero allocation and pointer-equality hits.
+    /// Borrowed lookup by an interned string. A constant key of a small
+    /// array is nearly always there under the same address or missing, and
+    /// one walk over the entries tells.
+    ///
+    /// A key that names an integer is looked up as one, before any address
+    /// is compared: a few arrays do hold such a string as it is, and PHP
+    /// does not find it there.
+    ///
+    /// ```php
+    /// ${'42'} = 'raw';
+    /// $a = compact('42');
+    /// isset($a['42']);    // false
+    /// ```
     #[inline]
     pub fn get_interned(&self, key: &'static InternedStr) -> Option<&Value> {
         if let Some(int_key) = key.numeric_key() {
             return self.get_int(int_key);
         }
-        match &self.storage {
-            Storage::List(_) => None,
-            Storage::Map(map) => map.entries[map.find_interned(key)?].value.as_ref(),
+        let Storage::Map(map) = &self.storage else {
+            return None;
+        };
+        if map.index.is_some() {
+            return map.entries[map.find_interned(key)?].value.as_ref();
+        }
+        let mut other_strings = false;
+        for entry in &map.entries {
+            match &entry.key {
+                ArrayKey::Interned(stored) if std::ptr::eq(*stored, key) => {
+                    if let Some(value) = &entry.value {
+                        return Some(value);
+                    }
+                }
+                ArrayKey::String(_) => other_strings = true,
+                _ => {}
+            }
+        }
+        match other_strings {
+            true => find_interned_text(&map.entries, key),
+            false => None,
         }
     }
 
