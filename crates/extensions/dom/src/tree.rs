@@ -181,7 +181,7 @@ impl Node {
 pub struct Arena {
     nodes: Vec<Node>,
     revision: u64,
-    /// The part of `revision` that attributes have nothing to do with.
+    /// Advances with every change a live list of elements can see.
     content_revision: u64,
     xpath_namespaces: Option<Box<namespaces::XPathNamespaces>>,
 }
@@ -218,8 +218,9 @@ impl Arena {
         self.revision
     }
 
-    /// Changes with the elements and other nodes below the document, but not
-    /// with an attribute or its text.
+    /// Changes with the nodes below the document and with the namespace of an
+    /// element, but not with an attribute or its text. The prefix of an element
+    /// does not count: no live list selects by it.
     pub(crate) fn content_revision(&self) -> u64 {
         self.content_revision
     }
@@ -231,6 +232,17 @@ impl Arena {
     fn mark_children_changed(&mut self, parent: NodeId) {
         self.mark_changed();
         if self[parent].kind != Kind::Attribute {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
+    }
+
+    /// Leaves a node of a live document without prefix and namespace.
+    pub(crate) fn clear_namespace(&mut self, id: NodeId) {
+        let node = &mut self[id];
+        node.name.prefix = None;
+        node.name.namespace = None;
+        if node.kind == Kind::Element {
+            self.mark_changed();
             self.content_revision = self.content_revision.wrapping_add(1);
         }
     }
