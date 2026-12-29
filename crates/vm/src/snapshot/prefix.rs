@@ -160,8 +160,10 @@ impl Vm {
     /// Resume has no synthetic return value and uses the unadvanced IP.
     fn capture_prefix(&mut self, probe: &mut Probe) -> Option<Snapshot> {
         // For a few short includes, validating paths and copying the
-        // live frames can cost more than simply running the script.
-        if (self.code.units_len() < 8 && probe.steps < 128)
+        // live frames can cost more than simply running the script. Charge
+        // the same minimum for each native lookup the fork must repeat.
+        if (self.code.units_len() < 8
+            && probe.steps < 128 * probe.dependencies.realpath_calls().max(1))
             || !self.closure_captures.is_empty()
             || !self.native_callback_sites.is_empty()
             || self.pending_dimension.is_some()

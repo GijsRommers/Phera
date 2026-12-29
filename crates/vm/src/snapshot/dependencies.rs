@@ -193,6 +193,14 @@ impl Dependencies {
         self.files.len() >= MAX_CHECKS
     }
 
+    /// These queries still run in the fork to preserve PHP cache effects.
+    pub(super) fn realpath_calls(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|check| matches!(check.result, ResultGuard::Realpath(_)))
+            .count()
+    }
+
     // Only the first ordinary file can win. Refuse ambiguous candidates
     // (permissions, wrappers, non-files) and retain all preceding misses.
     pub(super) fn relative_source(&mut self, vm: &Vm, name: &str, index: usize) -> Option<PathBuf> {

@@ -547,3 +547,26 @@ async fn aliases_from_a_loader_share_static_storage_only_within_the_request() {
         assert!(includes_marker(&worker, root));
     }
 }
+
+#[tokio::test]
+async fn small_prefixes_must_pay_for_repeated_realpath_lookups() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let script = root.join("index.php");
+    let reads = "$p = realpath(__FILE__);".repeat(12);
+    for (count, captured) in [(50, false), (500, true)] {
+        let constants = (0..count)
+            .map(|i| format!("define('PART_{i}',{i});"))
+            .collect::<String>();
+        std::fs::write(
+            &script,
+            format!("<?php {reads} {constants} echo basename($p),':',$_GET['q'];"),
+        )
+        .unwrap();
+        let worker = Runtime::new().web_worker(0);
+        for n in 1..=2 {
+            assert_eq!(answer(&worker, root, n).await, format!("index.php:{n}"));
+            assert_eq!(worker.fork_snapshot(&script).is_some(), captured);
+        }
+    }
+}
