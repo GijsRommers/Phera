@@ -289,6 +289,7 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
     let mut cache = Cache::for_worker().unwrap();
     let mut run = |slots: &[Option<Value>]| {
         cache.run(
+            Dispatch::default(),
             Request {
                 snapshot: None,
                 code: &code,
@@ -459,6 +460,7 @@ fn short_bodies_and_stable_property_offsets() {
     let mut cache = Cache::for_worker().unwrap();
     let mut read = |slot, n| {
         cache.run(
+            Dispatch::default(),
             Request {
                 snapshot: None,
                 code: &code,
@@ -824,6 +826,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     let mut cache = Cache::for_worker().unwrap();
     let mut probe = |array: &PhpArray, tier_two| {
         cache.run(
+            Dispatch::default(),
             Request {
                 snapshot: Some(Snapshot {
                     array,
@@ -1225,27 +1228,6 @@ fn instanceof_branches_recheck_the_live_answer_and_keep_the_operand_invariant() 
     let mut invalid = code.to_vec();
     invalid[1] = I::LoadNull { dst: Reg(0) };
     assert!(Plan::new(&invalid.into(), 0).is_none());
-}
-
-#[test]
-fn alternating_calls_in_the_same_heat_bucket_can_both_tier_up() {
-    let mut cache = Cache::for_worker().unwrap();
-    let first = cache.heat_index(1);
-    let second = (2..1000)
-        .find(|&key| cache.heat_index(key) == first)
-        .unwrap();
-    for _ in 0..16 {
-        for key in [1, second] {
-            let idx = cache.heat_index(key);
-            let heat = &mut cache.heat[idx];
-            if heat.0 != key {
-                *heat = (key, 0);
-            }
-            heat.1 += 1;
-        }
-    }
-    assert_eq!(cache.heat[first], (1, 16));
-    assert_eq!(cache.heat[cache.heat_index(second)], (second, 16));
 }
 
 #[test]

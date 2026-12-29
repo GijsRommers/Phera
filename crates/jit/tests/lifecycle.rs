@@ -35,13 +35,13 @@ fn memory() -> (usize, usize) {
 }
 
 #[test]
-fn eviction_exit_and_worker_teardown() {
+fn worker_cache_survives_more_than_64_bodies_and_releases_all_mappings() {
     assert_eq!(live_code(), (0, 0));
     #[cfg(target_os = "linux")]
     let before = memory();
     for round in 0..12 {
         std::thread::spawn(move || {
-            // Keep all bytecodes distinct even after executable eviction.
+            // Exceed the old capacity on each independent worker.
             let codes: Vec<Code> = (0..128)
                 .map(|i| {
                     vec![
@@ -90,12 +90,15 @@ fn eviction_exit_and_worker_teardown() {
                 result.commit(|r, v| slots[r] = v);
                 assert!(matches!(slots[0],Some(Value::Int(n)) if n==round+steps*(i as i64+1)));
                 let (modules, bytes) = live_code();
-                assert_eq!(modules, (i + 1).min(64));
-                assert!((1..=512 * 1024).contains(&bytes));
+                assert_eq!(modules, i + 1);
+                assert!((1..=16 * 1024 * 1024).contains(&bytes));
                 #[cfg(target_os = "linux")]
                 if i % 16 == 15 {
                     let (maps, rss) = memory();
-                    assert!(maps <= before.0 + 65, "{maps} executable mappings");
+                    assert!(
+                        maps <= before.0 + codes.len() + 1,
+                        "{maps} executable mappings"
+                    );
                     assert!(rss <= before.1 + 64 * 1024, "{rss} KiB");
                 }
             }

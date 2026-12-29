@@ -7,7 +7,6 @@
 ))]
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::time::Instant;
 
 use phera_bytecode::{
@@ -19,6 +18,9 @@ use phera_value::{Shared, Value};
 #[cfg(target_os = "linux")]
 pub mod aot;
 mod append;
+mod cache;
+use cache::Cache;
+pub use cache::Dispatch;
 mod counter;
 pub use counter::Counter;
 mod expression;
@@ -42,8 +44,8 @@ const REGS: usize = 32;
 const INPUTS: usize = 8;
 const MAX_OPS: usize = 64;
 const MAX_FUNCTION: usize = 1024;
-const MAX_BODIES: usize = 64;
-const MAX_BYTES: usize = 512 * 1024;
+const MAX_BODIES: usize = 4096;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 // Match the VM's threshold for paying the Tier 2 transition cost.
 const WORTH_ENTERING: usize = 64;
 
@@ -1269,6 +1271,7 @@ impl Exit {
 }
 
 struct Body {
+    site: usize,
     code: Code,
     start: usize,
     layout: Layout,
@@ -1276,46 +1279,10 @@ struct Body {
     slots: [u16; INPUTS],
 }
 
-struct Cache {
-    bodies: VecDeque<Body>,
-    bytes: usize,
-    // Counts may collide. Actual dispatch always checks the pinned Code
-    // allocation and exact entry offset, even when a request reuses an ID.
-    heat: Box<[(usize, u8); 256]>,
-    trace: bool,
-}
-
 impl Cache {
-    /// Two frequently alternating sites must not keep resetting each
-    /// other's counters. Probe adjacent entries only on a collision. When
-    /// all four are occupied, replace the original bucket as before.
-    #[inline]
-    fn heat_index(&self, key: usize) -> usize {
-        let start = key.wrapping_mul(0x9e3779b97f4a7c15) >> 56;
-        for delta in 0..4 {
-            let at = (start + delta) & (self.heat.len() - 1);
-            let owner = self.heat[at].0;
-            if owner == key || owner == 0 {
-                return at;
-            }
-        }
-        start
-    }
-
-    fn insert(&mut self, body: Body) -> Option<&Body> {
-        if body.native.bytes() > MAX_BYTES {
-            return None;
-        }
-        while self.bodies.len() >= MAX_BODIES || self.bytes + body.native.bytes() > MAX_BYTES {
-            self.bytes -= self.bodies.pop_front()?.native.bytes();
-        }
-        self.bytes += body.native.bytes();
-        self.bodies.push_back(body);
-        self.bodies.back()
-    }
-
     fn run(
         &mut self,
+        dispatch: Dispatch,
         request: Request<'_>,
         property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
         method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
@@ -1341,49 +1308,32 @@ impl Cache {
         {
             return None;
         }
-        let key = (code.as_ptr() as usize).rotate_right(4) ^ ip.wrapping_mul(0x9e3779b1);
-        let index = self.heat_index(key);
-        let heat = &mut self.heat[index];
-        if heat.0 != key {
-            *heat = (key, 0)
-        }
+        let index = self.index(dispatch, code, ip)?;
         let trace = self.trace;
-        let threshold = if ip == 0 { 16 } else { 2 };
-        // Rejected sites skip both the code search and planning. Retry
-        // after a bounded interval: an allocation can be reused by eval,
-        // or a new request can have different property sites and values.
-        if heat.1 > threshold {
-            heat.1 -= 1;
-            return None;
-        }
-        if heat.1 < threshold {
-            heat.1 += 1;
-            if heat.1 < threshold {
-                return None;
-            }
-        }
-        let (body, mut window) = if let Some(b) = self
-            .bodies
-            .iter()
-            .find(|b| b.start == ip && b.code.as_ptr() == code.as_ptr())
-        {
+        let cached = self.resident(index);
+        let (body, mut window) = if cached {
+            let b = self.get(index, code, ip)?;
             if b.layout
                 .calls
                 .iter()
                 .any(|&(id, leaf)| resolve(id) != Some(leaf))
             {
+                self.miss(index);
                 return None;
             }
-            let window = b.layout.load_guarded(
+            let Some(window) = b.layout.load_guarded(
                 slots,
                 constants,
                 |i, op| property(b.layout.inputs[i].0, op, Some(b.slots[i])).map(|(_, v)| v),
                 &method,
                 &project,
-            )?;
+            ) else {
+                self.miss(index);
+                return None;
+            };
             (b, window)
         } else {
-            heat.1 = u8::MAX;
+            self.defer(index, false);
             let Some(plan) =
                 Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
                     .ok()
@@ -1394,7 +1344,7 @@ impl Cache {
                 }
                 return None;
             };
-            heat.1 = threshold + 8;
+            self.defer(index, true);
             let mut offsets = [u16::MAX; INPUTS];
             let window = plan.layout.load_guarded(
                 slots,
@@ -1407,7 +1357,7 @@ impl Cache {
                 &method,
                 &project,
             )?;
-            heat.1 = u8::MAX;
+            self.defer(index, false);
             let timer = trace.then(Instant::now);
             let Some(native) = native::Native::compile(&plan, &window) else {
                 if trace {
@@ -1422,8 +1372,8 @@ impl Cache {
                     t.elapsed().as_micros()
                 )
             }
-            heat.1 = threshold;
             let b = self.insert(Body {
+                site: index,
                 code: code.clone(),
                 start: ip,
                 layout: plan.layout,
@@ -1453,7 +1403,11 @@ impl Cache {
         // after short slices. Only defer future attempts. This exit still
         // owns all writes up to the exact resume IP, even on a guard miss.
         if ip != 0 && body.layout.iteration.is_none() && work < WORTH_ENTERING && work < budget {
-            self.heat[index].1 = u8::MAX;
+            self.defer(index, false);
+        } else if next == ip && work == 0 && !effect {
+            self.miss(index);
+        } else if cached {
+            self.hit(index);
         }
         Some(Exit {
             counter,
@@ -1480,20 +1434,6 @@ pub struct Request<'a> {
     pub resolve: &'a dyn Fn(FunctionId) -> Option<Leaf>,
 }
 
-impl Cache {
-    fn for_worker() -> Option<Self> {
-        if !runtime_enabled() {
-            return None;
-        }
-        Some(Self {
-            trace: std::env::var_os("PHERA_JIT_TRACE").is_some(),
-            bodies: VecDeque::new(),
-            bytes: 0,
-            heat: Box::new([(0, 0); 256]),
-        })
-    }
-}
-
 thread_local! {
     // Candidate scans must not allocate the code cache on a cold worker.
     static ENABLED: bool = std::env::var_os("PHERA_JIT").as_deref() != Some("0".as_ref());
@@ -1502,6 +1442,7 @@ thread_local! {
 
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
     run_guarded(
+        Dispatch::default(),
         request,
         false,
         |_, op, _| property(op).map(|v| (0, v)),
@@ -1515,6 +1456,7 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
 /// The extra guards belong to the VM that owns class and scope information.
 /// Slot numbers and method shapes are always checked against the live VM.
 pub fn run_guarded(
+    dispatch: Dispatch,
     request: Request<'_>,
     packaged_only: bool,
     property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
@@ -1537,6 +1479,7 @@ pub fn run_guarded(
     CACHE
         .try_with(|cache| {
             cache.try_borrow_mut().ok()?.as_mut()?.run(
+                dispatch,
                 request,
                 property,
                 |site| method(site, None),
