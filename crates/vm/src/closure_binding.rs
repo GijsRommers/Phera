@@ -99,12 +99,11 @@ pub(crate) fn bound_state(
     if let Some(message) = invalid_closure_binding(tables, original, receiver.as_deref(), &scope) {
         return Err(message);
     }
-    let mut state = original.duplicate();
     let receiver_class = receiver
         .as_ref()
         .and_then(|object| classes.for_object(object));
     let effective_scope = scope.or_else(|| receiver.as_ref().and_then(|_| classes.get("Closure")));
-    state.context = effective_scope.map(|scope| {
+    let context = effective_scope.map(|scope| {
         let called = receiver_class.unwrap_or_else(|| scope.clone());
         states.note_called(&called, &scope);
         MethodContext {
@@ -114,6 +113,7 @@ pub(crate) fn bound_state(
             invocation: Invocation::Method,
         }
     });
+    let mut state = original.duplicate_in(context);
     if let Some(callee) = &mut state.described {
         if let CallTarget::Method { method, context } = &callee.target {
             let context = state.context.as_ref().unwrap_or(context).clone();
