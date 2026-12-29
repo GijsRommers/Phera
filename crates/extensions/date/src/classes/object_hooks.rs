@@ -96,17 +96,21 @@ fn compare_instants(
     right: &Object,
     _: &mut dyn Diagnostics,
 ) -> Result<NativeComparison, OpError> {
-    if !is_date(right) {
+    // Only a date holds an instant, so the class matters without one.
+    let instant = super::borrow::<Instant>(right);
+    if instant.is_none() && !is_date(right) {
         return Ok(NativeComparison::Default);
     }
-    let incomplete = |_| {
+    let incomplete = || {
         OpError::new(
             ErrorKind::Native("DateObjectError"),
             "Trying to compare an incomplete DateTime or DateTimeImmutable object",
         )
     };
-    let left = Instant::borrow(left).map_err(incomplete)?;
-    let right = Instant::borrow(right).map_err(incomplete)?;
+    let left = super::borrow::<Instant>(left).ok_or_else(incomplete)?;
+    let Some(right) = instant else {
+        return Err(incomplete());
+    };
     Ok(NativeComparison::Ordered(
         (left.timestamp, left.micros).cmp(&(right.timestamp, right.micros)),
     ))

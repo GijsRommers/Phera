@@ -74,14 +74,15 @@ pub fn difference<'a>(
         let elapsed = second.timestamp.wrapping_sub(first.timestamp);
         let local = elapsed.wrapping_add(offset_change);
         let daylight = (first.offset.daylight, second.offset.daylight);
-        let transition = transition_list::latest(zone, second.timestamp);
         let first_plus_day = first.timestamp.wrapping_add(86_400);
         if (daylight == (true, false) && local < 86_400)
-            || (daylight == (false, true)
-                && !(first_plus_day > transition
+            || (daylight == (false, true) && {
+                let transition = transition_list::latest(zone, second.timestamp);
+                !(first_plus_day > transition
                     && first_plus_day <= transition.wrapping_add(offset_change))
-                && second.timestamp >= transition
-                && local % 86_400 > second.timestamp.wrapping_sub(transition))
+                    && second.timestamp >= transition
+                    && local % 86_400 > second.timestamp.wrapping_sub(transition)
+            })
         {
             result.fields[3] -= offset_change / 3600;
             result.fields[4] -= offset_change % 3600 / 60;
@@ -89,12 +90,16 @@ pub fn difference<'a>(
             let probe = second
                 .timestamp
                 .wrapping_sub(i64::from(second.offset.seconds));
-            let transition = transition_list::latest(zone, probe);
             let correction =
                 i64::from(first.offset.seconds) - i64::from(zone.offset(probe).seconds);
-            if second.timestamp >= transition.wrapping_sub(correction)
-                && second.timestamp < transition
-            {
+            // The transition is no later than the probe. Only a probe after
+            // the end and an offset that shrank leave room for the end just
+            // before it, so most differences need no transition.
+            if probe > second.timestamp && correction > 0 && {
+                let transition = transition_list::latest(zone, probe);
+                second.timestamp >= transition.wrapping_sub(correction)
+                    && second.timestamp < transition
+            } {
                 result.fields[2] -= 1;
                 result.fields[3] = 24;
             }

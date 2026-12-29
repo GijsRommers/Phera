@@ -165,9 +165,11 @@ const MUTABLE_METHODS: &[MethodEntry] = &[
         &[Param::new("object", ParamType::Class(IMMUTABLE))],
         mutable_object,
     )
+    .with_quiet(factory::quiet_from_immutable)
     .static_()
     .tentative_return("static"),
     MethodEntry::public("createFromInterface", &[DATE], mutable_object)
+        .with_quiet(factory::quiet_from_interface)
         .static_()
         .returning(MUTABLE),
     MethodEntry::public("createFromFormat", FROM_FORMAT, mutable_format)
@@ -234,9 +236,11 @@ const IMMUTABLE_METHODS: &[MethodEntry] = &[
     SET_TIMESTAMP.tentative_return(IMMUTABLE),
     SET_MICROS.returning("static"),
     MethodEntry::public("createFromMutable", &[MUTABLE_DATE], immutable_object)
+        .with_quiet(factory::quiet_from_mutable)
         .static_()
         .tentative_return("static"),
     MethodEntry::public("createFromInterface", &[DATE], immutable_object)
+        .with_quiet(factory::quiet_from_interface)
         .static_()
         .returning(IMMUTABLE),
 ];

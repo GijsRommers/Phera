@@ -1,11 +1,13 @@
 //! `DateTimeZone::listIdentifiers(DateTimeZone::PER_COUNTRY, 'BE')` lists Brussels.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
+
+use tz::timezone::TransitionRule;
 
 use phera_extension_api::{NativeError, NativeResult, PhpArray, Value, args};
 
 use super::assoc;
-use crate::zone::Offset;
+use crate::zone::{Offset, Zone};
 
 pub const GROUPS: [&str; 11] = [
     "Africa",
@@ -34,7 +36,8 @@ pub struct Location {
     indices: &'static [u8],
     types: &'static [u8],
     abbreviations: &'static [u8],
-    pub posix: &'static str,
+    posix: &'static str,
+    rule: OnceLock<Option<TransitionRule>>,
     comments: &'static str,
 }
 
@@ -66,6 +69,7 @@ fn location_record(line: &'static str) -> Location {
         types: &data[offsets..abbreviations],
         abbreviations: &data[abbreviations..abbreviations + characters],
         posix: fields.get(9).copied().unwrap_or_default(),
+        rule: OnceLock::new(),
         comments: fields.get(10).copied().unwrap_or_default(),
     }
 }
@@ -76,9 +80,50 @@ impl Location {
     }
 
     pub fn find(name: &str) -> Option<&'static Self> {
+        // The place in the catalog of each zone the database numbers.
+        static PLACES: LazyLock<Vec<Option<u16>>> = LazyLock::new(|| {
+            let mut places = Vec::new();
+            for (place, location) in CATALOG.iter().enumerate() {
+                if let Some(index) = Zone::index(location.name.as_bytes()) {
+                    if places.len() <= index {
+                        places.resize(index + 1, None);
+                    }
+                    places[index].get_or_insert(place as u16);
+                }
+            }
+            places
+        });
+        let location = match Zone::index(name.as_bytes()) {
+            Some(index) => &CATALOG[usize::from((*PLACES.get(index)?)?)],
+            None => return Self::scan(name),
+        };
+        Some(location)
+    }
+
+    /// For a name that only the catalog knows.
+    #[cold]
+    fn scan(name: &str) -> Option<&'static Self> {
         CATALOG
             .iter()
             .find(|entry| entry.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The rule for the years after the listed transitions, parsed once.
+    pub fn rule(&self) -> Option<&TransitionRule> {
+        self.rule
+            .get_or_init(|| super::transition_list::posix_rule(self.posix))
+            .as_ref()
+    }
+
+    /// The last listed transition, and the last one until `timestamp`.
+    pub fn around(&self, timestamp: i64) -> Option<(i64, Option<i64>)> {
+        let times = self.times.as_chunks::<8>().0;
+        let last = i64::from_be_bytes(*times.last()?);
+        let after = times.partition_point(|time| i64::from_be_bytes(*time) <= timestamp);
+        let before = after
+            .checked_sub(1)
+            .map(|index| i64::from_be_bytes(times[index]));
+        Some((last, before))
     }
 
     pub fn transitions(&self) -> impl DoubleEndedIterator<Item = (i64, usize)> + '_ {

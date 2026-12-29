@@ -11,7 +11,7 @@ use super::{
     zone_kind::ZoneKind,
 };
 use crate::{
-    calendar::{Civil, month_days},
+    complete,
     parse::{self, state::State, token::WeekdayBehavior},
     parse_format::{self, result::Parsed},
     zone,
@@ -181,7 +181,7 @@ pub(super) fn parse_input(
 /// Inputs that can be resolved without running the relative-date grammar.
 enum Complete {
     Timestamp(i64),
-    Calendar(Civil, i64),
+    Calendar(complete::Complete),
     Now,
 }
 
@@ -204,7 +204,7 @@ impl Complete {
                     .map(Self::Timestamp);
             }
         }
-        complete_datetime(format, input).map(|(civil, micros)| Self::Calendar(civil, micros))
+        complete_datetime(format, input).map(Self::Calendar)
     }
 
     fn resolve(
@@ -219,7 +219,10 @@ impl Complete {
         let zone = || timezone.unwrap_or_else(|| ZoneKind::Identifier(zone::current(context)));
         Ok(match self {
             Self::Timestamp(timestamp) => Instant::new(timestamp, 0, ZoneKind::Fixed(0)),
-            Self::Calendar(civil, micros) => Instant::from_complete(civil, micros, zone()),
+            Self::Calendar(date) => {
+                let zone = date.suffix.map_or_else(zone, complete::Suffix::zone);
+                Instant::from_complete(date.civil, date.micros, zone)
+            }
             Self::Now => {
                 let zone = zone();
                 let (timestamp, micros) = clock();
@@ -264,44 +267,19 @@ pub(super) fn parse_in_zone(
     Ok(Ok(resolve(parsed, base, explicit)))
 }
 
-/// Only accept canonical, in-range fields. Leave variable widths, overflow
-/// normalization and warning positions to the full grammar.
-fn complete_datetime(format: Option<&[u8]>, input: &[u8]) -> Option<(Civil, i64)> {
-    let (date, fraction) = input.split_at_checked(19)?;
-    if date[4] != b'-'
-        || date[7] != b'-'
-        || date[10] != b' '
-        || date[13] != b':'
-        || date[16] != b':'
-    {
-        return None;
-    }
-    let pair = |i: usize| {
-        let a = input[i].wrapping_sub(b'0');
-        let b = input[i + 1].wrapping_sub(b'0');
-        (a < 10 && b < 10).then(|| i64::from(a * 10 + b))
-    };
-    let micros = match (format, fraction) {
-        (None | Some(b"Y-m-d H:i:s"), []) => 0,
-        (None | Some(b"Y-m-d H:i:s.u"), [b'.', _, _, _, _, _, _]) => {
-            pair(20)? * 10_000 + pair(22)? * 100 + pair(24)?
+/// `createFromFormat()` reads what [`complete::parse`] does only when the
+/// format asks for just those fields.
+fn complete_datetime(format: Option<&[u8]>, input: &[u8]) -> Option<complete::Complete> {
+    match format {
+        None => {}
+        Some(b"Y-m-d H:i:s") if input.len() == 19 && input[10] == b' ' => {}
+        Some(b"Y-m-d H:i:s.u") if input.len() == 26 && input[10] == b' ' && input[19] == b'.' => {
+            // Six digits, and no shorter fraction with a zone behind it.
+            return complete::parse(input).filter(|date| date.suffix.is_none());
         }
-        _ => return None,
-    };
-    let date = Civil {
-        year: pair(0)? * 100 + pair(2)?,
-        month: pair(5)?,
-        day: pair(8)?,
-        hour: pair(11)?,
-        minute: pair(14)?,
-        second: pair(17)?,
-    };
-    ((1..=12).contains(&date.month)
-        && (1..=month_days(date.year, date.month)).contains(&date.day)
-        && date.hour < 24
-        && date.minute < 60
-        && date.second < 60)
-        .then_some((date, micros))
+        Some(_) => return None,
+    }
+    complete::parse(input)
 }
 
 fn clock() -> (i64, i64) {
@@ -377,6 +355,53 @@ fn php_g(value: f64) -> String {
     let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
     let decimal = if trimmed.contains('.') { "" } else { ".0" };
     format!("{trimmed}{decimal}e{exponent:+03}")
+}
+
+/// `createFromInterface()` and its older forms copy an initialized date.
+/// `target` is the class the parameter accepts.
+fn quiet_copy(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    class: &str,
+    args: &[Option<Value>],
+    target: &str,
+) -> Option<Value> {
+    let [Some(Value::Object(source))] = args else {
+        return None;
+    };
+    if !source.class.is_instance_of(target) {
+        return None;
+    }
+    let date = Instant::read(source).ok()?;
+    let object = env.allocate(class)?;
+    date.initialize(&object);
+    Some(Value::Object(object))
+}
+
+pub(super) fn quiet_from_interface(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    _: This<'_>,
+    class: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    quiet_copy(env, class, args, super::instant::INTERFACE)
+}
+
+pub(super) fn quiet_from_mutable(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    _: This<'_>,
+    class: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    quiet_copy(env, class, args, super::instant::MUTABLE)
+}
+
+pub(super) fn quiet_from_immutable(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    _: This<'_>,
+    class: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    quiet_copy(env, class, args, super::instant::IMMUTABLE)
 }
 
 pub fn from_object(context: &mut dyn Context, arguments: &[Value], class: &str) -> NativeResult {

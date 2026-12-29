@@ -16,11 +16,10 @@ pub fn list(zone: &Zone, begin: i64, end: i64) -> NativeResult {
         return Ok(Value::Bool(false));
     };
     let last = location.transitions().next_back().map(|entry| entry.0);
-    let rule = posix_rule(location);
-    let snapshot = match (last, rule.as_ref()) {
-        (Some(last), Some(TransitionRule::Alternate(_))) if begin >= last => {
-            posix::offset(rule.as_ref().expect("alternate rule"), begin)
-                .map_or_else(|| zone.offset(begin), Offset::from)
+    let rule = location.rule();
+    let snapshot = match (last, rule) {
+        (Some(last), Some(rule @ TransitionRule::Alternate(_))) if begin >= last => {
+            posix::offset(rule, begin).map_or_else(|| zone.offset(begin), Offset::from)
         }
         _ => location.offset(
             location
@@ -41,7 +40,7 @@ pub fn list(zone: &Zone, begin: i64, end: i64) -> NativeResult {
     }
     if let (Some(last), Some(TransitionRule::Alternate(rule))) = (last, rule) {
         for year in Civil::from_timestamp(begin.max(last)).year..=Civil::from_timestamp(end).year {
-            for (timestamp, offset) in year_transitions(&rule, year) {
+            for (timestamp, offset) in year_transitions(rule, year) {
                 if timestamp > last && timestamp >= begin && timestamp <= end {
                     append(&mut result, &utc, timestamp, offset)?;
                 }
@@ -56,27 +55,19 @@ pub fn latest(zone: &Zone, timestamp: i64) -> i64 {
     let Some(location) = Location::find(zone.name()) else {
         return i64::MIN;
     };
-    let explicit = location
-        .transitions()
-        .rev()
-        .find(|(time, _)| *time <= timestamp);
-    let Some((last, _)) = explicit else {
+    let Some((end, Some(last))) = location.around(timestamp) else {
         return i64::MIN;
     };
-    if location
-        .transitions()
-        .next_back()
-        .is_some_and(|(time, _)| time > timestamp)
-    {
+    if end > timestamp {
         return last;
     }
-    let Some(TransitionRule::Alternate(rule)) = posix_rule(location) else {
+    let Some(TransitionRule::Alternate(rule)) = location.rule() else {
         return last;
     };
     let year = Civil::from_timestamp(timestamp).year;
     [year - 1, year]
         .into_iter()
-        .flat_map(|year| year_transitions(&rule, year))
+        .flat_map(|year| year_transitions(rule, year))
         .filter(|(time, _)| *time <= timestamp)
         .map(|(time, _)| time)
         .max()
@@ -104,8 +95,8 @@ fn append(
     Ok(())
 }
 
-fn posix_rule(location: &Location) -> Option<TransitionRule> {
-    if location.posix.is_empty() {
+pub(super) fn posix_rule(posix: &str) -> Option<TransitionRule> {
+    if posix.is_empty() {
         return None;
     }
     // A transition-free TZif prefix lets tz-rs parse the embedded extended POSIX footer.
@@ -116,7 +107,7 @@ fn posix_rule(location: &Location) -> Option<TransitionRule> {
     section[50..].copy_from_slice(b"UTC\0");
     let mut tzif = section.repeat(2);
     tzif.push(b'\n');
-    tzif.extend_from_slice(location.posix.as_bytes());
+    tzif.extend_from_slice(posix.as_bytes());
     tzif.push(b'\n');
     *tz::TimeZone::from_tz_data(&tzif)
         .ok()?

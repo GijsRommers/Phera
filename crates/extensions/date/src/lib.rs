@@ -4,6 +4,7 @@ pub mod frameless;
 
 pub mod calendar;
 mod classes;
+mod complete;
 mod format;
 mod functions;
 mod legacy_clock;
