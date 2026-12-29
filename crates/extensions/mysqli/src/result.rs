@@ -377,14 +377,13 @@ impl ResultSet {
         if self.rows.is_prepared() || !there {
             return Value::Null;
         }
-        let length = |value: Value| {
-            let text = value.str_ref();
-            Value::Int(text.map_or(0, |text| text.as_bytes().len() as i64))
-        };
         let count = self.rows.columns.len();
         let lengths = match self.last {
             Some(last) => self.rows.row(last, |cells| {
-                PhpArray::from_values(cells.map(length), count)
+                PhpArray::from_values(
+                    cells.lengths().map(|length| Value::Int(length as i64)),
+                    count,
+                )
             }),
             None if self.unbuffered => None,
             None => {
