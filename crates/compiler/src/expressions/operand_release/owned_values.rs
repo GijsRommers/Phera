@@ -9,7 +9,8 @@
 //! A forward pass over an expression's compiled code follows each register
 //! to the end of the expression; see [`Expression::holds_a_scalar`].
 
-use std::collections::{HashMap, HashSet};
+use crate::register_set::RegisterSet;
+use std::collections::HashMap;
 
 use phera_bytecode::Reg;
 
@@ -19,7 +20,7 @@ use crate::ir::{ArgumentSource, Binary, Instruction, PlaceScope, Target, Unary};
 pub(super) struct Expression<'a> {
     code: &'a [Instruction],
     /// The function's variables that this code only reads.
-    untouched: HashSet<Reg>,
+    untouched: RegisterSet,
     /// The registers own nothing before the code runs.
     clean_start: bool,
 }
@@ -29,12 +30,12 @@ impl<'a> Expression<'a> {
     /// One pass finds the variables the code writes.
     pub(super) fn new(
         code: &'a [Instruction],
-        locals: &HashSet<Reg>,
+        locals: &RegisterSet,
         clean_start: bool,
         clear_local_copies: bool,
     ) -> Self {
         let mut untouched = if clear_local_copies {
-            HashSet::new()
+            RegisterSet::default()
         } else {
             locals.clone()
         };
@@ -42,16 +43,12 @@ impl<'a> Expression<'a> {
             if untouched.is_empty() {
                 break;
             }
-            let mut mentioned = Vec::new();
             instruction.clone().map_registers(|register| {
-                mentioned.push(register);
+                if untouched.contains(register) && !read_operand(instruction, register) {
+                    untouched.remove(register);
+                }
                 register
             });
-            for register in mentioned {
-                if untouched.contains(&register) && !reads_only(instruction, register) {
-                    untouched.remove(&register);
-                }
-            }
         }
         Expression {
             code,
@@ -132,7 +129,7 @@ impl Expression<'_> {
 
     /// Whether `register` is a variable that the expression never writes.
     fn untouched_local(&self, register: Reg) -> bool {
-        self.untouched.contains(&register)
+        self.untouched.contains(register)
     }
 }
 
@@ -239,9 +236,11 @@ fn reads_only(instruction: &Instruction, register: Reg) -> bool {
         mentioned |= candidate == register;
         candidate
     });
-    if !mentioned {
-        return true;
-    }
+    !mentioned || read_operand(instruction, register)
+}
+
+/// The caller has already established that this operand occurs.
+fn read_operand(instruction: &Instruction, register: Reg) -> bool {
     match instruction {
         Instruction::Send { argument } => {
             matches!(argument.source, ArgumentSource::Value(value) if value == register)

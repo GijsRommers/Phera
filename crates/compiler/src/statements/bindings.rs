@@ -103,7 +103,7 @@ impl Compiler<'_> {
             None => self.allocate_register()?,
         };
         let owned = self.temporaries_since(mark);
-        let subject_temporary = (!self.locals.values().any(|&local| local == src)).then_some(src);
+        let subject_temporary = (!self.local_slots.contains(src)).then_some(src);
         let path = self.temporaries_start();
         let place = if reference_subject {
             Some(if crate::writable(subject) {

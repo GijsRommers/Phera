@@ -12,6 +12,7 @@ mod passes;
 mod pipeline;
 mod policies;
 mod reflection_initializer;
+mod register_set;
 mod statements;
 mod temporaries;
 

@@ -61,6 +61,7 @@ pub(super) struct Compiler<'ast> {
     /// [`crate::expressions::chains`].
     pub(super) compiled_operand: Option<crate::expressions::chains::CompiledOperand>,
     pub(super) locals: HashMap<String, Reg>,
+    pub(super) local_slots: crate::register_set::RegisterSet,
     /// The variables in the order the source mentions them, which is what
     /// `get_defined_vars()` shows. It is independent of register allocation:
     /// `$a = $b++` mentions `$a` first and allocates `$b` first.
@@ -125,6 +126,7 @@ impl<'ast> Compiler<'ast> {
             reach: 0,
             compiled_operand: None,
             locals: HashMap::new(),
+            local_slots: Default::default(),
             symbols: HashMap::new(),
             loops: vec![],
             finalies: vec![],
@@ -181,6 +183,7 @@ impl<'ast> Compiler<'ast> {
         self.next = self.next.max(self.peak);
         let register = self.allocate_register()?;
         self.locals.insert(name.into(), register);
+        self.local_slots.insert(register);
         self.function.locals.push(name.into());
         Ok(register)
     }
@@ -202,23 +205,17 @@ impl<'ast> Compiler<'ast> {
             .locals
             .sort_unstable_by_key(|name| symbols.get(name).copied().unwrap_or(usize::MAX));
         let mut mapping = vec![Reg(0); self.peak];
-        let mut named = vec![false; self.peak];
         for (i, name) in self.function.locals.iter().enumerate() {
-            if let Some(old) = self.locals.get(name) {
-                if let Some(slot) = mapping.get_mut(old.0 as usize) {
-                    *slot = Reg(i as u16)
-                }
-                if let Some(slot) = named.get_mut(old.0 as usize) {
-                    *slot = true
-                }
+            if let Some(old) = self.locals.get(name)
+                && let Some(slot) = mapping.get_mut(old.index())
+            {
+                *slot = Reg(i as u16);
             }
         }
         let mut next = self.function.locals.len();
-        for (i, is_named) in named.into_iter().enumerate() {
-            if !is_named {
-                if let Some(slot) = mapping.get_mut(i) {
-                    *slot = Reg(next as u16)
-                }
+        for (i, slot) in mapping.iter_mut().enumerate() {
+            if !self.local_slots.contains(Reg(i as u16)) {
+                *slot = Reg(next as u16);
                 next += 1;
             }
         }

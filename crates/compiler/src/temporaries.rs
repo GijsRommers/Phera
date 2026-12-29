@@ -21,8 +21,6 @@
 //! register used so far, so a step that created a local keeps everything up to
 //! and including that local, and hands back only what lies above it.
 
-use std::collections::HashSet;
-
 use phera_bytecode::Reg;
 
 use crate::{CompileError, Compiler};
@@ -108,22 +106,13 @@ impl Compiler<'_> {
         self.reach = outer_reach.max(end);
         result?;
 
-        let new_locals: HashSet<usize> = self.function.locals
-            [mark.locals.min(self.function.locals.len())..]
-            .iter()
-            .filter_map(|name| self.locals.get(name))
-            .map(|register| register.index())
-            .collect();
         // A register that a call's operands left (see
         // `expressions::operand_release`) was cleared already, unless it was
         // allocated again since.
-        let cleared: Vec<usize> = (mark.next..end)
-            .filter(|index| !new_locals.contains(index))
-            .filter(|index| !self.released.contains(*index))
-            .collect();
-        for index in cleared {
-            if let Ok(index) = u16::try_from(index) {
-                self.clear_registers(&[Reg(index)], line);
+        for index in mark.next..end {
+            let register = Reg(index as u16);
+            if !self.local_slots.contains(register) && !self.released.contains(index) {
+                self.clear_registers(&[register], line);
             }
         }
         self.release_temporaries(mark);
