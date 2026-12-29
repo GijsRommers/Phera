@@ -21,7 +21,11 @@ use crate::{
     exception_unwind::append_previous, exceptions::Thrown, finally::Continuation,
 };
 
-use super::{Generator, Item, State, activation::Activation, delegation::Delegate};
+use super::{
+    Generator, Item, State,
+    activation::{Activation, Window},
+    delegation::Delegate,
+};
 
 pub(crate) struct Releases {
     /// `Generator`, for the generators that the interpreter loop makes.
@@ -192,7 +196,7 @@ impl Drop for Generator {
             && depth < NESTED_RELEASES
         {
             queue.depth.set(depth + 1);
-            pool.release_later(state.into_values(activation, item, closure));
+            pool.release_later(state.into_values((activation, self.window), item, closure));
             queue.depth.set(depth);
             return;
         }
@@ -214,7 +218,7 @@ impl State {
     /// returned.
     fn into_values(
         self,
-        activation: Activation,
+        (activation, window): (Activation, Window),
         item: Option<Item>,
         closure: Option<Shared<Object>>,
     ) -> Vec<Value> {
@@ -225,10 +229,10 @@ impl State {
         values.extend(closure.map(Value::Object));
         match self {
             State::Created | State::Ready | State::Yielded(_) => {
-                values.extend(activation.into_values());
+                values.extend(activation.into_values(window));
             }
             State::Delegating(_, delegate) => {
-                values.extend(activation.into_values());
+                values.extend(activation.into_values(window));
                 match delegate {
                     Delegate::Array { values: array, .. } => values.push(Value::Array(array)),
                     Delegate::Generator(generator) => values.push(Value::Object(generator)),
@@ -404,13 +408,19 @@ impl Vm {
                 }
                 Released::Close {
                     activation,
-                    item,
-                    closure,
+                    mut item,
+                    mut closure,
                 } => {
                     let held = queue.hold(waiting);
-                    let closed = self.close_generator(activation, caller).await;
+                    let closed = self
+                        .close_generator(activation, (&mut item, &mut closure), caller)
+                        .await;
                     drop(held);
-                    drop((item, closure));
+                    drop(closure);
+                    if let Some(Item { key, value }) = item {
+                        drop(value);
+                        drop(key);
+                    }
                     closed?;
                 }
             }
@@ -426,9 +436,12 @@ impl Vm {
         Ok(())
     }
 
+    /// Runs the `finally` blocks that the generator waits in, and releases
+    /// its frame. Without one, `item` and `closure` go along in PHP's order.
     async fn close_generator(
         &mut self,
         mut activation: Activation,
+        (item, closure): (&mut Option<Item>, &mut Option<Shared<Object>>),
         caller: Option<&SourceLocation>,
     ) -> Result<(), NativeError> {
         if self.fiber_bailout {
@@ -444,7 +457,12 @@ impl Vm {
             .filter_map(|handler| handler.finally.map(|target| (handler.exception, target)))
             .collect();
         if handlers.is_empty() {
-            self.object_ids.release_later(activation.into_values());
+            let window = Window::of(self.code.function(activation.frame.function));
+            self.object_ids.release_later(State::Ready.into_values(
+                (activation, window),
+                item.take(),
+                closure.take(),
+            ));
             return Ok(());
         }
         let stop = self.call_stack.depth();

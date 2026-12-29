@@ -14,12 +14,14 @@ use crate::{
     Vm,
     calls::{
         call_stack::CallStack,
+        call_state::CallTarget,
         execution_loop::Machine,
-        frame::Frame,
+        frame::{Frame, IteratorState, Walked},
         frame_extras::FrameExtras,
-        prepared_call::{CallDetails, PreparedCall},
+        prepared_call::{CallDetails, CallKind, PreparedCall, PreparedCallee},
         registers::Registers,
     },
+    classes::Invocation,
     closures::PendingCapture,
     finally::SavedFinally,
     iterators::Iterators,
@@ -48,6 +50,40 @@ struct Rest {
     captures: Vec<PendingCapture>,
     /// The error reporting masks of the `@` it yielded in.
     silence: Vec<i64>,
+}
+
+/// How the registers of a generator's function are divided.
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    /// The variables come first, then the temporaries.
+    locals: u16,
+    registers: u16,
+}
+
+impl Window {
+    #[inline]
+    pub(super) fn of(function: &phera_bytecode::Function) -> Self {
+        Self {
+            locals: u16::try_from(function.locals.len()).unwrap_or(u16::MAX),
+            registers: function.registers,
+        }
+    }
+}
+
+/// The object that a running loop may have the only hold on. What the other
+/// loops walk is in a temporary too.
+fn walked_object(running: &IteratorState) -> Option<Value> {
+    let object = match &running.walked {
+        Walked::Traversal { cursor, .. } => cursor.generator()?,
+        Walked::Iterator(walk) => &walk.object,
+        _ => return None,
+    };
+    Some(Value::Object(object.clone()))
+}
+
+/// Moves what is in the registers of `range` to `values`.
+fn take(values: &mut Vec<Value>, registers: &mut Registers, range: std::ops::Range<usize>) {
+    values.extend(range.filter_map(|index| registers.take_defined(index)));
 }
 
 impl Activation {
@@ -112,11 +148,130 @@ impl Activation {
     }
 
     /// What an abandoned generator still holds, the first one to release
-    /// last: its unfinished expressions go here, before its variables.
-    pub(super) fn into_values(mut self) -> Vec<Value> {
-        self.rest = None;
-        self.iterators.clear();
-        self.registers.take_frame(0, self.frame.base())
+    /// last. PHP lets go of its variables, `$this`, the arguments past its
+    /// parameters, the calls it was preparing (the innermost first, `$this`
+    /// after the arguments, and then the named ones that a variadic parameter
+    /// collects), and then its temporaries and running loops.
+    ///
+    /// ```php
+    /// function rows() { $lock = new Lock; foreach ($this->source() as $row) yield $row; }
+    /// foreach ($table->rows() as $row) break;   // $lock, $table, the source
+    /// ```
+    pub(super) fn into_values(mut self, window: Window) -> Vec<Value> {
+        let base = self.frame.base();
+        let top = self.registers.len();
+        let (locals, end) = (
+            base + window.locals as usize,
+            base + window.registers as usize,
+        );
+        if base == 0 && end >= top && self.rest.is_none() && self.iterators.is_empty() {
+            // Its variables and then its temporaries, as they are.
+            return self.registers.take_frame(0, base);
+        }
+        let (calls, named) = match self.rest.take() {
+            Some(rest) => {
+                let named = rest.extras.as_ref().and_then(|extras| extras.dynamic_count);
+                (rest.calls, named.map_or(end, |count| base + count))
+            }
+            None => (Vec::new(), end),
+        };
+        self.leave_receivers(&calls, locals..end);
+        let this = self.receiver().cloned();
+        let sends = calls.last().map_or(top, |(call, _)| call.start());
+        let mut values = Vec::with_capacity(top + 1);
+        // Variables made by name (`$$name`) go before the others.
+        take(&mut values, &mut self.registers, end..named);
+        take(&mut values, &mut self.registers, base..locals);
+        take(&mut values, &mut self.registers, 0..base);
+        take(&mut values, &mut self.registers, named..sends);
+        let mut sent = top;
+        for (call, details) in calls {
+            let (start, first) = (call.start(), call.base());
+            // PHP runs no destructor for an object it did not construct.
+            if (call.kind == CallKind::Constructor || call.callee == PreparedCallee::Constructed)
+                && let Some(Some(Value::Object(object))) = self.registers.stored_at(start)
+            {
+                object.mark_destructed();
+            }
+            let CallDetails { callee, named } = details.unwrap_or_default();
+            // A built-in method and `__call` keep their object here.
+            let context = callee.and_then(|callee| match callee.target {
+                CallTarget::Method { context, .. } => Some(context),
+                CallTarget::Magic(magic) => Some(magic.context.clone()),
+                _ => None,
+            });
+            let receiver = context.and_then(|context| {
+                let receiver = context.receiver?;
+                if context.invocation == Invocation::Constructor {
+                    receiver.mark_destructed();
+                }
+                let own = this
+                    .as_ref()
+                    .is_some_and(|this| Shared::ptr_eq(this, &receiver));
+                (!own).then_some(Value::Object(receiver))
+            });
+            take(&mut values, &mut self.registers, first..sent);
+            // The arguments that a variadic parameter collects by name came
+            // after all others.
+            let collected = values.split_off(values.len().saturating_sub(named.extra.len()));
+            take(&mut values, &mut self.registers, start..first);
+            values.extend(receiver);
+            values.extend(collected);
+            sent = start;
+        }
+        // The compiler gives a loop the number of the temporary it takes the
+        // place of, which need not be in the window.
+        for number in window.locals..=u16::MAX {
+            let index = base + number as usize;
+            if index >= end && self.iterators.is_empty() {
+                break;
+            }
+            if index < end.min(sends) {
+                values.extend(self.registers.take_defined(index));
+            }
+            if let Some(running) = self.iterators.remove(&number) {
+                values.extend(walked_object(&running));
+            }
+        }
+        values.reverse();
+        values
+    }
+
+    /// Leaves each unfinished method call the only one to hold its object: a
+    /// temporary in `temporaries` can have it too. `$this->call(...)` does not
+    /// hold `$this` in PHP.
+    fn leave_receivers(
+        &mut self,
+        calls: &[(PreparedCall, Option<CallDetails>)],
+        temporaries: std::ops::Range<usize>,
+    ) {
+        for (call, details) in calls {
+            let described = details
+                .as_ref()
+                .and_then(|details| details.callee.as_ref())
+                .and_then(|callee| match &callee.target {
+                    CallTarget::Method { context, .. } => context.receiver.clone(),
+                    CallTarget::Magic(magic) => magic.context.receiver.clone(),
+                    _ => None,
+                });
+            let receiver = match (described, self.registers.stored_at(call.start())) {
+                (Some(receiver), _) => receiver,
+                (None, Some(Some(Value::Object(receiver)))) if call.kind == CallKind::Method => {
+                    receiver.clone()
+                }
+                _ => continue,
+            };
+            let own = self
+                .receiver()
+                .is_some_and(|this| Shared::ptr_eq(this, &receiver));
+            for index in temporaries.clone().chain(own.then_some(call.start())) {
+                if let Some(Some(Value::Object(object))) = self.registers.stored_at(index)
+                    && Shared::ptr_eq(object, &receiver)
+                {
+                    drop(self.registers.take_defined(index));
+                }
+            }
+        }
     }
 
     /// The registers and the running `foreach` loops, for the instructions
