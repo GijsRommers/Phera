@@ -1,14 +1,19 @@
 //! Native callbacks fill ordinary call windows and run to a heap-frame boundary.
 
-use phera_extension_api::{NativeError, NativeResult, Unwind};
-use phera_value::Value;
+use phera_extension_api::{
+    FunctionEntry, NativeEnv, NativeError, NativeFn, NativeResult, ParamType, QuietFunction,
+    Selector, SyncBody, Unwind, argument_is_ready,
+};
 use phera_value::stack;
+use phera_value::{PhpArray, Value, cast_to_bool};
 
 use crate::Vm;
 use crate::calls::call_execution::CallEntry;
-use crate::calls::call_state::Callee;
+use crate::calls::call_state::{CallTarget, Callee};
 use crate::calls::call_view::CallView;
 use crate::calls::callback_binding::ArgumentOrigin;
+use crate::calls::native_loop_starts::LoopBuiltin;
+use crate::calls::prepared_call::PreparedCallee;
 use crate::destructors::is_thrown;
 use crate::exceptions::Thrown;
 
@@ -49,7 +54,26 @@ impl Vm {
         let base = self.registers.len();
         let depth = self.call_stack.call_depth();
         let routed = self.prepare_call(callee).and_then(|()| {
-            for (index, value) in arguments.into_iter().enumerate() {
+            let mut arguments = arguments.into_iter().fuse().enumerate();
+            // The PHP window already reserves the declared parameter slots.
+            // Only surplus arguments need routing past captures and locals.
+            let call = self.call_stack.top_call_mut()?;
+            if let PreparedCallee::Php(function) = call.callee
+                && let facts = self.code.facts(function)
+                && facts.takes_values_only()
+                && facts.typed_parameters() == 0
+            {
+                for (index, value) in arguments.by_ref().take(usize::from(facts.parameters)) {
+                    let value = if value.is_reference() {
+                        value.deref().clone()
+                    } else {
+                        value
+                    };
+                    self.registers.put_empty(call.base() + index, value);
+                    call.mark_sent(index, true);
+                }
+            }
+            for (index, value) in arguments {
                 let value = if value.is_reference() {
                     CallView::top(&self.code, &self.call_stack)?
                         .parameters()
@@ -105,15 +129,18 @@ impl Vm {
     /// Restore argument strictness before interpreting the PHP body, even when entry fails.
     pub(crate) async fn run_callback_window(&mut self, origin: ArgumentOrigin) -> NativeResult {
         let refused = std::mem::take(&mut self.refuse_next_call);
-        self.with_argument_origin(origin, |vm| {
-            vm.warn_callback_references();
-            Ok(())
-        })?;
+        // Checking references and binding the window use the same origin.
+        // Restore the caller's rules before any intervening PHP code runs.
+        let previous = std::mem::replace(&mut self.argument_origin, origin);
+        self.warn_callback_references();
         if !self.error_handlers.pending.is_empty() {
+            self.argument_origin = previous;
             Box::pin(self.drain_error_handlers()).await?;
+            self.argument_origin = origin;
         }
         let stop = self.call_stack.depth();
-        let mut entered = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None));
+        let mut entered = self.enter_prepared_call(None);
+        self.argument_origin = previous;
         if matches!(entered, Ok(CallEntry::PrepareArguments)) {
             self.prepare_call_arguments(origin).await?;
             entered = self.with_argument_origin(origin, |vm| vm.enter_prepared_call(None));
@@ -154,5 +181,168 @@ impl Vm {
                 Err(internal_error!("callback error escaped boundary"))
             }
         }
+    }
+}
+
+/// A single by-value argument, bound independently on each row. Only a
+/// quiet handler can decline after binding, and it does so without effects.
+pub(crate) struct UnaryNative {
+    entry: FunctionEntry,
+    body: UnaryBody,
+}
+
+enum UnaryBody {
+    Lean(phera_extension_api::LeanFn),
+    Quiet(QuietFunction),
+}
+
+impl Vm {
+    /// The filter's binder has already checked the callback and cached a
+    /// plain function name. Method resolution, key and pair modes stay in
+    /// the extension. No PHP callable is resolved speculatively here.
+    pub(super) fn filter_callback<'a>(
+        &self,
+        entry: FunctionEntry,
+        arguments: &'a [Value],
+    ) -> Option<(&'a PhpArray, Callee, UnaryNative)> {
+        let [Value::Array(input), callback, mode @ ..] = arguments else {
+            return None;
+        };
+        if !matches!(mode, [] | [Value::Int(0)])
+            || LoopBuiltin::of(entry.name) != Some(LoopBuiltin::Filter)
+        {
+            return None;
+        }
+        let callee = self.code.names.resolved(callback.as_str_bytes()?)?;
+        let plan = self.unary_native_callback(&callee)?;
+        Some((input, callee, plan))
+    }
+
+    pub(crate) fn unary_native_callback(&self, callee: &Callee) -> Option<UnaryNative> {
+        let CallTarget::Native(id) = callee.target else {
+            return None;
+        };
+        let entry = *self.registry.function_at(id)?;
+        let [first, rest @ ..] = entry.params else {
+            return None;
+        };
+        if first.by_ref
+            || first.variadic
+            || matches!(first.ty, ParamType::Callable | ParamType::ReflectedObject)
+            || rest
+                .iter()
+                .any(|p| !p.optional || p.by_ref || p.variadic || p.ty == ParamType::Callable)
+            || self.registry.object_handler(entry.name).is_some()
+            || self.debugger.is_some()
+            || self.count_instructions
+            || self.tracking_prefix()
+        {
+            return None;
+        }
+        let body = match entry.handler {
+            NativeFn::Lean(handler) => UnaryBody::Lean(handler),
+            NativeFn::Async(_) => {
+                let Selector::Quiet(handler, _) = self.registry.sync_selector_at(id)? else {
+                    return None;
+                };
+                UnaryBody::Quiet(handler)
+            }
+            _ => return None,
+        };
+        Some(UnaryNative { entry, body })
+    }
+
+    /// Bind one value without a window. None means nothing ran. A native
+    /// error, like a successful result, commits the call.
+    fn try_native_row(
+        &mut self,
+        callee: &Callee,
+        plan: &UnaryNative,
+        value: &Value,
+    ) -> Option<NativeResult> {
+        if self.refuse_next_call
+            || !self.error_handlers.pending.is_empty()
+            || self.output_writer.buffers.pending.is_some()
+            || self.destructors_due()
+            || !argument_is_ready(&plan.entry.params[0], value)
+        {
+            return None;
+        }
+        match plan.body {
+            UnaryBody::Quiet(handler) => {
+                // A quiet conversion may use the default float precision.
+                if matches!(value, Value::Double(_))
+                    && self.float_precision()
+                        != phera_value::Diagnostics::float_precision(&phera_value::NoDiagnostics)
+                {
+                    return None;
+                }
+                let (mut env, _) = self.quiet_parts_with_strictness(false);
+                handler(&mut env, &[Some(value.clone())]).map(Ok)
+            }
+            UnaryBody::Lean(handler) => {
+                // As in start_native_function, a callback has neither a
+                // called class nor a destination in the outer PHP frame.
+                let class = self.native_called_class.take();
+                let depth = self.native_view_depth.take();
+                let binding = callee.argument_binding;
+                let answer = self.with_argument_origin(ArgumentOrigin::Callback, |vm| {
+                    vm.run_bound_sync(
+                        plan.entry,
+                        SyncBody::Lean(handler),
+                        std::slice::from_ref(value),
+                        binding,
+                        vm.traced_native(binding),
+                    )
+                });
+                self.native_view_depth = depth;
+                self.native_called_class = class;
+                Some(answer)
+            }
+        }
+    }
+
+    /// The outer built-in owns the trace site and input throughout. A row
+    /// needing PHP enters the ordinary window at that row only. Earlier
+    /// callbacks may already have changed state.
+    pub(crate) async fn native_callback_rows<const MAP: bool>(
+        &mut self,
+        callee: &Callee,
+        plan: UnaryNative,
+        input: &PhpArray,
+    ) -> NativeResult {
+        let mut result = if MAP {
+            PhpArray::with_capacity(input.len())
+        } else {
+            PhpArray::new()
+        };
+        for (key, value) in input.iter() {
+            self.call_stack.enter_callback();
+            let answer = if let Some(mut answer) = self.try_native_row(callee, &plan, value) {
+                if self.output_writer.buffers.pending.is_some() && answer.is_ok() {
+                    self.output_writer.chunk_caller = Some(plan.entry.name);
+                    if let Err(error) = Box::pin(self.drain_output()).await {
+                        answer = Err(error);
+                    }
+                }
+                self.call_stack.leave_callback();
+                let answer = answer.map_err(|error| self.materialize_error(error));
+                if self.destructors_due() {
+                    Box::pin(self.finish_callback_releases(answer)).await?
+                } else {
+                    answer?
+                }
+            } else {
+                self.call_stack.leave_callback();
+                self.invoke_resolved_callable(callee.clone(), [PhpArray::raw_element(value)])
+                    .await?
+            };
+            if MAP {
+                result.insert(key, answer);
+            } else if cast_to_bool(&answer, self.diagnostics()) {
+                result.insert(key, input.copy_element(value));
+            }
+        }
+        Ok(Value::from(result))
     }
 }

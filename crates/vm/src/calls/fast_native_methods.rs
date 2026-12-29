@@ -399,6 +399,14 @@ impl Vm {
         if self.argument_origin != super::callback_binding::ArgumentOrigin::Php {
             return None;
         }
+        Some(self.quiet_parts_with_strictness(self.code.facts(caller).strict_types()))
+    }
+
+    /// Internal callbacks bind weakly even when their caller is strict.
+    pub(super) fn quiet_parts_with_strictness(
+        &mut self,
+        strict_types: bool,
+    ) -> (QuietEnv<'_>, &Registers) {
         let web_dev = self.output_writer.web_diagnostics_dev();
         let ini = crate::ini::IniView::new(&self.registry, &self.ini_overrides, web_dev);
         let env = QuietEnv {
@@ -406,14 +414,14 @@ impl Vm {
                 &mut self.state,
                 ini,
                 Some(&self.output_writer),
-                self.code.facts(caller).strict_types(),
+                strict_types,
                 &self.property_references,
             ),
             code: &self.code,
             classes: &mut self.classes,
             reflection: self.reflection_cache.as_deref(),
         };
-        Some((env, &self.registers))
+        (env, &self.registers)
     }
 
     /// `strtr($text, $pairs)` with strings only: the quiet form of an
