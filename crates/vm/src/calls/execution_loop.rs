@@ -1798,7 +1798,10 @@ impl<'a> Machine<'a> {
                     self.frame_limit,
                     &mut self.work,
                     &mut self.executed,
-                    self.class_states,
+                    crate::fast_tier::oop::ClassValues {
+                        states: self.class_states,
+                        cases: self.enum_cases,
+                    },
                 )
             };
         }

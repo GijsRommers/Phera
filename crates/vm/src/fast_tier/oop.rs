@@ -9,19 +9,21 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use phera_bytecode::{
-    ClassBinding, ClassKind, MethodSite, SiteArgument, Step as PathStep, SymbolId, TypeMask,
-    Visibility,
+    ClassBinding, ClassKind, Instruction, MethodSite, SiteArgument, Step as PathStep, SymbolId,
+    TypeMask, Visibility,
 };
 use phera_value::{Object, Properties, SlotRead, Value};
 
 use crate::calls::call_stack::CallStack;
 use crate::calls::call_view::CallView;
+use crate::calls::fast_class_constants::ConstantReader;
 use crate::calls::method_steps::{self, MethodStep};
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
 use crate::calls::registers::Registers;
 use crate::calls::step_operands::{self, Operand};
 use crate::classes::class::ClassOrigin;
 use crate::classes::class_state::ClassStates;
+use crate::classes::enums::EnumCases;
 use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
@@ -513,6 +515,50 @@ pub(crate) fn inc_dec_prop_past_site<const DUE: bool>(
     };
     match result {
         Some(result) => window.write_scalar(op.a as usize, TAG_INT, result as u64),
+        None => false,
+    }
+}
+
+/// Where the values of static properties, class constants and enum cases are.
+#[derive(Clone, Copy)]
+pub(crate) struct ClassValues<'a> {
+    pub(crate) states: &'a ClassStates,
+    pub(crate) cases: &'a EnumCases,
+}
+
+/// `Op::ClassConst`: reads a constant of a class that the code names.
+/// Answers `false`, with nothing changed, when the class is not declared yet,
+/// for a constant that has no value yet, that the running class may not see
+/// or that is deprecated, and (with `DUE`) when the old value of the register
+/// would run PHP code.
+#[inline(never)]
+pub(crate) fn class_const_fast<const DUE: bool>(
+    values: ClassValues<'_>,
+    scope: PropScope<'_, '_>,
+    window: &mut Window<'_, DUE>,
+    op: FastOp,
+) -> bool {
+    let PropScope {
+        code,
+        classes,
+        function,
+        oop,
+    } = scope;
+    let Some(&Instruction::FetchNamedClassConstant { class, name, .. }) =
+        code.instructions(function).get(op.imm as usize)
+    else {
+        return false;
+    };
+    let Some(class) = code.unit_symbol_class(function, class, classes) else {
+        return false;
+    };
+    let reader = ConstantReader {
+        classes,
+        states: values.states,
+        cases: values.cases,
+    };
+    match reader.read(oop.scope_index, class, code.unit_prop_key(function, name)) {
+        Some(value) => window.write_value(op.a as usize, value),
         None => false,
     }
 }

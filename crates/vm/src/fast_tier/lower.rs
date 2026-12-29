@@ -336,6 +336,7 @@ fn arguments_keep_ids(function: &Function, arguments: &[I]) -> bool {
             | I::FetchIndex { dst, .. }
             | I::Fetch { dst, .. }
             | I::FetchProp { dst, .. }
+            | I::FetchNamedClassConstant { dst, .. }
             | I::FetchThis { dst }
             // `$n++`: what the variable holds before and after is no object.
             | I::IncDecLocal { dst, .. }
@@ -522,6 +523,7 @@ fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
         | I::FetchIndex { dst, .. }
         | I::Fetch { dst, .. }
         | I::FetchProp { dst, .. }
+        | I::FetchNamedClassConstant { dst, .. }
         | I::FetchThis { dst } => dst,
         _ => return None,
     };
@@ -635,6 +637,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::AssignProp { .. }
         | I::IncDecProp { .. }
         | I::FetchThis { .. }
+        | I::FetchNamedClassConstant { .. }
         | I::Return { .. }
         | I::ReturnNull => true,
         I::FetchProp { mode, .. } => mode != FetchMode::Destructure,
@@ -1433,6 +1436,10 @@ fn lower_body(
             {
                 let (dst, path) = (dst.0 as u8, path.0 as i32);
                 ops.push(FastOp::new(Op::StaticProp, dst, 0, STATIC_READ, path));
+                bc_ip.push(i as u32);
+            }
+            I::FetchNamedClassConstant { dst, .. } => {
+                ops.push(FastOp::new(Op::ClassConst, dst.0 as u8, 0, 0, i as i32));
                 bc_ip.push(i as u32);
             }
             I::AssignPath { path, src } if is_static_property(function, path) => {
@@ -3515,6 +3522,7 @@ fn infer_float_hints(function: &Function, unit: &CompiledUnit) -> (Vec<bool>, Ve
                 I::FetchIndex { dst, .. }
                 | I::Fetch { dst, .. }
                 | I::IncDecPath { dst, .. }
+                | I::FetchNamedClassConstant { dst, .. }
                 | I::CallDirect { dst, .. }
                 | I::CallNativeDirect { dst, .. }
                 | I::CallMethod { dst, .. }
@@ -3929,6 +3937,7 @@ fn inst_overwrites_reg(inst: I, reg: Reg) -> bool {
         | I::FetchProp { dst, .. }
         | I::IncDecProp { dst, .. }
         | I::IncDecPath { dst, .. }
+        | I::FetchNamedClassConstant { dst, .. }
         | I::FetchThis { dst }
         | I::CallDirect { dst, .. }
         | I::CallNativeDirect { dst, .. }
