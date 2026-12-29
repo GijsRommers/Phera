@@ -7,7 +7,7 @@ use crate::fetch::{FetchMode, Plain, ValueOptions, convert, group_key, stringify
 use crate::fetch_options::Configuration;
 use crate::statement::{Statement, state};
 use phera_extension_api::value::Shared;
-use phera_sqlite::Batch;
+use phera_sqlite::{Batch, TakenRow};
 
 use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value};
 
@@ -85,6 +85,25 @@ pub fn rows(
     result
 }
 
+/// A SQLite batch still holds raw cells. Decode a cell only under its
+/// name and yield the pending copy under its number. Already buffered
+/// rows have contiguous PHP values and can use Plain::row directly.
+#[inline]
+fn batch_row(plain: Plain<'_>, mut cells: TakenRow<'_>) -> PhpArray {
+    let Plain::Both(shape) = plain else {
+        return plain.row(cells.map(value));
+    };
+    let mut numbered = None;
+    shape.row(std::iter::from_fn(|| {
+        if let Some(value) = numbered.take() {
+            return Some(value);
+        }
+        let cell = value(cells.next()?);
+        numbered = Some(cell.clone());
+        Some(cell)
+    }))
+}
+
 /// `next` is the first row to take from the batch, and then the one after.
 fn collect(
     context: &mut dyn Context,
@@ -123,7 +142,7 @@ fn collect(
         });
         let read = (*next..batch.len()).map(|index| {
             *next = index + 1;
-            plain.row(batch.take_row(index).map(value))
+            batch_row(plain, batch.take_row(index))
         });
         let mut arrays = received.chain(read);
         if matches!(mode, FetchMode::Object) {
