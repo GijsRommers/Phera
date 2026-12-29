@@ -790,10 +790,13 @@ fn leaf_answer(code: &CodeTable, builtin: LoopBuiltin, window: &[Option<Value>])
         return None;
     }
     let function = closure.user_function()?;
-    match builtin {
-        LoopBuiltin::Map => map_binary_values(code, function, &closure.captures, input),
-        _ => literal_values(code, function, input, false),
-    }
+    binary_values(
+        code,
+        function,
+        &closure.captures,
+        input,
+        builtin == LoopBuiltin::Map,
+    )
     .map(Value::from)
 }
 
@@ -813,10 +816,14 @@ fn leaf_result(
         return None;
     }
     match call.kind {
-        Kind::Map => map_binary_values(code, function, captures, input).map(Value::from),
-        Kind::Filter(FilterArguments::Value) => {
-            literal_values(code, function, input, false).map(Value::from)
-        }
+        Kind::Map | Kind::Filter(FilterArguments::Value) => binary_values(
+            code,
+            function,
+            captures,
+            input,
+            matches!(call.kind, Kind::Map),
+        )
+        .map(Value::from),
         Kind::Reduce | Kind::Stepped => {
             let facts = code.facts(function);
             if facts.parameters != 2
@@ -848,32 +855,36 @@ fn leaf_result(
     }
 }
 
-/// `array_map` with a callback of one binary expression: all of it, or nothing.
-fn map_binary_values(
+/// Map or filter with one binary expression, including a captured operand.
+fn binary_values(
     code: &CodeTable,
     function: FunctionIndex,
     captures: &[Option<Value>],
     input: &PhpArray,
+    map: bool,
 ) -> Option<PhpArray> {
     use super::fast_leaf::BinaryLeaf;
     let facts = code.facts(function);
     if facts.parameters != 1 || !facts.takes_value(0) {
         return None;
     }
-    let Some(leaf) = BinaryLeaf::of(facts) else {
-        return literal_values(code, function, input, true);
-    };
-    let mut result = PhpArray::with_capacity(input.len());
-    for (key, argument) in input.iter() {
-        if facts.is_typed(0)
-            && !code.parameter_masks(function)[0].intersects(crate::types::own_type(argument))
-        {
+    let mask = facts.is_typed(0).then(|| code.parameter_masks(function)[0]);
+    if let crate::function_facts::FunctionLeaf::ReturnBinaryInt(op, literal) = facts.leaf {
+        if !plain_expression(code, function) {
             return None;
         }
-        let value = leaf.evaluate(|index| (index == 0).then_some(argument), captures)?;
-        result.insert(key, value);
+        let literal = Value::Int(i64::from(literal));
+        return collect_values(input, map, mask, |argument| {
+            super::fast_leaf::evaluate_binary(op, facts.return_mask, argument, &literal)
+        });
     }
-    Some(result)
+    let leaf = BinaryLeaf::of(facts)?;
+    if !plain_expression(code, function) {
+        return None;
+    }
+    collect_values(input, map, mask, |argument| {
+        leaf.evaluate(|index| (index == 0).then_some(argument), captures)
+    })
 }
 
 fn plain_expression(code: &CodeTable, function: FunctionIndex) -> bool {
@@ -886,31 +897,22 @@ fn plain_expression(code: &CodeTable, function: FunctionIndex) -> bool {
             .is_none_or(|metadata| metadata.declaration.attributes.is_empty())
 }
 
-/// Keep the parameter/literal case out of the captured-expression map loop.
 /// A filter preserves the original keys and values of retained entries.
+/// Leave the call untouched if evaluating or testing any result may warn.
 #[inline(never)]
-fn literal_values(
-    code: &CodeTable,
-    function: FunctionIndex,
+fn collect_values(
     input: &PhpArray,
     map: bool,
+    mask: Option<phera_bytecode::TypeMask>,
+    evaluate: impl Fn(&Value) -> Option<Value>,
 ) -> Option<PhpArray> {
-    let facts = code.facts(function);
-    let crate::function_facts::FunctionLeaf::ReturnBinaryInt(op, literal) = facts.leaf else {
-        return None;
-    };
-    if facts.parameters != 1 || !facts.takes_value(0) || !plain_expression(code, function) {
-        return None;
-    }
-    let literal = Value::Int(i64::from(literal));
-    let mask = facts.is_typed(0).then(|| code.parameter_masks(function)[0]);
     // Made once the first element has a result: many a callback has none.
     let mut result = None;
     for (key, argument) in input.iter() {
         if mask.is_some_and(|mask| !mask.intersects(crate::types::own_type(argument))) {
             return None;
         }
-        let value = super::fast_leaf::evaluate_binary(op, facts.return_mask, argument, &literal)?;
+        let value = evaluate(argument)?;
         let result = result.get_or_insert_with(|| PhpArray::with_capacity(input.len()));
         if map {
             result.insert(key, value);

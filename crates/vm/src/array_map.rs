@@ -79,6 +79,11 @@ impl Vm {
         callee: Option<&crate::calls::call_state::Callee>,
         arrays: &[Shared<PhpArray>],
     ) -> NativeResult {
+        if let (Some(callee), [array]) = (callee, arrays)
+            && let Some(plan) = self.unary_native_callback(callee)
+        {
+            return Box::pin(self.native_callback_rows::<true>(callee, plan, array)).await;
+        }
         let length = arrays.iter().map(|array| array.len()).max().unwrap_or(0);
         let mut iterators: SmallVec<[_; 2]> = arrays.iter().map(|array| array.iter()).collect();
         let mut result = PhpArray::with_capacity(length);

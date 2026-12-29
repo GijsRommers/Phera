@@ -190,18 +190,31 @@ impl Vm {
         binding: ArgumentBinding,
         traced: bool,
     ) -> NativeResult {
+        let result = self.run_bound_sync(entry, handler, &arguments, binding, traced);
+        self.call_stack.recycle_native_arguments(arguments);
+        result
+    }
+
+    /// Native callback rows already have a bound argument in their input array.
+    pub(super) fn run_bound_sync(
+        &mut self,
+        entry: FunctionEntry,
+        handler: SyncBody,
+        arguments: &[Value],
+        binding: ArgumentBinding,
+        traced: bool,
+    ) -> NativeResult {
         let start = self.error_handlers.pending.len();
-        let result = handler.call(self, &arguments);
+        let result = handler.call(self, arguments);
         // A synchronous body runs no PHP, so everything queued since
         // `start` is its own.
         if traced && self.error_handlers.pending.len() > start {
-            let trace = self.native_parameter_trace(entry.name, entry.params, &arguments);
+            let trace = self.native_parameter_trace(entry.name, entry.params, arguments);
             self.attach_native_trace(start, trace);
         }
         if let Err(error) = &result {
-            self.native_body_failed(entry, error, &arguments, binding);
+            self.native_body_failed(entry, error, arguments, binding);
         }
-        self.call_stack.recycle_native_arguments(arguments);
         result
     }
 
@@ -525,7 +538,15 @@ impl Vm {
         };
         Box::pin(async move {
             self.push_native_callback(native);
-            let result = handler(self, arguments).await;
+            let result =
+                if let Some((input, callee, plan)) = self.filter_callback(entry, &arguments) {
+                    let result =
+                        Box::pin(self.native_callback_rows::<false>(&callee, plan, input)).await;
+                    drop(arguments);
+                    result
+                } else {
+                    handler(self, arguments).await
+                };
             if let Some(outer) = outer {
                 self.error_handlers.native_site = outer;
             }
