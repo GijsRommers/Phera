@@ -623,6 +623,32 @@ pub(super) fn emit(
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
         if offset == 0
+            && let Some(lookup) = plan.layout.lookup
+        {
+            match lookup {
+                super::lookup::Lookup::Default { dst, fallback, .. } => {
+                    let hit =
+                        l.b.ins()
+                            .icmp_imm_s(IntCC::NotEqual, inputs[0].tag, UNDEF as i64);
+                    l.put(dst, inputs[0], UNDEF);
+                    l.put(fallback, inputs[1], UNDEF);
+                    let yes = l.int(plan.ops.len() as i64);
+                    let no = l.int(plan.ops.len() as i64 + 1);
+                    let ip = l.b.ins().select(hit, yes, no);
+                    l.b.ins().jump(l.exit, &[ip.into()]);
+                }
+                super::lookup::Lookup::EmptyLoop { local } => {
+                    let absent =
+                        l.b.ins()
+                            .icmp_imm_s(IntCC::Equal, inputs[0].tag, NULL as i64);
+                    l.guard(absent);
+                    l.put(local, inputs[1], UNDEF);
+                    l.leave(plan.ops.len());
+                }
+            }
+            continue;
+        }
+        if offset == 0
             && let Some(batch) = plan.layout.append
         {
             l.append(plan.ops, batch)?;
@@ -830,7 +856,9 @@ pub(super) fn emit(
                         .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, cost);
                 l.guard(fits);
                 match kind {
-                    super::MethodKind::Getter | super::MethodKind::Constant { .. } => {
+                    super::MethodKind::Getter
+                    | super::MethodKind::Isset { .. }
+                    | super::MethodKind::Constant { .. } => {
                         l.put(dst, inputs[input], window.tags[REGS + input]);
                         input += 1;
                     }

@@ -6,7 +6,7 @@ use crate::code_table::FunctionIndex;
 use crate::fast_tier::FastExit;
 use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord};
 use phera_bytecode::{BinaryOp, CallResult, FunctionId, Reg, SiteArgument, TypeMask};
-use phera_jit::{Method, MethodKind};
+use phera_jit::{LookupExit, Method, MethodKind};
 
 /// Live slots never enter a code cache. One native slice cannot run PHP,
 /// so the same guard can bind all writes again at the commit boundary.
@@ -219,7 +219,9 @@ impl Machine<'_> {
             _ => None,
         };
         let slots = self.registers.values(base, count);
+        let function = self.code.function(frame.function);
         let request = phera_jit::Request {
+            function: Some(function),
             snapshot: iteration
                 .as_ref()
                 .map(|(_, next, array)| phera_jit::Snapshot {
@@ -232,11 +234,12 @@ impl Machine<'_> {
             ip: position.ip,
             slots: &slots,
             constants: &self.code.unit_cache(facts).constants,
-            name: &self.code.function(frame.function).name,
+            name: &function.name,
             budget: YIELD_AFTER_STEPS.saturating_sub(self.work),
         };
-        let mut exit = phera_jit::run_guarded(
-            dispatch,
+        let mut result = None;
+        let exit = phera_jit::run_guarded(
+            (dispatch, &mut result),
             request,
             matches!(frame.kind(), CallKind::Closure | CallKind::Constructor),
             |ip, op, slot| match op {
@@ -414,8 +417,79 @@ impl Machine<'_> {
                 .get_mut(iter.0)?
                 .next = next;
         }
-        exit.commit(|r, v| *self.registers.slot_mut_at(base + r).unwrap() = v);
+        let lookup = exit.lookup;
+        exit.commit_in_place(|r, v| *self.registers.slot_mut_at(base + r).unwrap() = v);
+        // Release untaken inputs before a return or terminal VM effect.
+        // Their temporary owners must not extend lifetimes or trigger COW.
+        drop(result);
         self.work += work;
+        if exit_trace {
+            if lookup == Some(LookupExit::Read) {
+                eprintln!("native lookup {} @0 -> {ip}", function.name);
+            } else if lookup == Some(LookupExit::Predicate) && work != 0 {
+                eprintln!("native predicate {} @0 -> {ip}", function.name);
+            } else if iteration.is_some() && work != 0 {
+                eprintln!(
+                    "native iteration {} @{} -> {ip} work={work}",
+                    function.name, position.ip
+                );
+            }
+        }
+        // A failed return must resume on the selected arm. The predicate's
+        // short-circuit arm may clear dead, scalar temporaries before the
+        // implicit null return. Never elide a release on that edge.
+        if let Some(kind) = lookup
+            && frame.returns_plainly()
+            && matches!(frame.kind(), CallKind::Method | CallKind::Function)
+            && function.handlers.is_empty()
+            && !function.returns_reference
+            && self.work < YIELD_AFTER_STEPS
+        {
+            let source = match (kind, &facts.instructions[ip..]) {
+                (LookupExit::Read, [Instruction::Return { src }, ..]) => Some(Some(*src)),
+                (LookupExit::Predicate, [Instruction::ReturnNull, ..]) => Some(None),
+                (
+                    LookupExit::Predicate,
+                    [
+                        Instruction::ClearSet { registers },
+                        Instruction::ReturnNull,
+                        ..,
+                    ],
+                ) if registers.iter().all(|r| {
+                    matches!(
+                        self.registers.stored_at(base + r.index()),
+                        Some(None | Some(Value::Boolean(_)))
+                    )
+                }) =>
+                {
+                    Some(None)
+                }
+                _ => None,
+            };
+            if let Some(src) = source
+                && let Step::Switched(to) = self.leave_plain::<true>(&frame, src, facts)
+            {
+                if exit_trace {
+                    let op = if kind == LookupExit::Read {
+                        "lookup"
+                    } else {
+                        "predicate"
+                    };
+                    eprintln!("native {op} returned {}", function.name);
+                }
+                let caller = self.switched_position(to);
+                if !self.ids.has_doomed() {
+                    return Some(FastExit::Returned(caller));
+                }
+                self.publish(caller.ip);
+                return Some(FastExit::Deopt {
+                    position: caller,
+                    yield_now: true,
+                    left_again: None,
+                    compile_callee: None,
+                });
+            }
+        }
         let mut next = ip;
         if let Some(op) = effect
             && self.work < YIELD_AFTER_STEPS
@@ -500,7 +574,7 @@ impl Machine<'_> {
         }
         position.ip = next;
         let spent = self.work >= YIELD_AFTER_STEPS;
-        let yield_now = spent || (effect.is_some() && self.ids.has_doomed());
+        let yield_now = spent || ((effect.is_some() || lookup.is_some()) && self.ids.has_doomed());
         if spent {
             self.work = 0;
         }
@@ -906,6 +980,54 @@ impl Machine<'_> {
             kind: MethodKind::Getter,
         };
         match outcome {
+            // The site was proved for this receiver and declaring scope.
+            // Recheck the argument and live array without consuming either.
+            SiteOutcome::IssetElement {
+                function,
+                slot,
+                key,
+                accepts,
+            } if position.ip == 0
+                && site.arguments == 1
+                && target.is_none_or(|t| {
+                    self.code.facts(function).instructions.as_ptr() == t.as_ptr()
+                }) =>
+            {
+                self.jit_plain_target(function)?;
+                let [SiteArgument::Local(arg)] =
+                    *cache.site_arguments.get(site.argument_range())?
+                else {
+                    return None;
+                };
+                if arg != key {
+                    return None;
+                }
+                let value = self
+                    .registers
+                    .stored_at(position.frame.base() + key.index())?
+                    .as_ref()?;
+                if !matches!(
+                    value,
+                    Value::Int(_) | Value::String(_) | Value::InternedStr(_)
+                ) || !accepts.intersects(crate::types::own_type(value))
+                {
+                    return None;
+                }
+                let key = phera_value::KeyRef::of(value)?;
+                let present = object.with_properties(|props| {
+                    let Value::Array(array) = props.slot_entry_fast(usize::from(slot))?.as_ref()?
+                    else {
+                        return None;
+                    };
+                    match key.get(array) {
+                        Some(Value::Reference(_)) => None,
+                        Some(v) => Some(!v.is_null()),
+                        None => Some(false),
+                    }
+                })??;
+                shape.kind = MethodKind::Isset { arg };
+                Some((shape, Some(Value::Bool(present))))
+            }
             SiteOutcome::PropGetter {
                 function,
                 slot,

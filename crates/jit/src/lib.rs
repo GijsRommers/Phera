@@ -25,6 +25,7 @@ mod counter;
 pub use counter::Counter;
 mod expression;
 pub use expression::cached_return;
+mod lookup;
 mod lower;
 mod methods;
 mod projection;
@@ -87,6 +88,16 @@ pub fn duplicate_for_return(value: &Value) -> Option<Value> {
         _ => 0,
     };
     (count < u32::MAX as usize).then(|| value.duplicate())
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            bits: [0; REGS + INPUTS],
+            tags: [0; REGS + INPUTS],
+            retained: [const { None }; INPUTS],
+        }
+    }
 }
 
 impl Window {
@@ -173,6 +184,10 @@ pub enum MethodKind {
         delta: i8,
     },
     Getter,
+    /// The VM checked a plain array property and one local argument.
+    Isset {
+        arg: Reg,
+    },
     /// An integer expression of literal methods, including all omitted calls.
     Constant {
         calls: u8,
@@ -199,6 +214,7 @@ struct Layout {
     fold: Option<multi::Fold>,
     expression: Option<expression::Expression>,
     projection: Option<Projection>,
+    lookup: Option<lookup::Lookup>,
     // Either an invariant dimension key or an optional argument default.
     literal_input: Option<I>,
     method: Option<(MethodSiteId, Method)>,
@@ -336,6 +352,15 @@ impl<'a> Plan<'a> {
             code.get(start),
             Some(I::AppendLocal { .. } | I::BinaryInt { .. })
         ) && let Some(p) = append::plan(code, start)
+        {
+            return Ok(p);
+        }
+        if start == 0
+            && matches!(
+                code.first(),
+                Some(I::ReceiveDefault { .. } | I::LoadConst { .. })
+            )
+            && let Some(p) = lookup::plan(code)
         {
             return Ok(p);
         }
@@ -819,6 +844,14 @@ impl<'a> Plan<'a> {
                             input = true;
                             0
                         }
+                        MethodKind::Isset { arg } => {
+                            if end != 0 {
+                                return Err((end, "element predicate outside entry"));
+                            }
+                            invariant |= bit(arg)?;
+                            input = true;
+                            0
+                        }
                         MethodKind::Counter { arg, delta } => {
                             if packaged || start == 0 || end != start || !matches!(delta, -1 | 1) {
                                 return Err((end, "counter outside runtime loop header"));
@@ -1087,6 +1120,19 @@ impl<'a> Plan<'a> {
 }
 
 impl Layout {
+    fn lookup_exit(&self) -> Option<LookupExit> {
+        if self.lookup.is_some() {
+            Some(LookupExit::Read)
+        } else if self
+            .method
+            .is_some_and(|(_, m)| matches!(m.kind, MethodKind::Isset { .. }))
+        {
+            Some(LookupExit::Predicate)
+        } else {
+            None
+        }
+    }
+
     #[cfg(test)]
     fn load(
         &self,
@@ -1105,7 +1151,7 @@ impl Layout {
         property: impl FnMut(usize, I) -> Option<Value>,
         method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
     ) -> Option<Window> {
-        self.load_guarded(slots, constants, property, method, &|_| None)
+        self.load_guarded(None, slots, constants, property, method, &|_| None)
     }
 
     #[inline]
@@ -1133,14 +1179,42 @@ impl Layout {
         })
     }
 
+    #[cfg(test)]
     fn load_guarded(
         &self,
+        function: Option<&Function>,
         slots: &[Option<Value>],
         constants: &[Value],
-        mut property: impl FnMut(usize, I) -> Option<Value>,
+        property: impl FnMut(usize, I) -> Option<Value>,
         method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
         project: &impl Fn(Projection) -> Option<Projected>,
     ) -> Option<Window> {
+        let mut window = Window::default();
+        self.load_into(
+            &mut window,
+            function,
+            (slots, constants),
+            property,
+            method,
+            project,
+        )?;
+        Some(window)
+    }
+
+    // Fill the caller's single window in place. Passing it by value across
+    // guard, cache and VM boundaries copies two full arrays per short call.
+    fn load_into(
+        &self,
+        w: &mut Window,
+        function: Option<&Function>,
+        (slots, constants): (&[Option<Value>], &[Value]),
+        mut property: impl FnMut(usize, I) -> Option<Value>,
+        method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
+        project: &impl Fn(Projection) -> Option<Projected>,
+    ) -> Option<()> {
+        if let Some(lookup) = self.lookup {
+            return lookup.prepare(w, function?, &self.inputs, slots, constants, property);
+        }
         let mut method_input = if let Some((site, expected)) = self.method {
             let (actual, value) = method(site)?;
             if actual.receiver != expected.receiver || actual.after != expected.after {
@@ -1171,11 +1245,6 @@ impl Layout {
             }
         } else {
             None
-        };
-        let mut w = Window {
-            bits: [0; REGS + INPUTS],
-            tags: [0; REGS + INPUTS],
-            retained: [const { None }; INPUTS],
         };
         for r in indices(self.reads | self.writes) {
             let original = slots.get(r)?.as_ref();
@@ -1241,16 +1310,25 @@ impl Layout {
         if let Some(call) = self.projection {
             w.bind(project(call)?)?;
         }
-        Some(w)
+        Some(())
     }
+}
+
+/// Only pure lookups can hand a completed return straight to the VM.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LookupExit {
+    Read,
+    Predicate,
 }
 
 /// A completed prefix, including register writes through the instruction
 /// just before ip. The caller publishes this before any VM operation.
+#[derive(Default)]
 pub struct Exit {
     /// Last completed counter call, before any guard or budget exit.
     pub counter: Option<i64>,
     append: Option<append::Append>,
+    pub lookup: Option<LookupExit>,
     pub cursor: Option<usize>,
     pub effect: bool,
     pub trace: bool,
@@ -1261,9 +1339,16 @@ pub struct Exit {
 }
 
 impl Exit {
-    pub fn commit(mut self, mut store: impl FnMut(usize, Option<Value>)) {
+    pub fn commit(mut self, store: impl FnMut(usize, Option<Value>)) {
+        self.commit_in_place(store);
+    }
+
+    /// The VM keeps the native window in its own stack slot. Take the
+    /// write mask first so no staged owner can be moved twice.
+    #[inline]
+    pub fn commit_in_place(&mut self, mut store: impl FnMut(usize, Option<Value>)) {
         debug_assert!(self.append.is_none(), "pending array batch");
-        for r in indices(self.writes) {
+        for r in indices(std::mem::take(&mut self.writes)) {
             let value = self.window.take(r);
             store(r, value);
         }
@@ -1280,6 +1365,7 @@ struct Body {
 }
 
 impl Cache {
+    #[cfg(test)]
     fn run(
         &mut self,
         dispatch: Dispatch,
@@ -1288,7 +1374,22 @@ impl Cache {
         method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
         project: impl Fn(Projection) -> Option<Projected>,
     ) -> Option<Exit> {
+        let mut exit = Exit::default();
+        self.run_into(&mut exit, dispatch, request, property, method, project)?;
+        Some(exit)
+    }
+
+    fn run_into(
+        &mut self,
+        exit: &mut Exit,
+        dispatch: Dispatch,
+        request: Request<'_>,
+        property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
+        method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
+        project: impl Fn(Projection) -> Option<Projected>,
+    ) -> Option<()> {
         let Request {
+            function,
             code,
             ip,
             slots,
@@ -1311,7 +1412,8 @@ impl Cache {
         let index = self.index(dispatch, code, ip)?;
         let trace = self.trace;
         let cached = self.resident(index);
-        let (body, mut window) = if cached {
+        let window = &mut exit.window;
+        let body = if cached {
             let b = self.get(index, code, ip)?;
             if b.layout
                 .calls
@@ -1321,9 +1423,10 @@ impl Cache {
                 self.miss(index);
                 return None;
             }
-            let Some(window) = b.layout.load_guarded(
-                slots,
-                constants,
+            let Some(()) = b.layout.load_into(
+                window,
+                function,
+                (slots, constants),
                 |i, op| property(b.layout.inputs[i].0, op, Some(b.slots[i])).map(|(_, v)| v),
                 &method,
                 &project,
@@ -1331,7 +1434,7 @@ impl Cache {
                 self.miss(index);
                 return None;
             };
-            (b, window)
+            b
         } else {
             self.defer(index, false);
             let Some(plan) =
@@ -1346,9 +1449,10 @@ impl Cache {
             };
             self.defer(index, true);
             let mut offsets = [u16::MAX; INPUTS];
-            let window = plan.layout.load_guarded(
-                slots,
-                constants,
+            plan.layout.load_into(
+                window,
+                function,
+                (slots, constants),
                 |i, op| {
                     let (offset, value) = property(plan.layout.inputs[i].0, op, None)?;
                     offsets[i] = offset;
@@ -1359,7 +1463,7 @@ impl Cache {
             )?;
             self.defer(index, false);
             let timer = trace.then(Instant::now);
-            let Some(native) = native::Native::compile(&plan, &window) else {
+            let Some(native) = native::Native::compile(&plan, window) else {
                 if trace {
                     eprintln!("jit decline {name} @{ip}");
                 }
@@ -1372,19 +1476,18 @@ impl Cache {
                     t.elapsed().as_micros()
                 )
             }
-            let b = self.insert(Body {
+            self.insert(Body {
                 site: index,
                 code: code.clone(),
                 start: ip,
                 layout: plan.layout,
                 slots: offsets,
                 native,
-            })?;
-            (b, window)
+            })?
         };
         let (result, cursor) =
             body.layout
-                .invoke(&mut window, snapshot, budget as u64, |window, budget| {
+                .invoke(window, snapshot, budget as u64, |window, budget| {
                     body.native.invoke(window, budget, slots)
                 })?;
         let next = result as u32 as usize;
@@ -1394,6 +1497,7 @@ impl Cache {
         if trace {
             eprintln!("jit exit {name} @{ip} -> {next} work={work}");
         }
+        let lookup = body.layout.lookup_exit();
         let writes = body.layout.writes;
         let append = body.layout.append;
         let counter = body.layout.method.and_then(|(_, method)| {
@@ -1409,21 +1513,23 @@ impl Cache {
         } else if cached {
             self.hit(index);
         }
-        Some(Exit {
-            counter,
-            append,
-            ip: next,
-            cursor,
-            trace,
-            effect,
-            work,
-            writes,
-            window,
-        })
+        exit.lookup = lookup;
+        exit.counter = counter;
+        exit.append = append;
+        exit.ip = next;
+        exit.cursor = cursor;
+        exit.trace = trace;
+        exit.effect = effect;
+        exit.work = work;
+        exit.writes = writes;
+        Some(())
     }
 }
 
 pub struct Request<'a> {
+    /// Metadata for guarded property and parameter paths. Standalone
+    /// register-only requests may omit it.
+    pub function: Option<&'a Function>,
     pub snapshot: Option<Snapshot<'a>>,
     pub code: &'a Code,
     pub ip: usize,
@@ -1441,44 +1547,58 @@ thread_local! {
 }
 
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
+    let mut result = None;
     run_guarded(
-        Dispatch::default(),
+        (Dispatch::default(), &mut result),
         request,
         false,
         |_, op, _| property(op).map(|v| (0, v)),
         |_, _| None,
         |_, _, _| false,
         |_, _| None,
-    )
-    .filter(|exit| exit.append.is_none())
+    )?;
+    result.filter(|exit| exit.append.is_none())
 }
 
 /// The extra guards belong to the VM that owns class and scope information.
 /// Slot numbers and method shapes are always checked against the live VM.
-pub fn run_guarded(
-    dispatch: Dispatch,
+/// Build the result directly in caller-owned storage. On a refusal
+/// disregard the scratch slot, which may contain a partially staged input.
+#[inline(always)]
+pub fn run_guarded<'a>(
+    (dispatch, result): (Dispatch, &'a mut Option<Exit>),
     request: Request<'_>,
     packaged_only: bool,
     property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
     forward: impl Fn(I, &Code, bool) -> bool,
     project: impl Fn(Projection, Option<&Code>) -> Option<Projected>,
-) -> Option<Exit> {
+) -> Option<&'a mut Exit> {
     #[cfg(not(target_os = "linux"))]
     let _ = forward;
     if request.budget > u32::MAX as usize {
         return None;
     }
+    let exit = result.insert(Exit::default());
     #[cfg(target_os = "linux")]
-    if let Some(exit) = aot::run(&request, &property, &method, &forward, &project) {
-        return Some(exit);
+    if aot::installed() {
+        if aot::run(exit, &request, &property, &method, &forward, &project).is_some() {
+            return Some(exit);
+        }
+        if packaged_only || !runtime_enabled() {
+            return None;
+        }
+        // A declined package may have staged a prefix of its inputs.
+        // Release all owners before attempting a different runtime plan.
+        *exit = Exit::default();
     }
     if packaged_only {
         return None;
     }
     CACHE
         .try_with(|cache| {
-            cache.try_borrow_mut().ok()?.as_mut()?.run(
+            cache.try_borrow_mut().ok()?.as_mut()?.run_into(
+                exit,
                 dispatch,
                 request,
                 property,
@@ -1486,7 +1606,8 @@ pub fn run_guarded(
                 |call| project(call, None),
             )
         })
-        .ok()?
+        .ok()??;
+    Some(exit)
 }
 
 #[inline]
