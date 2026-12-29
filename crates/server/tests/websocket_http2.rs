@@ -501,6 +501,12 @@ async fn a_client_that_stops_reading_is_evicted_without_stalling_its_connection(
         closes == ["chat:close:1006:"] || closes == ["chat:close:1008:slow consumer"],
         "{closes:?}"
     );
+    // `onClose` logs before `run_upgraded_websocket` removes the connection
+    // from the hub.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while server.hub.room_count("lobby") != 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(server.hub.room_count("lobby"), 0);
     echo.send(Message::text("unaffected")).await.unwrap();
     assert_eq!(next_message(&mut echo).await, Message::text("unaffected"));
