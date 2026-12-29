@@ -1844,7 +1844,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
     frame_limit: usize,
     work_io: &mut usize,
     executed_io: &mut u64,
-    values: oop::ClassValues<'_>,
+    values: oop::ClassValues<'a>,
 ) -> FastExit {
     let entry_frame = position.frame;
     let entry_vm_base = entry_frame.base();
@@ -1911,7 +1911,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
     let mut cur_ops = &cur_fn.ops[..];
     // Everything else about the running function is read from `cur_fn` where
     // an op needs it, so that a call and a return change nothing but these.
-    let mut oop_tables = oop::OopTables::new(code, cur_fn);
+    let mut oop_tables = oop::OopTables::new(code, cur_fn, values);
     let mut cur_tables = oop::OopTables::UNKNOWN;
     let mut cur_entered = Entered::FUNCTION;
     let mut cur_this_slot: u32 = if entry_frame.kind() == CallKind::Method {
@@ -4592,14 +4592,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::StaticProp => {
                     let tables = cur_oop!();
-                    if !oop::static_prop_fast(values.states, tables, &mut window!(), *op) {
+                    if !oop::static_prop_fast(tables, &mut window!(), *op) {
                         break 'frame_loop;
                     }
                     ip += 1;
                 }
                 Op::ClassConst => {
                     let scope = prop_scope!(cur_oop!());
-                    if !oop::class_const_fast(values, scope, &mut window!(), *op) {
+                    if !oop::class_const_fast(scope, &mut window!(), *op) {
                         break 'frame_loop;
                     }
                     ip += 1;
@@ -4903,25 +4903,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                             }
                             ip += 1;
                         }
-                        SiteOutcome::Expression {
-                            function,
-                            expression,
-                        } => {
+                        SiteOutcome::Expression { expression, .. } => {
                             let extra = usize::from(matches!(
                                 expression,
                                 crate::unit_caches::MethodExpression::Forward { .. }
                             ));
                             if fast_stack.frames.len() + extra >= max_fast_frames
                                 || (extra != 0 && work + 1 >= YIELD_AFTER_STEPS)
-                                || !oop::integer_method(
-                                    code,
-                                    classes,
-                                    tables,
-                                    *op,
-                                    window!(),
-                                    function,
-                                    expression,
-                                )
+                                || !oop::method_expression(code, classes, tables, *op, window!())
                             {
                                 break 'frame_loop;
                             }

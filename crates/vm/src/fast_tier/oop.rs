@@ -55,11 +55,18 @@ pub(crate) struct FrameOop<'a> {
     pub(crate) site_records: &'a [Cell<SiteRecord>],
     pub(crate) scope_index: Option<ClassIndex>,
     pub(crate) scope_bits: u32,
+    /// The same for every function. Here the ops that need them get them with
+    /// the rest, and the loop does not have to keep them at hand.
+    pub(crate) values: ClassValues<'a>,
 }
 
 impl<'a> FrameOop<'a> {
     #[inline(always)]
-    pub(crate) fn for_function(code: &'a CodeTable, fast: &FastFunction) -> Self {
+    pub(crate) fn for_function(
+        code: &'a CodeTable,
+        fast: &FastFunction,
+        values: ClassValues<'a>,
+    ) -> Self {
         let (body, cache, facts) = code.function_parts(fast.index);
         let scope = facts.class().or_else(|| fast.closure_scope());
         Self {
@@ -71,6 +78,7 @@ impl<'a> FrameOop<'a> {
             site_records: cache.site_records_slice(facts, body.method_sites.len()),
             scope_index: scope,
             scope_bits: PropSite::scope_bits(scope),
+            values,
         }
     }
 }
@@ -87,10 +95,10 @@ pub(crate) struct OopTables<'a> {
 }
 
 impl<'a> OopTables<'a> {
-    pub(crate) fn new(code: &'a CodeTable, fast: &FastFunction) -> Self {
+    pub(crate) fn new(code: &'a CodeTable, fast: &FastFunction, values: ClassValues<'a>) -> Self {
         Self {
             functions: [fast.index; TABLES],
-            tables: [FrameOop::for_function(code, fast); TABLES],
+            tables: [FrameOop::for_function(code, fast, values); TABLES],
         }
     }
 
@@ -121,7 +129,7 @@ impl<'a> OopTables<'a> {
     fn load(&mut self, code: &'a CodeTable, fast: &FastFunction) {
         let at = fast.index.0 as usize & (TABLES - 1);
         self.functions[at] = fast.index;
-        self.tables[at] = FrameOop::for_function(code, fast);
+        self.tables[at] = FrameOop::for_function(code, fast, self.tables[at].values);
     }
 
     /// Drops the tables of `function`, which is about to run in another class
@@ -533,7 +541,6 @@ pub(crate) struct ClassValues<'a> {
 /// would run PHP code.
 #[inline(never)]
 pub(crate) fn class_const_fast<const DUE: bool>(
-    values: ClassValues<'_>,
     scope: PropScope<'_, '_>,
     window: &mut Window<'_, DUE>,
     op: FastOp,
@@ -554,8 +561,8 @@ pub(crate) fn class_const_fast<const DUE: bool>(
     };
     let reader = ConstantReader {
         classes,
-        states: values.states,
-        cases: values.cases,
+        states: oop.values.states,
+        cases: oop.values.cases,
     };
     match reader.read(oop.scope_index, class, code.unit_prop_key(function, name)) {
         Some(value) => window.write_value(op.a as usize, value),
@@ -571,11 +578,11 @@ pub(crate) fn class_const_fast<const DUE: bool>(
 /// (with `DUE`) when the old value or register would run PHP code.
 #[inline(never)]
 pub(crate) fn static_prop_fast<const DUE: bool>(
-    statics: &ClassStates,
     oop: &FrameOop<'_>,
     window: &mut Window<'_, DUE>,
     op: FastOp,
 ) -> bool {
+    let statics = oop.values.states;
     let Some(site) = oop.prop_sites.get(op.imm as usize).map(PropSiteCell::get) else {
         return false;
     };
@@ -1187,7 +1194,11 @@ pub(crate) fn resolve_method_site_fast(
                             }
                             | MethodExpression::Step(_)
                             | MethodExpression::IntegerStep(_)
-                            | MethodExpression::PropertyStep(_)),
+                            | MethodExpression::PropertyStep(_)
+                            | MethodExpression::List(_)
+                            | MethodExpression::Constant(_)
+                            | MethodExpression::Unary { .. }
+                            | MethodExpression::EmptyIteration(_)),
                         ) = MethodExpression::resolve(code, classes, callee_fn, site, class)
                         {
                             SiteOutcome::Expression {
@@ -1528,19 +1539,25 @@ fn dst_is_kept<const DUE: bool>(
                 .keeps_slot(&fast_stack.heap, fast_stack.bits[base + dst])
 }
 
-/// The caller has verified the receiver, scope and frame budget. As for an
+/// Answers the call with the expression in the record of its site. The caller
+/// has verified the receiver, scope and frame budget. As for an
 /// integer literal, consume the receiver only after the destination accepts
 /// the result. A miss resumes at the call instruction with all inputs live.
 #[inline(never)]
-pub(crate) fn integer_method<const DUE: bool>(
+pub(crate) fn method_expression<const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     caller: &FrameOop<'_>,
     op: FastOp,
     mut window: Window<'_, DUE>,
-    function: FunctionIndex,
-    expression: MethodExpression,
 ) -> bool {
+    let SiteOutcome::Expression {
+        function,
+        expression,
+    } = caller.site_records[op.imm as usize].get().outcome
+    else {
+        return false;
+    };
     let index = window.v[op.b as usize] as usize;
     if classes.has_lazy_objects
         && matches!(window.heap.get(index), Some(Some(Value::Object(obj))) if obj.lazy().is_some())
@@ -1589,8 +1606,67 @@ pub(crate) fn integer_method<const DUE: bool>(
             integer_step(known, caller, op, window, function, step)
         }
         MethodExpression::Step(step) => any_step(known, caller, op, window, function, step),
-        _ => false,
+        MethodExpression::List(_)
+        | MethodExpression::Constant(_)
+        | MethodExpression::Unary { .. }
+        | MethodExpression::EmptyIteration(_) => {
+            read_in_place(known, caller, op, window, function, expression)
+        }
+        MethodExpression::Integers(_) | MethodExpression::Forward { .. } => false,
     }
+}
+
+/// Answers with [`MethodExpression::read`]: a short list, a constant of the
+/// called class, a builtin of one argument, or a loop over an empty array.
+#[inline(never)]
+fn read_in_place<const DUE: bool>(
+    (code, classes): (&CodeTable, &mut ClassTable),
+    caller: &FrameOop<'_>,
+    op: FastOp,
+    mut window: Window<'_, DUE>,
+    function: FunctionIndex,
+    expression: MethodExpression,
+) -> bool {
+    let index = window.v[op.b as usize] as usize;
+    let Some(Some(Value::Object(object))) = window.heap.get(index) else {
+        return false;
+    };
+    let site = &caller.method_sites[op.imm as usize];
+    let Some(sites) = caller.site_args.get(site.argument_range()) else {
+        return false;
+    };
+    let arguments = Lent {
+        sites,
+        tags: &*window.t,
+        bits: &*window.v,
+        heap: window.heap,
+        consts: caller.consts,
+    };
+    let scalar;
+    let argument = match arguments.get(0) {
+        Operand::Value(value) => Some(value),
+        operand => {
+            scalar = match operand {
+                Operand::Null => Some(Value::Null),
+                Operand::Bool(flag) => Some(Value::Bool(flag)),
+                Operand::Int(integer) => Some(Value::Int(integer)),
+                Operand::Float(float) => Some(Value::Float(float)),
+                _ => None,
+            };
+            scalar.as_ref()
+        }
+    };
+    let constants = ConstantReader {
+        classes: &*classes,
+        states: caller.values.states,
+        cases: caller.values.cases,
+    };
+    let answer = expression.read(code, constants, function, object, || argument);
+    let written = answer.is_some_and(|value| window.write_value(op.a as usize, value));
+    if written {
+        give_up_receiver(classes, &mut window, op);
+    }
+    written
 }
 
 /// A step that most often meets nothing but integers.
