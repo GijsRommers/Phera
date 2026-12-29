@@ -9,7 +9,11 @@ use phera_extension_api::{
     ParamType, Registry, Visibility,
 };
 
-use super::{HEAP, PRIORITY_QUEUE, operations as heap, views};
+use super::{
+    HEAP, PRIORITY_QUEUE,
+    operations::{self as heap, Peek},
+    views,
+};
 
 const VALUE: Param = Param::new("value", ParamType::Mixed);
 const PRIORITY: Param = Param::new("priority", ParamType::Mixed);
@@ -39,14 +43,26 @@ const COMMON: [Method; 14] = const {
         Method::public_async("extract", &[], heap::extract)
             .with_direct(heap::extract_direct)
             .tentative_return("mixed"),
-        Method::public("top", &[], heap::top).tentative_return("mixed"),
-        Method::public("count", &[], heap::count).tentative_return("int"),
-        Method::public("isEmpty", &[], heap::is_empty).tentative_return("bool"),
+        Method::public("top", &[], heap::top)
+            .with_reading_direct(|heap, _| heap::peek(heap, Peek::Top).ok())
+            .tentative_return("mixed"),
+        Method::public("count", &[], heap::count)
+            .with_reading_direct(|heap, _| heap::stored_count(heap).ok())
+            .tentative_return("int"),
+        Method::public("isEmpty", &[], heap::is_empty)
+            .with_reading_direct(|heap, _| heap::holds_nothing(heap).ok())
+            .tentative_return("bool"),
         Method::public("rewind", &[], heap::rewind).tentative_return("void"),
-        Method::public("current", &[], heap::current).tentative_return("mixed"),
-        Method::public("key", &[], heap::key).tentative_return("int"),
+        Method::public("current", &[], heap::current)
+            .with_reading_direct(|heap, _| heap::peek(heap, Peek::Current).ok())
+            .tentative_return("mixed"),
+        Method::public("key", &[], heap::key)
+            .with_reading_direct(|heap, _| heap::current_key(heap).ok())
+            .tentative_return("int"),
         Method::public_async("next", &[], heap::next).tentative_return("void"),
-        Method::public("valid", &[], heap::valid).tentative_return("bool"),
+        Method::public("valid", &[], heap::valid)
+            .with_reading_direct(|heap, _| heap::is_valid(heap).ok())
+            .tentative_return("bool"),
         Method::public("recoverFromCorruption", &[], heap::recover).tentative_return("true"),
         Method::public("isCorrupted", &[], heap::corrupted).tentative_return("bool"),
         Method::public("__debugInfo", &[], views::debug_info).tentative_return("array"),

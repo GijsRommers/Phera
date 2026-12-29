@@ -7,7 +7,7 @@
 
 use phera_extension_api::{
     ClassEntry, ClassHooks, ConstantValue, MethodEntry as Method, NativeClone, Param, ParamType,
-    Registry,
+    Registry, Value,
 };
 
 use super::{CLASS, dimensions, iteration, views};
@@ -67,14 +67,38 @@ pub(crate) fn register(registry: &mut Registry) {
                     .tentative_return("int"),
                 Method::public_async("removeAllExcept", &[STORAGE], iteration::remove_all_except)
                     .tentative_return("int"),
-                Method::public("getInfo", &[], iteration::get_info).tentative_return("mixed"),
+                Method::public("getInfo", &[], iteration::get_info)
+                    .with_reading_direct(|storage, _| iteration::current_info(storage).ok())
+                    .tentative_return("mixed"),
                 Method::public("setInfo", &[INFO], iteration::set_info).tentative_return("void"),
-                Method::public("count", &[MODE], iteration::count).tentative_return("int"),
-                Method::public("rewind", &[], iteration::rewind).tentative_return("void"),
-                Method::public("valid", &[], iteration::valid).tentative_return("bool"),
-                Method::public("key", &[], iteration::key).tentative_return("int"),
-                Method::public("current", &[], iteration::current).tentative_return("object"),
-                Method::public("next", &[], iteration::next).tentative_return("void"),
+                Method::public("count", &[MODE], iteration::count)
+                    .with_reading_direct(|storage, _| {
+                        iteration::stored_count(storage).ok().map(Value::Int)
+                    })
+                    .tentative_return("int"),
+                Method::public("rewind", &[], iteration::rewind)
+                    .with_direct(|storage, _| {
+                        iteration::rewind_cursor(storage).ok().map(|()| Value::Null)
+                    })
+                    .tentative_return("void"),
+                Method::public("valid", &[], iteration::valid)
+                    .with_reading_direct(|storage, _| {
+                        iteration::is_valid(storage).ok().map(Value::Bool)
+                    })
+                    .tentative_return("bool"),
+                Method::public("key", &[], iteration::key)
+                    .with_reading_direct(|storage, _| iteration::current_key(storage).ok())
+                    .tentative_return("int"),
+                Method::public("current", &[], iteration::current)
+                    .with_reading_direct(|storage, _| iteration::current_object(storage).ok())
+                    .tentative_return("object"),
+                Method::public("next", &[], iteration::next)
+                    .with_direct(|storage, _| {
+                        iteration::advance_cursor(storage)
+                            .ok()
+                            .map(|()| Value::Null)
+                    })
+                    .tentative_return("void"),
                 Method::public(
                     "seek",
                     const { &[Param::new("offset", ParamType::Int)] },
@@ -86,16 +110,20 @@ pub(crate) fn register(registry: &mut Registry) {
                 Method::public("serialize", &[], views::legacy_serialize)
                     .tentative_return("string"),
                 Method::public_async("offsetExists", &[OFFSET], dimensions::offset_exists)
+                    .with_reading_direct(dimensions::direct_offset_exists)
                     .tentative_return("bool"),
                 Method::public_async("offsetGet", &[OFFSET], dimensions::offset_get)
+                    .with_reading_direct(dimensions::direct_offset_get)
                     .tentative_return("mixed"),
                 Method::public_async(
                     "offsetSet",
                     const { &[OFFSET, INFO.with_default(ConstantValue::Null)] },
                     dimensions::offset_set,
                 )
+                .with_direct(dimensions::direct_offset_set)
                 .tentative_return("void"),
                 Method::public_async("offsetUnset", &[OFFSET], dimensions::offset_unset)
+                    .with_direct(dimensions::direct_offset_unset)
                     .tentative_return("void"),
                 Method::public("getHash", &[OBJECT], iteration::get_hash)
                     .tentative_return("string"),

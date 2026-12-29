@@ -24,7 +24,7 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
                 slot.is_some_and(|v| !matches!(v, Value::Null))
             })
         }),
-        unset: None,
+        unset: Some(direct_unset),
         update: None,
     }),
     fallback_if_overridden: &[],
@@ -67,7 +67,7 @@ pub(super) fn direct_offset_exists(object: &Object, args: &[Option<Value>]) -> O
     })
 }
 
-fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
+pub(super) fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
     let key = match offset {
         Value::Null => None,
         _ => {
@@ -77,7 +77,7 @@ fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
             Some(key)
         }
     };
-    crate::native_state::update_present(object, |state: &mut state::State| {
+    crate::native_state::update_or_start(object, |state: &mut state::State| {
         if state.sorting {
             return None;
         }
@@ -95,6 +95,38 @@ fn direct_set(object: &Object, offset: &Value, value: &Value) -> bool {
         Some(())
     })
     .is_some()
+}
+
+/// Only of an array that already has an element there: a missing one, as any
+/// other offset, is the ordinary call's.
+fn direct_unset(object: &Object, offset: &Value) -> bool {
+    let Some(key) = direct_key(offset) else {
+        return false;
+    };
+    let removed = crate::native_state::update_present(object, |state: &mut state::State| {
+        if state.sorting {
+            return None;
+        }
+        let state::Storage::Array(array) = &mut state.storage else {
+            return None;
+        };
+        array
+            .contains_key(&key)
+            .then(|| phera_extension_api::value::PhpArray::separate(array).remove(&key))
+    });
+    // The removed value is dropped here, with nothing borrowed.
+    removed.is_some()
+}
+
+pub(super) fn direct_offset_set(object: &Object, args: &[Option<Value>]) -> Option<Value> {
+    let [Some(offset), Some(value)] = args else {
+        return None;
+    };
+    direct_set(object, offset, value).then_some(Value::Null)
+}
+
+pub(super) fn direct_offset_unset(object: &Object, args: &[Option<Value>]) -> Option<Value> {
+    direct_unset(object, args.first()?.as_ref()?).then_some(Value::Null)
 }
 
 fn direct_key(value: &Value) -> Option<ArrayKey> {

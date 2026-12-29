@@ -8,6 +8,7 @@
 //! ```
 
 mod callbacks;
+mod items;
 mod operations;
 mod registration;
 mod sift;
@@ -15,7 +16,11 @@ mod views;
 
 pub(crate) use registration::register;
 
+use std::borrow::Cow;
+
 use phera_extension_api::{ArrayKey, NativeError, Object, PhpArray, Value};
+
+use self::items::Items;
 
 const HEAP: &str = "SplHeap";
 const PRIORITY_QUEUE: &str = "SplPriorityQueue";
@@ -48,14 +53,14 @@ impl Extract {
         }
     }
 
-    fn project(self, entry: &Entry) -> Value {
+    fn project(self, item: Item<'_>) -> Value {
         match self {
-            Self::Heap | Self::Data => entry.data.deref().clone(),
-            Self::Priority => entry.weight().deref().clone(),
+            Self::Heap | Self::Data => item.data.deref().clone(),
+            Self::Priority => item.weight.deref().clone(),
             Self::Both => Value::from(
                 [
-                    (ArrayKey::str("data"), entry.data.clone()),
-                    (ArrayKey::str("priority"), entry.weight().clone()),
+                    (ArrayKey::str("data"), item.data.clone()),
+                    (ArrayKey::str("priority"), item.weight.into_owned()),
                 ]
                 .into_iter()
                 .collect::<PhpArray>(),
@@ -64,6 +69,13 @@ impl Extract {
     }
 }
 
+/// One element as it is stored, whichever way its weight is.
+struct Item<'a> {
+    data: &'a Value,
+    weight: Cow<'a, Value>,
+}
+
+/// An element on its way in or out.
 #[derive(Clone)]
 struct Entry {
     data: Value,
@@ -74,6 +86,13 @@ impl Entry {
     #[inline]
     fn weight(&self) -> &Value {
         self.priority.as_ref().unwrap_or(&self.data)
+    }
+
+    fn item(&self) -> Item<'_> {
+        Item {
+            data: &self.data,
+            weight: Cow::Borrowed(self.weight()),
+        }
     }
 }
 
@@ -87,10 +106,7 @@ enum Status {
 
 #[derive(Clone, Default)]
 struct Heap {
-    items: Vec<Entry>,
-    // Integer weights are implicit. Only other kinds update the counts.
-    string_weights: usize,
-    other_weights: usize,
+    items: Items,
     extract: Extract,
     status: Status,
 }
@@ -134,23 +150,14 @@ impl crate::native_state::ForkValues for Heap {
         &mut self,
         fork: &mut phera_extension_api::value::Fork<'_>,
     ) -> Result<(), String> {
-        for entry in &mut self.items {
-            crate::native_state::fork_value(&mut entry.data, fork);
-            if let Some(priority) = &mut entry.priority {
-                crate::native_state::fork_value(priority, fork);
-            }
-        }
+        self.items
+            .for_each_value_mut(|value| crate::native_state::fork_value(value, fork));
         Ok(())
     }
 
     fn trace_kept(&self, visit: crate::native_state::Visit<'_>) -> bool {
-        self.items.iter().all(|entry| {
-            visit(crate::native_state::Held::Value(&entry.data))
-                && entry
-                    .priority
-                    .as_ref()
-                    .is_none_or(|priority| visit(crate::native_state::Held::Value(priority)))
-        })
+        self.items
+            .all_values(|value| visit(crate::native_state::Held::Value(value)))
     }
 }
 
