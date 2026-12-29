@@ -1,7 +1,7 @@
 //! `array_multisort($prices, SORT_ASC, $names)` sorts rows across columns.
 //! The first unequal column decides, and equal rows keep their original order.
 
-use phera_extension_api::value::Shared;
+use phera_extension_api::value::{Shared, is_numeric};
 use std::{cell::RefCell, cmp::Ordering};
 
 use phera_extension_api::{
@@ -46,7 +46,7 @@ struct Column {
     original: Shared<PhpArray>,
     entries: Vec<(ArrayKey, Value)>,
     direction: Option<Direction>,
-    flags: Option<SortFlags>,
+    flags: Option<i64>,
 }
 
 impl Column {
@@ -67,24 +67,7 @@ impl Column {
         }
     }
 
-    async fn compare(
-        &self,
-        context: &mut dyn Context,
-        left: usize,
-        right: usize,
-    ) -> Result<Ordering, NativeError> {
-        let order = self
-            .flags
-            .unwrap_or(SortFlags::Regular)
-            .compare_unstable(context, &self.entries[left].1, &self.entries[right].1)
-            .await?;
-        Ok(match self.direction {
-            Some(Direction::Descending) => order.reverse(),
-            _ => order,
-        })
-    }
-
-    fn publish(self, order: &[usize]) -> Result<(), NativeError> {
+    fn publish(mut self, order: &[usize]) -> Result<(), NativeError> {
         let Some(variable) = self.variable else {
             return Ok(());
         };
@@ -94,15 +77,59 @@ impl Column {
         if !matches!(&*target, Value::Array(value) if Shared::ptr_eq(value, &self.original)) {
             return Ok(());
         }
-        let mut sorted = PhpArray::with_capacity(order.len());
-        for &index in order {
-            let (key, value) = &self.entries[index];
-            append_entry(&mut sorted, key.clone(), value, IntegerKeys::Renumber)?;
-        }
+        let mut sorted = if self.original.dense_slots().is_some() {
+            // Every key is an integer and the permutation visits each slot
+            // once. Move the snapshot values, including reference cells.
+            let values = order
+                .iter()
+                .map(|&index| std::mem::replace(&mut self.entries[index].1, Value::Null));
+            let packed = PhpArray::from_values(values, order.len());
+            if packed.is_empty() {
+                // sort() returns early for empty input.
+                return Err(NativeError::error("Could not allocate array"));
+            }
+            packed
+        } else {
+            let mut sorted = PhpArray::with_capacity(order.len());
+            for &index in order {
+                let (key, value) = &self.entries[index];
+                append_entry(&mut sorted, key.clone(), value, IntegerKeys::Renumber)?;
+            }
+            sorted
+        };
         sorted.set_next_append_index_to_len();
         sorted.reset();
         *target = Value::from(self.original.sorted_into(sorted));
         Ok(())
+    }
+}
+
+/// In the C locale PHP's strcoll stops at the first NUL. SORT_STRING
+/// instead compares the full binary string.
+fn locale_order(a: &[u8], b: &[u8]) -> Ordering {
+    fn prefix(bytes: &[u8]) -> &[u8] {
+        &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())]
+    }
+    prefix(a).cmp(prefix(b))
+}
+
+/// Compare only pairs that require neither conversion through PHP nor a
+/// callback. A tie can still reach an arbitrary value in the next column.
+fn scalar_order(flags: i64, left: &Value, right: &Value) -> Option<Ordering> {
+    match (flags, left, right) {
+        (SORT_REGULAR, Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+        // Numeric sorting compares doubles, so distinct large integers can tie.
+        (SORT_NUMERIC, Value::Int(a), Value::Int(b)) => (*a as f64).partial_cmp(&(*b as f64)),
+        (SORT_STRING, _, _) => Some(left.as_str_bytes()?.cmp(right.as_str_bytes()?)),
+        (SORT_LOCALE_STRING, _, _) => {
+            Some(locale_order(left.as_str_bytes()?, right.as_str_bytes()?))
+        }
+        (SORT_REGULAR, _, _) => {
+            let (a, b) = (left.as_str_bytes()?, right.as_str_bytes()?);
+            // Regular string comparison is numeric only if both are numeric.
+            (!is_numeric(a) || !is_numeric(b)).then(|| a.cmp(b))
+        }
+        _ => None,
     }
 }
 
@@ -117,9 +144,27 @@ async fn sort(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult 
     }
     let order = zend_sort::order_async(size, async |left, right| {
         for column in &columns {
-            let order = column.compare(context, left, right).await?;
+            let flags = column.flags.unwrap_or(SORT_REGULAR);
+            let a = &column.entries[left].1;
+            let b = &column.entries[right].1;
+            let order = match scalar_order(flags, a, b) {
+                Some(order) => order,
+                None if flags == SORT_LOCALE_STRING => {
+                    let a = context.stringify(a).await?;
+                    let b = context.stringify(b).await?;
+                    locale_order(a.as_bytes(), b.as_bytes())
+                }
+                None => {
+                    SortFlags::from_flags(flags)
+                        .compare_unstable(context, a, b)
+                        .await?
+                }
+            };
             if order != Ordering::Equal {
-                return Ok(order);
+                return Ok(match column.direction {
+                    Some(Direction::Descending) => order.reverse(),
+                    _ => order,
+                });
             }
         }
         Ok(left.cmp(&right))
@@ -195,7 +240,11 @@ fn apply_flag(column: Option<&mut Column>, index: usize, flag: i64) -> Result<()
             if column.flags.is_some() {
                 return Err(duplicate());
             }
-            column.flags = Some(SortFlags::from_flags(flag));
+            // Keep locale collation distinct from binary string ordering.
+            column.flags = Some(match kind {
+                SORT_STRING | SORT_NATURAL => flag,
+                _ => kind,
+            });
         }
     }
     Ok(())
