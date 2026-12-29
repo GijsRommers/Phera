@@ -188,12 +188,24 @@ enum Keep {
 }
 
 fn keep_keys(arguments: &[impl args::Slot], keep: Keep) -> NativeResult {
+    let array = required_array(arguments, 0);
+    let result = if arguments.len() == 2 {
+        keep_keys_pair(array, required_array(arguments, 1), keep)
+    } else {
+        let in_all = keep == Keep::InAll;
+        select_keys(array, |key| {
+            other_arrays(arguments).all(|other| other.contains_key(key) == in_all)
+        })
+    };
+    Ok(Value::from(result))
+}
+
+// Share the two-array path across both argument slot types.
+#[inline(never)]
+fn keep_keys_pair(a: &PhpArray, b: &PhpArray, keep: Keep) -> PhpArray {
     // With two dense integer ranges, intersection is one slice. So is
     // difference unless it removes an interior range.
-    if arguments.len() == 2
-        && let Some(a) = args::array(arguments, 0)
-        && let Some(b) = args::array(arguments, 1)
-        && let Some((base, slots)) = a.dense_slots()
+    if let Some((base, slots)) = a.dense_slots()
         && let Some((other, right)) = b.dense_slots()
     {
         let len = slots.len();
@@ -208,23 +220,14 @@ fn keep_keys(arguments: &[impl args::Slot], keep: Keep) -> NativeResult {
         if let Some(range) = range
             && let Some(result) = a.copy_dense_range(range.clone(), base + range.start as i64)
         {
-            return Ok(Value::from(result));
+            return result;
         }
     }
-    let array = required_array(arguments, 0);
     let in_all = keep == Keep::InAll;
-    let result = if arguments.len() == 2 {
-        let other = required_array(arguments, 1);
-        if in_all && other.is_empty() {
-            return Ok(Value::from(PhpArray::new()));
-        }
-        select_keys(array, |key| other.contains_key(key) == in_all)
-    } else {
-        select_keys(array, |key| {
-            other_arrays(arguments).all(|other| other.contains_key(key) == in_all)
-        })
-    };
-    Ok(Value::from(result))
+    if in_all && b.is_empty() {
+        return PhpArray::new();
+    }
+    select_keys(a, |key| b.contains_key(key) == in_all)
 }
 
 // The first array's keys are distinct and in PHP iteration order. Build the
