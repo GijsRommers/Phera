@@ -678,5 +678,145 @@ async fn dynamic_construction_rechecks_the_class_after_autoload() {
     std::fs::write(root.join("type.php"), "<?php class Loaded {}").unwrap();
     for n in 1..=4 {
         assert_eq!(answer(&worker, root, n).await, n.to_string());
+        assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
+    }
+}
+
+#[tokio::test]
+async fn successful_assertions_allow_a_later_checkpoint() {
+    let (dir, worker) = site(
+        r#"
+        assert(true);
+        assert($config['v'] === 1, 'config');
+        assert(true, null);
+        $check = 'assert';
+        $ok = $check(true);
+        require __DIR__.'/marker.php';
+        echo $ok, ':', $_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("1:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn assertion_arguments_and_failures_stay_observable() {
+    for code in [
+        r#"try { assert(false, 'no'); }
+           catch (AssertionError $e) { echo $_GET['q']; }"#,
+        r#"class Description {
+               function __toString() { echo $_GET['q']; return 'ok'; }
+           }
+           assert(true, new Description());"#,
+        r#"assert($_GET['q'] !== ''); echo $_GET['q'];"#,
+    ] {
+        let (dir, worker) = site(&format!("{code} require __DIR__.'/marker.php';"));
+        let root = dir.path();
+        std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+        for n in 1..=4 {
+            assert_eq!(answer(&worker, root, n).await, n.to_string());
+            assert!(!includes_marker(&worker, root));
+        }
+    }
+}
+
+#[tokio::test]
+async fn disabled_assertions_skip_argument_side_effects() {
+    let (dir, _) = site(
+        r#"
+        $called = 0;
+        assert(++$called);
+        require __DIR__.'/marker.php';
+        echo $called, ':', $_GET['q'];
+    "#,
+    );
+    let worker = Runtime::new()
+        .with_startup_ini(vec![("zend.assertions".into(), "0".into())])
+        .web_worker(0);
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+    for n in 1..=3 {
+        assert_eq!(answer(&worker, root, n).await, format!("0:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn autoload_fallback_keeps_only_the_dependencies_before_construction() {
+    let (dir, worker) = site(
+        r#"
+        $before = file_exists(__DIR__.'/before') ? 'yes' : 'no';
+        spl_autoload_register(function($class) { require __DIR__.'/type.php'; });
+        $name = 'Loaded';
+        $obj = new $name;
+        echo $before, ':', $GLOBALS['found'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join("type.php"),
+        r#"<?php
+        class Loaded {}
+        $after = file_exists(__DIR__.'/after') ? 'yes' : 'no';
+        $GLOBALS['found'] = $after.':'.$_GET['q'];
+        file_put_contents(__DIR__.'/after', 'X', FILE_APPEND);
+        "#,
+    )
+    .unwrap();
+    for (n, expected) in [(1, "no:no:1"), (2, "no:yes:2"), (3, "yes:yes:3")] {
+        if n == 3 {
+            std::fs::write(root.join("before"), "new").unwrap();
+            assert!(worker.fork_snapshot(&root.join("index.php")).is_none());
+        }
+        assert_eq!(answer(&worker, root, n).await, expected);
+        assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
+    }
+    assert_eq!(std::fs::read(root.join("after")).unwrap(), b"XXX");
+}
+
+#[tokio::test]
+async fn spl_iterator_and_caught_exception_keep_an_earlier_checkpoint() {
+    for code in [
+        r#"$q = new SplQueue();
+           $q[] = 'v';
+           foreach ($q as $value) { echo $value, $_GET['q']; }"#,
+        r#"$q = new SplQueue();
+           try { $v = $q[0]; }
+           catch (OutOfRangeException $e) { $v = 'v'; }
+           echo $v, $_GET['q'];"#,
+    ] {
+        let (dir, worker) = site(code);
+        let root = dir.path();
+        for n in 1..=4 {
+            assert_eq!(answer(&worker, root, n).await, format!("v{n}"));
+            assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
+        }
+    }
+}
+
+#[tokio::test]
+async fn dynamic_instanceof_uses_linked_classes_without_autoload() {
+    let (dir, worker) = site(
+        r#"
+        spl_autoload_register(function($class) { echo 'unexpected'; });
+        $value = new Part1();
+        $name = 'Part1';
+        $missing = 'Absent';
+        $same = $value instanceof $name;
+        if (!($value instanceof $value)) echo 'wrong class';
+        if ($value instanceof $missing) echo 'missing';
+        require __DIR__.'/marker.php';
+        echo $same, ':', $_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("1:{n}"));
+        assert!(includes_marker(&worker, root));
     }
 }

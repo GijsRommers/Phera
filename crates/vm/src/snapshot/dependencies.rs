@@ -189,6 +189,15 @@ impl Pending {
 }
 
 impl Dependencies {
+    pub(super) fn checks(&self) -> usize {
+        self.files.len()
+    }
+
+    pub(super) fn truncate(&mut self, paths: usize, checks: usize) {
+        self.files.truncate(checks);
+        self.relative.retain(|(index, _)| *index < paths);
+    }
+
     pub(super) fn full(&self) -> bool {
         self.files.len() >= MAX_CHECKS
     }
