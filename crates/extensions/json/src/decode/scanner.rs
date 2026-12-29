@@ -57,6 +57,12 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Look ahead only to decide whether to prepare a shared row layout.
+    pub fn another_object(&self) -> bool {
+        let mut next = Self { ..*self };
+        next.consume(b',') && next.consume(b'{')
+    }
+
     pub fn consume(&mut self, expected: u8) -> bool {
         self.whitespace();
         if self.peek() != Some(expected) {
@@ -305,14 +311,27 @@ impl<'a> Scanner<'a> {
     /// `JSON_BIGINT_AS_STRING` a string of its digits.
     fn number(&mut self) -> Result<Value, Error> {
         let start = self.pos;
-        if self.peek() == Some(b'-') {
+        let negative = self.peek() == Some(b'-');
+        if negative {
             self.pos += 1;
         }
-        match self.take() {
-            Some(b'0') => {}
-            Some(b'1'..=b'9') => self.digits(),
+        let digits = self.pos;
+        let magnitude = match self.take() {
+            Some(b'0') => 0,
+            Some(first @ b'1'..=b'9') => {
+                let mut number = i64::from(first - b'0');
+                while let Some(digit @ b'0'..=b'9') = self.peek() {
+                    // Only use the accumulator for up to 18 digits. Longer
+                    // tokens use the original bytes, even if this wraps.
+                    number = number
+                        .wrapping_mul(10)
+                        .wrapping_add(i64::from(digit - b'0'));
+                    self.pos += 1;
+                }
+                number
+            }
             _ => return Err(Error::Syntax),
-        }
+        };
         let mut integer = true;
         if self.peek() == Some(b'.') {
             integer = false;
@@ -335,6 +354,9 @@ impl<'a> Scanner<'a> {
         }
         if !self.build_values {
             return Ok(Value::Null);
+        }
+        if integer && self.pos - digits <= 18 {
+            return Ok(Value::Int(if negative { -magnitude } else { magnitude }));
         }
         let text = std::str::from_utf8(self.bytes.get(start..self.pos).ok_or(Error::Syntax)?)
             .map_err(|_| Error::Syntax)?;

@@ -19,7 +19,7 @@ use crate::string::{PlainBytes, encode_string};
 use phera_extension_api::value::Shared;
 use phera_extension_api::value::{NumVal, parse_numeric, push_integer, with_float_repr};
 use phera_extension_api::{
-    ArrayKey, Context, LocalFuture, NativeEnv, NativeResult, Object, PhpArray, PropertyPurpose,
+    Context, LocalFuture, NativeEnv, NativeResult, Object, PhpArray, PropertyPurpose,
     PropertyViewContinuation, PropertyViewRequest, Value, args,
 };
 use std::cell::RefCell;
@@ -27,7 +27,7 @@ use std::cell::RefCell;
 mod object;
 mod traversal;
 
-use traversal::{Container, Owner, Stack, Work};
+use traversal::{Container, Key, Owner, Stack, Work};
 
 const SYNC_MAX_DEPTH: usize = 8;
 const SYNC_MAX_INSPECTED: usize = 256;
@@ -251,7 +251,7 @@ impl Encoder {
                             }
                             self.indent(level);
                             if object {
-                                self.key(&key);
+                                self.key(key);
                                 self.output.extend_from_slice(colon);
                             }
                             // A bad key records an error, but its value still runs.
@@ -317,13 +317,14 @@ impl Encoder {
         let mut wrote_entry = false;
         if object {
             let colon: &[u8] = if self.flags.pretty_print { b": " } else { b":" };
-            for (key, value) in array.iter() {
+            let mut next = 0;
+            while let Some((key, value)) = traversal::next_entry(array, &mut next) {
                 if wrote_entry {
                     self.output.push(b',');
                 }
                 wrote_entry = true;
                 self.indent(entry_level);
-                self.key(&key);
+                self.key(key);
                 self.output.extend_from_slice(colon);
                 self.encode_value_borrowed(value, entry_level);
                 if self.halted {
@@ -377,15 +378,14 @@ impl Encoder {
     }
 
     /// A key that is not UTF-8 is written as `""`, not null.
-    fn key(&mut self, key: &ArrayKey) {
+    fn key(&mut self, key: Key<'_>) {
         match key {
-            ArrayKey::Int(integer) => {
+            Key::Number(integer) => {
                 self.output.push(b'"');
-                push_integer(&mut self.output, *integer);
+                push_integer(&mut self.output, integer);
                 self.output.push(b'"');
             }
-            ArrayKey::Interned(bytes) => self.string_key(bytes.as_bytes()),
-            ArrayKey::String(bytes) => self.string_key(bytes.as_bytes()),
+            Key::Name(bytes) => self.string_key(bytes),
         }
     }
 
