@@ -602,6 +602,17 @@ pub(super) fn emit(
     let inputs: Vec<_> = (0..plan.layout.inputs.len())
         .map(|i| l.load(ptr, REGS + i))
         .collect();
+    let counter = if plan
+        .layout
+        .method
+        .is_some_and(|(_, method)| matches!(method.kind, super::MethodKind::Counter { .. }))
+    {
+        let v = l.b.declare_var(I64);
+        l.b.def_var(v, inputs.first()?.bits);
+        Some(v)
+    } else {
+        None
+    };
     let mut input = 0;
     let mut call_index = 0;
     let blocks: Vec<_> = (0..=plan.ops.len()).map(|_| l.b.create_block()).collect();
@@ -767,7 +778,15 @@ pub(super) fn emit(
             I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
                 l.builtin(op, src, dst)?
             }
-            I::AssignProp { .. } => {
+            I::AssignProp { .. } | I::AssignPath { .. } => {
+                if let I::AssignProp {
+                    is_this: false,
+                    object,
+                    ..
+                } = op
+                {
+                    l.require(object, super::OBJECT);
+                }
                 // Only this edge requests the VM store. A jump beyond it
                 // exits at the actual target without touching the property.
                 l.require_defined(plan.layout.arguments);
@@ -813,6 +832,17 @@ pub(super) fn emit(
                 match kind {
                     super::MethodKind::Getter | super::MethodKind::Constant { .. } => {
                         l.put(dst, inputs[input], window.tags[REGS + input]);
+                        input += 1;
+                    }
+                    super::MethodKind::Counter { delta, .. } => {
+                        let old = l.b.use_var(counter?);
+                        let step = l.int(delta.into());
+                        let (value, INT) = l.binary(Op::Add, (old, INT), (step, INT))? else {
+                            return None;
+                        };
+                        // Overflow exits at the call with the old value.
+                        l.b.def_var(counter?, value);
+                        l.set(dst, INT, value);
                         input += 1;
                     }
                     super::MethodKind::GuardedArithmetic { arg } => {
@@ -1020,6 +1050,11 @@ pub(super) fn emit(
         let at = slot(i);
         l.b.ins().store(MemFlagsData::new(), v.tag, ptr, at.tag);
         l.b.ins().store(MemFlagsData::new(), v.bits, ptr, at.bits);
+    }
+    if let Some(counter) = counter {
+        let last = l.b.use_var(counter);
+        l.b.ins()
+            .store(MemFlagsData::new(), last, ptr, slot(REGS).bits);
     }
     let remaining = l.b.use_var(budget);
     let high = l.b.ins().ishl_imm_s(remaining, 32);

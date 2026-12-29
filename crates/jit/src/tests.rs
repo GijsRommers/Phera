@@ -663,6 +663,7 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     assert_eq!(native.invoke(&mut window, 3, &[]), 2 << 32 | 2);
     let mut result = None;
     Exit {
+        counter: None,
         append: None,
         effect: false,
         cursor: None,
@@ -871,6 +872,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     assert_eq!(run(&mut w, 3, 8), ((8 << 32) | 4, Some(usize::MAX)));
     let mut out = [None, None, None];
     Exit {
+        counter: None,
         append: None,
         cursor: Some(usize::MAX),
         effect: false,
@@ -957,6 +959,7 @@ fn counted_length_and_truth_survive_nonzero_owner_index() {
     assert!(matches!(w.value(2), Some(Value::Int(1))));
     let mut out = [None, None, None];
     Exit {
+        counter: None,
         append: None,
         cursor: None,
         effect: false,
@@ -1124,6 +1127,7 @@ fn projected_method_rebinds_tags_ownership_and_operation() {
     assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
     let mut out = None;
     Exit {
+        counter: None,
         append: None,
         ip: 3,
         work: 1,
@@ -1309,6 +1313,7 @@ fn coalesce_publishes_only_the_selected_owner_and_rejects_bad_edges() {
         assert_eq!(native.invoke(&mut window, 3, &slots), 3 << 32 | 3);
         let mut written = None;
         Exit {
+            counter: None,
             append: None,
             effect: false,
             cursor: None,
@@ -1368,4 +1373,76 @@ fn concat_rechecks_tags_before_allocating_or_writing_the_return() {
     let mut window = load(Value::Int(9));
     assert_eq!(invoke(&mut window), 3 << 32);
     assert_eq!(window.tags[2], UNDEF);
+}
+
+#[test]
+fn counter_resumes_before_overflow_and_after_completed_calls() {
+    // The omitted slow path is represented by a Nop. A late overflow
+    // must publish the result and work of just the preceding calls.
+    let code: Code = vec![
+        I::Nop,
+        method_call(),
+        I::Nop,
+        I::AssignOpTake {
+            op: Op::Add,
+            local: Reg(1),
+            src: Reg(2),
+        },
+        I::Jump { target: Target(1) },
+        I::ReturnNull,
+    ]
+    .into();
+    let method = Method {
+        receiver: Some(Reg(0)),
+        after: 3,
+        kind: MethodKind::Counter {
+            arg: None,
+            delta: 1,
+        },
+    };
+    let plan = Plan::inspect(&code, 1, Some(&|_| None), &|_| Some(method)).unwrap();
+    let execute = |first: i64, sum: i64, budget: u64| {
+        let slots = [None, Some(Value::Int(sum)), None];
+        let mut w = plan
+            .layout
+            .load_with(&slots, &[], |_, _| None, &|_| {
+                Some((method, Some(Value::Int(first))))
+            })
+            .unwrap();
+        let native = native::Native::compile(&plan, &w).unwrap();
+        let r = native.invoke(&mut w, budget, &slots);
+        (
+            r as u32,
+            budget - (r >> 32),
+            w.bits[REGS] as i64,
+            w.bits[1] as i64,
+        )
+    };
+    assert_eq!(execute(0, 0, 1), (1, 0, 0, 0));
+    assert_eq!(execute(0, 0, 6), (1, 6, 3, 6));
+    assert_eq!(execute(i64::MAX - 1, 0, 10), (1, 2, i64::MAX, i64::MAX));
+    assert_eq!(execute(0, i64::MAX, 10), (3, 1, 1, i64::MAX));
+    let alias = Method {
+        kind: MethodKind::Counter {
+            arg: Some(Reg(1)),
+            delta: 1,
+        },
+        ..method
+    };
+    assert!(Plan::inspect(&code, 1, Some(&|_| None), &|_| Some(alias)).is_err());
+    let wrong = Method {
+        kind: MethodKind::Counter {
+            arg: None,
+            delta: -1,
+        },
+        ..method
+    };
+    assert!(
+        plan.layout
+            .load_with(&[None, None, None], &[], |_, _| None, &|_| Some((
+                wrong,
+                Some(Value::Int(0))
+            )))
+            .is_none()
+    );
 }

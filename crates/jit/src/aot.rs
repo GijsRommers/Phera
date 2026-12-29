@@ -60,10 +60,11 @@ pub fn installed() -> bool {
 }
 
 pub(super) fn has_entry(code: &Code) -> bool {
-    CURRENT
-        .get()
-        .and_then(Weak::upgrade)
-        .is_some_and(|p| p.entries.contains_key(&key(code, 0)))
+    CURRENT.get().and_then(Weak::upgrade).is_some_and(|p| {
+        p.entries.contains_key(&key(code, 0))
+            || matches!(code.first(), Some(I::DeclareClass { .. }))
+                && p.entries.contains_key(&key(code, declaration_end(code)))
+    })
 }
 
 pub(super) fn run(
@@ -131,6 +132,7 @@ pub(super) fn run(
         eprintln!("aot exit {} @{} -> {ip} work={work}", req.name, req.ip);
     }
     Some(Exit {
+        counter: None,
         append: entry.layout.append,
         trace: program.trace,
         cursor,
@@ -222,14 +224,23 @@ fn fixed_slots(unit: &CompiledUnit, ordinal: usize, plan: &Plan<'_>) -> [u16; IN
     slots
 }
 
+// Class linking, autoload and redeclaration errors belong to the VM.
+// Only a successful sequence can arrive at the file's return value.
+fn declaration_end(code: &Code) -> usize {
+    code.iter()
+        .take_while(|op| matches!(op, I::DeclareClass { .. }))
+        .count()
+}
+
 /// A complete scalar literal return contains no relocations or inputs.
 /// Code depends only on the destination, tag and immediate. Keep these
 /// out of runtime tier-up, where the VM already serves cheap leaves.
-fn literal_return(f: &Function) -> Option<(u16, u64, i32)> {
-    let code = f
-        .instructions
-        .strip_suffix(&[I::ReturnNull])
-        .unwrap_or(&f.instructions);
+fn literal_return(f: &Function, ip: usize) -> Option<(u16, u64, i32)> {
+    if ip != 0 && (f.name != "{main}" || declaration_end(&f.instructions) != ip) {
+        return None;
+    }
+    let suffix = f.instructions.get(ip..)?;
+    let code = suffix.strip_suffix(&[I::ReturnNull]).unwrap_or(suffix);
     let [load, I::Return { src }] = code else {
         return None;
     };
@@ -262,6 +273,22 @@ fn plan<'a>(
     }
     if !f.handlers.is_empty() && (f.name == "{main}" || ip != 0) {
         return Err((ip, "exception handlers"));
+    }
+    if ip != 0
+        && rewritten.is_none()
+        && let Some((dst, _, _)) = literal_return(f, ip)
+    {
+        return Ok(Plan {
+            start: ip,
+            ops: &f.instructions[ip..ip + 1],
+            skipped: 0,
+            input_mask: 0,
+            layout: Layout {
+                writes: super::bit(phera_bytecode::Reg(dst))
+                    .ok_or((ip, "literal register limit"))?,
+                ..Layout::default()
+            },
+        });
     }
     let plan = Plan::inspect_region(
         rewritten.unwrap_or(&f.instructions),
@@ -313,7 +340,10 @@ fn plan<'a>(
             || plan.layout.fold.is_some()
             || plan.layout.projection.is_some()
             || plan.layout.method.is_some()
-            || plan.ops.iter().any(|op| matches!(op, I::AssignProp { .. }))
+            || plan
+                .ops
+                .iter()
+                .any(|op| matches!(op, I::AssignProp { .. } | I::AssignPath { .. }))
             || plan.inputs().any(|(_, op)| {
                 !matches!(
                     op,
@@ -358,7 +388,8 @@ fn plan<'a>(
             I::LoadConst { .. } | I::LoadBool { .. } | I::LoadNull { .. } | I::LoadInt { .. }
         )
     });
-    if !(prepares_call || plan.worth_compiling(true) || ip == 0 && literal_return(f).is_some()) {
+    if !(prepares_call || plan.worth_compiling(true) || ip == 0 && literal_return(f, ip).is_some())
+    {
         return Err((ip, "counter or copy-only region stays in Tier 2"));
     }
     if let Some(at) = plan.ops.iter().enumerate().find_map(|(i, op)| {
@@ -446,6 +477,8 @@ fn compile(
     let mut projections = 0;
     let mut prefixes = 0;
     let mut expressions = 0;
+    let mut stores = 0;
+    let mut post_declaration = 0;
     let mut literals = 0;
     let mut initializers = 0;
     let mut templates = HashMap::<_, std::ops::Range<usize>>::new();
@@ -488,7 +521,13 @@ fn compile(
                 body(input.units.get(t.unit.0 as usize)?, t.function as usize)?,
             )
         });
-        for ip in native_entries(&f.instructions) {
+        let mut entries = native_entries(&f.instructions);
+        let suffix = declaration_end(&f.instructions);
+        if suffix > 0 && literal_return(f, suffix).is_some() {
+            // A sequence of declarations and a literal has no branches.
+            entries[0] = suffix;
+        }
+        for ip in entries {
             let plan = match plan(
                 unit,
                 f,
@@ -516,7 +555,10 @@ fn compile(
             if inlined {
                 types.tags[..REGS].fill(INT);
             }
-            let literal = literal_return(f).filter(|_| ip == 0 && !inlined);
+            // The absolute resume IP is embedded in the code.
+            let literal = literal_return(f, ip)
+                .filter(|_| !inlined)
+                .map(|key| (ip, key));
             // Each index row still has a distinct, increasing code offset.
             // Reuse compilation across identical constants within this image.
             let emission = if let Some(range) = literal.and_then(|key| templates.get(&key).cloned())
@@ -611,7 +653,12 @@ fn compile(
                 .count();
             if explain {
                 expressions += usize::from(plan.layout.expression.is_some());
+                stores += usize::from(matches!(
+                    plan.ops.last(),
+                    Some(I::AssignPath { .. } | I::AssignProp { is_this: false, .. })
+                ));
                 literals += usize::from(literal.is_some());
+                post_declaration += usize::from(ip != 0 && literal.is_some());
                 initializers += usize::from(literal.is_some() && f.name == "{initializer}");
                 projections += usize::from(plan.layout.projection.is_some());
                 prefixes += usize::from(
@@ -657,6 +704,9 @@ fn compile(
         );
         eprintln!(
             "Cranelift return expressions={expressions} scalar literals={literals} including initializers={initializers}"
+        );
+        eprintln!(
+            "Cranelift post-declaration literal returns={post_declaration} guarded stores={stores}"
         );
         let mut ranked: Vec<_> = reasons.into_iter().collect();
         ranked.sort_unstable_by_key(|&(reason, count)| (std::cmp::Reverse(count), reason));
@@ -737,6 +787,73 @@ mod tests {
                 let ip = native.invoke(&mut window, 10, &slots) as u32 as usize;
                 assert_eq!(ip, if allowed { EFFECT } else { 0 });
             }
+        }
+    }
+
+    #[test]
+    fn declarations_are_never_part_of_a_return_region() {
+        let unit = CompiledUnit::default();
+        for n in 1..=3 {
+            let mut ops = vec![
+                I::DeclareClass {
+                    class: phera_bytecode::ClassId(0)
+                };
+                n
+            ];
+            ops.extend([
+                I::LoadInt {
+                    dst: Reg(0),
+                    value: 1,
+                },
+                I::Return { src: Reg(0) },
+            ]);
+            let f = Function {
+                name: "{main}".into(),
+                instructions: ops.into(),
+                ..Function::default()
+            };
+            for ip in 0..n {
+                assert!(plan(&unit, &f, ip, &[], None, None).is_err());
+            }
+            let p = plan(&unit, &f, n, &[], None, None).unwrap();
+            let slots = [None];
+            let mut window = p.layout.load(&slots, &[], &|_| None).unwrap();
+            let native = Native::compile(&p, &window).unwrap();
+            assert_eq!(
+                native.invoke(&mut window, 10, &slots) as u32 as usize,
+                n + 1
+            );
+            assert!(matches!(window.value(0), Some(Value::Int(1))));
+        }
+    }
+
+    #[test]
+    fn guarded_path_writes_require_all_operands() {
+        use phera_bytecode::{Path, PathBase, Step};
+        let f = Function {
+            instructions: vec![
+                I::AssignPath {
+                    path: PathId(0),
+                    src: Reg(2),
+                },
+                I::ReturnNull,
+            ]
+            .into(),
+            paths: vec![Path {
+                base: PathBase::Register(Reg(0)),
+                steps: vec![Step::Index(Reg(1))],
+            }],
+            ..Function::default()
+        };
+        let p = plan(&CompiledUnit::default(), &f, 0, &[], None, None).unwrap();
+        for absent in 0..=3 {
+            let slots: [_; 3] = std::array::from_fn(|r| (r != absent).then_some(Value::Int(0)));
+            let mut window = p.layout.load(&slots, &[], &|_| None).unwrap();
+            let native = Native::compile(&p, &window).unwrap();
+            assert_eq!(
+                native.invoke(&mut window, 10, &slots) as u32 as usize,
+                if absent == 3 { EFFECT } else { 0 }
+            );
         }
     }
 
