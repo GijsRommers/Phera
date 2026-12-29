@@ -5263,17 +5263,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         && let Some(cell) = cells.get(sym.index())
                     {
                         let cached = cell.get();
-                        if cached != 0 && cached < oop::NEW_CLASS_SELF {
+                        if cached != 0 && cached < oop::NEW_CLASS_SELF && op.a == 0 {
                             scratch
                                 .pending_news
-                                .push(crate::fast_tier::stack::PendingNew {
-                                    class: crate::classes::ClassIndex::from_number(
+                                .push(crate::fast_tier::stack::PendingNew::of(
+                                    crate::classes::ClassIndex::from_number(
                                         (cached & oop::NEW_CLASS_NUM_MASK) - 1,
                                     ),
-                                    arg_count: 0,
-                                    arg_tags: [TAG_UNINIT; 4],
-                                    arg_bits: [0; 4],
-                                });
+                                ));
                             ip += 1;
                             continue;
                         }
@@ -5283,13 +5280,13 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         oop: tables,
                         this_slot: cur_this_slot,
                     };
-                    if !oop::begin_new_fast(
+                    if !oop::begin_new(
                         code,
                         classes,
                         scope,
-                        heap,
+                        (heap, free_heap),
                         &mut scratch.pending_news,
-                        sym,
+                        *op,
                     ) {
                         break 'frame_loop;
                     }

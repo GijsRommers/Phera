@@ -232,6 +232,8 @@ pub(crate) enum Op {
     CallStatic,
     CallDynamic,
     NewObj0,
+    /// `a` is 1 to make the object first, for arguments that make or free
+    /// other objects.
     BeginNew,
     SendNew,
     FinishNew,

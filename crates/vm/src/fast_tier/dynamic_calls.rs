@@ -287,7 +287,7 @@ fn enter<'a, const DUE: bool>(
 }
 
 #[inline(always)]
-fn put<const DUE: bool>(
+pub(crate) fn put<const DUE: bool>(
     heap: &mut Vec<Option<Value>>,
     free_heap: &mut FreeSlots<DUE>,
     value: Value,

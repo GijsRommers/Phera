@@ -15,6 +15,7 @@ use phera_bytecode::{
 use phera_value::{Object, Properties, SlotRead, Value};
 
 use crate::calls::call_stack::CallStack;
+use crate::calls::call_view::CallView;
 use crate::calls::method_steps::{self, MethodStep};
 use crate::calls::prepared_call::{CallFlags, CallKind, PreparedCall, PreparedCallee};
 use crate::calls::registers::Registers;
@@ -24,6 +25,7 @@ use crate::classes::class_state::ClassStates;
 use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
+use crate::fast_tier::dynamic_calls;
 use crate::fast_tier::stack::{
     Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags, WINDOW,
 };
@@ -1923,7 +1925,7 @@ pub(crate) const NEW_CLASS_NO_CTOR_BIT: u32 = 1 << 30;
 pub(crate) const NEW_CLASS_NUM_MASK: u32 = (1 << 30) - 1;
 
 #[inline(always)]
-fn is_plain_new_class(class: &Class) -> bool {
+fn is_plain_new_class(code: &CodeTable, class: &Class) -> bool {
     class.origin == ClassOrigin::User
         && class.kind == ClassKind::Class
         && !class.is_abstract
@@ -1933,11 +1935,18 @@ fn is_plain_new_class(class: &Class) -> bool {
             .magic
             .as_ref()
             .is_some_and(|magic| magic.destruct.is_some())
-        && class.constructor.as_ref().is_none_or(|ctor| {
-            ctor.visibility == Visibility::Public
-                && !ctor.is_abstract
-                && matches!(ctor.body, MethodBody::User(_))
-        })
+        && match &class.constructor {
+            None => true,
+            Some(ctor) => {
+                ctor.visibility == Visibility::Public
+                    && !ctor.is_abstract
+                    // The arguments are sent before the constructor is looked
+                    // at, by value: one that takes a reference is not for
+                    // Tier 2.
+                    && matches!(ctor.body, MethodBody::User(function)
+                        if code.facts(function).takes_values_only())
+            }
+        }
 }
 
 /// Where a `new` expression is written: its function, that function's OOP
@@ -1988,7 +1997,7 @@ fn resolve_plain_new_class_index(
             scope.oop.scope_index?
         };
         let class = classes.class(idx);
-        return is_plain_new_class(class).then_some(idx);
+        return is_plain_new_class(code, class).then_some(idx);
     }
     resolve_plain_new_class_index_cold(code, classes, cells, scope, heap, symbol)
 }
@@ -2011,7 +2020,7 @@ fn resolve_plain_new_class_index_cold(
         }
         let idx = scope.static_class(heap)?;
         let class = classes.class(idx);
-        return is_plain_new_class(class).then_some(idx);
+        return is_plain_new_class(code, class).then_some(idx);
     }
     if key == key_self() {
         if let Some(cell) = cells.get(symbol.index()) {
@@ -2019,10 +2028,10 @@ fn resolve_plain_new_class_index_cold(
         }
         let idx = scope.oop.scope_index?;
         let class = classes.class(idx);
-        return is_plain_new_class(class).then_some(idx);
+        return is_plain_new_class(code, class).then_some(idx);
     }
     let named = code.unit_symbol_class(scope.function, symbol, classes)?;
-    if !is_plain_new_class(named) {
+    if !is_plain_new_class(code, named) {
         return None;
     }
     let num = named.index.number();
@@ -2169,35 +2178,49 @@ pub(crate) fn new_obj0_fast<'a, const DUE: bool>(
     }
 }
 
-/// Begin `new Class(...)` (`Op::BeginNew`) by resolving the plain class and
-/// pushing an empty `PendingNew` slot onto `scratch.pending_news`.
+/// Begins `new Class(...)` (`Op::BeginNew`): finds the plain class and pushes
+/// a [`PendingNew`] without arguments.
+///
+/// With `op.a` set, the arguments make or free objects themselves: the object
+/// is made now, as in PHP, so that it has the id PHP gives it. It waits in the
+/// heap for its constructor.
 #[inline(never)]
-pub(crate) fn begin_new_fast(
+pub(crate) fn begin_new<const DUE: bool>(
     code: &CodeTable,
-    classes: &ClassTable,
+    classes: &mut ClassTable,
     scope: NewScope<'_, '_>,
-    heap: &[Option<Value>],
+    (heap, free_heap): (&mut Vec<Option<Value>>, &mut FreeSlots<DUE>),
     pending_news: &mut Vec<PendingNew>,
-    symbol: SymbolId,
+    op: FastOp,
 ) -> bool {
-    let Some(class_idx) = resolve_plain_new_class_index(code, classes, scope, heap, symbol) else {
+    let symbol = SymbolId(op.imm as u32);
+    let Some(class) = resolve_plain_new_class_index(code, classes, scope, heap, symbol) else {
         return false;
     };
-    let class = classes.class(class_idx);
-    if let Some(ctor) = &class.constructor
-        && (ctor.visibility != Visibility::Public
-            || ctor.is_abstract
-            || !matches!(ctor.body, MethodBody::User(_)))
-    {
-        return false;
+    let mut pending = PendingNew::of(class);
+    if op.a != 0 {
+        let Some(object) = allocate_plain_template(classes, class) else {
+            return false;
+        };
+        pending.made = dynamic_calls::put(heap, free_heap, Value::Object(object));
     }
-    pending_news.push(PendingNew {
-        class: class_idx,
-        arg_count: 0,
-        arg_tags: [TAG_UNINIT; 4],
-        arg_bits: [0; 4],
-    });
+    pending_news.push(pending);
     true
+}
+
+/// The object that [`begin_new`] made in heap slot `made`, if it did.
+#[inline(always)]
+fn take_made<const DUE: bool>(
+    fast_stack: &mut FastStack<DUE>,
+    made: u32,
+) -> Option<Shared<Object>> {
+    if made == PendingNew::NOT_MADE {
+        return None;
+    }
+    match fast_stack.take_heap_slot(made) {
+        Some(Value::Object(object)) => Some(object),
+        _ => None,
+    }
 }
 
 /// Finish `new Class(args...)` (`Op::FinishNew`), using `PromotedCtor` for
@@ -2226,6 +2249,7 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         return NewResult::Bail;
     };
     let class_idx = pending.class;
+    let made = pending.made;
     let count = pending.arg_count as usize;
     let class = classes.class(class_idx);
     // A pending `new` has room for as many arguments as this checks.
@@ -2236,7 +2260,11 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         if count != 0 {
             return NewResult::Bail;
         }
-        let Some(object) = allocate_plain_template(classes, class_idx) else {
+        let object = match made {
+            PendingNew::NOT_MADE => allocate_plain_template(classes, class_idx),
+            _ => take_made(fast_stack, made),
+        };
+        let Some(object) = object else {
             return NewResult::Bail;
         };
         fast_stack.scratch.pending_news.pop();
@@ -2282,10 +2310,14 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
             let mut slots = [const { None }; 4];
             if populate_promoted_inline(&mut slots, promoted, pending, values) {
                 release_new_arguments(fast_stack, classes);
-                let object = if let Some(recycled) = classes.try_take_recycled(class_idx) {
-                    let ok = recycled.init_recycled_inline(covers_inline, slots);
+                let empty = match made {
+                    PendingNew::NOT_MADE => classes.try_take_recycled(class_idx),
+                    _ => take_made(fast_stack, made),
+                };
+                let object = if let Some(empty) = empty {
+                    let ok = empty.init_recycled_inline(covers_inline, slots);
                     debug_assert!(ok);
-                    recycled
+                    empty
                 } else {
                     let class = Rc::clone(classes.class(class_idx));
                     let properties =
@@ -2309,8 +2341,13 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
             && populate_promoted_properties(&mut properties, promoted, pending, values)
         {
             release_new_arguments(fast_stack, classes);
-            let class = Rc::clone(classes.class(class_idx));
-            let object = classes.allocate_with_properties(class, properties);
+            let object = if let Some(object) = take_made(fast_stack, made) {
+                object.update(|empty| *empty = properties);
+                object
+            } else {
+                let class = Rc::clone(classes.class(class_idx));
+                classes.allocate_with_properties(class, properties)
+            };
             if write_heap_fast(
                 fast_stack,
                 classes,
@@ -2376,10 +2413,14 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool>(
         has_heap |= passed.0 == TAG_HEAP;
     }
     release_new_arguments(fast_stack, classes);
-    let Some(object) = allocate_plain_template(classes, class_idx) else {
-        return NewResult::Bail;
+    let obj_slot = if made == PendingNew::NOT_MADE {
+        let Some(object) = allocate_plain_template(classes, class_idx) else {
+            return NewResult::Bail;
+        };
+        fast_stack.alloc_heap(Value::Object(object))
+    } else {
+        made
     };
-    let obj_slot = fast_stack.alloc_heap(Value::Object(object));
     let waiting = Running {
         has_heap: *cur_has_heap,
         ..caller
@@ -2577,50 +2618,42 @@ pub(crate) fn materialize_pending_news<const DUE: bool>(
     let pending_list = std::mem::take(&mut fast_stack.scratch.pending_news);
     for pending in pending_list {
         let class = Rc::clone(classes.class(pending.class));
-        let template = class.property_template.clone().unwrap_or_default();
-        let object = classes.allocate_with_properties(Rc::clone(&class), template);
+        let object = take_made(fast_stack, pending.made).unwrap_or_else(|| {
+            let template = class.property_template.clone().unwrap_or_default();
+            classes.allocate_with_properties(Rc::clone(&class), template)
+        });
         let ctor = class.constructor.as_ref().and_then(|m| match m.body {
             MethodBody::User(f) => Some(f),
             _ => None,
         });
-        match ctor {
-            Some(function) => {
-                let start = registers.len();
-                let window = crate::calls::pending::php_window(code, function);
-                registers.grow_to(start + CallKind::Constructor.prefix() + window);
-                registers.put_empty(start, Value::Object(object));
-                let mut call = PreparedCall::of_kind(
-                    PreparedCallee::Php(function),
-                    CallKind::Constructor,
-                    start,
-                );
-                let first = call.base();
-                for j in 0..pending.arg_count as usize {
-                    if let Some(val) =
-                        fast_stack.take_value(pending.arg_tags[j], pending.arg_bits[j], consts)
-                    {
-                        registers.put_empty(first + j, val);
-                        call.mark_sent(j, true);
-                    }
-                }
-                if pending.arg_count > 0 {
-                    call.flags.insert(CallFlags::DEFERRED_CHECKS);
-                    call.flags.insert(CallFlags::CODE_ARGUMENT);
-                }
-                stack.push_call(call, None);
-            }
-            None => {
-                let start = registers.len();
-                registers.grow_to(start + 2);
-                registers.put_empty(start, Value::Object(object));
-                let call = PreparedCall::of_kind(
-                    PreparedCallee::Constructed,
-                    CallKind::Constructor,
-                    start,
-                );
-                stack.push_call(call, None);
+        let (callee, window) = match ctor {
+            Some(function) => (
+                PreparedCallee::Php(function),
+                crate::calls::pending::php_window(code, function),
+            ),
+            None => (PreparedCallee::Constructed, 1),
+        };
+        let start = registers.len();
+        registers.grow_to(start + CallKind::Constructor.prefix() + window);
+        registers.put_empty(start, Value::Object(object));
+        let mut call = PreparedCall::of_kind(callee, CallKind::Constructor, start);
+        // Those that no parameter gets go behind the window, as when the
+        // interpreter sends them.
+        let slots = CallView::new(code, call, None, None).slots();
+        for index in 0..pending.arg_count as usize {
+            let (tag, bits) = (pending.arg_tags[index], pending.arg_bits[index]);
+            if let Some(value) = fast_stack.take_value(tag, bits, consts) {
+                let slot = slots.slot(index);
+                registers.grow_to(slot + 1);
+                registers.put(slot, value);
+                call.mark_sent(index, true);
             }
         }
+        if ctor.is_some() && pending.arg_count > 0 {
+            call.flags.insert(CallFlags::DEFERRED_CHECKS);
+            call.flags.insert(CallFlags::CODE_ARGUMENT);
+        }
+        stack.push_call(call, None);
     }
 }
 

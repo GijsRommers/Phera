@@ -231,12 +231,15 @@ fn classify(
 }
 
 /// Match a straight-line `New ... Send* ... Call` span starting at `start`
-/// (`<= 4` nested `New`s, `<= 4` args each, no branches or non-Tier-2 ops).
+/// (`<= 4` nested `New`s, `<= 4` args each, no branches or non-Tier-2 ops),
+/// with room for one register above the frame.
 fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) -> Option<usize> {
     let I::New { class } = *insts.get(start)? else {
         return None;
     };
-    if class.index() > i32::MAX as usize {
+    if class.index() > i32::MAX as usize
+        || function.registers as usize + foreach_registers(function) >= MAX_FAST_REGS
+    {
         return None;
     }
     let mut depth = 1usize;
@@ -251,7 +254,12 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
                 args[depth] = 0;
                 depth += 1;
             }
-            I::SendValue { .. } | I::SendLocal { .. } | I::SendTake { .. } => {
+            I::SendPath { path } if lower_sent_path(function, 0, path).is_none() => return None,
+            I::SendValue { .. }
+            | I::SendLocal { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. } => {
                 if args[depth - 1] >= 4 {
                     return None;
                 }
@@ -290,6 +298,52 @@ fn match_new_span(function: &Function, insts: &[I], start: usize, limit: usize) 
         k += 1;
     }
     None
+}
+
+/// Whether no object is made or freed while the arguments of a `new` are
+/// worked out. `arguments` starts behind the `New` and has its `Call`.
+///
+/// PHP makes the object first. Tier 2 makes it last, with its properties in
+/// place, which only `spl_object_id` can tell, and only when an argument
+/// takes or frees an id:
+///
+/// ```php
+/// new Line($a, $this->b, 2 * $c);  // yes
+/// new Line(new Point(1, 2), $b);   // no: the line has the lower id
+/// new Line($a = 1, $b);            // no: frees what `$a` held
+/// ```
+fn arguments_keep_ids(function: &Function, arguments: &[I]) -> bool {
+    let temporary = |dst: Reg| dst.index() >= function.locals.len();
+    for &inst in arguments {
+        match inst {
+            I::Call { .. } => return true,
+            I::Nop
+            | I::SendValue { .. }
+            | I::SendLocal { .. }
+            | I::SendTake { .. }
+            | I::SendConst { .. }
+            | I::SendPath { .. } => {}
+            I::LoadInt { dst, .. }
+            | I::LoadBool { dst, .. }
+            | I::LoadNull { dst }
+            | I::LoadConst { dst, .. }
+            | I::Move { dst, .. }
+            | I::Binary { dst, .. }
+            | I::BinaryInt { dst, .. }
+            | I::Unary { dst, .. }
+            | I::Cast { dst, .. }
+            | I::BuiltinUnary { dst, .. }
+            | I::FetchIndex { dst, .. }
+            | I::Fetch { dst, .. }
+            | I::FetchProp { dst, .. }
+            | I::FetchThis { dst }
+            // `$n++`: what the variable holds before and after is no object.
+            | I::IncDecLocal { dst, .. }
+                if temporary(dst) => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The end of the static call, or the call by name or of a value, that starts
@@ -748,6 +802,8 @@ fn lower_body(
     let mut direct_callees: Vec<FunctionIndex> = Vec::new();
     let mut patch_jumps: Vec<(usize, usize, JumpPatch)> = Vec::new();
     let mut new_depth: usize = 0;
+    // How many registers above the frame the arguments of a `new` need.
+    let mut sent_above: usize = 0;
     let mut argument_registers: Vec<u8> = function
         .site_arguments
         .iter()
@@ -1756,7 +1812,9 @@ fn lower_body(
                     && !is_target[i + 1..end].iter().any(|&t| t)
                 {
                     new_depth += 1;
-                    ops.push(FastOp::new(Op::BeginNew, 0, 0, 0, class.0 as i32));
+                    let first = !arguments_keep_ids(function, &instructions[i + 1..end]);
+                    let class = class.0 as i32;
+                    ops.push(FastOp::new(Op::BeginNew, u8::from(first), 0, 0, class));
                     bc_ip.push(i as u32);
                 } else {
                     ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
@@ -1774,6 +1832,21 @@ fn lower_body(
             I::SendTake { src, .. } if new_depth > 0 => {
                 ops.push(FastOp::new(Op::SendNew, src.0 as u8, 1, 0, 0));
                 bc_ip.push(i as u32);
+            }
+            // A value that is in no register yet, such as `$this->width`,
+            // goes through the first one above the frame.
+            I::SendConst { .. } | I::SendPath { .. } if new_depth > 0 => {
+                let above = frame_registers as u8;
+                ops.push(match inst {
+                    I::SendPath { path } => lower_sent_path(function, above, path)?,
+                    I::SendConst { constant } => {
+                        lower_load_const(above, constant.0, unit, &mut f64_consts)
+                    }
+                    _ => return None,
+                });
+                ops.push(FastOp::new(Op::SendNew, above, 1, 0, 0));
+                bc_ip.resize(ops.len(), i as u32);
+                sent_above = 1;
             }
             I::Call { dst, .. } if new_depth > 0 => {
                 new_depth -= 1;
@@ -2093,7 +2166,7 @@ fn lower_body(
             },
             clean: (frame_registers
                 + if static_calls.is_empty() {
-                    inlined.registers
+                    inlined.registers.max(sent_above)
                 } else {
                     inlined.registers.max(MAX_ARGUMENTS)
                 }) as u16,
