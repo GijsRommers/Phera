@@ -94,7 +94,7 @@ impl FetchMode {
 
 /// How a row becomes an array when nobody has to look at its values.
 #[derive(Clone, Copy)]
-enum Plain<'a> {
+pub(crate) enum Plain<'a> {
     List,
     Named(&'a RowShape),
     /// Each value under its name and under its number.
@@ -103,7 +103,14 @@ enum Plain<'a> {
 
 impl<'a> Plain<'a> {
     #[inline]
-    fn new(mode: FetchMode, layout: Layout<'a>) -> Option<Self> {
+    pub(crate) fn new(
+        mode: FetchMode,
+        layout: Layout<'a>,
+        attributes: ValueOptions,
+    ) -> Option<Self> {
+        if !attributes.keep_values() {
+            return None;
+        }
         match mode {
             FetchMode::Num => Some(Self::List),
             FetchMode::Both => layout.shape(mode).map(Self::Both),
@@ -112,7 +119,7 @@ impl<'a> Plain<'a> {
     }
 
     #[inline]
-    fn row(self, row: impl ExactSizeIterator<Item = Value>) -> PhpArray {
+    pub(crate) fn row(self, row: impl ExactSizeIterator<Item = Value>) -> PhpArray {
         match self {
             Self::List => {
                 let width = row.len();
@@ -124,20 +131,6 @@ impl<'a> Plain<'a> {
     }
 }
 
-/// What the rows of `fetchAll(PDO::FETCH_OBJ)` have in common, if they become
-/// objects without a look at their values.
-pub fn object_shape<'a>(
-    layout: Layout<'a>,
-    mode: FetchMode,
-    attributes: ValueOptions,
-) -> Option<&'a RowShape> {
-    if matches!(mode, FetchMode::Object) && attributes.keep_values() {
-        layout.shape(mode)
-    } else {
-        None
-    }
-}
-
 pub fn convert(
     context: &mut dyn Context,
     mut row: impl ExactSizeIterator<Item = Value>,
@@ -146,9 +139,7 @@ pub fn convert(
     column: usize,
     attributes: ValueOptions,
 ) -> NativeResult {
-    if attributes.keep_values()
-        && let Some(plain) = Plain::new(mode, layout)
-    {
+    if let Some(plain) = Plain::new(mode, layout, attributes) {
         let array = plain.row(row);
         return if matches!(mode, FetchMode::Object) {
             context.create_object("stdClass", array)
@@ -270,7 +261,7 @@ pub(crate) fn stringify(
     if value.is_null() && matches!(attributes.nulls, NullHandling::ToString) {
         return Ok(Value::from(""));
     }
-    if !attributes.stringify || value.is_null() {
+    if !attributes.stringify || value.is_null() || matches!(value, Value::String(_)) {
         return Ok(value);
     }
     if let Value::Boolean(value) = value {
@@ -367,10 +358,10 @@ pub fn next_plain(statement: &mut Statement) -> Option<Value> {
         FetchMode::Num => Layout::default(),
         _ => statement.keys.get(&statement.rows.columns),
     };
-    if !attributes.keep_values() || matches!(mode, FetchMode::Object) {
+    if matches!(mode, FetchMode::Object) {
         return None;
     }
-    let plain = Plain::new(mode, layout)?;
+    let plain = Plain::new(mode, layout, attributes)?;
     let row = NextRow::take(
         &mut statement.rows.values,
         &mut statement.cursor,
