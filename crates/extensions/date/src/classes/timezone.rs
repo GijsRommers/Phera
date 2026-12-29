@@ -112,6 +112,23 @@ pub fn offset(_: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> Nativ
     )))
 }
 
+/// `getOffset()` of two initialized objects.
+pub(super) fn quiet_offset(
+    _: &mut dyn phera_extension_api::MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(Value::Object(date))] = args else {
+        return None;
+    };
+    let zone = borrow::<ZoneKind>(this?)?;
+    let timestamp = Instant::borrow(date).ok()?.timestamp;
+    Some(Value::Int(crate::frameless::timezone_offset_get(
+        &zone, timestamp,
+    )))
+}
+
 pub fn location(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     let ZoneKind::Identifier(zone) = state(receiver(this)?, CLASS)? else {
         return Ok(Value::Bool(false));

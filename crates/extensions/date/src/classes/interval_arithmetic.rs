@@ -34,6 +34,45 @@ pub fn sub_function(context: &mut dyn Context, arguments: &[Value]) -> NativeRes
     )
 }
 
+pub(super) fn quiet_add(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    quiet_change(env, this, args, Direction::Add)
+}
+
+pub(super) fn quiet_sub(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    quiet_change(env, this, args, Direction::Subtract)
+}
+
+fn quiet_change(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    args: &[Option<Value>],
+    direction: Direction,
+) -> Option<Value> {
+    let [Some(Value::Object(interval))] = args else {
+        return None;
+    };
+    let object = this?;
+    let mut date = Instant::read(object).ok()?;
+    {
+        let interval = Interval::borrow(interval).ok()?;
+        if direction == Direction::Subtract && interval.special() {
+            return None;
+        }
+        apply(&mut date, &interval, direction);
+    }
+    date.quiet_changed(env, object)
+}
+
 fn change(
     context: &mut dyn Context,
     this: This<'_>,

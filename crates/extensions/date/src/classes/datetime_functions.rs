@@ -120,11 +120,11 @@ fn offset(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 fn set_time(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    datetime::set_time(context, args::object(arguments, 0), &arguments[1..])
+    datetime::change::<datetime::Time>(context, args::object(arguments, 0), &arguments[1..])
 }
 
 fn set_date(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    datetime::set_date(context, args::object(arguments, 0), &arguments[1..])
+    datetime::change::<datetime::Date>(context, args::object(arguments, 0), &arguments[1..])
 }
 
 fn set_iso(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
@@ -132,7 +132,7 @@ fn set_iso(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
 }
 
 fn set_timestamp(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
-    datetime::set_timestamp(context, args::object(arguments, 0), &arguments[1..])
+    datetime::change::<datetime::Timestamp>(context, args::object(arguments, 0), &arguments[1..])
 }
 
 fn timestamp(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
