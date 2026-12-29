@@ -72,7 +72,7 @@ fn mb_convert_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let subject = args::value(a, 0);
     let source = args::value(a, 2);
     if to == Encoding::Utf8
-        && let Some(bytes) = subject.as_str_bytes()
+        && let Some(string) = args::string(a, 0)
         && ((source.is_null()
             && ctx
                 .state()
@@ -81,7 +81,7 @@ fn mb_convert_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
             || source.as_str_bytes().is_some_and(|s| {
                 s.eq_ignore_ascii_case(b"UTF-8") || s.eq_ignore_ascii_case(b"UTF8")
             }))
-        && crate::frameless::mb_convert_encoding_utf8(bytes).is_some()
+        && string.text().is_utf8()
     {
         return Ok(subject.clone());
     }
@@ -264,9 +264,10 @@ fn mb_check_encoding(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
         return Ok(Value::Bool(true));
     }
     if encoding == Encoding::Utf8
-        && let Some(bytes) = args::value(a, 0).as_str_bytes()
+        && let Some(string) = args::string(a, 0)
     {
-        return Ok(Value::Bool(crate::frameless::mb_check_encoding_utf8(bytes)));
+        // The string remembers the answer for the next function.
+        return Ok(Value::Bool(string.text().is_utf8()));
     }
     let Ok(strings) = walk::strings(args::value(a, 0).clone()) else {
         ctx.warning("mb_check_encoding(): Cannot not handle circular references".into());

@@ -171,7 +171,7 @@ fn encode_substitute(point: u32, family: Family, substitute: &Substitute, output
         Substitute::Long(stored) | Substitute::Entity(stored) if point == BAD => {
             encode_one(u32::from(*stored), family, output);
         }
-        Substitute::Long(_) => encode_replacement(&format!("U+{point:04X}"), family, output),
+        Substitute::Long(_) => encode_replacement(&format!("U+{point:X}"), family, output),
         Substitute::Entity(_) => encode_replacement(&format!("&#x{point:X};"), family, output),
     }
 }
