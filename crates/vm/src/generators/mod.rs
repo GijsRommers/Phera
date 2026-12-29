@@ -33,7 +33,7 @@ use crate::{
     Vm,
     calls::{execution_loop::BatchExit, prepared_call::CallKind},
 };
-use activation::Activation;
+use activation::{Activation, Window};
 use delegation::Delegate;
 pub(crate) use delegation::not_delegable;
 
@@ -48,6 +48,7 @@ struct Generator {
     /// Whether its function has a `finally` block, which can have to run
     /// when the generator is released.
     has_finally: bool,
+    window: Window,
     /// Whether its body met an instruction between two yields that needs its
     /// frame on the stack (see [`in_place`]).
     needs_frame: bool,
@@ -138,6 +139,7 @@ impl Generator {
             needs_frame: self.needs_frame,
             releases,
             has_finally: self.has_finally,
+            window: self.window,
             pool: Rc::downgrade(fork.ids()),
             function: self.function,
             closure: self.closure.as_ref().map(|closure| fork.object(closure)),
@@ -256,6 +258,7 @@ fn create(
         activation,
         needs_frame: false,
         has_finally,
+        window: Window::of(body),
         releases: Rc::downgrade(releases),
         pool: Rc::downgrade(&ids),
         function,
