@@ -56,7 +56,9 @@ impl<'src> Parser<'src> {
         } else {
             lexer
         };
-        let mut tokens = Vec::new();
+        // WordPress core averages one token per ten bytes. Leave room for
+        // denser code, but bound speculative storage for HTML and large literals.
+        let mut tokens = Vec::with_capacity((source.len() / 8).clamp(4, 16 * 1024));
         let mut lex_error = None;
 
         loop {
