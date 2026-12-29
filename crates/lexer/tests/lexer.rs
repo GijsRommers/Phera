@@ -1046,3 +1046,24 @@ fn comments_between_the_object_operator_and_the_property() {
         .collect();
     assert_eq!(actual, [Variable, Arrow, Identifier, Eof]);
 }
+
+#[test]
+fn unmatched_braces_preserve_the_base_mode_across_nested_interpolation() {
+    assert_eq!(
+        kinds(r#"} "{$obj->name}" } echo .5;"#),
+        vec![
+            RightBrace,
+            DoubleQuote,
+            CurlyOpen,
+            Variable,
+            Arrow,
+            Identifier,
+            RightBrace,
+            DoubleQuote,
+            RightBrace,
+            Echo,
+            Float,
+            Semicolon
+        ]
+    );
+}

@@ -123,8 +123,9 @@ enum Mode {
 pub struct Lexer<'src> {
     source: &'src [u8],
     position: usize,
-    /// The mode stack; never empty.
-    modes: Vec<Mode>,
+    mode: Mode,
+    /// Suspended modes only. Flat PHP files need no stack allocation.
+    suspended: Vec<Mode>,
     /// After `__halt_compiler`, how many more tokens (`(`, `)`, `;`) to lex
     /// before the rest of the file becomes raw data.
     halt_countdown: Option<u8>,
@@ -149,7 +150,8 @@ impl<'src> Lexer<'src> {
         Self {
             source,
             position: 0,
-            modes: vec![Mode::Html],
+            mode: Mode::Html,
+            suspended: Vec::new(),
             halt_countdown: None,
             previous: TokenKind::Eof,
             tokenizer: false,
@@ -175,7 +177,7 @@ impl<'src> Lexer<'src> {
     /// passed to `eval()`.
     pub fn new_php(source: &'src str) -> Self {
         Self {
-            modes: vec![Mode::Php],
+            mode: Mode::Php,
             ..Self::new(source)
         }
     }
@@ -208,7 +210,7 @@ impl<'src> Lexer<'src> {
     }
 
     pub fn next_token(&mut self) -> Result<Token, LexError> {
-        let mode = self.mode();
+        let mode = self.mode;
         let token = match mode {
             Mode::Html => Ok(self.lex_html()),
             Mode::Php => self.lex_php_counting_halt(),
@@ -232,23 +234,20 @@ impl<'src> Lexer<'src> {
 
     // --- Modes ---------------------------------------------------------------
 
-    fn mode(&self) -> Mode {
-        *self.modes.last().expect("mode stack is never empty")
-    }
-
     /// Replaces the current mode, like `BEGIN` in PHP's scanner.
     fn begin(&mut self, mode: Mode) {
-        *self.modes.last_mut().expect("mode stack is never empty") = mode;
+        self.mode = mode;
     }
 
     fn push(&mut self, mode: Mode) {
-        self.modes.push(mode);
+        self.suspended.push(self.mode);
+        self.mode = mode;
     }
 
     /// Pops a pushed mode, never the bottom one.
     fn pop(&mut self) {
-        if self.modes.len() > 1 {
-            self.modes.pop();
+        if let Some(mode) = self.suspended.pop() {
+            self.mode = mode;
         }
     }
 
@@ -392,6 +391,20 @@ impl<'src> Lexer<'src> {
         let Some(c) = self.peek() else {
             return self.eof_in_php(start);
         };
+        // These delimiters never start a multi-byte operator or change mode.
+        let delimiter = match c {
+            ';' => TokenKind::Semicolon,
+            ',' => TokenKind::Comma,
+            ')' => TokenKind::RightParen,
+            '[' => TokenKind::LeftBracket,
+            ']' => TokenKind::RightBracket,
+            _ => return self.lex_php_other(start, c, property),
+        };
+        self.position += 1;
+        Ok(self.token(delimiter, start))
+    }
+
+    fn lex_php_other(&mut self, start: usize, c: char, property: bool) -> Result<Token, LexError> {
         let next = self.peek_next();
 
         let kind = if self.tokenizer && property && is_name_start(c) {
@@ -469,7 +482,7 @@ impl<'src> Lexer<'src> {
         if self.tokenizer {
             return Ok(self.token(TokenKind::Eof, start));
         }
-        let unterminated = self.modes.iter().rev().find_map(|mode| match mode {
+        let unterminated = self.suspended.iter().rev().find_map(|mode| match mode {
             Mode::DoubleQuotes | Mode::Backquotes => Some(LexErrorKind::UnterminatedString),
             Mode::Heredoc { .. } | Mode::Nowdoc { .. } => Some(LexErrorKind::UnterminatedHeredoc),
             _ => None,
