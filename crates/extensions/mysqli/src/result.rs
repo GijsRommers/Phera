@@ -356,16 +356,64 @@ impl ResultSet {
 
     #[inline]
     fn array_row(&self, mode: Fetch, cells: &mut Cells<'_>) -> PhpArray {
+        self.row_builder(mode)(cells)
+    }
+
+    #[inline]
+    fn row_builder(&self, mode: Fetch) -> impl Fn(&mut Cells<'_>) -> PhpArray + '_ {
         let columns = &self.rows.columns;
-        let numbers = match mode {
-            Fetch::Num => return PhpArray::from_values(cells, columns.len()),
-            Fetch::Assoc => Numbers::None,
-            Fetch::Both => Numbers::First,
+        let named = match mode {
+            Fetch::Num => None,
+            Fetch::Assoc => Some(Numbers::None),
+            Fetch::Both => Some(Numbers::First),
+        }
+        .map(|numbers| {
+            let keys = self
+                .keys
+                .get_or_init(|| RowKeys::new(columns.iter().map(|column| &*column.name)));
+            (keys, numbers)
+        });
+        move |cells| match named {
+            None => PhpArray::from_values(cells, columns.len()),
+            Some((keys, numbers)) => keys.row(cells, numbers),
+        }
+    }
+
+    /// The stream has already been read. No PHP code can observe the
+    /// cursor between rows, so publish it once, before any warning.
+    fn all(&mut self, mode: Fetch) -> (PhpArray, bool) {
+        if self.unbuffered {
+            self.forget_error();
+        }
+        let start = self.position;
+        let end = self.rows.len();
+        if start >= end {
+            self.position = start.saturating_add(1);
+            return (PhpArray::new(), false);
+        }
+        let mut failed = false;
+        let all = {
+            let make = self.row_builder(mode);
+            let rows = (start..end).map_while(|index| match self.rows.row(index, &make)? {
+                Ok(row) => Some(Value::from(row)),
+                Err(Malformed) => {
+                    failed = true;
+                    None
+                }
+            });
+            PhpArray::from_values(rows, end - start)
         };
-        let keys = self
-            .keys
-            .get_or_init(|| RowKeys::new(columns.iter().map(|column| &*column.name)));
-        keys.row(cells, numbers)
+        self.position += all.len();
+        if !all.is_empty() {
+            self.last = Some(self.position - 1);
+        }
+        if failed {
+            self.pass_malformed();
+        } else {
+            // The final fetch read past the last row.
+            self.position = end.saturating_add(1);
+        }
+        (all, failed)
     }
 
     /// The bytes of each text in the last row, and 0 for any other value. A
@@ -556,20 +604,10 @@ pub fn execute<const OP: usize>(
                 )?,
             };
             if OP == ALL {
-                let remaining = results.rows.len().saturating_sub(results.position);
-                let mut all = PhpArray::with_capacity(remaining);
-                loop {
-                    match results.array(mode) {
-                        Fetched::Row(row) => {
-                            all.push(Value::from(row))?;
-                        }
-                        Fetched::End => break,
-                        Fetched::Malformed => {
-                            drop(state);
-                            malformed(context, call);
-                            break;
-                        }
-                    }
+                let (all, failed) = results.all(mode);
+                if failed {
+                    drop(state);
+                    malformed(context, call);
                 }
                 return Ok(Value::from(all));
             }

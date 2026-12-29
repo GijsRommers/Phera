@@ -3,7 +3,7 @@
 use crate::column_keys::Layout;
 use crate::constants::FETCH_GROUP;
 use crate::drivers::sqlite::statement::{take_rows, value};
-use crate::fetch::{FetchMode, ValueOptions, convert, group_key, object_shape, stringify};
+use crate::fetch::{FetchMode, Plain, ValueOptions, convert, group_key, stringify};
 use crate::fetch_options::Configuration;
 use crate::statement::{Statement, state};
 use phera_extension_api::value::Shared;
@@ -110,25 +110,33 @@ fn collect(
     } else {
         Layout::default()
     };
-    let mut result = PhpArray::with_capacity(left);
-    if matches!(grouping, Grouping::None)
-        && let Some(shape) = object_shape(keys, mode, attributes)
+    // Resolve the shape once for the whole result. Buffered rows precede
+    // the SQLite batch, even when fetch() already consumed part of either.
+    if left != 0
+        && matches!(grouping, Grouping::None)
+        && let Some(plain) = Plain::new(mode, keys, attributes)
     {
-        let mut received = std::iter::from_fn(|| {
+        let received = std::iter::from_fn(|| {
             let row = rows.values.get_mut(*cursor)?;
             *cursor += 1;
-            Some(shape.row(row.iter_mut().map(std::mem::take)))
+            Some(plain.row(row.iter_mut().map(std::mem::take)))
         });
-        context.create_objects("stdClass", &mut received, &mut result)?;
-        let mut read = std::iter::from_fn(|| {
-            (*next < batch.len()).then(|| {
-                *next += 1;
-                shape.row(batch.take_row(*next - 1).map(value))
-            })
+        let read = (*next..batch.len()).map(|index| {
+            *next = index + 1;
+            plain.row(batch.take_row(index).map(value))
         });
-        context.create_objects("stdClass", &mut read, &mut result)?;
-        return Ok(Value::from(result));
+        let mut arrays = received.chain(read);
+        if matches!(mode, FetchMode::Object) {
+            let mut result = PhpArray::with_capacity(left);
+            context.create_objects("stdClass", &mut arrays, &mut result)?;
+            return Ok(Value::from(result));
+        }
+        return Ok(Value::from(PhpArray::from_values(
+            arrays.map(Value::from),
+            left,
+        )));
     }
+    let mut result = PhpArray::with_capacity(left);
     while let Some(row) = rows.values.get_mut(*cursor) {
         *cursor += 1;
         match grouping {
