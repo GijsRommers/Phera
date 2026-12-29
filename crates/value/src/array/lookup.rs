@@ -71,17 +71,54 @@ impl PhpArray {
         }
     }
 
-    /// Borrowed lookup by an interned string: uses the pre-computed numeric
-    /// classification and hash with zero allocation and pointer-equality hits.
+    /// Borrowed lookup by an interned string. A constant key of a small
+    /// array is nearly always there under the same address or missing, and
+    /// one walk over the entries tells; [`Self::find_interned_value`] has
+    /// the rest.
     #[inline]
     pub fn get_interned(&self, key: &'static InternedStr) -> Option<&Value> {
+        if let Storage::Map(map) = &self.storage {
+            if map.index.is_some() {
+                return match key.numeric_key() {
+                    None => map.entries[map.find_interned(key)?].value.as_ref(),
+                    Some(int_key) => self.get_int(int_key),
+                };
+            }
+            let mut other_strings = false;
+            for entry in &map.entries {
+                match &entry.key {
+                    ArrayKey::Interned(stored) if std::ptr::eq(*stored, key) => {
+                        if let Some(value) = &entry.value {
+                            // A string that names an integer is stored as one.
+                            debug_assert!(key.numeric_key().is_none());
+                            return Some(value);
+                        }
+                    }
+                    ArrayKey::String(_) => other_strings = true,
+                    _ => {}
+                }
+            }
+            if !other_strings && key.numeric_key().is_none() {
+                return None;
+            }
+        }
+        self.find_interned_value(key)
+    }
+
+    /// [`Self::get_interned`] for a list, a key that names an integer, and a
+    /// small array that can have the text in another string.
+    #[inline(never)]
+    fn find_interned_value(&self, key: &'static InternedStr) -> Option<&Value> {
         if let Some(int_key) = key.numeric_key() {
             return self.get_int(int_key);
         }
-        match &self.storage {
-            Storage::List(_) => None,
-            Storage::Map(map) => map.entries[map.find_interned(key)?].value.as_ref(),
-        }
+        let Storage::Map(map) = &self.storage else {
+            return None;
+        };
+        map.entries
+            .iter()
+            .filter(|entry| matches!(&entry.key, ArrayKey::String(text) if text.eq_interned(key)))
+            .find_map(|entry| entry.value.as_ref())
     }
 
     /// Borrowed lookup by a `PhpString` without cloning an `ArrayKey`.
