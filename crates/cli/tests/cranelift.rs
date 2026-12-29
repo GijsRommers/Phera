@@ -1,5 +1,6 @@
 //! Exercise the package as an executable. Disable JIT compilation so a
 //! successful trace can only come from the installed native text.
+#![forbid(unsafe_code)]
 #![cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
@@ -7,10 +8,10 @@
 ))]
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
 const PHERA: &str = env!("CARGO_BIN_EXE_phera");
@@ -28,6 +29,20 @@ fn ok(cmd: &mut Command) -> Output {
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     out
+}
+
+// Even after we close our writer, a parallel test's child can hold an
+// inherited copy until exec. Retry only that transient launch failure.
+fn run_rewritten_package(cmd: &mut Command) -> Output {
+    for _ in 0..10 {
+        match cmd.output() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result.unwrap(),
+        }
+    }
+    cmd.output().unwrap()
 }
 
 #[test]
@@ -103,7 +118,7 @@ fn self_contained_side_exits_and_image_isolation() {
     file.seek(SeekFrom::End(-1)).unwrap();
     file.write_all(&[b[0] ^ 1]).unwrap();
     drop(file);
-    let out = command(root, app).output().unwrap();
+    let out = run_rewritten_package(&mut command(root, app));
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("checksum mismatch"),
@@ -207,39 +222,42 @@ render();
     )
     .unwrap();
     ok(command(root, PHERA).args(["build", "-o", "app"]));
-    let addr = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let startup = root.join("startup.log");
     let log = root.join("server.log");
-    let server = Server(
+    let mut server = Server(
         command(root, root.join("app"))
             .args([
                 "serve",
                 "--listen",
-                &addr.to_string(),
+                "127.0.0.1:0",
                 "--workers",
                 "2",
                 "public",
             ])
-            .stdout(Stdio::null())
+            .stdout(fs::File::create(&startup).unwrap())
             .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(30);
+    // Use the address the server actually bound. Reserving and releasing
+    // a port before spawn lets another process take it in between.
+    let addr: SocketAddr = loop {
+        let banner = fs::read_to_string(&startup).unwrap();
+        if let Some((_, rest)) = banner.split_once(" on http://")
+            && let Some((addr, _)) = rest.split_once(" with ")
+        {
+            break addr.parse().unwrap();
+        }
+        assert!(
+            server.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "{banner}{}",
+            fs::read_to_string(&log).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
     let request = || {
-        let mut stream = loop {
-            if let Ok(stream) = TcpStream::connect(addr) {
-                break stream;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{}",
-                fs::read_to_string(&log).unwrap()
-            );
-            std::thread::sleep(Duration::from_millis(25));
-        };
+        let mut stream = TcpStream::connect(addr).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
@@ -381,12 +399,7 @@ fn damaged_strict_package_never_runs_source_as_the_cli() {
     fs::write(root.join("index.php"), "<?php echo 'packaged';").unwrap();
     ok(command(root, PHERA).args(["build", "--mode", "strict", "-o", "app", "index.php"]));
     fs::write(root.join("index.php"), "<?php echo 'source';").unwrap();
-    let run = || {
-        command(root, &app)
-            .args(["run", "index.php"])
-            .output()
-            .unwrap()
-    };
+    let run = || run_rewritten_package(command(root, &app).args(["run", "index.php"]));
     assert_eq!(run().stdout, b"packaged");
 
     let reject = || {
