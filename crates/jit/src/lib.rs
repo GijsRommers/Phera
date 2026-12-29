@@ -19,6 +19,8 @@ use phera_value::{Shared, Value};
 #[cfg(target_os = "linux")]
 pub mod aot;
 mod append;
+mod counter;
+pub use counter::Counter;
 mod expression;
 pub use expression::cached_return;
 mod lower;
@@ -162,6 +164,12 @@ pub struct Method {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MethodKind {
+    /// A checked unit step of a plain integer property. The VM owns all
+    /// object identities, optional mirrors and array writes until commit.
+    Counter {
+        arg: Option<Reg>,
+        delta: i8,
+    },
     Getter,
     /// An integer expression of literal methods, including all omitted calls.
     Constant {
@@ -644,6 +652,37 @@ impl<'a> Plan<'a> {
                     branch = Some(passed);
                     (bit(param)?, 0)
                 }
+                // Only admit ordinary indexed paths. All key expressions
+                // have already run. The VM owns copy-on-write, key
+                // conversion, object access and any pending destructors.
+                I::AssignPath { path, src } if packaged && start == 0 && targets == 0 => {
+                    use phera_bytecode::{PathBase, Step};
+                    let path = package
+                        .and_then(|f| f.paths.get(path.index()))
+                        .ok_or((end, "missing store path"))?;
+                    let (base, keys) = match (path.base, path.steps.as_slice()) {
+                        (PathBase::Register(r), keys) => (bit(r)?, keys),
+                        (PathBase::This { .. }, [Step::Property(_), keys @ ..]) => (0, keys),
+                        _ => break,
+                    };
+                    let [key] = keys else { break };
+                    let index = match *key {
+                        Step::Index(reg) => bit(reg)?,
+                        Step::Append => 0,
+                        _ => break,
+                    };
+                    layout.arguments = base | index | bit(src)?;
+                    (layout.arguments, 0)
+                }
+                I::AssignProp {
+                    is_this: false,
+                    object,
+                    src,
+                    ..
+                } if packaged && start == 0 && targets == 0 => {
+                    layout.arguments = bit(src)?;
+                    (bit(object)? | layout.arguments, 0)
+                }
                 // A store is a terminal effect. The VM commits the prefix
                 // before trying the write at this exact IP.
                 I::AssignProp {
@@ -778,6 +817,16 @@ impl<'a> Plan<'a> {
                             input = true;
                             0
                         }
+                        MethodKind::Counter { arg, delta } => {
+                            if packaged || start == 0 || end != start || !matches!(delta, -1 | 1) {
+                                return Err((end, "counter outside runtime loop header"));
+                            }
+                            if let Some(reg) = arg {
+                                invariant |= bit(reg)?;
+                            }
+                            input = true;
+                            0
+                        }
                         MethodKind::Arithmetic { arg, .. } => bit(arg)?,
                         MethodKind::GuardedArithmetic { arg } => {
                             input = true;
@@ -898,6 +947,7 @@ impl<'a> Plan<'a> {
                 || matches!(
                     op,
                     I::AssignProp { .. }
+                        | I::AssignPath { .. }
                         | I::New { .. }
                         | I::IterStart { .. }
                         | I::InitCall { .. }
@@ -909,6 +959,44 @@ impl<'a> Plan<'a> {
         }
         if iteration {
             layout.iteration = Some(snapshot::Iteration::new(code, start, end));
+        }
+        // An update can be delayed only through scalar work. Nothing may
+        // read or change an object, call PHP, release a value or enter the
+        // middle of the omitted call before the next VM boundary.
+        if let Some((
+            _,
+            Method {
+                kind: MethodKind::Counter { .. },
+                after,
+                ..
+            },
+        )) = layout.method
+            && (!backedge
+                || input_mask != 1
+                || targets & 1 == 0
+                || !code[after..end].iter().all(|op| {
+                    matches!(
+                        op,
+                        I::Nop
+                            | I::LoadInt { .. }
+                            | I::Binary { .. }
+                            | I::BinaryInt { .. }
+                            | I::Assign { .. }
+                            | I::AssignTake { .. }
+                            | I::AssignOp { .. }
+                            | I::AssignOpTake { .. }
+                            | I::IncDecLocal { .. }
+                            | I::Clear { .. }
+                            | I::ClearSet { .. }
+                            | I::BinaryBranch { .. }
+                            | I::BinaryBranchIf { .. }
+                            | I::BinaryIntBranch { .. }
+                            | I::BinaryIntBranchIf { .. }
+                            | I::Jump { .. }
+                    )
+                }))
+        {
+            return Err((start, "non-scalar counter loop"));
         }
         if backedge && dimension {
             return Err((start, "loop-variant array input"));
@@ -929,6 +1017,7 @@ impl<'a> Plan<'a> {
                 || matches!(
                     code[end - 1],
                     I::AssignProp { .. }
+                        | I::AssignPath { .. }
                         | I::New { .. }
                         | I::IterStart { .. }
                         | I::InitCall { .. }
@@ -1069,6 +1158,11 @@ impl Layout {
                 }
                 Some(Value::Int(method_operand(op, rhs)?))
             } else if actual.kind == expected.kind {
+                if matches!(actual.kind, MethodKind::Counter { .. })
+                    && !matches!(value, Some(Value::Int(_)))
+                {
+                    return None;
+                }
                 value
             } else {
                 return None;
@@ -1152,6 +1246,8 @@ impl Layout {
 /// A completed prefix, including register writes through the instruction
 /// just before ip. The caller publishes this before any VM operation.
 pub struct Exit {
+    /// Last completed counter call, before any guard or budget exit.
+    pub counter: Option<i64>,
     append: Option<append::Append>,
     pub cursor: Option<usize>,
     pub effect: bool,
@@ -1350,6 +1446,9 @@ impl Cache {
         }
         let writes = body.layout.writes;
         let append = body.layout.append;
+        let counter = body.layout.method.and_then(|(_, method)| {
+            matches!(method.kind, MethodKind::Counter { .. }).then_some(window.bits[REGS] as i64)
+        });
         // As in the VM's WORTH_ENTERING check, let Tier 2 run uninterrupted
         // after short slices. Only defer future attempts. This exit still
         // owns all writes up to the exact resume IP, even on a guard miss.
@@ -1357,6 +1456,7 @@ impl Cache {
             self.heat[index].1 = u8::MAX;
         }
         Some(Exit {
+            counter,
             append,
             ip: next,
             cursor,

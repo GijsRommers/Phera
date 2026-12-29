@@ -8,6 +8,72 @@ use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord};
 use phera_bytecode::{BinaryOp, CallResult, FunctionId, Reg, SiteArgument, TypeMask};
 use phera_jit::{Method, MethodKind};
 
+/// Live slots never enter a code cache. One native slice cannot run PHP,
+/// so the same guard can bind all writes again at the commit boundary.
+struct CounterSlots<'a> {
+    method: Method,
+    initial: i64,
+    receiver: &'a phera_value::Object,
+    slot: usize,
+    mirror: Option<(&'a phera_value::Object, usize)>,
+    append: Option<usize>,
+}
+
+impl CounterSlots<'_> {
+    fn commit(self, last: i64, work: usize) -> Option<()> {
+        let MethodKind::Counter { delta, .. } = self.method.kind else {
+            return None;
+        };
+        let stride = i64::from(delta);
+        let count = last.checked_sub(self.initial)?.checked_mul(stride)?;
+        if count <= 0 || count as usize > work {
+            return None;
+        }
+        let write = |other: Option<&mut i64>| {
+            self.receiver.update(|props| {
+                // Refuse deferred slots, references, COW and saturated
+                // keys before making any change. Plain integer writes
+                // and appends cannot release an owner or invoke PHP.
+                let Some(Value::Int(old)) = props.slot_entry_fast(self.slot)? else {
+                    return None;
+                };
+                if *old != self.initial {
+                    return None;
+                }
+                if let Some(slot) = self.append {
+                    let Some(Value::Array(owner)) = props.slot_entry_mut_fast(slot)? else {
+                        return None;
+                    };
+                    let array = phera_value::Shared::get_mut(owner)?;
+                    array.next_free_index().unwrap_or(0).checked_add(count)?;
+                    let mut value = self.initial;
+                    for _ in 0..count {
+                        value += stride;
+                        array.push(Value::Int(value)).expect("checked next key");
+                    }
+                }
+                // The declared slots are distinct and the object remains
+                // exclusively borrowed. Appends never resize this layout.
+                *props.slot_mut(self.slot).expect("checked integer slot") = Value::Int(last);
+                if let Some(other) = other {
+                    *other = last;
+                }
+                Some(())
+            })?
+        };
+        if let Some((peer, slot)) = self.mirror {
+            peer.update(|props| {
+                let Some(Value::Int(value)) = props.slot_entry_mut_fast(slot)? else {
+                    return None;
+                };
+                write(Some(value))
+            })?
+        } else {
+            write(None)
+        }
+    }
+}
+
 enum UnaryBody {
     Arithmetic(BinaryOp, i32),
     Forward(FunctionId),
@@ -278,7 +344,15 @@ impl Machine<'_> {
                 | Instruction::InitCall { .. } => self.jit_forwarded(position, op).map(|v| (0, v)),
                 _ => self.jit_property(position, op, slot),
             },
-            |site, target| self.jit_method(position, site, target),
+            |site, target| {
+                self.jit_method(position, site, target).or_else(|| {
+                    if target.is_some() || position.ip == 0 {
+                        return None;
+                    }
+                    let counter = self.jit_counter(position, site)?;
+                    Some((counter.method, Some(Value::Int(counter.initial))))
+                })
+            },
             |op, target, arithmetic| {
                 self.jit_target(position, op).is_some_and(|index| {
                     (!arithmetic || self.jit_accepts_ints(index))
@@ -292,6 +366,19 @@ impl Machine<'_> {
         let effect = exit.effect.then(|| facts.instructions[ip]);
         if ip == position.ip && work == 0 && effect.is_none() {
             return None;
+        }
+        if let Some(last) = exit.counter {
+            let Instruction::CallMethod { site, .. } = op else {
+                return None;
+            };
+            self.jit_counter(position, site)?.commit(last, work)?;
+            if exit_trace {
+                eprintln!(
+                    "native counter {} @{} -> {ip} work={work}",
+                    self.code.function(frame.function).name,
+                    position.ip
+                );
+            }
         }
         if let Some((local, src)) = exit.append_slots() {
             let Value::Int(first) = *self.registers.stored_at(base + src.index())?.as_ref()? else {
@@ -327,6 +414,13 @@ impl Machine<'_> {
                 ..position
             };
             let step = match op {
+                Instruction::AssignPath { .. } => self.write_place::<true>(&op, &after, facts),
+                Instruction::AssignProp {
+                    is_this: false,
+                    object,
+                    src,
+                    path,
+                } => self.assign_prop_fast::<true>(&after, object, src, path, false),
                 Instruction::AssignProp { .. } => self
                     .jit_store(position, op)
                     .map_or(Step::Slow, |()| Step::Done(ip + 1)),
@@ -636,6 +730,107 @@ impl Machine<'_> {
             && facts
                 .return_mask
                 .is_none_or(|m| m.intersects(TypeMask::INT))
+    }
+
+    #[inline(never)]
+    fn jit_counter(
+        &self,
+        position: Position,
+        id: phera_bytecode::MethodSiteId,
+    ) -> Option<CounterSlots<'_>> {
+        let frame = position.frame;
+        let caller = self.code.function(frame.function);
+        if position.ip == 0
+            || self.stack.depth() >= self.frame_limit
+            || !self.may_skip_frame::<true>()
+            || frame.kind() == CallKind::Closure
+            || !matches!(caller.instructions.get(position.ip), Some(Instruction::CallMethod { site, result: CallResult::Used, .. }) if *site == id)
+        {
+            return None;
+        }
+        let site = caller.method_sites.get(id.index())?;
+        if site.this || site.receiver_taken {
+            return None;
+        }
+        let read = |reg: Reg| -> Option<&phera_value::Object> {
+            let Value::Object(object) = self
+                .registers
+                .stored_at(frame.base() + reg.index())?
+                .as_ref()?
+            else {
+                return None;
+            };
+            if self.classes.has_lazy_objects && object.lazy().is_some() {
+                return None;
+            }
+            Some(object)
+        };
+        let receiver = read(site.receiver)?;
+        let target = self.direct_named_method(frame.function, site.method, receiver)?;
+        self.jit_plain_target(target)?;
+        let (body, _, facts) = self.code.function_parts(target);
+        let args = caller.site_arguments.get(site.argument_range())?;
+        if body.parameters.len() != args.len()
+            || facts
+                .return_mask
+                .is_some_and(|m| !m.intersects(TypeMask::INT))
+        {
+            return None;
+        }
+        let plan = phera_jit::Counter::inspect(body)?;
+        let (arg, peer) = match *args {
+            [] => (None, None),
+            [SiteArgument::Local(reg)] => {
+                let peer = read(reg)?;
+                if std::ptr::eq(peer, receiver) {
+                    return None;
+                }
+                (Some(reg), Some(peer))
+            }
+            _ => return None,
+        };
+        let resolve = |object, path, ty| {
+            let prop = self.fill_prop_site(target, path, object, facts.class())?;
+            let plain = PropSite::PROP_WRITABLE | PropSite::PROP_READABLE;
+            (prop.scope_flags & plain == plain
+                && (prop.scope_flags & PropSite::PROP_UNTYPED != 0
+                    || prop.type_mask.intersects(ty)))
+            .then_some(usize::from(prop.slot))
+        };
+        let slot = resolve(receiver, plan.property, TypeMask::INT)?;
+        let initial = receiver.read_slot_int_fast(slot)?;
+        let mirror = if let Some(path) = plan.mirror {
+            let peer = peer?;
+            let slot = resolve(peer, path, TypeMask::INT)?;
+            peer.read_slot_int_fast(slot)?;
+            Some((peer, slot))
+        } else {
+            None
+        };
+        let append = if let Some(path) = plan.append {
+            let log = resolve(receiver, path, TypeMask::ARRAY)?;
+            if log == slot {
+                return None;
+            }
+            Some(log)
+        } else {
+            None
+        };
+        Some(CounterSlots {
+            method: Method {
+                receiver: Some(site.receiver),
+                after: site.after.index(),
+                kind: MethodKind::Counter {
+                    arg,
+                    delta: plan.delta,
+                },
+            },
+            initial,
+            receiver,
+            slot,
+            mirror,
+            append,
+        })
     }
 
     fn jit_site(
