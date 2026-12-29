@@ -31,11 +31,30 @@ enum Report<'a> {
 /// `unserialize($text)` of text that holds no object and no reference and
 /// has nothing to report. Nothing is changed before that is known.
 pub(crate) fn quiet(env: &mut dyn MethodEnv, arguments: &[Option<Value>]) -> Option<Value> {
-    let [Some(text)] = arguments else {
-        return None;
+    let (text, options) = match arguments {
+        [Some(text)] => (text, None),
+        [Some(text), Some(Value::Array(options))] => (text, Some(options)),
+        _ => return None,
     };
     let bytes = text.as_str_bytes()?;
-    let policy = ActiveUnserializePolicy::outermost(env.native())?;
+    let mut policy = ActiveUnserializePolicy::outermost(env.native())?;
+    if let Some(options) = options {
+        // No class can be instantiated by build. Both boolean policies
+        // therefore agree here. Leave class lists, references and invalid
+        // options to the full decoder, which may call PHP or raise an error.
+        if !matches!(
+            options.get_str_bytes(b"allowed_classes"),
+            None | Some(Value::Boolean(_))
+        ) {
+            return None;
+        }
+        if let Some(depth) = options.get_str_bytes(b"max_depth") {
+            let Value::Int(depth) = depth else {
+                return None;
+            };
+            policy.max_depth = usize::try_from(*depth).ok()?;
+        }
+    }
     let mut reader = Reader::new(bytes);
     let value = build(&mut Report::Refuse, &mut reader, &policy).ok()?;
     (reader.offset() == bytes.len()).then_some(value)
