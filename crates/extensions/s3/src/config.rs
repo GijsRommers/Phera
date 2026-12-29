@@ -6,7 +6,7 @@ use phera_extension_api::{Context, PhpArray, Value};
 
 use crate::{
     Error, Result,
-    sign::{Credentials, encode},
+    sign::{Credentials, canonical_host, encode},
 };
 
 #[derive(Clone)]
@@ -77,7 +77,12 @@ impl Options<'_> {
                 return Err(invalid("metadata"));
             };
             for (key, value) in values.iter() {
-                let name = utf8(key.as_str_bytes().ok_or_else(|| invalid("metadata"))?)?;
+                let name = key.to_name_value();
+                let name = utf8(
+                    name.as_str_bytes()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| invalid("metadata"))?,
+                )?;
                 let header = HeaderName::from_bytes(format!("x-amz-meta-{name}").as_bytes())
                     .map_err(|_| invalid("metadata"))?;
                 let value = value.deref();
@@ -175,15 +180,20 @@ impl Config {
             .text("bucket")?
             .or_else(|| self.bucket.clone())
             .ok_or_else(|| Error::invalid("A bucket is required"))?;
+        Self::validate_bucket(&bucket, "bucket")?;
+        Ok(bucket)
+    }
+
+    pub fn validate_bucket(bucket: &str, option: &str) -> Result<()> {
         if bucket.is_empty()
-            || matches!(bucket.as_str(), "." | "..")
+            || matches!(bucket, "." | "..")
             || !bucket
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         {
-            return Err(invalid("bucket"));
+            return Err(invalid(option));
         }
-        Ok(bucket)
+        Ok(())
     }
 
     pub fn url(&self, bucket: &str, key: Option<&str>) -> Result<Uri> {
@@ -192,12 +202,13 @@ impl Config {
         }
         let endpoint = &self.endpoint;
         let scheme = endpoint.scheme_str().unwrap();
-        let host = endpoint.authority().unwrap();
+        let host = canonical_host(endpoint)?;
         let prefix = endpoint.path().trim_end_matches('/');
         let key = encode(key.unwrap_or_default(), true);
         let url = if self.path_style {
             format!("{scheme}://{host}{prefix}/{bucket}/{key}")
         } else {
+            let bucket = bucket.to_ascii_lowercase();
             format!("{scheme}://{bucket}.{host}{prefix}/{key}")
         };
         url.parse()

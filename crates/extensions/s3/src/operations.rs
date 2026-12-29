@@ -135,7 +135,8 @@ pub async fn invoke(
             let mut req = Request::new(Method::PUT, url);
             req.headers = options.write_headers()?;
             let source = options.text("sourceBucket")?.unwrap_or(bucket);
-            if source.is_empty() || source.contains('/') || key.is_empty() {
+            Config::validate_bucket(&source, "sourceBucket")?;
+            if key.is_empty() {
                 return Err(Error::invalid("Invalid copy source"));
             }
             let path = format!("/{}/{}", encode(&source, false), encode(key, true));
@@ -171,7 +172,10 @@ fn metadata(reply: Reply, body: bool) -> Value {
     let mut meta = PhpArray::new();
     for (name, value) in &reply.headers {
         if let Some(key) = name.as_str().strip_prefix("x-amz-meta-") {
-            meta.insert(ArrayKey::str(key), Value::from(value.as_bytes()));
+            meta.insert(
+                ArrayKey::from_string(key.into()),
+                Value::from(value.as_bytes()),
+            );
         }
     }
     let mut result = PhpArray::new();
@@ -269,7 +273,35 @@ async fn list(
     ]))
 }
 
+fn delete_key(value: &Value) -> Result<&str> {
+    let key = utf8(
+        value
+            .as_str_bytes()
+            .ok_or_else(|| Error::invalid("Expected string key"))?,
+    )?;
+    if key.is_empty() {
+        return Err(Error::invalid("Empty object key"));
+    }
+    if key.len() > 1024 {
+        return Err(Error::invalid("Object key exceeds 1024 bytes"));
+    }
+    // XML 1.0 cannot represent these characters even as numeric references.
+    if key.chars().any(|c| {
+        (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{fffe}' | '\u{ffff}')
+    }) {
+        return Err(Error::invalid(
+            "Object key cannot be encoded in DeleteObjects XML",
+        ));
+    }
+    Ok(key)
+}
+
 async fn delete_many(session: &Session<'_>, url: Uri, keys: &PhpArray) -> Result<Value> {
+    // Validate before the first destructive request. Walk the borrowed array
+    // twice so only one batch of XML needs to be held at a time.
+    for value in keys.values() {
+        delete_key(&value.deref())?;
+    }
     let mut deleted = Vec::new();
     let mut errors = Vec::new();
     let mut keys = keys.values().peekable();
@@ -277,13 +309,7 @@ async fn delete_many(session: &Session<'_>, url: Uri, keys: &PhpArray) -> Result
         let mut body = String::from("<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">");
         for value in keys.by_ref().take(1000) {
             let v = value.deref();
-            let key = utf8(
-                v.as_str_bytes()
-                    .ok_or_else(|| Error::invalid("Expected string key"))?,
-            )?;
-            if key.is_empty() {
-                return Err(Error::invalid("Empty object key"));
-            }
+            let key = delete_key(&v)?;
             write!(body, "<Object><Key>{}</Key></Object>", xml::escape(key)).unwrap();
         }
         body.push_str("</Delete>");
@@ -316,6 +342,16 @@ async fn delete_many(session: &Session<'_>, url: Uri, keys: &PhpArray) -> Result
     ]))
 }
 
+/// Decide before creating an upload. S3 allows at most 10,000 parts of
+/// 5 GiB each. Use 8 MiB parts until the object needs larger ones.
+fn multipart_size(len: u64, threshold: u64) -> Result<Option<u64>> {
+    let size = len.div_ceil(10_000);
+    if size > 5 * 1024 * 1024 * 1024 {
+        return Err(Error::invalid("File exceeds S3 multipart limits"));
+    }
+    Ok((len > threshold).then_some(size.max(8 * 1024 * 1024)))
+}
+
 async fn put_file(
     session: &Session<'_>,
     url: Uri,
@@ -330,7 +366,7 @@ async fn put_file(
     let threshold = options.number("multipartThreshold", session.config.threshold)?;
     let mut req = Request::new(Method::PUT, url.clone());
     req.headers = options.write_headers()?;
-    if len <= threshold {
+    let Some(part_size) = multipart_size(len, threshold)? else {
         let reply = session
             .send(
                 &req,
@@ -343,7 +379,7 @@ async fn put_file(
             )
             .await?;
         return Ok(written(&reply, None));
-    }
+    };
     req.method = Method::POST;
     req.query.push(("uploads", String::new()));
     let reply = session.send(&req, Payload::empty(), None).await?;
@@ -355,7 +391,7 @@ async fn put_file(
         session,
         abort: Some(abort),
     };
-    let result = multipart(session, &url, id, path, len).await;
+    let result = multipart(session, &url, id, path, len, part_size).await;
     if result.is_err()
         && let Some(abort) = &guard.abort
     {
@@ -396,12 +432,8 @@ async fn multipart(
     id: &str,
     path: &Path,
     len: u64,
+    part_size: u64,
 ) -> Result<Value> {
-    // At most 10,000 parts. Every non-final part must be at least 5 MiB.
-    let part_size = (8 * 1024 * 1024).max(len.div_ceil(10_000));
-    if part_size > 5 * 1024 * 1024 * 1024 {
-        return Err(Error::invalid("File exceeds S3 multipart limits"));
-    }
     let mut body = String::from("<CompleteMultipartUpload>");
     for number in 1..=len.div_ceil(part_size) {
         let offset = (number - 1) * part_size;
@@ -434,4 +466,23 @@ async fn multipart(
         .await?;
     let root = xml::result(&reply, "CompleteMultipartUploadResult")?;
     Ok(written(&reply, Some(root.required("ETag")?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multipart_preflight_rejects_one_byte_over_the_limit() {
+        let max_part = 5_u64 << 30;
+        let max_file = 10_000 * max_part;
+        assert_eq!(multipart_size(8, 8).unwrap(), None);
+        assert_eq!(multipart_size(9, 8).unwrap(), Some(8 << 20));
+        assert_eq!(multipart_size(max_file, 8).unwrap(), Some(max_part));
+        assert_eq!(
+            multipart_size(max_file + 1, 8).unwrap_err().code,
+            "InvalidArgument"
+        );
+        assert!(multipart_size(u64::MAX, u64::MAX).is_err());
+    }
 }

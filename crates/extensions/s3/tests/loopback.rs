@@ -33,6 +33,112 @@ async fn run(dir: &Path, endpoint: &str, body: &str) -> String {
 }
 
 #[tokio::test]
+async fn metadata_round_trips_php_keys_and_rejects_empty_names() {
+    let (endpoint, _) = mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        &endpoint,
+        r#"
+$c->put('obj', 'original', ['metadata'=>['42'=>'number', '042'=>'literal', -7=>'negative']]);
+try {
+    $c->put('obj', 'overwritten', ['metadata'=>[''=>'bad']]);
+} catch (S3Exception $e) { echo $e->getErrorCode(), "\n"; }
+$r = $c->getWithMetadata('obj');
+$m = $r['metadata'];
+echo $r['body'], '/', $m['42'], '/', $m[42], '/', $m['042'], '/', $c->head('obj')['metadata'][-7];
+"#,
+    )
+    .await;
+    assert_eq!(
+        out,
+        "InvalidArgument\noriginal/number/number/literal/negative"
+    );
+}
+
+#[tokio::test]
+async fn invalid_source_buckets_never_reach_the_service() {
+    let (endpoint, mock) = mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        &endpoint,
+        r#"
+foreach (['', '.', '..', 'a/b', 'a b', 'a?b'] as $bucket) {
+    try { $c->copy('from', 'to', ['sourceBucket'=>$bucket]); }
+    catch (S3Exception $e) { echo $e->getErrorCode(), "\n"; }
+}
+"#,
+    )
+    .await;
+    assert_eq!(out, "InvalidArgument\n".repeat(6));
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn invalid_late_delete_key_prevents_every_batch() {
+    let (endpoint, mock) = mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        &endpoint,
+        r#"
+$keys = array_fill(0, 1000, 'keep');
+foreach (['', false, "\xff", "bad\0key", str_repeat('x', 1025)] as $invalid) {
+    $keys[1000] = $invalid;
+    try { $c->deleteMany($keys); }
+    catch (S3Exception $e) { echo $e->getErrorCode(), "\n"; }
+}
+"#,
+    )
+    .await;
+    assert_eq!(out, "InvalidArgument\n".repeat(5));
+    assert!(mock.data.lock().unwrap().batches.is_empty());
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn client_cannot_be_cloned() {
+    let (endpoint, _) = mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        &endpoint,
+        r#"
+try { $copy = clone $c; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+echo $c->get('fast');
+"#,
+    )
+    .await;
+    assert_eq!(
+        out,
+        "Trying to clone an uncloneable object of class Phera\\S3\\Client\nfast"
+    );
+}
+
+#[tokio::test]
+async fn presigning_normalizes_default_ports_and_host_case_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "https://S3.Example.com:443/Base",
+        r#"
+echo explode('?', $c->presignGet('Key'))[0], "\n";
+$options['endpoint'] = 'http://127.0.0.1:80';
+echo explode('?', (new Client($options))->presignPut('Key'))[0], "\n";
+$options['endpoint'] = 'https://S3.Example.com:8443';
+$options['pathStyle'] = false;
+echo explode('?', (new Client($options))->presignGet('Key', options:['bucket'=>'Store']))[0];
+"#,
+    )
+    .await;
+    assert_eq!(
+        out,
+        "https://s3.example.com/Base/store/Key\nhttp://127.0.0.1/store/Key\nhttps://store.s3.example.com:8443/Key"
+    );
+}
+
+#[tokio::test]
 async fn objects_pagination_batches_and_pooling() {
     let (endpoint, mock) = mock::start().await;
     let dir = tempfile::tempdir().unwrap();

@@ -51,7 +51,7 @@ $s3 = new Phera\S3\Client([
 
 A client constructed before `Phera\snapshot()` keeps its configuration,
 including credentials, across requests. Construct a new client to pick
-up rotated credentials. Clients cannot be serialized.
+up rotated credentials. Clients cannot be cloned or serialized.
 
 ## Reads and writes
 
@@ -72,7 +72,9 @@ take an optional final `array $options = []`.
   checked against the remaining PHP `memory_limit` as data arrives.
 - `put($key, $body)` returns `etag` and `versionId` (null when absent).
   Options include `contentType`, `cacheControl`, `acl`, `storageClass`
-  and `metadata` (string keys and ASCII header values).
+  and `metadata` (nonempty string or integer keys and ASCII header values).
+  Numeric keys follow PHP array rules, so `42` and `'42'` refer to the
+  same entry while `'042'` remains a separate string key.
 - `putFile($key, $path)` accepts the same options and returns the same
   fields. Keep the local file unchanged during upload. Each file range
   is hashed, rewound and streamed in 64 KiB chunks. Files above the
@@ -85,8 +87,12 @@ take an optional final `array $options = []`.
   `REPLACE` with `contentType` and `metadata` to replace source metadata.
 - `delete($key)` returns void. `deleteMany($keys)` sends batches of up to
   1,000 keys with Content-MD5. Inspect both `deleted` (keys) and `errors`
-  (entries with `key`, `code` and `message`). Earlier batches may have
-  succeeded when a later request fails.
+  (entries with `key`, `code` and `message`). The client checks every key
+  before sending the first batch. Use nonempty UTF-8 keys within the
+  [S3 limit of 1,024 bytes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html)
+  that can be represented in [XML 1.0](https://www.w3.org/TR/xml/#charsets).
+  Earlier batches may have succeeded
+  when a later network request fails.
 
 ## Listing and sharing objects
 

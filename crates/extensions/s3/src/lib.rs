@@ -11,8 +11,8 @@ mod xml;
 
 use http::Method;
 use phera_extension_api::{
-    ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, Extension, MethodEntry, NativeError,
-    NativeResult, Object, Param, ParamType, PhpArray, Registry, Value, args,
+    ClassEntry, ClassHooks, ClassKind, ConstantValue, Context, Extension, MethodEntry, NativeClone,
+    NativeError, NativeResult, Object, Param, ParamType, PhpArray, Registry, Value, args,
     value::{Fork, Shared},
 };
 use std::{any::Any, rc::Rc};
@@ -96,6 +96,7 @@ impl Extension for S3 {
             .returning("string"),
         ];
         const HOOKS: ClassHooks = ClassHooks {
+            clone: Some(NativeClone::Forbidden),
             fork: Some(fork_client),
             forbid_serialization: true,
             ..ClassHooks::EMPTY

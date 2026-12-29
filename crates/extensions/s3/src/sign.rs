@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write;
 use std::time::SystemTime;
 
@@ -14,6 +15,23 @@ pub struct Credentials {
     pub secret: String,
     pub region: String,
     pub token: Option<String>,
+}
+
+/// Keep the signed Host identical to the URI authority sent by Hyper and
+/// by callers of presigned URLs. Authority::host retains IPv6 brackets.
+pub fn canonical_host(url: &Uri) -> Result<Cow<'_, str>> {
+    let authority = url
+        .authority()
+        .ok_or_else(|| Error::invalid("Missing host"))?;
+    let host = match (url.scheme_str(), authority.port_u16()) {
+        (Some("https"), Some(443)) | (Some("http"), Some(80)) => authority.host(),
+        _ => authority.as_str(),
+    };
+    Ok(if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(host.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(host)
+    })
 }
 
 /// S3 paths are opaque. In particular neither repeated slashes nor dot
@@ -96,11 +114,8 @@ impl Request {
         let scope = format!("{}/{}/s3/aws4_request", &date[..8], creds.region);
         let credential = format!("{}/{scope}", creds.access);
         let mut headers = self.headers.clone();
-        let host = self
-            .url
-            .authority()
-            .ok_or_else(|| Error::invalid("Missing host"))?;
-        headers.insert("host", HeaderValue::from_str(host.as_str())?);
+        let host = canonical_host(&self.url)?;
+        headers.insert("host", HeaderValue::from_str(&host)?);
         if expires.is_none() {
             headers.insert("x-amz-date", HeaderValue::from_str(date)?);
             headers.insert("x-amz-content-sha256", HeaderValue::from_str(payload)?);
@@ -158,13 +173,18 @@ impl Request {
             );
             headers.insert("authorization", HeaderValue::from_str(&auth)?);
         }
-        let uri = if query.is_empty() {
-            self.url.clone()
-        } else {
-            format!("{}?{query}", self.url)
-                .parse()
-                .map_err(|_| Error::invalid("Invalid request URI"))?
-        };
+        let mut parts = self.url.clone().into_parts();
+        if parts.authority.as_ref().map(|a| a.as_str()) != Some(host.as_ref()) {
+            parts.authority = Some(host.parse().map_err(|_| Error::invalid("Invalid host"))?);
+        }
+        if !query.is_empty() {
+            parts.path_and_query = Some(
+                format!("{}?{query}", self.url.path())
+                    .parse()
+                    .map_err(|_| Error::invalid("Invalid request URI"))?,
+            );
+        }
+        let uri = Uri::from_parts(parts).map_err(|_| Error::invalid("Invalid request URI"))?;
         Ok((uri, headers))
     }
 }
@@ -210,5 +230,34 @@ mod tests {
             query_string(&[("a!", "1".into()), ("a", "z".into()), ("a", "/".into())]),
             "a=%2F&a=z&a%21=1"
         );
+    }
+
+    #[test]
+    fn host_header_and_presigned_authority_match_normalized_urls() {
+        let credentials = Credentials {
+            access: "local".into(),
+            secret: "example".into(),
+            region: "us-east-1".into(),
+            token: None,
+        };
+        for (scheme, endpoint, expected) in [
+            ("https", "S3.Example.com:443", "s3.example.com"),
+            ("http", "127.0.0.1:80", "127.0.0.1"),
+            ("https", "S3.Example.com:80", "s3.example.com:80"),
+            ("http", "[::1]:9000", "[::1]:9000"),
+        ] {
+            let sign = |authority, expiry| {
+                let url = format!("{scheme}://{authority}/Case//Key").parse().unwrap();
+                Request::new(Method::GET, url)
+                    .sign(&credentials, "20130524T000000Z", "UNSIGNED-PAYLOAD", expiry)
+                    .unwrap()
+            };
+            for expiry in [None, Some(900)] {
+                let (url, headers) = sign(endpoint, expiry);
+                assert_eq!(headers["host"], expected);
+                assert_eq!(url.authority().unwrap().as_str(), expected);
+                assert_eq!((url, headers), sign(expected, expiry));
+            }
+        }
     }
 }

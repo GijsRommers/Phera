@@ -30,6 +30,7 @@ pub struct Mock {
 #[derive(Default)]
 pub struct Store {
     objects: BTreeMap<String, Bytes>,
+    metadata: BTreeMap<String, http::HeaderMap>,
     parts: Vec<Bytes>,
     pub aborted: usize,
     pub retries: usize,
@@ -233,6 +234,12 @@ async fn handle(mock: Arc<Mock>, req: Request<Incoming>) -> Result<Reply, Infall
             if key == "presigned" {
                 assert_eq!(query["X-Amz-SignedHeaders"], "content-type;host")
             }
+            let metadata = h
+                .iter()
+                .filter(|(k, _)| k.as_str().starts_with("x-amz-meta-"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            store.metadata.insert(key.into(), metadata);
             store.objects.insert(key.into(), body);
             Response::builder()
                 .header("etag", "tag")
@@ -259,15 +266,16 @@ async fn handle(mock: Arc<Mock>, req: Request<Incoming>) -> Result<Reply, Infall
             } else {
                 (200, data.clone())
             };
-            Response::builder()
+            let mut response = Response::builder()
                 .status(status)
                 .header("etag", "tag")
-                .header("x-amz-meta-name", "test")
                 .header("content-type", "text/plain")
                 .header("last-modified", "Fri, 24 May 2013 00:00:00 GMT")
-                .header("content-length", data.len())
-                .body(Full::new(data))
-                .unwrap()
+                .header("content-length", data.len());
+            if let Some(metadata) = store.metadata.get(key) {
+                response.headers_mut().unwrap().extend(metadata.clone());
+            }
+            response.body(Full::new(data)).unwrap()
         }
         Method::DELETE => {
             store.objects.remove(key);

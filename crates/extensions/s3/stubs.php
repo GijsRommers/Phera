@@ -20,11 +20,11 @@ final class Client
     /** @param array{bucket?:string, range?:string, ifNoneMatch?:string} $options */
     public function get(string $key, array $options = []): string {}
 
-    /** @return array{body:string, contentType:?string, etag:?string, size:int, lastModified:?string, metadata:array<string,string>, status:int} */
+    /** @return array{body:string, contentType:?string, etag:?string, size:int, lastModified:?string, metadata:array<array-key,string>, status:int} */
     public function getWithMetadata(string $key, array $options = []): array {}
 
     /**
-     * @param array{bucket?:string, contentType?:string, metadata?:array<string,string>, cacheControl?:string, acl?:string, storageClass?:string} $options
+     * @param array{bucket?:string, contentType?:string, metadata?:array<array-key,string>, cacheControl?:string, acl?:string, storageClass?:string} $options
      * @return array{etag:?string, versionId:?string}
      */
     public function put(string $key, string $body, array $options = []): array {}
@@ -32,10 +32,10 @@ final class Client
     /** @return array{etag:?string, versionId:?string} */
     public function putFile(string $key, string $path, array $options = []): array {}
 
-    /** @return array{contentType:?string, etag:?string, size:int, lastModified:?string, metadata:array<string,string>, status:int} */
+    /** @return array{contentType:?string, etag:?string, size:int, lastModified:?string, metadata:array<array-key,string>, status:int} */
     public function getToFile(string $key, string $path, array $options = []): array {}
 
-    /** @return array{contentType:?string, etag:?string, size:int, lastModified:?string, metadata:array<string,string>, status:int}|null */
+    /** @return array{contentType:?string, etag:?string, size:int, lastModified:?string, metadata:array<array-key,string>, status:int}|null */
     public function head(string $key, array $options = []): ?array {}
 
     public function exists(string $key, array $options = []): bool {}
@@ -49,7 +49,7 @@ final class Client
     public function deleteMany(array $keys, array $options = []): array {}
 
     /**
-     * @param array{bucket?:string, sourceBucket?:string, metadataDirective?:string, contentType?:string, metadata?:array<string,string>} $options
+     * @param array{bucket?:string, sourceBucket?:string, metadataDirective?:string, contentType?:string, metadata?:array<array-key,string>} $options
      * @return array{etag:?string, versionId:?string}
      */
     public function copy(string $sourceKey, string $destKey, array $options = []): array {}
