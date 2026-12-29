@@ -1,7 +1,9 @@
 //! Ordered membership and search. `array_search("b", ["x" => "b"])` returns `"x"`.
 
 use phera_extension_api::Flag;
-use phera_extension_api::value::{NumVal, is_numeric, loose_equals, parse_numeric, strict_equals};
+use phera_extension_api::value::{
+    NoDiagnostics, NumVal, is_numeric, loose_equals, parse_numeric, strict_equals,
+};
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
     Registry, Value, args,
@@ -31,14 +33,14 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
     });
 }
 
-/// Compare directly in the argument window until a match or a value that
-/// needs PHP comparison. Only exact, effect-free mismatches precede a
-/// decline, so the ordinary handler can restart at the beginning.
+/// Compare in the argument window until a match or a comparison that can
+/// invoke PHP. A decline follows only effect-free mismatches, so the
+/// ordinary handler can restart at the beginning.
 fn loose_scalar_search(needle: &Value, array: &PhpArray) -> Option<Value> {
     if let Value::Int(left) = needle {
         return first_matching_key(array, |right| match right {
             Value::Int(n) => Some(left == n),
-            _ => None,
+            _ => mixed_scalar_match(needle, right),
         });
     }
     let bytes = needle.as_str_bytes()?;
@@ -46,7 +48,24 @@ fn loose_scalar_search(needle: &Value, array: &PhpArray) -> Option<Value> {
     if is_numeric(bytes) {
         return None;
     }
-    first_matching_key(array, |right| Some(bytes == right.as_str_bytes()?))
+    first_matching_key(array, |right| match right.as_str_bytes() {
+        Some(other) => Some(bytes == other),
+        None => mixed_scalar_match(needle, right),
+    })
+}
+
+/// A late change of type need not replay the prefix. With an integer or
+/// string needle there is no recursive array comparison, and only an
+/// object can run PHP or emit a diagnostic. Check through aliases first.
+fn mixed_scalar_match(needle: &Value, right: &Value) -> Option<bool> {
+    let right = right.try_deref().ok()?;
+    if matches!(&*right, Value::Object(_)) {
+        return None;
+    }
+    Some(matches!(
+        loose_equals(needle, &right, &mut NoDiagnostics).ok()?,
+        Value::Boolean(Flag::True)
+    ))
 }
 
 fn first_matching_key(array: &PhpArray, matches: impl Fn(&Value) -> Option<bool>) -> Option<Value> {

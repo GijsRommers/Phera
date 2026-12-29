@@ -33,6 +33,14 @@ var_dump(array_search('match', $items), array_search('changed', $items));
 ${'42'} = 'raw';
 var_dump(array_search('raw', compact('42')));
 var_dump(array_search('missing', []), array_search(1, [1, 1]));
+$alias = $label;
+$withAlias = ['a', 'b', 'object'=>&$alias, 'exact'=>'match'];
+var_dump(array_search('match', $withAlias));
+$alias = true;
+var_dump(array_search('other', $withAlias));
+$alias = '0042';
+var_dump(array_search(42, $withAlias));
+var_dump(array_search('match', ['no', ['match'], 7.5, 'match']));
 --EXPECT--
 string(2) "id"
 string(4) "late"
@@ -57,3 +65,8 @@ string(4) "live"
 string(2) "42"
 bool(false)
 int(0)
+converted
+string(6) "object"
+string(6) "object"
+string(6) "object"
+int(3)
