@@ -31,18 +31,29 @@ fn ok(cmd: &mut Command) -> Output {
     out
 }
 
-// Even after we close our writer, a parallel test's child can hold an
-// inherited copy until exec. Retry only that transient launch failure.
-fn run_rewritten_package(cmd: &mut Command) -> Output {
-    for _ in 0..10 {
-        match cmd.output() {
+// Even after a child exits or we close our writer, a parallel test's child
+// or deferred kernel cleanup can briefly hold the executable busy. Retry only
+// that transient `ETXTBSY` failure.
+fn retry_executable_busy<T>(mut op: impl FnMut() -> std::io::Result<T>) -> T {
+    for _ in 0..50 {
+        match op() {
             Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             result => return result.unwrap(),
         }
     }
-    cmd.output().unwrap()
+    op().unwrap()
+}
+
+fn run_rewritten_package(cmd: &mut Command) -> Output {
+    retry_executable_busy(|| cmd.output())
+}
+
+fn open_package_for_rewrite(path: &Path, read: bool) -> fs::File {
+    let mut options = fs::OpenOptions::new();
+    options.read(read).write(true);
+    retry_executable_busy(|| options.open(path))
 }
 
 #[test]
@@ -107,11 +118,7 @@ fn self_contained_side_exits_and_image_isolation() {
         assert!(!external || !trace.contains("aot exit"), "{trace}");
     }
     // Damage the checksum without changing executable permissions.
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&app)
-        .unwrap();
+    let mut file = open_package_for_rewrite(&app, true);
     file.seek(SeekFrom::End(-1)).unwrap();
     let mut b = [0];
     file.read_exact(&mut b).unwrap();
@@ -417,7 +424,7 @@ fn damaged_strict_package_never_runs_source_as_the_cli() {
     // Alter only the footer magic, which the regular loader uses to
     // distinguish the unpackaged CLI. Restore it before testing truncation.
     let write_magic = |magic: &[u8]| {
-        let mut file = fs::OpenOptions::new().write(true).open(&app).unwrap();
+        let mut file = open_package_for_rewrite(&app, false);
         file.seek(SeekFrom::End(-56)).unwrap();
         file.write_all(magic).unwrap();
     };
@@ -426,12 +433,7 @@ fn damaged_strict_package_never_runs_source_as_the_cli() {
     write_magic(b"PHERA-AO");
     assert_eq!(run().stdout, b"packaged");
     for size in [length - 1, length - 56, runtime] {
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&app)
-            .unwrap()
-            .set_len(size)
-            .unwrap();
+        open_package_for_rewrite(&app, false).set_len(size).unwrap();
         reject();
     }
 }
