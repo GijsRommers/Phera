@@ -48,6 +48,21 @@ $first = ids(); for ($i = 0; $i < 200; $i++) { if (ids() !== $first) { echo "oth
 class Traced { public $t; public function __construct($a = 0) { $this->t = (new Exception)->getTrace()[0]['args'] ?? null; } }
 function traced($n) { for ($i = 0; $i < $n; $i++) { $t = new Traced($i, 'extra', 2.5); $d = new Defaults; } return [$t->t, $d]; }
 echo json_encode([traced(1), traced(100)]), "\n";
+
+// Nor does it reach a parameter that a call of a function or method leaves
+// out. Each default has functions of its own, which the first calls compile.
+foreach (['new Takes("own")', 'PHP_INT_SIZE', '[1]', 'null'] as $d => $default) {
+    eval("function left_out$d(\$a = 1, \$b = 2, \$c = 5, \$d = 6, \$e = $default) { return \$e; }
+        class LeftOut$d { static function second(\$a = 1, \$b = $default) { return \$b; } }
+        function after_literals$d(\$n, \$v) { for (\$i = 0; \$i < \$n; \$i++) { new Takes(1, 2, 3, \$v); \$x = left_out$d(\$i); } return \$x; }
+        function after_variables$d(\$n, \$v) { for (\$i = 0; \$i < \$n; \$i++) { new Takes(\$v, \$v, \$v, \$v); \$x = left_out$d(); } return \$x; }
+        function in_a_method$d(\$n, \$v) { for (\$i = 0; \$i < \$n; \$i++) { \$t = new Takes(\$v, \$v); \$x = LeftOut$d::second(\$i); } return \$x; }");
+    foreach (['after_literals', 'after_variables', 'in_a_method'] as $case) {
+        $seen = [];
+        for ($k = 0; $k < 8; $k++) { $seen[json_encode(($case . $d)(1, "leaked$k"))] = true; }
+        echo "$case$d ", implode(' ', array_keys($seen)), "\n";
+    }
+}
 ?>
 --EXPECT--
 literals 1 {"x":0,"y":2,"z":[3]}
@@ -83,3 +98,15 @@ before [held] after {"x":149,"y":2,"z":[3]}
 a0sent [p0]b0 a1sent [p1]b1 a2sent [p2]b2 
 [t0]0[t1]1[t2] Division by zero {"x":9,"y":2,"z":[3]}
 [[[0,"extra",2.5],{"x":1,"y":2,"z":[3]}],[[99,"extra",2.5],{"x":1,"y":2,"z":[3]}]]
+after_literals0 {"x":"own"}
+after_variables0 {"x":"own"}
+in_a_method0 {"x":"own"}
+after_literals1 8
+after_variables1 8
+in_a_method1 8
+after_literals2 [1]
+after_variables2 [1]
+in_a_method2 [1]
+after_literals3 null
+after_variables3 null
+in_a_method3 null
