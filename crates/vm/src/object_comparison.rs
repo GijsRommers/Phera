@@ -5,19 +5,67 @@
 //! ```
 
 use phera_bytecode::BinaryOp;
-use phera_extension_api::{ClassHooks, Context, NativeComparison, NativeError, PropertyPurpose};
-use phera_value::{Diagnostics, Object, ObjectComparison, ObjectOperands, OpError, Value};
+use phera_extension_api::{
+    ClassHooks, Context, NativeCompare, NativeComparison, NativeError, PropertyPurpose,
+};
+use phera_value::{Diagnostics, Object, ObjectComparison, ObjectOperands, OpError, Shared, Value};
 
 use crate::{Vm, classes::Class};
 
-fn hooks(object: &Object) -> Option<ClassHooks> {
+fn hooks(object: &Object) -> Option<&ClassHooks> {
     object
         .class
         .as_any()
         .downcast_ref::<Class>()?
         .hooks
         .as_deref()
-        .copied()
+}
+
+/// Two objects whose classes both have a native `compare` hook, such as
+/// `$date < $deadline`, without leaving the register window.
+///
+/// `None` leaves everything to the general comparison: any other object, a
+/// class with operators of its own, and a hook that declines or throws. A hook
+/// only reads its operands, so asking it again changes nothing. The caller also
+/// drops the answer when `diagnostics` received anything.
+#[inline(never)]
+pub(crate) fn quiet_order(
+    operator: BinaryOp,
+    left: &Shared<Object>,
+    right: &Shared<Object>,
+    diagnostics: &mut dyn Diagnostics,
+) -> Option<Value> {
+    let (left_hooks, right_hooks) = (hooks(left)?, hooks(right)?);
+    let (left_compare, right_compare) = (left_hooks.compare?, right_hooks.compare?);
+    if left_hooks.binary.is_some() || right_hooks.binary.is_some() || !is_comparison(operator) {
+        return None;
+    }
+    let order = if Shared::ptr_eq(left, right) {
+        0
+    } else {
+        // `$a > $b` is `$b < $a`, also for the hook that gets asked first.
+        let result = match operator {
+            BinaryOp::Greater | BinaryOp::GreaterEqual => ask_hooks(
+                right,
+                left,
+                Some(right_compare),
+                Some(left_compare),
+                diagnostics,
+            ),
+            _ => ask_hooks(
+                left,
+                right,
+                Some(left_compare),
+                Some(right_compare),
+                diagnostics,
+            ),
+        };
+        match result.ok()? {
+            ObjectComparison::Compared(order) => order,
+            _ => return None,
+        }
+    };
+    Some(crate::string_comparison::comparison_value(operator, order))
 }
 
 /// Shared object dispatch for VM operators and the iterative container walker.
@@ -33,6 +81,18 @@ pub(crate) fn compare_objects(
     }
     let left_compare = hooks(left).and_then(|hook| hook.compare);
     let right_compare = hooks(right).and_then(|hook| hook.compare);
+    ask_hooks(left, right, left_compare, right_compare, diagnostics)
+}
+
+/// The left operand's hook decides, or else the right operand's.
+#[inline]
+fn ask_hooks(
+    left: &Object,
+    right: &Object,
+    left_compare: Option<NativeCompare>,
+    right_compare: Option<NativeCompare>,
+    diagnostics: &mut dyn Diagnostics,
+) -> Result<ObjectComparison, OpError> {
     let mut result = match left_compare {
         Some(compare) => compare(left, right, diagnostics)?,
         None => NativeComparison::Default,
