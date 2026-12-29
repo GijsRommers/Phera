@@ -3457,6 +3457,7 @@ version = "0.1.0"
 dependencies = [
  "foldhash",
  "hashbrown 0.17.2",
+ "memchr",
  "pcre2",
  "pcre2-sys",
  "phera-ext-standard",

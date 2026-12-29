@@ -378,14 +378,15 @@ pub(crate) fn substitute(
         return Ok(None);
     }
     let mut output = Output::default();
-    if let Some(spans) = compiled.run_spans(subject) {
-        for span in spans.take(limit) {
-            output.append(subject, template, span, |group| {
-                (group == 0).then_some(span)
-            });
-            *count += 1;
-        }
-    } else {
+    let mut remaining = limit;
+    if !compiled.scan_runs(subject, |span| {
+        output.append(subject, template, span, |group| {
+            (group == 0).then_some(span)
+        });
+        *count += 1;
+        remaining -= 1;
+        remaining != 0
+    }) {
         let mut scanner = Scanner::new(compiled, subject, 0);
         for _ in 0..limit {
             let found = scanner.next_with(|locations, _, _, span| {

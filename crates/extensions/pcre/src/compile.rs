@@ -86,17 +86,22 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// On a UTF pattern the byte classes are equivalent only on ASCII
-    /// subjects. Leave all other input, including malformed UTF-8, to PCRE2.
-    pub(crate) fn run_spans<'a>(
-        &'a self,
-        subject: &'a [u8],
-    ) -> Option<impl Iterator<Item = (usize, usize)> + 'a> {
-        let runs = self.runs.as_deref()?;
+    /// False means the caller must use PCRE2 and no span was emitted.
+    /// Byte matching on UTF patterns is equivalent only for ASCII subjects.
+    #[inline]
+    pub(crate) fn scan_runs(
+        &self,
+        subject: &[u8],
+        emit: impl FnMut((usize, usize)) -> bool,
+    ) -> bool {
+        let Some(runs) = self.runs.as_deref() else {
+            return false;
+        };
         if self.utf && !subject.is_ascii() {
-            return None;
+            return false;
         }
-        Some(runs.spans(subject))
+        runs.scan(subject, emit);
+        true
     }
 
     pub(crate) fn retry(&self) -> Result<&Matcher, pcre2::Error> {
