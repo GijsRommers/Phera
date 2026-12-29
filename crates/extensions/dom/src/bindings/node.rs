@@ -24,20 +24,42 @@ use super::{This, factory, mutation, this_node};
 fn has_children(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     let node = this_node(this)?;
     let state = node.shared.borrow();
-    let arena = &state.document.arena;
-    if arena[node.id].kind == Kind::EntityReference {
-        return Ok(Value::Bool(arena.reference_declaration(node.id).is_some()));
-    }
-    Ok(Value::Bool(arena[node.id].first_child().is_some()))
+    Ok(any_child(&state.document.arena, node.id))
+}
+
+fn direct_has_children(object: &Object, _: &[Option<Value>]) -> Option<Value> {
+    super::peek(object, |state, id| {
+        Some(any_child(&state.document.arena, id))
+    })
+}
+
+fn any_child(arena: &Arena, id: NodeId) -> Value {
+    Value::Bool(if arena[id].kind == Kind::EntityReference {
+        arena.reference_declaration(id).is_some()
+    } else {
+        arena[id].first_child().is_some()
+    })
 }
 
 fn has_attributes(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     let node = this_node(this)?;
     let state = node.shared.borrow();
-    let arena = &state.document.arena;
-    Ok(Value::Bool(arena[node.id].attributes().iter().any(|&id| {
-        arena[id].name.namespace.as_deref() != Some(XMLNS)
-    })))
+    Ok(any_attribute(&state.document.arena, node.id))
+}
+
+fn direct_has_attributes(object: &Object, _: &[Option<Value>]) -> Option<Value> {
+    super::peek(object, |state, id| {
+        Some(any_attribute(&state.document.arena, id))
+    })
+}
+
+fn any_attribute(arena: &Arena, id: NodeId) -> Value {
+    Value::Bool(
+        arena[id]
+            .attributes()
+            .iter()
+            .any(|&id| arena[id].name.namespace.as_deref() != Some(XMLNS)),
+    )
 }
 
 fn line(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {

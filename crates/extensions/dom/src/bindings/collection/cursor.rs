@@ -29,7 +29,10 @@ impl Cursor {
         let root = self.collection.root();
         let state = root.shared.borrow();
         let arena = &state.document.arena;
-        let revision = arena.revision();
+        let revision = match self.collection.selection {
+            Selection::Tags { .. } | Selection::Elements => arena.content_revision(),
+            _ => arena.revision(),
+        };
         let source_changed = self
             .root
             .as_ref()

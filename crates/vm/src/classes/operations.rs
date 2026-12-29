@@ -152,6 +152,10 @@ pub(super) fn inherit_hooks(
             Some(_) => own.read_native_property,
             None => base.read_native_property,
         },
+        make_native_property: match own.property_access {
+            Some(_) => own.make_native_property,
+            None => base.make_native_property,
+        },
         virtual_properties: own.virtual_properties,
         trace_native: own.trace_native,
         iterator: own.iterator.or(base.iterator),

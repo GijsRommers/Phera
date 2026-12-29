@@ -13,7 +13,7 @@ mod registration;
 use dtd::default_value;
 pub(super) use registration::register;
 
-use phera_extension_api::{Context, NativeError, NativeResult, PhpArray, Value, args};
+use phera_extension_api::{Context, NativeError, NativeResult, Object, PhpArray, Value, args};
 
 use crate::tree::{Arena, Kind, Name, Node, NodeId};
 use crate::xml::names::{self, XML, XMLNS};
@@ -30,7 +30,7 @@ pub(super) fn find(
         let attr = &arena[id].name;
         match namespace {
             Some(namespace) => attr.namespace.as_deref() == namespace && attr.local == name,
-            None => attr.qualified() == name,
+            None => attr.is_qualified(name),
         }
     })
 }
@@ -159,6 +159,35 @@ pub(super) fn read(
             mutation::fail(context, &node, dom_error(8, "Not Found Error")).map(|_| Value::Null)
         }
     }
+}
+
+/// `getAttribute` and `hasAttribute` when they find or miss the name without
+/// anything else to do.
+fn direct(object: &Object, arguments: &[Option<Value>], operation: Read) -> Option<Value> {
+    let name = std::str::from_utf8(args::bytes(arguments, 0)).ok()?;
+    super::peek(object, |state, id| {
+        let settings = &state.document.settings;
+        if settings.modern && settings.html && name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            return None;
+        }
+        let arena = &state.document.arena;
+        let value = find(arena, id, None, name)
+            .map(|id| arena[id].value.as_str())
+            .or_else(|| default_value(arena, id, None, name));
+        Some(match (operation, value) {
+            (Read::Has, value) => Value::Bool(value.is_some()),
+            (_, None) if settings.modern => Value::Null,
+            (_, value) => Value::from(value.unwrap_or_default()),
+        })
+    })
+}
+
+pub(super) fn direct_value(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    direct(object, arguments, Read::Value)
+}
+
+pub(super) fn direct_has(object: &Object, arguments: &[Option<Value>]) -> Option<Value> {
+    direct(object, arguments, Read::Has)
 }
 
 pub(super) fn set_attr(

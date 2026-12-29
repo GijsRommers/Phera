@@ -10,13 +10,15 @@ use phera_extension_api::{
 };
 
 use super::{
-    count, count_hook, cursor, dimensions, item, mutate, named, named_ns, projection, read,
+    count, count_hook, cursor, dimensions, direct_count, item, mutate, named, named_ns, projection,
+    quiet_item, read, read_direct,
 };
 
 const HOOKS: ClassHooks = ClassHooks {
     iterator: Some(cursor::iterator),
     properties: Some(projection),
     property_access: Some(&NativePropertyAccess::new(read, mutate)),
+    read_native_property: Some(read_direct),
     count: Some(count_hook),
     dimensions: Some(NativeDimensions {
         fallback_if_overridden: &[],
@@ -36,8 +38,11 @@ pub(in crate::bindings) fn register(registry: &mut Registry) {
         "item",
         const { &[Param::new("index", ParamType::Int)] },
         item,
-    );
-    const COUNT: MethodEntry = MethodEntry::public("count", &[], count).tentative_return("int");
+    )
+    .with_quiet(quiet_item);
+    const COUNT: MethodEntry = MethodEntry::public("count", &[], count)
+        .tentative_return("int")
+        .with_reading_direct(direct_count);
     const ITERATOR: MethodEntry =
         MethodEntry::public("getIterator", &[], cursor::get_iterator).returning("Iterator");
     registry.class(ClassEntry {

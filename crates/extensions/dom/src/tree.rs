@@ -69,6 +69,17 @@ impl Name {
             None => self.local.clone(),
         }
     }
+
+    /// Whether [`Self::qualified`] is `name`.
+    pub fn is_qualified(&self, name: &str) -> bool {
+        match &self.prefix {
+            Some(prefix) => name
+                .strip_prefix(prefix.as_str())
+                .and_then(|rest| rest.strip_prefix(':'))
+                .is_some_and(|local| local == self.local),
+            None => self.local == name,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -170,6 +181,8 @@ impl Node {
 pub struct Arena {
     nodes: Vec<Node>,
     revision: u64,
+    /// The part of `revision` that attributes have nothing to do with.
+    content_revision: u64,
     xpath_namespaces: Option<Box<namespaces::XPathNamespaces>>,
 }
 
@@ -178,6 +191,7 @@ impl Default for Arena {
         Self {
             nodes: vec![Node::new(Kind::Document, Name::new("#document"), "")],
             revision: 0,
+            content_revision: 0,
             xpath_namespaces: None,
         }
     }
@@ -204,8 +218,21 @@ impl Arena {
         self.revision
     }
 
+    /// Changes with the elements and other nodes below the document, but not
+    /// with an attribute or its text.
+    pub(crate) fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+
     fn mark_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn mark_children_changed(&mut self, parent: NodeId) {
+        self.mark_changed();
+        if self[parent].kind != Kind::Attribute {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
     }
 
     /// Copy with destination indices, preserving attribute order.

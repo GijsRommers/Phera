@@ -132,6 +132,7 @@ pub(super) fn register(registry: &mut Registry) {
                     )
                     .tentative_return("?DOMElement"),
                     M::public("getElementsByTagName", &[QUALIFIED], collection::tags)
+                        .with_quiet(collection::quiet_tags)
                         .tentative_return("DOMNodeList"),
                     M::public("getElementsByTagNameNS", &[NS, LOCAL], collection::tags_ns)
                         .tentative_return("DOMNodeList"),

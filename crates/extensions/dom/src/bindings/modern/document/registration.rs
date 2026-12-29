@@ -76,6 +76,7 @@ pub(in crate::bindings::modern) fn register(registry: &mut Registry) {
                 )
                 .returning("?Dom\\Element"),
                 M::public("getElementsByTagName", &[QUALIFIED], collection::tags)
+                    .with_quiet(collection::quiet_tags)
                     .returning("Dom\\HTMLCollection"),
                 M::public("getElementsByTagNameNS", &[NS, NAME], collection::tags_ns)
                     .returning("Dom\\HTMLCollection"),

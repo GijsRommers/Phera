@@ -4,8 +4,6 @@
 //! $xpath->query('preceding-sibling::*[1]', $node);
 //! ```
 
-use std::collections::{HashMap, HashSet};
-
 use crate::tree::{Arena, Kind, NodeId};
 use crate::xml::names::XMLNS;
 
@@ -128,47 +126,67 @@ fn side(arena: &Arena, context: NodeId, reverse: bool) -> Vec<NodeId> {
 }
 
 pub(super) fn document_order(arena: &Arena, mut nodes: Vec<NodeId>) -> Vec<NodeId> {
-    if nodes.len() > 1 {
-        let mut seen = HashSet::new();
-        nodes.retain(|&id| seen.insert(id));
-        let mut roots = Vec::new();
-        let mut found = HashSet::new();
-        for &id in &nodes {
-            if !found.contains(&id) {
-                let root = arena.ancestors(id).last().unwrap_or(id);
-                // Mark the tree once so a path selecting a deep document stays linear.
-                found.insert(root);
-                for child in arena.descendants(root) {
-                    found.insert(child);
-                    found.extend(arena[child].attributes());
-                    found.extend(arena.xpath_namespaces(child));
-                }
-                found.extend(arena[root].attributes());
-                found.extend(arena.xpath_namespaces(root));
-                roots.push(root);
-            }
-        }
-        let mut indices = HashMap::new();
-        let mut order = 0;
-        for root in roots {
-            for node in std::iter::once(root).chain(arena.descendants(root)) {
-                if seen.contains(&node) {
-                    indices.insert(node, order);
-                    order += 1;
-                }
-                for &attribute in arena
-                    .xpath_namespaces(node)
-                    .iter()
-                    .chain(arena[node].attributes())
-                {
-                    if seen.contains(&attribute) {
-                        indices.insert(attribute, order);
-                        order += 1;
-                    }
-                }
-            }
-        }
-        nodes.sort_by_cached_key(|id| indices.get(id).copied().unwrap_or(usize::MAX));
+    if nodes.len() < 2 {
+        return nodes;
     }
-    nodes
+    let mut wanted = NodeSet::new(arena);
+    nodes.retain(|&id| wanted.insert(id));
+    // Each tree is read once, however many of its nodes were selected.
+    let mut read = NodeSet::new(arena);
+    let mut trees: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+    for &id in &nodes {
+        if read.contains(id) {
+            continue;
+        }
+        let root = arena.ancestors(id).last().unwrap_or(id);
+        if let Some(known) = trees.iter().position(|&(tree, _)| tree == root) {
+            // The text of an attribute is in no tree read here.
+            let tree = trees.remove(known);
+            trees.push(tree);
+            continue;
+        }
+        let mut found = Vec::new();
+        for node in std::iter::once(root).chain(arena.descendants(root)) {
+            let attached = arena
+                .xpath_namespaces(node)
+                .iter()
+                .chain(arena[node].attributes());
+            for id in std::iter::once(node).chain(attached.copied()) {
+                if read.insert(id) && wanted.remove(id) {
+                    found.push(id);
+                }
+            }
+        }
+        trees.push((root, found));
+    }
+    let mut ordered: Vec<_> = trees.into_iter().flat_map(|(_, found)| found).collect();
+    ordered.extend(nodes.into_iter().filter(|&id| wanted.contains(id)));
+    ordered
+}
+
+/// A set of nodes of one arena, a bit for each.
+struct NodeSet(Vec<u64>);
+
+impl NodeSet {
+    fn new(arena: &Arena) -> Self {
+        Self(vec![0; arena.node_count().div_ceil(64)])
+    }
+
+    fn contains(&self, id: NodeId) -> bool {
+        self.0[id.index() / 64] & (1 << (id.index() % 64)) != 0
+    }
+
+    /// Whether the node was not in the set before.
+    fn insert(&mut self, id: NodeId) -> bool {
+        let added = !self.contains(id);
+        self.0[id.index() / 64] |= 1 << (id.index() % 64);
+        added
+    }
+
+    /// Whether the node was in the set before.
+    fn remove(&mut self, id: NodeId) -> bool {
+        let removed = self.contains(id);
+        self.0[id.index() / 64] &= !(1 << (id.index() % 64));
+        removed
+    }
 }

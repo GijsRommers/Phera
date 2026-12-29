@@ -30,6 +30,7 @@ pub(in crate::bindings::modern) fn register(registry: &mut Registry) {
                 M::public("getAttribute", &[QUALIFIED], |c, t, a| {
                     attributes::read(c, t, a, false, Read::Value)
                 })
+                .with_reading_direct(attributes::direct_value)
                 .returning("?string"),
                 M::public("getAttributeNS", &[NS, LOCAL], |c, t, a| {
                     attributes::read(c, t, a, true, Read::Value)
@@ -47,6 +48,7 @@ pub(in crate::bindings::modern) fn register(registry: &mut Registry) {
                 M::public("hasAttribute", &[QUALIFIED], |c, t, a| {
                     attributes::read(c, t, a, false, Read::Has)
                 })
+                .with_reading_direct(attributes::direct_has)
                 .returning("bool"),
                 M::public("hasAttributeNS", &[NS, LOCAL], |c, t, a| {
                     attributes::read(c, t, a, true, Read::Has)
@@ -108,6 +110,7 @@ pub(in crate::bindings::modern) fn register(registry: &mut Registry) {
                 M::public("setIdAttributeNode", &[ATTR, ID], attributes::mark_node)
                     .returning("void"),
                 M::public("getElementsByTagName", &[QUALIFIED], collection::tags)
+                    .with_quiet(collection::quiet_tags)
                     .returning("Dom\\HTMLCollection"),
                 M::public("getElementsByTagNameNS", &[NS, LOCAL], collection::tags_ns)
                     .returning("Dom\\HTMLCollection"),

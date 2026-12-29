@@ -32,6 +32,7 @@ use phera_bytecode::{
 };
 use phera_value::{ArrayKey, Object, SlotRead, StrRef, Value};
 
+use super::fast_native_methods::quiet_env;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
 use crate::calls::path_reads::{path_read_step, property_element_step};
@@ -814,7 +815,7 @@ impl Machine<'_> {
                     return Step::Done(position.ip);
                 }
             } else if mode == FetchMode::Read
-                && let Some(value) = self.read_native_field(function, path, object)
+                && let Some(value) = self.read_native_field(function, path, receiver)
             {
                 let slots = &mut self.registers.tail_mut(destination);
                 if store::<GUARDED, _>(slots, Reg(0), value) != ScalarStep::Fallback {
@@ -825,22 +826,36 @@ impl Machine<'_> {
         self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode)
     }
 
-    /// `$this->y` of a `DateInterval`: a property that the object's built-in
-    /// code keeps, and can read without anything but the object.
-    #[inline]
+    /// `$this->y` of a `DateInterval`: a property that the built-in code of
+    /// the object in register `receiver` keeps, and can read with nothing but
+    /// the object, or by allocating one (`$node->firstChild`).
+    #[inline(never)]
     fn read_native_field(
-        &self,
+        &mut self,
         function: FunctionIndex,
         path: PathId,
-        object: &Object,
+        receiver: usize,
     ) -> Option<Value> {
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
+            return None;
+        };
         let class = object.class.as_any().downcast_ref::<Class>()?;
-        let read = class.hooks.as_ref()?.read_native_property?;
+        let hooks = class.hooks.as_ref()?;
+        let (read, make) = (hooks.read_native_property, hooks.make_native_property);
+        if read.is_none() && make.is_none() {
+            return None;
+        }
         let body = self.code.function(function).paths.get(path.index())?;
         let [PathStep::Property(name)] = body.steps.as_slice() else {
             return None;
         };
-        read(object, self.code.unit(function).names.get(name.index())?)
+        let name = self.code.unit(function).names.get(name.index())?;
+        if let Some(value) = read.and_then(|read| read(object, name)) {
+            return Some(value);
+        }
+        let make = make.filter(|_| self.runs_lean())?;
+        let object = object.clone();
+        make(&mut quiet_env!(self, function), &object, name)
     }
 
     /// Fast out-of-line `AssignProp` using `Machine`'s cached flat `prop_sites`

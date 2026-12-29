@@ -143,11 +143,7 @@ pub(super) fn transfer(parent: &Location, child: Location) -> Location {
         true,
     );
     for (previous, new) in mapping {
-        if let Some(object) = source
-            .wrappers
-            .remove(&previous)
-            .and_then(|object| object.upgrade())
-        {
+        if let Some(object) = source.wrappers.remove(previous) {
             parent.at(new).bind(&object);
         }
     }

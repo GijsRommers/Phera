@@ -18,6 +18,7 @@ mod namespace;
 mod node;
 mod properties;
 pub mod shared;
+mod wrappers;
 mod xpath;
 
 use phera_extension_api::value::{Shared as Owner, WeakValue};
@@ -27,12 +28,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use phera_extension_api::{
-    ClassEntry, ConstantValue, Context, Extension, NativeError, NativeResult, Object, PhpArray,
-    PropertyEntry, Registry, Value, Visibility,
+    ClassEntry, ConstantValue, Context, Extension, MethodEnv, NativeError, NativeResult, Object,
+    PhpArray, PropertyEntry, Registry, Value, Visibility,
 };
 
 use crate::document::Document;
 use crate::tree::{Arena, Kind, NodeId};
+use wrappers::Wrappers;
 
 pub struct Dom;
 pub struct Libxml;
@@ -85,7 +87,7 @@ type Shared = Rc<RefCell<DomState>>;
 struct DomState {
     document: Document,
     owned: bool,
-    wrappers: HashMap<NodeId, WeakValue<Object>>,
+    wrappers: Wrappers,
     node_classes: HashMap<String, String>,
     class_lists: HashMap<NodeId, WeakValue<Object>>,
     detached: detached::Detached,
@@ -140,15 +142,15 @@ impl Location {
 
 impl DomState {
     fn forked(&self, fork: &mut phera_extension_api::value::Fork<'_>) -> Self {
-        let mut wrappers = |map: &HashMap<NodeId, WeakValue<Object>>| {
-            map.iter()
-                .filter_map(|(id, wrapper)| {
-                    let object = wrapper.upgrade()?;
-                    Some((*id, Owner::downgrade(&fork.object(&object))))
-                })
-                .collect::<HashMap<_, _>>()
-        };
-        let (node_wrappers, class_lists) = (wrappers(&self.wrappers), wrappers(&self.class_lists));
+        let node_wrappers = self.wrappers.map(|object| fork.object(object));
+        let class_lists = self
+            .class_lists
+            .iter()
+            .filter_map(|(id, list)| {
+                let object = list.upgrade()?;
+                Some((*id, Owner::downgrade(&fork.object(&object))))
+            })
+            .collect();
         DomState {
             document: self.document.clone(),
             owned: self.owned,
@@ -166,7 +168,7 @@ impl Location {
             shared: Rc::new(RefCell::new(DomState {
                 document,
                 owned,
-                wrappers: HashMap::new(),
+                wrappers: Wrappers::default(),
                 node_classes: HashMap::new(),
                 class_lists: HashMap::new(),
                 detached: detached::Detached::default(),
@@ -193,13 +195,10 @@ impl Location {
             if (!previous.same_document(&self) || previous.id != self.id)
                 && let Ok(mut state) = previous.shared.try_borrow_mut()
             {
-                state.wrappers.remove(&previous.id);
+                state.wrappers.remove(previous.id);
             }
         }
-        self.shared
-            .borrow_mut()
-            .wrappers
-            .insert(self.id, Owner::downgrade(object));
+        self.shared.borrow_mut().wrappers.insert(self.id, object);
         if let Some(handle) = handle {
             *handle.0.borrow_mut() = self;
         } else {
@@ -207,37 +206,57 @@ impl Location {
         }
     }
 
-    fn wrap(self, context: &mut dyn Context) -> NativeResult {
-        let class = {
-            let state = self.shared.borrow();
-            if let Some(object) = state.wrappers.get(&self.id).and_then(WeakValue::upgrade) {
-                return Ok(Value::Object(object));
+    /// The object that the node has, or else the class of the one to make.
+    fn wrapper(&self) -> Result<Owner<Object>, Cow<'static, str>> {
+        let state = self.shared.borrow();
+        if let Some(object) = state.wrappers.get(self.id) {
+            return Ok(object);
+        }
+        let entry = &state.document.arena[self.id];
+        let class = if state.document.settings.modern {
+            modern::class(entry, state.document.settings.html)
+        } else {
+            match entry.kind {
+                Kind::Element => "DOMElement",
+                Kind::Attribute => "DOMAttr",
+                Kind::Namespace => "DOMNameSpaceNode",
+                Kind::Text => "DOMText",
+                Kind::Cdata => "DOMCdataSection",
+                Kind::Comment => "DOMComment",
+                Kind::ProcessingInstruction => "DOMProcessingInstruction",
+                Kind::Document => "DOMDocument",
+                Kind::Doctype => "DOMDocumentType",
+                Kind::Fragment => "DOMDocumentFragment",
+                Kind::EntityReference => "DOMEntityReference",
+                Kind::Entity => "DOMEntity",
+                Kind::Notation => "DOMNotation",
             }
-            let entry = &state.document.arena[self.id];
-            let class = if state.document.settings.modern {
-                modern::class(entry, state.document.settings.html)
-            } else {
-                match entry.kind {
-                    Kind::Element => "DOMElement",
-                    Kind::Attribute => "DOMAttr",
-                    Kind::Namespace => "DOMNameSpaceNode",
-                    Kind::Text => "DOMText",
-                    Kind::Cdata => "DOMCdataSection",
-                    Kind::Comment => "DOMComment",
-                    Kind::ProcessingInstruction => "DOMProcessingInstruction",
-                    Kind::Document => "DOMDocument",
-                    Kind::Doctype => "DOMDocumentType",
-                    Kind::Fragment => "DOMDocumentFragment",
-                    Kind::EntityReference => "DOMEntityReference",
-                    Kind::Entity => "DOMEntity",
-                    Kind::Notation => "DOMNotation",
-                }
-            };
-            state
-                .node_classes
-                .get(class)
-                .cloned()
-                .map_or(Cow::Borrowed(class), Cow::Owned)
+        };
+        Err(state
+            .node_classes
+            .get(class)
+            .cloned()
+            .map_or(Cow::Borrowed(class), Cow::Owned))
+    }
+
+    /// [`Self::wrap`] at a call site; `None`, with nothing changed, when the
+    /// class needs more than an allocation.
+    fn quiet_wrap(self, env: &mut dyn MethodEnv) -> Option<Value> {
+        let object = match self.wrapper() {
+            Ok(object) => object,
+            Err(class) => {
+                let object = env.allocate(&class)?;
+                self.bind(&object);
+                object
+            }
+        };
+        Some(Value::Object(object))
+    }
+
+    fn wrap(self, context: &mut dyn Context) -> NativeResult {
+        let class = match self.wrapper() {
+            Ok(object) => return Ok(Value::Object(object)),
+            Err(class) => class,
         };
         let value = context.create_object(&class, PhpArray::new())?;
         if let Value::Object(object) = &value {
@@ -272,6 +291,29 @@ fn location(object: &Object) -> Result<Location, NativeError> {
     Ok(location)
 }
 
+/// Reads a node that takes nothing but its object. `None` when it is not
+/// initialized, or when removed nodes wait to be released, which can change
+/// what it is linked to: [`location`] does that first.
+fn peek<R>(object: &Object, read: impl FnOnce(&DomState, NodeId) -> Option<R>) -> Option<R> {
+    let native = object.native.borrow();
+    let location = native.as_ref()?.downcast_ref::<NodeHandle>()?.0.borrow();
+    let state = location.shared.borrow();
+    if state.detached.is_pending() {
+        return None;
+    }
+    read(&state, location.id)
+}
+
+/// The [`location`] of an object that [`peek`] can read.
+fn peek_location(object: &Object) -> Option<Location> {
+    peek(object, |_, _| Some(()))?;
+    Some(native::<NodeHandle>(object)?.current())
+}
+
+fn kind(node: &Location) -> Kind {
+    node.shared.borrow().document.arena[node.id].kind
+}
+
 fn receiver(this: This<'_>) -> Result<&Owner<Object>, NativeError> {
     this.ok_or_else(|| NativeError::error("DOM method requires an object"))
 }
@@ -285,6 +327,23 @@ fn dom_error(code: i64, message: impl Into<String>) -> NativeError {
         class: "DOMException",
         message: message.into(),
         code,
+    }
+}
+
+/// [`text`] as a PHP string, copied once when a single node has all of it.
+fn text_value(arena: &Arena, id: NodeId) -> Value {
+    let node = &arena[id];
+    let only = match node.kind {
+        Kind::Text | Kind::Cdata | Kind::Comment | Kind::ProcessingInstruction => Some(node),
+        Kind::Element if node.first_child() == node.last_child() => node
+            .first_child()
+            .map(|child| &arena[child])
+            .filter(|child| matches!(child.kind, Kind::Text | Kind::Cdata)),
+        _ => None,
+    };
+    match only {
+        Some(node) => Value::from(node.value.as_str()),
+        None => Value::from(text(arena, id)),
     }
 }
 

@@ -91,6 +91,8 @@ pub(super) const HOOKS: ClassHooks = ClassHooks {
         string_property: Some(string_property),
         is_element: None,
     }),
+    read_native_property: Some(read_direct),
+    make_native_property: Some(make),
     properties: Some(properties::view::view),
     ..ClassHooks::EMPTY
 };
@@ -154,6 +156,59 @@ fn read(
         _ => return (properties::ACCESS.read)(context, object, name, mode),
     };
     Ok(Some(value))
+}
+
+fn make(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    object: &Object,
+    name: &str,
+) -> Option<Value> {
+    // [`read_direct`] answers what is different for an attribute.
+    if name == "children" {
+        let root = super::peek_location(object)?;
+        return match super::kind(&root) {
+            Kind::Element | Kind::Document | Kind::Fragment => {
+                collection::quiet_elements(env, root)
+            }
+            _ => None,
+        };
+    }
+    properties::make(env, object, name)
+}
+
+/// [`properties::read_direct`] with what [`read`] does differently.
+fn read_direct(object: &Object, name: &str) -> Option<Value> {
+    super::peek(object, |state, id| {
+        let node = &state.document.arena[id];
+        match (node.kind, name) {
+            (Kind::Element, "innerHTML" | "outerHTML" | "classList" | "children")
+            | (Kind::Document | Kind::Fragment, "children")
+            | (
+                Kind::Document,
+                "URL" | "documentURI" | "charset" | "characterSet" | "inputEncoding" | "body"
+                | "head" | "title",
+            ) => None,
+            (Kind::Element, "nodeName" | "tagName")
+                if state.document.settings.html
+                    && node.name.namespace.as_deref() == Some(XHTML) =>
+            {
+                Some(Value::from(node.name.qualified().to_ascii_uppercase()))
+            }
+            (Kind::Element | Kind::Attribute, "prefix") => Some(
+                node.name
+                    .prefix
+                    .as_deref()
+                    .map(Value::from)
+                    .unwrap_or_default(),
+            ),
+            (
+                Kind::Attribute,
+                "parentNode" | "parentElement" | "firstChild" | "lastChild" | "previousSibling"
+                | "nextSibling",
+            ) => Some(Value::Null),
+            _ => properties::read_plain(state, id, name),
+        }
+    })
 }
 
 fn string_property(

@@ -108,7 +108,7 @@ fn install(
     let location = Location::new(document, true, Arena::DOCUMENT);
     {
         let mut state = original.shared.borrow_mut();
-        state.wrappers.remove(&original.id);
+        state.wrappers.remove(original.id);
         location
             .shared
             .borrow_mut()

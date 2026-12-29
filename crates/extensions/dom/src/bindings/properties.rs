@@ -9,13 +9,13 @@ pub(super) mod view;
 mod write;
 
 use phera_extension_api::{
-    Context, NativeError, NativePropertyAccess, NativePropertyRead, NativeResult, Object, PhpArray,
-    Value,
+    Context, MethodEnv, NativeError, NativePropertyAccess, NativePropertyRead, NativeResult,
+    Object, PhpArray, Value,
 };
 
 use crate::tree::{Arena, Kind, NodeId};
 
-use super::{Location, attributes, collection, location, text};
+use super::{DomState, Location, attributes, collection, location, text_value};
 
 pub(super) const ACCESS: NativePropertyAccess = NativePropertyAccess {
     read,
@@ -149,22 +149,70 @@ fn value(context: &mut dyn Context, location: &Location, property: &str) -> Nati
         _ => {}
     }
     let state = location.shared.borrow();
-    let arena = &state.document.arena;
-    let settings = &state.document.settings;
-    let id = location.id;
-    let node = &arena[id];
-    if let Some(element) = related(location, property) {
+    if let Some(element) = related(&state, location.id, property) {
         drop(state);
         return location.wrap_optional(context, element);
     }
+    Ok(own_value(&state, location.id, property))
+}
 
-    let value = match property {
-        "nodeName" | "tagName" => Value::from(node.name.qualified()),
-        "name" | "target" => Value::from(node.name.local.clone()),
-        "prefix" => Value::from(node.name.prefix.clone().unwrap_or_default()),
+/// `$node->nodeName`: a property that needs nothing but the node, for a
+/// linked node (`$node->parentNode`) that already has its PHP object.
+pub(super) fn read_direct(object: &Object, name: &str) -> Option<Value> {
+    super::peek(object, |state, id| read_plain(state, id, name))
+}
+
+/// `$node->firstChild`: a linked node that has no PHP object yet, or a list
+/// of nodes, each of which is new.
+pub(super) fn make(env: &mut dyn MethodEnv, object: &Object, name: &str) -> Option<Value> {
+    let node = super::peek_location(object)?;
+    let kind = super::kind(&node);
+    match name {
+        "childNodes" => return collection::quiet_children(env, node),
+        "attributes" if kind == Kind::Element => {
+            return collection::quiet_attributes(env, node);
+        }
+        _ if !known(kind, name) => return None,
+        _ => {}
+    }
+    let linked = related(&node.shared.borrow(), node.id, name)??;
+    node.at(linked).quiet_wrap(env)
+}
+
+pub(super) fn read_plain(state: &DomState, id: NodeId, name: &str) -> Option<Value> {
+    let kind = state.document.arena[id].kind;
+    // These make an object or report something.
+    let general = match name {
+        "childNodes" | "implementation" | "entities" | "notations" | "config" => true,
+        "attributes" => kind == Kind::Element,
+        "actualEncoding" | "encoding" | "version" => kind == Kind::Entity,
+        _ => false,
+    };
+    if general || !known(kind, name) {
+        return None;
+    }
+    match related(state, id, name) {
+        Some(Some(node)) => state.wrappers.get(node).map(Value::Object),
+        Some(None) => Some(Value::Null),
+        None => Some(own_value(state, id, name)),
+    }
+}
+
+/// A property that is not another node.
+fn own_value(state: &DomState, id: NodeId, property: &str) -> Value {
+    let arena = &state.document.arena;
+    let settings = &state.document.settings;
+    let node = &arena[id];
+    match property {
+        "nodeName" | "tagName" => match node.name.prefix {
+            Some(_) => Value::from(node.name.qualified()),
+            None => Value::from(node.name.local.as_str()),
+        },
+        "name" | "target" => Value::from(node.name.local.as_str()),
+        "prefix" => Value::from(node.name.prefix.as_deref().unwrap_or_default()),
         "namespaceURI" => string(&node.name.namespace),
         "localName" if matches!(node.kind, Kind::Element | Kind::Attribute) => {
-            Value::from(node.name.local.clone())
+            Value::from(node.name.local.as_str())
         }
         "nodeType" => Value::Int(match node.kind {
             Kind::Element => 1,
@@ -195,16 +243,15 @@ fn value(context: &mut dyn Context, location: &Location, property: &str) -> Nati
         {
             Value::Null
         }
-        "nodeValue" | "textContent" => Value::from(text(arena, id)),
-        "data" | "value" => Value::from(node.value.clone()),
+        "nodeValue" | "textContent" => text_value(arena, id),
+        "data" | "value" => Value::from(node.value.as_str()),
         "length" => Value::Int(node.value.chars().count() as i64),
         "wholeText" => Value::from(whole_text(arena, id)),
         "specified" => Value::Bool(true),
         "id" | "className" => {
             let name = if property == "id" { "id" } else { "class" };
             Value::from(
-                attributes::find(arena, id, None, name)
-                    .map_or_else(String::new, |id| arena[id].value.clone()),
+                attributes::find(arena, id, None, name).map_or("", |id| arena[id].value.as_str()),
             )
         }
         "isConnected" => Value::Bool(
@@ -251,14 +298,11 @@ fn value(context: &mut dyn Context, location: &Location, property: &str) -> Nati
             .as_ref()
             .map_or(Value::Null, |doctype| string(&doctype.internal_subset)),
         _ => Value::Null,
-    };
-    Ok(value)
+    }
 }
 
-fn related(location: &Location, property: &str) -> Option<Option<NodeId>> {
-    let state = location.shared.borrow();
+fn related(state: &DomState, id: NodeId, property: &str) -> Option<Option<NodeId>> {
     let arena = &state.document.arena;
-    let id = location.id;
     let node = &arena[id];
     Some(match property {
         "parentNode" if node.kind == Kind::Notation => None,
