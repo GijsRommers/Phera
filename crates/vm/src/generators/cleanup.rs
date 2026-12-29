@@ -15,6 +15,7 @@ use std::{
 
 use phera_extension_api::{LocalFuture, NativeError, Unwind};
 use phera_value::{Object, Value};
+use smallvec::SmallVec;
 
 use crate::{
     Vm, classes::Class, diagnostics::SourceLocation, error_traces::NativeCaller,
@@ -468,7 +469,8 @@ impl Vm {
                 let body = self.code.function(function);
                 handler = next_finally(body, position, index + 1);
                 let mut left = activation.leave_try(window, body, index, target);
-                if left.iter().any(Value::release_runs_code) {
+                // Together: a loop and its temporary can own the same iterator.
+                if together_run_code(left.iter()) {
                     self.object_ids.release_later(left);
                     if let Err(error) = self.run_destructors().await {
                         match self.thrown_object(error) {
@@ -563,11 +565,9 @@ impl Vm {
         if self.call_stack.current_iterates() || frame.has_extras() {
             return true;
         }
-        let held: Vec<&Value> = (frame.start()..self.registers.len())
-            .filter_map(|index| self.registers.stored_at(index)?.as_ref())
-            .filter(|value| value.is_owned())
-            .collect();
-        !held.is_empty() && phera_value::releases_run_code(&held)
+        let held = (frame.start()..self.registers.len())
+            .filter_map(|index| self.registers.stored_at(index)?.as_ref());
+        together_run_code(held)
     }
 
     /// Runs one `finally` block of an abandoned generator. `true` when it came
@@ -596,6 +596,13 @@ impl Vm {
             Ok(_) => Ok(false),
         }
     }
+}
+
+/// Whether PHP code runs when all of `values` go at once. Two of them can be the
+/// only owners of one object.
+fn together_run_code<'a>(values: impl Iterator<Item = &'a Value>) -> bool {
+    let held: SmallVec<[&Value; 8]> = values.filter(|value| value.is_owned()).collect();
+    !held.is_empty() && phera_value::releases_run_code(&held)
 }
 
 /// The first handler from number `from` on that has a `finally` block and
