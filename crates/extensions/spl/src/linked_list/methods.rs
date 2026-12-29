@@ -42,11 +42,11 @@ pub(super) fn push_direct(object: &Object, args: &[Option<Value>]) -> Option<Val
 }
 
 pub(super) fn pop_direct(object: &Object, _: &[Option<Value>]) -> Option<Value> {
-    take(object, End::Back).ok().flatten()
+    crate::native_state::update_present(object, |list| take(list, End::Back))
 }
 
 pub(super) fn shift_direct(object: &Object, _: &[Option<Value>]) -> Option<Value> {
-    take(object, End::Front).ok().flatten()
+    crate::native_state::update_present(object, |list| take(list, End::Front))
 }
 
 #[derive(Clone, Copy)]
@@ -56,14 +56,13 @@ enum End {
 }
 
 #[inline]
-fn take(object: &Object, end: End) -> Result<Option<Value>, NativeError> {
-    let value = crate::native_state::update_present_state(object, |list: &mut List| match end {
+fn take(list: &mut List, end: End) -> Option<Value> {
+    match end {
         End::Front if list.ids.is_none() => list.entries.pop_front(),
         End::Back if list.ids.is_none() => list.entries.pop_back(),
         End::Front => list.remove(0),
         End::Back => list.remove(list.entries.len().checked_sub(1)?),
-    })?;
-    Ok(value.flatten())
+    }
 }
 
 pub(super) fn unshift(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> NativeResult {
@@ -74,11 +73,15 @@ pub(super) fn unshift(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Na
 }
 
 pub(super) fn pop(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    take(receiver(this)?, End::Back)?.ok_or_else(|| empty("pop from"))
+    crate::native_state::update_present_state(receiver(this)?, |list| take(list, End::Back))?
+        .flatten()
+        .ok_or_else(|| empty("pop from"))
 }
 
 pub(super) fn shift(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    take(receiver(this)?, End::Front)?.ok_or_else(|| empty("shift from"))
+    crate::native_state::update_present_state(receiver(this)?, |list| take(list, End::Front))?
+        .flatten()
+        .ok_or_else(|| empty("shift from"))
 }
 
 pub(super) fn top(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
