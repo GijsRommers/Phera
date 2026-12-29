@@ -103,6 +103,69 @@ impl Lower<'_> {
         }
     }
 
+    fn append(&mut self, ops: &[I], batch: super::append::Append) -> Option<()> {
+        let super::append::Append {
+            array,
+            counter,
+            map,
+        } = batch;
+        let [.., I::IncDecLocal { mode, dst, .. }, branch] = ops else {
+            return None;
+        };
+        self.require(array, super::ARRAY);
+        let first = self.require(counter, INT);
+        let bound = match *branch {
+            I::BinaryIntBranchIf { rhs, .. } => self.int(rhs.into()),
+            I::BinaryBranchIf { rhs, .. } => self.require(rhs, INT),
+            _ => return None,
+        };
+        // At the loop body the first append is unconditional. Incrementing
+        // MAX would promote to float, so leave that entire round to PHP.
+        let max = self.int(i64::MAX);
+        let safe = self.b.ins().icmp(IntCC::NotEqual, first, max);
+        self.guard(safe);
+        // A signed interval may span more than i64::MAX elements. Its
+        // unsigned width still fits u64, and the budget fits u32.
+        let below = self.b.ins().icmp(IntCC::SignedLessThan, first, bound);
+        let width = self.b.ins().isub(bound, first);
+        let one = self.int(1);
+        let needed = self.b.ins().select(below, width, one);
+        let budget = self.b.use_var(self.budget);
+        let more = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThan, needed, budget);
+        let count = self.b.ins().select(more, budget, needed);
+        let end = self.b.ins().iadd(first, count);
+        let last = self.b.ins().iadd_imm_s(end, -1);
+        if let Some((op, rhs, temp)) = map {
+            // An affine expression is monotone. If both endpoints fit,
+            // no intermediate operation can promote to a PHP float.
+            let operand = self.int(rhs.into());
+            self.binary(op, (first, INT), (operand, INT))?;
+            let (value, _) = self.binary(op, (last, INT), (operand, INT))?;
+            self.set(temp, INT, value);
+        }
+        let result = if *mode == IncDec::PostIncrement {
+            last
+        } else {
+            end
+        };
+        self.set(counter, INT, end);
+        self.set(*dst, INT, result);
+        // Only taken backedges consume work. A partial batch resumes at
+        // the loop header. A completed one skips the fused sequence.
+        let taken = self.b.ins().iadd_imm_s(count, -1);
+        let used = self.b.ins().select(more, count, taken);
+        let remaining = self.b.ins().isub(budget, used);
+        self.b.def_var(self.budget, remaining);
+        let repeat = self.int(self.ip as i64);
+        let done = self.int((self.ip + ops.len()) as i64);
+        let resume = self.b.ins().select(more, repeat, done);
+        self.b.ins().jump(self.exit, &[resume.into()]);
+        Some(())
+    }
+
     fn int(&mut self, n: i64) -> Value {
         self.b.ins().iconst(I64, n)
     }
@@ -159,6 +222,14 @@ impl Lower<'_> {
             .ins()
             .brif(ok, next, &[], self.exit, &[resume.into()]);
         self.b.switch_to_block(next);
+    }
+
+    fn require_defined(&mut self, mask: u32) {
+        for reg in indices(mask) {
+            let tag = self.get(Reg(reg as u16)).tag;
+            let present = self.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
+            self.guard(present);
+        }
     }
 
     fn require(&mut self, r: Reg, expected: u64) -> Value {
@@ -541,6 +612,12 @@ pub(super) fn emit(
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
         if offset == 0
+            && let Some(batch) = plan.layout.append
+        {
+            l.append(plan.ops, batch)?;
+            continue;
+        }
+        if offset == 0
             && let Some(expr) = plan.layout.expression
         {
             l.expression(expr, &inputs, plan.layout.method.is_some());
@@ -653,15 +730,20 @@ pub(super) fn emit(
                 let remaining = l.b.ins().iadd_imm_s(remaining, -1);
                 l.b.def_var(l.budget, remaining);
             }
-            I::New { .. } | I::InitStaticCall { .. } | I::InitMethodCall { .. } => {
+            I::NewArray { dst, .. } => {
+                // Initialization must not release an existing owner.
+                l.require(dst, UNDEF);
+                l.leave(super::EFFECT);
+                continue;
+            }
+            I::New { .. }
+            | I::InitCall { .. }
+            | I::InitStaticCall { .. }
+            | I::InitMethodCall { .. } => {
                 if let I::InitMethodCall { receiver, .. } = op {
                     l.require(receiver, super::OBJECT);
                 }
-                for reg in indices(plan.layout.arguments) {
-                    let tag = l.get(Reg(reg as u16)).tag;
-                    let present = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
-                    l.guard(present);
-                }
+                l.require_defined(plan.layout.arguments);
                 let remaining = l.b.use_var(l.budget);
                 let fits =
                     l.b.ins()
@@ -688,6 +770,7 @@ pub(super) fn emit(
             I::AssignProp { .. } => {
                 // Only this edge requests the VM store. A jump beyond it
                 // exits at the actual target without touching the property.
+                l.require_defined(plan.layout.arguments);
                 l.leave(super::EFFECT);
                 continue;
             }

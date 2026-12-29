@@ -55,7 +55,7 @@ fn key(code: &Code, ip: usize) -> (usize, usize) {
 }
 
 #[inline]
-pub(super) fn installed() -> bool {
+pub fn installed() -> bool {
     CURRENT.get().is_some()
 }
 
@@ -131,6 +131,7 @@ pub(super) fn run(
         eprintln!("aot exit {} @{} -> {ip} work={work}", req.name, req.ip);
     }
     Some(Exit {
+        append: entry.layout.append,
         trace: program.trace,
         cursor,
         effect,
@@ -249,8 +250,9 @@ fn plan<'a>(
     method: Option<&'a MethodPlan>,
     rewritten: Option<&'a Code>,
 ) -> Result<Plan<'a>, (usize, &'static str)> {
-    if super::constructor(f) {
-        return Err((ip, "constructor frame"));
+    let closure = f.captures != 0 || f.name.starts_with("{closure");
+    if ip != 0 && (closure || super::constructor(f)) {
+        return Err((ip, "special frame outside entry"));
     }
     if f.is_generator {
         return Err((ip, "generator"));
@@ -260,9 +262,6 @@ fn plan<'a>(
     }
     if !f.handlers.is_empty() && (f.name == "{main}" || ip != 0) {
         return Err((ip, "exception handlers"));
-    }
-    if f.captures != 0 || f.name.starts_with("{closure") {
-        return Err((ip, "closure frame"));
     }
     let plan = Plan::inspect_region(
         rewritten.unwrap_or(&f.instructions),
@@ -305,6 +304,33 @@ fn plan<'a>(
         },
         Some(f),
     )?;
+    // A closure can be rebound after packaging. Do not specialize its
+    // receiver, visibility, called scope or forwarded method targets.
+    // Captured slots are guarded just like ordinary registers. Resolution
+    // at a terminal call remains with the VM and its live closure frame.
+    if closure
+        && (rewritten.is_some()
+            || plan.layout.fold.is_some()
+            || plan.layout.projection.is_some()
+            || plan.layout.method.is_some()
+            || plan.ops.iter().any(|op| matches!(op, I::AssignProp { .. }))
+            || plan.inputs().any(|(_, op)| {
+                !matches!(
+                    op,
+                    I::Move { .. }
+                        | I::LoadConst { .. }
+                        | I::AssignConst { .. }
+                        | I::LoadInt { .. }
+                        | I::LoadBool { .. }
+                        | I::LoadNull { .. }
+                        | I::GuardBuiltin { .. }
+                        | I::CallNativeDirect { .. }
+                        | I::FetchIndex { .. }
+                )
+            }))
+    {
+        return Err((ip, "scope-dependent closure"));
+    }
     if plan.layout.fold.is_some_and(|fold| !fold.valid_paths(f)) {
         return Err((ip, "complex argument path"));
     }
@@ -412,6 +438,10 @@ fn compile(
         text: Vec::new(),
         stats: Stats::default(),
     };
+    let mut constructors = 0;
+    let mut closures = 0;
+    let mut named = 0;
+    let mut arrays = 0;
     let mut handoffs = 0;
     let mut projections = 0;
     let mut prefixes = 0;
@@ -591,6 +621,12 @@ fn compile(
                             Some(I::CallMethod { .. } | I::InitCall { .. })
                         ),
                 );
+                constructors += usize::from(super::constructor(f));
+                closures += usize::from(f.captures != 0 || f.name.starts_with("{closure"));
+                if let Some(ip) = plan.layout.effect {
+                    named += usize::from(matches!(f.instructions[ip], I::InitCall { .. }));
+                    arrays += usize::from(matches!(f.instructions[ip], I::NewArray { .. }));
+                }
                 if plan.layout.effect.is_some() && plan.ops.last().is_some_and(super::methods::init)
                 {
                     handoffs += 1;
@@ -614,6 +650,9 @@ fn compile(
     }
     if explain {
         eprintln!(
+            "Cranelift constructors={constructors} closures={closures} named handoffs={named} array starts={arrays}"
+        );
+        eprintln!(
             "Cranelift guarded method handoffs={handoffs} projected bodies={projections} call prefixes={prefixes}"
         );
         eprintln!(
@@ -631,4 +670,86 @@ fn compile(
     }
     out.stats.bytes = out.text.len();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EFFECT, native::Native};
+    use phera_bytecode::{CallResult, PathId, Reg, SymbolId};
+
+    #[test]
+    fn terminal_guards_leave_the_original_instruction_live() {
+        let unit = CompiledUnit::default();
+        for (name, instructions, defined) in [
+            (
+                "Box::__construct",
+                vec![
+                    I::AssignProp {
+                        object: Reg(0),
+                        src: Reg(0),
+                        path: PathId(0),
+                        is_this: true,
+                    },
+                    I::ReturnNull,
+                ],
+                true,
+            ),
+            (
+                "forward",
+                vec![
+                    I::InitCall {
+                        function: SymbolId(0),
+                    },
+                    I::SendLocal { local: Reg(0) },
+                    I::Call {
+                        dst: Reg(1),
+                        result: CallResult::Used,
+                    },
+                    I::ReturnNull,
+                ],
+                true,
+            ),
+            (
+                "array",
+                vec![
+                    I::NewArray {
+                        dst: Reg(0),
+                        capacity: 1,
+                    },
+                    I::ReturnNull,
+                ],
+                false,
+            ),
+        ] {
+            let f = Function {
+                name: name.into(),
+                instructions: instructions.into(),
+                ..Function::default()
+            };
+            let p = plan(&unit, &f, 0, &[], None, None).unwrap();
+            assert_eq!(p.layout.effect, Some(0));
+            for value in [None, Some(Value::Null)] {
+                let allowed = value.is_some() == defined;
+                let slots = [value];
+                let mut window = p.layout.load(&slots, &[], &|_| None).unwrap();
+                let native = Native::compile(&p, &window).unwrap();
+                let ip = native.invoke(&mut window, 10, &slots) as u32 as usize;
+                assert_eq!(ip, if allowed { EFFECT } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn rebound_closures_cannot_specialize_this() {
+        let f = Function {
+            name: "{closure:test}".into(),
+            instructions: vec![I::FetchThis { dst: Reg(0) }, I::Return { src: Reg(0) }].into(),
+            ..Function::default()
+        };
+        assert!(matches!(
+            plan(&CompiledUnit::default(), &f, 0, &[], None, None),
+            Err((0, "scope-dependent closure"))
+        ));
+    }
 }
