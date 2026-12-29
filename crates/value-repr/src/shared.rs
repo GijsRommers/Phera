@@ -107,19 +107,29 @@ impl<F: Family, T: Payload<F>> Shared<F, T> {
     }
 
     /// Separate shared storage, or move away from weak observers.
+    #[inline]
     pub fn make_mut(this: &mut Self) -> &mut T
     where
         T: Clone,
     {
-        if Self::strong_count(this) == 1 {
-            if Self::weak_count(this) == 0 {
-                return Self::get_mut(this).expect("only owner");
-            }
-            if let Some((fresh, guard)) = TaggedWord::detach(T::KIND, this.data.as_ptr()) {
-                this.data = fresh;
-                drop(guard);
-                return Self::get_mut(this).expect("fresh allocation");
-            }
+        if Self::strong_count(this) == 1 && Self::weak_count(this) == 0 {
+            return Self::get_mut(this).expect("only owner");
+        }
+        Self::make_mut_slow(this)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn make_mut_slow(this: &mut Self) -> &mut T
+    where
+        T: Clone,
+    {
+        if Self::strong_count(this) == 1
+            && let Some((fresh, guard)) = TaggedWord::detach(T::KIND, this.data.as_ptr())
+        {
+            this.data = fresh;
+            drop(guard);
+            return Self::get_mut(this).expect("fresh allocation");
         }
         let copy = Self::new((**this).clone());
         drop(mem::replace(this, copy));

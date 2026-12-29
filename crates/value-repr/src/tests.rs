@@ -376,6 +376,19 @@ impl Payload<Runtime> for Probe {
 }
 
 #[test]
+fn typed_make_mut_reuses_the_sole_owner() {
+    type S = Shared<Runtime, String>;
+    let allocations = counted(|| {
+        let mut s = S::new("one".into());
+        let address = S::as_ptr(&s);
+        S::make_mut(&mut s).push('!');
+        assert_eq!(S::as_ptr(&s), address);
+        assert_eq!(s.as_str(), "one!");
+    });
+    assert_eq!(allocations, 1);
+}
+
+#[test]
 fn typed_handles_share_counts_and_transfer_ownership() {
     type S = Shared<Runtime, String>;
     type W = Weak<Runtime, String>;
