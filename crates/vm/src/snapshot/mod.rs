@@ -24,6 +24,7 @@
 mod boot;
 mod callees;
 mod copy;
+mod dependencies;
 #[cfg(debug_assertions)]
 mod footprint;
 mod intrinsic;

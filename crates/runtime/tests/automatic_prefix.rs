@@ -312,3 +312,238 @@ async fn an_edit_before_publication_cannot_relabel_the_old_heap() {
     assert!(worker.fork_snapshot(&root.join("index.php")).is_none());
     assert_eq!(answer(&worker, root, 2).await, "9:2");
 }
+
+fn includes_marker(worker: &WebWorker, root: &Path) -> bool {
+    checkpoint(worker, root)
+        .included_files()
+        .iter()
+        .any(|name| name.ends_with("/marker.php"))
+}
+
+#[tokio::test]
+async fn metadata_reads_guard_both_absence_and_changes_in_kind() {
+    for call in ["file_exists", "is_file", "is_dir", "is_readable"] {
+        let (dir, worker) = site(&format!(
+            r#"
+            $answer={call}(__DIR__.'/flag') ? 'yes' : 'no';
+            require __DIR__.'/marker.php';
+            echo $answer,':',$_GET['q'];
+        "#
+        ));
+        let root = dir.path();
+        std::fs::write(root.join("marker.php"), "<?php").unwrap();
+        let flag = root.join("flag");
+        for (n, expected) in [
+            (1, "no"),
+            (2, "no"),
+            (3, if call == "is_dir" { "no" } else { "yes" }),
+            (4, if call == "is_file" { "no" } else { "yes" }),
+            (5, "no"),
+        ] {
+            match n {
+                3 => std::fs::write(&flag, "first").unwrap(),
+                4 => {
+                    std::fs::remove_file(&flag).unwrap();
+                    std::fs::create_dir(&flag).unwrap();
+                }
+                5 => std::fs::rename(&flag, root.join("renamed")).unwrap(),
+                _ => {}
+            }
+            assert_eq!(
+                answer(&worker, root, n).await,
+                format!("{expected}:{n}"),
+                "{call}"
+            );
+            assert!(includes_marker(&worker, root), "{call}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn stat_and_mtime_results_are_bound_to_the_actual_file() {
+    let (dir, worker) = site(
+        r#"
+        $f=__DIR__.'/data';
+        $s=stat($f);
+        $t=filemtime($f);
+        require __DIR__.'/marker.php';
+        echo $s['size'],':',$s[7],':',$t,':',$_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php").unwrap();
+    let data = root.join("data");
+    for n in 1..=3 {
+        if n != 2 {
+            std::fs::write(&data, vec![b'a'; n as usize]).unwrap();
+            std::fs::File::open(&data)
+                .unwrap()
+                .set_modified(
+                    std::time::UNIX_EPOCH
+                        + std::time::Duration::from_secs(1_600_000_000 + u64::from(n)),
+                )
+                .unwrap();
+        }
+        let v = if n == 2 { 1 } else { n };
+        assert_eq!(
+            answer(&worker, root, n).await,
+            format!("{v}:{v}:{}:{n}", 1_600_000_000 + v)
+        );
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn realpath_keeps_the_native_cache_visible_after_a_clear() {
+    let (dir, worker) = site(
+        r#"
+        $p=__DIR__.'/link';
+        $resolved=realpath($p);
+        require __DIR__.'/marker.php';
+        $cached=realpath_cache_get();
+        echo basename($resolved),':',basename($cached[$p]['realpath']),':',$_GET['q'];
+        clearstatcache(true);
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php").unwrap();
+    std::fs::write(root.join("one"), "one").unwrap();
+    std::fs::hard_link(root.join("one"), root.join("two")).unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink("one", &link).unwrap();
+    for n in 1..=4 {
+        if n == 3 {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink("two", &link).unwrap();
+        }
+        let name = if n < 3 { "one" } else { "two" };
+        assert_eq!(answer(&worker, root, n).await, format!("{name}:{name}:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn earlier_relative_include_candidates_must_stay_missing() {
+    let (dir, worker) = site("require __DIR__.'/lib/load.php'; echo $setting,':',$_GET['q'];");
+    let root = dir.path();
+    std::fs::create_dir(root.join("lib")).unwrap();
+    std::fs::write(
+        root.join("lib/load.php"),
+        "<?php require 'options.php'; require __DIR__.'/marker.php';",
+    )
+    .unwrap();
+    std::fs::write(root.join("lib/marker.php"), "<?php").unwrap();
+    std::fs::write(root.join("lib/options.php"), "<?php $setting='caller';").unwrap();
+    for (n, expected) in [(1, "caller"), (2, "caller"), (3, "cwd"), (4, "caller")] {
+        if n == 3 {
+            std::fs::write(root.join("options.php"), "<?php $setting='cwd';").unwrap();
+        }
+        if n == 4 {
+            std::fs::remove_file(root.join("options.php")).unwrap();
+        }
+        assert_eq!(answer(&worker, root, n).await, format!("{expected}:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn runtime_reads_do_not_hide_ini_writes_or_diagnostics() {
+    let (dir, _) = site(
+        r#"
+        $start=ini_get('precision');
+        $version=phpversion();
+        $enabled=extension_loaded('json');
+        require __DIR__.'/marker.php';
+        ini_set('precision', '7');
+        set_error_handler(function () { echo 'caught:'; });
+        filemtime(__DIR__.'/missing');
+        echo $start,':',ini_get('precision'),':',$_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php").unwrap();
+    for precision in ["12", "15"] {
+        let worker = Runtime::new()
+            .with_startup_ini(vec![("precision".into(), precision.into())])
+            .web_worker(0);
+        for n in 1..=3 {
+            assert_eq!(
+                answer(&worker, root, n).await,
+                format!("caught:{precision}:7:{n}")
+            );
+            assert!(includes_marker(&worker, root));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_predicate_changed_in_the_suffix_is_not_published() {
+    let (dir, worker) = site(
+        r#"
+        $value = file_exists(__DIR__.'/generated') ? 'present' : 'absent';
+        if ($_GET['q'] === '1') file_put_contents(__DIR__.'/generated', 'new');
+        echo $value,':',$_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    assert_eq!(answer(&worker, root, 1).await, "absent:1");
+    assert!(worker.fork_snapshot(&root.join("index.php")).is_none());
+    assert_eq!(answer(&worker, root, 2).await, "present:2");
+}
+
+#[tokio::test]
+async fn a_missing_autoload_candidate_is_rechecked_before_resume() {
+    let (dir, worker) = site(
+        r#"
+        spl_autoload_register(function($class) {
+            if (is_file($file = __DIR__.'/'.strtolower($class).'.php')) require $file;
+        });
+        $answer = class_exists('OptionalClass') ? 'yes' : 'no';
+        require __DIR__.'/marker.php';
+        echo $answer,':',$_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php").unwrap();
+    let source = root.join("optionalclass.php");
+    for (n, expected) in [(1, "no"), (2, "no"), (3, "yes"), (4, "yes"), (5, "no")] {
+        if n == 3 {
+            std::fs::write(&source, "<?php class OptionalClass {}").unwrap();
+        }
+        if n == 5 {
+            std::fs::remove_file(&source).unwrap();
+        }
+        assert_eq!(answer(&worker, root, n).await, format!("{expected}:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn aliases_from_a_loader_share_static_storage_only_within_the_request() {
+    let (dir, worker) = site(
+        r#"
+        spl_autoload_register(function($class) { require __DIR__.'/type.php'; });
+        class_alias('Original', 'AliasName');
+        require __DIR__.'/marker.php';
+        echo ++AliasName::$n,':',++Original::$n,':',$_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php").unwrap();
+    let source = root.join("type.php");
+    for n in 1..=4 {
+        let start = if n < 3 { 0 } else { 5 };
+        if n == 1 || n == 3 {
+            std::fs::write(
+                &source,
+                format!("<?php class Original {{ public static $n = {start}; }}"),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            answer(&worker, root, n).await,
+            format!("{}:{}:{n}", start + 1, start + 2)
+        );
+        assert!(includes_marker(&worker, root));
+    }
+}

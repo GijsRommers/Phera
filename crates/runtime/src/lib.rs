@@ -711,11 +711,11 @@ impl Runtime {
         } else {
             None
         };
-        let compiled = match prefix.as_ref().and_then(|snapshot| snapshot.prefix_entry()) {
-            Some(unit) => Ok(unit),
+        let (compiled, resumed) = match prefix {
+            Some((unit, vm)) => (Ok(unit), Some(vm)),
             None => match self.entry_unit(&code, script).await {
-                Ok(unit) => Ok(unit),
-                Err(RuntimeError::Compile(error)) => Err(error),
+                Ok(unit) => (Ok(unit), None),
+                Err(RuntimeError::Compile(error)) => (Err(error), None),
                 Err(RuntimeError::Read { .. }) => {
                     return HttpResponse::plain(404, "File not found.\n");
                 }
@@ -744,7 +744,6 @@ impl Runtime {
             }
         }
 
-        let resumed = prefix.and_then(|snapshot| snapshot.fork().ok());
         let prefixed = resumed.is_some();
         let (vm, carried, warmup_before) = match resumed {
             Some(vm) => (vm, None, None),
