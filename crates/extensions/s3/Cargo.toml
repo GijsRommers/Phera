@@ -1,0 +1,36 @@
+[package]
+name = "phera-ext-s3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util = { workspace = true, features = ["client-legacy"] }
+md-5.workspace = true
+phera-extension-api.workspace = true
+phera-ext-standard.workspace = true
+phera-io-pool.workspace = true
+quick-xml.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tower-service.workspace = true
+
+[dev-dependencies]
+phera-runtime.workspace = true
+percent-encoding.workspace = true
+rcgen.workspace = true
+
+[lints]
+workspace = true
