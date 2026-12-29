@@ -83,6 +83,7 @@ pub(crate) fn register(registry: &mut Registry) {
         base64::IN_PLACE,
         case::IN_PLACE,
         compare::IN_PLACE,
+        escaping::IN_PLACE,
         html::IN_PLACE,
         number_format::IN_PLACE,
         padding::IN_PLACE,
