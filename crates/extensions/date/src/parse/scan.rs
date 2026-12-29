@@ -1,6 +1,28 @@
 //! Byte scanning preserves PHP's prefix matches: `2024` is a time before it is a year.
 use super::token::{Action, Candidate};
 
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// Whether `name`, in lowercase, starts with these three letters in any
+/// case. The names of months and of weekdays all differ in them.
+#[inline]
+pub fn starts_word(name: &str, start: &[u8; 3]) -> bool {
+    name.as_bytes().first_chunk() == Some(&start.map(|byte| byte.to_ascii_lowercase()))
+}
+
 #[derive(Clone, Copy)]
 pub struct Cursor<'a> {
     pub input: &'a [u8],
@@ -102,38 +124,24 @@ impl<'a> Cursor<'a> {
         if !self.peek()?.is_ascii_alphabetic() {
             return None;
         }
-        let mut best = None;
-        for (index, name) in [
-            "january",
-            "february",
-            "march",
-            "april",
-            "may",
-            "june",
-            "july",
-            "august",
-            "september",
-            "october",
-            "november",
-            "december",
-        ]
-        .iter()
-        .enumerate()
-        {
-            for len in [3, if abbreviations { 3 } else { name.len() }] {
-                let mut cursor = *self;
-                if cursor.word(&name.as_bytes()[..len]).is_some()
-                    && best.is_none_or(|(end, _)| cursor.pos > end)
-                {
-                    best = Some((cursor.pos, index as i64 + 1));
-                }
-            }
-        }
-        let mut cursor = *self;
-        if cursor.word(b"sept").is_some() && best.is_none_or(|(end, _)| cursor.pos > end) {
-            best = Some((cursor.pos, 9));
-        }
-        if roman {
+        let text = &self.input[self.pos..];
+        let mut best = text
+            .first_chunk::<3>()
+            .and_then(|start| MONTHS.iter().position(|name| starts_word(name, start)))
+            .map(|index| {
+                let name = MONTHS[index].as_bytes();
+                let mut full = *self;
+                let end = if !abbreviations && full.word(name).is_some() {
+                    full.pos
+                } else if index == 8 && text.get(3).is_some_and(|b| b.eq_ignore_ascii_case(&b't')) {
+                    self.pos + 4
+                } else {
+                    self.pos + 3
+                };
+                (end, index as i64 + 1)
+            });
+        // No month's name starts like a Roman numeral.
+        if roman && matches!(text[0], b'I' | b'V' | b'X') {
             for (index, word) in [
                 "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
             ]

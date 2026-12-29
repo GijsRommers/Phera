@@ -3,7 +3,7 @@
 use phera_extension_api::value::Shared;
 use std::{borrow::Cow, cell::Ref};
 
-use phera_extension_api::{Context, NativeError, NativeResult, Object, Value};
+use phera_extension_api::{Context, MethodEnv, NativeError, NativeResult, Object, Value};
 
 use super::{DateTimeValue, make_with_properties, store, uninitialized, zone_kind::ZoneKind};
 use crate::{calendar::Civil, format::DateFormat, parse::state::State, zone::Offset};
@@ -231,6 +231,32 @@ impl Instant {
         let civil = crate::parse::apply::wall(parsed, base);
         self.set_timestamp(self.zone.resolve(civil, daylight));
         self.micros = parsed_micros(parsed);
+    }
+
+    /// [`Self::changed`] without the VM's object factory. A date with a PHP
+    /// reference in its properties, or of a class that factory must make,
+    /// declines with nothing changed.
+    pub(super) fn quiet_changed(
+        self,
+        env: &mut dyn MethodEnv,
+        object: &Shared<Object>,
+    ) -> Option<Value> {
+        if !self.immutable {
+            let mut state = object.native.try_borrow_mut().ok()?;
+            *state.as_mut()?.downcast_mut::<Self>()? = self;
+            return Some(Value::Object(object.clone()));
+        }
+        // Runs no PHP code, like `make_with_properties` on the normal path.
+        let properties = object.with_properties(|properties| {
+            let is_plain = !properties.holds_reference();
+            is_plain.then(|| (!properties.is_empty()).then(|| properties.clone()))
+        })??;
+        let changed = env.allocate(object.class.name())?;
+        if let Some(properties) = properties {
+            changed.update(|own| *own = properties);
+        }
+        store(&changed, self);
+        Some(Value::Object(changed))
     }
 
     pub fn changed(self, context: &mut dyn Context, object: &Shared<Object>) -> NativeResult {

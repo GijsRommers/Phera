@@ -68,7 +68,8 @@ const METHODS: &[MethodEntry] = &[
     MethodEntry::public("__construct", ZONE_INPUT, timezone::construct)
         .with_quiet(timezone::quiet_construct),
     MethodEntry::public("getName", &[], timezone::name).with_reading_direct(timezone::direct_name),
-    MethodEntry::public("getOffset", &[DATE_OBJECT], timezone::offset),
+    MethodEntry::public("getOffset", &[DATE_OBJECT], timezone::offset)
+        .with_quiet(timezone::quiet_offset),
     MethodEntry::public("getLocation", &[], timezone::location),
     MethodEntry::public("getTransitions", &[BEGIN, END], timezone::transitions),
     MethodEntry::public("listIdentifiers", IDENTIFIERS, method_identifiers).static_(),

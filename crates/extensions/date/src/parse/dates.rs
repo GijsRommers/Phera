@@ -48,8 +48,22 @@ impl DateFamily {
     }
 }
 
+/// The families of dates with a sign: `-0044-03-15`.
+pub fn signed_candidates(input: &[u8], best: &mut Option<Candidate>) {
+    offer_families(&[DateFamily::Iso, DateFamily::Expanded], input, best);
+}
+
+fn offer_families(families: &[DateFamily], input: &[u8], best: &mut Option<Candidate>) {
+    for &family in families {
+        let mut c = Cursor::new(input);
+        if let Some(date) = read(&mut c, family) {
+            offer(best, family.rank(), c, Action::Date(date));
+        }
+    }
+}
+
 pub fn candidates(input: &[u8], best: &mut Option<Candidate>) {
-    for family in [
+    let families = [
         DateFamily::AmericanShort,
         DateFamily::American,
         DateFamily::Iso,
@@ -68,12 +82,8 @@ pub fn candidates(input: &[u8], best: &mut Option<Candidate>) {
         DateFamily::DayMonth,
         DateFamily::Compact,
         DateFamily::Ordinal,
-    ] {
-        let mut c = Cursor::new(input);
-        if let Some(date) = read(&mut c, family) {
-            offer(best, family.rank(), c, Action::Date(date));
-        }
-    }
+    ];
+    offer_families(&families, input, best);
     let mut c = Cursor::new(input);
     if let Some(year) = c.year(4, 4, false) {
         offer(best, 35, c, Action::Year(year));

@@ -108,8 +108,10 @@ const UNSERIALIZE: MethodEntry = MethodEntry::public(
     datetime_serialization::unserialize,
 )
 .returning("void");
-const ADD: MethodEntry = MethodEntry::public("add", &[INTERVAL], interval_arithmetic::add);
-const SUB: MethodEntry = MethodEntry::public("sub", &[INTERVAL], interval_arithmetic::sub);
+const ADD: MethodEntry = MethodEntry::public("add", &[INTERVAL], interval_arithmetic::add)
+    .with_quiet(interval_arithmetic::quiet_add);
+const SUB: MethodEntry = MethodEntry::public("sub", &[INTERVAL], interval_arithmetic::sub)
+    .with_quiet(interval_arithmetic::quiet_sub);
 const DIFF: MethodEntry =
     MethodEntry::public("diff", &[TARGET, ABSOLUTE], interval_arithmetic::diff)
         .with_quiet(interval_arithmetic::quiet_diff)
@@ -133,19 +135,31 @@ const LAST_ERRORS: MethodEntry = MethodEntry::public("getLastErrors", &[], facto
     .with_quiet(|env, _, _, _| Some(factory::stored_errors(env.native())))
     .static_()
     .tentative_return("array|false");
-const MODIFY: MethodEntry = MethodEntry::public("modify", &[MODIFIER], datetime::modify);
-const SET_ZONE: MethodEntry = MethodEntry::public("setTimezone", &[ZONE], datetime::set_zone);
-const SET_TIMESTAMP: MethodEntry =
-    MethodEntry::public("setTimestamp", &[TIMESTAMP], datetime::set_timestamp);
+const MODIFY: MethodEntry =
+    MethodEntry::public("modify", &[MODIFIER], datetime::modify).with_quiet(datetime::quiet_modify);
+const SET_ZONE: MethodEntry = MethodEntry::public("setTimezone", &[ZONE], datetime::set_zone)
+    .with_quiet(datetime::quiet_set_zone);
+const SET_TIMESTAMP: MethodEntry = MethodEntry::public(
+    "setTimestamp",
+    &[TIMESTAMP],
+    datetime::change::<datetime::Timestamp>,
+)
+.with_quiet(datetime::quiet_change::<datetime::Timestamp>);
 const SET_MICROS: MethodEntry =
-    MethodEntry::public("setMicrosecond", &[MICROS_REQUIRED], datetime::set_micros);
+    MethodEntry::public("setMicrosecond", &[MICROS_REQUIRED], datetime::set_micros)
+        .with_quiet(datetime::quiet_change::<datetime::Micros>);
 const SET_TIME: MethodEntry = MethodEntry::public(
     "setTime",
     &[HOUR, MINUTE, SECOND, MICROS],
-    datetime::set_time,
-);
-const SET_DATE: MethodEntry =
-    MethodEntry::public("setDate", &[YEAR, MONTH, DAY], datetime::set_date);
+    datetime::change::<datetime::Time>,
+)
+.with_quiet(datetime::quiet_change::<datetime::Time>);
+const SET_DATE: MethodEntry = MethodEntry::public(
+    "setDate",
+    &[YEAR, MONTH, DAY],
+    datetime::change::<datetime::Date>,
+)
+.with_quiet(datetime::quiet_change::<datetime::Date>);
 const SET_ISO: MethodEntry =
     MethodEntry::public("setISODate", &[YEAR, WEEK, WEEKDAY], datetime::set_iso);
 
@@ -177,6 +191,7 @@ const MUTABLE_METHODS: &[MethodEntry] = &[
         .static_()
         .tentative_return("DateTime|false"),
     MethodEntry::public("createFromTimestamp", FROM_TIMESTAMP, mutable_timestamp)
+        .with_quiet(factory::quiet_from_timestamp)
         .static_()
         .tentative_return("static"),
     LAST_ERRORS,
@@ -185,9 +200,7 @@ const MUTABLE_METHODS: &[MethodEntry] = &[
     ADD.tentative_return(MUTABLE),
     SUB.tentative_return(MUTABLE),
     TIMEZONE,
-    SET_ZONE
-        .with_quiet(datetime::quiet_set_zone)
-        .tentative_return(MUTABLE),
+    SET_ZONE.tentative_return(MUTABLE),
     OFFSET,
     GET_MICROS,
     SET_TIME.tentative_return(MUTABLE),
@@ -215,6 +228,7 @@ const IMMUTABLE_METHODS: &[MethodEntry] = &[
         .static_()
         .tentative_return("DateTimeImmutable|false"),
     MethodEntry::public("createFromTimestamp", FROM_TIMESTAMP, immutable_timestamp)
+        .with_quiet(factory::quiet_from_timestamp)
         .static_()
         .tentative_return("static"),
     LAST_ERRORS,
@@ -227,9 +241,7 @@ const IMMUTABLE_METHODS: &[MethodEntry] = &[
     MODIFY.tentative_return(IMMUTABLE),
     ADD.tentative_return(IMMUTABLE),
     SUB.tentative_return(IMMUTABLE),
-    SET_ZONE
-        .with_quiet(datetime::quiet_set_zone)
-        .tentative_return(IMMUTABLE),
+    SET_ZONE.tentative_return(IMMUTABLE),
     SET_TIME.tentative_return(IMMUTABLE),
     SET_DATE.tentative_return(IMMUTABLE),
     SET_ISO.tentative_return(IMMUTABLE),

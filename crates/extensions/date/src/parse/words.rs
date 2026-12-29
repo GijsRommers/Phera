@@ -1,6 +1,15 @@
 //! Relative words use timelib's units: `next week` means a Monday-based week.
-use super::scan::{Cursor, offer};
+use super::scan::{Cursor, offer, starts_word};
 use super::token::{Action, Candidate, Keyword, Unit, WeekdayBehavior};
+
+/// Whether a table's word can be the one at `input`: most words are told
+/// apart by their first letter, before a cursor is made for them.
+#[inline]
+fn may_start(input: &[u8], word: &str) -> bool {
+    input
+        .first()
+        .is_some_and(|byte| byte.eq_ignore_ascii_case(&word.as_bytes()[0]))
+}
 
 pub fn candidates(input: &[u8], best: &mut Option<Candidate>) {
     if input[0].is_ascii_alphabetic() {
@@ -15,6 +24,9 @@ pub fn candidates(input: &[u8], best: &mut Option<Candidate>) {
             (7, "last day of", Keyword::Last),
             (36, "ago", Keyword::Ago),
         ] {
+            if !may_start(input, word) {
+                continue;
+            }
             let mut c = Cursor::new(input);
             if c.word(word.as_bytes()).is_some() {
                 offer(best, rank, c, Action::Keyword(kind));
@@ -40,9 +52,9 @@ pub fn candidates(input: &[u8], best: &mut Option<Candidate>) {
             }
         }
         let mut c = Cursor::new(input);
-        if unit(&mut c, true).is_some() {
-            let day = match unit(&mut Cursor::new(input), true) {
-                Some(Unit::Weekday(day)) => day,
+        if let Some(unit) = unit(&mut c, true) {
+            let day = match unit {
+                Unit::Weekday(day) => day,
                 _ => 1,
             };
             offer(best, 37, c, Action::BareWeekday(day));
@@ -66,6 +78,9 @@ pub fn candidates(input: &[u8], best: &mut Option<Candidate>) {
             ("previous", -1),
             ("this", 0),
         ] {
+            if !may_start(input, word) {
+                continue;
+            }
             let mut c = Cursor::new(input);
             if c.word(word.as_bytes()).is_none() || c.space().is_none() {
                 continue;
@@ -155,43 +170,36 @@ pub fn candidates(input: &[u8], best: &mut Option<Candidate>) {
     }
 }
 
+const WEEKDAYS: [&str; 7] = [
+    "sunday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+];
+
 fn unit(c: &mut Cursor<'_>, days_only: bool) -> Option<Unit> {
+    let text = c.input.get(c.pos..)?;
     let mut best = None;
-    for (index, word) in [
-        "sunday",
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-    ]
-    .iter()
-    .enumerate()
+    if let Some(start) = text.first_chunk::<3>()
+        && let Some(index) = WEEKDAYS.iter().position(|name| starts_word(name, start))
     {
-        for suffix in [0, 1, 2] {
-            let mut trial = *c;
-            if trial
-                .word(if suffix == 0 {
-                    &word.as_bytes()[..3]
-                } else {
-                    word.as_bytes()
-                })
-                .is_none()
-            {
-                continue;
-            }
-            if suffix == 2 && trial.word(b"s").is_none() {
-                continue;
-            }
-            if best.is_none_or(|(end, _)| trial.pos > end) {
-                best = Some((trial.pos, Unit::Weekday(index as i64)));
-            }
+        let mut end = c.pos + 3;
+        let mut full = *c;
+        if full.word(WEEKDAYS[index].as_bytes()).is_some() {
+            full.word(b"s");
+            end = full.pos;
         }
+        best = Some((end, Unit::Weekday(index as i64)));
     }
     for word in ["weekday", "weekdays"] {
         let mut trial = *c;
-        if trial.word(word.as_bytes()).is_some() && best.is_none_or(|(end, _)| trial.pos > end) {
+        if may_start(text, word)
+            && trial.word(word.as_bytes()).is_some()
+            && best.is_none_or(|(end, _)| trial.pos > end)
+        {
             best = Some((trial.pos, Unit::Weekdays));
         }
     }
@@ -216,6 +224,9 @@ fn unit(c: &mut Cursor<'_>, days_only: bool) -> Option<Unit> {
             ("month", 1, 1),
             ("year", 0, 1),
         ] {
+            if !may_start(text, word) {
+                continue;
+            }
             let mut trial = *c;
             if trial.word(word.as_bytes()).is_some() {
                 if !["ms", "µs"].contains(&word) {
