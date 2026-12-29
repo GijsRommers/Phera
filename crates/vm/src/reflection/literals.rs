@@ -42,9 +42,13 @@ pub(crate) fn method_list(
     // Whether every one is there comes first: a list that is given up
     // halfway would have used object ids.
     let mut count = 0;
-    for (index, member) in members.iter().enumerate() {
+    for member in members.iter() {
         if wanted(member.modifiers) {
-            functions.get(index)?.as_ref()?.member.as_ref()?;
+            functions
+                .get(member.method?.index as usize)?
+                .as_ref()?
+                .member
+                .as_ref()?;
             count += 1;
         }
     }
@@ -52,9 +56,9 @@ pub(crate) fn method_list(
         return Some(Value::empty_array());
     }
     let mut list = Vec::with_capacity(count);
-    for (member, function) in members.iter().zip(functions) {
+    for member in members.iter() {
         if wanted(member.modifiers)
-            && let Some(function) = function
+            && let Some(function) = &functions[member.method?.index as usize]
         {
             list.push(Some(bound_reflector(
                 classes,
@@ -97,22 +101,17 @@ pub(crate) fn new_reflector(
         }
         _ => None,
     };
-    let class = match operand(first)? {
-        Value::Object(object) => object
-            .class
-            .as_any()
-            .downcast_ref::<crate::classes::Class>()?,
-        name => classes.named(name.as_str_bytes()?)?.as_ref(),
+    let index = match operand(first)? {
+        Value::Object(object) => ClassIndex::from_number(object.class.class_index()),
+        name => classes.named(name.as_str_bytes()?)?.index,
     };
-    let index = class.index;
     let value = if let Some(send) = member {
-        let name = std::str::from_utf8(operand(send)?.as_str_bytes()?).ok()?;
+        let name = operand(send)?.as_str_bytes()?;
         if reflector == "ReflectionMethod" {
-            if class.name == "Closure" {
+            let method = cache.method_by_bytes(index, name)?;
+            if method.member.as_ref()?.lookup_class == "Closure" {
                 return None;
             }
-            let method = cache.named_method(index, name)?;
-            method.member.as_ref()?;
             bound_reflector(
                 classes,
                 ReflectorKind::Method,
@@ -121,7 +120,7 @@ pub(crate) fn new_reflector(
             )?
         } else {
             let properties = cache.properties_ref(index)?;
-            let property = properties.iter().find(|p| p.name == name)?;
+            let property = properties.iter().find(|p| p.name.as_bytes() == name)?;
             bound_reflector(
                 classes,
                 ReflectorKind::Property,

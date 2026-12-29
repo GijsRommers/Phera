@@ -27,8 +27,6 @@ impl Vm {
         let mut info = empty_info(target);
         let mut reflected = FunctionDeclaration::default();
         match target {
-            // `Vm::member_function` turns it into a method by name first.
-            FunctionTarget::Member(_) => return Err(internal_error!("reflected member target")),
             FunctionTarget::Named(name) => {
                 let callee = self
                     .resolve_callee(name)
@@ -36,7 +34,8 @@ impl Vm {
                 reflected.name = callee.name.to_string();
                 self.reflect_callee(&mut reflected, &callee.target, None);
             }
-            FunctionTarget::Method { .. }
+            FunctionTarget::Member(_)
+            | FunctionTarget::Method { .. }
             | FunctionTarget::LinkedMethod { .. }
             | FunctionTarget::PropertyHook { .. } => {
                 let (class, method) = self.reflection_target_method(target)?;
