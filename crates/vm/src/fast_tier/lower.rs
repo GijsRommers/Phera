@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU8, AtomicU32};
 
 use phera_bytecode::{
     BinaryOp, BuiltinUnary, CallbackArguments, CastKind, CompiledUnit, Constant, FetchMode,
-    Function, IncDec, Instruction as I, IterId, PathBase, Reg, Step, Target, TypeMask, UnaryOp,
+    Function, IncDec, Instruction as I, IterId, PathBase, PathId, Reg, Step, Target, TypeMask,
+    UnaryOp,
 };
 use smallvec::SmallVec;
 
@@ -23,8 +24,8 @@ use crate::fast_tier::inline;
 use crate::fast_tier::named_calls::{self, BoundNames, NamedCall};
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
-    CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, StaticCall, TAG_BOOL, TAG_CONST,
-    TAG_FLOAT, TAG_INT, TAG_NULL, TAG_UNINIT,
+    CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, STATIC_READ, STATIC_WRITE, StaticCall,
+    TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 
 const MAX_FAST_REGS: usize = 255;
@@ -600,13 +601,18 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
             branch_imm_op(op).is_some()
         }
         I::FetchIndex { mode, .. } => mode != FetchMode::Destructure,
-        I::Fetch { path, mode, .. } => lower_fetch_2d(function, 0, path, mode).is_some(),
+        I::Fetch { path, mode, .. } => {
+            is_static_property(function, path) && mode != FetchMode::Destructure
+                || lower_fetch_2d(function, 0, path, mode).is_some()
+        }
+        I::IncDecPath { path, .. } => is_static_property(function, path),
         I::AssignPath { path, .. } => function.paths.get(path.index()).is_some_and(|def| {
-            (matches!(def.base, PathBase::Register(_))
-                && matches!(
-                    def.steps.as_slice(),
-                    [Step::Index(_)] | [Step::Index(_), Step::Index(_)]
-                ))
+            is_static_property(function, path)
+                || (matches!(def.base, PathBase::Register(_))
+                    && matches!(
+                        def.steps.as_slice(),
+                        [Step::Index(_)] | [Step::Index(_), Step::Index(_)]
+                    ))
                 || (matches!(def.base, PathBase::Register(_) | PathBase::This { .. })
                     && matches!(def.steps.as_slice(), [Step::Property(_), Step::Append]))
         }),
@@ -625,6 +631,13 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         I::CallDirect { count, .. } => count <= 16,
         _ => false,
     }
+}
+
+/// Whether `path` is a static property itself, and names it in the code.
+fn is_static_property(function: &Function, path: PathId) -> bool {
+    function.paths.get(path.index()).is_some_and(|def| {
+        matches!(def.base, PathBase::NamedStaticProperty { .. }) && def.steps.is_empty()
+    })
 }
 
 /// Lower `function_idx` into a [`FastFunction`], returning only known direct
@@ -1163,17 +1176,11 @@ fn lower_body(
                 bc_ip.push(i as u32);
             }
             I::IncDecLocal { mode, dst, local } => {
-                let mode_u8 = match mode {
-                    IncDec::PreIncrement => 0,
-                    IncDec::PostIncrement => 1,
-                    IncDec::PreDecrement => 2,
-                    IncDec::PostDecrement => 3,
-                };
                 ops.push(FastOp::new(
                     Op::IncDecLocal,
                     dst.0 as u8,
                     local.0 as u8,
-                    mode_u8,
+                    step_code(mode),
                     0,
                 ));
                 bc_ip.push(i as u32);
@@ -1365,6 +1372,23 @@ fn lower_body(
                 ));
                 bc_ip.push(i as u32);
             }
+            I::Fetch { dst, path, mode }
+                if mode != FetchMode::Destructure && is_static_property(function, path) =>
+            {
+                let (dst, path) = (dst.0 as u8, path.0 as i32);
+                ops.push(FastOp::new(Op::StaticProp, dst, 0, STATIC_READ, path));
+                bc_ip.push(i as u32);
+            }
+            I::AssignPath { path, src } if is_static_property(function, path) => {
+                let (src, path) = (src.0 as u8, path.0 as i32);
+                ops.push(FastOp::new(Op::StaticProp, 0, src, STATIC_WRITE, path));
+                bc_ip.push(i as u32);
+            }
+            I::IncDecPath { mode, dst, path } if is_static_property(function, path) => {
+                let (dst, path) = (dst.0 as u8, path.0 as i32);
+                ops.push(FastOp::new(Op::StaticProp, dst, 0, step_code(mode), path));
+                bc_ip.push(i as u32);
+            }
             I::Fetch { dst, path, mode } => {
                 if let Some(fast) = lower_fetch_2d(function, dst.0 as u8, path, mode) {
                     ops.push(fast);
@@ -1472,13 +1496,7 @@ fn lower_body(
                 path,
                 is_this,
             } => {
-                let mode_u8 = match mode {
-                    IncDec::PreIncrement => 0,
-                    IncDec::PostIncrement => 1,
-                    IncDec::PreDecrement => 2,
-                    IncDec::PostDecrement => 3,
-                };
-                let flags = mode_u8 | (u8::from(is_this) << 2);
+                let flags = step_code(mode) | (u8::from(is_this) << 2);
                 ops.push(FastOp::new(
                     Op::IncDecProp,
                     dst.0 as u8,
@@ -3423,6 +3441,7 @@ fn infer_float_hints(function: &Function, unit: &CompiledUnit) -> (Vec<bool>, Ve
                 }
                 I::FetchIndex { dst, .. }
                 | I::Fetch { dst, .. }
+                | I::IncDecPath { dst, .. }
                 | I::CallDirect { dst, .. }
                 | I::CallNativeDirect { dst, .. }
                 | I::CallMethod { dst, .. }
@@ -3543,6 +3562,16 @@ fn lower_load_const(
         Some(Constant::Array(arr)) if arr.is_empty() => FastOp::new(Op::NewArray, dst, 0, 0, 0),
         Some(_) => FastOp::new(Op::LoadConstRef, dst, 0, 0, const_id as i32),
         None => FastOp::new(Op::Deopt, 0, 0, 0, 0),
+    }
+}
+
+/// The two bits for `mode` in the ops that step a value up or down.
+fn step_code(mode: IncDec) -> u8 {
+    match mode {
+        IncDec::PreIncrement => 0,
+        IncDec::PostIncrement => 1,
+        IncDec::PreDecrement => 2,
+        IncDec::PostDecrement => 3,
     }
 }
 
@@ -3826,6 +3855,7 @@ fn inst_overwrites_reg(inst: I, reg: Reg) -> bool {
         | I::Fetch { dst, .. }
         | I::FetchProp { dst, .. }
         | I::IncDecProp { dst, .. }
+        | I::IncDecPath { dst, .. }
         | I::FetchThis { dst }
         | I::CallDirect { dst, .. }
         | I::CallNativeDirect { dst, .. }

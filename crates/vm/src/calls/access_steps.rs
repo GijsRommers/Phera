@@ -178,7 +178,7 @@ impl ClassStates {
     /// Whether `site` is that of a static property which its path names for
     /// every called class.
     #[inline(always)]
-    pub(super) fn serves(&self, site: PropSite) -> bool {
+    pub(crate) fn serves(&self, site: PropSite) -> bool {
         site.class == PropSite::STATIC
             || site.class == PropSite::LATE_STATIC
                 && !self.varies_by_called(StaticSlot(u32::from(site.slot)))
@@ -186,7 +186,7 @@ impl ClassStates {
 
     /// The value of the static property in `slot`, once it has one.
     #[inline(always)]
-    pub(super) fn value(&self, slot: StaticSlot) -> Option<&RefCell<Shared<RefCell<Value>>>> {
+    pub(crate) fn value(&self, slot: StaticSlot) -> Option<&RefCell<Shared<RefCell<Value>>>> {
         let property = self.existing_slot(slot)?;
         (property.initialized.get() && property.value_initialized.get())
             .then_some(&property.reference)

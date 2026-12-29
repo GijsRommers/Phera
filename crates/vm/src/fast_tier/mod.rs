@@ -223,6 +223,10 @@ pub(crate) enum Op {
     IncDecProp,
     PropArrPush,
     ArrPropGet,
+    /// A static property, by the path `imm`. What it does is in `c`:
+    /// [`STATIC_READ`] into `a`, [`STATIC_WRITE`] of `b`, or, as in
+    /// `IncDecProp`, a step up or down whose result goes to `a`.
+    StaticProp,
     FetchThis,
     CallMethod,
     CallStatic,
@@ -269,6 +273,10 @@ pub(crate) struct StaticCall {
     /// One bit per argument that leaves its register.
     pub(crate) taken: u16,
 }
+
+/// In `FastOp::c` of [`Op::StaticProp`], above the four steps up and down.
+pub(crate) const STATIC_READ: u8 = 4;
+pub(crate) const STATIC_WRITE: u8 = 5;
 
 /// The most arguments of a call that Tier 2 makes.
 pub(crate) const MAX_ARGUMENTS: usize = 16;
