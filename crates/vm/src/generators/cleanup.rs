@@ -142,7 +142,12 @@ impl Generator {
         let plain = |value: &Value| {
             matches!(
                 value,
-                Value::Null | Value::Boolean(_) | Value::Int(_) | Value::Double(_)
+                Value::Null
+                    | Value::Boolean(_)
+                    | Value::Int(_)
+                    | Value::Double(_)
+                    | Value::InternedStr(_)
+                    | Value::String(_)
             )
         };
         let ended = match &self.state {
@@ -151,7 +156,10 @@ impl Generator {
             _ => false,
         };
         ended
-            && self.closure.is_none()
+            && self
+                .closure
+                .as_ref()
+                .is_none_or(|closure| Shared::strong_count(closure) > 1)
             && self
                 .item
                 .as_ref()

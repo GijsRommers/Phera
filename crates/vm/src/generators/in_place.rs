@@ -121,6 +121,8 @@ pub(super) enum Progress {
     Yielded,
     /// To an instruction that needs the frame, or not at all.
     Stopped,
+    /// To what may be its `return`, for [`finish`].
+    Returning,
 }
 
 /// Lets a generator, or the one it delegates to, go on in place. `take` gets
@@ -158,12 +160,58 @@ pub(super) fn resume<const DUE: bool>(
             },
             _ => Progress::Stopped,
         };
-        if matches!(progress, Progress::Yielded) {
-            generator.first_yield = false;
+        match progress {
+            Progress::Yielded => generator.first_yield = false,
+            // A body that calls something stops there on every round, and
+            // is marked as one that needs its frame.
+            _ if !generator.needs_frame && matches!(generator.state, State::Ready) => {
+                return Progress::Returning;
+            }
+            _ => {}
         }
         progress
     })
     .unwrap_or(Progress::Stopped)
+}
+
+/// Ends a generator that stopped at its `return` ([`Progress::Returning`]),
+/// without its frame on the stack. `false`, with nothing changed, for one
+/// that stopped elsewhere or that another generator delegates to.
+///
+/// ```php
+/// function one() { yield 1; }     // after the yield: LoadNull, GeneratorReturn
+/// ```
+#[inline]
+pub(super) fn finish<const GUARDED: bool>(
+    code: &CodeTable,
+    ids: &phera_value::ObjectIds,
+    object: &Object,
+) -> bool {
+    state(object, |generator| {
+        if !matches!(generator.state, State::Ready) {
+            return false;
+        }
+        let frame = generator.activation.frame;
+        let rest = code.instructions(frame.function).get(frame.ip()..);
+        let source = match rest {
+            Some([Instruction::GeneratorReturn { src }, ..]) => Some(*src),
+            Some(
+                [
+                    Instruction::LoadNull { dst },
+                    Instruction::GeneratorReturn { src },
+                    ..,
+                ],
+            ) if dst == src => None,
+            _ => return false,
+        };
+        let Some(value) = generator.activation.finish::<GUARDED>(ids, source) else {
+            return false;
+        };
+        generator.first_yield = false;
+        generator.state = State::Returned(value);
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// Share one copy of scalar dispatch between the two versions of `run`

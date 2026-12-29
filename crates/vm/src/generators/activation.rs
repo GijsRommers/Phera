@@ -132,6 +132,34 @@ impl Activation {
         ))
     }
 
+    /// Ends a frame that has only its registers left to release, in the order
+    /// of a `return`, and answers what is in `source` (null without one).
+    /// `None`, with nothing changed, when it has more, or no value there.
+    #[inline]
+    pub(super) fn finish<const GUARDED: bool>(
+        &mut self,
+        ids: &phera_value::ObjectIds,
+        source: Option<phera_bytecode::Reg>,
+    ) -> Option<Value> {
+        if self.rest.is_some() || self.frame.has_side_state() {
+            return None;
+        }
+        let base = self.frame.base();
+        let value = match source {
+            Some(source) => {
+                let value = self.registers.stored_at(base + source.index())?;
+                value.as_ref()?.deref().clone()
+            }
+            None => Value::Null,
+        };
+        if GUARDED {
+            self.registers.release_frame(ids, 0, base);
+        } else {
+            self.registers.release_returned(0, base);
+        }
+        Some(value)
+    }
+
     pub(super) fn receiver(&self) -> Option<&Shared<phera_value::Object>> {
         let slot = self.frame.base().checked_sub(1)?;
         match self.registers.stored_at(slot)?.as_ref()? {

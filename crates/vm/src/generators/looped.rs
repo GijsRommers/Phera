@@ -19,7 +19,9 @@
 
 use phera_value::Shared;
 
-use phera_bytecode::{Instruction, IterId, MethodSite, Reg, SiteArgument, Target};
+use phera_bytecode::{
+    FunctionShape, Instruction, IterId, MethodSite, Reg, SiteArgument, Target, Visibility,
+};
 use phera_extension_api::{GeneratorOperation, NativeError, traversal::IteratorStep};
 use phera_value::{Object, Value};
 
@@ -34,9 +36,12 @@ use super::{Delegator, Generator, Item, State, Suspension, in_place, state};
 use crate::Vm;
 use crate::calls::call_stack::CallStack;
 use crate::calls::execution_loop::{Machine, Position, Step};
-use crate::calls::frame::{IteratorState, TraversalMode, Walked};
+use crate::calls::frame::{Frame, IteratorState, TraversalMode, Walked};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::method_table::MethodExtra;
+use crate::classes::operations::ClassOperations;
+use crate::classes::{Class, MethodBody};
+use crate::code_table::FunctionIndex;
 use crate::unit_caches::SiteOutcome;
 
 /// A generator whose frame the interpreter loop put on the stack.
@@ -480,7 +485,10 @@ impl Machine<'_> {
         let Some(Some(Value::Object(object))) = self.registers.stored_at(slot) else {
             return Step::Slow;
         };
-        if !super::generator_object(object) || !self.resumes_generators() {
+        if !super::generator_object(object) {
+            return self.start_aggregate(position, iterator, source);
+        }
+        if !self.resumes_generators() {
             return Step::Slow;
         }
         let object = object.clone();
@@ -496,17 +504,21 @@ impl Machine<'_> {
         let Ok(cursor) = super::class::Cursor::open(object.clone(), false) else {
             return Step::Slow;
         };
+        // The loop's `IterNext` follows. A generator that starts here gives
+        // it the first element without storing it for that instruction.
+        let next = created
+            .then(|| self.element_landing(position, position.ip, iterator))
+            .flatten();
         let loops = self.stack.current_iterators_mut();
         if !loops.is_free(iterator.0) {
             return Step::Slow;
         }
-        loops.insert(
-            iterator.0,
-            IteratorState::over(Walked::Traversal {
-                cursor: Box::new(cursor),
-                mode: TraversalMode::Generator,
-            }),
-        );
+        let mut running = IteratorState::over(Walked::Traversal {
+            cursor: Box::new(cursor),
+            mode: TraversalMode::Generator,
+        });
+        running.next = usize::from(next.is_some());
+        loops.insert(iterator.0, running);
         if source.index() >= self.code.function(position.frame.function).locals.len() {
             drop(self.registers.take_defined(slot));
         }
@@ -514,7 +526,104 @@ impl Machine<'_> {
             self.publish(position.ip);
             return Step::Switched(position.ip);
         }
-        self.run_to_first_yield(position.ip, object, Landing::Start)
+        let Some(landing) = next else {
+            return self.run_to_first_yield(position.ip, object, Landing::Start);
+        };
+        self.run_to_first_yield(position.ip + 1, object, landing)
+    }
+
+    /// What the `IterNext` of `iterator` at `ip` waits for, if that is the
+    /// instruction there.
+    fn element_landing(&self, position: Position, ip: usize, iterator: IterId) -> Option<Landing> {
+        let (iter, key, value, end) =
+            match *self.code.instructions(position.frame.function).get(ip)? {
+                Instruction::IterNext { iter, value, end } => (iter, None, value, end),
+                Instruction::IterNextKeyed {
+                    iter,
+                    key,
+                    value,
+                    end,
+                } => (iter, Some(key), value, end),
+                _ => return None,
+            };
+        (iter == iterator).then_some(Landing::Element {
+            iterator,
+            key,
+            value,
+            end,
+        })
+    }
+
+    /// `IterStart` of an object whose `getIterator()` is a generator: makes
+    /// the generator and runs it to its first `yield`. Its frame goes on the
+    /// stack once, not into the generator and back.
+    ///
+    /// ```php
+    /// function getIterator(): Generator { foreach ($this->rows as $row) yield $row; }
+    /// ```
+    ///
+    /// PHP lets go of the object after the first element. The generator holds
+    /// it as `$this` until it ends, so the loop need not.
+    #[inline(never)]
+    fn start_aggregate(&mut self, position: Position, iterator: IterId, source: Reg) -> Step {
+        let slot = position.frame.base() + source.index();
+        let Some(Some(Value::Object(object))) = self.registers.stored_at(slot) else {
+            return Step::Slow;
+        };
+        let Some(releases) = self.generator_releases else {
+            return Step::Slow;
+        };
+        let Some(function) = generated_iterator(self.code, object) else {
+            return Step::Slow;
+        };
+        if object.lazy().is_some() || !self.resumes_generators() {
+            return Step::Slow;
+        }
+        let Some(landing) = self.element_landing(position, position.ip, iterator) else {
+            return Step::Slow;
+        };
+        let prefix = CallKind::Method.prefix();
+        let mut frame = Frame::of_kind(function, CallKind::Method, prefix, None);
+        // After its `GeneratorStart`.
+        frame.set_ip(1);
+        let receiver = object.clone();
+        let generator = super::create(
+            self.code,
+            self.classes,
+            releases,
+            Activation::new(frame),
+            None,
+        );
+        let Ok(cursor) = super::class::Cursor::open(generator.clone(), false) else {
+            return Step::Slow;
+        };
+        let loops = self.stack.current_iterators_mut();
+        if !loops.is_free(iterator.0) {
+            return Step::Slow;
+        }
+        let mut running = IteratorState::over(Walked::Traversal {
+            cursor: Box::new(cursor),
+            mode: TraversalMode::Generator,
+        });
+        running.next = 1;
+        loops.insert(iterator.0, running);
+        if source.index() >= self.code.function(position.frame.function).locals.len() {
+            drop(self.registers.take_defined(slot));
+        }
+        self.publish(position.ip + 1);
+        let started = state(&generator, |generator| {
+            generator.first_yield = true;
+            generator.state = State::Running;
+        });
+        if started.is_err() {
+            return Step::Slow;
+        }
+        let start = self.registers.len();
+        let registers = self.code.facts(function).registers as usize;
+        self.registers.grow_to(start + prefix + registers);
+        self.registers.put_empty(start, Value::Object(receiver));
+        self.stack.push(frame.moved_to(start + prefix));
+        self.enter_resumed(1, generator, None, landing)
     }
 
     /// Runs a generator that has not started, for a frame that goes on at `ip`.
@@ -627,6 +736,23 @@ impl Machine<'_> {
             }
             if matches!(progress, Progress::Yielded) {
                 return Step::Done(position.ip);
+            }
+            if matches!(progress, Progress::Returning)
+                && in_place::finish::<GUARDED>(self.code, self.ids, object)
+            {
+                if self.count_instructions {
+                    self.executed += 1;
+                }
+                let landing = Landing::Element {
+                    iterator,
+                    key,
+                    value,
+                    end,
+                };
+                let ip = self.land_here(position.ip, landing, None);
+                // A destructor that is due runs with the caller there.
+                self.publish(ip);
+                return Step::Switched(ip);
             }
         }
         let object = object.clone();
@@ -1053,7 +1179,18 @@ impl Machine<'_> {
                 if self.count_instructions {
                     self.executed += executed;
                 }
-                matches!(progress, Progress::Yielded).then_some(result)
+                if matches!(progress, Progress::Yielded) {
+                    Some(result)
+                } else if matches!(progress, Progress::Returning)
+                    && in_place::finish::<GUARDED>(self.code, self.ids, object)
+                {
+                    if self.count_instructions {
+                        self.executed += 1;
+                    }
+                    Some(Value::Null)
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -1136,6 +1273,40 @@ impl Machine<'_> {
         }
         Some(step)
     }
+}
+
+/// The `getIterator()` that a loop over `object` calls, when it is a generator
+/// that the interpreter loop may enter, as
+/// [`crate::classes::offsets::plain_engine_method`] says of other methods.
+/// One with a `finally` block is left to the VM, as in
+/// [`Machine::create_generator`].
+fn generated_iterator(
+    code: &crate::code_table::CodeTable,
+    object: &Object,
+) -> Option<FunctionIndex> {
+    let class = object.class.as_any().downcast_ref::<Class>()?;
+    let walks_itself = class
+        .hooks
+        .as_ref()
+        .is_some_and(|hooks| hooks.iterator.is_some());
+    if walks_itself || !class.operations.has(ClassOperations::AGGREGATE) {
+        return None;
+    }
+    let method = class.methods.get("getiterator")?;
+    let MethodBody::User(function) = method.body else {
+        return None;
+    };
+    if method.visibility != Visibility::Public || method.is_abstract || method.is_static {
+        return None;
+    }
+    let (facts, body) = (code.facts(function), code.function(function));
+    (body.is_generator
+        && !body.returns_reference
+        && facts.shape == FunctionShape::Plain
+        && facts.parameters == 0
+        && matches!(body.instructions.first(), Some(Instruction::GeneratorStart))
+        && !super::has_finally(body))
+    .then_some(function)
 }
 
 /// Stores what the `yield` that a generator waits in evaluates to. A `yield`
