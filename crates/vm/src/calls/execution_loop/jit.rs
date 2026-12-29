@@ -73,7 +73,11 @@ impl Machine<'_> {
         let request = phera_jit::Request {
             snapshot: iteration
                 .as_ref()
-                .map(|(_, next, array)| phera_jit::Snapshot { array, next: *next }),
+                .map(|(_, next, array)| phera_jit::Snapshot {
+                    array,
+                    next: *next,
+                    tier_two: facts.fast_candidate != crate::function_facts::FastCandidate::Native,
+                }),
             code: &facts.instructions,
             resolve: &|id| self.jit_leaf(position, id),
             ip: position.ip,
@@ -85,6 +89,9 @@ impl Machine<'_> {
         let exit = phera_jit::run_guarded(
             request,
             |ip, op, slot| match op {
+                Instruction::InitStaticCall { .. } | Instruction::InitMethodCall { .. } => self
+                    .jit_scalar_method(position, ip, op)
+                    .map(|operand| (0, Value::Int(operand))),
                 Instruction::CallNativeDirect {
                     function,
                     args,
@@ -204,9 +211,32 @@ impl Machine<'_> {
                 Instruction::IterStart { iter, src, .. } => {
                     self.start_array_iteration::<true>(after, iter, src, false)
                 }
+                // The VM owns resolution, argument order, the prepared
+                // window and any stack switch. A miss leaves this exact
+                // initializer live. No native instruction follows a call.
+                Instruction::InitMethodCall { receiver, method } => {
+                    self.prepare_method::<true>(&after, receiver, method)
+                }
+                Instruction::InitStaticCall {
+                    class,
+                    method,
+                    binding,
+                } => self.prepare_static::<true>(&after, (class, method), binding),
                 Instruction::New { class } => self.jit_new(after, class).unwrap_or(Step::Slow),
                 _ => unreachable!(),
             };
+            if exit_trace
+                && matches!(
+                    op,
+                    Instruction::InitMethodCall { .. } | Instruction::InitStaticCall { .. }
+                )
+                && !matches!(step, Step::Slow)
+            {
+                eprintln!(
+                    "native method {} @{ip}",
+                    self.code.function(frame.function).name
+                );
+            }
             match step {
                 Step::Done(to) => {
                     if matches!(op, Instruction::New { .. }) && exit_trace {
@@ -218,13 +248,25 @@ impl Machine<'_> {
                     next = to
                 }
                 Step::Switched(to) => {
-                    // Array iteration marks the current frame.
-                    position.frame = *self.stack.current().expect("active iterator frame");
+                    // A call pushed a callee or iteration marked this frame.
+                    position = self.switched_position(to);
                     next = to;
                 }
                 Step::Slow if ip == position.ip && work == 0 => return None,
                 Step::Slow => {}
-                Step::Yield => unreachable!("construction reserves work before committing"),
+                Step::Yield => {
+                    // The call published the continuation and spent the budget.
+                    let frame = *self.stack.current().expect("published call frame");
+                    return Some(FastExit::Deopt {
+                        position: Position {
+                            frame,
+                            ip: frame.ip(),
+                        },
+                        yield_now: true,
+                        left_again: None,
+                        compile_callee: None,
+                    });
+                }
             }
         }
         position.ip = next;
@@ -490,17 +532,23 @@ impl Machine<'_> {
         let Value::Object(object) = self.registers.stored_at(receiver)?.as_ref()? else {
             return None;
         };
-        let record = cache.made_site_records().get(at)?.get();
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
         let scope = if frame.kind() == CallKind::Function {
             None
         } else {
             facts.class()
         };
-        if !record.holds_for(object, scope)
-            || (self.classes.has_lazy_objects && object.lazy().is_some())
-        {
-            return None;
-        }
+        let record = cache.made_site_records().get(at).map(|r| r.get());
+        let Some(record) = record.filter(|record| record.holds_for(object, scope)) else {
+            // A loop may arrive directly from Tier 2 before a VM site exists.
+            if position.ip == 0 || site.arguments != 0 {
+                return None;
+            }
+            let function = self.direct_named_method(frame.function, site.method, object)?;
+            return Some((SiteOutcome::Enter(function), object, site));
+        };
         Some((record.outcome, object, site))
     }
 
@@ -541,6 +589,16 @@ impl Machine<'_> {
                     return None;
                 }
                 Some((shape, Some(value)))
+            }
+            SiteOutcome::EnterPlain { function, .. }
+            | SiteOutcome::Expression { function, .. }
+            | SiteOutcome::LeafInt { function, .. }
+            | SiteOutcome::Enter(function)
+                if position.ip != 0 && site.arguments == 0 && target.is_none() =>
+            {
+                let (value, calls) = self.jit_integer_expression(function, object)?;
+                shape.kind = MethodKind::Constant { calls };
+                Some((shape, Some(Value::Int(value))))
             }
             SiteOutcome::EnterPlain { function, .. } | SiteOutcome::Expression { function, .. } => {
                 let [SiteArgument::Local(arg)] =
@@ -711,6 +769,242 @@ impl Machine<'_> {
     }
 }
 
+impl Machine<'_> {
+    /// Resolve a loop-invariant method without autoload, binding a new
+    /// site, or reading a PHP argument. Only a literal or one checked
+    /// operation can be substituted for the call during this slice.
+    fn jit_scalar_method(&self, position: Position, ip: usize, op: Instruction) -> Option<i64> {
+        if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
+            return None;
+        }
+        let frame = position.frame;
+        let caller = frame.function;
+        let facts = self.code.facts(caller);
+        let call = phera_jit::scalar_call(facts.instructions.get(ip..)?)?;
+        let target = match op {
+            Instruction::InitStaticCall { .. } => {
+                // Only a live, already resolved PHP site has passed the
+                // trait, visibility, shadowing and compatible-$this checks.
+                let this = frame.kind() == CallKind::Method
+                    && matches!(
+                        self.registers.stored_at(frame.base().checked_sub(1)?),
+                        Some(Some(Value::Object(_)))
+                    );
+                self.jit_static_target(caller, ip, this, || self.current_context()?.called_index())?
+            }
+            Instruction::InitMethodCall { receiver, method } => {
+                let at = if phera_jit::this_call(&facts.instructions, position.ip, ip) {
+                    if frame.kind() != CallKind::Method {
+                        return None;
+                    }
+                    frame.base().checked_sub(1)?
+                } else {
+                    frame.base() + receiver.index()
+                };
+                let Value::Object(object) = self.registers.stored_at(at)?.as_ref()? else {
+                    return None;
+                };
+                if self.classes.has_lazy_objects && object.lazy().is_some() {
+                    return None;
+                }
+                self.direct_named_method(caller, method, object)?
+            }
+            _ => return None,
+        };
+        if call.arg.is_some() {
+            self.jit_plain_target(target)?;
+            let UnaryBody::Arithmetic(op, rhs) = self.jit_unary(target)? else {
+                return None;
+            };
+            return phera_jit::method_operand(op, rhs);
+        }
+        self.jit_literal_method(target)
+    }
+
+    fn jit_static_target(
+        &self,
+        caller: FunctionIndex,
+        ip: usize,
+        this: bool,
+        called: impl Fn() -> Option<crate::classes::ClassIndex>,
+    ) -> Option<FunctionIndex> {
+        use phera_bytecode::name_keys::{key_parent, key_self, key_static};
+        if let Some(site) = self.jit_static_site(caller, ip, &called) {
+            return (site.call.mode != crate::unit_caches::StaticCallMode::Instance || this)
+                .then_some(site.call.function);
+        }
+        // Tier 2 can have run the loop without populating a static site.
+        // Resolve only public, unshadowed user methods of live classes.
+        let Instruction::InitStaticCall { class, method, .. } =
+            *self.code.instructions(caller).get(ip)?
+        else {
+            return None;
+        };
+        let scope = self
+            .code
+            .facts(caller)
+            .class()
+            .map(|id| self.classes.class(id));
+        let key = self.code.unit_symbol_key(caller, class);
+        let relative = key == key_parent() || key == key_self();
+        let class = if key == key_self() {
+            scope?
+        } else if key == key_parent() {
+            scope?.parent.as_ref()?
+        } else if key == key_static() {
+            self.classes.class(called()?)
+        } else {
+            self.code.unit_symbol_class(caller, class, self.classes)?
+        };
+        if class.kind == phera_bytecode::ClassKind::Trait {
+            return None;
+        }
+        let key = self.code.unit_symbol_key(caller, method);
+        let packed = self.classes.method_table(class).get(key)?;
+        if packed.is_abstract()
+            || packed.visibility() != phera_bytecode::Visibility::Public
+            || !(packed.is_static() || this && relative)
+            || scope.is_some_and(|c| self.classes.method_table(c).private(key).is_some())
+        {
+            return None;
+        }
+        packed.user_function()
+    }
+
+    fn jit_static_site(
+        &self,
+        caller: FunctionIndex,
+        ip: usize,
+        called: impl Fn() -> Option<crate::classes::ClassIndex>,
+    ) -> Option<crate::unit_caches::StaticSite> {
+        use crate::unit_caches::StaticSite;
+        let facts = self.code.facts(caller);
+        let cache = self.code.unit_cache(facts);
+        // Static sites are indexed by the instruction after the initializer.
+        let at = cache.site_position(facts, ip + 1)?;
+        let (last, before) = cache.static_sites_at(at)?;
+        let scope = PropSite::scope_bits(facts.class());
+        [Some(last), before.map(|s| s.get())]
+            .into_iter()
+            .flatten()
+            .find(|site| {
+                site.scope & !StaticSite::LATE == scope
+                    && (site.scope & StaticSite::LATE == 0 || called() == Some(site.call.called))
+            })
+    }
+
+    fn jit_plain_target(&self, target: FunctionIndex) -> Option<()> {
+        let unit = self.code.unit(target);
+        unit.function_metadata
+            .get(self.code.local(target)?)?
+            .declaration
+            .attributes
+            .is_empty()
+            .then_some(())
+    }
+
+    fn jit_zero_arg(&self, target: FunctionIndex) -> Option<&[Instruction]> {
+        self.jit_plain_target(target)?;
+        let body = self.code.function(target);
+        let facts = self.code.facts(target);
+        if facts.parameters != 0
+            || body.is_generator
+            || body.returns_reference
+            || !body.handlers.is_empty()
+            || body.captures != 0
+            || facts
+                .return_mask
+                .is_some_and(|m| !m.intersects(TypeMask::INT))
+        {
+            return None;
+        }
+        Some(
+            body.instructions
+                .strip_suffix(&[Instruction::ReturnNull])
+                .unwrap_or(&body.instructions),
+        )
+    }
+
+    fn jit_literal_method(&self, target: FunctionIndex) -> Option<i64> {
+        match self.jit_zero_arg(target)? {
+            [
+                Instruction::LoadInt { dst, value },
+                Instruction::Return { src },
+            ] if dst == src => Some(i64::from(*value)),
+            _ => None,
+        }
+    }
+
+    /// A zero-argument method can itself combine literal-returning
+    /// methods. Bind the pure expression once per loop slice. The stack
+    /// limit counts nesting, the work budget counts all calls.
+    fn jit_integer_expression(
+        &self,
+        target: FunctionIndex,
+        object: &phera_value::Object,
+    ) -> Option<(i64, u8)> {
+        use Instruction as I;
+        let [ops @ .., I::Return { src }] = self.jit_zero_arg(target)? else {
+            return None;
+        };
+        if ops.len() > 16 {
+            return None;
+        }
+        let mut values = [None; 8];
+        let mut calls = 1;
+        let mut ip = 0;
+        while ip < ops.len() {
+            let (dst, n) = match ops[ip] {
+                I::LoadInt { dst, value } => (dst, i64::from(value)),
+                I::InitStaticCall { .. } => {
+                    let I::Call {
+                        dst,
+                        result: CallResult::Used,
+                    } = *ops.get(ip + 1)?
+                    else {
+                        return None;
+                    };
+                    if self.stack.depth() + 2 > self.frame_limit {
+                        return None;
+                    }
+                    let nested = self.jit_static_target(target, ip, true, || {
+                        Some(
+                            object
+                                .class
+                                .as_any()
+                                .downcast_ref::<crate::classes::Class>()?
+                                .index,
+                        )
+                    })?;
+                    calls += 1;
+                    ip += 1;
+                    (dst, self.jit_literal_method(nested)?)
+                }
+                I::Binary { dst, op, lhs, rhs } => {
+                    let a: i64 = (*values.get(lhs.index())?)?;
+                    let b = (*values.get(rhs.index())?)?;
+                    let v = match op {
+                        BinaryOp::Add => a.checked_add(b)?,
+                        BinaryOp::Subtract => a.checked_sub(b)?,
+                        BinaryOp::Multiply => a.checked_mul(b)?,
+                        _ => return None,
+                    };
+                    (dst, v)
+                }
+                I::Clear { reg } => {
+                    *values.get_mut(reg.index())? = None;
+                    ip += 1;
+                    continue;
+                }
+                _ => return None,
+            };
+            *values.get_mut(dst.index())? = Some(n);
+            ip += 1;
+        }
+        Some(((*values.get(src.index())?)?, calls))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Vm;
@@ -719,11 +1013,18 @@ mod tests {
 
     #[tokio::test]
     async fn warm_leaf_calls_recheck_the_frame_limit() {
-        for expression in ["$o->get()", "$o->add($x)", "add($x)"] {
+        for expression in [
+            "$o->get()",
+            "$o->add($x)",
+            "add($x)",
+            "$o->add($x + 1)",
+            "Boxed::plus($x + 1)",
+        ] {
             let php = format!(
                 r#"<?php
                 class Boxed {{
                     public int $n = 9;
+                    static function plus($x) {{ return $x+2; }}
                     function get() {{ return $this->n; }}
                     function add($x) {{ return $x + 1; }}
                 }}

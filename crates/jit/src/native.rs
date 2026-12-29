@@ -56,7 +56,7 @@ impl Native {
     pub fn compile(plan: &Plan<'_>, window: &Window) -> Option<Self> {
         // Cranelift 0.139's x64 return_call epilogue requires frame
         // pointers, even for a forwarder with no stack arguments.
-        let frames = if plan.layout.calls.is_empty() {
+        let frames = if plan.layout.calls.is_empty() && !plan.needs_method_leaf() {
             "false"
         } else {
             "true"
@@ -87,6 +87,17 @@ impl Native {
         let mut bytes = 0;
         for &(_, target) in &plan.layout.calls {
             let id = leaf::define(module, target, &mut bytes)?;
+            calls.push(module.declare_func_in_func(id, &mut ctx.func));
+        }
+        if plan.needs_method_leaf() {
+            let mut method = module.make_context();
+            method.func.signature = leaf::method_signature();
+            let id = module
+                .declare_anonymous_function(&method.func.signature)
+                .ok()?;
+            leaf::method_body(&mut method.func, module.target_config());
+            module.define_function(id, &mut method).ok()?;
+            bytes += method.compiled_code()?.code_buffer().len();
             calls.push(module.declare_func_in_func(id, &mut ctx.func));
         }
         lower::emit(

@@ -28,8 +28,8 @@ impl Cranelift {
     }
 }
 
-fn local(f: &mut Function, index: u32) -> FuncRef {
-    let signature = f.import_signature(leaf::signature());
+fn local(f: &mut Function, index: u32, sig: cranelift_codegen::ir::Signature) -> FuncRef {
+    let signature = f.import_signature(sig);
     let name = f.declare_imported_user_function(UserExternalName::new(0, index));
     f.import_function(ExtFuncData {
         name: ExternalName::User(name),
@@ -78,15 +78,19 @@ impl Emitter for Cranelift {
         entry.func.signature.params.extend([AbiParam::new(I64); 3]);
         entry.func.signature.returns.push(AbiParam::new(I64));
         let mut count = 1;
-        let calls: Vec<_> = plan
+        let mut calls: Vec<_> = plan
             .layout
             .calls
             .iter()
             .map(|(_, target)| {
                 count += u32::from(target.depth);
-                local(&mut entry.func, count - 1)
+                local(&mut entry.func, count - 1, leaf::signature())
             })
             .collect();
+        if plan.needs_method_leaf() {
+            calls.push(local(&mut entry.func, count, leaf::method_signature()));
+            count += 1;
+        }
         if lower::emit(
             &mut entry.func,
             isa.frontend_config(),
@@ -107,12 +111,18 @@ impl Emitter for Cranelift {
             for depth in 0..target.depth {
                 let mut cx = Context::new();
                 cx.func.signature = leaf::signature();
-                let next = (depth != 0).then(|| local(&mut cx.func, index - 1));
+                let next = (depth != 0).then(|| local(&mut cx.func, index - 1, leaf::signature()));
                 leaf::emit(&mut cx.func, isa.frontend_config(), target, next)
                     .ok_or("invalid scalar leaf")?;
                 append(isa, &mut *text, cx)?;
                 index += 1;
             }
+        }
+        if plan.needs_method_leaf() {
+            let mut cx = Context::new();
+            cx.func.signature = leaf::method_signature();
+            leaf::method_body(&mut cx.func, isa.frontend_config());
+            append(isa, &mut *text, cx)?;
         }
         Ok(Emission::Text(text.finish(&mut Default::default())))
     }

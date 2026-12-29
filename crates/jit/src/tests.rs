@@ -818,10 +818,14 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     let array = PhpArray::from_values([Value::Int(2), Value::Int(7), Value::from("3")], 3);
     // Even an already hot header leaves a long, single-op loop to Tier 2.
     let mut cache = Cache::for_worker().unwrap();
-    let mut probe = |array: &PhpArray| {
+    let mut probe = |array: &PhpArray, tier_two| {
         cache.run(
             Request {
-                snapshot: Some(Snapshot { array, next: 0 }),
+                snapshot: Some(Snapshot {
+                    array,
+                    next: 0,
+                    tier_two,
+                }),
                 code: &code,
                 ip: 1,
                 slots: &slots,
@@ -834,17 +838,19 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
             |_| None,
         )
     };
-    assert!(probe(&array).is_none());
-    assert_eq!(probe(&array).unwrap().work, 2);
+    assert!(probe(&array, true).is_none());
+    assert_eq!(probe(&array, true).unwrap().work, 2);
     let long = PhpArray::from_values((0..WORTH_ENTERING).map(|_| Value::Int(1)), WORTH_ENTERING);
-    assert!(probe(&long).is_none());
-    assert_eq!(probe(&array).unwrap().work, 2);
+    assert!(probe(&long, true).is_none());
+    assert_eq!(probe(&long, false).unwrap().work, WORTH_ENTERING);
+    assert_eq!(probe(&array, true).unwrap().work, 2);
     let run = |w: &mut Window, next, budget| {
         plan.layout
             .invoke(
                 w,
                 Some(Snapshot {
                     array: &array,
+                    tier_two: false,
                     next,
                 }),
                 budget,
@@ -963,4 +969,115 @@ fn counted_length_and_truth_survive_nonzero_owner_index() {
         out[1].as_ref().unwrap().as_str_bytes(),
         Some(b"0".as_slice())
     );
+}
+
+fn static_init() -> I {
+    I::InitStaticCall {
+        class: phera_bytecode::SymbolId(0),
+        method: phera_bytecode::SymbolId(1),
+        binding: phera_bytecode::ClassBinding::Forward,
+    }
+}
+
+#[test]
+fn guarded_method_loop_rebinds_operations_and_leaves_the_call_intact_on_failure() {
+    // Two live targets may share a compiled loop. No receiver or operation
+    // from a previous invocation can authorize the next one.
+    let code = vec![
+        I::Nop,
+        static_init(),
+        I::SendLocal { local: Reg(0) },
+        I::Call {
+            dst: Reg(0),
+            result: CallResult::Used,
+        },
+        static_init(),
+        I::SendLocal { local: Reg(0) },
+        I::Call {
+            dst: Reg(0),
+            result: CallResult::Used,
+        },
+        I::Jump { target: Target(1) },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::new(&code, 1).unwrap();
+    assert!(plan.needs_method_leaf());
+    assert_eq!(plan.layout.effect, None);
+    let load = |x, op, n| {
+        plan.layout
+            .load_with(
+                &[Some(Value::Int(x))],
+                &[],
+                |i, _| {
+                    Some(Value::Int(if i == 0 {
+                        method_operand(op, n)?
+                    } else {
+                        method_operand(Op::Multiply, 2)?
+                    }))
+                },
+                &|_| None,
+            )
+            .unwrap()
+    };
+    let mut w = load(5, Op::Subtract, 1);
+    let native = native::Native::compile(&plan, &w).unwrap();
+    assert_eq!(native.invoke(&mut w, 3, &[]), 1);
+    assert!(matches!(w.value(0), Some(Value::Int(8))));
+    let mut w = load(3, Op::Multiply, 4);
+    assert_eq!(native.invoke(&mut w, 3, &[]), 1);
+    assert!(matches!(w.value(0), Some(Value::Int(24))));
+    let mut w = load(i64::MAX - 1, Op::Add, 1);
+    assert_eq!(native.invoke(&mut w, 3, &[]), (2 << 32) | 4);
+    assert!(matches!(w.value(0), Some(Value::Int(i64::MAX))));
+    let mut w = load(7, Op::Add, 1);
+    assert_eq!(native.invoke(&mut w, 1, &[]), (1 << 32) | 1);
+    assert!(matches!(w.value(0), Some(Value::Int(7))));
+    assert!(
+        plan.layout
+            .load(&[Some(Value::Int(1))], &[], &|_| None)
+            .is_none()
+    );
+    let mut invalid = code.to_vec();
+    invalid[7] = I::Jump { target: Target(2) };
+    assert!(Plan::new(&invalid.into(), 1).is_none());
+}
+
+#[test]
+fn method_handoff_guards_arguments_and_preserves_cold_entry_schedule() {
+    for init in [
+        static_init(),
+        I::InitMethodCall {
+            receiver: Reg(1),
+            method: phera_bytecode::NameId(0),
+        },
+    ] {
+        let code = vec![
+            init,
+            I::SendLocal { local: Reg(0) },
+            I::Call {
+                dst: Reg(2),
+                result: CallResult::Used,
+            },
+            I::Return { src: Reg(2) },
+        ]
+        .into();
+        let plan = Plan::new(&code, 0).unwrap();
+        assert_eq!(plan.layout.effect, Some(0));
+        assert!(plan.worth_compiling(true));
+        assert!(!plan.worth_compiling(false));
+        let mut w = plan
+            .layout
+            .load(&[None, None, None], &[], &|_| None)
+            .unwrap();
+        let native = native::Native::compile(&plan, &w).unwrap();
+        assert_eq!(native.invoke(&mut w, 5, &[]), 5 << 32);
+        w.set(0, Some(&Value::Int(2)));
+        if matches!(init, I::InitMethodCall { .. }) {
+            assert_eq!(native.invoke(&mut w, 5, &[]), 5 << 32);
+            w.tags[1] = OBJECT;
+        }
+        assert_eq!(native.invoke(&mut w, 5, &[]), (5 << 32) | EFFECT as u64);
+        assert_eq!(native.invoke(&mut w, 1, &[]), 1 << 32);
+    }
 }
