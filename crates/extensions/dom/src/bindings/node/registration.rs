@@ -29,7 +29,9 @@ pub(in crate::bindings) fn register_modern(registry: &mut Registry) {
             &[
                 M::public("__construct", &[], modern::construct)
                     .with_visibility(Visibility::Private),
-                M::public("hasChildNodes", &[], has_children).returning("bool"),
+                M::public("hasChildNodes", &[], has_children)
+                    .with_reading_direct(direct_has_children)
+                    .returning("bool"),
                 M::public("getLineNo", &[], line).returning("int"),
                 M::public("getNodePath", &[], node_path).returning("?string"),
                 M::public(
@@ -134,6 +136,8 @@ pub(in crate::bindings) fn register(registry: &mut Registry) {
             clone: Some(NativeClone::CopyWithHandle(clone_object)),
             fork: Some(crate::bindings::fork_node),
             property_access: Some(&properties::ACCESS),
+            read_native_property: Some(properties::read_direct),
+            make_native_property: Some(properties::make),
             properties: Some(properties::view::view),
             ..ClassHooks::EMPTY
         }),
@@ -173,8 +177,12 @@ pub(in crate::bindings) fn register(registry: &mut Registry) {
                         const { &[P::new("node", NODE), P::new("child", NODE)] },
                         mutation::replace_child,
                     ),
-                    M::public("hasChildNodes", &[], has_children).tentative_return("bool"),
-                    M::public("hasAttributes", &[], has_attributes).tentative_return("bool"),
+                    M::public("hasChildNodes", &[], has_children)
+                        .with_reading_direct(direct_has_children)
+                        .tentative_return("bool"),
+                    M::public("hasAttributes", &[], has_attributes)
+                        .with_reading_direct(direct_has_attributes)
+                        .tentative_return("bool"),
                     M::public("getLineNo", &[], line).tentative_return("int"),
                     M::public("getNodePath", &[], node_path).tentative_return("?string"),
                     M::public(

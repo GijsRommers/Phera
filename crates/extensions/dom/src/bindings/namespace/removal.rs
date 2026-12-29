@@ -80,9 +80,8 @@ fn local_declaration(arena: &Arena, root: NodeId, prefix: &str) -> Option<NodeId
 }
 
 fn clear_name(arena: &mut Arena, id: NodeId, prefix: &str, uri: &str) {
-    let name = &mut arena[id].name;
+    let name = &arena[id].name;
     if name.namespace.as_deref() == Some(uri) && name.prefix.as_deref().unwrap_or("") == prefix {
-        name.prefix = None;
-        name.namespace = None;
+        arena.clear_namespace(id);
     }
 }

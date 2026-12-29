@@ -17,11 +17,12 @@ impl Arena {
         let Some(parent) = self[child].parent.take() else {
             return;
         };
-        self.mark_changed();
         if self[child].kind == Kind::Attribute {
+            self.mark_changed();
             self[parent].attributes.retain(|&id| id != child);
             return;
         }
+        self.mark_children_changed(parent);
 
         let previous = self[child].previous.take();
         let next = self[child].next.take();
@@ -99,7 +100,7 @@ impl Arena {
     }
 
     pub(super) fn link(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
-        self.mark_changed();
+        self.mark_children_changed(parent);
         let previous = match before {
             Some(before) => self[before].previous,
             None => self[parent].last,

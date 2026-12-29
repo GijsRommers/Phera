@@ -12,12 +12,11 @@ mod registration;
 
 pub(super) use registration::register;
 
-use phera_extension_api::value::WeakValue;
 use std::rc::Rc;
 
 use phera_extension_api::{
-    ArrayKey, Context, NativeError, NativePropertyMutation, NativePropertyRead, NativeResult,
-    Object, PhpArray, PropertyPurpose, Value, args,
+    ArrayKey, Context, MethodEnv, NativeError, NativePropertyMutation, NativePropertyRead,
+    NativeResult, Object, PhpArray, PropertyPurpose, Value, args,
 };
 
 use crate::tree::{Arena, Kind, NodeId};
@@ -56,39 +55,42 @@ impl Collection {
     }
 
     fn ids(&self, arena: &Arena) -> Vec<NodeId> {
+        self.select(arena, Members)
+    }
+
+    /// Hands the selected nodes to `reader`, in order, without a list of them.
+    fn select<R: Reader>(&self, arena: &Arena, reader: R) -> R::Output {
         let id = self.root.id;
         match &self.selection {
-            Selection::Snapshot(nodes) => nodes.to_vec(),
-            Selection::Located(nodes) => (0..nodes.len()).map(NodeId::from_index).collect(),
-            Selection::Children if arena[id].kind == Kind::EntityReference => {
+            Selection::Snapshot(nodes) => reader.read(nodes.iter().copied()),
+            Selection::Located(nodes) => reader.read((0..nodes.len()).map(NodeId::from_index)),
+            Selection::Children if arena[id].kind == Kind::EntityReference => reader.read(
                 std::iter::successors(arena.reference_declaration(id), |&id| {
                     arena[id]
                         .next_sibling()
                         .filter(|&id| arena[id].kind == Kind::Entity)
-                })
-                .collect()
+                }),
+            ),
+            Selection::Children => reader.read(
+                arena
+                    .children(id)
+                    .filter(|&id| arena[id].kind != Kind::Notation),
+            ),
+            Selection::Elements => reader.read(
+                arena
+                    .children(id)
+                    .filter(|&id| arena[id].kind == Kind::Element),
+            ),
+            Selection::Declarations(kind) => {
+                reader.read(arena.children(id).filter(|&id| arena[id].kind == *kind))
             }
-            Selection::Children => arena
-                .children(id)
-                .filter(|&id| arena[id].kind != Kind::Notation)
-                .collect(),
-            Selection::Elements => arena
-                .children(id)
-                .filter(|&id| arena[id].kind == Kind::Element)
-                .collect(),
-            Selection::Declarations(kind) => arena
-                .children(id)
-                .filter(|&id| arena[id].kind == *kind)
-                .collect(),
-            Selection::Attributes => arena[id]
-                .attributes()
-                .iter()
-                .copied()
-                .filter(|&id| self.modern || arena[id].name.namespace.as_deref() != Some(XMLNS))
-                .collect(),
-            Selection::Tags { namespace, name } => arena
-                .content_descendants(id)
-                .filter(|&id| {
+            Selection::Attributes => {
+                reader.read(arena[id].attributes().iter().copied().filter(|&id| {
+                    self.modern || arena[id].name.namespace.as_deref() != Some(XMLNS)
+                }))
+            }
+            Selection::Tags { namespace, name } => {
+                reader.read(arena.content_descendants(id).filter(|&id| {
                     let node = &arena[id];
                     node.kind == Kind::Element
                         && match namespace {
@@ -99,32 +101,96 @@ impl Collection {
                                         || node.name.namespace == *namespace)
                             }
                         }
-                })
-                .collect(),
+                }))
+            }
         }
     }
 
     fn wrap_node(&self, context: &mut dyn Context, id: Option<NodeId>) -> NativeResult {
-        let root = self.root();
-        if let Selection::Located(nodes) = &self.selection {
-            return match id.and_then(|id| nodes.get(id.index())) {
-                Some(node) => super::namespace::wrap(context, node.clone()),
-                None => Ok(Value::Null),
-            };
-        }
-        match id {
-            Some(id)
-                if matches!(self.selection, Selection::Snapshot(_))
-                    && !root.shared.borrow().document.settings.modern =>
-            {
-                super::namespace::wrap(context, root.at(id))
-            }
-            id => root.wrap_optional(context, id),
+        match self.member(id) {
+            Some(node) => node.wrap(context),
+            None => Ok(Value::Null),
         }
     }
 
-    fn snapshot(&self) -> Vec<NodeId> {
-        self.ids(&self.root().shared.borrow().document.arena)
+    fn member(&self, id: Option<NodeId>) -> Option<Member> {
+        if let Selection::Located(nodes) = &self.selection {
+            return Some(Member {
+                node: nodes.get(id?.index())?.clone(),
+                or_declaration: true,
+            });
+        }
+        let node = self.root().at(id?);
+        let or_declaration = matches!(self.selection, Selection::Snapshot(_))
+            && !node.shared.borrow().document.settings.modern;
+        Some(Member {
+            node,
+            or_declaration,
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.select(&self.root().shared.borrow().document.arena, Length)
+    }
+
+    fn at(&self, index: i64) -> Option<Member> {
+        let index = usize::try_from(index).ok()?;
+        self.member(self.select(&self.root().shared.borrow().document.arena, Nth(index)))
+    }
+}
+
+/// What to do with the nodes of a selection, each kind of which is an
+/// iterator of another type.
+trait Reader {
+    type Output;
+    fn read(self, nodes: impl Iterator<Item = NodeId>) -> Self::Output;
+}
+
+struct Members;
+impl Reader for Members {
+    type Output = Vec<NodeId>;
+    fn read(self, nodes: impl Iterator<Item = NodeId>) -> Vec<NodeId> {
+        nodes.collect()
+    }
+}
+
+struct Length;
+impl Reader for Length {
+    type Output = usize;
+    fn read(self, nodes: impl Iterator<Item = NodeId>) -> usize {
+        nodes.count()
+    }
+}
+
+struct Nth(usize);
+impl Reader for Nth {
+    type Output = Option<NodeId>;
+    fn read(self, mut nodes: impl Iterator<Item = NodeId>) -> Option<NodeId> {
+        nodes.nth(self.0)
+    }
+}
+
+/// A node of a collection, which may be a namespace declaration that legacy
+/// DOM shows as a `DOMNameSpaceNode`.
+struct Member {
+    node: Location,
+    or_declaration: bool,
+}
+
+impl Member {
+    fn wrap(self, context: &mut dyn Context) -> NativeResult {
+        if self.or_declaration {
+            super::namespace::wrap(context, self.node)
+        } else {
+            self.node.wrap(context)
+        }
+    }
+
+    fn quiet_wrap(self, env: &mut dyn MethodEnv) -> Option<Value> {
+        if self.or_declaration && super::namespace::is_declaration(&self.node) {
+            return None;
+        }
+        self.node.quiet_wrap(env)
     }
 }
 
@@ -181,54 +247,64 @@ fn wrap(
     selection: Selection,
     class: &str,
 ) -> NativeResult {
-    let modern = root.shared.borrow().document.settings.modern;
-    let class = if modern {
-        match &selection {
+    let class = selection.class(&root, class);
+    let value = context.create_object(class, PhpArray::new())?;
+    if let Value::Object(object) = &value {
+        fill(object, root, selection);
+    }
+    Ok(value)
+}
+
+impl Selection {
+    /// The class of the collection; `legacy` in a legacy document.
+    fn class<'a>(&self, root: &Location, legacy: &'a str) -> &'a str {
+        if !root.shared.borrow().document.settings.modern {
+            return legacy;
+        }
+        match self {
             Selection::Attributes => "Dom\\NamedNodeMap",
             Selection::Declarations(_) => "Dom\\DtdNamedNodeMap",
             Selection::Tags { .. } | Selection::Elements => "Dom\\HTMLCollection",
             _ => "Dom\\NodeList",
         }
-    } else {
-        class
-    };
-    let value = context.create_object(class, PhpArray::new())?;
-    if let Value::Object(object) = &value {
-        let document_handle = if root.id == Arena::DOCUMENT
-            && !matches!(selection, Selection::Snapshot(_) | Selection::Located(_))
-        {
-            root.shared
-                .borrow()
-                .wrappers
-                .get(&root.id)
-                .and_then(WeakValue::upgrade)
-                .and_then(|object| native(&object))
-        } else {
-            None
-        };
-        let pins = {
-            let mut state = root.shared.borrow_mut();
-            let mut pins = vec![state.pin(root.id)];
-            if let Selection::Snapshot(nodes) = &selection {
-                let arena = &state.document.arena;
-                let owners: std::collections::HashSet<_> = nodes
-                    .iter()
-                    .filter(|&&id| arena[id].kind == Kind::Namespace)
-                    .filter_map(|&id| arena[id].parent())
-                    .collect();
-                pins.extend(owners.into_iter().map(|id| state.pin(id)));
-            }
-            pins
-        };
-        *object.native.borrow_mut() = Some(Box::new(Collection {
-            root,
-            document_handle,
-            selection,
-            modern,
-            _pins: pins,
-        }));
     }
-    Ok(value)
+}
+
+/// Makes a new object the collection of `selection`.
+fn fill(object: &Object, root: Location, selection: Selection) {
+    let modern = root.shared.borrow().document.settings.modern;
+    let document_handle = if root.id == Arena::DOCUMENT
+        && !matches!(selection, Selection::Snapshot(_) | Selection::Located(_))
+    {
+        root.shared
+            .borrow()
+            .wrappers
+            .get(root.id)
+            .and_then(|object| native(&object))
+    } else {
+        None
+    };
+    let pins = {
+        let mut state = root.shared.borrow_mut();
+        let mut pins = vec![state.pin(root.id)];
+        if let Selection::Snapshot(nodes) = &selection {
+            let arena = &state.document.arena;
+            let owners: std::collections::HashSet<_> = nodes
+                .iter()
+                .filter(|&&id| arena[id].kind == Kind::Namespace)
+                .filter_map(|&id| arena[id].parent())
+                .collect();
+            pins.extend(owners.into_iter().map(|id| state.pin(id)));
+        }
+        pins
+    };
+    *object.native.borrow_mut() = Some(Box::new(Collection {
+        root,
+        document_handle,
+        selection,
+        modern,
+        _pins: pins,
+    }));
 }
 
 pub(super) fn tags(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
@@ -249,6 +325,50 @@ pub(super) fn tags(context: &mut dyn Context, this: This<'_>, arguments: &[Value
         },
         "DOMNodeList",
     )
+}
+
+/// `getElementsByTagName` with a plain name.
+pub(super) fn quiet_tags(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let name = args::string(arguments, 0)?;
+    let name = std::str::from_utf8(name.as_bytes())
+        .ok()
+        .filter(|name| !name.contains('\0'))?;
+    let root = location(this?).ok()?;
+    let selection = Selection::Tags {
+        namespace: None,
+        name: name.to_owned(),
+    };
+    quiet_wrap(env, root, selection, "DOMNodeList")
+}
+
+pub(super) fn quiet_children(env: &mut dyn MethodEnv, root: Location) -> Option<Value> {
+    quiet_wrap(env, root, Selection::Children, "DOMNodeList")
+}
+
+pub(super) fn quiet_elements(env: &mut dyn MethodEnv, root: Location) -> Option<Value> {
+    quiet_wrap(env, root, Selection::Elements, "Dom\\HTMLCollection")
+}
+
+pub(super) fn quiet_attributes(env: &mut dyn MethodEnv, root: Location) -> Option<Value> {
+    quiet_wrap(env, root, Selection::Attributes, "DOMNamedNodeMap")
+}
+
+/// [`wrap`] at a call site; `None`, with nothing changed, when the class
+/// needs more than an allocation.
+fn quiet_wrap(
+    env: &mut dyn MethodEnv,
+    root: Location,
+    selection: Selection,
+    class: &str,
+) -> Option<Value> {
+    let object = env.allocate(selection.class(&root, class))?;
+    fill(&object, root, selection);
+    Some(Value::Object(object))
 }
 
 pub(super) fn tags_ns(
@@ -294,7 +414,7 @@ fn path_parameter(
 }
 
 fn collection(object: &Object) -> Result<Collection, NativeError> {
-    native(object).ok_or_else(|| NativeError::error("DOM collection is uninitialized"))
+    native(object).ok_or_else(uninitialized)
 }
 
 fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
@@ -302,7 +422,28 @@ fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult
 }
 
 fn count_hook(_: &mut dyn Context, object: &Object) -> Result<i64, NativeError> {
-    Ok(collection(object)?.snapshot().len() as i64)
+    length(object).ok_or_else(uninitialized)
+}
+
+fn length(object: &Object) -> Option<i64> {
+    borrowed(object, |collection| collection.len() as i64)
+}
+
+fn direct_count(object: &Object, _: &[Option<Value>]) -> Option<Value> {
+    length(object).map(Value::Int)
+}
+
+fn read_direct(object: &Object, name: &str) -> Option<Value> {
+    (name == "length").then(|| length(object).map(Value::Int))?
+}
+
+fn borrowed<R>(object: &Object, read: impl FnOnce(&Collection) -> R) -> Option<R> {
+    let native = object.native.borrow();
+    Some(read(native.as_ref()?.downcast_ref::<Collection>()?))
+}
+
+fn uninitialized() -> NativeError {
+    NativeError::error("DOM collection is uninitialized")
 }
 
 fn item(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
@@ -318,13 +459,29 @@ fn item(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> Nativ
 }
 
 fn item_at(context: &mut dyn Context, object: &Object, index: i64) -> NativeResult {
-    let Some(collection): Option<Collection> = native(object) else {
-        return Ok(Value::Null);
+    match borrowed(object, |collection| collection.at(index)).flatten() {
+        Some(node) => node.wrap(context),
+        None => Ok(Value::Null),
+    }
+}
+
+/// `$list->item(0)` whose node needs no more than an allocation.
+fn quiet_item(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    arguments: &[Option<Value>],
+) -> Option<Value> {
+    let Some(Some(Value::Int(index))) = arguments.first() else {
+        return None;
     };
-    let id = usize::try_from(index)
-        .ok()
-        .and_then(|index| collection.snapshot().get(index).copied());
-    collection.wrap_node(context, id)
+    if !dimensions::valid_index(*index) {
+        return None;
+    }
+    match borrowed(this?, |collection| collection.at(*index))? {
+        Some(node) => node.quiet_wrap(env),
+        None => Some(Value::Null),
+    }
 }
 
 fn named(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
@@ -348,7 +505,7 @@ fn named_item(context: &mut dyn Context, object: &Object, name: &str) -> NativeR
                         .is_some_and(|attribute| arena[attribute].value == name)
                 })
             } else if collection.modern {
-                arena[id].name.qualified() == name
+                arena[id].name.is_qualified(name)
             } else {
                 arena[id].name.local == name
             }

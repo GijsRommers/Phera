@@ -37,6 +37,13 @@ impl Detached {
     }
 }
 
+impl Detached {
+    /// Whether removed nodes wait for [`DomState::release_detached`].
+    pub(super) fn is_pending(&self) -> bool {
+        !self.roots.is_empty()
+    }
+}
+
 impl DomState {
     pub(super) fn remove(&mut self, root: NodeId) {
         if self.document.arena[root].parent().is_none() {
@@ -65,14 +72,11 @@ impl DomState {
             return;
         }
         let arena = &mut self.document.arena;
-        let wrappers = &mut self.wrappers;
+        let wrappers = &self.wrappers;
         let pins = &mut self.detached.pins;
         let roots = &mut self.detached.roots;
         let retained = |id: NodeId| {
-            wrappers
-                .get(&id)
-                .is_some_and(|item| item.strong_count() != 0)
-                || pins.get(&id).is_some_and(|item| item.strong_count() != 0)
+            wrappers.is_live(id) || pins.get(&id).is_some_and(|item| item.strong_count() != 0)
         };
         let mut pending = Vec::new();
         roots.retain(|&root| {

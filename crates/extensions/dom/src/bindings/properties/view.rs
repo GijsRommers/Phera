@@ -4,12 +4,12 @@
 //! var_dump($document->documentElement); // object-valued entries are omitted
 //! ```
 
-use crate::tree::Kind;
+use crate::tree::{Kind, NodeId};
 use phera_extension_api::{
     ArrayKey, Context, NativeError, Object, PhpArray, PropertyPurpose, Value,
 };
 
-use super::{location, value};
+use super::{Location, location, value};
 
 const NODE: &[&str] = &[
     "nodeName",
@@ -142,7 +142,7 @@ pub(in crate::bindings) fn view(
                 Value::from("(object value omitted)")
             }
             "attributes" if kind == Kind::Element => Value::from("(object value omitted)"),
-            _ => match super::related(&location, name) {
+            _ => match related(&location, name) {
                 Some(Some(_)) => Value::from("(object value omitted)"),
                 Some(None) => Value::Null,
                 None => value(context, &location, name)?,
@@ -151,4 +151,8 @@ pub(in crate::bindings) fn view(
         table.insert(ArrayKey::str(name), value);
     }
     Ok(table)
+}
+
+fn related(location: &Location, name: &str) -> Option<Option<NodeId>> {
+    super::related(&location.shared.borrow(), location.id, name)
 }

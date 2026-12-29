@@ -67,19 +67,17 @@ pub(super) fn location(object: &Object) -> Option<Location> {
     Some(declaration.node)
 }
 
+/// Whether [`wrap`] shows the node as a `DOMNameSpaceNode`.
+pub(super) fn is_declaration(node: &Location) -> bool {
+    let entry = &node.shared.borrow().document.arena[node.id];
+    entry.kind == Kind::Namespace
+        || (entry.kind == Kind::Attribute && entry.name.namespace.as_deref() == Some(XMLNS))
+}
+
 pub(super) fn wrap(context: &mut dyn Context, node: Location) -> NativeResult {
-    let parent = {
-        let state = node.shared.borrow();
-        let arena = &state.document.arena;
-        let entry = &arena[node.id];
-        if entry.kind == Kind::Namespace
-            || (entry.kind == Kind::Attribute && entry.name.namespace.as_deref() == Some(XMLNS))
-        {
-            entry.parent()
-        } else {
-            None
-        }
-    };
+    let parent = is_declaration(&node)
+        .then(|| node.shared.borrow().document.arena[node.id].parent())
+        .flatten();
     let Some(parent) = parent else {
         return node.wrap(context);
     };

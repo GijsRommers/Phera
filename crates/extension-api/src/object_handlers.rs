@@ -167,6 +167,8 @@ pub type NativeCompare = fn(
     &Object,
     &mut dyn crate::Diagnostics,
 ) -> Result<NativeComparison, crate::value::OpError>;
+/// See [`ClassHooks::make_native_property`].
+pub type MakeNativeProperty = fn(&mut dyn crate::MethodEnv, &Object, &str) -> Option<Value>;
 pub type PropertyProjection =
     fn(&mut dyn Context, &Object, PropertyPurpose) -> Result<PhpArray, NativeError>;
 pub type NativeCount = fn(&mut dyn Context, &Object) -> Result<i64, NativeError>;
@@ -247,6 +249,10 @@ pub struct ClassHooks {
     /// Reads one of `native_property_names` as `property_access` does, when
     /// that takes nothing but the object; `None` for the general read.
     pub read_native_property: Option<fn(&Object, &str) -> Option<Value>>,
+    /// Reads a property that `read_native_property` declined and whose value
+    /// may be a new object, as `$node->firstChild` is when nothing holds
+    /// that child. `None`, before any effect, for the general read.
+    pub make_native_property: Option<MakeNativeProperty>,
     /// The native class's declared instance properties have no backing slots.
     pub virtual_properties: bool,
     /// Edges in native state. An absent hook leaves the payload opaque.
@@ -286,6 +292,7 @@ impl ClassHooks {
         property_access: None,
         native_property_names: None,
         read_native_property: None,
+        make_native_property: None,
         virtual_properties: false,
         trace_native: None,
         iterator: None,

@@ -19,6 +19,9 @@ pub(super) fn default_value<'a>(
     let doctype = arena
         .children(Arena::DOCUMENT)
         .find_map(|id| arena[id].doctype.as_deref())?;
+    if doctype.attribute_defaults.is_empty() {
+        return None;
+    }
     let attributes = doctype
         .attribute_defaults
         .get(&arena[id].name.qualified())?;
