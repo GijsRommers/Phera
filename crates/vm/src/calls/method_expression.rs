@@ -6,6 +6,7 @@ mod property_argument;
 mod returned_list;
 
 use super::execution_loop::Machine;
+use super::fast_class_constants::ConstantReader;
 use super::method_steps::MethodStep;
 use crate::classes::Class;
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape};
@@ -345,6 +346,61 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// The answer of a method that reads its receiver, one argument or an
+    /// evaluated constant, and has no other effect. Both interpreter tiers ask
+    /// it. `None` for the other expressions, and when the call needs a frame.
+    #[inline]
+    pub(crate) fn read<'v>(
+        self,
+        code: &CodeTable,
+        constants: ConstantReader<'_>,
+        function: FunctionIndex,
+        object: &Object,
+        argument: impl FnOnce() -> Option<&'v Value>,
+    ) -> Option<Value> {
+        let facts = code.facts(function);
+        let value = match self {
+            Self::List(sources) => {
+                return returned_list::read(object, &code.cache(function).constants, sources);
+            }
+            Self::EmptyIteration(slot) => {
+                return object.with_properties(|properties| {
+                    let Value::Array(array) =
+                        properties.slot_entry_fast(usize::from(slot))?.as_ref()?
+                    else {
+                        return None;
+                    };
+                    array.is_empty().then_some(Value::Null)
+                })?;
+            }
+            Self::Constant(key) => {
+                let called = constants.classes.borrow_for_object(object)?;
+                constants.read(facts.class(), called, key)?
+            }
+            Self::Unary { op, input } => unary_value(op, input, argument()?)?,
+            _ => return None,
+        };
+        facts
+            .return_mask
+            .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
+            .then_some(value)
+    }
+}
+
+/// What a builtin of one parameter answers for a value `input` takes as it is.
+#[inline]
+fn unary_value(
+    op: phera_bytecode::BuiltinUnary,
+    input: TypeMask,
+    argument: &Value,
+) -> Option<Value> {
+    if argument.is_reference() || !input.intersects(crate::types::own_type(argument)) {
+        return None;
+    }
+    crate::builtin_calls::builtin_value(op, argument)
+}
+
 impl Machine<'_> {
     #[inline(never)]
     pub(super) fn method_expression(
@@ -370,43 +426,22 @@ impl Machine<'_> {
             }
             _ => {}
         }
-        let facts = self.code.facts(function);
-        let unary = |op, input: TypeMask| {
-            let arg = arguments.get(site.argument_range())?.first()?.register();
-            let value = self.registers.stored_at(base + arg.index())?.as_ref()?;
-            if value.is_reference() || !input.intersects(crate::types::own_type(value)) {
-                return None;
-            }
-            crate::builtin_calls::builtin_value(op, value)
+        let argument = || {
+            let register = arguments.get(site.argument_range())?.first()?.register();
+            self.registers.stored_at(base + register.index())?.as_ref()
         };
         match expression {
-            Expr::List(sources) => {
-                returned_list::read(object, &self.code.cache(function).constants, sources)
-            }
-            Expr::Constant(key) => {
-                let called = self.classes.borrow_for_object(object)?;
-                let value = self.read_linked_constant(facts.class(), called, key)?;
-                facts
-                    .return_mask
-                    .is_none_or(|mask| super::fast_calls::return_fits(mask, &value))
-                    .then_some(value)
-            }
-            Expr::EmptyIteration(slot) => object.with_properties(|props| {
-                let Value::Array(a) = props.slot_entry_fast(usize::from(slot))?.as_ref()? else {
-                    return None;
+            Expr::List(_) | Expr::Constant(_) | Expr::EmptyIteration(_) | Expr::Unary { .. } => {
+                let constants = ConstantReader {
+                    classes: self.classes,
+                    states: self.class_states,
+                    cases: self.enum_cases,
                 };
-                a.is_empty().then_some(Value::Null)
-            })?,
+                expression.read(self.code, constants, function, object, argument)
+            }
             Expr::Step(_) | Expr::IntegerStep(_) | Expr::PropertyStep(_) => None,
             Expr::Integers(plan) => {
                 self.integer_expression(function, plan, base, arguments.get(site.argument_range())?)
-            }
-            Expr::Unary { op, input } => {
-                let value = unary(op, input)?;
-                facts
-                    .return_mask
-                    .is_none_or(|m| super::fast_calls::return_fits(m, &value))
-                    .then_some(value)
             }
             Expr::Forward { target, plan } => {
                 let value = match plan {
@@ -443,7 +478,7 @@ impl Machine<'_> {
                         // Both calls must accept this exact value without conversion.
                         let outer = input_mask(self.code, function)?;
                         let inner = input_mask(self.code, target)?;
-                        unary(*op, TypeMask(outer.0 & inner.0))?
+                        unary_value(*op, TypeMask(outer.0 & inner.0), argument()?)?
                     }
                 };
                 if !matches!(plan, ForwardedMethod::Integers(_)) {
