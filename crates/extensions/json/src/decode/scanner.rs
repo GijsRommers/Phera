@@ -57,6 +57,12 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Look ahead only to decide whether to prepare a shared row layout.
+    pub fn another_object(&self) -> bool {
+        let mut next = Self { ..*self };
+        next.consume(b',') && next.consume(b'{')
+    }
+
     pub fn consume(&mut self, expected: u8) -> bool {
         self.whitespace();
         if self.peek() != Some(expected) {

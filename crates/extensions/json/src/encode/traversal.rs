@@ -28,6 +28,32 @@ impl Owner {
     }
 }
 
+pub(super) enum Key<'a> {
+    Number(i64),
+    Name(&'a [u8]),
+}
+
+/// Borrow map keys for the duration of a single entry. Packed arrays
+/// synthesize integer keys, including offsets and holes under FORCE_OBJECT.
+#[inline]
+pub(super) fn next_entry<'a>(
+    entries: &'a PhpArray,
+    next: &mut usize,
+) -> Option<(Key<'a>, &'a Value)> {
+    let (position, value) = entries.live_value(*next)?;
+    *next = position + 1;
+    let key = if let Some((start, _)) = entries.list_slots() {
+        Key::Number(start + position as i64)
+    } else {
+        match entries.map_slot(position)?.0 {
+            ArrayKey::Int(number) => Key::Number(*number),
+            ArrayKey::Interned(name) => Key::Name(name.as_bytes()),
+            ArrayKey::String(name) => Key::Name(name.as_bytes()),
+        }
+    };
+    Some((key, value))
+}
+
 pub(super) struct Container {
     owner: Owner,
     next: usize,
@@ -51,12 +77,11 @@ impl Container {
         self.owner.identity()
     }
 
-    pub(super) fn next_entry(&mut self) -> Option<(bool, ArrayKey, &Value)> {
+    pub(super) fn next_entry(&mut self) -> Option<(bool, Key<'_>, &Value)> {
         let entries = self.owner.entries();
-        while let Some((position, key, value)) = entries.live_entry(self.next) {
-            self.next = position + 1;
+        while let Some((key, value)) = next_entry(entries, &mut self.next) {
             if matches!(self.owner, Owner::Object(..))
-                && let Some(name) = key.as_str_bytes()
+                && let Key::Name(name) = key
                 && split_property_key(name).1 != PropertyScope::Public
             {
                 continue;
