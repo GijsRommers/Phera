@@ -1,8 +1,6 @@
 //! `array_filter` and `array_reduce`.
 
-use phera_extension_api::value::Shared;
-
-use phera_extension_api::value::{cast_to_bool, to_bool};
+use phera_extension_api::value::{DistinctEntries, Shared, cast_to_bool, to_bool};
 use phera_extension_api::{
     Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray, Registry, Value,
     args,
@@ -42,23 +40,44 @@ fn filter_plain(array: &Shared<PhpArray>) -> Option<Value> {
 
     // A fresh result starts at its first entry and appends after its
     // last integer key. Do not inherit a moved pointer or an unset tail.
-    if array.pointer_position() == 0
+    if let Some((0, slots)) = array.dense_slots() {
+        let mut rest = slots.iter();
+        let mut prefix = slots.len();
+        while let Some(slot) = rest.next() {
+            if !plain_truth(slot.as_ref()?)? {
+                prefix = slots.len() - rest.len() - 1;
+                break;
+            }
+        }
+        if prefix == slots.len()
+            && array.pointer_position() == 0
+            && array.next_free_index() == Some(prefix as i64)
+        {
+            return Some(Value::Array(array.clone()));
+        }
+        // If only a suffix was removed, the result is still packed.
+        // Never skip an element whose truth test may need diagnostics.
+        if rest.all(|slot| slot.as_ref().and_then(plain_truth) == Some(false)) {
+            return array.copy_dense_range(0..prefix, 0).map(Value::from);
+        }
+    } else if array.pointer_position() == 0
         && array.end_position() == array.len()
-        && (array.next_free_index().is_none()
-            || (matches!(array.dense_slots(), Some((0, _)))
-                && array.next_free_index() == Some(array.len() as i64)))
+        && array.next_free_index().is_none()
         && array.values().all(|value| plain_truth(value) == Some(true))
     {
         return Some(Value::Array(array.clone()));
     }
 
-    let mut result = array.with_capacity_like(array.len().min(8));
+    // Filtering preserves unique keys. Build the index once, after we
+    // know how many entries survived and whether they still form a list.
+    let mut result =
+        DistinctEntries::with_capacity(array.len().min(DistinctEntries::SMALL_MAP_CAPACITY));
     for (key, value) in array.iter() {
         if plain_truth(value)? {
-            result.insert(key, value.clone());
+            result.push(key, value.clone());
         }
     }
-    Some(Value::from(result))
+    Some(Value::from(result.into_array()))
 }
 
 fn plain_truth(value: &Value) -> Option<bool> {
