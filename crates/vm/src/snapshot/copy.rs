@@ -75,13 +75,12 @@ impl Vm {
                 .unwrap_or_default(),
         };
         let tracked_slots = self.classes.objects.len();
-        let (graph, recycled_code, recycled_local_classes) = match recycled {
-            Some(tables) => {
-                let graph = tables.graph.and_then(Rc::into_inner);
-                let graph = graph.and_then(std::cell::Cell::into_inner);
-                (graph, Some(tables.code), Some(tables.local_classes))
-            }
-            None => (None, None, None),
+        let graph = code_recycle
+            .as_ref()
+            .and_then(|recycle| recycle.graph.as_ref()?.take());
+        let (recycled_code, recycled_local_classes) = match recycled {
+            Some(tables) => (Some(tables.code), Some(tables.local_classes)),
+            None => (None, None),
         };
         let ids = self.classes.ids();
         let mut fork = Fork::reusing(ids, &natives, tracked_slots, layout, graph);
