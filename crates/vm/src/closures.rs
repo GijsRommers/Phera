@@ -355,6 +355,18 @@ pub(crate) fn lexical_state(
     let context = lexical_context(&frame, binding);
     let captures = match capture_count {
         0 => ClosureCaptures::new(),
+        // Move a lone capture directly into the inline buffer without
+        // initializing the unused slots or reversing the capture list.
+        1 => {
+            let mut captures = ClosureCaptures::new();
+            captures.push(
+                pending
+                    .pop()
+                    .ok_or_else(|| internal_error!("capture count"))?
+                    .value,
+            );
+            captures
+        }
         count => take_captures(pending, count).ok_or_else(|| internal_error!("capture count"))?,
     };
     Ok(Box::new(ClosureState {
