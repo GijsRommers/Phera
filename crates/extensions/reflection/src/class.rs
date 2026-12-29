@@ -14,7 +14,7 @@ use phera_extension_api::{
 };
 
 use crate::{
-    UNCLONEABLE, allocate_reflector, bind_value, engine, exception, inspect, load, receiver, values,
+    UNCLONEABLE, allocate_reflector, bind_value, engine, exception, inspect, load, receiver,
 };
 
 pub(crate) const NAME_PROPERTY: PropertyEntry =
@@ -168,41 +168,31 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             data(o, |r| Value::Int(r.modifiers))
         })
         .with_direct(|o, a| direct(o, a, |r| Value::Int(r.modifiers))),
-        MethodEntry::public("getFileName", &[], |_, o, _| {
-            data(o, |r| {
-                r.source
-                    .as_ref()
-                    .map_or(Value::Bool(false), |s| Value::from(s.file.as_str()))
-            })
+        shared_getter!("getFileName", |r| {
+            r.source
+                .as_ref()
+                .map_or(Value::Bool(false), |s| Value::from(s.file.as_str()))
         }),
-        MethodEntry::public("getStartLine", &[], |_, o, _| {
-            data(o, |r| {
-                r.source
-                    .as_ref()
-                    .map_or(Value::Bool(false), |s| Value::Int(s.start_line.into()))
-            })
+        shared_getter!("getStartLine", |r| {
+            r.source
+                .as_ref()
+                .map_or(Value::Bool(false), |s| Value::Int(s.start_line.into()))
         }),
-        MethodEntry::public("getEndLine", &[], |_, o, _| {
-            data(o, |r| {
-                r.source
-                    .as_ref()
-                    .map_or(Value::Bool(false), |s| Value::Int(s.end_line.into()))
-            })
+        shared_getter!("getEndLine", |r| {
+            r.source
+                .as_ref()
+                .map_or(Value::Bool(false), |s| Value::Int(s.end_line.into()))
         }),
-        MethodEntry::public("getDocComment", &[], |_, o, _| {
-            data(o, |r| {
-                r.source
-                    .as_ref()
-                    .and_then(|s| s.doc_comment.as_ref())
-                    .map_or(Value::Bool(false), |doc| Value::from(doc.clone()))
-            })
+        shared_getter!("getDocComment", |r| {
+            r.source
+                .as_ref()
+                .and_then(|s| s.doc_comment.as_ref())
+                .map_or(Value::Bool(false), |doc| Value::from(doc.clone()))
         }),
-        MethodEntry::public("getExtensionName", &[], |_, o, _| {
-            data(o, |r| {
-                r.extension
-                    .as_ref()
-                    .map_or(Value::Bool(false), |name| Value::from(name.as_str()))
-            })
+        shared_getter!("getExtensionName", |r| {
+            r.extension
+                .as_ref()
+                .map_or(Value::Bool(false), |name| Value::from(name.as_str()))
         }),
         MethodEntry::public(
             "isInstance",
@@ -215,7 +205,15 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                     )
                 })
             },
-        ),
+        )
+        .with_direct(|o, a| {
+            let [Some(Value::Object(object))] = a else {
+                return None;
+            };
+            direct(o, &[], |r| {
+                Value::Bool(object.class.is_instance_of(&r.name))
+            })
+        }),
         MethodEntry::public_async("getParentClass", &[], parent).with_quiet(|env, this, _, _| {
             inspect_class(this, |class| match &class.parent {
                 Some(name) => quiet_class(env, name),
@@ -223,10 +221,8 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             })
             .ok()?
         }),
-        MethodEntry::public("getInterfaceNames", &[], |_, o, _| {
-            names(o, |r| &r.interfaces)
-        }),
-        MethodEntry::public("getTraitNames", &[], |_, o, _| names(o, |r| &r.traits)),
+        shared_getter!("getInterfaceNames", |r| names(&r.interfaces)),
+        shared_getter!("getTraitNames", |r| names(&r.traits)),
         MethodEntry::public("getTraitAliases", &[], aliases),
         MethodEntry::public_async("getInterfaces", &[], |c, o, _| {
             relations(c, o, |r| &r.interfaces)
@@ -243,7 +239,10 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 )]
             },
             |c, o, a| relationship(c, o, a, Relationship::Subclass),
-        ),
+        )
+        .with_quiet(|env, this, _, args| {
+            quiet_relationship(env, this, args, Relationship::Subclass)
+        }),
         MethodEntry::public_async(
             "implementsInterface",
             const {
@@ -253,7 +252,10 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                 )]
             },
             |c, o, a| relationship(c, o, a, Relationship::Interface),
-        ),
+        )
+        .with_quiet(|env, this, _, args| {
+            quiet_relationship(env, this, args, Relationship::Interface)
+        }),
         MethodEntry::public_async_named(
             "newInstance",
             const { &[Param::new("args", ParamType::Mixed).variadic()] },
@@ -305,6 +307,17 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
         MethodEntry::public("newInstanceWithoutConstructor", &[], |c, o, _| {
             let class = reflected_class(o)?;
             engine(c)?.reflect_new_instance_without_constructor(&class.info)
+        })
+        .with_quiet(|env, this, _, _| {
+            // The normal path refuses what cannot be instantiated.
+            let class = crate::quiet_state::<Rc<ClassInfo>>(this)?;
+            if class.source.is_none()
+                || class.kind != ReflectedClassKind::Class
+                || class.is_abstract
+            {
+                return None;
+            }
+            env.allocate(&class.name).map(Value::Object)
         }),
         MethodEntry::public_async("getAttributes", crate::attribute::FILTER, |c, o, a| {
             Box::pin(async move {
@@ -559,13 +572,12 @@ fn data(this: Option<&Shared<Object>>, result: impl FnOnce(&ClassInfo) -> Value)
     inspect_class(this, result)
 }
 
-fn names(
-    this: Option<&Shared<Object>>,
-    list: impl FnOnce(&ClassInfo) -> &[String],
-) -> NativeResult {
-    inspect_class(this, |class| {
-        values(list(class).iter().map(|name| Value::from(name.as_str())))
-    })?
+fn names(list: &[String]) -> Value {
+    if list.is_empty() {
+        return Value::empty_array();
+    }
+    let names = list.iter().map(|name| Value::from(name.as_str()));
+    PhpArray::from_values(names, list.len()).into()
 }
 
 fn aliases(_: &mut dyn Context, this: Option<&Shared<Object>>, _: &[Value]) -> NativeResult {
@@ -627,6 +639,59 @@ fn parent(
 enum Relationship {
     Subclass,
     Interface,
+}
+
+/// What the class's own declaration tells, before its parents are asked.
+fn declared_relationship(
+    class: &ClassInfo,
+    other: &ClassInfo,
+    relationship: Relationship,
+) -> Option<bool> {
+    if class.name == other.name {
+        return Some(matches!(relationship, Relationship::Interface));
+    }
+    // The list includes the interfaces that parents implement.
+    if class.interfaces.contains(&other.name) {
+        return Some(true);
+    }
+    // Only classes are parents of a class.
+    (other.kind == ReflectedClassKind::Interface).then_some(false)
+}
+
+/// [`relationship`] between classes reflected before in this request. An
+/// unknown class and a refused argument take the normal path.
+fn quiet_relationship(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: Option<&Shared<Object>>,
+    args: &[Option<Value>],
+    relationship: Relationship,
+) -> Option<Value> {
+    let other = match args {
+        [Some(Value::Object(object))] => reflected_class(Some(object)).ok()?.info,
+        [Some(name)] => env.class_info(name.as_str_bytes()?)?,
+        _ => return None,
+    };
+    if matches!(relationship, Relationship::Interface)
+        && other.kind != ReflectedClassKind::Interface
+    {
+        return None;
+    }
+    inspect_class(this, |class| {
+        if let Some(related) = declared_relationship(class, &other, relationship) {
+            return Some(Value::Bool(related));
+        }
+        let mut ancestor;
+        let mut parent = class.parent.as_deref();
+        while let Some(name) = parent {
+            if name == other.name {
+                return Some(Value::Bool(true));
+            }
+            ancestor = env.class_info(name.as_bytes())?;
+            parent = ancestor.parent.as_deref();
+        }
+        Some(Value::Bool(false))
+    })
+    .ok()?
 }
 
 fn relationship(
@@ -697,11 +762,8 @@ fn relationship(
         {
             return Err(exception(format!("{} is not an interface", other.name)));
         }
-        if class.info.name == other.name {
-            return Ok(Value::Bool(matches!(relationship, Relationship::Interface)));
-        }
-        if class.info.interfaces.contains(&other.name) {
-            return Ok(Value::Bool(true));
+        if let Some(related) = declared_relationship(&class.info, &other, relationship) {
+            return Ok(Value::Bool(related));
         }
         let mut parent = class.info.parent.clone();
         while let Some(name) = parent {

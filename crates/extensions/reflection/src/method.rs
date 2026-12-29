@@ -96,7 +96,12 @@ pub(crate) fn register(registry: &mut Registry) {
                     })?
                 })
                 .with_direct(|o, a| direct_member(o, a, |m| Value::Int(m.modifiers))),
-                MethodEntry::public_async("getDeclaringClass", &[], declaring),
+                MethodEntry::public_async("getDeclaringClass", &[], declaring).with_quiet(
+                    |env, this, _, _| {
+                        let function = crate::quiet_state::<Rc<FunctionInfo>>(this)?;
+                        crate::class::quiet_class(env, &function.member.as_ref()?.class)
+                    },
+                ),
                 MethodEntry::public("hasPrototype", &[], |c, o, _| {
                     Ok(Value::Bool(prototype_target(c, &*reflected(o)?)?.is_some()))
                 }),

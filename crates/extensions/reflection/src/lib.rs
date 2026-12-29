@@ -29,6 +29,15 @@ macro_rules! getter {
     }};
 }
 
+/// A getter over the metadata its module's `data` and `direct` read, for
+/// the ordinary call and for the interpreter loop.
+macro_rules! shared_getter {
+    ($name:expr, |$state:ident| $body:expr $(,)?) => {
+        MethodEntry::public($name, &[], |_, this, _| data(this, |$state| $body))
+            .with_direct(|object, args| direct(object, args, |$state| $body))
+    };
+}
+
 mod attribute;
 mod builtins;
 mod class;
