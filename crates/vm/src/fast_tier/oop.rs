@@ -75,10 +75,19 @@ const TABLES: usize = 4;
 
 const _: () = assert!(std::mem::size_of::<FrameOop<'_>>() == 128);
 
-/// The OOP tables of the functions that ran last, by function number.
+/// The OOP tables of the functions that ran last. Each has a place by its
+/// function number, and goes to another when a function with the same place is
+/// there: a caller and its callee take turns, and would each load theirs again
+/// at every call and return.
 pub(crate) struct OopTables<'a> {
     functions: [FunctionIndex; TABLES],
     tables: [FrameOop<'a>; TABLES],
+    /// Counts the functions that found their place taken, to give each of the
+    /// other entries up in turn.
+    displaced: usize,
+    /// Where [`Self::find`] has the tables it was asked for. As its result,
+    /// this would take a register of the whole interpreter loop.
+    found: usize,
 }
 
 impl<'a> OopTables<'a> {
@@ -86,6 +95,8 @@ impl<'a> OopTables<'a> {
         Self {
             functions: [fast.index; TABLES],
             tables: [FrameOop::for_function(code, fast); TABLES],
+            displaced: 0,
+            found: 0,
         }
     }
 
@@ -100,9 +111,10 @@ impl<'a> OopTables<'a> {
         place: &mut usize,
     ) -> &FrameOop<'a> {
         if *place == Self::UNKNOWN {
-            *place = fast.index.0 as usize & (TABLES - 1);
+            *place = Self::home(fast.index);
             if self.functions[*place] != fast.index {
-                self.load(code, fast);
+                self.find(code, fast);
+                *place = self.found;
             }
         }
         &self.tables[*place & (TABLES - 1)]
@@ -111,12 +123,31 @@ impl<'a> OopTables<'a> {
     /// See [`Self::of`].
     pub(crate) const UNKNOWN: usize = usize::MAX;
 
+    /// The place of `function`, unless another took it first.
+    #[inline(always)]
+    fn home(function: FunctionIndex) -> usize {
+        function.0 as usize & (TABLES - 1)
+    }
+
+    /// Sets `found` to where the tables of `fast` are, which are not in their
+    /// own place. Loads them if no entry has them.
     #[cold]
     #[inline(never)]
-    fn load(&mut self, code: &'a CodeTable, fast: &FastFunction) {
-        let at = fast.index.0 as usize & (TABLES - 1);
-        self.functions[at] = fast.index;
-        self.tables[at] = FrameOop::for_function(code, fast);
+    fn find(&mut self, code: &'a CodeTable, fast: &FastFunction) {
+        if let Some(at) = self.functions.iter().position(|&known| known == fast.index) {
+            self.found = at;
+            return;
+        }
+        let home = Self::home(fast.index);
+        let there = self.functions[home];
+        self.found = if there == Self::NOBODY || Self::home(there) != home {
+            home
+        } else {
+            self.displaced = self.displaced.wrapping_add(1);
+            (home + 1 + self.displaced % (TABLES - 1)) & (TABLES - 1)
+        };
+        self.functions[self.found] = fast.index;
+        self.tables[self.found] = FrameOop::for_function(code, fast);
     }
 
     /// Drops the tables of `function`, which is about to run in another class
