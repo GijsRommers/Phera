@@ -148,15 +148,19 @@ impl PhpArray {
                         if let ArrayKey::Int(key) = entry.key {
                             largest = largest.max(Some(key));
                         }
-                        map_insert_tracked(&mut self.meta, dst, |dst| {
-                            super::recycle::push(
-                                &mut dst.entries,
-                                Entry {
-                                    key: entry.key.clone(),
-                                    value: Some(source.copy_element(value)),
-                                },
-                            );
-                        });
+                        let missing = Entry {
+                            key: entry.key.clone(),
+                            value: Some(source.copy_element(value)),
+                        };
+                        // This union cannot build an index. Only buffer
+                        // growth can change the memory charge.
+                        if dst.entries.len() < dst.entries.capacity() {
+                            dst.entries.push(missing);
+                        } else {
+                            map_insert_tracked(&mut self.meta, dst, |dst| {
+                                super::recycle::push(&mut dst.entries, missing);
+                            });
+                        }
                     }
                     if let Some(key) = largest {
                         self.note_int_key(key);
