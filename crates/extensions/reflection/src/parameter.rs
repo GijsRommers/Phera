@@ -112,7 +112,18 @@ pub(crate) fn register(registry: &mut Registry) {
                     })
                 }),
                 MethodEntry::public_async("getDefaultValue", &[], default_value)
-                    .with_direct(|o, a| direct_opt(o, a, literal_default)),
+                    .with_direct(|o, a| direct_opt(o, a, literal_default))
+                    .with_quiet(|env, this, _, _| {
+                        let parameter = crate::quiet_state::<ReflectedParameter>(this)?;
+                        let info = parameter.info().ok()?;
+                        literal_default(info).or_else(|| match info.default.as_ref()? {
+                            // An array of literals, evaluated before.
+                            ParameterDefault::Expression(initializer) => {
+                                env.initializer_literal(initializer).cloned()
+                            }
+                            _ => None,
+                        })
+                    }),
                 MethodEntry::public("isDefaultValueConstant", &[], |_, o, _| {
                     inspect(o, |parameter: &ReflectedParameter| {
                         let parameter = require_default(parameter)?;
@@ -131,6 +142,10 @@ pub(crate) fn register(registry: &mut Registry) {
                 }),
                 MethodEntry::public("getDeclaringFunction", &[], |c, o, _| {
                     crate::function::make(c, parameter(o)?.function.target.clone())
+                })
+                .with_quiet(|env, this, _, _| {
+                    let parameter = crate::quiet_state::<ReflectedParameter>(this)?;
+                    crate::function::quiet_known(env, &parameter.function)
                 }),
                 MethodEntry::public_async("getDeclaringClass", &[], declaring).with_quiet(
                     |env, this, _, _| match &parameter(this).ok()?.function.member {
