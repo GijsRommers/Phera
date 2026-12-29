@@ -11,10 +11,8 @@ pub(super) fn populate(
     program: &mut ProgramFacts,
     all: &mut [UnitBuildFacts],
     sites: &[Option<ClassSite>],
-) {
-    if program.audit.holds.contains(SEALED) {
-        layouts(units, program, sites);
-    }
+) -> Vec<Option<Box<[AotPropSlot]>>> {
+    let guarded = layouts(units, program, sites);
     for (world, facts) in units.iter().zip(all) {
         let unit = &world.unit;
         let mut owners = vec![None; unit.functions.len() + 1];
@@ -51,6 +49,7 @@ pub(super) fn populate(
             ctx.analyze(out);
         }
     }
+    guarded
 }
 
 /// Propagate exact return summaries along resolved edges. Only an
@@ -149,6 +148,11 @@ pub(super) fn named(p: &ProgramFacts, name: &str) -> Option<ClassRef> {
     if !p.audit.holds.contains(SEALED) {
         return None;
     }
+    unique_named(p, name)
+}
+
+/// A candidate declaration only. Sound facts must use `named`.
+pub(super) fn unique_named(p: &ProgramFacts, name: &str) -> Option<ClassRef> {
     let name = name.trim_start_matches('\\').to_ascii_lowercase();
     let i = p
         .classes
@@ -204,7 +208,17 @@ fn declared(p: &ProgramFacts, u: &CompiledUnit, id: Option<TypeId>) -> T {
 
 // Parent first. Reject an unknown parent, trait composition, hooks or a
 // redeclaration rather than guessing how the runtime linker merged keys.
-fn layouts(units: &[CompiledWorldUnit], p: &mut ProgramFacts, sites: &[Option<ClassSite>]) {
+fn layouts(
+    units: &[CompiledWorldUnit],
+    p: &mut ProgramFacts,
+    sites: &[Option<ClassSite>],
+) -> Vec<Option<Box<[AotPropSlot]>>> {
+    let sealed = p.audit.holds.contains(SEALED);
+    let mut guarded: Vec<Option<Box<[AotPropSlot]>>> = if sealed {
+        Vec::new()
+    } else {
+        vec![None; sites.len()]
+    };
     let mut order: Vec<_> = sites
         .iter()
         .enumerate()
@@ -224,11 +238,14 @@ fn layouts(units: &[CompiledWorldUnit], p: &mut ProgramFacts, sites: &[Option<Cl
         }
         let mut slots = Vec::new();
         if let Some(parent) = layout.parent {
-            let parent = &p.classes[parent.0 as usize];
-            if !parent.flags.contains(ClassFlags::LAYOUT_EXACT) {
+            let i = parent.0 as usize;
+            if sealed && p.classes[i].flags.contains(ClassFlags::LAYOUT_EXACT) {
+                slots.extend_from_slice(&p.classes[i].slots);
+            } else if let Some(Some(inherited)) = guarded.get(i) {
+                slots.extend_from_slice(inherited);
+            } else {
                 continue;
             }
-            slots.extend_from_slice(&parent.slots);
         }
         for prop in d.properties.iter().filter(|x| !x.is_static) {
             if prop.hooks.is_some() || slots.len() >= u16::MAX as usize {
@@ -264,10 +281,15 @@ fn layouts(units: &[CompiledWorldUnit], p: &mut ProgramFacts, sites: &[Option<Cl
                 ty: declared(p, u, prop.ty),
             });
         }
-        let layout = &mut p.classes[id.0 as usize];
-        layout.slots = slots.into();
-        layout.flags = layout.flags.union(ClassFlags::LAYOUT_EXACT);
+        if sealed {
+            let layout = &mut p.classes[id.0 as usize];
+            layout.slots = slots.into();
+            layout.flags = layout.flags.union(ClassFlags::LAYOUT_EXACT);
+        } else {
+            guarded[id.0 as usize] = Some(slots.into());
+        }
     }
+    guarded
 }
 
 struct Context<'a> {
@@ -386,7 +408,7 @@ impl Context<'_> {
     }
 }
 
-fn literal(value: &Constant) -> T {
+pub(super) fn literal(value: &Constant) -> T {
     match value {
         Constant::Null => T::NULL,
         Constant::Bool(_) => T::BOOL,

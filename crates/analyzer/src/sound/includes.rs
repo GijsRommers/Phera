@@ -16,7 +16,7 @@
 //! variables of this scope) forgets what was known, and the include is
 //! then reported as dynamic by the audit.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -357,6 +357,7 @@ fn include_targets(path: &[u8], including: &Path, root: &Path) -> Vec<PathBuf> {
 /// A discovered world with every file compiled and every statically
 /// included file added.
 pub(crate) struct ClosedWorld {
+    pub(crate) local_sources: BTreeMap<phera_bytecode::facts::UnitRef, Box<[u8]>>,
     pub(crate) world: DiscoveredWorld,
     /// Sorted by relative path, like `world.files`, and aligned with it.
     pub(crate) units: Vec<CompiledWorldUnit>,
@@ -384,7 +385,7 @@ where
     let root = world.project_root.clone();
     let mut known: BTreeSet<PathBuf> = world.files.iter().map(|file| file.path.clone()).collect();
     let mut pending: VecDeque<DiscoveredFile> = std::mem::take(&mut world.files).into();
-    let mut compiled: Vec<(CompiledWorldUnit, Vec<StaticInclude>)> = Vec::new();
+    let mut compiled = Vec::new();
     let mut compile_failures = Vec::new();
 
     while let Some(file) = pending.pop_front() {
@@ -419,24 +420,43 @@ where
                 });
             }
         }
+        // Reflection need not retain a file whose only doc comments are
+        // local @var annotations. Reuse its input bytes without rereading.
+        let source_len = bytes.len() as u64;
+        let source_hash = hash_source(&bytes);
+        let local_source = (unit.reflection_source.is_none()
+            && std::str::from_utf8(&bytes)
+                .is_ok_and(|s| s.contains("/**") && super::hints::has_var(s)))
+        .then(|| bytes.into_boxed_slice());
         compiled.push((
             CompiledWorldUnit {
                 file,
-                source_len: bytes.len() as u64,
-                source_hash: hash_source(&bytes),
+                source_len,
+                source_hash,
                 unit: Arc::new(unit),
             },
             includes,
+            local_source,
         ));
     }
 
-    compiled.sort_by(|(a, _), (b, _)| {
+    compiled.sort_by(|(a, ..), (b, ..)| {
         a.file
             .relative_path
             .cmp(&b.file.relative_path)
             .then_with(|| a.file.path.cmp(&b.file.path))
     });
-    let (units, static_includes): (Vec<_>, Vec<_>) = compiled.into_iter().unzip();
+    let mut local_sources = BTreeMap::new();
+    let (units, static_includes): (Vec<_>, Vec<_>) = compiled
+        .into_iter()
+        .enumerate()
+        .map(|(i, (unit, includes, source))| {
+            if let Some(source) = source {
+                local_sources.insert(phera_bytecode::facts::UnitRef(i as u32), source);
+            }
+            (unit, includes)
+        })
+        .unzip();
     compile_failures.sort();
 
     // The world describes what was built: files that did not compile leave
@@ -447,6 +467,7 @@ where
     world.classmap.retain(|_, path| built.contains(path));
     world.autoload_files.retain(|path| built.contains(path));
     Ok(ClosedWorld {
+        local_sources,
         world,
         units,
         static_includes,
