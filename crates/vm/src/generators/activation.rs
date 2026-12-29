@@ -14,12 +14,14 @@ use crate::{
     Vm,
     calls::{
         call_stack::CallStack,
+        call_state::CallTarget,
         execution_loop::Machine,
         frame::{Frame, IteratorState, Walked},
         frame_extras::FrameExtras,
         prepared_call::{CallDetails, CallKind, PreparedCall, PreparedCallee},
         registers::Registers,
     },
+    classes::Invocation,
     closures::PendingCapture,
     finally::SavedFinally,
     iterators::Iterators,
@@ -77,6 +79,11 @@ fn walked_object(running: &IteratorState) -> Option<Value> {
         _ => return None,
     };
     Some(Value::Object(object.clone()))
+}
+
+/// Moves what is in the registers of `range` to `values`.
+fn take(values: &mut Vec<Value>, registers: &mut Registers, range: std::ops::Range<usize>) {
+    values.extend(range.filter_map(|index| registers.take_defined(index)));
 }
 
 impl Activation {
@@ -143,7 +150,8 @@ impl Activation {
     /// What an abandoned generator still holds, the first one to release
     /// last. PHP lets go of its variables, `$this`, the arguments past its
     /// parameters, the calls it was preparing (the innermost first, `$this`
-    /// after the arguments), and then its temporaries and running loops.
+    /// after the arguments, and then the named ones that a variadic parameter
+    /// collects), and then its temporaries and running loops.
     ///
     /// ```php
     /// function rows() { $lock = new Lock; foreach ($this->source() as $row) yield $row; }
@@ -168,16 +176,14 @@ impl Activation {
             None => (Vec::new(), end),
         };
         self.leave_receivers(&calls, locals..end);
+        let this = self.receiver().cloned();
         let sends = calls.last().map_or(top, |(call, _)| call.start());
         let mut values = Vec::with_capacity(top + 1);
-        let mut take = |registers: &mut Registers, range: std::ops::Range<usize>| {
-            values.extend(range.filter_map(|index| registers.take_defined(index)));
-        };
         // Variables made by name (`$$name`) go before the others.
-        take(&mut self.registers, end..named);
-        take(&mut self.registers, base..locals);
-        take(&mut self.registers, 0..base);
-        take(&mut self.registers, named..sends);
+        take(&mut values, &mut self.registers, end..named);
+        take(&mut values, &mut self.registers, base..locals);
+        take(&mut values, &mut self.registers, 0..base);
+        take(&mut values, &mut self.registers, named..sends);
         let mut sent = top;
         for (call, details) in calls {
             let (start, first) = (call.start(), call.base());
@@ -187,9 +193,30 @@ impl Activation {
             {
                 object.mark_destructed();
             }
-            take(&mut self.registers, first..sent);
-            take(&mut self.registers, start..first);
-            drop(details);
+            let CallDetails { callee, named } = details.unwrap_or_default();
+            // A built-in method and `__call` keep their object here.
+            let context = callee.and_then(|callee| match callee.target {
+                CallTarget::Method { context, .. } => Some(context),
+                CallTarget::Magic(magic) => Some(magic.context.clone()),
+                _ => None,
+            });
+            let receiver = context.and_then(|context| {
+                let receiver = context.receiver?;
+                if context.invocation == Invocation::Constructor {
+                    receiver.mark_destructed();
+                }
+                let own = this
+                    .as_ref()
+                    .is_some_and(|this| Shared::ptr_eq(this, &receiver));
+                (!own).then_some(Value::Object(receiver))
+            });
+            take(&mut values, &mut self.registers, first..sent);
+            // The arguments that a variadic parameter collects by name came
+            // after all others.
+            let collected = values.split_off(values.len().saturating_sub(named.extra.len()));
+            take(&mut values, &mut self.registers, start..first);
+            values.extend(receiver);
+            values.extend(collected);
             sent = start;
         }
         // The compiler gives a loop the number of the temporary it takes the
@@ -218,12 +245,20 @@ impl Activation {
         calls: &[(PreparedCall, Option<CallDetails>)],
         temporaries: std::ops::Range<usize>,
     ) {
-        for (call, _) in calls {
-            if call.kind != CallKind::Method {
-                continue;
-            }
-            let receiver = match self.registers.stored_at(call.start()) {
-                Some(Some(Value::Object(receiver))) => receiver.clone(),
+        for (call, details) in calls {
+            let described = details
+                .as_ref()
+                .and_then(|details| details.callee.as_ref())
+                .and_then(|callee| match &callee.target {
+                    CallTarget::Method { context, .. } => context.receiver.clone(),
+                    CallTarget::Magic(magic) => magic.context.receiver.clone(),
+                    _ => None,
+                });
+            let receiver = match (described, self.registers.stored_at(call.start())) {
+                (Some(receiver), _) => receiver,
+                (None, Some(Some(Value::Object(receiver)))) if call.kind == CallKind::Method => {
+                    receiver.clone()
+                }
                 _ => continue,
             };
             let own = self

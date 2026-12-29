@@ -408,13 +408,19 @@ impl Vm {
                 }
                 Released::Close {
                     activation,
-                    item,
-                    closure,
+                    mut item,
+                    mut closure,
                 } => {
                     let held = queue.hold(waiting);
-                    let closed = self.close_generator(activation, caller).await;
+                    let closed = self
+                        .close_generator(activation, (&mut item, &mut closure), caller)
+                        .await;
                     drop(held);
-                    drop((item, closure));
+                    drop(closure);
+                    if let Some(Item { key, value }) = item {
+                        drop(value);
+                        drop(key);
+                    }
                     closed?;
                 }
             }
@@ -430,9 +436,12 @@ impl Vm {
         Ok(())
     }
 
+    /// Runs the `finally` blocks that the generator waits in, and releases
+    /// its frame. Without one, `item` and `closure` go along in PHP's order.
     async fn close_generator(
         &mut self,
         mut activation: Activation,
+        (item, closure): (&mut Option<Item>, &mut Option<Shared<Object>>),
         caller: Option<&SourceLocation>,
     ) -> Result<(), NativeError> {
         if self.fiber_bailout {
@@ -449,8 +458,11 @@ impl Vm {
             .collect();
         if handlers.is_empty() {
             let window = Window::of(self.code.function(activation.frame.function));
-            self.object_ids
-                .release_later(activation.into_values(window));
+            self.object_ids.release_later(State::Ready.into_values(
+                (activation, window),
+                item.take(),
+                closure.take(),
+            ));
             return Ok(());
         }
         let stop = self.call_stack.depth();
