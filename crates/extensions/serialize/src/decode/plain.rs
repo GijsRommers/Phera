@@ -31,11 +31,30 @@ enum Report<'a> {
 /// `unserialize($text)` of text that holds no object and no reference and
 /// has nothing to report. Nothing is changed before that is known.
 pub(crate) fn quiet(env: &mut dyn MethodEnv, arguments: &[Option<Value>]) -> Option<Value> {
-    let [Some(text)] = arguments else {
-        return None;
+    let (text, options) = match arguments {
+        [Some(text)] => (text, None),
+        [Some(text), Some(Value::Array(options))] => (text, Some(options)),
+        _ => return None,
     };
     let bytes = text.as_str_bytes()?;
-    let policy = ActiveUnserializePolicy::outermost(env.native())?;
+    let mut policy = ActiveUnserializePolicy::outermost(env.native())?;
+    if let Some(options) = options {
+        // No class can be instantiated by build. Both boolean policies
+        // therefore agree here. Leave class lists, references and invalid
+        // options to the full decoder, which may call PHP or raise an error.
+        if !matches!(
+            options.get_str_bytes(b"allowed_classes"),
+            None | Some(Value::Boolean(_))
+        ) {
+            return None;
+        }
+        if let Some(depth) = options.get_str_bytes(b"max_depth") {
+            let Value::Int(depth) = depth else {
+                return None;
+            };
+            policy.max_depth = usize::try_from(*depth).ok()?;
+        }
+    }
     let mut reader = Reader::new(bytes);
     let value = build(&mut Report::Refuse, &mut reader, &policy).ok()?;
     (reader.offset() == bytes.len()).then_some(value)
@@ -81,14 +100,6 @@ fn build(
 ) -> Result<Value, ParseError> {
     let mut frames: Vec<Frame> = Vec::new();
     loop {
-        if let Some(frame) = frames.last_mut() {
-            let key = read_token(report, reader, true)?;
-            frame.key = Some(match key {
-                Token::Int(key) => ArrayKey::Int(key),
-                Token::String(key) => ArrayKey::from_string(php_string(key)),
-                _ => return Err(ParseError),
-            });
-        }
         let mut value = match read_token(report, reader, false)? {
             Token::Null => Value::Null,
             Token::Bool(value) => Value::Bool(value),
@@ -106,15 +117,13 @@ fn build(
                     }
                     return Err(ParseError);
                 }
+                // A wire string such as "0" can start a packed array.
+                let key = read_key(report, reader)?;
                 let room = remaining.min(TRUSTED_COUNT);
                 frames.push(Frame {
-                    array: if reader.at_string() {
-                        PhpArray::with_map_capacity(room)
-                    } else {
-                        PhpArray::with_capacity(room)
-                    },
+                    array: PhpArray::with_capacity_for(room, !matches!(key, ArrayKey::Int(_))),
                     remaining,
-                    key: None,
+                    key: Some(key),
                 });
                 continue;
             }
@@ -128,12 +137,22 @@ fn build(
             frame.array.insert(key, value);
             frame.remaining -= 1;
             if frame.remaining != 0 {
+                frame.key = Some(read_key(report, reader)?);
                 break;
             }
             reader.close()?;
             let frame = frames.pop().ok_or(ParseError)?;
             value = Value::Array(Shared::new(frame.array));
         }
+    }
+}
+
+#[inline]
+fn read_key(report: &mut Report<'_>, reader: &mut Reader<'_>) -> Result<ArrayKey, ParseError> {
+    match read_token(report, reader, true)? {
+        Token::Int(key) => Ok(ArrayKey::Int(key)),
+        Token::String(key) => Ok(ArrayKey::from_string(php_string(key))),
+        _ => Err(ParseError),
     }
 }
 
