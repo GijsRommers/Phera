@@ -68,7 +68,14 @@ impl Layout {
         mut run: impl FnMut(&mut Window, u64) -> u64,
     ) -> Option<(u64, Option<usize>)> {
         let Some(iteration) = &self.iteration else {
-            return Some((run(window, budget), None));
+            let result = run(window, budget);
+            if result as u32 != 0
+                && let Some(expr) = self.expression
+                && matches!(expr.kind, super::expression::Kind::Concat)
+            {
+                expr.join(window, self.inputs.len())?;
+            }
+            return Some((result, None));
         };
         let mut snapshot = snapshot?;
         let resume =

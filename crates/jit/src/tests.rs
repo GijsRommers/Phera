@@ -1165,7 +1165,14 @@ fn packaged_prefix_never_starts_an_unresolved_call() {
     ]
     .into();
     assert!(Plan::new(&code, 0).is_none());
-    let plan = Plan::inspect_region(&code, 0, Some(&|_| None), &|_| None, true).unwrap();
+    let plan = Plan::inspect_region(
+        &code,
+        0,
+        Some(&|_| None),
+        &|_| None,
+        Some(&Function::default()),
+    )
+    .unwrap();
     assert_eq!(plan.ops.len(), 1);
     assert_eq!(plan.layout.effect, None);
     let mut window = plan
@@ -1260,5 +1267,100 @@ fn conditional_class_read_preserves_the_native_prefix() {
     let mut window = plan.layout.load(&slots, &[], &|_| None).unwrap();
     let native = native::Native::compile(&plan, &window).unwrap();
     assert_eq!(native.invoke(&mut window, 8, &slots), (8 << 32) | 4);
+    assert_eq!(window.tags[2], UNDEF);
+}
+
+#[test]
+fn coalesce_publishes_only_the_selected_owner_and_rejects_bad_edges() {
+    let dst = Reg(2);
+    let mut ops = vec![
+        I::Fetch {
+            dst,
+            path: PathId(0),
+            mode: FetchMode::Quiet,
+        },
+        I::JumpIfNotNull {
+            value: dst,
+            target: Target(3),
+            quiet: false,
+        },
+        I::Move { dst, src: Reg(1) },
+        I::Return { src: dst },
+    ];
+    let code = Code::from(ops.clone());
+    let plan = Plan::new(&code, 0).unwrap();
+    let slots = [None, Some(Value::from("absent")), None];
+    let load = |value: &Value| {
+        plan.layout
+            .load(&slots, &[], &|_| duplicate_for_return(value))
+            .unwrap()
+    };
+    let native = native::Native::compile(&plan, &load(&Value::Null)).unwrap();
+    for (value, expected) in [
+        (Value::Null, "absent"),
+        (Value::from("0"), "0"),
+        (Value::from(""), ""),
+    ] {
+        let mut window = load(&value);
+        assert_eq!(native.invoke(&mut window, 3, &slots), 3 << 32 | 3);
+        let mut written = None;
+        Exit {
+            effect: false,
+            cursor: None,
+            trace: false,
+            ip: 3,
+            work: 0,
+            writes: plan.layout.writes,
+            window,
+        }
+        .commit(|dst, v| {
+            assert_eq!(dst, 2);
+            written = v;
+        });
+        assert_eq!(written.unwrap().as_str_bytes(), Some(expected.as_bytes()));
+    }
+    ops[1] = I::JumpIfNotNull {
+        value: dst,
+        target: Target(2),
+        quiet: false,
+    };
+    assert!(expression::Expression::plan(&ops, &|_| None).is_none());
+}
+
+#[test]
+fn concat_rechecks_tags_before_allocating_or_writing_the_return() {
+    let code = vec![
+        I::Binary {
+            op: Op::Concat,
+            lhs: Reg(0),
+            rhs: Reg(1),
+            dst: Reg(2),
+        },
+        I::Return { src: Reg(2) },
+    ]
+    .into();
+    let plan = Plan::new(&code, 0).unwrap();
+    let load = |right| {
+        plan.layout
+            .load(&[Some(Value::from("a\0")), Some(right), None], &[], &|_| {
+                None
+            })
+            .unwrap()
+    };
+    let mut window = load(Value::from("b"));
+    let native = native::Native::compile(&plan, &window).unwrap();
+    let invoke = |window: &mut Window| {
+        plan.layout
+            .invoke(window, None, 3, |w, b| native.invoke(w, b, &[]))
+            .unwrap()
+            .0
+    };
+    assert_eq!(invoke(&mut window), 3 << 32 | 1);
+    assert_eq!(
+        window.retained[0].as_ref().unwrap().as_str_bytes(),
+        Some(b"a\0b".as_slice())
+    );
+    let mut window = load(Value::Int(9));
+    assert_eq!(invoke(&mut window), 3 << 32);
     assert_eq!(window.tags[2], UNDEF);
 }

@@ -16,6 +16,52 @@ enum UnaryBody {
 impl Machine<'_> {
     #[inline(never)]
     pub(super) fn try_run_jit(&mut self, position: Position) -> Option<FastExit> {
+        let frame = position.frame;
+        let facts = self.code.facts(frame.function);
+        if position.ip == 0
+            && frame.returns_plainly()
+            && facts.fast_candidate == crate::function_facts::FastCandidate::Native
+            && facts.instructions.len() <= 12
+            && (frame.passed().is_none()
+                || matches!(
+                    facts.instructions.first(),
+                    Some(Instruction::ReceiveDefault { .. })
+                ))
+            && let Some((ip, src, value, work)) = phera_jit::cached_return(
+                &facts.instructions,
+                &self.registers.values(frame.base(), facts.registers.into()),
+                &self.code.unit_cache(facts).constants,
+                YIELD_AFTER_STEPS.saturating_sub(self.work),
+                &self.code.function(frame.function).name,
+                |op| self.jit_property(position, op, None).map(|p| p.1),
+                |site| self.jit_method(position, site, None),
+            )
+        {
+            // Only the result becomes visible. The VM owns the type check
+            // and frame release. A refusal resumes at Return itself.
+            *self.registers.slot_mut_at(frame.base() + src.index())? = Some(value);
+            self.work += work;
+            let position =
+                if let Step::Switched(to) = self.leave_plain::<true>(&frame, Some(src), facts) {
+                    let caller = self.switched_position(to);
+                    if !self.ids.has_doomed() {
+                        return Some(FastExit::Returned(caller));
+                    }
+                    caller
+                } else {
+                    Position { ip, ..position }
+                };
+            let yield_now = self.ids.has_doomed();
+            if yield_now {
+                self.publish(position.ip);
+            }
+            return Some(FastExit::Deopt {
+                position,
+                yield_now,
+                left_again: None,
+                compile_callee: None,
+            });
+        }
         let exit = self.jit_region(position)?;
         // IterStart installed the snapshot. Try its first header once,
         // keeping subsequent loop scheduling with the normal VM budget.
@@ -718,39 +764,97 @@ impl Machine<'_> {
         Some(())
     }
 
-    /// Only a single dimension on a register can use this entry input.
-    /// KeyRef applies PHP's numeric string rules and handles packed bounds.
+    /// Borrow the live base for the entire lookup. Missing keys are silent
+    /// only in quiet/isset mode. References, conversions, hooks and lazy
+    /// initialization must run at the original PHP instruction.
     fn jit_dimension(&self, position: Position, op: Instruction) -> Option<Value> {
-        use phera_bytecode::{PathBase, Step};
+        use phera_bytecode::{FetchMode, PathBase, Step};
         let frame = position.frame;
-        let (base, key) = match op {
-            Instruction::Fetch { path, .. } | Instruction::IssetPath { path, .. } => {
-                let path = self.code.function(frame.function).paths.get(path.index())?;
-                let (PathBase::Register(base), [Step::Index(index)]) =
-                    (path.base, path.steps.as_slice())
+        let (id, mode) = match op {
+            Instruction::Fetch { path, mode, .. } => (path, mode),
+            Instruction::IssetPath { path, .. } => (path, FetchMode::Isset),
+            _ => return None,
+        };
+        let (body, cache, facts) = self.code.function_parts(frame.function);
+        let path = body.paths.get(id.index())?;
+        let read = |r: Reg| {
+            if r.index() >= body.parameters.len() {
+                return None;
+            }
+            self.registers.stored_at(frame.base() + r.index())?.as_ref()
+        };
+        let lookup = |mut value: &Value, keys: &[Step]| {
+            if keys.len() > 3 {
+                return None;
+            }
+            for step in keys {
+                let (Step::Index(reg), Value::Array(array)) = (step, value) else {
+                    return None;
+                };
+                let Some(element) = phera_value::KeyRef::of(read(*reg)?)?.get(array) else {
+                    return match op {
+                        Instruction::IssetPath { .. } => Some(Value::Bool(false)),
+                        _ if mode != FetchMode::Read => Some(Value::Null),
+                        _ => None,
+                    };
+                };
+                value = element;
+            }
+            if value.is_reference() {
+                return None;
+            }
+            let present = !matches!(value, Value::Null);
+            match op {
+                Instruction::IssetPath { .. } => Some(Value::Bool(present)),
+                // Expression lowering only tests the null tag.
+                _ if mode == FetchMode::Isset => Some(if present {
+                    Value::Bool(true)
+                } else {
+                    Value::Null
+                }),
+                _ => phera_jit::duplicate_for_return(value),
+            }
+        };
+        match (path.base, path.steps.as_slice()) {
+            (PathBase::Register(base), keys) => lookup(read(base)?, keys),
+            (PathBase::NamedStaticProperty { .. }, keys) => self.with_static_property(
+                frame.function,
+                path,
+                self.caller_scope_index(position),
+                || self.current_context()?.called_index(),
+                |v| lookup(v, keys),
+            ),
+            (PathBase::This { .. }, [Step::Property(_), keys @ ..])
+                if frame.kind() == CallKind::Method =>
+            {
+                let Value::Object(object) = self
+                    .registers
+                    .stored_at(frame.base().checked_sub(1)?)?
+                    .as_ref()?
                 else {
                     return None;
                 };
-                (base, *index)
+                let site = cache
+                    .prop_sites_slice(facts, body.paths.len())
+                    .get(id.index())?
+                    .get();
+                let mask = PropSite::SCOPE_MASK | PropSite::PROP_READABLE;
+                if !site.holds_for(object, true)
+                    || site.scope_flags & mask
+                        != PropSite::scope_bits(facts.class()) | PropSite::PROP_READABLE
+                    || self.classes.has_lazy_objects && object.lazy().is_some()
+                {
+                    return None;
+                }
+                object.with_properties(|props| {
+                    lookup(
+                        props.slot_entry_fast(usize::from(site.slot))?.as_ref()?,
+                        keys,
+                    )
+                })?
             }
-            _ => return None,
-        };
-        let read = |reg: Reg| {
-            self.registers
-                .stored_at(frame.base() + reg.index())?
-                .as_ref()
-        };
-        let Value::Array(array) = read(base)? else {
-            return None;
-        };
-        let value = phera_value::KeyRef::of(read(key)?)?.get(array)?;
-        if value.is_reference() {
-            return None;
+            _ => None,
         }
-        if matches!(op, Instruction::IssetPath { .. }) {
-            return Some(Value::Bool(!matches!(value, Value::Null)));
-        }
-        phera_jit::duplicate_for_return(value)
     }
 
     /// The same site guards as fetch_prop_fast. A region writes no objects

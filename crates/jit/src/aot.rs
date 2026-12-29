@@ -221,6 +221,26 @@ fn fixed_slots(unit: &CompiledUnit, ordinal: usize, plan: &Plan<'_>) -> [u16; IN
     slots
 }
 
+/// A complete scalar literal return contains no relocations or inputs.
+/// Code depends only on the destination, tag and immediate. Keep these
+/// out of runtime tier-up, where the VM already serves cheap leaves.
+fn literal_return(f: &Function) -> Option<(u16, u64, i32)> {
+    let code = f
+        .instructions
+        .strip_suffix(&[I::ReturnNull])
+        .unwrap_or(&f.instructions);
+    let [load, I::Return { src }] = code else {
+        return None;
+    };
+    let (dst, tag, bits) = match *load {
+        I::LoadBool { dst, value } => (dst, super::BOOL, i32::from(value)),
+        I::LoadNull { dst } => (dst, super::NULL, 0),
+        I::LoadInt { dst, value } => (dst, super::INT, value),
+        _ => return None,
+    };
+    (dst == *src).then_some((dst.0, tag, bits))
+}
+
 fn plan<'a>(
     unit: &CompiledUnit,
     f: &'a Function,
@@ -283,7 +303,7 @@ fn plan<'a>(
                 kind,
             })
         },
-        true,
+        Some(f),
     )?;
     if plan.layout.fold.is_some_and(|fold| !fold.valid_paths(f)) {
         return Err((ip, "complex argument path"));
@@ -312,7 +332,7 @@ fn plan<'a>(
             I::LoadConst { .. } | I::LoadBool { .. } | I::LoadNull { .. } | I::LoadInt { .. }
         )
     });
-    if !prepares_call && !plan.worth_compiling(true) {
+    if !(prepares_call || plan.worth_compiling(true) || ip == 0 && literal_return(f).is_some()) {
         return Err((ip, "counter or copy-only region stays in Tier 2"));
     }
     if let Some(at) = plan.ops.iter().enumerate().find_map(|(i, op)| {
@@ -395,6 +415,10 @@ fn compile(
     let mut handoffs = 0;
     let mut projections = 0;
     let mut prefixes = 0;
+    let mut expressions = 0;
+    let mut literals = 0;
+    let mut initializers = 0;
+    let mut templates = HashMap::<_, std::ops::Range<usize>>::new();
     let mut reasons = HashMap::<&str, usize>::new();
     let mut work = Vec::new();
     let mut leaves = Vec::with_capacity(input.units.len());
@@ -462,7 +486,16 @@ fn compile(
             if inlined {
                 types.tags[..REGS].fill(INT);
             }
-            let bytes = match emitter.emit(&plan, &types)? {
+            let literal = literal_return(f).filter(|_| ip == 0 && !inlined);
+            // Each index row still has a distinct, increasing code offset.
+            // Reuse compilation across identical constants within this image.
+            let emission = if let Some(range) = literal.and_then(|key| templates.get(&key).cloned())
+            {
+                Emission::Text(out.text[range].to_vec())
+            } else {
+                emitter.emit(&plan, &types)?
+            };
+            let bytes = match emission {
                 Emission::Text(bytes) => bytes,
                 Emission::Unsupported(rejected) => {
                     if explain {
@@ -514,6 +547,9 @@ fn compile(
             }
             out.text.resize(offset, 0);
             out.text.extend_from_slice(&bytes);
+            if let Some(key) = literal {
+                templates.entry(key).or_insert(offset..out.text.len());
+            }
             out.stats.regions += 1;
             let fixed = slots.iter().filter(|&&slot| slot != u16::MAX).count();
             let scalar_methods = plan
@@ -544,6 +580,9 @@ fn compile(
                 .filter(|(_, op)| matches!(op, I::FetchProp { .. }))
                 .count();
             if explain {
+                expressions += usize::from(plan.layout.expression.is_some());
+                literals += usize::from(literal.is_some());
+                initializers += usize::from(literal.is_some() && f.name == "{initializer}");
                 projections += usize::from(plan.layout.projection.is_some());
                 prefixes += usize::from(
                     plan.layout.effect.is_none()
@@ -576,6 +615,9 @@ fn compile(
     if explain {
         eprintln!(
             "Cranelift guarded method handoffs={handoffs} projected bodies={projections} call prefixes={prefixes}"
+        );
+        eprintln!(
+            "Cranelift return expressions={expressions} scalar literals={literals} including initializers={initializers}"
         );
         let mut ranked: Vec<_> = reasons.into_iter().collect();
         ranked.sort_unstable_by_key(|&(reason, count)| (std::cmp::Reverse(count), reason));
