@@ -3,7 +3,7 @@
 The CLI enables the VM's `runtime-jit` feature on x86-64 and AArch64 with
 64-bit pointers. It works for scripts and each worker of `phera serve`.
 `PHERA_JIT=0` disables runtime compilation. `PHERA_JIT_TRACE=1` writes
-compilation times, exits and rejected hot positions to stderr. With the
+compilation times, exits, evictions and rejected hot positions to stderr. With the
 JIT disabled the worker skips runtime candidate selection, and ordinary
 Tier 2 transitions bypass the native call boundary. An embedded AOT
 image can still supply its own compiled entries.
@@ -270,9 +270,15 @@ documented blocks in `src/native.rs`.
    declines. Eviction or thread teardown requires the invocation to have
    ended. The owner's drop takes its module exactly once and frees executable
    memory, including on partial compilation failure. No pointer remains
-   callable. Per thread the cache holds at most 64 modules and 512 KiB of
+   callable. Each worker retains at most 4,096 modules and 16 MiB of
    emitted instructions, plus page rounding, linker metadata and one
    in-progress compilation. `live_code` counts modules and emitted bytes.
+   A 16,384-slot table combines heat and dense body indices. It probes
+   at most 16 slots and replaces only uncompiled counters on collision.
+   The VM checks heat before preparing a register window. Under pressure
+   a clock gives reused bodies a second chance. After eviction, the next
+   4,096 hot misses run in the VM before compilation resumes. Hits still
+   run normally. Four consecutive guard failures defer that site briefly.
 5. **Isolation.** Cache entries pin immutable bytecode by cloning its
    copy-on-write handle. A counter collision can affect heat only. Dispatch
    checks both allocation identity and IP. Entries retain no PHP values,
@@ -285,7 +291,7 @@ documented blocks in `src/native.rs`.
 ## Checks
 
 Run `cargo test -p phera-jit` for arithmetic, exits, Tail calls, array
-reads and 1,536 compilations with repeated eviction and worker teardown. On
+reads, small-cache eviction and 1,536 compilations across 12 workers. On
 Linux the lifecycle test also measures anonymous executable mappings and
 RSS and rejects writable executable mappings. Run `cargo test -p phera-cli --test jit --test serve jit` with
 `PHERA_PHP` pointing to PHP 8.5 for CLI differential and snapshot tests.

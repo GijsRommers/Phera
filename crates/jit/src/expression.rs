@@ -289,7 +289,7 @@ impl Expression {
 /// dispatch layer. The ordinary entry owns heating, compilation and eviction.
 #[inline]
 pub fn cached_return(
-    code: &phera_bytecode::Code,
+    (dispatch, code): (super::Dispatch, &phera_bytecode::Code),
     slots: &[Option<Value>],
     constants: &[Value],
     budget: usize,
@@ -303,53 +303,59 @@ pub fn cached_return(
     }
     super::CACHE
         .try_with(|cache| {
-            let cache = cache.try_borrow().ok()?;
-            let cache = cache.as_ref()?;
-            let body = cache
-                .bodies
-                .iter()
-                .find(|b| b.start == 0 && b.code.as_ptr() == code.as_ptr())?;
-            let layout = &body.layout;
-            let expr = layout.expression?;
-            let dst = expr.dst.index();
-            if slots.get(dst)?.is_some() || budget == 0 || budget > u32::MAX as usize {
-                return None;
-            }
-            let mut window = Window {
-                bits: [0; super::REGS + super::INPUTS],
-                tags: [0; super::REGS + super::INPUTS],
-                retained: [const { None }; super::INPUTS],
-            };
-            for (i, &(_, input)) in layout.inputs.iter().enumerate() {
-                let value = match input {
-                    I::Fetch { .. } | I::FetchProp { .. } => property(input)?,
-                    I::CallMethod { site, .. } => {
-                        let (shape, value) = method(site)?;
-                        if Some((site, shape)) != layout.method {
-                            return None;
-                        }
-                        value?
-                    }
-                    _ => layout.literal_or_move(input, slots, constants)?,
-                };
-                window.stage(i, value)?;
-                if expr.decided(window.tags[super::REGS + i]) {
-                    break;
+            let mut worker = cache.try_borrow_mut().ok()?;
+            let cache = worker.as_mut()?;
+            let index = cache.index(dispatch, code, 0)?;
+            let result = (|| {
+                let body = cache.get(index, code, 0)?;
+                let layout = &body.layout;
+                let expr = layout.expression?;
+                let dst = expr.dst.index();
+                if slots.get(dst)?.is_some() || budget == 0 || budget > u32::MAX as usize {
+                    return None;
                 }
+                let mut window = Window {
+                    bits: [0; super::REGS + super::INPUTS],
+                    tags: [0; super::REGS + super::INPUTS],
+                    retained: [const { None }; super::INPUTS],
+                };
+                for (i, &(_, input)) in layout.inputs.iter().enumerate() {
+                    let value = match input {
+                        I::Fetch { .. } | I::FetchProp { .. } => property(input)?,
+                        I::CallMethod { site, .. } => {
+                            let (shape, value) = method(site)?;
+                            if Some((site, shape)) != layout.method {
+                                return None;
+                            }
+                            value?
+                        }
+                        _ => layout.literal_or_move(input, slots, constants)?,
+                    };
+                    window.stage(i, value)?;
+                    if expr.decided(window.tags[super::REGS + i]) {
+                        break;
+                    }
+                }
+                let result = body.native.invoke(&mut window, budget as u64, slots);
+                let ip = result as u32 as usize;
+                if ip == 0 {
+                    return None;
+                }
+                if matches!(expr.kind, Kind::Concat) {
+                    expr.join(&mut window, layout.inputs.len())?;
+                }
+                let work = budget - (result >> 32) as usize;
+                if cache.trace {
+                    eprintln!("jit exit {name} @0 -> {ip} work={work}");
+                }
+                Some((ip, expr.dst, window.take(dst)?, work))
+            })();
+            if result.is_some() {
+                cache.hit(index);
+            } else {
+                cache.miss(index);
             }
-            let result = body.native.invoke(&mut window, budget as u64, slots);
-            let ip = result as u32 as usize;
-            if ip == 0 {
-                return None;
-            }
-            if matches!(expr.kind, Kind::Concat) {
-                expr.join(&mut window, layout.inputs.len())?;
-            }
-            let work = budget - (result >> 32) as usize;
-            if cache.trace {
-                eprintln!("jit exit {name} @0 -> {ip} work={work}");
-            }
-            Some((ip, expr.dst, window.take(dst)?, work))
+            result
         })
         .ok()?
 }

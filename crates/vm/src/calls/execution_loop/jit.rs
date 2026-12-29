@@ -84,7 +84,13 @@ impl Machine<'_> {
     pub(super) fn try_run_jit(&mut self, position: Position) -> Option<FastExit> {
         let frame = position.frame;
         let facts = self.code.facts(frame.function);
-        if position.ip == 0
+        let dispatch = if frame.has_iterators() {
+            phera_jit::Dispatch::default()
+        } else {
+            phera_jit::Dispatch::probe(&facts.instructions, position.ip)?
+        };
+        if dispatch.expression
+            && position.ip == 0
             && frame.returns_plainly()
             && facts.fast_candidate == crate::function_facts::FastCandidate::Native
             && facts.instructions.len() <= 12
@@ -93,16 +99,16 @@ impl Machine<'_> {
                     facts.instructions.first(),
                     Some(Instruction::ReceiveDefault { .. })
                 ))
-            && let Some((ip, src, value, work)) = phera_jit::cached_return(
-                &facts.instructions,
+        {
+            let (ip, src, value, work) = phera_jit::cached_return(
+                (dispatch, &facts.instructions),
                 &self.registers.values(frame.base(), facts.registers.into()),
                 &self.code.unit_cache(facts).constants,
                 YIELD_AFTER_STEPS.saturating_sub(self.work),
                 &self.code.function(frame.function).name,
                 |op| self.jit_property(position, op, None).map(|p| p.1),
                 |site| self.jit_method(position, site, None),
-            )
-        {
+            )?;
             // Only the result becomes visible. The VM owns the type check
             // and frame release. A refusal resumes at Return itself.
             *self.registers.slot_mut_at(frame.base() + src.index())? = Some(value);
@@ -128,7 +134,7 @@ impl Machine<'_> {
                 compile_callee: None,
             });
         }
-        let exit = self.jit_region(position)?;
+        let exit = self.jit_region(position, dispatch)?;
         // IterStart installed the snapshot. Try its first header once,
         // keeping subsequent loop scheduling with the normal VM budget.
         if !position.frame.has_iterators()
@@ -138,7 +144,7 @@ impl Machine<'_> {
                 ..
             } = &exit
             && next.frame.has_iterators()
-            && let Some(round) = self.jit_region(*next)
+            && let Some(round) = self.jit_region(*next, Default::default())
         {
             return Some(round);
         }
@@ -169,10 +175,14 @@ impl Machine<'_> {
         {
             return None;
         }
-        self.jit_region(position)
+        self.jit_region(position, Default::default())
     }
 
-    fn jit_region(&mut self, mut position: Position) -> Option<FastExit> {
+    fn jit_region(
+        &mut self,
+        mut position: Position,
+        dispatch: phera_jit::Dispatch,
+    ) -> Option<FastExit> {
         let frame = position.frame;
         let facts = self.code.facts(frame.function);
         let base = frame.base();
@@ -226,6 +236,7 @@ impl Machine<'_> {
             budget: YIELD_AFTER_STEPS.saturating_sub(self.work),
         };
         let mut exit = phera_jit::run_guarded(
+            dispatch,
             request,
             matches!(frame.kind(), CallKind::Closure | CallKind::Constructor),
             |ip, op, slot| match op {
