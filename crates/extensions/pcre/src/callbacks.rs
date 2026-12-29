@@ -8,13 +8,11 @@
 //! );                                                              // "c"
 //! ```
 //!
-//! The callback is PHP code, called once per match. Both functions are a
-//! [`Replacement`]: a state that never calls PHP itself but says what it
-//! needs next (a [`LoopStep`]: call the callback with this match, turn this
-//! object into a string, or done). The VM steps it with the callback on its
-//! own frame stack when it can (a [`CallbackLoop`], see
-//! `phera_extension_api::callback_loop`), which saves the cost of an async
-//! call per match; otherwise [`drive`] steps it here, awaiting each call.
+//! For one string pattern and one string subject, [`Single`] drives the
+//! scan directly. [`Replacement`] also handles arrays. Both implement
+//! [`CallbackLoop`] and yield a [`LoopStep`] to call PHP, convert an object
+//! to a string or return a result. The VM runs the steps on its own frame
+//! stack when it can. Otherwise [`drive`] awaits each call here.
 //!
 //! When a callback throws, PHP still matches the remaining subjects of an
 //! array, and counts their matches, but calls no callback; the exception is
@@ -22,6 +20,7 @@
 
 use phera_extension_api::value::Shared;
 use smallvec::{SmallVec, smallvec};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::compile::Compiled;
@@ -32,15 +31,18 @@ use crate::{cache, callable, errors, matches, replace};
 use phera_extension_api::value::to_php_string;
 use phera_extension_api::{
     ArrayKey, CallbackLoop, Context, LocalFuture, LoopStep, NativeError, NativeResult, PhpArray,
-    Value, args,
+    StrRef, Value, args,
 };
 
 /// `preg_replace_callback()`, when the VM cannot run its callback on the
-/// frame stack: the same [`Replacement`], stepped here.
+/// frame stack: the same loop, stepped here.
 pub(crate) fn replace(
     context: &mut dyn Context,
     arguments: Vec<Value>,
 ) -> LocalFuture<'_, NativeResult> {
+    if let Some(single) = Single::from_arguments(&arguments) {
+        return Box::pin(drive(context, single));
+    }
     Box::pin(drive(context, Replacement::callback(&arguments)))
 }
 
@@ -63,6 +65,9 @@ pub(crate) fn replace_array(
 /// a callback of the right shape. Anything else is left to [`replace`],
 /// where the VM converts the arguments first.
 pub(crate) fn replace_loop(arguments: &[Value]) -> Option<Box<dyn CallbackLoop>> {
+    if let Some(single) = Single::from_arguments(arguments) {
+        return Some(Box::new(single));
+    }
     let plain = (3..=6).contains(&arguments.len())
         && is_string_or_array(&arguments[0])
         && callable::invalid_reason(&arguments[1]).is_none()
@@ -102,14 +107,15 @@ fn is_int_if_given(arguments: &[Value], index: usize) -> bool {
 }
 
 /// Steps `replacement` to its end, awaiting what each step asks for.
-async fn drive(context: &mut dyn Context, mut replacement: Replacement) -> NativeResult {
+async fn drive(context: &mut dyn Context, mut replacement: impl CallbackLoop) -> NativeResult {
     let mut step = replacement.start(context);
     loop {
         let returned = match step {
             LoopStep::Done(result) => return result,
             LoopStep::Call { callback, argument } => {
-                let callback = replacement.callbacks[callback].clone();
-                context.call(&callback, vec![argument]).await
+                context
+                    .call(&replacement.callbacks()[callback], vec![argument])
+                    .await
             }
             LoopStep::Stringify(value) => context.stringify(&value).await.map(Value::String),
         };
@@ -211,14 +217,204 @@ struct Scan {
     span: (usize, usize),
 }
 
+impl Scan {
+    fn new(compiled: Rc<Compiled>, left: usize) -> Self {
+        Self {
+            compiled,
+            cursor: Cursor::new(0),
+            left,
+            output: None,
+            copied_to: 0,
+            span: (0, 0),
+        }
+    }
+
+    #[inline]
+    fn next(
+        &mut self,
+        text: StrRef<'_>,
+        flags: CaptureFlags,
+        abandoned: bool,
+    ) -> Option<Result<Value, Error>> {
+        if self.left == 0 {
+            return None;
+        }
+        let compiled = &self.compiled;
+        let subject = text.as_bytes();
+        // Release the scratch borrow before PHP can reenter this pattern.
+        let mut scratch = compiled.matcher.locations();
+        self.cursor.next_with(
+            compiled,
+            subject,
+            &mut scratch,
+            |locations, position, retry, span| {
+                self.span = span;
+                self.left -= 1;
+                if abandoned {
+                    return Value::Null;
+                }
+                let mark = compiled
+                    .marks
+                    .as_deref()
+                    .and_then(|marks| marks.find(subject, position, retry, span));
+                matches::row_from_locations(text, locations, compiled, flags, mark)
+            },
+        )
+    }
+
+    fn replace_match(&mut self, subject: &[u8], replacement: &Value) {
+        let (start, end) = self.span;
+        let output = self
+            .output
+            .get_or_insert_with(|| Vec::with_capacity(subject.len()));
+        output.extend_from_slice(&subject[self.copied_to..start]);
+        output.extend_from_slice(text_bytes(replacement));
+        self.copied_to = end;
+    }
+
+    fn finish(&mut self, text: &mut Value) {
+        if let Some(mut output) = self.output.take() {
+            output.extend_from_slice(&text_bytes(text)[self.copied_to..]);
+            *text = Value::from(output);
+        }
+    }
+}
+
+/// One pattern and one subject need no stage, array iterator or pattern list.
+/// The VM resolves the callback before start, even for a miss. A hit keeps
+/// the same cursor across calls into PHP.
+struct Single {
+    callback: Value,
+    pattern: Value,
+    text: Value,
+    options: Options,
+    scan: Option<Scan>,
+}
+
+impl Single {
+    #[inline]
+    fn from_arguments(arguments: &[Value]) -> Option<Self> {
+        let [pattern, callback, text, rest @ ..] = arguments else {
+            return None;
+        };
+        if rest.len() > 3
+            || pattern.str_ref().is_none()
+            || text.str_ref().is_none()
+            || !is_int_if_given(rest, 0)
+            || !is_int_if_given(rest, 2)
+            || callable::invalid_reason(callback).is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            callback: callback.clone(),
+            pattern: pattern.clone(),
+            text: text.clone(),
+            options: Options::new(rest),
+            scan: None,
+        })
+    }
+
+    #[inline]
+    fn advance(&mut self, context: &mut dyn Context) -> LoopStep {
+        let scan = self.scan.as_mut().expect("started single scan");
+        let text = self.text.str_ref().expect("single string subject");
+        match scan.next(text, self.options.flags, false) {
+            Some(Ok(argument)) => {
+                return LoopStep::Call {
+                    callback: 0,
+                    argument,
+                };
+            }
+            Some(Err(error)) => {
+                errors::set(context, error);
+                self.text = Value::Null;
+            }
+            None => scan.finish(&mut self.text),
+        }
+        self.options.write_count(self.options.limit - scan.left);
+        LoopStep::Done(Ok(std::mem::take(&mut self.text)))
+    }
+}
+
+impl CallbackLoop for Single {
+    fn callbacks(&self) -> &[Value] {
+        std::slice::from_ref(&self.callback)
+    }
+
+    fn start(&mut self, context: &mut dyn Context) -> LoopStep {
+        let Some(compiled) = cache::get_value(context, "preg_replace_callback", &self.pattern)
+        else {
+            self.options.write_count(0);
+            return LoopStep::Done(Ok(Value::Null));
+        };
+        errors::set(context, Error::None);
+        self.scan = Some(Scan::new(compiled, self.options.limit));
+        self.advance(context)
+    }
+
+    fn resume(&mut self, context: &mut dyn Context, returned: Value) -> LoopStep {
+        // A Stringify step resumes here with the converted string.
+        let replacement = match text_of(context, returned) {
+            Ok(text) => text,
+            Err(step) => return step,
+        };
+        let scan = self.scan.as_mut().expect("callback has a match");
+        scan.replace_match(text_bytes(&self.text), &replacement);
+        self.advance(context)
+    }
+
+    fn abandon(&mut self, context: &mut dyn Context) {
+        errors::set(context, Error::Internal);
+        if let Some(scan) = &self.scan {
+            self.options.write_count(self.options.limit - scan.left);
+        }
+    }
+}
+
+/// The optional arguments following the subject in both functions.
+struct Options {
+    limit: usize,
+    count: Option<Shared<RefCell<Value>>>,
+    flags: CaptureFlags,
+}
+
+impl Options {
+    fn new(rest: &[Value]) -> Self {
+        Self {
+            limit: replace::match_limit(args::int(rest, 0).unwrap_or(-1)),
+            count: args::reference(rest, 1).cloned(),
+            flags: CaptureFlags::parse(args::int(rest, 2).unwrap_or(0)),
+        }
+    }
+
+    fn write_count(&self, count: usize) {
+        if let Some(cell) = &self.count {
+            *cell.borrow_mut() = Value::Int(count as i64);
+        }
+    }
+}
+
+fn text_of(context: &mut dyn Context, value: Value) -> Result<Value, LoopStep> {
+    let value = match value {
+        Value::Reference(_) => value.deref().clone(),
+        value => value,
+    };
+    match value {
+        Value::String(_) | Value::InternedStr(_) => Ok(value),
+        Value::Object(_) => Err(LoopStep::Stringify(value)),
+        value => match to_php_string(&value, context.diagnostics()) {
+            Ok(text) => Ok(Value::String(text)),
+            Err(error) => Err(LoopStep::Done(Err(error.into()))),
+        },
+    }
+}
+
 /// `preg_replace_callback` or `preg_replace_callback_array` in progress.
 pub(crate) struct Replacement {
     callbacks: SmallVec<[Value; 1]>,
     patterns: Patterns,
-    limit: usize,
-    flags: CaptureFlags,
-    /// The `$count` argument: a reference when the caller passed one.
-    count_argument: Option<Value>,
+    options: Options,
     /// Matches over the finished stages: `preg_replace_callback_array`'s
     /// `$count`.
     total: usize,
@@ -245,19 +441,12 @@ impl Replacement {
         callbacks: SmallVec<[Value; 1]>,
         patterns: Patterns,
         input: &Value,
-        options: [Option<&Value>; 3],
+        options: &[Value],
     ) -> Self {
-        let [limit, count, flags] = options;
-        let int = |value: Option<&Value>| match value {
-            Some(Value::Int(value)) => Some(*value),
-            _ => None,
-        };
         Self {
             callbacks,
             patterns,
-            limit: replace::match_limit(int(limit).unwrap_or(-1)),
-            flags: CaptureFlags::parse(int(flags).unwrap_or(0)),
-            count_argument: count.filter(|value| value.is_reference()).cloned(),
+            options: Options::new(options),
             total: 0,
             count: 0,
             abandoned: false,
@@ -280,7 +469,7 @@ impl Replacement {
             smallvec![args::value(arguments, 1).clone()],
             Patterns::Sequence(patterns),
             args::value(arguments, 2),
-            [arguments.get(3), arguments.get(4), arguments.get(5)],
+            arguments.get(3..).unwrap_or_default(),
         )
     }
 
@@ -312,7 +501,7 @@ impl Replacement {
             callbacks,
             Patterns::PerCallback(stages),
             args::value(arguments, 1),
-            [arguments.get(2), arguments.get(3), arguments.get(4)],
+            arguments.get(2..).unwrap_or_default(),
         )
     }
 
@@ -413,7 +602,7 @@ impl Replacement {
                 }
             },
         };
-        match self.text_of(context, value, Waiting::Subject) {
+        match self.convert_or_wait(context, value, Waiting::Subject) {
             Ok(text) => {
                 self.text = text;
                 self.pattern = 0;
@@ -439,7 +628,7 @@ impl Replacement {
             self.start_scan(context, compiled);
             return None;
         }
-        match self.text_of(context, pattern.clone(), Waiting::Pattern) {
+        match self.convert_or_wait(context, pattern.clone(), Waiting::Pattern) {
             Ok(pattern) => {
                 self.compile(context, &pattern);
                 None
@@ -476,44 +665,14 @@ impl Replacement {
             return;
         };
         errors::set(context, Error::None);
-        self.scan = Some(Scan {
-            cursor: Cursor::new(0),
-            compiled,
-            left: self.limit,
-            output: None,
-            copied_to: 0,
-            span: (0, 0),
-        });
+        self.scan = Some(Scan::new(compiled, self.options.limit));
         self.phase = Phase::Scanning;
     }
 
     fn next_match(&mut self, context: &mut dyn Context) -> Option<LoopStep> {
         let scan = self.scan.as_mut()?;
         let text = self.text.str_ref().expect("a scan has a string subject");
-        let subject = text.as_bytes();
-        let found = if scan.left == 0 {
-            None
-        } else {
-            let compiled = &scan.compiled;
-            // The match array owns its values before PHP can reenter this pattern.
-            let mut scratch = compiled.matcher.locations();
-            scan.cursor.next_with(
-                compiled,
-                subject,
-                &mut scratch,
-                |locations, position, retry, span| {
-                    scan.span = span;
-                    if self.abandoned {
-                        return Value::Null;
-                    }
-                    let mark = compiled
-                        .marks
-                        .as_deref()
-                        .and_then(|marks| marks.find(subject, position, retry, span));
-                    matches::row_from_locations(text, locations, compiled, self.flags, mark)
-                },
-            )
-        };
+        let found = scan.next(text, self.options.flags, self.abandoned);
         let row = match found {
             None => {
                 self.finish_pattern();
@@ -527,7 +686,6 @@ impl Replacement {
             Some(Ok(row)) => row,
         };
         self.count += 1;
-        scan.left -= 1;
         // With an exception pending (from a callback on an earlier subject
         // of the array), PHP still matches but calls no callback, and the
         // subject becomes null.
@@ -546,52 +704,29 @@ impl Replacement {
     /// `value` as a string value, converted here unless it is an object:
     /// then the step that asks for its `__toString()`, whose result comes
     /// back to `resume` as `waiting`.
-    fn text_of(
+    fn convert_or_wait(
         &mut self,
         context: &mut dyn Context,
         value: Value,
         waiting: Waiting,
     ) -> Result<Value, LoopStep> {
-        let value = match value {
-            Value::Reference(_) => value.deref().clone(),
-            value => value,
-        };
-        match value {
-            Value::String(_) | Value::InternedStr(_) => Ok(value),
-            Value::Object(_) => {
-                self.waiting = waiting;
-                Err(LoopStep::Stringify(value))
-            }
-            value => match to_php_string(&value, context.diagnostics()) {
-                Ok(text) => Ok(Value::String(text)),
-                Err(error) => Err(LoopStep::Done(Err(error.into()))),
-            },
+        let result = text_of(context, value);
+        if matches!(result, Err(LoopStep::Stringify(_))) {
+            self.waiting = waiting;
+        }
+        result
+    }
+
+    fn replace_match(&mut self, replacement: &Value) {
+        if let Some(scan) = &mut self.scan {
+            scan.replace_match(text_bytes(&self.text), replacement);
         }
     }
 
-    /// The current match becomes `replacement`, a string.
-    fn replace_match(&mut self, replacement: &Value) {
-        let subject = text_bytes(&self.text);
-        let Some(scan) = self.scan.as_mut() else {
-            return;
-        };
-        let (start, end) = scan.span;
-        let output = scan
-            .output
-            .get_or_insert_with(|| Vec::with_capacity(subject.len()));
-        output.extend_from_slice(&subject[scan.copied_to..start]);
-        output.extend_from_slice(text_bytes(replacement));
-        scan.copied_to = end;
-    }
-
-    /// The current pattern has no more matches: the next one runs on what
-    /// it made of the subject.
+    /// The next pattern runs on the text the current one made.
     fn finish_pattern(&mut self) {
-        if let Some(scan) = self.scan.take()
-            && let Some(mut output) = scan.output
-        {
-            output.extend_from_slice(&text_bytes(&self.text)[scan.copied_to..]);
-            self.text = Value::from(output);
+        if let Some(mut scan) = self.scan.take() {
+            scan.finish(&mut self.text);
         }
         self.pattern += 1;
         self.phase = Phase::Pattern;
@@ -622,7 +757,7 @@ impl Replacement {
     fn finish_stage(&mut self, result: Value) -> Option<LoopStep> {
         match self.patterns {
             Patterns::Sequence(_) => {
-                self.write_count(self.count);
+                self.options.write_count(self.count);
                 Some(LoopStep::Done(Ok(result)))
             }
             // A stage that throws, or makes null, ends the call, without
@@ -642,14 +777,8 @@ impl Replacement {
 
     /// After the last stage of `preg_replace_callback_array`.
     fn finish(&mut self, result: Value) -> LoopStep {
-        self.write_count(self.total);
+        self.options.write_count(self.total);
         LoopStep::Done(Ok(result))
-    }
-
-    fn write_count(&self, count: usize) {
-        if let Some(argument) = &self.count_argument {
-            matches::assign(std::slice::from_ref(argument), 0, Value::Int(count as i64));
-        }
     }
 }
 
@@ -665,10 +794,12 @@ impl CallbackLoop for Replacement {
     fn resume(&mut self, context: &mut dyn Context, returned: Value) -> LoopStep {
         let waiting = std::mem::replace(&mut self.waiting, Waiting::Nothing);
         match waiting {
-            Waiting::Callback => match self.text_of(context, returned, Waiting::Replacement) {
-                Ok(replacement) => self.replace_match(&replacement),
-                Err(step) => return step,
-            },
+            Waiting::Callback => {
+                match self.convert_or_wait(context, returned, Waiting::Replacement) {
+                    Ok(replacement) => self.replace_match(&replacement),
+                    Err(step) => return step,
+                }
+            }
             Waiting::Replacement => self.replace_match(&returned),
             Waiting::Subject => {
                 self.text = returned;
