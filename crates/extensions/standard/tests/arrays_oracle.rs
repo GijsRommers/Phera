@@ -461,3 +461,108 @@ fn recursive_depth_guard() {
         );
     }
 }
+
+#[test]
+fn keyed_sets_preserve_order_across_holes_and_multiple_masks() {
+    use phera_extension_api::{ArrayKey, PhpArray};
+
+    let mut cases = OracleTable::new();
+    let keys = [
+        ArrayKey::str("feature"),
+        ArrayKey::Int(-9),
+        ArrayKey::interned(b"label"),
+        ArrayKey::str("01"),
+        ArrayKey::str(b"key\0\xff".as_slice()),
+        ArrayKey::Int(0),
+        ArrayKey::Int(1),
+        ArrayKey::Int(2),
+        ArrayKey::Int(3),
+        ArrayKey::Int(4),
+        ArrayKey::Int(i64::MAX),
+        ArrayKey::Int(i64::MIN),
+    ];
+    let mut list = PhpArray::new();
+    for index in -2..=10 {
+        list.insert(ArrayKey::Int(index), Value::Int(index));
+    }
+    list.remove(&ArrayKey::Int(1));
+    let mut inputs = vec![Value::from(list)];
+    for step in [1, 2, 3, 5, 7] {
+        let mut array = PhpArray::new();
+        for (i, key) in keys.iter().enumerate() {
+            array.insert(
+                key.clone(),
+                if i % 2 == 0 {
+                    Value::Null
+                } else {
+                    Value::Int(i as i64)
+                },
+            );
+        }
+        for key in keys.iter().rev().step_by(step) {
+            array.remove(key);
+        }
+        inputs.push(Value::from(array));
+    }
+    let mut mask = PhpArray::new();
+    for key in keys.iter().rev() {
+        mask.insert(key.clone(), Value::Null);
+    }
+    inputs.push(Value::from(mask));
+    for name in ["array_diff_key", "array_intersect_key"] {
+        for first in &inputs {
+            cases.check(name, vec![first.clone()]);
+            for second in &inputs {
+                cases.check(name, vec![first.clone(), second.clone()]);
+                for third in &inputs {
+                    cases.check(name, vec![first.clone(), second.clone(), third.clone()]);
+                }
+            }
+        }
+    }
+    cases.finish("keyed sets", str::to_owned);
+}
+
+#[test]
+fn keyed_sets_copy_live_references_and_reset_the_cursor_and_append_key() {
+    use phera_extension_api::{ArrayKey, PhpArray};
+    use std::cell::RefCell;
+
+    let mut registry = Registry::new();
+    Standard.register(&mut registry);
+    for name in ["array_diff_key", "array_intersect_key"] {
+        let shared = Shared::new(RefCell::new(Value::Int(17)));
+        let private = Shared::new(RefCell::new(Value::Int(19)));
+        let mut input = PhpArray::new();
+        input.insert(ArrayKey::str("live"), Value::Reference(shared.clone()));
+        input.insert(ArrayKey::Int(-4), Value::Reference(private));
+        input.insert(ArrayKey::Int(90), Value::Int(90));
+        input.insert(ArrayKey::Int(99), Value::Int(99));
+        input.remove(&ArrayKey::Int(99));
+        input.end();
+        let mut mask = PhpArray::new();
+        if name == "array_diff_key" {
+            mask.insert(ArrayKey::Int(90), Value::Null);
+        } else {
+            mask.insert(ArrayKey::Int(-4), Value::Null);
+            mask.insert(ArrayKey::str("live"), Value::Null);
+        }
+        let result = call(
+            &registry,
+            &mut TestContext::default(),
+            name,
+            vec![Value::from(input), Value::from(mask)],
+        )
+        .unwrap();
+        let Value::Array(output) = result else {
+            panic!("expected array")
+        };
+        assert_eq!(output.len(), 2);
+        assert_eq!(output.next_free_index(), Some(-3));
+        let Some(Value::Reference(cell)) = output.current() else {
+            panic!("the live alias should be first")
+        };
+        assert!(Shared::ptr_eq(cell, &shared));
+        assert!(matches!(output.get_int(-4), Some(Value::Int(19))));
+    }
+}

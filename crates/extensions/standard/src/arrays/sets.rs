@@ -6,7 +6,7 @@ use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
 
 use phera_extension_api::Flag;
-use phera_extension_api::value::KeyRef;
+use phera_extension_api::value::{DistinctEntries, KeyRef};
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
     ParamType, PhpArray, Registry, Value, args, finish_now,
@@ -188,12 +188,24 @@ enum Keep {
 }
 
 fn keep_keys(arguments: &[impl args::Slot], keep: Keep) -> NativeResult {
+    let array = required_array(arguments, 0);
+    let result = if arguments.len() == 2 {
+        keep_keys_pair(array, required_array(arguments, 1), keep)
+    } else {
+        let in_all = keep == Keep::InAll;
+        select_keys(array, |key| {
+            other_arrays(arguments).all(|other| other.contains_key(key) == in_all)
+        })
+    };
+    Ok(Value::from(result))
+}
+
+// Share the two-array path across both argument slot types.
+#[inline(never)]
+fn keep_keys_pair(a: &PhpArray, b: &PhpArray, keep: Keep) -> PhpArray {
     // With two dense integer ranges, intersection is one slice. So is
     // difference unless it removes an interior range.
-    if arguments.len() == 2
-        && let Some(a) = args::array(arguments, 0)
-        && let Some(b) = args::array(arguments, 1)
-        && let Some((base, slots)) = a.dense_slots()
+    if let Some((base, slots)) = a.dense_slots()
         && let Some((other, right)) = b.dense_slots()
     {
         let len = slots.len();
@@ -208,20 +220,41 @@ fn keep_keys(arguments: &[impl args::Slot], keep: Keep) -> NativeResult {
         if let Some(range) = range
             && let Some(result) = a.copy_dense_range(range.clone(), base + range.start as i64)
         {
-            return Ok(Value::from(result));
+            return result;
         }
     }
-    let array = required_array(arguments, 0);
-    let mut result = array.with_capacity_like(array.len().min(8));
-    'entries: for (key, value) in array.iter() {
-        for other in other_arrays(arguments) {
-            if other.contains_key(&key) != (keep == Keep::InAll) {
-                continue 'entries;
+    let in_all = keep == Keep::InAll;
+    if in_all && b.is_empty() {
+        return PhpArray::new();
+    }
+    select_keys(a, |key| b.contains_key(key) == in_all)
+}
+
+// The first array's keys are distinct and in PHP iteration order. Build the
+// index once, and only if enough entries survive to need one. Start small
+// because a large input can still yield an empty result.
+fn select_keys(array: &PhpArray, keep: impl Fn(&ArrayKey) -> bool) -> PhpArray {
+    let mut result =
+        DistinctEntries::with_capacity(array.len().min(DistinctEntries::SMALL_MAP_CAPACITY));
+    if array.list_slots().is_some() {
+        for (key, value) in array.iter() {
+            if keep(&key) {
+                result.push(key, array.copy_element(value));
             }
         }
-        result.insert(key, array.copy_element(value));
+    } else {
+        // Borrow string keys until all comparisons succeed.
+        let mut position = 0;
+        while let Some((key, value)) = array.map_slot(position) {
+            if let Some(value) = value
+                && keep(key)
+            {
+                result.push(key.clone(), array.copy_element(value));
+            }
+            position += 1;
+        }
     }
-    Ok(Value::from(result))
+    result.into_array()
 }
 
 /// `array_unique(array $array, int $flags = SORT_STRING): array`, the
