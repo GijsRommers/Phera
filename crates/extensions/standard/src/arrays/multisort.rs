@@ -1,7 +1,7 @@
 //! `array_multisort($prices, SORT_ASC, $names)` sorts rows across columns.
 //! The first unequal column decides, and equal rows keep their original order.
 
-use phera_extension_api::value::Shared;
+use phera_extension_api::value::{Shared, is_numeric};
 use std::{cell::RefCell, cmp::Ordering};
 
 use phera_extension_api::{
@@ -67,24 +67,7 @@ impl Column {
         }
     }
 
-    async fn compare(
-        &self,
-        context: &mut dyn Context,
-        left: usize,
-        right: usize,
-    ) -> Result<Ordering, NativeError> {
-        let order = self
-            .flags
-            .unwrap_or(SortFlags::Regular)
-            .compare_unstable(context, &self.entries[left].1, &self.entries[right].1)
-            .await?;
-        Ok(match self.direction {
-            Some(Direction::Descending) => order.reverse(),
-            _ => order,
-        })
-    }
-
-    fn publish(self, order: &[usize]) -> Result<(), NativeError> {
+    fn publish(mut self, order: &[usize]) -> Result<(), NativeError> {
         let Some(variable) = self.variable else {
             return Ok(());
         };
@@ -94,15 +77,44 @@ impl Column {
         if !matches!(&*target, Value::Array(value) if Shared::ptr_eq(value, &self.original)) {
             return Ok(());
         }
-        let mut sorted = PhpArray::with_capacity(order.len());
-        for &index in order {
-            let (key, value) = &self.entries[index];
-            append_entry(&mut sorted, key.clone(), value, IntegerKeys::Renumber)?;
-        }
+        let mut sorted = if self.original.dense_slots().is_some() {
+            // Every key is an integer and the permutation visits each slot
+            // once. Move the snapshot values, including reference cells.
+            let values = order
+                .iter()
+                .map(|&index| std::mem::replace(&mut self.entries[index].1, Value::Null));
+            PhpArray::from_values(values, order.len())
+        } else {
+            let mut sorted = PhpArray::with_capacity(order.len());
+            for &index in order {
+                let (key, value) = &self.entries[index];
+                append_entry(&mut sorted, key.clone(), value, IntegerKeys::Renumber)?;
+            }
+            sorted
+        };
         sorted.set_next_append_index_to_len();
         sorted.reset();
         *target = Value::from(self.original.sorted_into(sorted));
         Ok(())
+    }
+}
+
+/// Compare only pairs that require neither conversion through PHP nor a
+/// callback. A tie can still reach an arbitrary value in the next column.
+fn scalar_order(flags: SortFlags, left: &Value, right: &Value) -> Option<Ordering> {
+    match (flags, left, right) {
+        (SortFlags::Regular, Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+        // Numeric sorting compares doubles, so distinct large integers can tie.
+        (SortFlags::Numeric, Value::Int(a), Value::Int(b)) => (*a as f64).partial_cmp(&(*b as f64)),
+        (SortFlags::String { ignore_case: false }, _, _) => {
+            Some(left.as_str_bytes()?.cmp(right.as_str_bytes()?))
+        }
+        (SortFlags::Regular, _, _) => {
+            let (a, b) = (left.as_str_bytes()?, right.as_str_bytes()?);
+            // Regular string comparison is numeric only if both are numeric.
+            (!is_numeric(a) || !is_numeric(b)).then(|| a.cmp(b))
+        }
+        _ => None,
     }
 }
 
@@ -117,9 +129,18 @@ async fn sort(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult 
     }
     let order = zend_sort::order_async(size, async |left, right| {
         for column in &columns {
-            let order = column.compare(context, left, right).await?;
+            let flags = column.flags.unwrap_or(SortFlags::Regular);
+            let a = &column.entries[left].1;
+            let b = &column.entries[right].1;
+            let order = match scalar_order(flags, a, b) {
+                Some(order) => order,
+                None => flags.compare_unstable(context, a, b).await?,
+            };
             if order != Ordering::Equal {
-                return Ok(order);
+                return Ok(match column.direction {
+                    Some(Direction::Descending) => order.reverse(),
+                    _ => order,
+                });
             }
         }
         Ok(left.cmp(&right))
