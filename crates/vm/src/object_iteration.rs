@@ -167,6 +167,38 @@ impl ObjectWalk {
         round
     }
 
+    /// The first property from slot `next` on that has a value and that this
+    /// loop is known to see, after its slot. `None` for a round that needs
+    /// [`Self::next`]: when no declared one is left, only the scope can tell
+    /// whether one is visible, or its value still has to be made.
+    #[inline(always)]
+    fn declared_value(&self, next: usize, visible: Visible) -> Option<(usize, Value)> {
+        if self.others.is_some() {
+            return None;
+        }
+        let found = self.object.with_properties(|properties| {
+            for slot in next..properties.layout()?.len() {
+                if visible.slot(slot)?
+                    && let Some(value) = properties.slot_entry_fast(slot)?
+                {
+                    return Some((slot, element_value(value)));
+                }
+            }
+            None
+        });
+        found.flatten()
+    }
+
+    /// The name of the declared property in slot `slot`.
+    #[inline(always)]
+    fn declared_name(&self, slot: usize) -> Option<Value> {
+        let name = self.object.with_properties(|properties| {
+            let key = properties.layout()?.keys().get(slot)?;
+            Some(name_of(key.clone()))
+        });
+        name.flatten()
+    }
+
     #[inline(always)]
     fn next_declared(
         &self,
@@ -258,11 +290,19 @@ fn is_mangled(key: &ArrayKey) -> bool {
 #[inline(always)]
 fn name_of(key: ArrayKey) -> Value {
     match key {
-        key if is_mangled(&key) => Value::from(property_name(&key)),
+        key if is_mangled(&key) => unmangled(&key),
         ArrayKey::Interned(name) => Value::InternedStr(name),
         ArrayKey::String(name) => Value::String(name),
         key => Value::from(property_name(&key)),
     }
+}
+
+/// The name in a mangled key: a string of its own, as PHP makes one, where a
+/// public property's name is the class's (`debug_zval_dump` tells them apart).
+#[inline(never)]
+fn unmangled(key: &ArrayKey) -> Value {
+    let name = phera_value::split_property_key(key.as_str_bytes().unwrap_or_default()).0;
+    Value::String(phera_value::PhpString::from(name))
 }
 
 /// `IterNext` and `IterNextKeyed` of a loop over a plain object: the
@@ -283,6 +323,18 @@ pub(crate) fn property_step<const FIXED: bool>(
     let Walked::Object { walk, visible } = &mut state.walked else {
         return None;
     };
+    if let Some((slot, property)) = walk.declared_value(state.next, *visible) {
+        let name = match key {
+            Some(key) => Some((key, walk.declared_name(slot)?)),
+            None => None,
+        };
+        state.next = slot + 1;
+        slots.store::<false>(value, property);
+        if let Some((key, name)) = name {
+            slots.store::<false>(key, name);
+        }
+        return Some(ip);
+    }
     match walk.next(&mut state.next, *visible, key.is_some(), viewer) {
         Round::Found(name, property) => {
             slots.store::<false>(value, property);
