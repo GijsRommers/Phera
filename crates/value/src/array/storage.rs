@@ -317,6 +317,18 @@ impl OrderedMap {
             .is_some_and(|index| Rc::strong_count(index) != 1)
     }
 
+    /// The index, for another map that starts with all keys of this one.
+    /// `None` when it takes more memory than the entries do, which growing
+    /// one key at a time never gives: `array_pop` leaves the index as large
+    /// as the array once was, and each map that holds an index is charged
+    /// for all of it. The allocated size counts, because the capacity of a
+    /// table leaves out what removed keys still take.
+    pub fn index_to_share(&self) -> Option<Rc<Index>> {
+        let index = self.index.as_ref()?;
+        let fits = self.index_bytes() <= self.entries.len() * size_of::<Entry>();
+        fits.then(|| Rc::clone(index))
+    }
+
     /// Gives this map an index of its own with room for `capacity` keys.
     pub fn own_index(&mut self, capacity: usize) {
         match &mut self.index {

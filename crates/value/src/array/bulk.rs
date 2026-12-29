@@ -395,7 +395,7 @@ impl PhpArray {
         // `$defaults`, without holes or new numbers, so its index is theirs.
         let index = first
             .filter(|map| next == 0 && map.entries.len() == entries.len())
-            .and_then(|map| map.index.clone());
+            .and_then(OrderedMap::index_to_share);
         let mut result = match index {
             Some(index) => OrderedMap {
                 entries,

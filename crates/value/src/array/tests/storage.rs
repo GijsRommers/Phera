@@ -387,3 +387,50 @@ fn merges_with_indexed_arrays_equal_inserting_key_by_key() {
     }
     assert_eq!(active_used(), 0);
 }
+
+/// `array_pop` leaves an index as large as the array once was. A merge does
+/// not hand that on: each result would be charged for it.
+#[test]
+fn merges_do_not_share_an_index_that_is_far_too_large() {
+    let build = |count: usize| {
+        let mut array = PhpArray::new();
+        for at in 0..count {
+            array.insert(ks(&format!("k{at}")), vi(at as i64));
+        }
+        array
+    };
+    let mut popped = build(32_768);
+    while popped.len() > 9 {
+        popped.pop();
+    }
+    let popped = Shared::new(popped);
+    let mut row = PhpArray::new();
+    row.insert(ks("k0"), vi(-1));
+    let row = Shared::new(row);
+    let mut added = PhpArray::new();
+    added.insert(ks("new"), vi(-2));
+    let mut assigned = PhpArray::clone(&row);
+    assigned.merge_missing(&popped);
+    let limit = 4 * build(9).heap_bytes();
+    for (result, count) in [
+        (PhpArray::merged([&popped, &row].into_iter()), 9),
+        (
+            PhpArray::merged([&popped, &row, &Shared::new(added)].into_iter()),
+            10,
+        ),
+        (PhpArray::union(&row, &popped), 9),
+        (Shared::new(assigned), 9),
+    ] {
+        assert_eq!(result.len(), count);
+        assert_eq!(result.get(&ks("k0")), Some(&vi(-1)));
+        assert_eq!(result.get(&ks("k8")), Some(&vi(8)));
+        assert!(result.heap_bytes() <= limit, "{}", result.heap_bytes());
+    }
+    // An index of the usual size is still shared, however it grew.
+    for count in 9..200 {
+        let Storage::Map(map) = &build(count).storage else {
+            panic!("string keys make a map");
+        };
+        assert!(map.index_to_share().is_some(), "{count}");
+    }
+}

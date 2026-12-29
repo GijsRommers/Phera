@@ -243,12 +243,12 @@ impl PhpArray {
             from = until + 1;
         }
         let entries = std::mem::take(&mut own.entries);
-        *own = match leads {
-            true => OrderedMap {
+        *own = match map.index_to_share().filter(|_| leads) {
+            Some(index) => OrderedMap {
                 entries,
-                index: map.index.clone(),
+                index: Some(index),
             },
-            false => OrderedMap::new(entries),
+            None => OrderedMap::new(entries),
         };
         self.sync_memory(old_bytes, address);
         if let Some(key) = largest {
