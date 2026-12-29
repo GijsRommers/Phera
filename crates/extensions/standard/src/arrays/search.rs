@@ -1,10 +1,12 @@
 //! Ordered membership and search. `array_search("b", ["x" => "b"])` returns `"x"`.
 
 use phera_extension_api::Flag;
-use phera_extension_api::value::{NumVal, loose_equals, parse_numeric, strict_equals};
+use phera_extension_api::value::{
+    NoDiagnostics, NumVal, is_numeric, loose_equals, parse_numeric, strict_equals,
+};
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, Registry,
-    Value, args,
+    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
+    Registry, Value, args,
 };
 
 use crate::arguments::required_array;
@@ -16,6 +18,67 @@ pub(super) fn register_sync_selectors(registry: &mut Registry) {
     registry.register_sync_selector("array_search", |slots| {
         can_search_sync(slots).then_some(array_search_sync)
     });
+    registry.register_quiet("array_search", |_, slots| {
+        let [Some(needle), Some(Value::Array(array)), rest @ ..] = slots else {
+            return None;
+        };
+        match rest {
+            [Some(Value::Boolean(Flag::True))] => {
+                let key = array.strict_scalar_search(needle)?;
+                Some(key.map_or(Value::Bool(false), Value::from))
+            }
+            [] | [Some(Value::Boolean(Flag::False))] => loose_scalar_search(needle, array),
+            _ => None,
+        }
+    });
+}
+
+/// Compare in the argument window until a match or a comparison that can
+/// invoke PHP. A decline follows only effect-free mismatches, so the
+/// ordinary handler can restart at the beginning.
+fn loose_scalar_search(needle: &Value, array: &PhpArray) -> Option<Value> {
+    if let Value::Int(left) = needle {
+        return first_matching_key(array, |right| match right {
+            Value::Int(n) => Some(left == n),
+            _ => mixed_scalar_match(needle, right),
+        });
+    }
+    let bytes = needle.as_str_bytes()?;
+    // Two strings can compare numerically only if both are numeric.
+    if is_numeric(bytes) {
+        return None;
+    }
+    first_matching_key(array, |right| match right.as_str_bytes() {
+        Some(other) => Some(bytes == other),
+        None => mixed_scalar_match(needle, right),
+    })
+}
+
+/// A late change of type need not replay the prefix. With an integer or
+/// string needle there is no recursive array comparison, and only an
+/// object can run PHP or emit a diagnostic. Check through aliases first.
+fn mixed_scalar_match(needle: &Value, right: &Value) -> Option<bool> {
+    let right = right.try_deref().ok()?;
+    if matches!(&*right, Value::Object(_)) {
+        return None;
+    }
+    Some(matches!(
+        loose_equals(needle, &right, &mut NoDiagnostics).ok()?,
+        Value::Boolean(Flag::True)
+    ))
+}
+
+fn first_matching_key(array: &PhpArray, matches: impl Fn(&Value) -> Option<bool>) -> Option<Value> {
+    // Read values only. Keep the physical position across holes and
+    // materialize a key only for the first match.
+    let mut start = 0;
+    while let Some((slot, value)) = array.live_value(start) {
+        if matches(value)? {
+            return Some(Value::from(array.entry_at(slot)?.0));
+        }
+        start = slot + 1;
+    }
+    Some(Value::Bool(false))
 }
 
 fn can_search_sync(slots: &[Option<Value>]) -> bool {
@@ -29,7 +92,7 @@ fn can_search_sync(slots: &[Option<Value>]) -> bool {
 }
 
 /// Check before either loose search. Strict comparison never invokes PHP.
-pub fn can_search_loose(needle: &Value, haystack: &phera_extension_api::PhpArray) -> bool {
+pub fn can_search_loose(needle: &Value, haystack: &PhpArray) -> bool {
     if matches!(needle, Value::Object(_) | Value::Reference(_)) {
         return false;
     }
@@ -58,7 +121,7 @@ fn in_array_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult
 /// Loose comparison requires scalar-safe operands. Dispatch objects and recursive comparisons through the VM.
 pub fn contains(
     needle: &Value,
-    array: &phera_extension_api::PhpArray,
+    array: &PhpArray,
     strict: bool,
     diagnostics: &mut dyn phera_extension_api::Diagnostics,
 ) -> Result<bool, NativeError> {
@@ -87,7 +150,7 @@ fn array_search_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeRe
 /// Loose comparison requires scalar-safe operands. Dispatch objects and recursive comparisons through the VM.
 pub fn search(
     needle: &Value,
-    array: &phera_extension_api::PhpArray,
+    array: &PhpArray,
     strict: bool,
     diagnostics: &mut dyn phera_extension_api::Diagnostics,
 ) -> Result<Option<phera_extension_api::ArrayKey>, NativeError> {
