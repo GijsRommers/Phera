@@ -68,12 +68,13 @@ pub(super) fn has_entry(code: &Code) -> bool {
 }
 
 pub(super) fn run(
+    exit: &mut Exit,
     req: &Request<'_>,
     property: &impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: &impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
     forward: &impl Fn(I, &Code, bool) -> bool,
     project: &impl Fn(super::Projection, Option<&Code>) -> Option<super::Projected>,
-) -> Option<Exit> {
+) -> Option<()> {
     let program = CURRENT.get()?.upgrade()?;
     let entry = program.entries.get(&key(req.code, req.ip))?;
     if req.budget <= usize::from(entry.inlined) {
@@ -99,9 +100,10 @@ pub(super) fn run(
     {
         return None;
     }
-    let mut window = entry.layout.load_guarded(
-        req.slots,
-        req.constants,
+    entry.layout.load_into(
+        &mut exit.window,
+        req.function,
+        (req.slots, req.constants),
         |i, op| {
             let slot = entry.slots[i];
             property(
@@ -116,7 +118,7 @@ pub(super) fn run(
     )?;
     let text = program.text.as_ref()?;
     let (result, cursor) = entry.layout.invoke(
-        &mut window,
+        &mut exit.window,
         req.snapshot,
         req.budget as u64,
         |window, budget| text.invoke(entry.offset, window, budget, req.slots),
@@ -131,17 +133,15 @@ pub(super) fn run(
     if program.trace {
         eprintln!("aot exit {} @{} -> {ip} work={work}", req.name, req.ip);
     }
-    Some(Exit {
-        counter: None,
-        append: entry.layout.append,
-        trace: program.trace,
-        cursor,
-        effect,
-        ip,
-        work,
-        writes: entry.layout.writes,
-        window,
-    })
+    exit.lookup = entry.layout.lookup_exit();
+    exit.append = entry.layout.append;
+    exit.trace = program.trace;
+    exit.cursor = cursor;
+    exit.effect = effect;
+    exit.ip = ip;
+    exit.work = work;
+    exit.writes = entry.layout.writes;
+    Some(())
 }
 
 /// Index rows contain the region, optional target and fixed slots. Unit and ordinal are
@@ -317,6 +317,19 @@ fn plan<'a>(
                             op: proof.leaf.op,
                             rhs: proof.leaf.rhs,
                         }
+                    } else if ip == 0
+                        && let Some(I::CallMethod {
+                            site: first, dst, ..
+                        }) = f.instructions.first()
+                        && *first == id
+                        && matches!(
+                            f.instructions.get(site.after.index()..),
+                            Some([I::JumpIfNot { condition, .. }, I::Clear { reg }, I::Fetch {
+                                mode: phera_bytecode::FetchMode::Isset, ..
+                            }, ..]) if condition == dst && reg == dst
+                        )
+                    {
+                        MethodKind::Isset { arg }
                     } else {
                         MethodKind::GuardedArithmetic { arg }
                     }

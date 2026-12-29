@@ -173,6 +173,7 @@ mod tests {
         let native = Native::compile(&p, &window).unwrap();
         let result = native.invoke(&mut window, budget as u64, &slots);
         Exit {
+            lookup: None,
             counter: None,
             append: p.layout.append,
             cursor: None,

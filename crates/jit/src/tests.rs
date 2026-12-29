@@ -291,6 +291,7 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
         cache.run(
             Dispatch::default(),
             Request {
+                function: None,
                 snapshot: None,
                 code: &code,
                 ip: 1,
@@ -462,6 +463,7 @@ fn short_bodies_and_stable_property_offsets() {
         cache.run(
             Dispatch::default(),
             Request {
+                function: None,
                 snapshot: None,
                 code: &code,
                 ip: 0,
@@ -665,6 +667,7 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     assert_eq!(native.invoke(&mut window, 3, &[]), 2 << 32 | 2);
     let mut result = None;
     Exit {
+        lookup: None,
         counter: None,
         append: None,
         effect: false,
@@ -828,6 +831,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
         cache.run(
             Dispatch::default(),
             Request {
+                function: None,
                 snapshot: Some(Snapshot {
                     array,
                     next: 0,
@@ -875,6 +879,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     assert_eq!(run(&mut w, 3, 8), ((8 << 32) | 4, Some(usize::MAX)));
     let mut out = [None, None, None];
     Exit {
+        lookup: None,
         counter: None,
         append: None,
         cursor: Some(usize::MAX),
@@ -962,6 +967,7 @@ fn counted_length_and_truth_survive_nonzero_owner_index() {
     assert!(matches!(w.value(2), Some(Value::Int(1))));
     let mut out = [None, None, None];
     Exit {
+        lookup: None,
         counter: None,
         append: None,
         cursor: None,
@@ -1115,7 +1121,7 @@ fn projected_method_rebinds_tags_ownership_and_operation() {
     let load = |input: Projected| {
         let once = std::cell::Cell::new(Some(input));
         plan.layout
-            .load_guarded(&slots, &[], |_, _| None, &|_| None, &|_| once.take())
+            .load_guarded(None, &slots, &[], |_, _| None, &|_| None, &|_| once.take())
             .unwrap()
     };
     let array = Shared::new(PhpArray::from_values([Value::Int(1)], 1));
@@ -1130,6 +1136,7 @@ fn projected_method_rebinds_tags_ownership_and_operation() {
     assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
     let mut out = None;
     Exit {
+        lookup: None,
         counter: None,
         append: None,
         ip: 3,
@@ -1295,6 +1302,7 @@ fn coalesce_publishes_only_the_selected_owner_and_rejects_bad_edges() {
         assert_eq!(native.invoke(&mut window, 3, &slots), 3 << 32 | 3);
         let mut written = None;
         Exit {
+            lookup: None,
             counter: None,
             append: None,
             effect: false,
@@ -1427,4 +1435,78 @@ fn counter_resumes_before_overflow_and_after_completed_calls() {
             )))
             .is_none()
     );
+}
+
+#[test]
+fn guarded_isset_loop_preserves_the_initializer_on_a_hit() {
+    use phera_bytecode::{NameId, Parameter};
+    let parameter = |name| Parameter {
+        name: NameId(name),
+        default_display: None,
+        ty: None,
+        by_reference: false,
+        variadic: false,
+        has_default: false,
+        line: 1,
+    };
+    let empty = Value::Array(Shared::new(PhpArray::new()));
+    let mut f = Function {
+        parameters: vec![parameter(0), parameter(1)],
+        locals: vec![NameId(0), NameId(1), NameId(2)],
+        registers: 5,
+        instructions: vec![
+            I::LoadConst {
+                dst: Reg(3),
+                constant: ConstId(0),
+            },
+            I::Assign {
+                local: Reg(2),
+                src: Reg(3),
+            },
+            I::Jump { target: Target(4) },
+            I::ReturnNull,
+            I::FetchIndex {
+                dst: Reg(4),
+                base: Reg(0),
+                index: Reg(1),
+                path: PathId(0),
+                mode: FetchMode::Isset,
+            },
+            I::JumpIfNotNull {
+                value: Reg(4),
+                quiet: false,
+                target: Target(8),
+            },
+            I::Clear { reg: Reg(4) },
+            I::Jump { target: Target(10) },
+            I::Clear { reg: Reg(4) },
+            I::Jump { target: Target(3) },
+            I::Return { src: Reg(1) },
+            I::ReturnNull,
+        ]
+        .into(),
+        ..Function::default()
+    };
+    let plan = lookup::plan(&f.instructions).unwrap();
+    let load = |key| {
+        let values = Shared::new(PhpArray::from_values([Value::Null, Value::Bool(false)], 2));
+        let slots = [Some(Value::Array(values)), Some(key), None, None, None];
+        plan.layout.load_guarded(
+            Some(&f),
+            &slots,
+            std::slice::from_ref(&empty),
+            |_, _| None,
+            &|_| None,
+            &|_| None,
+        )
+    };
+    let native = native::Native::compile(&plan, &load(Value::Int(0)).unwrap()).unwrap();
+    for (key, expected) in [(0, 10), (1, 0), (2, 10)] {
+        let mut window = load(Value::Int(key)).unwrap();
+        assert_eq!(native.invoke(&mut window, 7, &[]), (7 << 32) | expected);
+        assert_eq!(window.take(2).is_some(), expected != 0);
+    }
+    assert!(load(Value::Null).is_none());
+    f.instructions[7] = I::Jump { target: Target(9) };
+    assert!(lookup::plan(&f.instructions).is_none());
 }
