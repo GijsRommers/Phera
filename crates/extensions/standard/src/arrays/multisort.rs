@@ -46,7 +46,7 @@ struct Column {
     original: Shared<PhpArray>,
     entries: Vec<(ArrayKey, Value)>,
     direction: Option<Direction>,
-    flags: Option<SortFlags>,
+    flags: Option<i64>,
 }
 
 impl Column {
@@ -83,7 +83,12 @@ impl Column {
             let values = order
                 .iter()
                 .map(|&index| std::mem::replace(&mut self.entries[index].1, Value::Null));
-            PhpArray::from_values(values, order.len())
+            let packed = PhpArray::from_values(values, order.len());
+            if packed.is_empty() {
+                // sort() returns early for empty input.
+                return Err(NativeError::error("Could not allocate array"));
+            }
+            packed
         } else {
             let mut sorted = PhpArray::with_capacity(order.len());
             for &index in order {
@@ -99,17 +104,27 @@ impl Column {
     }
 }
 
+/// In the C locale PHP's strcoll stops at the first NUL. SORT_STRING
+/// instead compares the full binary string.
+fn locale_order(a: &[u8], b: &[u8]) -> Ordering {
+    fn prefix(bytes: &[u8]) -> &[u8] {
+        &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())]
+    }
+    prefix(a).cmp(prefix(b))
+}
+
 /// Compare only pairs that require neither conversion through PHP nor a
 /// callback. A tie can still reach an arbitrary value in the next column.
-fn scalar_order(flags: SortFlags, left: &Value, right: &Value) -> Option<Ordering> {
+fn scalar_order(flags: i64, left: &Value, right: &Value) -> Option<Ordering> {
     match (flags, left, right) {
-        (SortFlags::Regular, Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+        (SORT_REGULAR, Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
         // Numeric sorting compares doubles, so distinct large integers can tie.
-        (SortFlags::Numeric, Value::Int(a), Value::Int(b)) => (*a as f64).partial_cmp(&(*b as f64)),
-        (SortFlags::String { ignore_case: false }, _, _) => {
-            Some(left.as_str_bytes()?.cmp(right.as_str_bytes()?))
+        (SORT_NUMERIC, Value::Int(a), Value::Int(b)) => (*a as f64).partial_cmp(&(*b as f64)),
+        (SORT_STRING, _, _) => Some(left.as_str_bytes()?.cmp(right.as_str_bytes()?)),
+        (SORT_LOCALE_STRING, _, _) => {
+            Some(locale_order(left.as_str_bytes()?, right.as_str_bytes()?))
         }
-        (SortFlags::Regular, _, _) => {
+        (SORT_REGULAR, _, _) => {
             let (a, b) = (left.as_str_bytes()?, right.as_str_bytes()?);
             // Regular string comparison is numeric only if both are numeric.
             (!is_numeric(a) || !is_numeric(b)).then(|| a.cmp(b))
@@ -129,12 +144,21 @@ async fn sort(context: &mut dyn Context, arguments: Vec<Value>) -> NativeResult 
     }
     let order = zend_sort::order_async(size, async |left, right| {
         for column in &columns {
-            let flags = column.flags.unwrap_or(SortFlags::Regular);
+            let flags = column.flags.unwrap_or(SORT_REGULAR);
             let a = &column.entries[left].1;
             let b = &column.entries[right].1;
             let order = match scalar_order(flags, a, b) {
                 Some(order) => order,
-                None => flags.compare_unstable(context, a, b).await?,
+                None if flags == SORT_LOCALE_STRING => {
+                    let a = context.stringify(a).await?;
+                    let b = context.stringify(b).await?;
+                    locale_order(a.as_bytes(), b.as_bytes())
+                }
+                None => {
+                    SortFlags::from_flags(flags)
+                        .compare_unstable(context, a, b)
+                        .await?
+                }
             };
             if order != Ordering::Equal {
                 return Ok(match column.direction {
@@ -216,7 +240,11 @@ fn apply_flag(column: Option<&mut Column>, index: usize, flag: i64) -> Result<()
             if column.flags.is_some() {
                 return Err(duplicate());
             }
-            column.flags = Some(SortFlags::from_flags(flag));
+            // Keep locale collation distinct from binary string ordering.
+            column.flags = Some(match kind {
+                SORT_STRING | SORT_NATURAL => flag,
+                _ => kind,
+            });
         }
     }
     Ok(())

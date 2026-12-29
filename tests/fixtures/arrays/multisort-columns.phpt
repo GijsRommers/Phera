@@ -12,12 +12,16 @@ foreach ([SORT_REGULAR, SORT_NUMERIC] as $flags) {
     $id[] = 4;
     echo json_encode([$rank, key($rank), $name, $id]), "\n";
 }
-foreach ([SORT_REGULAR, SORT_STRING, SORT_STRING | SORT_FLAG_CASE, SORT_NATURAL] as $flag) {
+foreach ([SORT_REGULAR, SORT_STRING, SORT_STRING | SORT_FLAG_CASE, SORT_NATURAL, SORT_LOCALE_STRING, SORT_LOCALE_STRING | SORT_FLAG_CASE] as $flag) {
     $a = ['10', '2', '02', 'a10', 'a2', 'A2', "a\0b", 'a'];
     $b = range(0, 7);
     array_multisort($a, $flag, $b, SORT_DESC);
     echo json_encode([$a, $b]), "\n";
 }
+$binary = "z\0a";
+$words = ["z\0b", &$binary, 'z', 10, 'A', 'a'];
+array_multisort($words, SORT_LOCALE_STRING | SORT_FLAG_CASE);
+echo json_encode($words), "\n";
 $ref = 2;
 $a = [3, &$ref, 1];
 $b = [8=>'a', 9=>'b', 10=>'c'];
@@ -53,6 +57,9 @@ try {
 [["02","10","2","A2","a","a\u0000b","a10","a2"],[2,0,1,5,7,6,3,4]]
 [["02","10","2","a","a\u0000b","a10","A2","a2"],[2,0,1,7,6,3,5,4]]
 [["02","2","10","A2","a","a\u0000b","a2","a10"],[2,1,0,5,7,6,4,3]]
+[["02","10","2","A2","a","a\u0000b","a10","a2"],[2,0,1,5,7,6,3,4]]
+[["02","10","2","A2","a","a\u0000b","a10","a2"],[2,0,1,5,7,6,3,4]]
+[10,"A","a","z\u0000b","z\u0000a","z"]
 [[1,7,3],["c","b","a","d"],[3,7,1]]
 {"z":"x","a":"x","b":"x","c":"x"}
 [[1,2],["ok",{}]]
