@@ -109,11 +109,11 @@ impl PlainBytes {
         if !self.contains(first) {
             return 0;
         }
-        if self.scan_words && bytes.len() >= 8 {
+        if self.scan_words && bytes.len() >= 4 {
             if self.contains(b'/') {
-                plain_run::<false, false>(bytes)
+                scan::<false, false, true>(bytes)
             } else {
-                plain_run::<true, false>(bytes)
+                scan::<true, false, true>(bytes)
             }
         } else {
             1 + rest.iter().take_while(|&&byte| self.contains(byte)).count()
@@ -130,6 +130,13 @@ impl PlainBytes {
 /// Decoding can accept raw slashes and validate UTF-8 separately.
 #[inline]
 pub(crate) fn plain_run<const ESCAPE_SLASH: bool, const ALLOW_UTF8: bool>(bytes: &[u8]) -> usize {
+    scan::<ESCAPE_SLASH, ALLOW_UTF8, false>(bytes)
+}
+
+#[inline]
+fn scan<const ESCAPE_SLASH: bool, const ALLOW_UTF8: bool, const ENCODE: bool>(
+    bytes: &[u8],
+) -> usize {
     let plain = |byte: u8| {
         (byte >= 0x20)
             & (ALLOW_UTF8 | byte.is_ascii())
@@ -140,11 +147,9 @@ pub(crate) fn plain_run<const ESCAPE_SLASH: bool, const ALLOW_UTF8: bool>(bytes:
     // A native word also covers short field names and the tail of longer
     // strings without a cross-word borrow in each delimiter check.
     const ONES: u64 = u64::from_le_bytes([1; 8]);
-    let mut tail = bytes;
-    while let Some((chunk, rest)) = tail.split_first_chunk::<8>() {
+    let special_mask = |word: u64| {
         // Put the first byte in the low lane. A borrow can flag a later
         // lane too, but cannot change the first set high bit.
-        let word = u64::from_le_bytes(*chunk);
         // A control byte borrows when subtracting space. XOR makes a
         // delimiter zero so that subtracting one flags it the same way.
         let matches = |byte: u8| (word ^ (u64::from(byte) * ONES)).wrapping_sub(ONES);
@@ -158,13 +163,41 @@ pub(crate) fn plain_run<const ESCAPE_SLASH: bool, const ALLOW_UTF8: bool>(bytes:
         } else {
             special |= word;
         }
-        let mask = special & (0x80 * ONES);
+        special & (0x80 * ONES)
+    };
+    let mut tail = bytes;
+    while let Some((chunk, rest)) = tail.split_first_chunk::<8>() {
+        let mask = special_mask(u64::from_le_bytes(*chunk));
         if mask != 0 {
             return bytes.len() - tail.len() + (mask.trailing_zeros() / 8) as usize;
         }
         tail = rest;
     }
-    bytes.len() - tail.len() + tail.iter().take_while(|&&byte| plain(byte)).count()
+    if !ENCODE {
+        return bytes.len() - tail.len() + tail.iter().take_while(|&&byte| plain(byte)).count();
+    }
+    // Overlap the last full word with already checked bytes. They cannot
+    // contain the first escape, so offsets are relative to that last word.
+    if tail.is_empty() {
+        return bytes.len();
+    }
+    if let Some(last) = bytes.last_chunk::<8>() {
+        let mask = special_mask(u64::from_le_bytes(*last));
+        return bytes.len() - 8 + (mask.trailing_zeros() / 8) as usize;
+    }
+    // For 4..=7 bytes the two loads overlap. Skip duplicate lanes when
+    // translating a match in the upper half back to its input offset.
+    if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        let word =
+            u64::from(u32::from_le_bytes(*first)) | (u64::from(u32::from_le_bytes(*last)) << 32);
+        let lane = (special_mask(word).trailing_zeros() / 8) as usize;
+        return if lane < 4 {
+            lane
+        } else {
+            bytes.len() + lane - 8
+        };
+    }
+    bytes.iter().take_while(|&&byte| plain(byte)).count()
 }
 
 /// Length of the UTF-8 sequence that starts `bytes`, valid or not. As in
@@ -268,11 +301,14 @@ mod tests {
                     } else {
                         bytes.len()
                     };
-                    assert_eq!(
-                        plain_run::<false, true>(&bytes),
-                        end,
-                        "{byte} at {position}"
-                    );
+                    for input in [&bytes[..], &bytes[..=position]] {
+                        assert_eq!(
+                            plain_run::<false, true>(input),
+                            end.min(input.len()),
+                            "{byte} at {position}, len {}",
+                            input.len()
+                        );
+                    }
                 }
             }
         }
