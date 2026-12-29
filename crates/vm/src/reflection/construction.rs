@@ -269,8 +269,13 @@ pub(super) fn literal_arguments<'a, 'code>(
             if values[index].is_none() {
                 let block = instructions.get(ip + 1..end)?;
                 let block = match block {
+                    // The initializer can have a separate type ID for the
+                    // same declaration. The check below covers both.
                     [rest @ .., I::CheckType { local, ty }]
-                        if local == param && Some(*ty) == parameter.ty =>
+                        if local == param
+                            && parameter.ty.is_some_and(|declared| {
+                                unit.types[declared.index()] == unit.types[ty.index()]
+                            }) =>
                     {
                         rest
                     }

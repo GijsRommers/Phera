@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use phera_bytecode::Instruction as I;
 use phera_extension_api::MethodEntry;
-use phera_extension_api::reflection::{ClassInfo, ReflectorKind};
+use phera_extension_api::reflection::{ClassInfo, FunctionInfo, ReflectorKind};
 use phera_value::{Object, PhpArray, Value};
 
 use super::ReflectionCache;
@@ -38,17 +38,37 @@ pub(crate) fn method_list(
     filter: Option<i64>,
 ) -> Option<Value> {
     let (members, functions) = cache.method_functions(class)?;
+    let mut make = |function: &Rc<FunctionInfo>| {
+        bound_reflector(
+            classes,
+            ReflectorKind::Method,
+            function.names(),
+            function.clone(),
+        )
+    };
+    // Linked indices increase in declaration order. With no filter and no
+    // inherited private gaps, only the function column needs to be read.
+    if filter.is_none()
+        && let Some(last) = members.last()
+        && last.method?.index as usize == members.len() - 1
+    {
+        let functions = functions.get(..members.len())?;
+        if functions.iter().any(Option::is_none) {
+            return None;
+        }
+        let mut list = Vec::with_capacity(functions.len());
+        for function in functions.iter().flatten() {
+            list.push(Some(make(function)?));
+        }
+        return Some(PhpArray::from_list_slots(list).into());
+    }
     let wanted = |modifiers: i64| filter.is_none_or(|filter| modifiers & filter != 0);
     // Whether every one is there comes first: a list that is given up
     // halfway would have used object ids.
     let mut count = 0;
     for member in members.iter() {
         if wanted(member.modifiers) {
-            functions
-                .get(member.method?.index as usize)?
-                .as_ref()?
-                .member
-                .as_ref()?;
+            functions.get(member.method?.index as usize)?.as_ref()?;
             count += 1;
         }
     }
@@ -60,12 +80,7 @@ pub(crate) fn method_list(
         if wanted(member.modifiers)
             && let Some(function) = &functions[member.method?.index as usize]
         {
-            list.push(Some(bound_reflector(
-                classes,
-                ReflectorKind::Method,
-                function.names(),
-                function.clone(),
-            )?));
+            list.push(Some(make(function)?));
         }
     }
     Some(PhpArray::from_list_slots(list).into())
@@ -101,17 +116,21 @@ pub(crate) fn new_reflector(
         }
         _ => None,
     };
-    let index = match operand(first)? {
-        Value::Object(object) => ClassIndex::from_number(object.class.class_index()),
-        name => classes.named(name.as_str_bytes()?)?.index,
+    let class = match operand(first)? {
+        Value::Object(object) => object
+            .class
+            .as_any()
+            .downcast_ref::<crate::classes::Class>()?,
+        name => classes.named(name.as_str_bytes()?)?.as_ref(),
     };
+    let index = class.index;
     let value = if let Some(send) = member {
         let name = operand(send)?.as_str_bytes()?;
         if reflector == "ReflectionMethod" {
-            let method = cache.method_by_bytes(index, name)?;
-            if method.member.as_ref()?.lookup_class == "Closure" {
+            if class.name == "Closure" {
                 return None;
             }
+            let method = cache.method_by_bytes(index, name)?;
             bound_reflector(
                 classes,
                 ReflectorKind::Method,
