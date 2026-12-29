@@ -6,7 +6,7 @@ use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
 
 use phera_extension_api::Flag;
-use phera_extension_api::value::KeyRef;
+use phera_extension_api::value::{DistinctEntries, KeyRef};
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
     ParamType, PhpArray, Registry, Value, args, finish_now,
@@ -212,16 +212,46 @@ fn keep_keys(arguments: &[impl args::Slot], keep: Keep) -> NativeResult {
         }
     }
     let array = required_array(arguments, 0);
-    let mut result = array.with_capacity_like(array.len().min(8));
-    'entries: for (key, value) in array.iter() {
-        for other in other_arrays(arguments) {
-            if other.contains_key(&key) != (keep == Keep::InAll) {
-                continue 'entries;
+    let in_all = keep == Keep::InAll;
+    let result = if arguments.len() == 2 {
+        let other = required_array(arguments, 1);
+        if in_all && other.is_empty() {
+            return Ok(Value::from(PhpArray::new()));
+        }
+        select_keys(array, |key| other.contains_key(key) == in_all)
+    } else {
+        select_keys(array, |key| {
+            other_arrays(arguments).all(|other| other.contains_key(key) == in_all)
+        })
+    };
+    Ok(Value::from(result))
+}
+
+// The first array's keys are distinct and in PHP iteration order. Build the
+// index once, and only if enough entries survive to need one. Start small
+// because a large input can still yield an empty result.
+fn select_keys(array: &PhpArray, keep: impl Fn(&ArrayKey) -> bool) -> PhpArray {
+    let mut result =
+        DistinctEntries::with_capacity(array.len().min(DistinctEntries::SMALL_MAP_CAPACITY));
+    if array.list_slots().is_some() {
+        for (key, value) in array.iter() {
+            if keep(&key) {
+                result.push(key, array.copy_element(value));
             }
         }
-        result.insert(key, array.copy_element(value));
+    } else {
+        // Borrow string keys until all comparisons succeed.
+        let mut position = 0;
+        while let Some((key, value)) = array.map_slot(position) {
+            if let Some(value) = value
+                && keep(key)
+            {
+                result.push(key.clone(), array.copy_element(value));
+            }
+            position += 1;
+        }
     }
-    Ok(Value::from(result))
+    result.into_array()
 }
 
 /// `array_unique(array $array, int $flags = SORT_STRING): array`, the
