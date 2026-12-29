@@ -94,6 +94,14 @@ pub(crate) fn encode(
 }
 
 pub(crate) fn encode_into(result: &mut Vec<u8>, string: &[u8], encoding: Encoding) {
+    // Most keys and values need no escaping. Copy the leading span at
+    // once, then stream arbitrary binary input without slicing per escape.
+    let plain = string
+        .iter()
+        .take_while(|&&byte| encoding.keeps(byte))
+        .count();
+    let (unchanged, string) = string.split_at(plain);
+    result.extend_from_slice(unchanged);
     for &byte in string {
         if encoding.keeps(byte) {
             result.push(byte);

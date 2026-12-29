@@ -181,6 +181,38 @@ fn url_and_query_calls_match_php() {
             }
         }
     }
+    // Empty names still introduce brackets. Exercise every byte as both
+    // a key and a value, including spaces, tildes and percent signs.
+    let bytes: Vec<_> = (0..=u8::MAX).collect();
+    let mut fields = PhpArray::new();
+    fields.insert(
+        ArrayKey::str(bytes.as_slice()),
+        Value::from(bytes.as_slice()),
+    );
+    fields.insert(ArrayKey::int(i64::MIN), Value::Int(i64::MAX));
+    fields.insert(ArrayKey::int(i64::MAX), Value::Int(i64::MIN));
+    fields.insert(ArrayKey::interned(b"skip"), Value::Null);
+    fields.insert(ArrayKey::str(""), Value::Bool(true));
+    let fields = Value::from(fields);
+    let mut data = PhpArray::new();
+    data.insert(ArrayKey::str(""), fields.clone());
+    data.insert(ArrayKey::int(-9), fields.clone());
+    data.insert(ArrayKey::str("end"), Value::from("a~b + %"));
+    for input in [fields, Value::from(data)] {
+        for separator in [Value::Null, Value::from(""), Value::from(b"|\0".as_slice())] {
+            for mode in [1, 2] {
+                case(
+                    "http_build_query",
+                    vec![
+                        input.clone(),
+                        Value::from("index +"),
+                        separator.clone(),
+                        Value::Int(mode),
+                    ],
+                );
+            }
+        }
+    }
     case("parse_url", Vec::new());
     case("parse_url", vec![Value::from(PhpArray::new())]);
     case("parse_url", vec![Value::from("x"), Value::from("port")]);
@@ -193,4 +225,41 @@ fn url_and_query_calls_match_php() {
         return;
     };
     oracle::compare("URL and query functions", &labels, &php, &actual);
+}
+
+#[test]
+fn query_skips_ancestors_but_visits_shared_children_again() {
+    use phera_extension_api::value::Shared;
+
+    let mut registry = Registry::new();
+    registry.load(&Standard);
+    // $a = ['v' => 42]; $a['self'] =& $a; $a['end'] = false;
+    // Serialize the same $a before and after the stack spills.
+    let cycle = Shared::new(RefCell::new(Value::Null));
+    let mut child = PhpArray::new();
+    child.insert(ArrayKey::str("v"), Value::Int(42));
+    child.insert(ArrayKey::str("self"), Value::Reference(cycle.clone()));
+    child.insert(ArrayKey::str("end"), Value::Bool(false));
+    let child = Value::from(child);
+    *cycle.borrow_mut() = child.clone();
+    let mut branch = child.clone();
+    for depth in 0..=8 {
+        let mut input = PhpArray::new();
+        input.insert(ArrayKey::str("a"), branch.clone());
+        input.insert(ArrayKey::str("b"), child.clone());
+        let result = call(
+            &registry,
+            &mut TestContext::default(),
+            "http_build_query",
+            vec![Value::from(input)],
+        )
+        .unwrap();
+        let key = format!("a{}", "%5Bk%5D".repeat(depth));
+        let expected = format!("{key}%5Bv%5D=42&{key}%5Bend%5D=0&b%5Bv%5D=42&b%5Bend%5D=0");
+        assert_eq!(result.as_str_bytes(), Some(expected.as_bytes()));
+        let mut parent = PhpArray::new();
+        parent.insert(ArrayKey::str("k"), branch);
+        branch = Value::from(parent);
+    }
+    *cycle.borrow_mut() = Value::Null;
 }
