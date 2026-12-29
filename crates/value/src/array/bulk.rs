@@ -222,7 +222,12 @@ impl PhpArray {
                 self.continued_by(result)
             }
             _ => {
-                let mut result = self.clone();
+                // Few keys on the left leave nearly all of the right to add.
+                let room = match self.storage.len() <= SCAN_LIMIT {
+                    true => right.len(),
+                    false => 0,
+                };
+                let mut result = self.copy_with_room(room);
                 result.merge_missing(right);
                 result
             }
@@ -371,7 +376,14 @@ impl PhpArray {
             reserve_slots(total)?
         };
         let mut next = 0;
+        // The first map that is copied, while nothing came before it.
+        let mut first: Option<&OrderedMap> = None;
         for array in arrays.by_ref().take(distinct) {
+            if entries.is_empty()
+                && let Storage::Map(map) = &array.storage
+            {
+                first = Some(map);
+            }
             array.merge_entries(&mut next, |key, value| {
                 entries.push(Entry {
                     key,
@@ -379,12 +391,36 @@ impl PhpArray {
                 });
             });
         }
-        let mut result = OrderedMap::from_prefix(entries, total);
+        // `array_merge($defaults, $options)`: the entries so far are those of
+        // `$defaults`, without holes or new numbers, so its index is theirs.
+        let index = first
+            .filter(|map| next == 0 && map.entries.len() == entries.len())
+            .and_then(OrderedMap::index_to_share);
+        let mut result = match index {
+            Some(index) => OrderedMap {
+                entries,
+                index: Some(index),
+            },
+            None => OrderedMap::from_prefix(entries, total),
+        };
         for array in arrays {
+            // Where the next key is if this array has the order of the result.
+            // Comparing text for nothing costs, so a few misses end the guess.
+            let mut near = 0;
+            let mut misses = 0;
             array.merge_entries(&mut next, |key, value| {
+                if misses < 4 && !matches!(key, ArrayKey::Int(_)) {
+                    if result.is_at(near, &key) {
+                        result.entries[near].value = Some(value);
+                        near += 1;
+                        return;
+                    }
+                    misses += 1;
+                }
                 // Without an index, most keys are found or not by address.
                 let place = match &key {
                     ArrayKey::Int(_) => None,
+                    _ if result.shares_index() => result.find(&key),
                     _ if result.index.is_some() => {
                         result.insert(key, value);
                         return;
@@ -393,8 +429,16 @@ impl PhpArray {
                     ArrayKey::String(key) => result.find_str(key),
                 };
                 match place {
-                    Some(place) => result.entries[place].value = Some(value),
-                    None => result.append(key, value),
+                    Some(place) => {
+                        result.entries[place].value = Some(value);
+                        near = place + 1;
+                    }
+                    None => {
+                        if result.shares_index() {
+                            result.own_index(total);
+                        }
+                        result.append(key, value);
+                    }
                 }
             });
         }

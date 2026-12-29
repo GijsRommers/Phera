@@ -299,6 +299,48 @@ impl OrderedMap {
         Self { entries, index }
     }
 
+    /// Whether the live entry at `position` has this key. Arrays that are
+    /// merged often have the same keys in the same order, so the place after
+    /// the last key found is worth a look before the index.
+    #[inline(always)]
+    pub fn is_at(&self, position: usize, key: &ArrayKey) -> bool {
+        self.entries
+            .get(position)
+            .is_some_and(|entry| entry.value.is_some() && entry.key == *key)
+    }
+
+    /// Whether other maps have the index of this one.
+    #[inline]
+    pub fn shares_index(&self) -> bool {
+        self.index
+            .as_ref()
+            .is_some_and(|index| Rc::strong_count(index) != 1)
+    }
+
+    /// The index, for another map that starts with all keys of this one.
+    /// `None` when it takes more memory than the entries do, which growing
+    /// one key at a time never gives: `array_pop` leaves the index as large
+    /// as the array once was, and each map that holds an index is charged
+    /// for all of it. The allocated size counts, because the capacity of a
+    /// table leaves out what removed keys still take.
+    pub fn index_to_share(&self) -> Option<Rc<Index>> {
+        let index = self.index.as_ref()?;
+        let fits = self.index_bytes() <= self.entries.len() * size_of::<Entry>();
+        fits.then(|| Rc::clone(index))
+    }
+
+    /// Gives this map an index of its own with room for `capacity` keys.
+    pub fn own_index(&mut self, capacity: usize) {
+        match &mut self.index {
+            Some(shared) if shared.positions.capacity() >= capacity => {
+                Rc::make_mut(shared);
+            }
+            // In the order of the entries: walking the old table instead
+            // takes fewer instructions but more cycles.
+            _ => self.index = Index::build_with_capacity(&self.entries, capacity),
+        }
+    }
+
     /// Position of the live entry with this key.
     #[inline]
     pub fn find(&self, key: &ArrayKey) -> Option<usize> {

@@ -25,14 +25,22 @@ fn copied_capacity(length: usize) -> usize {
 
 impl Clone for PhpArray {
     fn clone(&self) -> Self {
+        self.copy_with_room(0)
+    }
+}
+
+impl PhpArray {
+    /// A separated copy, with room for `extra` entries that are added next.
+    pub(super) fn copy_with_room(&self, extra: usize) -> Self {
         let storage = match &self.storage {
             Storage::List(values) => {
-                let mut copy = Vec::with_capacity(copied_capacity(values.len()));
+                let mut copy = Vec::with_capacity(copied_capacity(values.len() + extra));
                 copy.extend(values.iter().map(|value| self.copy_slot(value)));
                 Storage::List(copy)
             }
             Storage::Map(map) => {
-                let mut entries = super::recycle::entries(copied_capacity(map.entries.len()));
+                let mut entries =
+                    super::recycle::entries(copied_capacity(map.entries.len() + extra));
                 entries.extend(map.entries.iter().map(|entry| Entry {
                     key: entry.key.clone(),
                     value: self.copy_slot(&entry.value),
@@ -55,9 +63,7 @@ impl Clone for PhpArray {
         copy.charge_initial();
         copy
     }
-}
 
-impl PhpArray {
     /// `Shared::make_mut`, whose check that nothing else holds the array, true for
     /// nearly every one, is made inline.
     #[inline(always)]
