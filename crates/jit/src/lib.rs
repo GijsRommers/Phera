@@ -20,7 +20,9 @@ use phera_value::{Shared, Value};
 pub mod aot;
 mod lower;
 mod methods;
+mod projection;
 pub use methods::{method_operand, scalar_call, this_call};
+pub use projection::{Projected, Projection};
 mod multi;
 mod snapshot;
 pub use multi::{Argument, fold_operations, forwarded_argument};
@@ -171,6 +173,7 @@ struct Layout {
     inputs: Vec<(usize, I)>,
     calls: Vec<(FunctionId, Leaf)>,
     fold: Option<multi::Fold>,
+    projection: Option<Projection>,
     literal_key: Option<I>,
     method: Option<(MethodSiteId, Method)>,
     // A single Move immediately returned by value may transfer a counted
@@ -214,14 +217,17 @@ impl<'a> Plan<'a> {
         if self.layout.effect.is_some() && self.ops.last().is_some_and(methods::init) {
             return packaged || self.ops.len() - self.skipped.count_ones() as usize >= 5;
         }
-        self.layout.fold.is_some()
+        self.layout.projection.is_some()
+            || self.layout.fold.is_some()
             || self.layout.return_only
             || self.ops.iter().enumerate().any(|(i, op)| {
                 // A loop's terminating comparison alone cannot amortize
                 // runtime compilation. A forward branch can skip VM work.
                 match op {
                     I::ReceiveDefault { .. } => return packaged,
-                    I::JumpIf { target, .. }
+                    I::InstanceOfBranch { target, .. }
+                    | I::InstanceOfBranchIf { target, .. }
+                    | I::JumpIf { target, .. }
                     | I::JumpIfNot { target, .. }
                     | I::JumpIfNull { target, .. }
                     | I::JumpIfNotNull { target, .. }
@@ -240,6 +246,9 @@ impl<'a> Plan<'a> {
                         | I::IterStart { .. }
                         | I::IterNext { .. }
                         | I::IterNextKeyed { .. }
+                        | I::FetchNamedClassConstant { .. }
+                        | I::FetchClassConstant { .. }
+                        | I::InstanceOf { .. }
                         | I::IssetLocal { .. }
                         | I::IssetPath { .. }
                         | I::Fetch { .. }
@@ -282,9 +291,29 @@ impl<'a> Plan<'a> {
         resolve: Option<&dyn Fn(FunctionId) -> Option<Leaf>>,
         method: &dyn Fn(MethodSiteId) -> Option<Method>,
     ) -> Result<Self, (usize, &'static str)> {
+        Self::inspect_region(code, start, resolve, method, false)
+    }
+
+    fn inspect_region(
+        code: &'a Code,
+        start: usize,
+        resolve: Option<&dyn Fn(FunctionId) -> Option<Leaf>>,
+        method: &dyn Fn(MethodSiteId) -> Option<Method>,
+        packaged: bool,
+    ) -> Result<Self, (usize, &'static str)> {
         if start == 0
             && code.len() <= 12
             && let Some(p) = multi::Fold::plan(code, resolve.is_some())
+        {
+            return Ok(p);
+        }
+        if start == 0
+            && code.len() <= 14
+            && matches!(
+                code.first(),
+                Some(I::CallMethod { .. } | I::InitStaticCall { .. })
+            )
+            && let Some(p) = Projection::plan(code)
         {
             return Ok(p);
         }
@@ -312,6 +341,33 @@ impl<'a> Plan<'a> {
         let mut end = start;
         let mut backedge = false;
         let mut dimension = false;
+        // A class operand may be copied into a fresh temporary first.
+        // Read the original for the guard while still materializing the
+        // copy for the VM, including its counted owner. A terminal return
+        // rules out any backedge bypassing the move.
+        let class_copy = match code.as_ref() {
+            [
+                I::Move { src, dst: tmp },
+                I::InstanceOf { src: r, dst, class },
+                I::Return { .. },
+                ..,
+            ] if start == 0 && r == tmp => Some(I::InstanceOf {
+                src: *src,
+                dst: *dst,
+                class: *class,
+            }),
+            [
+                I::Move { src, dst: tmp },
+                I::FetchClassConstant { class, dst, name },
+                I::Return { .. },
+                ..,
+            ] if start == 0 && class == tmp => Some(I::FetchClassConstant {
+                class: *src,
+                dst: *dst,
+                name: *name,
+            }),
+            _ => None,
+        };
         'region: for &op in code
             .get(start..)
             .ok_or((start, "entry outside bytecode"))?
@@ -366,7 +422,27 @@ impl<'a> Plan<'a> {
             {
                 break;
             }
+            // A prior branch may skip this class lookup altogether. Keep
+            // that native prefix, especially when its result supplies the
+            // class operand. Only the taken path should demand a binding.
+            if targets != 0
+                && matches!(
+                    op,
+                    I::InstanceOf { .. }
+                        | I::InstanceOfBranch { .. }
+                        | I::InstanceOfBranchIf { .. }
+                        | I::FetchNamedClassConstant { .. }
+                        | I::FetchClassConstant { .. }
+                )
+            {
+                break;
+            }
             let bit = |r| bit(r).ok_or((end, "register outside scalar window"));
+            let op = if end == 1 {
+                class_copy.unwrap_or(op)
+            } else {
+                op
+            };
             let mut input = false;
             let mut branch = None;
             let (reads, writes) = match op {
@@ -383,6 +459,11 @@ impl<'a> Plan<'a> {
                 ),
                 I::LoadConst { dst, .. } | I::AssignConst { local: dst, .. } => {
                     input = true;
+                    (0, bit(dst)?)
+                }
+                I::Move { dst, src } if end == 0 && class_copy.is_some() => {
+                    input = true;
+                    invariant |= bit(src)?;
                     (0, bit(dst)?)
                 }
                 I::Move { dst, src } if matches!(code.get(end+1), Some(I::IterStart{src:array,..}) if *array==dst) =>
@@ -523,6 +604,27 @@ impl<'a> Plan<'a> {
                     branch = Some(target);
                     (0, 0)
                 }
+                I::FetchNamedClassConstant { dst, .. } => {
+                    input = true;
+                    (0, bit(dst)?)
+                }
+                I::FetchClassConstant { dst, class, .. } => {
+                    input = true;
+                    invariant |= bit(class)?;
+                    (0, bit(dst)?)
+                }
+                I::InstanceOf { src, dst, .. } => {
+                    input = true;
+                    invariant |= bit(src)?;
+                    (0, bit(dst)?)
+                }
+                I::InstanceOfBranch { src, target, .. }
+                | I::InstanceOfBranchIf { src, target, .. } => {
+                    input = true;
+                    invariant |= bit(src)?;
+                    branch = Some(target);
+                    (0, 0)
+                }
                 I::JumpIf { condition, target }
                 | I::JumpIfNot { condition, target }
                 | I::JumpIfNull {
@@ -588,15 +690,26 @@ impl<'a> Plan<'a> {
                     dst,
                     result: CallResult::Used,
                 } => {
-                    let shape = method(site).ok_or((end, "unresolved method site"))?;
+                    let Some(shape) = method(site) else {
+                        if packaged && end > start {
+                            break;
+                        }
+                        return Err((end, "unresolved method site"));
+                    };
                     if layout.method.is_some()
                         || shape.after <= end + 1
                         || shape.after >= code.len()
                         || shape.after - start > MAX_OPS
                     {
+                        if packaged && end > start {
+                            break;
+                        }
                         return Err((end, "method site outside region or multiple sites"));
                     }
                     if let Some(receiver) = shape.receiver {
+                        if packaged && layout.writes & bit(receiver)? != 0 {
+                            break;
+                        }
                         invariant |= bit(receiver)?;
                     }
                     for ip in end + 1..shape.after {
@@ -761,9 +874,19 @@ impl<'a> Plan<'a> {
         }
         // A taken branch may return or enter an interpreter-only arm.
         // Fallthrough always resumes at the first unexecuted instruction.
+        // Preserve the full call at this boundary. In particular do not
+        // consume a receiver or send a literal twice on a VM slow path.
+        let call_prefix = packaged
+            && end > start
+            && layout.writes != 0
+            && matches!(
+                code.get(end),
+                Some(I::CallMethod { .. } | I::InitCall { .. })
+            );
         if end >= code.len()
             || !backedge
                 && !terminal_effect
+                && !call_prefix
                 && !iteration
                 && targets == 0
                 && !matches!(
@@ -818,12 +941,24 @@ impl Layout {
         self.load_with(slots, constants, |_, op| property(op), &|_| None)
     }
 
+    #[cfg(test)]
     fn load_with(
+        &self,
+        slots: &[Option<Value>],
+        constants: &[Value],
+        property: impl FnMut(usize, I) -> Option<Value>,
+        method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
+    ) -> Option<Window> {
+        self.load_guarded(slots, constants, property, method, &|_| None)
+    }
+
+    fn load_guarded(
         &self,
         slots: &[Option<Value>],
         constants: &[Value],
         mut property: impl FnMut(usize, I) -> Option<Value>,
         method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
+        project: &impl Fn(Projection) -> Option<Projected>,
     ) -> Option<Window> {
         let mut method_input = if let Some((site, expected)) = self.method {
             let (actual, value) = method(site)?;
@@ -902,11 +1037,21 @@ impl Layout {
                     };
                     duplicate_for_return(key.get(array)?)?
                 }
-                I::FetchProp { .. } | I::Fetch { .. } | I::IssetPath { .. } => property(i, input)?,
+                I::FetchNamedClassConstant { .. }
+                | I::FetchClassConstant { .. }
+                | I::InstanceOf { .. }
+                | I::InstanceOfBranch { .. }
+                | I::InstanceOfBranchIf { .. }
+                | I::FetchProp { .. }
+                | I::Fetch { .. }
+                | I::IssetPath { .. } => property(i, input)?,
                 I::CallMethod { .. } => method_input.take()?,
                 _ => return None,
             };
             w.stage(i, value)?;
+        }
+        if let Some(call) = self.projection {
+            w.bind(project(call)?)?;
         }
         Some(w)
     }
@@ -960,6 +1105,22 @@ struct Cache {
 }
 
 impl Cache {
+    /// Two frequently alternating sites must not keep resetting each
+    /// other's counters. Probe adjacent entries only on a collision. When
+    /// all four are occupied, replace the original bucket as before.
+    #[inline]
+    fn heat_index(&self, key: usize) -> usize {
+        let start = key.wrapping_mul(0x9e3779b97f4a7c15) >> 56;
+        for delta in 0..4 {
+            let at = (start + delta) & (self.heat.len() - 1);
+            let owner = self.heat[at].0;
+            if owner == key || owner == 0 {
+                return at;
+            }
+        }
+        start
+    }
+
     fn insert(&mut self, body: Body) -> Option<&Body> {
         if body.native.bytes() > MAX_BYTES {
             return None;
@@ -977,6 +1138,7 @@ impl Cache {
         request: Request<'_>,
         property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
         method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
+        project: impl Fn(Projection) -> Option<Projected>,
     ) -> Option<Exit> {
         let Request {
             code,
@@ -999,7 +1161,7 @@ impl Cache {
             return None;
         }
         let key = (code.as_ptr() as usize).rotate_right(4) ^ ip.wrapping_mul(0x9e3779b1);
-        let index = key.wrapping_mul(0x9e3779b97f4a7c15) >> 56;
+        let index = self.heat_index(key);
         let heat = &mut self.heat[index];
         if heat.0 != key {
             *heat = (key, 0)
@@ -1031,11 +1193,12 @@ impl Cache {
             {
                 return None;
             }
-            let window = b.layout.load_with(
+            let window = b.layout.load_guarded(
                 slots,
                 constants,
                 |i, op| property(b.layout.inputs[i].0, op, Some(b.slots[i])).map(|(_, v)| v),
                 &method,
+                &project,
             )?;
             (b, window)
         } else {
@@ -1052,7 +1215,7 @@ impl Cache {
             };
             heat.1 = threshold + 8;
             let mut offsets = [u16::MAX; INPUTS];
-            let window = plan.layout.load_with(
+            let window = plan.layout.load_guarded(
                 slots,
                 constants,
                 |i, op| {
@@ -1061,6 +1224,7 @@ impl Cache {
                     Some(value)
                 },
                 &method,
+                &project,
             )?;
             heat.1 = u8::MAX;
             let timer = trace.then(Instant::now);
@@ -1155,6 +1319,7 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
         |_, op, _| property(op).map(|v| (0, v)),
         |_, _| None,
         |_, _, _| false,
+        |_, _| None,
     )
 }
 
@@ -1165,6 +1330,7 @@ pub fn run_guarded(
     property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
     forward: impl Fn(I, &Code, bool) -> bool,
+    project: impl Fn(Projection, Option<&Code>) -> Option<Projected>,
 ) -> Option<Exit> {
     #[cfg(not(target_os = "linux"))]
     let _ = forward;
@@ -1172,16 +1338,17 @@ pub fn run_guarded(
         return None;
     }
     #[cfg(target_os = "linux")]
-    if let Some(exit) = aot::run(&request, &property, &method, &forward) {
+    if let Some(exit) = aot::run(&request, &property, &method, &forward, &project) {
         return Some(exit);
     }
     CACHE
         .try_with(|cache| {
-            cache
-                .try_borrow_mut()
-                .ok()?
-                .as_mut()?
-                .run(request, property, |site| method(site, None))
+            cache.try_borrow_mut().ok()?.as_mut()?.run(
+                request,
+                property,
+                |site| method(site, None),
+                |call| project(call, None),
+            )
         })
         .ok()?
 }

@@ -71,6 +71,7 @@ pub(super) fn run(
     property: &impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: &impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
     forward: &impl Fn(I, &Code, bool) -> bool,
+    project: &impl Fn(super::Projection, Option<&Code>) -> Option<super::Projected>,
 ) -> Option<Exit> {
     let program = CURRENT.get()?.upgrade()?;
     let entry = program.entries.get(&key(req.code, req.ip))?;
@@ -97,7 +98,7 @@ pub(super) fn run(
     {
         return None;
     }
-    let mut window = entry.layout.load_with(
+    let mut window = entry.layout.load_guarded(
         req.slots,
         req.constants,
         |i, op| {
@@ -110,6 +111,7 @@ pub(super) fn run(
             .map(|(_, v)| v)
         },
         &|site| method(site, entry.target.as_ref()),
+        &|call| project(call, entry.target.as_ref()),
     )?;
     let text = program.text.as_ref()?;
     let (result, cursor) = entry.layout.invoke(
@@ -242,7 +244,7 @@ fn plan<'a>(
     if f.captures != 0 || f.name.starts_with("{closure") {
         return Err((ip, "closure frame"));
     }
-    let plan = Plan::inspect(
+    let plan = Plan::inspect_region(
         rewritten.unwrap_or(&f.instructions),
         ip,
         Some(&|id: phera_bytecode::FunctionId| {
@@ -281,6 +283,7 @@ fn plan<'a>(
                 kind,
             })
         },
+        true,
     )?;
     if plan.layout.fold.is_some_and(|fold| !fold.valid_paths(f)) {
         return Err((ip, "complex argument path"));
@@ -300,7 +303,16 @@ fn plan<'a>(
             return Err((ip + offset, "complex array path"));
         }
     }
-    if !plan.worth_compiling(true) {
+    let prepares_call = matches!(
+        f.instructions.get(ip + plan.ops.len()),
+        Some(I::CallMethod { .. } | I::InitCall { .. })
+    ) && plan.ops.iter().any(|op| {
+        matches!(
+            op,
+            I::LoadConst { .. } | I::LoadBool { .. } | I::LoadNull { .. } | I::LoadInt { .. }
+        )
+    });
+    if !prepares_call && !plan.worth_compiling(true) {
         return Err((ip, "counter or copy-only region stays in Tier 2"));
     }
     if let Some(at) = plan.ops.iter().enumerate().find_map(|(i, op)| {
@@ -381,6 +393,8 @@ fn compile(
         stats: Stats::default(),
     };
     let mut handoffs = 0;
+    let mut projections = 0;
+    let mut prefixes = 0;
     let mut reasons = HashMap::<&str, usize>::new();
     let mut work = Vec::new();
     let mut leaves = Vec::with_capacity(input.units.len());
@@ -472,7 +486,12 @@ fn compile(
                 );
             }
             let target = target
-                .filter(|_| inlined || plan.layout.fold.is_some() || plan.layout.method.is_some())
+                .filter(|_| {
+                    inlined
+                        || plan.layout.fold.is_some()
+                        || plan.layout.method.is_some()
+                        || plan.layout.projection.is_some()
+                })
                 .unwrap_or_default();
             out.index.extend_from_slice(&target.unit.0.to_le_bytes());
             out.index.extend_from_slice(&target.function.to_le_bytes());
@@ -501,13 +520,16 @@ fn compile(
                 .inputs()
                 .filter(|(_, op)| super::methods::init(op))
                 .count();
-            let methods = scalar_methods
+            let projected_calls = plan.layout.projection.map_or(0, |p| p.cost() as usize);
+            let methods = projected_calls
+                + scalar_methods
                 + usize::from(
                     plan.layout.method.is_some()
                         || (inlined || plan.layout.fold.is_some())
                             && matches!(f.instructions[0], I::CallMethod { .. }),
                 );
-            let direct = scalar_methods
+            let direct = projected_calls
+                + scalar_methods
                 + plan.layout.calls.len()
                 + usize::from(
                     plan.layout.method.is_some() || inlined || plan.layout.fold.is_some(),
@@ -522,6 +544,14 @@ fn compile(
                 .filter(|(_, op)| matches!(op, I::FetchProp { .. }))
                 .count();
             if explain {
+                projections += usize::from(plan.layout.projection.is_some());
+                prefixes += usize::from(
+                    plan.layout.effect.is_none()
+                        && matches!(
+                            f.instructions.get(ip + plan.ops.len()),
+                            Some(I::CallMethod { .. } | I::InitCall { .. })
+                        ),
+                );
                 if plan.layout.effect.is_some() && plan.ops.last().is_some_and(super::methods::init)
                 {
                     handoffs += 1;
@@ -544,7 +574,9 @@ fn compile(
         }
     }
     if explain {
-        eprintln!("Cranelift guarded method handoffs={handoffs}");
+        eprintln!(
+            "Cranelift guarded method handoffs={handoffs} projected bodies={projections} call prefixes={prefixes}"
+        );
         let mut ranked: Vec<_> = reasons.into_iter().collect();
         ranked.sort_unstable_by_key(|&(reason, count)| (std::cmp::Reverse(count), reason));
         eprintln!(

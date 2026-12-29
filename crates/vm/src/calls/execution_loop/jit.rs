@@ -92,6 +92,39 @@ impl Machine<'_> {
                 Instruction::InitStaticCall { .. } | Instruction::InitMethodCall { .. } => self
                     .jit_scalar_method(position, ip, op)
                     .map(|operand| (0, Value::Int(operand))),
+                Instruction::FetchNamedClassConstant { class, name, .. } => {
+                    Some((0, self.ready_named_class_constant(position, class, name)?))
+                }
+                Instruction::FetchClassConstant { class, name, .. } => {
+                    let source = slots.get(class.index())?.as_ref()?;
+                    Some((
+                        0,
+                        self.direct_class_constant_of(
+                            frame.function,
+                            source,
+                            name,
+                            (
+                                self.caller_scope_index(position),
+                                self.current_context().and_then(|ctx| ctx.called_index()),
+                            ),
+                        )?,
+                    ))
+                }
+                Instruction::InstanceOf { src, class, .. }
+                | Instruction::InstanceOfBranch { src, class, .. }
+                | Instruction::InstanceOfBranchIf { src, class, .. } => {
+                    let source = slots.get(src.index())?.as_ref()?;
+                    let answer = self.direct_instance_of(
+                        frame.function,
+                        class,
+                        source,
+                        (
+                            self.caller_scope_index(position),
+                            self.current_context().and_then(|ctx| ctx.called_index()),
+                        ),
+                    )?;
+                    Some((0, Value::Bool(answer)))
+                }
                 Instruction::CallNativeDirect {
                     function,
                     args,
@@ -178,6 +211,7 @@ impl Machine<'_> {
                         && self.code.facts(index).instructions.as_ptr() == target.as_ptr()
                 })
             },
+            |plan, target| self.jit_projection(position, plan, target),
         )?;
         let (ip, work) = (exit.ip, exit.work);
         let exit_trace = exit.trace;
@@ -486,7 +520,13 @@ impl Machine<'_> {
         let result = read(arg)?;
         if !matches!(
             result,
-            Value::Array(_) | Value::Object(_) | Value::String(_) | Value::InternedStr(_)
+            Value::Array(_)
+                | Value::Object(_)
+                | Value::String(_)
+                | Value::InternedStr(_)
+                | Value::Boolean(_)
+                | Value::Null
+                | Value::Double(_)
         ) || facts
             .return_mask
             .is_some_and(|m| !m.intersects(crate::types::own_type(result)))
@@ -770,6 +810,230 @@ impl Machine<'_> {
 }
 
 impl Machine<'_> {
+    /// Resolve a complete, side-effect-free forwarding expression. Only an
+    /// already owned object can become the next receiver. No temporary is
+    /// consumed and no PHP frame is prepared during these checks.
+    fn jit_projection(
+        &self,
+        position: Position,
+        plan: phera_jit::Projection,
+        sealed: Option<&phera_bytecode::Code>,
+    ) -> Option<phera_jit::Projected> {
+        use phera_jit::Projected;
+        if position.ip != 0
+            || !self.may_skip_frame::<true>()
+            || self.stack.depth() >= self.frame_limit
+        {
+            return None;
+        }
+        let frame = position.frame;
+        let caller = frame.function;
+        let body = self.code.function(caller);
+        let code = &body.instructions;
+        let end = code
+            .strip_suffix(&[Instruction::ReturnNull])
+            .unwrap_or(code)
+            .len()
+            .checked_sub(1)?;
+        let read = |reg: Reg| {
+            self.registers
+                .stored_at(frame.base() + reg.index())?
+                .as_ref()
+        };
+        let mut intermediate = None;
+        for ip in [Some(0), plan.second]
+            .into_iter()
+            .flatten()
+            .map(usize::from)
+        {
+            let last = ip != 0 || plan.second.is_none();
+            let after = if last { end } else { usize::from(plan.second?) };
+            let (target, receiver, argument) = match *code.get(ip)? {
+                Instruction::CallMethod { site, dst, .. } => {
+                    let site = body.method_sites.get(site.index())?;
+                    if site.after.index() != after || (!last && read(dst).is_some()) {
+                        return None;
+                    }
+                    let value = if let Some(value) = intermediate.as_ref() {
+                        if site.this {
+                            return None;
+                        }
+                        value
+                    } else if site.this && frame.kind() == CallKind::Method {
+                        self.registers
+                            .stored_at(frame.base().checked_sub(1)?)?
+                            .as_ref()?
+                    } else if !site.this && !site.receiver_taken {
+                        read(site.receiver)?
+                    } else {
+                        return None;
+                    };
+                    let Value::Object(object) = value else {
+                        return None;
+                    };
+                    if self.classes.has_lazy_objects && object.lazy().is_some() {
+                        return None;
+                    }
+                    let target = self.direct_named_method(caller, site.method, object)?;
+                    let argument = match *body.site_arguments.get(site.argument_range())? {
+                        [] => None,
+                        [SiteArgument::Local(reg)] => Some(read(reg)?),
+                        _ => return None,
+                    };
+                    (target, Some(value), argument)
+                }
+                Instruction::InitStaticCall { .. } if ip == 0 => {
+                    // Without a bound receiver only an actual static
+                    // method can pass. In particular self::instance()
+                    // must retain the caller's PHP frame.
+                    let target = self.jit_static_target(caller, ip, false, || {
+                        self.current_context()?.called_index()
+                    })?;
+                    let argument = match code.get(1)? {
+                        Instruction::SendLocal { local } => Some(read(*local)?),
+                        Instruction::Call { .. } => None,
+                        _ => return None,
+                    };
+                    (target, None, argument)
+                }
+                _ => return None,
+            };
+            if ip == 0
+                && sealed
+                    .is_some_and(|t| self.code.facts(target).instructions.as_ptr() != t.as_ptr())
+            {
+                return None;
+            }
+            let result = self.jit_projected_leaf(target, receiver, argument)?;
+            if last {
+                return Some(result);
+            }
+            let Projected::Return(value @ Value::Object(_)) = result else {
+                return None;
+            };
+            intermediate = Some(value);
+        }
+        None
+    }
+
+    fn jit_projected_leaf(
+        &self,
+        target: FunctionIndex,
+        receiver: Option<&Value>,
+        arg: Option<&Value>,
+    ) -> Option<phera_jit::Projected> {
+        use crate::function_facts::FunctionLeaf as Leaf;
+        use phera_bytecode::{PathBase, Step as PathStep};
+        use phera_jit::{Projected, duplicate_for_return};
+        self.jit_plain_target(target)?;
+        let (body, cache, facts) = self.code.function_parts(target);
+        if facts.parameters != u16::from(arg.is_some())
+            || facts.required != facts.parameters
+            || !facts.takes_values_only()
+            || body.returns_reference
+            || body.is_generator
+            || body.captures != 0
+            || body.observes_arguments
+            || body.dynamic_scope
+            || !body.handlers.is_empty()
+        {
+            return None;
+        }
+        if let Some(arg) = arg
+            && (arg.is_reference()
+                || facts.is_typed(0)
+                    && !self
+                        .code
+                        .parameter_masks(target)
+                        .first()?
+                        .intersects(crate::types::own_type(arg)))
+        {
+            return None;
+        }
+        let value = match facts.leaf {
+            Leaf::ReturnParam(0) => duplicate_for_return(arg?)?,
+            Leaf::ReturnBool(v) => Value::Bool(v),
+            Leaf::ReturnInt(v) => Value::Int(v.into()),
+            Leaf::ReturnExplicitNull => Value::Null,
+            Leaf::ReturnConst(id) => duplicate_for_return(cache.constants.get(id.index())?)?,
+            Leaf::ReturnThisProp(path) | Leaf::ReturnIsset(path) => {
+                let Value::Object(object) = receiver? else {
+                    return None;
+                };
+                let class = object
+                    .class
+                    .as_any()
+                    .downcast_ref::<crate::classes::Class>()?;
+                let table = class.property_table();
+                let path = body.paths.get(path.index())?;
+                let (PathBase::This { .. }, [PathStep::Property(name), rest @ ..]) =
+                    (path.base, path.steps.as_slice())
+                else {
+                    return None;
+                };
+                let prop = table.resolve(self.code.unit_prop_key(target, *name), facts.class())?;
+                if table.has_native_props()
+                    || !prop.visible_to(facts.class(), self.classes)
+                    || !prop.is_plain_readable()
+                {
+                    return None;
+                }
+                let slot = u16::try_from(prop.slot()).ok()?;
+                match (facts.leaf, rest) {
+                    (Leaf::ReturnThisProp(_), []) => Self::jit_slot(object, slot)?,
+                    (Leaf::ReturnIsset(_), [PathStep::Index(Reg(0))]) => {
+                        if facts.return_mask.is_some_and(|mask| {
+                            !mask.intersects(TypeMask::TRUE) || !mask.intersects(TypeMask::FALSE)
+                        }) {
+                            return None;
+                        }
+                        let key = phera_value::KeyRef::of(arg?)?;
+                        return object.with_properties(|props| {
+                            let Value::Array(array) =
+                                props.slot_entry_fast(usize::from(slot))?.as_ref()?
+                            else {
+                                return None;
+                            };
+                            Some(Projected::Isset(match key.get(array) {
+                                Some(v) => duplicate_for_return(v)?,
+                                None => Value::Null,
+                            }))
+                        })?;
+                    }
+                    _ => return None,
+                }
+            }
+            _ => {
+                let code = body
+                    .instructions
+                    .strip_suffix(&[Instruction::ReturnNull])
+                    .unwrap_or(&body.instructions);
+                if matches!(code, [Instruction::FetchThis {dst}, Instruction::Return {src}] if dst == src)
+                {
+                    duplicate_for_return(receiver?)?
+                } else {
+                    let Value::Int(lhs) = arg? else {
+                        return None;
+                    };
+                    let UnaryBody::Arithmetic(op, rhs) = self.jit_unary(target)? else {
+                        return None;
+                    };
+                    return Some(Projected::Arithmetic {
+                        lhs: *lhs,
+                        encoded: phera_jit::method_operand(op, rhs)?,
+                    });
+                }
+            }
+        };
+        if facts
+            .return_mask
+            .is_some_and(|mask| !mask.intersects(crate::types::own_type(&value)))
+        {
+            return None;
+        }
+        Some(Projected::Return(value))
+    }
+
     /// Resolve a loop-invariant method without autoload, binding a new
     /// site, or reading a PHP argument. Only a literal or one checked
     /// operation can be substituted for the call during this slice.
