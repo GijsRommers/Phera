@@ -509,3 +509,87 @@ fn anchored_literals_and_alternatives() {
     }
     matrix.compare("anchored literals and alternatives");
 }
+
+#[test]
+fn single_digits_and_repeated_bytes() {
+    let mut matrix = Matrix::new();
+    for pattern in [
+        r"/\d/",
+        r"/\D/",
+        r"/\d/u",
+        r"/\D/u",
+        r"/[\t]+/",
+        r"/[\r\n\t ]+/",
+        r"/[A-F\t\s]/",
+        r"/[\f\r]+/",
+        r"/\n+/",
+        r"/ +/u",
+        r"#/+#",
+        r"/\/+/",
+        r"/\++/",
+        r"/\\+/",
+        r"/\-+/",
+        r"/,{2,}/",
+        r"/x{3,}/",
+        r"/x{01,}/",
+        r"/\t{2,}/",
+        r"/[^\r\n]+/u",
+        // Other single classes, quantifiers, escapes, options and captures.
+        r"/\w/",
+        r"/[0-9]/",
+        r"/[^a-c]/",
+        r"/x{0,}/",
+        r"/x{2,3}/",
+        r"/x+?/",
+        r"/x+/U",
+        r"/x+/A",
+        r"/x+/i",
+        r"/ x+/x",
+        r"/(x)+/",
+        r"/\v+/",
+        r"/[\v]/",
+        r"/\R+/",
+        r"/.+/",
+        r"/[[:alpha:]]/",
+        r"/[\x09-\x20]/",
+    ] {
+        for subject in [
+            b"".as_slice(),
+            b"x xx xxx xxxx,12,,,34,,5, X",
+            b"\0A, ,\t\tB;\n\nC,,0 9\r\nD\x0b\x0c ///++--\\\\",
+            "x  café ١२\u{2028}x".as_bytes(),
+            b"\xffx , x\x80\xc3",
+        ] {
+            for limit in [-1, 0, 1, 3] {
+                for flags in [0, 1, 4, 7] {
+                    matrix.case(
+                        "preg_split",
+                        vec![
+                            Value::from(pattern),
+                            Value::from(subject),
+                            Value::Int(limit),
+                            Value::Int(flags),
+                        ],
+                    );
+                }
+                for (function, template) in [
+                    ("preg_replace", ""),
+                    ("preg_replace", r"<$0:\1:${0}>"),
+                    ("preg_filter", "ok"),
+                ] {
+                    matrix.case(
+                        function,
+                        vec![
+                            Value::from(pattern),
+                            Value::from(template),
+                            Value::from(subject),
+                            Value::Int(limit),
+                            reference(),
+                        ],
+                    );
+                }
+            }
+        }
+    }
+    matrix.compare("single digits and repeated bytes");
+}

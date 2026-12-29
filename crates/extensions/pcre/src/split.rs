@@ -60,13 +60,7 @@ pub(crate) fn split(context: &mut dyn NativeEnv, arguments: &[impl args::Slot]) 
             previous_end = end;
             pieces_left.is_none_or(|left| left > 1)
         };
-        if let Some(spans) = compiled.run_spans(subject.as_bytes()) {
-            for span in spans {
-                if !emit(span, None) {
-                    break;
-                }
-            }
-        } else {
+        if !compiled.scan_runs(subject.as_bytes(), |span| emit(span, None)) {
             let mut scanner = Scanner::new(&compiled, subject.as_bytes(), 0);
             while let Some(found) =
                 scanner.next_with(|locations, _, _, span| emit(span, Some(locations)))
