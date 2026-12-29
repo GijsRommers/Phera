@@ -21,6 +21,7 @@
 //! thrown when the call ends ([`Replacement::abandon`]).
 
 use phera_extension_api::value::Shared;
+use smallvec::{SmallVec, smallvec};
 use std::rc::Rc;
 
 use crate::compile::Compiled;
@@ -122,28 +123,31 @@ async fn drive(context: &mut dyn Context, mut replacement: Replacement) -> Nativ
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Function {
-    Callback,
-    CallbackArray,
+/// One callback applies all its patterns in sequence. In the array form
+/// each callback has exactly one pattern at the same index.
+enum Patterns {
+    Sequence(SmallVec<[Value; 1]>),
+    PerCallback(SmallVec<[Stage; 1]>),
 }
 
-impl Function {
-    fn name(self) -> &'static str {
+impl Patterns {
+    fn name(&self) -> &'static str {
         match self {
-            Self::Callback => "preg_replace_callback",
-            Self::CallbackArray => "preg_replace_callback_array",
+            Self::Sequence(_) => "preg_replace_callback",
+            Self::PerCallback(_) => "preg_replace_callback_array",
+        }
+    }
+
+    fn for_stage(&self, stage: usize) -> &[Value] {
+        match self {
+            Self::Sequence(patterns) => patterns,
+            Self::PerCallback(stages) => std::slice::from_ref(&stages[stage].pattern),
         }
     }
 }
 
-/// One pass over the subject: `preg_replace_callback` makes one with all
-/// its patterns, `preg_replace_callback_array` one per pattern, each with
-/// its own callback.
 struct Stage {
-    patterns: Vec<Value>,
-    /// The callback's number in [`Replacement::callbacks`].
-    callback: usize,
+    pattern: Value,
     /// Why PHP refuses this stage of `preg_replace_callback_array` (an
     /// integer key, a value that is no callback), found when it starts.
     refused: Option<&'static str>,
@@ -209,9 +213,8 @@ struct Scan {
 
 /// `preg_replace_callback` or `preg_replace_callback_array` in progress.
 pub(crate) struct Replacement {
-    function: Function,
-    callbacks: Vec<Value>,
-    stages: Vec<Stage>,
+    callbacks: SmallVec<[Value; 1]>,
+    patterns: Patterns,
     limit: usize,
     flags: CaptureFlags,
     /// The `$count` argument: a reference when the caller passed one.
@@ -239,9 +242,8 @@ pub(crate) struct Replacement {
 
 impl Replacement {
     fn new(
-        function: Function,
-        callbacks: Vec<Value>,
-        stages: Vec<Stage>,
+        callbacks: SmallVec<[Value; 1]>,
+        patterns: Patterns,
         input: &Value,
         options: [Option<&Value>; 3],
     ) -> Self {
@@ -251,9 +253,8 @@ impl Replacement {
             _ => None,
         };
         Self {
-            function,
             callbacks,
-            stages,
+            patterns,
             limit: replace::match_limit(int(limit).unwrap_or(-1)),
             flags: CaptureFlags::parse(int(flags).unwrap_or(0)),
             count_argument: count.filter(|value| value.is_reference()).cloned(),
@@ -274,15 +275,10 @@ impl Replacement {
     /// `preg_replace_callback($pattern, $callback, $subject, $limit,
     /// $count, $flags)`.
     fn callback(arguments: &[Value]) -> Self {
-        let stage = Stage {
-            patterns: replace::values(args::value(arguments, 0)),
-            callback: 0,
-            refused: None,
-        };
+        let patterns = replace::values(args::value(arguments, 0));
         Self::new(
-            Function::Callback,
-            vec![args::value(arguments, 1).clone()],
-            vec![stage],
+            smallvec![args::value(arguments, 1).clone()],
+            Patterns::Sequence(patterns),
             args::value(arguments, 2),
             [arguments.get(3), arguments.get(4), arguments.get(5)],
         )
@@ -291,11 +287,11 @@ impl Replacement {
     /// `preg_replace_callback_array($pattern, $subject, $limit, $count,
     /// $flags)`.
     fn callback_array(arguments: &[Value]) -> Self {
-        let mut callbacks = Vec::new();
-        let mut stages = Vec::new();
+        let mut callbacks = SmallVec::new();
+        let mut stages = SmallVec::new();
         if let Some(patterns) = args::array(arguments, 0) {
-            callbacks.reserve(patterns.len());
-            stages.reserve(patterns.len());
+            callbacks.reserve_exact(patterns.len());
+            stages.reserve_exact(patterns.len());
             for (key, callback) in patterns.iter() {
                 let (pattern, refused) = match key {
                     ArrayKey::Interned(pattern) => (Value::InternedStr(pattern), None),
@@ -308,18 +304,13 @@ impl Replacement {
                 let refused = refused.or_else(|| {
                     callable::invalid_reason(callback).map(|_| "must contain only valid callbacks")
                 });
-                stages.push(Stage {
-                    patterns: vec![pattern],
-                    callback: callbacks.len(),
-                    refused,
-                });
+                stages.push(Stage { pattern, refused });
                 callbacks.push(callback.clone());
             }
         }
         Self::new(
-            Function::CallbackArray,
             callbacks,
-            stages,
+            Patterns::PerCallback(stages),
             args::value(arguments, 1),
             [arguments.get(2), arguments.get(3), arguments.get(4)],
         )
@@ -341,36 +332,46 @@ impl Replacement {
     }
 
     fn start_stage(&mut self, context: &mut dyn Context) -> Option<LoopStep> {
-        let Some(stage) = self.stages.get(self.stage) else {
+        let Some(callback) = self.callbacks.get(self.stage) else {
             // Every stage is done (`preg_replace_callback_array` with no
             // patterns gets here first).
             let result = std::mem::take(&mut self.input);
             return Some(self.finish(result));
         };
-        let name = self.function.name();
+        let name = self.patterns.name();
         // The VM checks the callback of `preg_replace_callback()`, but not
         // the ones inside an array.
-        let refused = stage.refused.or_else(|| {
-            let callback = &self.callbacks[stage.callback];
-            let unchecked = self.function == Function::CallbackArray && !callback.is_object();
-            let checked = !unchecked
-                || context
-                    .validate_callback(name, 1, "pattern", callback)
-                    .is_ok();
-            (!checked).then_some("must contain only valid callbacks")
-        });
-        if let Some(reason) = refused {
-            return Some(LoopStep::Done(Err(NativeError::type_error(format!(
-                "{name}(): Argument #1 ($pattern) {reason}"
-            )))));
+        match &self.patterns {
+            Patterns::PerCallback(stages) => {
+                let refused = stages[self.stage].refused.or_else(|| {
+                    (!callback.is_object()
+                        && context
+                            .validate_callback(name, 1, "pattern", callback)
+                            .is_err())
+                    .then_some("must contain only valid callbacks")
+                });
+                if let Some(reason) = refused {
+                    return Some(LoopStep::Done(Err(NativeError::type_error(format!(
+                        "{name}(): Argument #1 ($pattern) {reason}"
+                    )))));
+                }
+            }
+            Patterns::Sequence(_) => {
+                if let Some(reason) = callable::invalid_reason(callback) {
+                    return Some(LoopStep::Done(Err(NativeError::type_error(format!(
+                        "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, \
+                         {reason}"
+                    )))));
+                }
+            }
         }
-        if self.function == Function::Callback
-            && let Some(reason) = callable::invalid_reason(&self.callbacks[0])
-        {
-            return Some(LoopStep::Done(Err(NativeError::type_error(format!(
-                "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, \
-                 {reason}"
-            )))));
+        // A string needs no conversion and can become the working text directly.
+        if self.input.str_ref().is_some() {
+            self.text = std::mem::take(&mut self.input);
+            self.subjects = Subjects::One(None);
+            self.pattern = 0;
+            self.phase = Phase::Pattern;
+            return None;
         }
         let input = std::mem::take(&mut self.input);
         self.subjects = match &*input.deref() {
@@ -424,13 +425,20 @@ impl Replacement {
     }
 
     fn start_pattern(&mut self, context: &mut dyn Context) -> Option<LoopStep> {
-        let stage = &self.stages[self.stage];
-        let Some(pattern) = stage.patterns.get(self.pattern) else {
+        let Some(pattern) = self.patterns.for_stage(self.stage).get(self.pattern) else {
             // Every pattern has run over this subject.
             let text = std::mem::take(&mut self.text);
+            if matches!(self.subjects, Subjects::One(_)) {
+                return self.finish_stage(text);
+            }
             self.finish_subject(text);
             return None;
         };
+        if pattern.str_ref().is_some() && !self.abandoned {
+            let compiled = cache::get_value(context, self.patterns.name(), pattern);
+            self.start_scan(context, compiled);
+            return None;
+        }
         match self.text_of(context, pattern.clone(), Waiting::Pattern) {
             Ok(pattern) => {
                 self.compile(context, &pattern);
@@ -457,8 +465,12 @@ impl Replacement {
                 }
             }
         } else {
-            cache::get_value(context, self.function.name(), pattern)
+            cache::get_value(context, self.patterns.name(), pattern)
         };
+        self.start_scan(context, compiled);
+    }
+
+    fn start_scan(&mut self, context: &mut dyn Context, compiled: Option<Rc<Compiled>>) {
         let Some(compiled) = compiled else {
             self.finish_subject(Value::Null);
             return;
@@ -526,7 +538,7 @@ impl Replacement {
         }
         self.waiting = Waiting::Callback;
         Some(LoopStep::Call {
-            callback: self.stages[self.stage].callback,
+            callback: self.stage,
             argument: row,
         })
     }
@@ -608,17 +620,17 @@ impl Replacement {
 
     /// The stage made `result` of its subject.
     fn finish_stage(&mut self, result: Value) -> Option<LoopStep> {
-        match self.function {
-            Function::Callback => {
+        match self.patterns {
+            Patterns::Sequence(_) => {
                 self.write_count(self.count);
                 Some(LoopStep::Done(Ok(result)))
             }
             // A stage that throws, or makes null, ends the call, without
             // `$count`.
-            Function::CallbackArray if self.abandoned || result.is_null() => {
+            Patterns::PerCallback(_) if self.abandoned || result.is_null() => {
                 Some(LoopStep::Done(Ok(Value::Null)))
             }
-            Function::CallbackArray => {
+            Patterns::PerCallback(_) => {
                 self.total += std::mem::take(&mut self.count);
                 self.stage += 1;
                 self.input = result;
