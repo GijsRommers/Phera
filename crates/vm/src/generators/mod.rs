@@ -51,6 +51,7 @@ struct Generator {
     /// Whether its body met an instruction between two yields that needs its
     /// frame on the stack (see [`in_place`]).
     needs_frame: bool,
+    refused: batch::Refused,
     leaf: Option<WeakValue<Object>>,
     delegator: Delegator,
     releases: cleanup::ReleaseQueue,
@@ -136,6 +137,7 @@ impl Generator {
         Ok(Generator {
             activation: self.activation.forked(fork)?,
             needs_frame: self.needs_frame,
+            refused: batch::Refused::new(),
             releases,
             has_finally: self.has_finally,
             pool: Rc::downgrade(fork.ids()),
@@ -255,6 +257,7 @@ fn create(
     *object.native.borrow_mut() = Some(Box::new(Generator {
         activation,
         needs_frame: false,
+        refused: batch::Refused::new(),
         has_finally,
         releases: Rc::downgrade(releases),
         pool: Rc::downgrade(&ids),
