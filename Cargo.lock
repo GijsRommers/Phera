@@ -3541,6 +3541,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "phera-ext-s3"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "hmac 0.13.0",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "md-5 0.11.0",
+ "percent-encoding",
+ "phera-ext-standard",
+ "phera-extension-api",
+ "phera-io-pool",
+ "phera-runtime",
+ "quick-xml",
+ "rcgen",
+ "rustls",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tower-service",
+]
+
+[[package]]
 name = "phera-ext-serialize"
 version = "0.1.0"
 dependencies = [
@@ -3873,6 +3903,7 @@ dependencies = [
  "phera-ext-random",
  "phera-ext-redis",
  "phera-ext-reflection",
+ "phera-ext-s3",
  "phera-ext-serialize",
  "phera-ext-session",
  "phera-ext-simplexml",

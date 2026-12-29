@@ -38,6 +38,11 @@ fn native_parameter_tables_match_php_stubs() {
         ),
         ("Phera\\Grpc\\", "grpc/stubs.php", grpc.clone()),
         ("Phera\\Protobuf\\", "grpc/stubs.php", grpc),
+        (
+            "Phera\\S3\\",
+            "s3/stubs.php",
+            stubs(phera_ext_s3::STUBS, "s3/stubs.php"),
+        ),
     ];
     let mut audit = Audit {
         functions: 0,

@@ -54,6 +54,7 @@ redis = { version = "=1.0.5", default-features = false, features = ["tokio-comp"
 phera-ext-reflection = { path = "crates/extensions/reflection" }
 phera-ext-redis = { path = "crates/extensions/redis" }
 phera-ext-grpc = { path = "crates/extensions/grpc" }
+phera-ext-s3 = { path = "crates/extensions/s3" }
 phera-db-drivers = { path = "crates/db-drivers" }
 phera-io-pool = { path = "crates/io-pool" }
 phera-dotenv = { path = "crates/dotenv" }
