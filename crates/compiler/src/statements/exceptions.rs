@@ -278,7 +278,7 @@ impl Compiler<'_> {
             exception,
             cleanup: (watermark..self.peak)
                 .map(|index| Reg(index as u16))
-                .filter(|register| !self.locals.values().any(|local| local == register))
+                .filter(|register| !self.local_slots.contains(*register))
                 .collect(),
         }
     }

@@ -11,6 +11,8 @@ use phera_bytecode::{
     Instruction as I, Reg, Symbol, SymbolId, Type, TypeMask, UnaryOp,
 };
 
+use crate::register_set::RegisterSet;
+
 use super::{
     direct_operands::{self, PathCopies},
     integer_operands::{dead_after, dead_after_jump},
@@ -281,11 +283,13 @@ fn candidates(
     let (incoming, unwound) = ownership(function, constants, types, &blocks, &at);
     let locals = function.locals.len();
     let mut clears = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
-        let Some(mut facts) = incoming[index].clone() else {
+    let mut releases = Vec::new();
+    for (block, entry) in blocks.iter().zip(incoming) {
+        let Some(mut facts) = entry else {
             continue;
         };
-        let mut releases = vec![Fact::Unknown; block.instructions.len()];
+        releases.clear();
+        releases.resize(block.instructions.len(), Fact::Unknown);
         for ip in block.instructions.clone() {
             if let I::Clear { reg } = function.instructions[ip]
                 && reg.index() >= locals
@@ -314,7 +318,7 @@ fn candidates(
                 let release = releases[ip - block.instructions.start];
                 let at_return = returning.is_some_and(|returned| returned != Some(reg))
                     && release <= Fact::NonObject;
-                if at_return || redundant(release, live_after[reg.index()]) {
+                if at_return || redundant(release, live_after.contains(reg)) {
                     clears.push(ip);
                 }
             }
@@ -345,7 +349,7 @@ fn candidates(
                     reg.index() >= locals
                         && redundant(
                             facts[reg.index()],
-                            entries(handler).any(|ip| live[at[ip]][reg.index()]),
+                            entries(handler).any(|ip| live[at[ip]].contains(*reg)),
                         )
                 })
                 .collect()
@@ -478,11 +482,11 @@ fn successor_reads(
     function: &Function,
     block: &Block,
     at: &[usize],
-    live: &[Vec<bool>],
-) -> Vec<bool> {
-    let mut reads = vec![false; function.registers as usize];
+    live: &[RegisterSet],
+) -> RegisterSet {
+    let mut reads = RegisterSet::default();
     for successor in &block.successors {
-        union_reads(&mut reads, &live[successor.block]);
+        reads.union(&live[successor.block]);
     }
     add_handler_reads(function, block, at, live, &mut reads);
     reads
@@ -492,26 +496,20 @@ fn add_handler_reads(
     function: &Function,
     block: &Block,
     at: &[usize],
-    live: &[Vec<bool>],
-    reads: &mut [bool],
+    live: &[RegisterSet],
+    reads: &mut RegisterSet,
 ) {
     for &index in &block.handlers {
         for ip in entries(&function.handlers[index]) {
-            union_reads(reads, &live[at[ip]]);
+            reads.union(&live[at[ip]]);
         }
-    }
-}
-
-fn union_reads(reads: &mut [bool], other: &[bool]) {
-    for (read, &also_read) in reads.iter_mut().zip(other) {
-        *read |= also_read;
     }
 }
 
 /// Treat every clear and handler cleanup as transparent. This proves that
 /// omitting two successive clears cannot expose a stale scalar to a reader.
-fn live_at_entries(function: &Function, blocks: &[Block], at: &[usize]) -> Vec<Vec<bool>> {
-    let mut live = vec![vec![false; function.registers as usize]; blocks.len()];
+fn live_at_entries(function: &Function, blocks: &[Block], at: &[usize]) -> Vec<RegisterSet> {
+    let mut live = vec![RegisterSet::default(); blocks.len()];
     loop {
         let mut changed = false;
         for (index, block) in blocks.iter().enumerate().rev() {
@@ -532,7 +530,7 @@ fn live_at_entries(function: &Function, blocks: &[Block], at: &[usize]) -> Vec<V
     }
 }
 
-fn read_before_write(function: &Function, instruction: I, reads: &mut [bool]) {
+fn read_before_write(function: &Function, instruction: I, reads: &mut RegisterSet) {
     // These instructions replace the destination on every normal exit.
     match instruction {
         I::LoadConst { dst, .. }
@@ -569,16 +567,11 @@ fn read_before_write(function: &Function, instruction: I, reads: &mut [bool]) {
         | I::Call {
             dst,
             result: CallResult::Used,
-        } => reads[dst.index()] = false,
+        } => reads.remove(dst),
         _ => {}
     }
-    if !operand_regs::visit(
-        function,
-        instruction,
-        |reg| reads[reg.index()] = true,
-        |_| {},
-    ) {
-        reads.fill(true);
+    if !operand_regs::visit(function, instruction, |reg| reads.insert(reg), |_| {}) {
+        reads.mark_all(function.registers);
     }
 }
 
@@ -626,10 +619,16 @@ fn ownership(
     let mut queue = VecDeque::from([0]);
     let mut queued = vec![false; blocks.len()];
     queued[0] = true;
+    let mut facts = Vec::new();
     while let Some(index) = queue.pop_front() {
         queued[index] = false;
         let block = &blocks[index];
-        let mut facts = incoming[index].clone().unwrap_or_default();
+        // Only outgoing edges need a transfer. Consumers still receive
+        // the entry state of a terminal block and inspect its instructions.
+        if block.successors.is_empty() && block.handlers.is_empty() {
+            continue;
+        }
+        facts.clone_from(incoming[index].as_ref().expect("queued block is reachable"));
         let mut on_throw = (!block.handlers.is_empty()).then(|| facts.clone());
         let end_instruction = function.instructions[block.instructions.end - 1];
         let mut iterator_exit = None;

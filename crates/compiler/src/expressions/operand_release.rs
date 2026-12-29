@@ -34,7 +34,6 @@
 mod owned_values;
 mod released;
 
-use std::collections::HashSet;
 use std::ops::Range;
 
 use phera_ast as ast;
@@ -240,7 +239,7 @@ impl Compiler<'_> {
             self.function.instructions.get(temporaries.instructions())
             && place.path.is_empty()
             && matches!(place.scope, PlaceScope::Local)
-            && self.locals.values().any(|local| *local == place.base)
+            && self.local_slots.contains(place.base)
         {
             return false;
         }
@@ -291,10 +290,9 @@ impl Compiler<'_> {
             .instructions
             .get(temporaries.instructions())
             .unwrap_or_default();
-        let locals: HashSet<Reg> = self.locals.values().copied().collect();
         let expression = Expression::new(
             code,
-            &locals,
+            &self.local_slots,
             clean_start,
             local_copies != LocalCopies::Keep,
         );
@@ -309,7 +307,7 @@ impl Compiler<'_> {
             })
             .map(|index| Reg(index as u16))
             .filter(|register| Some(*register) != keep)
-            .filter(|register| !locals.contains(register))
+            .filter(|register| !self.local_slots.contains(*register))
             .filter(|register| !expression.holds_a_scalar(temporaries.instructions.0, *register))
             .collect()
     }
