@@ -227,6 +227,9 @@ pub(crate) enum Op {
     /// [`STATIC_READ`] into `a`, [`STATIC_WRITE`] of `b`, or, as in
     /// `IncDecProp`, a step up or down whose result goes to `a`.
     StaticProp,
+    /// A constant of a class that the code names, into `a`. `imm` is the
+    /// position of its instruction, which has both names.
+    ClassConst,
     FetchThis,
     CallMethod,
     CallStatic,

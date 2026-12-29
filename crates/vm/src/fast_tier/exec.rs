@@ -20,7 +20,6 @@ use crate::calls::frame::Frame;
 use crate::calls::prepared_call::CallKind;
 use crate::calls::registers::Registers;
 use crate::classes::ClassTable;
-use crate::classes::class_state::ClassStates;
 use crate::code_table::{CodeTable, FunctionIndex};
 use crate::fast_tier::borrowed;
 use crate::fast_tier::dynamic_calls;
@@ -1845,7 +1844,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
     frame_limit: usize,
     work_io: &mut usize,
     executed_io: &mut u64,
-    statics: &ClassStates,
+    values: oop::ClassValues<'_>,
 ) -> FastExit {
     let entry_frame = position.frame;
     let entry_vm_base = entry_frame.base();
@@ -4593,7 +4592,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                 }
                 Op::StaticProp => {
                     let tables = cur_oop!();
-                    if !oop::static_prop_fast(statics, tables, &mut window!(), *op) {
+                    if !oop::static_prop_fast(values.states, tables, &mut window!(), *op) {
+                        break 'frame_loop;
+                    }
+                    ip += 1;
+                }
+                Op::ClassConst => {
+                    let scope = prop_scope!(cur_oop!());
+                    if !oop::class_const_fast(values, scope, &mut window!(), *op) {
                         break 'frame_loop;
                     }
                     ip += 1;

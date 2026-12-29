@@ -165,6 +165,7 @@ fn changed_by(op: FastOp, static_calls: &[StaticCall], argument_registers: &[u8]
         Op::CallStatic | Op::CallDynamic => bit(a) | taken_by(op.imm),
 
         Op::StaticProp if c != STATIC_WRITE => bit(a),
+        Op::ClassConst => bit(a),
 
         // A named variable keeps its value when a property gets it.
         Op::AssignProp
