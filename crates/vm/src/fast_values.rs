@@ -875,7 +875,12 @@ pub(crate) fn quiet_binary(operator: BinaryOp, left: &Value, right: &Value) -> O
     // identity, arrays element by element with `===`.
     let identity = matches!(operator, BinaryOp::Identical | BinaryOp::NotIdentical);
     if !identity && (!is_plain(left) || !is_plain(right)) {
-        return None;
+        let (Value::Object(left), Value::Object(right)) = (left, right) else {
+            return None;
+        };
+        let mut sink = Silent::default();
+        let value = crate::object_comparison::quiet_order(operator, left, right, &mut sink)?;
+        return sink.quiet().then_some(value);
     }
     let mut sink = Silent::default();
     let value = crate::ops::binary(operator, left, right, &mut sink).ok()?;
