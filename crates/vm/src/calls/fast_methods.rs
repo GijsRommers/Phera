@@ -1002,8 +1002,7 @@ impl Machine<'_> {
     #[inline(never)]
     fn isset_element_site(
         &self,
-        position: Position,
-        site: &MethodSite,
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         function: FunctionIndex,
         class: &Class,
         path: phera_bytecode::PathId,
@@ -1040,12 +1039,7 @@ impl Machine<'_> {
         if !prop.visible_to(facts.class(), self.classes) || !prop.is_plain_readable() {
             return None;
         }
-        let key = self
-            .code
-            .function(position.frame.function)
-            .site_arguments
-            .get(site.first_argument as usize)?
-            .register();
+        let key = site_arguments.get(site.first_argument as usize)?.register();
         let accepts = if facts.is_typed(0) {
             *self.code.parameter_masks(function).first()?
         } else {
@@ -1375,7 +1369,8 @@ impl Machine<'_> {
         let Some(class) = object.class.as_any().downcast_ref::<Class>() else {
             return Step::Done(position.ip);
         };
-        let outcome = self.resolve_site(position, site, class, destination);
+        let outcome =
+            self.resolve_site(position, (&cache.site_arguments, site), class, destination);
         if let Some(record) = cache.site_record(facts, site_id) {
             let previous = record.get();
             if previous.class != 0 {
@@ -1553,7 +1548,7 @@ impl Machine<'_> {
     fn resolve_site(
         &self,
         position: Position,
-        site: &MethodSite,
+        (site_arguments, site): (&[SiteArgument], &MethodSite),
         class: &Class,
         destination: Reg,
     ) -> SiteOutcome {
@@ -1608,9 +1603,12 @@ impl Machine<'_> {
                         }
                         match callee_facts.leaf {
                             FunctionLeaf::ReturnIsset(path) => {
-                                if let Some(outcome) =
-                                    self.isset_element_site(position, site, function, class, path)
-                                {
+                                if let Some(outcome) = self.isset_element_site(
+                                    (site_arguments, site),
+                                    function,
+                                    class,
+                                    path,
+                                ) {
                                     return outcome;
                                 }
                             }
