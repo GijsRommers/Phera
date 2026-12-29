@@ -1,11 +1,15 @@
 //! Backslash escapes: `addslashes("O'Reilly")` is `"O\'Reilly"`,
 //! `stripcslashes('\x41\n')` is `"A"` and a line break.
 
-use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, Value, args,
+};
 
-use super::buffer;
 use super::trim::character_mask;
 use super::url::hex_digit;
+use super::{Cursor, buffer, filled};
+
+pub(super) const IN_PLACE: &[InPlace] = &[("addslashes", addslashes)];
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[
     ADDSLASHES,
@@ -39,25 +43,108 @@ const ADDSLASHES: FunctionEntry = FunctionEntry::lean(
     addslashes,
 );
 
-fn addslashes(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
+fn addslashes(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let string = args::bytes(arguments, 0);
-    // Fast path: none of the four escaped bytes means no change.
-    if !string
+    // Below one full block, a clean string needs no position mask.
+    if string.len() < 16 && string.iter().all(|&b| SLASH_ESCAPE[usize::from(b)] == 0) {
+        return Ok(args::value(arguments, 0).clone());
+    }
+
+    let (blocks, tail) = string.as_chunks::<16>();
+    let mut hits = blocks
         .iter()
-        .any(|&byte| matches!(byte, 0 | b'\'' | b'"' | b'\\'))
-    {
-        return Ok(arguments[0].clone());
-    }
-    let mut result = buffer(string.len().saturating_mul(2))?;
-    for &byte in string {
-        match byte {
-            0 => result.extend_from_slice(b"\\0"),
-            b'\'' | b'"' | b'\\' => result.extend_from_slice(&[b'\\', byte]),
-            _ => result.push(byte),
+        .map(|block| slash_mask(block))
+        .chain(std::iter::once(slash_mask(tail)))
+        .enumerate()
+        .filter(|&(_, mask)| mask != 0);
+    let Some(first) = hits.next() else {
+        return Ok(args::value(arguments, 0).clone());
+    };
+
+    // Each escape adds one byte. Reuse the first mask so even a late
+    // escape needs only one scan of the unchanged prefix.
+    let hits = std::iter::once(first).chain(hits);
+    let extra: usize = hits
+        .clone()
+        .map(|(_, mask)| mask.count_ones() as usize)
+        .sum();
+    filled(string.len().saturating_add(extra), |result| {
+        // When every byte expands, each output pair is independent.
+        if extra == string.len() {
+            for (pair, &byte) in result.as_chunks_mut::<2>().0.iter_mut().zip(string) {
+                *pair = [b'\\', escaped_byte(byte)];
+            }
+            return;
         }
-    }
-    Ok(Value::from(result))
+        let mut out = Cursor::new(result);
+        // For dense escapes, copying individual runs of a few bytes costs
+        // more than writing the bytes in sequence.
+        if extra > string.len() / 4 {
+            for &byte in string {
+                let escape = SLASH_ESCAPE[usize::from(byte)];
+                if escape == 0 {
+                    out.push(byte);
+                } else {
+                    out.push(b'\\');
+                    out.push(escape);
+                }
+            }
+            return;
+        }
+
+        let mut from = 0;
+        for (block, mut mask) in hits {
+            while mask != 0 {
+                let at = block * 16 + mask.trailing_zeros() as usize;
+                out.extend(&string[from..at]);
+                out.push(b'\\');
+                out.push(SLASH_ESCAPE[usize::from(string[at])]);
+                from = at + 1;
+                mask &= mask - 1;
+            }
+        }
+        out.extend(&string[from..]);
+    })
 }
+
+/// One bit per input byte, low bit first. Full blocks can compare all
+/// lanes together. The final 0..15 bytes use the scalar escape table.
+#[inline]
+fn slash_mask(block: &[u8]) -> u16 {
+    let mut mask = 0;
+    for (i, &byte) in block.iter().enumerate() {
+        let escape = if block.len() == 16 {
+            needs_slash(byte)
+        } else {
+            SLASH_ESCAPE[usize::from(byte)] != 0
+        };
+        mask |= u16::from(escape) << i;
+    }
+    mask
+}
+
+#[inline]
+const fn needs_slash(byte: u8) -> bool {
+    (byte == 0) | (byte == b'\'') | (byte == b'"') | (byte == b'\\')
+}
+
+const fn escaped_byte(byte: u8) -> u8 {
+    if byte == 0 { b'0' } else { byte }
+}
+
+/// The byte to write after a slash, or zero for an unchanged byte. NUL
+/// itself escapes to the digit '0', so the sentinel is unambiguous.
+const SLASH_ESCAPE: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        if needs_slash(i as u8) {
+            table[i] = escaped_byte(i as u8);
+        }
+        i += 1;
+    }
+    table
+};
 
 /// `stripslashes(string $string): string`, the reverse of `addslashes`.
 ///
