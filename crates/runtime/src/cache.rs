@@ -35,8 +35,8 @@ struct CachedRevision {
     compiled: Result<Arc<CompiledUnit>, CompileError>,
 }
 
-#[derive(PartialEq, Eq)]
-struct FileStamp {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FileStamp {
     modified: SystemTime,
     len: u64,
     #[cfg(unix)]
@@ -47,7 +47,16 @@ struct FileStamp {
 
 impl FileStamp {
     fn read(path: &Path) -> std::io::Result<Self> {
-        let metadata = path.metadata()?;
+        Self::from_metadata(path.metadata()?)
+    }
+
+    pub(crate) fn unchanged_file(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| {
+            meta.is_file() && Self::from_metadata(meta).as_ref().ok() == Some(self)
+        })
+    }
+
+    fn from_metadata(metadata: std::fs::Metadata) -> std::io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Ok(Self {
@@ -88,6 +97,16 @@ struct ImageUnitMatch<'a> {
 }
 
 impl CodeCache {
+    /// Bind a prefix to the stamp from compilation, never a later stat
+    /// that could already describe an edit during the first request.
+    pub(crate) fn revision_stamp(&self, path: &Path, id: u32) -> Option<FileStamp> {
+        let slot = self.units.lock().ok()?.get(path)?.clone();
+        let slot = slot.lock().ok()?;
+        let revision = slot.as_ref()?;
+        let unit = revision.compiled.as_ref().ok()?;
+        (unit.metadata.as_ref()?.id == id).then(|| revision.stamp.clone())
+    }
+
     pub(crate) fn new(registry: Arc<phera_extension_api::Registry>, mode: FileMode) -> Self {
         Self {
             units: Arc::default(),

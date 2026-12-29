@@ -28,6 +28,7 @@ mod native_registry;
 #[cfg(test)]
 mod native_trace_tests;
 mod platform;
+mod prefix;
 mod preload;
 #[cfg(test)]
 mod process_oracle_tests;
@@ -127,6 +128,7 @@ pub struct WebWorker {
     environment: Shared<PhpArray>,
     server_storage: Rc<std::cell::Cell<http::ServerStorage>>,
     snapshots: Rc<snapshots::WorkerSnapshots>,
+    prefix: Rc<prefix::WorkerPrefix>,
     realpaths: phera_ext_streams::RealpathCache,
     /// Whether this worker runs on a `LocalSet`, where a boot can run in
     /// the background (`phera serve`); see [`WebWorker::with_background_boots`].
@@ -234,6 +236,7 @@ impl WebWorker {
     pub fn fork_snapshot(&self, script: &Path) -> Option<Result<Box<phera_vm::Vm>, String>> {
         self.snapshots
             .snapshot(script)
+            .or_else(|| self.prefix.lookup(script))
             .map(|snapshot| snapshot.fork())
     }
 }
@@ -508,6 +511,7 @@ impl Runtime {
             environment: self.inherited_environment(),
             server_storage: Default::default(),
             snapshots: Default::default(),
+            prefix: Default::default(),
             realpaths: Default::default(),
             background_boots: false,
             code: Rc::new(WorkerCodeCache::new(self.web_cache.clone())),
@@ -667,14 +671,6 @@ impl Runtime {
         request: HttpRequest,
         debug_time_limit: Option<DebugTimeLimit>,
     ) -> HttpResponse {
-        let code = Rc::new(RequestCodeCache::new(worker.code.clone()));
-        let compiled = match self.entry_unit(&code, script).await {
-            Ok(unit) => Ok(unit),
-            Err(RuntimeError::Compile(error)) => Err(error),
-            Err(RuntimeError::Read { .. }) => return HttpResponse::plain(404, "File not found.\n"),
-            Err(_) => return HttpResponse::plain(500, ""),
-        };
-
         // A form with files is read before the script starts, as in PHP,
         // and its files are written on a thread that may block. PHP gives
         // such a request no raw body to read afterwards.
@@ -700,6 +696,33 @@ impl Runtime {
             None => None,
         };
 
+        let code = Rc::new(RequestCodeCache::new(worker.code.clone()));
+        let eligible = cfg!(unix)
+            && !DEBUG
+            && form_warning.is_none()
+            && self.image.is_none()
+            && self.native_registry.is_none()
+            && self.include_policy.validate_timestamps
+            && self.debug.is_none()
+            && !self.entry_scripts.contains_key(script)
+            && !worker.snapshots.knows(script);
+        let prefix = if eligible {
+            worker.prefix.prepare(script, &worker.code)
+        } else {
+            None
+        };
+        let compiled = match prefix.as_ref().and_then(|snapshot| snapshot.prefix_entry()) {
+            Some(unit) => Ok(unit),
+            None => match self.entry_unit(&code, script).await {
+                Ok(unit) => Ok(unit),
+                Err(RuntimeError::Compile(error)) => Err(error),
+                Err(RuntimeError::Read { .. }) => {
+                    return HttpResponse::plain(404, "File not found.\n");
+                }
+                Err(_) => return HttpResponse::plain(500, ""),
+            },
+        };
+
         struct ManagedVm(Box<Vm>);
 
         impl std::ops::Deref for ManagedVm {
@@ -721,10 +744,24 @@ impl Runtime {
             }
         }
 
-        let (vm, carried, warmup_before) =
-            self.prepare_worker_vm(worker, script, document_root, compiled.is_ok());
+        let resumed = prefix.and_then(|snapshot| snapshot.fork().ok());
+        let prefixed = resumed.is_some();
+        let (vm, carried, warmup_before) = match resumed {
+            Some(vm) => (vm, None, None),
+            None => self.prepare_worker_vm(worker, script, document_root, compiled.is_ok()),
+        };
         let mut vm = ManagedVm(vm);
-        let forked = vm.is_fork();
+        let forked = prefixed || vm.is_fork();
+        if eligible
+            && !forked
+            && let Ok(unit) = &compiled
+            && worker.prefix.begin(script, unit)
+        {
+            vm.track_prefix(
+                std::mem::take(self.new_web_vm(worker).state_mut()),
+                script.to_owned(),
+            );
+        }
         vm.set_local_loader(code);
         let mut server = worker.server_storage.take();
         let uploads = http::define_superglobals(
@@ -775,18 +812,23 @@ impl Runtime {
             }
             Ok(unit) => {
                 vm.run(unit).await;
-                // The first start of a script that snapshots cannot know it
-                // does: the request that first reaches the call has the
-                // worker boot it.
-                if vm.snapshot_called() && !worker.snapshots.knows(script) {
-                    snapshots::remember(script);
-                    worker.boot_in_background(script, document_root);
+                if !vm.snapshot_called()
+                    && let Some(prefix) = vm.take_prefix()
+                {
+                    worker.prefix.publish(script, prefix, &worker.code);
                 }
             }
             Err(error) => {
                 vm.report_entry_compile_failure(error);
                 ResponseHead::prepare(vm.state_mut());
             }
+        }
+        // The first start of a script that snapshots cannot know it
+        // does: the request that first reaches the call has the
+        // worker boot it.
+        if vm.snapshot_called() && !worker.snapshots.knows(script) {
+            snapshots::remember(script);
+            worker.boot_in_background(script, document_root);
         }
         // A forked request that autoloaded new classes grows the warm-up
         // list; once the list settles, the worker boots again in the

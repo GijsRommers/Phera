@@ -29,6 +29,7 @@ mod footprint;
 mod intrinsic;
 mod natives;
 mod paths;
+mod prefix;
 
 use phera_value::Fork;
 use phera_value::Shared;
@@ -63,6 +64,7 @@ pub type WarmupSink = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 /// at the call.
 #[derive(Default)]
 pub(crate) struct SnapshotState {
+    prefix: Option<Box<prefix::Probe>>,
     graph_guard: Option<boot::GraphGuard>,
     pub(crate) mode: SnapshotMode,
     /// The register that receives the call's result when a fork resumes.
@@ -100,6 +102,7 @@ impl Vm {
 impl SnapshotState {
     pub(crate) fn forked(&self) -> Self {
         SnapshotState {
+            prefix: None,
             graph_guard: None,
             mode: self.mode,
             resume: self.resume,

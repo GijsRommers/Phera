@@ -121,7 +121,7 @@ impl Vm {
         match entered {
             Ok(CallEntry::Php) => {
                 let refused = refused || self.has_no_room();
-                if self.debugger.is_some() && !refused {
+                if (self.debugger.is_some() || self.tracking_prefix()) && !refused {
                     return self.interpret(stop).await;
                 }
                 // A PHP callback may return before it needs any async service.

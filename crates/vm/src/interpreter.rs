@@ -30,7 +30,7 @@ impl Vm {
         work: usize,
         pending: Option<Result<BatchExit, NativeError>>,
     ) -> LocalFuture<'_, NativeResult> {
-        if self.debugger.is_some() {
+        if self.debugger.is_some() || self.tracking_prefix() {
             self.continue_debug_execution(stop, work, pending)
         } else {
             self.continue_execution_path::<false>(stop, work, pending)
@@ -74,7 +74,12 @@ impl Vm {
                 // Boxed: an error is rare, and its handling must not make
                 // this future (boxed again at every re-entry from native
                 // code) larger.
-                Err(error) => Box::pin(self.recover::<DEBUG>(error, stop)).await?,
+                Err(error) => {
+                    if DEBUG && self.tracking_prefix() && !crate::autoload::ClassMiss::is(&error) {
+                        self.cancel_prefix();
+                    }
+                    Box::pin(self.recover::<DEBUG>(error, stop)).await?;
+                }
             }
         }
     }
@@ -139,6 +144,7 @@ impl Vm {
         loop {
             let exit = match pending.take() {
                 Some(exit) => exit?,
+                None if DEBUG && self.tracking_prefix() => self.prefix_batch(stop, work)?,
                 None if DEBUG && self.debugger.is_some() => {
                     let Some(exit) = self.debug_batch(stop, work)? else {
                         self.debugger_commands().await?;

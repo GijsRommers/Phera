@@ -42,6 +42,27 @@ struct ResolvedFile {
 }
 
 impl WorkerCodeCache {
+    /// Require the same absolute spelling to still name the unit observed
+    /// by the probe, including paths resolved via the worker cache.
+    pub(crate) fn prefix_stamp(
+        &self,
+        path: &Path,
+        canonical: &Path,
+        id: u32,
+    ) -> Option<crate::cache::FileStamp> {
+        let entries = self.absolute.borrow();
+        let entry = entries.get(path.as_os_str())?;
+        if entry.unit.metadata.as_ref()?.id != id {
+            return None;
+        }
+        self.shared.revision_stamp(canonical, id)
+    }
+
+    pub(crate) fn invalidate_paths(&self) {
+        self.absolute.borrow_mut().clear();
+        self.relative.borrow_mut().clear();
+    }
+
     pub(crate) fn new(shared: CodeCache) -> Self {
         Self {
             shared,
