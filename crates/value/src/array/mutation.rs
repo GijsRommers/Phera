@@ -13,7 +13,7 @@
 use super::key::numeric_string_key;
 use super::lookup::list_position;
 use super::storage::{Entry, OrderedMap, SCAN_LIMIT, Storage, list_index, list_key};
-use super::{ArrayKey, KeyRef, PhpArray, push_list_tracked};
+use super::{ArrayKey, KeyRef, NEXT_FREE_BIT, PhpArray, push_list_tracked};
 use crate::error::OpError;
 use crate::intern::InternedStr;
 use crate::string::PhpString;
@@ -524,8 +524,30 @@ impl PhpArray {
     }
 
     /// `$a[] = $value` uses the remembered next key, even after unset.
+    ///
+    /// Nearly every append is to a list that has room, no holes and an
+    /// unmoved pointer, and stores a value and two numbers. Every other one
+    /// is in [`Self::push_slow`], so that this one has no registers to save.
     #[inline]
     pub fn push(&mut self, value: Value) -> Result<ArrayKey, OpError> {
+        if let Storage::List(values) = &mut self.storage
+            && values.len() < values.capacity()
+            && self.pos == 0
+            && self.dead == 0
+            && self.meta & NEXT_FREE_BIT != 0
+            && self.next_free == list_key(self.list_start, values.len())
+        {
+            let key = self.next_free;
+            values.push(Some(value));
+            // A list of `Value`s from an i32 on cannot reach PHP_INT_MAX.
+            self.next_free = key + 1;
+            return Ok(ArrayKey::Int(key));
+        }
+        self.push_slow(value)
+    }
+
+    #[inline(never)]
+    fn push_slow(&mut self, value: Value) -> Result<ArrayKey, OpError> {
         let key = self.next_free_index().unwrap_or(0);
         match &mut self.storage {
             Storage::List(values) if key == list_key(self.list_start, values.len()) => {
