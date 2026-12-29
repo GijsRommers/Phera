@@ -8,6 +8,8 @@ use phera_value::{PhpArray, Value};
 pub struct Snapshot<'a> {
     pub array: &'a PhpArray,
     pub next: usize,
+    /// The VM found a Tier 2 candidate, independently of native entry.
+    pub tier_two: bool,
 }
 
 pub(super) struct Iteration {

@@ -380,6 +380,7 @@ fn compile(
         text: Vec::new(),
         stats: Stats::default(),
     };
+    let mut handoffs = 0;
     let mut reasons = HashMap::<&str, usize>::new();
     let mut work = Vec::new();
     let mut leaves = Vec::with_capacity(input.units.len());
@@ -496,12 +497,18 @@ fn compile(
             out.text.extend_from_slice(&bytes);
             out.stats.regions += 1;
             let fixed = slots.iter().filter(|&&slot| slot != u16::MAX).count();
-            let methods = usize::from(
-                plan.layout.method.is_some()
-                    || (inlined || plan.layout.fold.is_some())
-                        && matches!(f.instructions[0], I::CallMethod { .. }),
-            );
-            let direct = plan.layout.calls.len()
+            let scalar_methods = plan
+                .inputs()
+                .filter(|(_, op)| super::methods::init(op))
+                .count();
+            let methods = scalar_methods
+                + usize::from(
+                    plan.layout.method.is_some()
+                        || (inlined || plan.layout.fold.is_some())
+                            && matches!(f.instructions[0], I::CallMethod { .. }),
+                );
+            let direct = scalar_methods
+                + plan.layout.calls.len()
                 + usize::from(
                     plan.layout.method.is_some() || inlined || plan.layout.fold.is_some(),
                 );
@@ -515,6 +522,10 @@ fn compile(
                 .filter(|(_, op)| matches!(op, I::FetchProp { .. }))
                 .count();
             if explain {
+                if plan.layout.effect.is_some() && plan.ops.last().is_some_and(super::methods::init)
+                {
+                    handoffs += 1;
+                }
                 eprintln!(
                     "compiled {} {} @{ip}..{} offset={offset} bytes={} direct={direct} methods={methods} fixed-slots={fixed} inputs={} sealed={} inline={inlined}",
                     unit.file,
@@ -533,6 +544,7 @@ fn compile(
         }
     }
     if explain {
+        eprintln!("Cranelift guarded method handoffs={handoffs}");
         let mut ranked: Vec<_> = reasons.into_iter().collect();
         ranked.sort_unstable_by_key(|&(reason, count)| (std::cmp::Reverse(count), reason));
         eprintln!(

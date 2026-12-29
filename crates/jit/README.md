@@ -19,7 +19,8 @@ default-argument setup, constructors and statically unsupported inputs
 or operations. A by-value array loop can start at entry when its native
 body can reach the backedge. Otherwise it keeps its VM loop schedule.
 At 64 elements or more, a single-instruction snapshot body stays with
-Tier 2 so that each element avoids a separate native call.
+Tier 2 when eligible. A function excluded from Tier 2 by a handler can
+still keep its snapshot in the JIT.
 Counter-only loops stay in Tier 2, which fuses
 increments. A resumed region that exits before 64 work units with budget
 remaining defers the next 253 attempts so Tier 2 can run uninterrupted.
@@ -40,6 +41,26 @@ fresh slot value that satisfies its return type. References, hooks
 and missing or uninitialized slots stay in the VM. Ordinary property reads
 also check the slot offset chosen at compilation against the live site.
 A change of receiver can use a body only if the new site's guards pass.
+
+A method initializer can end a region. Generated code checks the object
+tag, available local sends and work budget. It commits earlier writes
+before the VM resolves the method and runs the sends in PHP order. A
+failed lookup resumes at the initializer. A partial send, frame switch
+or yield uses the continuation published by the VM. Runtime compilation
+skips these handoffs when fewer than four other operations precede the
+call. Packaged entries are already compiled. The build explanation
+counts guarded handoffs separately from direct calls.
+
+A loop can instead call a checked integer leaf without a PHP frame.
+The guard reads the current method table or the request's resolved
+static site, including caller scope and late-bound class. The native
+callee takes an integer and the verified operation, with no class,
+object or executable pointer in either argument. A computed integer
+send can use the same path when its temporary is also the result
+register. A failed argument or arithmetic guard leaves the initializer
+and every send intact. A zero-argument method combining literal results
+can supply a loop invariant after checking each target and the nested
+frame limit. Each omitted call spends one work unit.
 
 Forward branches can leave at a PHP return or the start of an unsupported
 arm. Optional parameters branch on presence, including explicit null.
@@ -252,6 +273,8 @@ On Linux, run `crates/jit/tests/guards.sh /path/to/phera` with the same
 PHP oracle. It compares a plain CLI run with JIT disabled, a warm JIT run
 and a Cranelift package with runtime compilation disabled. It also checks
 the traces for actual native exits in each mode.
+Run `crates/jit/tests/methods.sh /path/to/phera` to check method dispatch
+and PHP output for both package modes, the JIT and the interpreter.
 These tests check the argument above empirically. They cannot prove the
 correctness of the native code generator or operating system.
 

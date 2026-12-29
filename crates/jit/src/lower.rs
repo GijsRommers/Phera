@@ -408,6 +408,21 @@ impl Lower<'_> {
     }
 }
 
+/// Overflow on the unselected operation must not force a side exit.
+pub(super) fn method_arithmetic(
+    b: &mut FunctionBuilder<'_>,
+    lhs: Value,
+    encoded: Value,
+) -> (Value, Value) {
+    let mul = b.ins().band_imm_s(encoded, 1);
+    let rhs = b.ins().sshr_imm_s(encoded, 1);
+    let (sum, add_over) = b.ins().sadd_overflow(lhs, rhs);
+    let (product, mul_over) = b.ins().smul_overflow(lhs, rhs);
+    let value = b.ins().select(mul, product, sum);
+    let overflow = b.ins().select(mul, mul_over, add_over);
+    (value, overflow)
+}
+
 pub(super) fn emit(
     func: &mut Function,
     config: TargetFrontendConfig,
@@ -417,6 +432,12 @@ pub(super) fn emit(
     calls: &[FuncRef],
     rejected: &mut usize,
 ) -> Option<()> {
+    let (method_leaf, calls) = if plan.needs_method_leaf() {
+        let (leaf, direct) = calls.split_last()?;
+        (Some(*leaf), direct)
+    } else {
+        (None, calls)
+    };
     let mut context = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(func, &mut context);
     let entry = b.create_block();
@@ -512,7 +533,39 @@ pub(super) fn emit(
                 l.b.ins().jump(l.exit, &[to.into()]);
                 continue;
             }
-            I::New { .. } => {
+            I::InitStaticCall { .. } | I::InitMethodCall { .. }
+                if plan.input_mask & (1 << offset) != 0 =>
+            {
+                let call = super::methods::scalar_call(&plan.ops[offset..])?;
+                let remaining = l.b.use_var(l.budget);
+                let fits =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
+                l.guard(fits);
+                let supplied = inputs[input].bits;
+                input += 1;
+                let result = if let Some(arg) = call.arg {
+                    let mut lhs = l.require(arg, INT);
+                    if let Some((op, n)) = call.calculation {
+                        let rhs = l.int(n.into());
+                        (lhs, _) = l.binary(op, (lhs, INT), (rhs, INT))?;
+                    }
+                    let inst = l.b.ins().call(method_leaf?, &[lhs, supplied]);
+                    let [value, overflow] = *l.b.inst_results(inst).first_chunk::<2>()?;
+                    let ok = l.b.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
+                    l.guard(ok);
+                    value
+                } else {
+                    supplied
+                };
+                l.set(call.dst, INT, result);
+                let remaining = l.b.ins().iadd_imm_s(remaining, -1);
+                l.b.def_var(l.budget, remaining);
+            }
+            I::New { .. } | I::InitStaticCall { .. } | I::InitMethodCall { .. } => {
+                if let I::InitMethodCall { receiver, .. } = op {
+                    l.require(receiver, super::OBJECT);
+                }
                 for reg in indices(plan.layout.arguments) {
                     let tag = l.get(Reg(reg as u16)).tag;
                     let present = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
@@ -568,15 +621,20 @@ pub(super) fn emit(
                 input += 1;
             }
             I::CallMethod { dst, .. } => {
-                // Both the getter and the arithmetic leaf omit exactly one
-                // frame. On a yield or guard miss the VM owns the whole call.
+                // Charge every elided frame. Leave the entire call intact
+                // when a work handoff could fall inside the expression.
+                let kind = plan.layout.method?.1.kind;
+                let cost = match kind {
+                    super::MethodKind::Constant { calls } => i64::from(calls),
+                    _ => 1,
+                };
                 let remaining = l.b.use_var(l.budget);
                 let fits =
                     l.b.ins()
-                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, cost);
                 l.guard(fits);
-                match plan.layout.method?.1.kind {
-                    super::MethodKind::Getter => {
+                match kind {
+                    super::MethodKind::Getter | super::MethodKind::Constant { .. } => {
                         l.put(dst, inputs[input], window.tags[REGS + input]);
                         input += 1;
                     }
@@ -584,16 +642,9 @@ pub(super) fn emit(
                         let lhs = l.require(arg, INT);
                         let encoded = inputs[input].bits;
                         input += 1;
-                        let mul = l.b.ins().band_imm_s(encoded, 1);
-                        let rhs = l.b.ins().sshr_imm_s(encoded, 1);
-                        // Overflow is a result bit, never a hardware trap.
-                        // Only the selected operation can force a side exit.
-                        let (sum, add_over) = l.b.ins().sadd_overflow(lhs, rhs);
-                        let (product, mul_over) = l.b.ins().smul_overflow(lhs, rhs);
-                        let overflow = l.b.ins().select(mul, mul_over, add_over);
+                        let (value, overflow) = method_arithmetic(&mut l.b, lhs, encoded);
                         let ok = l.b.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
                         l.guard(ok);
-                        let value = l.b.ins().select(mul, product, sum);
                         l.set(dst, INT, value);
                     }
                     super::MethodKind::Arithmetic { arg, op, rhs } => {
@@ -605,7 +656,7 @@ pub(super) fn emit(
                         l.set(dst, INT, value);
                     }
                 }
-                let remaining = l.b.ins().iadd_imm_s(remaining, -1);
+                let remaining = l.b.ins().iadd_imm_s(remaining, -cost);
                 l.b.def_var(l.budget, remaining);
             }
             I::CallDirect {

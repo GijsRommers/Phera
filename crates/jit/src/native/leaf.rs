@@ -65,3 +65,26 @@ pub(crate) fn emit(
     b.finalize(config);
     Some(())
 }
+
+/// A method may be overridden between requests. The second parameter is
+/// the checked operation from the current receiver, never a code address.
+pub(crate) fn method_signature() -> Signature {
+    let mut sig = signature();
+    sig.params.push(AbiParam::new(I64));
+    sig
+}
+
+pub(crate) fn method_body(func: &mut Function, config: TargetFrontendConfig) {
+    let mut context = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(func, &mut context);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let lhs = b.block_params(entry)[0];
+    let encoded = b.block_params(entry)[1];
+    let (value, overflow) = crate::lower::method_arithmetic(&mut b, lhs, encoded);
+    let flag = b.ins().uextend(I64, overflow);
+    b.ins().return_(&[value, flag]);
+    b.seal_all_blocks();
+    b.finalize(config);
+}

@@ -19,6 +19,8 @@ use phera_value::{Shared, Value};
 #[cfg(target_os = "linux")]
 pub mod aot;
 mod lower;
+mod methods;
+pub use methods::{method_operand, scalar_call, this_call};
 mod multi;
 mod snapshot;
 pub use multi::{Argument, fold_operations, forwarded_argument};
@@ -145,6 +147,10 @@ pub struct Method {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MethodKind {
     Getter,
+    /// An integer expression of literal methods, including all omitted calls.
+    Constant {
+        calls: u8,
+    },
     Arithmetic {
         arg: Reg,
         op: BinaryOp,
@@ -203,6 +209,11 @@ impl<'a> Plan<'a> {
     // Tier 2 already fuses counter-only loops, including adjacent increments.
     // Crossing the native boundary also breaks up surrounding nested loops.
     fn worth_compiling(&self, packaged: bool) -> bool {
+        // The VM already fuses method preparation with sends and entry.
+        // Only a substantial prefix can repay a separate runtime transition.
+        if self.layout.effect.is_some() && self.ops.last().is_some_and(methods::init) {
+            return packaged || self.ops.len() - self.skipped.count_ones() as usize >= 5;
+        }
         self.layout.fold.is_some()
             || self.layout.return_only
             || self.ops.iter().enumerate().any(|(i, op)| {
@@ -244,6 +255,8 @@ impl<'a> Plan<'a> {
                         | I::NamespacedBuiltin { .. }
                         | I::BuiltinUnary { .. }
                         | I::CallDirect { .. }
+                        | I::InitMethodCall { .. }
+                        | I::InitStaticCall { .. }
                         | I::CallMethod { .. }
                 )
             })
@@ -428,6 +441,41 @@ impl<'a> Plan<'a> {
                     input = true;
                     (0, bit(dst)?)
                 }
+                I::InitMethodCall { .. } | I::InitStaticCall { .. } => {
+                    let receiver = match op {
+                        I::InitMethodCall { receiver, .. } => bit(receiver)?,
+                        _ => 0,
+                    };
+                    let from_this = this_call(code, start, end);
+                    if let Some(call) = methods::scalar_call(&code[end..])
+                        && (start != 0
+                            || call.calculation.is_some()
+                                && (end == 0 || from_this)
+                                && matches!(
+                                    &code[end + call.width()..],
+                                    [I::Return { .. }, ..]
+                                        | [I::Clear { .. }, I::Return { .. }, ..]
+                                ))
+                        && end + call.width() - start <= MAX_OPS
+                        && (from_this || layout.writes & receiver == 0)
+                    {
+                        // This fast form may run repeatedly without preparing
+                        // a PHP frame. Recheck the target once per slice.
+                        input = true;
+                        if !from_this {
+                            invariant |= receiver;
+                        }
+                        for ip in end + 1..end + call.width() {
+                            skipped |= 1 << (ip - start);
+                        }
+                        (receiver | call.arg.map_or(Ok(0), bit)?, bit(call.dst)?)
+                    } else {
+                        // Prepare only after committing the prefix. Never
+                        // fetch an argument ahead of method resolution.
+                        layout.arguments = methods::locals(&code[end + 1..]);
+                        (receiver | layout.arguments, 0)
+                    }
+                }
                 I::New { .. } => {
                     // Only positional local/constant sends. The VM rechecks
                     // the live class and constructor at the allocation edge.
@@ -556,7 +604,7 @@ impl<'a> Plan<'a> {
                     }
                     layout.method = Some((site, shape));
                     let reads = match shape.kind {
-                        MethodKind::Getter => {
+                        MethodKind::Getter | MethodKind::Constant { .. } => {
                             input = true;
                             0
                         }
@@ -675,6 +723,7 @@ impl<'a> Plan<'a> {
             }
             end += 1;
             if backedge
+                || methods::init(&op) && !input
                 || guard_call == Some(end)
                 || matches!(
                     op,
@@ -702,10 +751,11 @@ impl<'a> Plan<'a> {
             return Err((end, "region mutates an invariant input"));
         }
         let terminal_effect = end > start
-            && matches!(
-                code[end - 1],
-                I::AssignProp { .. } | I::New { .. } | I::IterStart { .. }
-            );
+            && (methods::init(&code[end - 1]) && input_mask & (1 << (end - 1 - start)) == 0
+                || matches!(
+                    code[end - 1],
+                    I::AssignProp { .. } | I::New { .. } | I::IterStart { .. }
+                ));
         if terminal_effect {
             layout.effect = Some(end - 1);
         }
@@ -792,15 +842,7 @@ impl Layout {
                 if local != arg {
                     return None;
                 }
-                // Encode multiplication in bit zero. Convert to i64 before
-                // negating so even subtraction of i32::MIN fits in 34 bits.
-                let n = i64::from(rhs);
-                Some(Value::Int(match op {
-                    BinaryOp::Add => n << 1,
-                    BinaryOp::Subtract => -n << 1,
-                    BinaryOp::Multiply => (n << 1) | 1,
-                    _ => return None,
-                }))
+                Some(Value::Int(method_operand(op, rhs)?))
             } else if actual.kind == expected.kind {
                 value
             } else {
@@ -836,6 +878,13 @@ impl Layout {
                     duplicate_for_return(constants.get(constant.index())?)?
                 }
                 I::Move { src, .. } => duplicate_for_return(slots.get(src.index())?.as_ref()?)?,
+                I::InitStaticCall { .. } | I::InitMethodCall { .. } => {
+                    let v = property(i, input)?;
+                    if !matches!(v, Value::Int(_)) {
+                        return None;
+                    }
+                    v
+                }
                 I::CallNativeDirect { .. } | I::GuardBuiltin { .. } | I::FetchThis { .. } => {
                     property(i, input)?
                 }
@@ -944,7 +993,7 @@ impl Cache {
         }
         // A one-instruction foreach would cross the Rust/native boundary
         // for every element. Tier 2 keeps the cursor and body together.
-        if snapshot.is_some_and(|s| s.array.len() >= WORTH_ENTERING)
+        if snapshot.is_some_and(|s| s.tier_two && s.array.len() >= WORTH_ENTERING)
             && matches!(code.get(ip + 2), Some(I::Jump { target }) if target.index() == ip)
         {
             return None;
