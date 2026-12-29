@@ -6,7 +6,7 @@ use foldhash::{HashSet, HashSetExt};
 use std::cmp::Ordering;
 
 use phera_extension_api::Flag;
-use phera_extension_api::value::{DistinctEntries, KeyRef};
+use phera_extension_api::value::{DistinctEntries, KeyRef, is_numeric};
 use phera_extension_api::{
     ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
     ParamType, PhpArray, Registry, Value, args, finish_now,
@@ -15,7 +15,7 @@ use phera_extension_api::{
 use super::ordering::SortFlags;
 use super::zend_sort;
 use crate::arguments::{required_array, stringify};
-use crate::constants::SORT_STRING;
+use crate::constants::{SORT_REGULAR, SORT_STRING};
 
 /// These read their arguments where the caller put them.
 pub(super) const IN_PLACE: &[InPlace] = &[
@@ -260,9 +260,9 @@ fn select_keys(array: &PhpArray, keep: impl Fn(&ArrayKey) -> bool) -> PhpArray {
 /// `array_unique(array $array, int $flags = SORT_STRING): array`, the
 /// first entry of each value, with its key.
 ///
-/// With `SORT_STRING`, values are compared as strings through a lookup;
-/// with any other flag, PHP sorts and compares neighbours, which is why
-/// that path goes through zend_sort too.
+/// `SORT_STRING` uses string keys. For other flags PHP sorts and compares
+/// neighbours. We can skip that sort when regular comparison is known to
+/// be exact integer or byte equality.
 ///
 /// ```php
 /// array_unique(["a" => 1, "b" => "1", "c" => 2]); // ["a" => 1, "c" => 2]
@@ -533,6 +533,32 @@ fn plain_assoc(slots: &[Option<Value>], keep: Keep) -> Option<Value> {
     })
 }
 
+/// Regular comparison is exact within either of these two domains. Even
+/// one numeric string or mixed value can change how PHP orders the whole
+/// array, so check every value before constructing the result.
+fn unique_regular_scalars(array: &PhpArray) -> Option<PhpArray> {
+    let homogeneous = match array.values().next()? {
+        Value::Int(_) => array.values().all(|value| matches!(value, Value::Int(_))),
+        _ => array
+            .values()
+            .all(|value| value.as_str_bytes().is_some_and(|s| !is_numeric(s))),
+    };
+    if !homogeneous {
+        return None;
+    }
+
+    // Unlike SORT_STRING, PHP deletes duplicates from a copy, preserving
+    // the cursor and the append index even when the last key is removed.
+    let mut result = array.clone();
+    let mut seen = ScalarSet::new(array);
+    for (key, value) in array.iter() {
+        if !seen.insert(string_key(value)?) {
+            result.remove(&key);
+        }
+    }
+    Some(result)
+}
+
 /// The general body, which without objects never waits, so that its first
 /// poll finishes it (as [`zend_sort::order`] finishes a sort).
 fn array_unique_sync(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
@@ -562,6 +588,11 @@ async fn unique(context: &mut dyn Context, arguments: &[Value]) -> NativeResult 
                 result.insert(key, array.copy_element(value));
             }
         }
+        return Ok(Value::from(result));
+    }
+    if flags == SORT_REGULAR
+        && let Some(result) = unique_regular_scalars(array)
+    {
         return Ok(Value::from(result));
     }
     let flags = SortFlags::from_flags(flags);
