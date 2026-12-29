@@ -2,121 +2,166 @@
 Methods at every distance from each other keep their own literals, properties and scope
 --FILE--
 <?php
-// A function's constants, property sites and class scope come from a small
-// table by its number. Chains of methods at every distance from each other
-// must each keep their own.
+// The literals, property sites and class scope of a function come from a
+// small table by its number. Chains of methods at every distance from each
+// other must each keep their own. The bodies hold only what stays in the
+// tier with that table: no string operators, and arguments from variables.
 $code = '';
-foreach (['A', 'B', 'C'] as $class) {
-    $code .= "class $class {\n  private \$own = '$class'; public \$seen = 0; public \$next;\n";
+for ($step = 1; $step < 9; $step++) {
+    $code .= "class Step$step {\n";
     for ($m = 0; $m < 9; $m++) {
-        $code .= "  function m$m(int \$depth, int \$step) {\n"
-            . "    \$mark = '$class$m';\n    \$this->seen += $m;\n"
-            . "    \$below = \$depth > 0 ? \$this->go(\$depth - 1, \$step, $m) : '';\n"
-            . "    \$this->seen++;\n    return \$this->own . \$mark . '$class$m' . \$below;\n  }\n";
+        $code .= "  private \$own$m = " . ($step * 10 + $m) . ";\n";
     }
-    $code .= "  function go(int \$depth, int \$step, int \$m) {\n    \$to = (\$m + \$step) % 9;\n    \$other = \$this->next;\n";
+    $code .= "  public \$runs = 0; public \$tag = '';\n";
     for ($m = 0; $m < 9; $m++) {
-        $code .= "    if (\$to === $m) return \$other->m$m(\$depth, \$step);\n";
+        $to = ($m + $step) % 9;
+        $code .= "  function m$m(\$depth) {\n"
+            . "    \$this->runs++;\n"
+            . "    \$below = 1;\n"
+            . "    if (\$depth > 0) { \$next = \$depth - 1; \$below = \$this->m$to(\$next); }\n"
+            . "    \$own = \$this->own$m;\n"
+            . "    \$this->own$m = \$own + 1;\n"
+            . "    \$this->tag = 'step $step, method $m';\n"
+            . "    \$sum = \$below * 3;\n"
+            . "    \$sum = \$sum + \$own;\n"
+            . "    return \$sum;\n  }\n";
     }
-    $code .= "  }\n}\n";
+    $code .= "  function run(\$times) {\n    \$last = 0;\n"
+        . "    for (\$i = 0; \$i < \$times; \$i++) { \$last = \$this->m0(7); }\n    return \$last;\n  }\n}\n";
 }
 eval($code);
-
-[$a, $b, $c] = [new A, new B, new C];
-[$a->next, $b->next, $c->next] = [$b, $c, $a];
-
-function chains(A $a, int $step): string
-{
-    $last = '';
-    for ($i = 0; $i < 300; $i++) {
-        $last = $a->m0(7, $step);
-    }
-    return $last;
+for ($step = 1; $step < 9; $step++) {
+    $class = "Step$step";
+    $object = new $class;
+    echo $object->run(300), ' ', $object->runs, ' ', $object->tag, "\n";
 }
 
-for ($step = 0; $step < 9; $step++) {
-    echo $step, ' ', chains($a, $step), "\n";
-}
-echo $a->seen, ' ', $b->seen, ' ', $c->seen, "\n";
-
-// The same closure in one class scope and then in another, between methods
-// that share its place.
-class P { private $v = 'p'; public $n = 0; }
-class Q { private $v = 'q'; public $n = 0; }
-$read = function (int $by) { $this->n += $by; return $this->v; };
-$in = [Closure::bind($read, new P, P::class), Closure::bind($read, new Q, Q::class)];
-
-function both(array $in, A $a): string
+// One closure in the scope of a class and of its parent, which each have a
+// private property of the same name, called from methods at four distances.
+class Above
 {
-    $out = '';
-    for ($i = 0; $i < 400; $i++) {
-        $f = $in[$i % 2];
-        $out = substr($out . $f(1) . $a->m0(0, 0), -12);
-    }
-    return $out;
+    private $own = 10;
+    public $calls = 0;
 }
-echo both($in, $a), "\n";
-
-// An exception leaves a callee that shares its caller's place, and the caller goes on
-// with its own properties.
-class W
+class Below extends Above
 {
-    public $list = [1, 2, 3];
-    public $total = 0;
-    function outer(int $n)
+    private $own = 2000;
+}
+class Callers
+{
+    function a($one, $two, $times)
     {
-        for ($i = 0; $i < $n; $i++) {
-            $this->total += $this->inner($i % 3);
+        $sum = 0;
+        for ($i = 0; $i < $times; $i++) {
+            $x = $one($i);
+            $sum = $sum + $x;
+            $x = $two($i);
+            $sum = $sum + $x;
         }
-        return $this->total;
+        return $sum;
+    }
+    function b($one, $two, $times)
+    {
+        $sum = 1;
+        for ($i = 0; $i < $times; $i++) {
+            $x = $one($i);
+            $sum = $sum + $x;
+            $x = $two($i);
+            $sum = $sum + $x;
+        }
+        return $sum;
+    }
+    function c($one, $two, $times)
+    {
+        $sum = 2;
+        for ($i = 0; $i < $times; $i++) {
+            $x = $one($i);
+            $sum = $sum + $x;
+            $x = $two($i);
+            $sum = $sum + $x;
+        }
+        return $sum;
+    }
+    function d($one, $two, $times)
+    {
+        $sum = 3;
+        for ($i = 0; $i < $times; $i++) {
+            $x = $one($i);
+            $sum = $sum + $x;
+            $x = $two($i);
+            $sum = $sum + $x;
+        }
+        return $sum;
+    }
+}
+$object = new Below;
+$read = function ($add) {
+    $this->calls++;
+    $own = $this->own;
+    $this->own = $own + 1;
+    return $own + $add;
+};
+$above = Closure::bind($read, $object, Above::class);
+$below = Closure::bind($read, $object, Below::class);
+$callers = new Callers;
+echo $callers->a($above, $below, 300), "\n";
+echo $callers->b($below, $above, 300), "\n";
+echo $callers->c($above, $below, 300), "\n";
+echo $callers->d($below, $above, 300), "\n";
+echo $above(0), ' ', $below(0), ' ', $object->calls, "\n";
+
+// An exception leaves a callee that shares its caller's place, and the
+// caller goes on with its own properties.
+class Fails
+{
+    public $total = 0;
+    private $limit = 250;
+    function run($times)
+    {
+        for ($i = 0; $i < $times; $i++) {
+            $x = $this->late($i);
+            $this->total = $this->total + $x;
+        }
     }
     function p1() { return 1; }
     function p2() { return 2; }
     function p3() { return 3; }
-    function inner(int $k)
-    {
-        $list = $this->list;
-        return $list[$k] ?? 0;
-    }
-    function fails(int $n)
-    {
-        for ($i = 0; $i < $n; $i++) {
-            $this->total += $this->late($i);
-        }
-    }
-    function p4() { return 4; }
-    function p5() { return 5; }
-    function p6() { return 6; }
-    function late(int $i)
+    function late($i)
     {
         $this->total++;
-        if ($i === 250) {
-            throw new RuntimeException("at $i, total {$this->total}");
+        $limit = $this->limit;
+        if ($i === $limit) {
+            throw new RuntimeException('too late');
         }
-        return 1;
+        return 2;
     }
 }
-$w = new W;
-echo $w->outer(300), "\n";
-try {
-    $w->fails(300);
-} catch (RuntimeException $e) {
-    echo $e->getMessage(), ' in ', $e->getTrace()[0]['function'], ' of ', $e->getTrace()[1]['function'], "\n";
+$fails = new Fails;
+foreach ([200, 300, 100] as $times) {
+    try {
+        $fails->run($times);
+        echo 'done ';
+    } catch (RuntimeException $e) {
+        $trace = $e->getTrace();
+        echo $e->getMessage(), ' in ', $trace[0]['function'], ' of ', $trace[1]['function'], ' ';
+    }
+    echo $fails->total, "\n";
 }
-echo $w->total, "\n";
 ?>
 --EXPECT--
-0 AA0A0BB0B0CC0C0AA0A0BB0B0CC0C0AA0A0BB0B0
-1 AA0A0BB1B1CC2C2AA3A3BB4B4CC5C5AA6A6BB7B7
-2 AA0A0BB2B2CC4C4AA6A6BB8B8CC1C1AA3A3BB5B5
-3 AA0A0BB3B3CC6C6AA0A0BB3B3CC6C6AA0A0BB3B3
-4 AA0A0BB4B4CC8C8AA3A3BB7B7CC2C2AA6A6BB1B1
-5 AA0A0BB5B5CC1C1AA6A6BB2B2CC7C7AA3A3BB8B8
-6 AA0A0BB6B6CC3C3AA0A0BB6B6CC3C3AA0A0BB6B6
-7 AA0A0BB7B7CC5C5AA3A3BB1B1CC8C8AA6A6BB4B4
-8 AA0A0BB8B8CC7C7AA6A6BB5B5CC4C4AA3A3BB2B2
-24300 40500 27000
-pAA0A0qAA0A0
-600
-at 250, total 1101 in late of fails
-1101
+1041405 2400 step 1, method 0
+1067098 2400 step 2, method 0
+2980223 2400 step 3, method 0
+1126260 2400 step 4, method 0
+1173013 2400 step 5, method 0
+3084680 2400 step 6, method 0
+1232175 2400 step 7, method 0
+1257868 2400 step 8, method 0
+782400
+962401
+1142402
+1322403
+1210 3200 2402
+done 600
+too late in late of run 1351
+done 1651
