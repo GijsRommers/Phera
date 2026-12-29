@@ -79,6 +79,33 @@ impl Machine<'_> {
         Some(exit)
     }
 
+    // The compact VM never enters these kinds. A verified image can
+    // execute an entry prefix without changing the frame or its return
+    // convention. In particular never use the plain-return shortcut here.
+    #[cfg(target_os = "linux")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn packaged_frame_entry(&mut self, position: Position) -> Option<FastExit> {
+        let frame = position.frame;
+        if self.count_instructions
+            || self.ids.has_doomed()
+            || frame.has_iterators()
+            || self.stack.has_calls_from(frame.start())
+        {
+            return None;
+        }
+        // Closure::fromCallable may wrap an ordinary method. Its package
+        // was built for the original calling convention and scope.
+        let body = self.code.function(frame.function);
+        if frame.kind() == CallKind::Closure
+            && body.captures == 0
+            && !body.name.starts_with("{closure")
+        {
+            return None;
+        }
+        self.jit_region(position)
+    }
+
     fn jit_region(&mut self, mut position: Position) -> Option<FastExit> {
         let frame = position.frame;
         let facts = self.code.facts(frame.function);
@@ -132,8 +159,9 @@ impl Machine<'_> {
             name: &self.code.function(frame.function).name,
             budget: YIELD_AFTER_STEPS.saturating_sub(self.work),
         };
-        let exit = phera_jit::run_guarded(
+        let mut exit = phera_jit::run_guarded(
             request,
+            matches!(frame.kind(), CallKind::Closure | CallKind::Constructor),
             |ip, op, slot| match op {
                 Instruction::InitStaticCall { .. } | Instruction::InitMethodCall { .. } => self
                     .jit_scalar_method(position, ip, op)
@@ -265,6 +293,20 @@ impl Machine<'_> {
         if ip == position.ip && work == 0 && effect.is_none() {
             return None;
         }
+        if let Some((local, src)) = exit.append_slots() {
+            let Value::Int(first) = *self.registers.stored_at(base + src.index())?.as_ref()? else {
+                return None;
+            };
+            let array = self.registers.slot_mut_at(base + local.index())?.as_mut()?;
+            exit.append_range(array, first)?;
+            if exit_trace {
+                eprintln!(
+                    "native append {} @{} -> {ip} work={work}",
+                    self.code.function(frame.function).name,
+                    position.ip
+                );
+            }
+        }
         if let Some((iter, _, _)) = iteration {
             let next = exit.cursor?;
             // No PHP code ran between peek and commit. A failed guard in
@@ -294,6 +336,8 @@ impl Machine<'_> {
                 // The VM owns resolution, argument order, the prepared
                 // window and any stack switch. A miss leaves this exact
                 // initializer live. No native instruction follows a call.
+                Instruction::InitCall { function } => self.init_call::<true>(&after, function),
+                Instruction::NewArray { .. } => self.build_array::<true>(&op, &after, facts),
                 Instruction::InitMethodCall { receiver, method } => {
                     self.prepare_method::<true>(&after, receiver, method)
                 }

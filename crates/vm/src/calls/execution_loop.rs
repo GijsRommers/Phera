@@ -1635,7 +1635,26 @@ impl<'a> Machine<'a> {
         let start = position;
         loop {
             let (entered, work) = (position.frame.function, self.work);
-            let Some(exit) = self.try_run_fast(position) else {
+            let exit = self.try_run_fast(position);
+            #[cfg(all(
+                feature = "runtime-jit",
+                target_os = "linux",
+                target_pointer_width = "64",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let exit = if exit.is_none()
+                && position.ip == 0
+                && matches!(
+                    position.frame.kind(),
+                    CallKind::Closure | CallKind::Constructor
+                )
+                && phera_jit::aot::installed()
+            {
+                self.packaged_frame_entry(position)
+            } else {
+                exit
+            };
+            let Some(exit) = exit else {
                 return self.after_fast_chain::<GUARDED>(position, start, compiled, count);
             };
             match exit {

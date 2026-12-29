@@ -18,6 +18,7 @@ use phera_value::{Shared, Value};
 
 #[cfg(target_os = "linux")]
 pub mod aot;
+mod append;
 mod expression;
 pub use expression::cached_return;
 mod lower;
@@ -195,6 +196,7 @@ struct Layout {
     // input. Other moves must guard their source as scalar.
     return_only: bool,
     iteration: Option<snapshot::Iteration>,
+    append: Option<append::Append>,
     empty_end: Option<usize>,
     effect: Option<usize>,
     arguments: u32,
@@ -232,7 +234,8 @@ impl<'a> Plan<'a> {
         if self.layout.effect.is_some() && self.ops.last().is_some_and(methods::init) {
             return packaged || self.ops.len() - self.skipped.count_ones() as usize >= 5;
         }
-        self.layout.expression.is_some()
+        packaged && self.layout.effect.is_some()
+            || self.layout.expression.is_some()
             || self.layout.projection.is_some()
             || self.layout.fold.is_some()
             || self.layout.return_only
@@ -257,7 +260,8 @@ impl<'a> Plan<'a> {
                 }
                 matches!(
                     op,
-                    I::FetchThis { .. }
+                    I::AppendLocal { .. }
+                        | I::FetchThis { .. }
                         | I::New { .. }
                         | I::IterStart { .. }
                         | I::IterNext { .. }
@@ -318,6 +322,13 @@ impl<'a> Plan<'a> {
         package: Option<&Function>,
     ) -> Result<Self, (usize, &'static str)> {
         let packaged = package.is_some();
+        if matches!(
+            code.get(start),
+            Some(I::AppendLocal { .. } | I::BinaryInt { .. })
+        ) && let Some(p) = append::plan(code, start)
+        {
+            return Ok(p);
+        }
         if start == 0
             && code.len() <= 12
             && let Some(p) = multi::Fold::plan(code, resolve.is_some())
@@ -582,6 +593,17 @@ impl<'a> Plan<'a> {
                         (receiver | layout.arguments, 0)
                     }
                 }
+                // Only enter at the initializer. A prefix ending before a
+                // named call must retain its old resume point, including
+                // all argument evaluation, even on an undefined local.
+                I::InitCall { .. } if packaged && end == 0 => {
+                    layout.arguments = methods::locals(&code[1..]);
+                    if layout.arguments == 0 {
+                        break;
+                    }
+                    (layout.arguments, 0)
+                }
+                I::NewArray { dst, .. } if packaged && end == 0 => (bit(dst)?, 0),
                 I::New { .. } => {
                     // Only positional local/constant sends. The VM rechecks
                     // the live class and constructor at the allocation edge.
@@ -624,7 +646,17 @@ impl<'a> Plan<'a> {
                 }
                 // A store is a terminal effect. The VM commits the prefix
                 // before trying the write at this exact IP.
-                I::AssignProp { is_this: true, .. } => (0, 0),
+                I::AssignProp {
+                    is_this: true, src, ..
+                } => {
+                    // A constructor often starts directly at a property
+                    // initializer. Check its incoming value before asking
+                    // the VM to validate the receiver and writable site.
+                    if package.is_some_and(constructor) {
+                        layout.arguments = bit(src)?;
+                    }
+                    (layout.arguments, 0)
+                }
                 I::Jump { target } => {
                     branch = Some(target);
                     (0, 0)
@@ -865,7 +897,11 @@ impl<'a> Plan<'a> {
                 || guard_call == Some(end)
                 || matches!(
                     op,
-                    I::AssignProp { .. } | I::New { .. } | I::IterStart { .. }
+                    I::AssignProp { .. }
+                        | I::New { .. }
+                        | I::IterStart { .. }
+                        | I::InitCall { .. }
+                        | I::NewArray { .. }
                 )
             {
                 break;
@@ -892,7 +928,11 @@ impl<'a> Plan<'a> {
             && (methods::init(&code[end - 1]) && input_mask & (1 << (end - 1 - start)) == 0
                 || matches!(
                     code[end - 1],
-                    I::AssignProp { .. } | I::New { .. } | I::IterStart { .. }
+                    I::AssignProp { .. }
+                        | I::New { .. }
+                        | I::IterStart { .. }
+                        | I::InitCall { .. }
+                        | I::NewArray { .. }
                 ));
         if terminal_effect {
             layout.effect = Some(end - 1);
@@ -1112,6 +1152,7 @@ impl Layout {
 /// A completed prefix, including register writes through the instruction
 /// just before ip. The caller publishes this before any VM operation.
 pub struct Exit {
+    append: Option<append::Append>,
     pub cursor: Option<usize>,
     pub effect: bool,
     pub trace: bool,
@@ -1123,6 +1164,7 @@ pub struct Exit {
 
 impl Exit {
     pub fn commit(mut self, mut store: impl FnMut(usize, Option<Value>)) {
+        debug_assert!(self.append.is_none(), "pending array batch");
         for r in indices(self.writes) {
             let value = self.window.take(r);
             store(r, value);
@@ -1307,6 +1349,7 @@ impl Cache {
             eprintln!("jit exit {name} @{ip} -> {next} work={work}");
         }
         let writes = body.layout.writes;
+        let append = body.layout.append;
         // As in the VM's WORTH_ENTERING check, let Tier 2 run uninterrupted
         // after short slices. Only defer future attempts. This exit still
         // owns all writes up to the exact resume IP, even on a guard miss.
@@ -1314,6 +1357,7 @@ impl Cache {
             self.heat[index].1 = u8::MAX;
         }
         Some(Exit {
+            append,
             ip: next,
             cursor,
             trace,
@@ -1359,17 +1403,20 @@ thread_local! {
 pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Option<Exit> {
     run_guarded(
         request,
+        false,
         |_, op, _| property(op).map(|v| (0, v)),
         |_, _| None,
         |_, _, _| false,
         |_, _| None,
     )
+    .filter(|exit| exit.append.is_none())
 }
 
 /// The extra guards belong to the VM that owns class and scope information.
 /// Slot numbers and method shapes are always checked against the live VM.
 pub fn run_guarded(
     request: Request<'_>,
+    packaged_only: bool,
     property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
     forward: impl Fn(I, &Code, bool) -> bool,
@@ -1383,6 +1430,9 @@ pub fn run_guarded(
     #[cfg(target_os = "linux")]
     if let Some(exit) = aot::run(&request, &property, &method, &forward, &project) {
         return Some(exit);
+    }
+    if packaged_only {
+        return None;
     }
     CACHE
         .try_with(|cache| {

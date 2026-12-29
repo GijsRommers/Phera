@@ -94,6 +94,17 @@ by-value loop gets its own staged owner. Other moves require scalars
 except for a single move immediately returned by value. Commit transfers surviving owners and
 drops the rest. No existing heap owner can be overwritten by this step.
 
+At a counted append loop, the native region guards the array and integer
+tags, computes the next range of counters and charges only taken backedges.
+The bound may be a literal or an unchanged register. When the loop adds,
+subtracts or multiplies by a constant before appending, native code checks
+both endpoints for integer overflow and preserves the final temporary.
+The VM requires a
+unique array and room below the saturated append key for the entire range.
+It uses the ordinary PHP array push for each integer before publishing
+the counter and pre- or post-increment result. A failed check leaves the
+first append live. Budget exhaustion resumes at the next append.
+
 By-value `foreach` checks the array tag before entering the VM's
 snapshot setup. Empty arrays skip the loop. Rust reads packed or
 associative entries from the snapshot in iteration order, skipping holes.
@@ -150,6 +161,15 @@ orders groups by descending calls from `--record-hot`. Ties use image
 order. Record a profile with `phera run --record-hot hot.json index.php`.
 Ordering never drops a cold region. There is no global text budget.
 Use `PHERA_AOT_TRACE=1 PHERA_JIT=0 ./app` to see package exits alone.
+
+Packaged constructors and closures may start a native prefix at IP zero.
+The VM retains the frame, bound receiver, captures and return convention.
+A closure cannot specialize a receiver or a scope-sensitive lookup. A
+reference in the scalar window declines entry. A package can also guard
+local sends at a named call or an empty destination at an array literal.
+The VM resolves the call or builds the array at that instruction. These
+terminal handoffs appear separately in `--explain` and can overlap the
+constructor and closure counts.
 
 The analyzer propagates return types along direct edges until the worklist
 is empty. An unknown cycle cannot bootstrap its own proof. Only a sealed
@@ -273,6 +293,8 @@ On Linux, run `crates/jit/tests/guards.sh /path/to/phera` with the same
 PHP oracle. It compares a plain CLI run with JIT disabled, a warm JIT run
 and a Cranelift package with runtime compilation disabled. It also checks
 the traces for actual native exits in each mode.
+Run `crates/jit/tests/append.sh /path/to/phera` for range appends,
+constructor and closure entry, copy-on-write and saturated array keys.
 Run `crates/jit/tests/methods.sh /path/to/phera` to check method dispatch
 and PHP output for both package modes, the JIT and the interpreter.
 These tests check the argument above empirically. They cannot prove the
