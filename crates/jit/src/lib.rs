@@ -18,6 +18,8 @@ use phera_value::{Shared, Value};
 
 #[cfg(target_os = "linux")]
 pub mod aot;
+mod expression;
+pub use expression::cached_return;
 mod lower;
 mod methods;
 mod projection;
@@ -103,6 +105,7 @@ impl Window {
         };
     }
 
+    #[inline]
     fn stage(&mut self, i: usize, value: Value) -> Option<()> {
         self.set(REGS + i, Some(&value));
         if self.tags[REGS + i] >= STRING {
@@ -113,6 +116,16 @@ impl Window {
             self.retained[i] = Some(value);
         }
         Some(())
+    }
+
+    #[inline]
+    fn take(&mut self, r: usize) -> Option<Value> {
+        if self.tags[r] >= STRING {
+            let owner = (self.bits[r] >> 1) as usize & (INPUTS - 1);
+            Some(self.retained[owner].take().expect("unique input owner"))
+        } else {
+            self.value(r)
+        }
     }
 
     fn value(&self, i: usize) -> Option<Value> {
@@ -173,8 +186,10 @@ struct Layout {
     inputs: Vec<(usize, I)>,
     calls: Vec<(FunctionId, Leaf)>,
     fold: Option<multi::Fold>,
+    expression: Option<expression::Expression>,
     projection: Option<Projection>,
-    literal_key: Option<I>,
+    // Either an invariant dimension key or an optional argument default.
+    literal_input: Option<I>,
     method: Option<(MethodSiteId, Method)>,
     // A single Move immediately returned by value may transfer a counted
     // input. Other moves must guard their source as scalar.
@@ -217,7 +232,8 @@ impl<'a> Plan<'a> {
         if self.layout.effect.is_some() && self.ops.last().is_some_and(methods::init) {
             return packaged || self.ops.len() - self.skipped.count_ones() as usize >= 5;
         }
-        self.layout.projection.is_some()
+        self.layout.expression.is_some()
+            || self.layout.projection.is_some()
             || self.layout.fold.is_some()
             || self.layout.return_only
             || self.ops.iter().enumerate().any(|(i, op)| {
@@ -291,7 +307,7 @@ impl<'a> Plan<'a> {
         resolve: Option<&dyn Fn(FunctionId) -> Option<Leaf>>,
         method: &dyn Fn(MethodSiteId) -> Option<Method>,
     ) -> Result<Self, (usize, &'static str)> {
-        Self::inspect_region(code, start, resolve, method, false)
+        Self::inspect_region(code, start, resolve, method, None)
     }
 
     fn inspect_region(
@@ -299,8 +315,9 @@ impl<'a> Plan<'a> {
         start: usize,
         resolve: Option<&dyn Fn(FunctionId) -> Option<Leaf>>,
         method: &dyn Fn(MethodSiteId) -> Option<Method>,
-        packaged: bool,
+        package: Option<&Function>,
     ) -> Result<Self, (usize, &'static str)> {
+        let packaged = package.is_some();
         if start == 0
             && code.len() <= 12
             && let Some(p) = multi::Fold::plan(code, resolve.is_some())
@@ -314,6 +331,14 @@ impl<'a> Plan<'a> {
                 Some(I::CallMethod { .. } | I::InitStaticCall { .. })
             )
             && let Some(p) = Projection::plan(code)
+        {
+            return Ok(p);
+        }
+        if start == 0
+            && code.len() <= 12
+            && let Some(p) = expression::Expression::plan(code, method)
+            // Unsupported paths can still have a valid default-argument prefix.
+            && package.is_none_or(|f| p.layout.inputs.iter().all(|&(_, op)| !complex_dimension(f, op)))
         {
             return Ok(p);
         }
@@ -775,7 +800,7 @@ impl<'a> Plan<'a> {
                             [load @ (I::LoadConst { dst, .. } | I::LoadInt { dst, .. })]
                                 if dst == index =>
                             {
-                                layout.literal_key = Some(load)
+                                layout.literal_input = Some(load)
                             }
                             _ => return Err((end, "computed array key")),
                         }
@@ -952,6 +977,31 @@ impl Layout {
         self.load_guarded(slots, constants, property, method, &|_| None)
     }
 
+    #[inline]
+    fn literal_or_move(
+        &self,
+        input: I,
+        slots: &[Option<Value>],
+        constants: &[Value],
+    ) -> Option<Value> {
+        Some(match input {
+            I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => {
+                duplicate_for_return(constants.get(constant.index())?)?
+            }
+            I::Move { src, .. } => match slots.get(src.index())? {
+                Some(value) => duplicate_for_return(value)?,
+                None if self.expression.is_some() => {
+                    expression::Expression::missing(self.literal_input?, src, constants)?
+                }
+                None => return None,
+            },
+            I::LoadInt { value, .. } => Value::Int(value.into()),
+            I::LoadBool { value, .. } => Value::Bool(value),
+            I::LoadNull { .. } => Value::Null,
+            _ => return None,
+        })
+    }
+
     fn load_guarded(
         &self,
         slots: &[Option<Value>],
@@ -1009,10 +1059,6 @@ impl Layout {
         for (i, &(_, input)) in self.inputs.iter().enumerate() {
             let value = match input {
                 _ if self.fold.is_some() => property(i, input)?,
-                I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => {
-                    duplicate_for_return(constants.get(constant.index())?)?
-                }
-                I::Move { src, .. } => duplicate_for_return(slots.get(src.index())?.as_ref()?)?,
                 I::InitStaticCall { .. } | I::InitMethodCall { .. } => {
                     let v = property(i, input)?;
                     if !matches!(v, Value::Int(_)) {
@@ -1027,7 +1073,7 @@ impl Layout {
                     let Value::Array(array) = slots.get(base.index())?.as_ref()? else {
                         return None;
                     };
-                    let key = match self.literal_key {
+                    let key = match self.literal_input {
                         Some(I::LoadInt { value, .. }) => phera_value::KeyRef::Int(value.into()),
                         Some(I::LoadConst { constant, .. }) => {
                             phera_value::KeyRef::of(constants.get(constant.index())?)?
@@ -1046,9 +1092,15 @@ impl Layout {
                 | I::Fetch { .. }
                 | I::IssetPath { .. } => property(i, input)?,
                 I::CallMethod { .. } => method_input.take()?,
-                _ => return None,
+                _ => self.literal_or_move(input, slots, constants)?,
             };
             w.stage(i, value)?;
+            if self
+                .expression
+                .is_some_and(|expr| expr.decided(w.tags[REGS + i]))
+            {
+                break;
+            }
         }
         if let Some(call) = self.projection {
             w.bind(project(call)?)?;
@@ -1072,16 +1124,7 @@ pub struct Exit {
 impl Exit {
     pub fn commit(mut self, mut store: impl FnMut(usize, Option<Value>)) {
         for r in indices(self.writes) {
-            let value = if self.window.tags[r] >= STRING {
-                let owner = (self.window.bits[r] >> 1) as usize & (INPUTS - 1);
-                Some(
-                    self.window.retained[owner]
-                        .take()
-                        .expect("unique input owner"),
-                )
-            } else {
-                self.window.value(r)
-            };
+            let value = self.window.take(r);
             store(r, value);
         }
     }
@@ -1379,14 +1422,19 @@ fn complex_dimension(f: &Function, op: I) -> bool {
     let (I::Fetch { path, .. } | I::IssetPath { path, .. }) = op else {
         return false;
     };
+    use phera_bytecode::{PathBase, Step};
     !f.paths.get(path.index()).is_some_and(|p| {
-        matches!(
-            (p.base, p.steps.as_slice()),
-            (
-                phera_bytecode::PathBase::Register(_),
-                [phera_bytecode::Step::Index(_)]
-            )
-        )
+        let keys = match (p.base, p.steps.as_slice()) {
+            (PathBase::NamedStaticProperty { .. }, []) => return true,
+            (PathBase::This { .. }, [Step::Property(_), keys @ ..]) => keys,
+            (PathBase::Register(_), [Step::Index(_)]) => return true,
+            (PathBase::Register(_), keys) => keys,
+            _ => return false,
+        };
+        (1..=3).contains(&keys.len())
+            && keys
+                .iter()
+                .all(|k| matches!(k, Step::Index(r) if r.index() < f.parameters.len()))
     })
 }
 
@@ -1441,6 +1489,45 @@ fn runtime_candidate(f: &Function) -> bool {
     // loads alone also cost less than preparing a native window.
     if !plan.worth_compiling(false) || (plan.layout.writes == 0 && plan.layout.effect.is_none()) {
         return false;
+    }
+    // A standalone property fetch or an early branch over a VM call is
+    // cheaper in Tier 1. Packaged entries still support these operations.
+    if plan.layout.expression.is_none()
+        && let I::Fetch { path, .. } = code[0]
+        && f.paths
+            .get(path.index())
+            .is_some_and(|p| !matches!(p.base, phera_bytecode::PathBase::Register(_)))
+    {
+        return false;
+    }
+    if let Some(expr) = plan.layout.expression {
+        // Tier 1 already combines the null test with an element fetch
+        // and appends short strings in place. Pay for a runtime transition
+        // only for a longer chain. Register dimensions retain their
+        // existing entry policy and packaged bodies need no compilation.
+        if plan
+            .layout
+            .inputs
+            .iter()
+            .any(|&(_, op)| complex_dimension(f, op))
+        {
+            return false;
+        }
+        let n = plan.layout.inputs.len();
+        return match expr.kind {
+            expression::Kind::Concat => n >= 4,
+            _ => {
+                n >= 3
+                    || plan.layout.inputs.iter().any(|&(_, op)| {
+                        let I::Fetch { path, .. } = op else {
+                            return false;
+                        };
+                        let p = &f.paths[path.index()];
+                        matches!(p.base, phera_bytecode::PathBase::Register(_))
+                            || p.steps.len() >= 4
+                    })
+            }
+        };
     }
     // Avoid repeatedly probing an input the host can never supply or
     // retrying code generation for an unsupported scalar operation.

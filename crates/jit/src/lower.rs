@@ -41,6 +41,68 @@ fn slot(i: usize) -> Pair<i32> {
 }
 
 impl Lower<'_> {
+    fn expression(&mut self, expr: super::expression::Expression, inputs: &[Scalar], getter: bool) {
+        use super::expression::Kind;
+        let first = inputs[0];
+        let dst = expr.dst;
+        match expr.kind {
+            Kind::Isset { any } => {
+                let mut present = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, first.tag, NULL as i64);
+                for input in &inputs[1..] {
+                    let other = self
+                        .b
+                        .ins()
+                        .icmp_imm_s(IntCC::NotEqual, input.tag, NULL as i64);
+                    present = if any {
+                        self.b.ins().bor(present, other)
+                    } else {
+                        self.b.ins().band(present, other)
+                    };
+                }
+                let bits = self.b.ins().uextend(I64, present);
+                self.set(dst, BOOL, bits);
+            }
+            Kind::Coalesce => {
+                let found = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, first.tag, NULL as i64);
+                let tag = self.b.ins().select(found, first.tag, inputs[1].tag);
+                let bits = self.b.ins().select(found, first.bits, inputs[1].bits);
+                self.put(dst, Pair { tag, bits }, UNDEF);
+            }
+            Kind::Concat => {
+                let mut n = self.int(0);
+                for input in inputs {
+                    let string = self
+                        .b
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, input.tag, STRING as i64);
+                    self.guard(string);
+                    let bytes = self
+                        .b
+                        .ins()
+                        .ushr_imm_s(input.bits, i64::from(super::LENGTH_SHIFT));
+                    n = self.b.ins().iadd(n, bytes);
+                }
+                if getter {
+                    let remaining = self.b.use_var(self.budget);
+                    let fits = self
+                        .b
+                        .ins()
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
+                    self.guard(fits);
+                    let remaining = self.b.ins().iadd_imm_s(remaining, -1);
+                    self.b.def_var(self.budget, remaining);
+                }
+                self.set(dst, INT, n);
+            }
+        }
+    }
+
     fn int(&mut self, n: i64) -> Value {
         self.b.ins().iconst(I64, n)
     }
@@ -478,6 +540,13 @@ pub(super) fn emit(
         *rejected = l.ip;
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
+        if offset == 0
+            && let Some(expr) = plan.layout.expression
+        {
+            l.expression(expr, &inputs, plan.layout.method.is_some());
+            l.b.ins().jump(next, &[]);
+            continue;
+        }
         if offset == 0
             && let Some(projection) = plan.layout.projection
         {
