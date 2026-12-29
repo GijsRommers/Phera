@@ -219,25 +219,20 @@ impl NativeIterator for Cursor {
         }
         let result =
             crate::native_state::update_present(&self.object, |state: &mut state::State| {
-                let position = state.position;
-                let entry = match &state.storage {
-                    state::Storage::Array(array) => self.entry(array, position, with_key),
+                match &state.storage {
+                    state::Storage::Array(array) => {
+                        self.entry(array, &mut state.position, with_key)
+                    }
                     state::Storage::Alias(alias) => {
                         crate::native_state::read_present(alias, |owner: &state::State| {
                             let state::Storage::Array(array) = &owner.storage else {
                                 return None;
                             };
-                            self.entry(array, position, with_key)
+                            self.entry(array, &mut state.position, with_key)
                         })
                     }
                     _ => None,
-                };
-                entry.map(|(position, row)| {
-                    if self.started {
-                        state.position = Position::Slot(position);
-                    }
-                    row
-                })
+                }
             })?;
         self.started = true;
         Some(result)
@@ -245,25 +240,43 @@ impl NativeIterator for Cursor {
 }
 
 impl Cursor {
-    #[inline]
+    #[inline(always)]
     fn entry(
         &self,
         array: &PhpArray,
-        position: Position,
+        position: &mut Position,
         with_key: bool,
-    ) -> Option<(usize, (Value, Option<Value>))> {
-        let start = match position {
+    ) -> Option<(Value, Option<Value>)> {
+        let start = match *position {
             Position::Initial => 0,
             Position::Slot(slot) => slot,
         };
-        // The loop body can change the backing array between steps. Check
-        // this borrow for holes before advancing by a physical slot.
-        if let Some((base, slots)) = array.dense_slots() {
+        // Recheck the backing array each step. The loop body can create holes.
+        let (slot, value, key) = if let Some((base, slots)) = array.dense_slots() {
             let slot = start.checked_add(usize::from(self.started))?;
             let value = slots.get(slot)?.as_ref()?;
-            let key = with_key.then_some(Value::Int(base + slot as i64));
-            return Some((slot, (crate::native_state::copy_value(value), key)));
+            (
+                slot,
+                value,
+                with_key.then_some(Value::Int(base + slot as i64)),
+            )
+        } else {
+            self.live_entry(array, start, with_key)?
+        };
+        // Only commit a successful advance. The first read keeps the
+        // rewound position, and fallback needs the old position at EOF.
+        if self.started {
+            *position = Position::Slot(slot);
         }
+        Some((crate::native_state::copy_value(value), key))
+    }
+
+    fn live_entry<'a>(
+        &self,
+        array: &'a PhpArray,
+        start: usize,
+        with_key: bool,
+    ) -> Option<(usize, &'a Value, Option<Value>)> {
         // If the current slot was removed, advance from the next live
         // element, just as advance() does. Read that successor in one pass.
         let start = if self.started {
@@ -271,14 +284,13 @@ impl Cursor {
         } else {
             start
         };
-        let (slot, value, key) = if with_key {
+        if with_key {
             let (slot, key, value) = array.live_entry(start)?;
-            (slot, value, Some(key.into()))
+            Some((slot, value, Some(key.into())))
         } else {
             let (slot, value) = array.live_value(start)?;
-            (slot, value, None)
-        };
-        Some((slot, (crate::native_state::copy_value(value), key)))
+            Some((slot, value, None))
+        }
     }
 }
 
