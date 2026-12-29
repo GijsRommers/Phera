@@ -1,7 +1,11 @@
 //! Observe one real request. A rejected operation still runs exactly once,
 //! in that same request. Only the copy stops before the operation.
-use super::Snapshot;
+use super::{
+    Snapshot,
+    dependencies::{Dependencies, Pending},
+};
 use crate::class_function::ClassFunction;
+use crate::function_introspection::RuntimeFunction;
 use crate::{
     Vm,
     calls::{
@@ -13,7 +17,7 @@ use crate::{
     intrinsics::Intrinsic,
     spl_autoload::SplAutoload,
 };
-use phera_bytecode::{Instruction as I, PathBase};
+use phera_bytecode::{BinaryOp, CallResult, Instruction as I, PathBase, Reg};
 use phera_extension_api::{NativeError, RequestState};
 use std::path::PathBuf;
 
@@ -22,6 +26,8 @@ pub(super) struct Probe {
     paths: Vec<PathBuf>,
     steps: usize,
     captured: Option<Snapshot>,
+    dependencies: Dependencies,
+    pending: Option<Pending>,
 }
 
 const INPUTS: [&str; 6] = ["_SERVER", "_GET", "_POST", "_COOKIE", "_REQUEST", "_FILES"];
@@ -34,6 +40,8 @@ impl Vm {
             paths: vec![entry],
             steps: 0,
             captured: None,
+            dependencies: Default::default(),
+            pending: None,
         }));
     }
 
@@ -48,10 +56,12 @@ impl Vm {
         self.snapshot.prefix = None;
     }
 
-    /// The absolute include spellings still need validation by the runtime.
+    /// The selected include paths still need revision checks by the runtime.
     pub fn take_prefix(&mut self) -> Option<(Snapshot, Vec<PathBuf>)> {
         let p = self.snapshot.prefix.take()?;
-        Some((p.captured?, p.paths))
+        let mut copy = p.captured?;
+        copy.dependencies = p.dependencies;
+        Some((copy, p.paths))
     }
 
     #[cold]
@@ -72,6 +82,10 @@ impl Vm {
                 .get(frame.ip())
                 .ok_or_else(|| internal_error!("invalid IP"))?;
             let clean = self.diagnostic_reporter.raised == 0
+                && probe
+                    .pending
+                    .take()
+                    .is_none_or(|pending| pending.finish(self, &mut probe.dependencies))
                 && !self.call_stack.memory.is_exceeded()
                 && self.output.is_empty()
                 && !self.pending_callbacks
@@ -85,6 +99,7 @@ impl Vm {
                     .flatten()
                     .all(|loader| php_target(&loader.callee.target));
             if !clean
+                || probe.dependencies.full()
                 || probe.steps >= 100_000
                 || probe.paths.len() > 256
                 || !self.prefix_instruction(instruction, &mut probe)
@@ -145,8 +160,10 @@ impl Vm {
     /// Resume has no synthetic return value and uses the unadvanced IP.
     fn capture_prefix(&mut self, probe: &mut Probe) -> Option<Snapshot> {
         // For a few short includes, validating paths and copying the
-        // live frames can cost more than simply running the script.
-        if (self.code.units_len() < 8 && probe.steps < 128)
+        // live frames can cost more than simply running the script. Charge
+        // the same minimum for each native lookup the fork must repeat.
+        if (self.code.units_len() < 8
+            && probe.steps < 128 * probe.dependencies.realpath_calls().max(1))
             || !self.closure_captures.is_empty()
             || !self.native_callback_sites.is_empty()
             || self.pending_dimension.is_some()
@@ -178,7 +195,7 @@ impl Vm {
 
     /// Check the resolved target, including calls through variables. User
     /// code stays under observation, even when called by an autoloader.
-    fn prefix_call(&self) -> bool {
+    fn prefix_call(&self, probe: &mut Probe, dst: Reg, result: CallResult) -> bool {
         let Some(call) = self.call_stack.last_call() else {
             return false;
         };
@@ -196,8 +213,11 @@ impl Vm {
                             i,
                             Intrinsic::Class(
                                 ClassFunction::ClassExists
+                                    | ClassFunction::ClassAlias
                                     | ClassFunction::InterfaceExists
                                     | ClassFunction::MethodExists
+                            ) | Intrinsic::Runtime(
+                                RuntimeFunction::ExtensionLoaded | RuntimeFunction::PhpVersion
                             ) | Intrinsic::IsCallable
                                 | Intrinsic::ErrorReporting
                                 | Intrinsic::Defined
@@ -219,11 +239,26 @@ impl Vm {
                 }
             }
         };
-        self.native_entry(id).is_ok_and(|entry| native(entry.name))
+        let Ok(entry) = self.native_entry(id) else {
+            return false;
+        };
+        if native(entry.name) {
+            return true;
+        }
+        // Calls with an assignment in the argument can use the prepared
+        // call stack. Only trust a resolved target and a plain string slot.
+        if call.sent != 1 || self.call_stack.top_named().is_some() || result != CallResult::Used {
+            return false;
+        }
+        let Some(value) = self.registers.value_at(call.base()) else {
+            return false;
+        };
+        probe.pending = Pending::start(self, entry.name, value, dst);
+        probe.pending.is_some()
     }
 
-    /// Closed list. New instructions, name-based symbol tables, relative
-    /// search paths and unknown extension calls terminate observation.
+    /// New instructions, dynamic symbol tables and unknown extension calls
+    /// terminate observation.
     fn prefix_instruction(&self, op: I, probe: &mut Probe) -> bool {
         let frame = self.current().unwrap();
         let unit = frame.unit();
@@ -245,10 +280,21 @@ impl Vm {
                 else {
                     return false;
                 };
-                if !path.starts_with('/') || path.contains('\0') {
+                if path.contains('\0') {
                     return false;
                 }
-                probe.paths.push(path.into());
+                let path = if path.starts_with('/') {
+                    path.into()
+                } else if let Some(selected) =
+                    probe
+                        .dependencies
+                        .relative_source(self, path, probe.paths.len())
+                {
+                    selected
+                } else {
+                    return false;
+                };
+                probe.paths.push(path);
                 true
             }
             I::Fetch { path, .. }
@@ -273,14 +319,44 @@ impl Vm {
                 function,
                 args,
                 count,
-                ..
+                dst,
+                result,
             } => {
                 let name = &unit.symbols[function.index()].name;
-                // The runtime has a fixed environment per worker. No writes
-                // (putenv) or enumeration are allowed during observation.
-                native(name) || (name == "getenv" && count == 1 && self.get(args).is_string())
+                if native(name) {
+                    return true;
+                }
+                if count != 1 {
+                    return false;
+                }
+                // INI defaults and environment belong to this worker. Writes
+                // stop the probe. error_reporting is copied with the VM.
+                if matches!(name.as_str(), "ini_get" | "getenv") {
+                    return self.get(args).is_string();
+                }
+                if result != CallResult::Used {
+                    return false;
+                }
+                probe.pending = Pending::start(self, name, &self.get(args), dst);
+                probe.pending.is_some()
             }
-            I::Call { .. } => self.prefix_call(),
+            I::BindGlobal { name, .. } => !reserved(&unit.names[name.index()]),
+            I::Cast {
+                to: phera_bytecode::CastKind::Bool,
+                src,
+                ..
+            } => !self.get(src).is_object(),
+            I::Call { dst, result } => self.prefix_call(probe, dst, result),
+            I::AssignOp {
+                op: BinaryOp::Concat,
+                local,
+                src,
+            }
+            | I::AssignOpTake {
+                op: BinaryOp::Concat,
+                local,
+                src,
+            } => self.get(local).is_string() && self.get(src).is_string(),
             I::NewDynamic { class } => self
                 .get(class)
                 .as_str_bytes()
@@ -409,6 +485,16 @@ fn native(name: &str) -> bool {
             | "array_keys"
             | "array_merge"
             | "dirname"
+            | "basename"
+            | "strtr"
+            | "strpos"
+            | "strrpos"
+            | "substr"
+            | "str_contains"
+            | "str_starts_with"
+            | "str_ends_with"
+            | "trim"
+            | "ltrim"
             | "strlen"
             | "strtolower"
             | "version_compare"

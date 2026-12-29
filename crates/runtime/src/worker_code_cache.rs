@@ -42,17 +42,28 @@ struct ResolvedFile {
 }
 
 impl WorkerCodeCache {
-    /// Require the same absolute spelling to still name the unit observed
+    /// Require the same lookup key to still name the unit observed
     /// by the probe, including paths resolved via the worker cache.
     pub(crate) fn prefix_stamp(
         &self,
         path: &Path,
         canonical: &Path,
         id: u32,
+        relative: Option<&RelativeInclude>,
     ) -> Option<crate::cache::FileStamp> {
-        let entries = self.absolute.borrow();
-        let entry = entries.get(path.as_os_str())?;
-        if entry.unit.metadata.as_ref()?.id != id {
+        let loaded_id = match relative {
+            Some(key) => self.relative.borrow().get(key)?.unit.metadata.as_ref()?.id,
+            None => {
+                self.absolute
+                    .borrow()
+                    .get(path.as_os_str())?
+                    .unit
+                    .metadata
+                    .as_ref()?
+                    .id
+            }
+        };
+        if loaded_id != id {
             return None;
         }
         self.shared.revision_stamp(canonical, id)

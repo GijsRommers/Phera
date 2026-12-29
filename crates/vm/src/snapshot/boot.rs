@@ -119,6 +119,7 @@ impl CodeRecycle {
 
 /// The state of a booted application, kept by one worker thread.
 pub struct Snapshot {
+    pub(super) dependencies: super::dependencies::Dependencies,
     /// Never run again: it is only copied.
     pub(crate) frozen: Box<Vm>,
     /// Warm `CodeTable` and `ClassTable::local` tables returned by clean
@@ -138,6 +139,7 @@ impl Snapshot {
         }
         Self {
             frozen,
+            dependencies: Default::default(),
             recycled: Rc::new(RefCell::new(Vec::new())),
             layout,
         }

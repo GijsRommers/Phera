@@ -2,12 +2,13 @@
 //! There is no stale serving or class warmup for these checkpoints.
 use crate::{cache::FileStamp, worker_code_cache::WorkerCodeCache};
 use phera_bytecode::CompiledUnit;
-use phera_vm::Snapshot;
+use phera_vm::{Snapshot, Vm};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 #[derive(Default)]
@@ -34,7 +35,11 @@ impl WorkerPrefix {
         ready.valid().then(|| ready.snapshot.clone())
     }
 
-    pub(crate) fn prepare(&self, script: &Path, code: &WorkerCodeCache) -> Option<Rc<Snapshot>> {
+    pub(crate) fn prepare(
+        &self,
+        script: &Path,
+        code: &WorkerCodeCache,
+    ) -> Option<(Arc<CompiledUnit>, Box<Vm>)> {
         let mut slot = self.0.borrow_mut();
         if slot.as_ref().is_none_or(|e| e.script != script) {
             *slot = Some(Entry {
@@ -45,8 +50,11 @@ impl WorkerPrefix {
         }
         let entry = slot.as_mut()?;
         let ready = entry.ready.as_ref()?;
-        if ready.valid() {
-            return Some(ready.snapshot.clone());
+        if ready.valid()
+            && let Some(unit) = ready.snapshot.prefix_entry()
+            && let Some(vm) = ready.snapshot.fork_prefix()
+        {
+            return Some((unit, vm));
         }
         entry.ready = None;
         entry.tried = None;
@@ -96,7 +104,7 @@ impl Ready {
         let mut files = Vec::with_capacity(paths.len());
         let mut directories = HashSet::new();
         let mut seen = HashSet::new();
-        for path in paths {
+        for (index, path) in paths.into_iter().enumerate() {
             if !path.is_absolute() {
                 return None;
             }
@@ -108,7 +116,8 @@ impl Ready {
             let canonical = path.canonicalize().ok()?;
             let id = *revisions.get(canonical.to_str()?)?;
             seen.insert(id);
-            let stamp = cache.prefix_stamp(&path, &canonical, id)?;
+            let stamp =
+                cache.prefix_stamp(&path, &canonical, id, snapshot.prefix_relative(index))?;
             files.push((path, stamp));
         }
         // An implicit load without a proven absolute spelling cannot be
@@ -129,6 +138,7 @@ impl Ready {
         // Check the spelling too. Retargeting a directory symlink can change
         // __FILE__ even when the new target is a hard link to the same inode.
         std::env::current_dir().ok().as_ref() == Some(&self.cwd)
+            && self.snapshot.prefix_dependencies_valid()
             && self
                 .directories
                 .iter()
