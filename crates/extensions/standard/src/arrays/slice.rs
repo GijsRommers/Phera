@@ -1,7 +1,8 @@
 //! `array_slice([1, 2, 3, 4], 1, 2)` is `[2, 3]`; `array_reverse` too.
 
 use phera_extension_api::{
-    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
+    ArrayKey, FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
+    args,
 };
 
 use super::{IntegerKeys, append_copy};
@@ -68,16 +69,36 @@ pub fn slice(
             return Ok(result);
         }
     }
-    let keys = IntegerKeys::preserve_if(preserve);
-    let mut result = array.with_capacity_like(range.len());
-    if !range.is_empty()
-        && let Some(position) = array.position_at(range.start)
-    {
-        for (key, value) in array.iter_from(position).take(range.len()) {
-            append_copy(array, &mut result, key, value, keys)?;
-        }
+    if range.is_empty() {
+        return Ok(PhpArray::new());
     }
-    Ok(result)
+    let Some(position) = array.position_at(range.start) else {
+        return Ok(PhpArray::new());
+    };
+    let entries = array.iter_from(position).take(range.len());
+    // An integer-led slice with renumbered keys can start packed, even
+    // when the source has holes or uses a map for sparse integer keys.
+    if !preserve && array.key_bytes_at(position).is_none() {
+        let mut result = array.with_capacity_like(range.len());
+        for (key, value) in entries {
+            append_copy(array, &mut result, key, value, IntegerKeys::Renumber)?;
+        }
+        return Ok(result);
+    }
+
+    // Slicing cannot repeat a key. Renumbering assigns consecutive keys
+    // only to integers, so the string keys stay distinct as well. Write
+    // the entries in order and build the lookup index just once.
+    Ok(PhpArray::build_distinct(range.len(), |result| {
+        let mut next = 0;
+        for (mut key, value) in entries {
+            if !preserve && matches!(key, ArrayKey::Int(_)) {
+                key = ArrayKey::Int(next);
+                next += 1;
+            }
+            result.push(key, array.copy_element(value));
+        }
+    }))
 }
 
 /// `array_reverse(array $array, bool $preserve_keys = false): array`
@@ -132,7 +153,6 @@ pub fn reverse(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use phera_extension_api::ArrayKey;
 
     #[test]
     fn packed_keys_and_holes() {
