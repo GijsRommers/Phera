@@ -360,7 +360,10 @@ impl PreviousKeys {
 ///
 /// The first loop does not contain the handler, but its iterator is the one
 /// that the second loop still walks with.
-fn left_iterators(instructions: &[Instruction], target: usize) -> Vec<phera_bytecode::IterId> {
+pub(crate) fn left_iterators(
+    instructions: &[Instruction],
+    target: usize,
+) -> Vec<phera_bytecode::IterId> {
     let loops = || {
         instructions
             .iter()
