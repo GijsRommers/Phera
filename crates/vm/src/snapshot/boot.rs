@@ -38,7 +38,7 @@ type GraphSlot = Rc<Cell<Option<phera_value::PreparedGraph>>>;
 
 /// The table pool can be refilled before the request drops its globals.
 /// Keep a second handle until the VM drops its extension state and roots.
-/// An overlapping checkout cannot unwrap the slot and takes a fresh fork.
+/// An overlapping checkout cannot reuse the slot and takes a fresh fork.
 pub(super) struct GraphGuard(pub(super) GraphSlot);
 
 impl Drop for GraphGuard {
@@ -277,10 +277,19 @@ impl Snapshot {
     /// The state a request starts from: a copy that shares nothing a
     /// script can change with the snapshot or with other requests.
     pub fn fork(&self) -> Result<Box<Vm>, String> {
-        let recycled = self.recycled.borrow_mut().pop();
+        let mut recycled = self.recycled.borrow_mut().pop();
+        // The guard is dropped after all request roots. Until then the slot
+        // is shared and the graph inside it has not been sealed for reuse.
+        let graph = self.layout.recycle.as_ref().map(|_| {
+            recycled
+                .as_mut()
+                .and_then(|tables| tables.graph.take())
+                .filter(|slot| Rc::strong_count(slot) == 1)
+                .unwrap_or_default()
+        });
         let recycle = CodeRecycle {
             plan: self.layout.recycle.clone(),
-            graph: self.layout.recycle.as_ref().map(|_| Rc::default()),
+            graph,
             arrays: Vec::new(),
             pool: Rc::downgrade(&self.recycled),
             units_len: self.frozen.code.units_len(),
@@ -537,6 +546,24 @@ mod tests {
         let held = graph.is_some();
         slot.set(graph);
         held
+    }
+
+    #[tokio::test]
+    async fn graph_slot_reuse_waits_for_the_previous_request_to_drop() {
+        let snapshot = snapshot_of("<?php class A {} $a = new A; Phera\\snapshot();", |_| {}).await;
+        let mut first = snapshot.fork().unwrap();
+        first.recycle();
+        let busy = Rc::downgrade(snapshot.recycled.borrow()[0].graph.as_ref().unwrap());
+        let mut second = snapshot.fork().unwrap();
+        assert!(busy.upgrade().is_some());
+        drop(first);
+        assert!(busy.upgrade().is_none());
+        second.recycle();
+        drop(second);
+        let sealed = Rc::downgrade(snapshot.recycled.borrow()[0].graph.as_ref().unwrap());
+        let third = snapshot.fork().unwrap();
+        assert!(sealed.upgrade().is_some());
+        drop(third);
     }
 
     #[tokio::test]

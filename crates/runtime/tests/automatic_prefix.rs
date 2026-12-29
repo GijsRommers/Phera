@@ -570,3 +570,113 @@ async fn small_prefixes_must_pay_for_repeated_realpath_lookups() {
         }
     }
 }
+
+#[tokio::test]
+async fn checkpoint_includes_plain_counters_and_string_replacements() {
+    let (dir, worker) = site(
+        r#"
+        class Counter {
+            protected int $n = 2;
+            function take() { return $this->n++; }
+            function back() { return --$this->n; }
+        }
+        $counter = new Counter();
+        $a = $counter->take();
+        $b = $counter->back();
+        $text = str_replace('a', 'c', 'aAb');
+        $text = str_ireplace('a', 'd', $text);
+        require __DIR__.'/proof.php';
+        echo $_GET['q'], ':', $a, $b, $text, ':', $counter->take(), $counter->take();
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("proof.php"), "<?php class Proof {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("{n}:22cdb:23"));
+        assert_eq!(checkpoint(&worker, root).included_files().len(), 9);
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_copies_empty_lists_before_their_first_mutation() {
+    let (dir, worker) = site(
+        r#"
+        $queue = new SplQueue();
+        $stack = new SplStack();
+        $list = new SplDoublyLinkedList();
+        require __DIR__.'/proof.php';
+        $n = $_GET['q'];
+        $queue->enqueue($n);
+        $stack->push($n);
+        $list->push($n);
+        echo count($queue), count($stack), count($list), ':', $queue->bottom(), $stack->top(), $list->top();
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("proof.php"), "<?php class Proof {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("111:{n}{n}{n}"));
+        assert_eq!(checkpoint(&worker, root).included_files().len(), 9);
+    }
+}
+
+#[tokio::test]
+async fn implicit_callbacks_and_by_reference_replacements_remain_per_request() {
+    for code in [
+        r#"class Counter {
+            function __get($key) { return (int) $_GET['q']; }
+            function __set($key, $value) { echo $value; }
+            function bump() { $this->n++; }
+        }
+        (new Counter())->bump();"#,
+        r#"class Subject {
+            function __toString() { return $_GET['q'].'x'; }
+        }
+        echo str_replace('x', '', new Subject()) + 1;"#,
+        r#"$text = str_replace('a', 'b', 'a', $count); echo $count + $_GET['q'];"#,
+    ] {
+        let (dir, worker) = site(code);
+        for n in 1..=4 {
+            assert_eq!(answer(&worker, dir.path(), n).await, (n + 1).to_string());
+        }
+    }
+}
+
+#[tokio::test]
+async fn dynamic_construction_rechecks_the_class_after_autoload() {
+    let (dir, worker) = site(
+        r#"
+        spl_autoload_register(function($name) { require __DIR__.'/type.php'; });
+        $name = 'Loaded';
+        $instance = new $name;
+        $defaults = get_class_vars($name);
+        require __DIR__.'/proof.php';
+        echo $_GET['q'], ':', ++$defaults['n'], ':', ++$instance->n, ':', ++Loaded::$s;
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join("type.php"),
+        "<?php class Loaded { public int $n = 4; public static $s = 6; }",
+    )
+    .unwrap();
+    std::fs::write(root.join("proof.php"), "<?php class Proof {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("{n}:5:5:7"));
+        assert_eq!(checkpoint(&worker, root).included_files().len(), 10);
+    }
+
+    let (dir, worker) = site(
+        r#"
+        spl_autoload_register(function($name) { $GLOBALS['found'] = $_GET['q']; require __DIR__.'/type.php'; });
+        $name = 'Loaded';
+        $instance = new $name;
+        echo $GLOBALS['found'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("type.php"), "<?php class Loaded {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, n.to_string());
+    }
+}

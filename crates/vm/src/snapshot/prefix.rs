@@ -19,6 +19,7 @@ use crate::{
 };
 use phera_bytecode::{BinaryOp, CallResult, Instruction as I, PathBase, Reg};
 use phera_extension_api::{NativeError, RequestState};
+use phera_value::Value;
 use std::path::PathBuf;
 
 pub(super) struct Probe {
@@ -208,6 +209,26 @@ impl Vm {
                 };
                 match &callee.target {
                     CallTarget::Native(id) => *id,
+                    CallTarget::Intrinsic(Intrinsic::Class(ClassFunction::GetClassVars)) => {
+                        // Only inspect linked, literal defaults. Evaluating a
+                        // deferred initializer can trigger more class loading.
+                        if call.sent != 1 || self.call_stack.top_named().is_some() {
+                            return false;
+                        }
+                        return self
+                            .registers
+                            .value_at(call.base())
+                            .and_then(Value::as_str_bytes)
+                            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                            .and_then(|name| self.classes.get_ref(name))
+                            .is_some_and(|class| {
+                                class
+                                    .defaults
+                                    .iter()
+                                    .chain(&class.static_properties)
+                                    .all(|p| p.initializer.is_none())
+                            });
+                    }
                     CallTarget::Intrinsic(i) => {
                         return matches!(
                             i,
@@ -315,6 +336,43 @@ impl Vm {
                 | PathBase::NamedStaticProperty { .. }
                 | PathBase::StaticProperty { .. } => true,
             },
+            I::IncDecProp {
+                path,
+                is_this: true,
+                ..
+            } => {
+                // An ordinary integer slot has no read/write callbacks. Keep
+                // overloads, property hooks, references and lazy objects out.
+                let path = &function.paths[path.index()];
+                let (PathBase::This { .. }, [phera_bytecode::Step::Property(name)], Some(object)) =
+                    (path.base, path.steps.as_slice(), frame.this())
+                else {
+                    return false;
+                };
+                let Some(class) = object
+                    .class
+                    .as_any()
+                    .downcast_ref::<crate::classes::Class>()
+                else {
+                    return false;
+                };
+                if !eligible_class(class)
+                    || object.lazy().is_some()
+                    || object.class.has_property_magic()
+                {
+                    return false;
+                }
+                let (Some(Value::Int(n)), Some(key)) =
+                    self.property_slot(object, &unit.names[name.index()])
+                else {
+                    return false;
+                };
+                // Decline redeclarations and integer overflow into float.
+                let mut declarations = class.defaults_keyed(&key);
+                !matches!(n, i64::MIN | i64::MAX)
+                    && matches!((declarations.next(), declarations.next()), (Some((_, p)), None)
+                        if p.hooks.is_none() && !p.is_readonly && p.set_visibility.is_none())
+            }
             I::CallNativeDirect {
                 function,
                 args,
@@ -325,6 +383,19 @@ impl Vm {
                 let name = &unit.symbols[function.index()].name;
                 if native(name) {
                     return true;
+                }
+                // No by-reference count, array traversal or __toString().
+                if count == 3 && matches!(name.as_str(), "str_replace" | "str_ireplace") {
+                    return self.registers.with_arguments(
+                        frame.base() + args.index(),
+                        3,
+                        |slots| {
+                            slots.len() == 3
+                                && slots.iter().all(|slot| {
+                                    matches!(slot, Some(Value::String(_) | Value::InternedStr(_)))
+                                })
+                        },
+                    );
                 }
                 if count != 1 {
                     return false;
@@ -357,17 +428,17 @@ impl Vm {
                 local,
                 src,
             } => self.get(local).is_string() && self.get(src).is_string(),
+            // Both forms retry a class miss after the observed autoload
+            // callback. Check the linked class again on that retry.
             I::NewDynamic { class } => self
                 .get(class)
                 .as_str_bytes()
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .is_some_and(|name| {
                     self.classes
-                        .get(name)
-                        .is_some_and(|class| eligible_class(&class))
+                        .get_ref(name)
+                        .is_none_or(|class| eligible_class(class))
                 }),
-            // A class miss will retry this instruction after the observed
-            // autoload callback. Resolve relative names in the caller's scope.
             I::New { class } => self
                 .symbol_class(class)
                 .is_ok_and(|class| class.as_deref().is_none_or(eligible_class)),
@@ -458,6 +529,15 @@ impl Vm {
 }
 
 fn eligible_class(class: &crate::classes::Class) -> bool {
+    // SPL's linked lists allocate empty storage lazily. Construction runs
+    // no native code, and subsequent method calls still go through prefix_call.
+    if class.origin == crate::classes::class::ClassOrigin::Native {
+        return class.constructor.is_none()
+            && matches!(
+                class.name.as_str(),
+                "SplDoublyLinkedList" | "SplStack" | "SplQueue"
+            );
+    }
     class.origin == crate::classes::class::ClassOrigin::User
         && !class.has_native_layout
         && !class.is_throwable
