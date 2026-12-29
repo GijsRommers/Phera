@@ -324,16 +324,16 @@ impl Lower<'_> {
             .ins()
             .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
         self.guard(fits);
-        // An integer input describes an arithmetic body. A counted
+        // An integer input describes an arithmetic body. Every other
         // input is the verified, staged argument of an identity leaf.
         let encoded = input.bits;
         let projected = self.b.create_block();
         let arithmetic = self.b.create_block();
         let finish = self.b.create_block();
-        let counted =
-            self.b
-                .ins()
-                .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, input.tag, STRING as i64);
+        let counted = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, input.tag, INT as i64);
         self.b.ins().brif(counted, projected, &[], arithmetic, &[]);
         self.b.switch_to_block(projected);
         self.put(fold.dst, input, STRING);
@@ -479,6 +479,28 @@ pub(super) fn emit(
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
         if offset == 0
+            && let Some(projection) = plan.layout.projection
+        {
+            let remaining = l.b.use_var(l.budget);
+            let fits =
+                l.b.ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, projection.cost());
+            l.guard(fits);
+            let source = l.load(ptr, REGS);
+            let op = l.load(ptr, REGS + 1);
+            let call =
+                l.b.ins()
+                    .call(method_leaf?, &[source.bits, source.tag, op.tag, op.bits]);
+            let [bits, tag] = *l.b.inst_results(call).first_chunk::<2>()?;
+            let ok = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
+            l.guard(ok);
+            l.put(projection.dst, Pair { tag, bits }, window.tags[REGS]);
+            let remaining = l.b.ins().iadd_imm_s(remaining, -projection.cost());
+            l.b.def_var(l.budget, remaining);
+            l.b.ins().jump(next, &[]);
+            continue;
+        }
+        if offset == 0
             && let Some(fold) = plan.layout.fold
         {
             l.fold(fold, inputs[0]);
@@ -613,7 +635,10 @@ pub(super) fn emit(
             I::LoadInt { dst, value } => l.literal(dst, INT, value.into()),
             I::LoadNull { dst } => l.literal(dst, NULL, 0),
             I::LoadBool { dst, value } => l.literal(dst, BOOL, value.into()),
-            I::LoadConst { dst, .. }
+            I::FetchNamedClassConstant { dst, .. }
+            | I::FetchClassConstant { dst, .. }
+            | I::InstanceOf { dst, .. }
+            | I::LoadConst { dst, .. }
             | I::AssignConst { local: dst, .. }
             | I::FetchThis { dst }
             | I::FetchProp { dst, .. } => {
@@ -748,6 +773,15 @@ pub(super) fn emit(
                 branch = Some((None, target));
             }
             I::Jump { target } => branch = Some((None, target)),
+            I::InstanceOfBranch { target, .. } | I::InstanceOfBranchIf { target, .. } => {
+                let answer = inputs[input];
+                input += 1;
+                let when = matches!(op, I::InstanceOfBranchIf { .. });
+                let take =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::Equal, answer.bits, i64::from(when));
+                branch = Some((Some(take), target));
+            }
             I::JumpIf { condition, target } | I::JumpIfNot { condition, target } => {
                 let truth = l.truth(condition, true);
                 let when = matches!(op, I::JumpIf { .. });

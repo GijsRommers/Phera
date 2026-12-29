@@ -109,8 +109,10 @@ pub fn method_operand(op: BinaryOp, rhs: i32) -> Option<i64> {
 
 impl Plan<'_> {
     pub(super) fn needs_method_leaf(&self) -> bool {
-        self.layout.inputs.iter().any(|&(ip, op)| {
-            init(&op) && scalar_call(&self.ops[ip - self.start..]).is_some_and(|c| c.arg.is_some())
-        })
+        self.layout.projection.is_some()
+            || self.layout.inputs.iter().any(|&(ip, op)| {
+                init(&op)
+                    && scalar_call(&self.ops[ip - self.start..]).is_some_and(|c| c.arg.is_some())
+            })
     }
 }

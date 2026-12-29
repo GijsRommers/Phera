@@ -301,6 +301,7 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
             },
             |_, _, _| None,
             |_| None,
+            |_| None,
         )
     };
     let mut slots = [Some(Value::Int(0))];
@@ -474,6 +475,7 @@ fn short_bodies_and_stable_property_offsets() {
                 }
                 Some((slot, Value::Int(n)))
             },
+            |_| None,
             |_| None,
         )
     };
@@ -836,6 +838,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
             },
             |_, _, _| None,
             |_| None,
+            |_| None,
         )
     };
     assert!(probe(&array, true).is_none());
@@ -1055,6 +1058,7 @@ fn method_handoff_guards_arguments_and_preserves_cold_entry_schedule() {
         let code = vec![
             init,
             I::SendLocal { local: Reg(0) },
+            I::SendLocal { local: Reg(0) },
             I::Call {
                 dst: Reg(2),
                 result: CallResult::Used,
@@ -1080,4 +1084,181 @@ fn method_handoff_guards_arguments_and_preserves_cold_entry_schedule() {
         assert_eq!(native.invoke(&mut w, 5, &[]), (5 << 32) | EFFECT as u64);
         assert_eq!(native.invoke(&mut w, 1, &[]), 1 << 32);
     }
+}
+
+#[test]
+fn projected_method_rebinds_tags_ownership_and_operation() {
+    let code = vec![
+        static_init(),
+        I::SendLocal { local: Reg(0) },
+        I::Call {
+            dst: Reg(1),
+            result: CallResult::Used,
+        },
+        I::Return { src: Reg(1) },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::new(&code, 0).unwrap();
+    assert!(plan.layout.projection.is_some());
+    let slots = [None, None];
+    assert!(plan.layout.load(&slots, &[], &|_| None).is_none());
+    let load = |input: Projected| {
+        let once = std::cell::Cell::new(Some(input));
+        plan.layout
+            .load_guarded(&slots, &[], |_, _| None, &|_| None, &|_| once.take())
+            .unwrap()
+    };
+    let array = Shared::new(PhpArray::from_values([Value::Int(1)], 1));
+    let mut w = load(Projected::Return(Value::Array(array.clone())));
+    let native = native::Native::compile(&plan, &w).unwrap();
+    assert_eq!(native.invoke(&mut w, 1, &slots), 1 << 32);
+    assert_eq!(w.tags[1], UNDEF);
+    assert_eq!(Shared::strong_count(&array), 2);
+    drop(w);
+    assert_eq!(Shared::strong_count(&array), 1);
+    let mut w = load(Projected::Return(Value::Array(array.clone())));
+    assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
+    let mut out = None;
+    Exit {
+        ip: 3,
+        work: 1,
+        effect: false,
+        cursor: None,
+        trace: false,
+        writes: plan.layout.writes,
+        window: w,
+    }
+    .commit(|i, value| {
+        assert_eq!(i, 1);
+        out = value;
+    });
+    assert_eq!(Shared::strong_count(&array), 2);
+    drop(out);
+    assert_eq!(Shared::strong_count(&array), 1);
+    for (input, expected) in [
+        (Value::Null, false),
+        (Value::Bool(false), true),
+        (Value::from(""), true),
+    ] {
+        let mut w = load(Projected::Isset(input));
+        assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
+        assert_eq!((w.tags[1], w.bits[1]), (BOOL, u64::from(expected)));
+    }
+    let mut overflow = load(Projected::Arithmetic {
+        lhs: i64::MAX,
+        encoded: method_operand(Op::Add, 1).unwrap(),
+    });
+    assert_eq!(native.invoke(&mut overflow, 8, &slots), 8 << 32);
+    assert_eq!(overflow.tags[1], UNDEF);
+}
+
+#[test]
+fn packaged_prefix_never_starts_an_unresolved_call() {
+    let code = vec![
+        I::LoadConst {
+            dst: Reg(1),
+            constant: ConstId(0),
+        },
+        method_call(),
+        I::ReturnNull,
+    ]
+    .into();
+    assert!(Plan::new(&code, 0).is_none());
+    let plan = Plan::inspect_region(&code, 0, Some(&|_| None), &|_| None, true).unwrap();
+    assert_eq!(plan.ops.len(), 1);
+    assert_eq!(plan.layout.effect, None);
+    let mut window = plan
+        .layout
+        .load(&[None, None, None], &[Value::from("argument")], &|_| None)
+        .unwrap();
+    let native = native::Native::compile(&plan, &window).unwrap();
+    assert_eq!(native.invoke(&mut window, 8, &[]), (8 << 32) | 1);
+    assert_eq!(window.tags[1], STRING);
+    assert_eq!(window.tags[2], UNDEF);
+}
+
+#[test]
+fn instanceof_branches_recheck_the_live_answer_and_keep_the_operand_invariant() {
+    let code = vec![
+        I::InstanceOfBranchIf {
+            src: Reg(0),
+            class: phera_bytecode::SymbolId(0),
+            target: Target(3),
+        },
+        I::LoadBool {
+            dst: Reg(1),
+            value: false,
+        },
+        I::Return { src: Reg(1) },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::new(&code, 0).unwrap();
+    let load = |answer| {
+        plan.layout
+            .load(&[None, None], &[], &|_| Some(Value::Bool(answer)))
+            .unwrap()
+    };
+    let mut w = load(true);
+    let native = native::Native::compile(&plan, &w).unwrap();
+    assert_eq!(native.invoke(&mut w, 2, &[]), (2 << 32) | 3);
+    assert_eq!(w.tags[1], UNDEF);
+    let mut w = load(false);
+    assert_eq!(native.invoke(&mut w, 2, &[]), (2 << 32) | 2);
+    assert_eq!((w.tags[1], w.bits[1]), (BOOL, 0));
+    let mut invalid = code.to_vec();
+    invalid[1] = I::LoadNull { dst: Reg(0) };
+    assert!(Plan::new(&invalid.into(), 0).is_none());
+}
+
+#[test]
+fn alternating_calls_in_the_same_heat_bucket_can_both_tier_up() {
+    let mut cache = Cache::for_worker().unwrap();
+    let first = cache.heat_index(1);
+    let second = (2..1000)
+        .find(|&key| cache.heat_index(key) == first)
+        .unwrap();
+    for _ in 0..16 {
+        for key in [1, second] {
+            let idx = cache.heat_index(key);
+            let heat = &mut cache.heat[idx];
+            if heat.0 != key {
+                *heat = (key, 0);
+            }
+            heat.1 += 1;
+        }
+    }
+    assert_eq!(cache.heat[first], (1, 16));
+    assert_eq!(cache.heat[cache.heat_index(second)], (second, 16));
+}
+
+#[test]
+fn conditional_class_read_preserves_the_native_prefix() {
+    let code = vec![
+        I::JumpIfNot {
+            condition: Reg(0),
+            target: Target(4),
+        },
+        I::Move {
+            dst: Reg(2),
+            src: Reg(1),
+        },
+        I::InstanceOf {
+            src: Reg(2),
+            dst: Reg(3),
+            class: phera_bytecode::SymbolId(0),
+        },
+        I::Return { src: Reg(3) },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::new(&code, 0).unwrap();
+    assert_eq!(plan.ops.len(), 2);
+    assert!(plan.layout.inputs.is_empty());
+    let slots = [Some(Value::Bool(false)), None, None, None];
+    let mut window = plan.layout.load(&slots, &[], &|_| None).unwrap();
+    let native = native::Native::compile(&plan, &window).unwrap();
+    assert_eq!(native.invoke(&mut window, 8, &slots), (8 << 32) | 4);
+    assert_eq!(window.tags[2], UNDEF);
 }
