@@ -85,7 +85,7 @@ fn attach(
 }
 
 fn detach(storage: &Object, key: &Key, rewind: bool) -> Result<(), NativeError> {
-    update(storage, |storage| {
+    let removed = update(storage, |storage| {
         let removed = storage.entries.detach(key);
         if rewind {
             storage.slot = 0;
@@ -96,7 +96,11 @@ fn detach(storage: &Object, key: &Key, rewind: bool) -> Result<(), NativeError> 
         {
             storage.slot -= 1;
         }
-    })
+        removed
+    })?;
+    // Nothing is borrowed here, for a destructor of what was removed.
+    drop(removed);
+    Ok(())
 }
 
 pub(crate) async fn legacy_attach(

@@ -50,7 +50,7 @@ pub(super) fn extract(
             .apply(context, object)
             .await?
             .ok_or_else(|| runtime("Can't extract from an empty heap"))?;
-        Ok(flags.project(&entry))
+        Ok(flags.project(entry.item()))
     })
 }
 
@@ -76,7 +76,7 @@ pub(super) fn insert_direct(object: &Object, args: &[Option<Value>]) -> Option<V
         },
         _ => return None,
     };
-    crate::native_state::update_present(object, |heap| {
+    crate::native_state::update_or_start(object, |heap| {
         sift::apply_direct(heap, Change::Insert(entry), reverse)?;
         Some(Value::Bool(true))
     })
@@ -88,20 +88,20 @@ pub(super) fn extract_direct(object: &Object, _: &[Option<Value>]) -> Option<Val
         let entry = sift::apply_direct(heap, Change::Remove, reverse)??;
         Some(match heap.extract {
             Extract::Heap | Extract::Data if !entry.data.is_reference() => entry.data,
-            flags => flags.project(&entry),
+            flags => flags.project(entry.item()),
         })
     })
 }
 
-enum Peek {
+pub(super) enum Peek {
     Top,
     Current,
 }
 
-fn peek(object: &Object, mode: Peek) -> NativeResult {
+pub(super) fn peek(object: &Object, mode: Peek) -> NativeResult {
     read(object, |heap| {
         heap.validate(false)?;
-        let Some(entry) = heap.items.first() else {
+        let Some(entry) = heap.items.get(0) else {
             return match mode {
                 Peek::Top => Err(runtime("Can't peek at an empty heap")),
                 Peek::Current => Ok(Value::Null),
@@ -140,19 +140,31 @@ pub(super) fn native_count(_: &mut dyn Context, object: &Object) -> Result<i64, 
     read(object, |heap| heap.items.len() as i64)
 }
 
-pub(super) fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    native_count(context, receiver(this)?).map(Value::Int)
+pub(super) fn count(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
+    stored_count(receiver(this)?)
+}
+
+pub(super) fn stored_count(object: &Object) -> NativeResult {
+    read(object, |heap| Value::Int(heap.items.len() as i64))
+}
+
+pub(super) fn is_valid(object: &Object) -> NativeResult {
+    read(object, |heap| Value::Bool(!heap.items.is_empty()))
+}
+
+pub(super) fn holds_nothing(object: &Object) -> NativeResult {
+    read(object, |heap| Value::Bool(heap.items.is_empty()))
 }
 
 pub(super) fn valid(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |heap| Value::Bool(!heap.items.is_empty()))
+    is_valid(receiver(this)?)
 }
 
 pub(super) fn is_empty(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |heap| Value::Bool(heap.items.is_empty()))
+    holds_nothing(receiver(this)?)
 }
 
-fn current_key(object: &Object) -> NativeResult {
+pub(super) fn current_key(object: &Object) -> NativeResult {
     read(object, |heap| Value::Int(heap.items.len() as i64 - 1))
 }
 
@@ -268,14 +280,14 @@ impl NativeIterator for Cursor {
             if self.started {
                 // Dropping queue data may run a destructor before the next read.
                 if matches!(
-                    heap.items[0].data,
+                    heap.items.get(0)?.data,
                     Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_)
                 ) {
                     return None;
                 }
                 sift::apply_direct(heap, Change::Remove, reverse)?;
             }
-            let value = heap.extract.project(&heap.items[0]);
+            let value = heap.extract.project(heap.items.get(0)?);
             let key = with_key.then_some(Value::Int(heap.items.len() as i64 - 1));
             Some((value, key))
         })

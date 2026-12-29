@@ -35,7 +35,7 @@ pub(super) fn push_direct(object: &Object, args: &[Option<Value>]) -> Option<Val
     let [Some(value)] = args else {
         return None;
     };
-    crate::native_state::update_present(object, |list: &mut List| {
+    crate::native_state::update_or_start(object, |list: &mut List| {
         list.push(value.duplicate());
         Some(Value::Null)
     })
@@ -85,11 +85,19 @@ pub(super) fn shift(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeR
 }
 
 pub(super) fn top(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |list| list.entries.back().cloned())?.ok_or_else(|| empty("peek at"))
+    last(receiver(this)?).ok_or_else(|| empty("peek at"))
+}
+
+pub(super) fn last(object: &Object) -> Option<Value> {
+    read(object, |list| list.entries.back().cloned()).ok()?
 }
 
 pub(super) fn bottom(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |list| list.entries.front().cloned())?.ok_or_else(|| empty("peek at"))
+    first(receiver(this)?).ok_or_else(|| empty("peek at"))
+}
+
+pub(super) fn first(object: &Object) -> Option<Value> {
+    read(object, |list| list.entries.front().cloned()).ok()?
 }
 
 fn empty(action: &str) -> NativeError {
@@ -115,6 +123,10 @@ pub(super) fn add(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Native
 }
 
 pub(super) fn native_count(_: &mut dyn Context, object: &Object) -> Result<i64, NativeError> {
+    stored_count(object)
+}
+
+pub(super) fn stored_count(object: &Object) -> Result<i64, NativeError> {
     read(object, |list| list.entries.len() as i64)
 }
 
@@ -123,7 +135,7 @@ pub(super) fn count(context: &mut dyn Context, this: This<'_>, _: &[Value]) -> N
 }
 
 pub(super) fn is_empty(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |list| Value::Bool(list.entries.is_empty()))
+    stored_count(receiver(this)?).map(|count| Value::Bool(count == 0))
 }
 
 pub(super) fn get_mode(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {

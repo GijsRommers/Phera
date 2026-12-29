@@ -75,13 +75,13 @@ fn advance(object: &Object) -> Result<(), NativeError> {
     move_cursor(object, Position::Slot(next))
 }
 
-fn current_value(object: &Object) -> NativeResult {
+pub(super) fn current_value(object: &Object) -> NativeResult {
     inspect(object, |array, index| {
         index.map_or(Value::Null, |index| state::value_at(array, index))
     })
 }
 
-fn current_key(object: &Object) -> NativeResult {
+pub(super) fn current_key(object: &Object) -> NativeResult {
     inspect(object, |array, index| {
         index
             .and_then(|index| array.entry_at(index))
@@ -90,12 +90,20 @@ fn current_key(object: &Object) -> NativeResult {
 }
 
 pub(super) fn rewind(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    move_cursor(receiver(this)?, Position::Initial)?;
+    rewind_cursor(receiver(this)?)
+}
+
+pub(super) fn rewind_cursor(object: &Object) -> NativeResult {
+    move_cursor(object, Position::Initial)?;
     Ok(Value::Null)
 }
 
 pub(super) fn next(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    advance(receiver(this)?)?;
+    advance_cursor(receiver(this)?)
+}
+
+pub(super) fn advance_cursor(object: &Object) -> NativeResult {
+    advance(object)?;
     Ok(Value::Null)
 }
 
@@ -108,9 +116,11 @@ pub(super) fn key(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeRes
 }
 
 pub(super) fn valid(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    Ok(Value::Bool(inspect(receiver(this)?, |_, index| {
-        index.is_some()
-    })?))
+    is_valid(receiver(this)?)
+}
+
+pub(super) fn is_valid(object: &Object) -> NativeResult {
+    inspect(object, |_, index| Value::Bool(index.is_some()))
 }
 
 pub(super) fn seek(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> NativeResult {

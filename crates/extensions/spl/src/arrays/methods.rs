@@ -167,6 +167,16 @@ pub(super) fn append(
     })
 }
 
+/// `append()` calls `offsetSet()`, which only a subclass can replace.
+pub(super) fn direct_append(object: &Object, args: &[Option<Value>]) -> Option<Value> {
+    let [Some(value)] = args else {
+        return None;
+    };
+    (matches!(object.class.name(), super::OBJECT | ITERATOR)
+        && dimensions::direct_set(object, &Value::Null, value))
+    .then_some(Value::Null)
+}
+
 pub(super) fn get_array_copy(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
     Ok(Value::Array(Target::of(receiver(this)?)?.copy()?))
 }
@@ -247,6 +257,31 @@ pub(super) fn get_iterator(context: &mut dyn Context, this: This<'_>, _: &[Value
         },
     )?;
     Ok(Value::Object(iterator))
+}
+
+/// An iterator of the default class, which has no constructor to run.
+pub(super) fn quiet_iterator(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    this: This<'_>,
+    _: &str,
+    _: &[Option<Value>],
+) -> Option<Value> {
+    let object = this?;
+    let flags = state::read(object, |state| {
+        state.iterator_class.is_none().then_some(state.flags)
+    })
+    .ok()??;
+    let iterator = env.allocate(ITERATOR)?;
+    crate::store(
+        &iterator,
+        State {
+            flags,
+            storage: Storage::Alias(object.clone()),
+            ..State::default()
+        },
+    )
+    .ok()?;
+    Some(Value::Object(iterator))
 }
 
 pub(super) fn set_iterator_class(
