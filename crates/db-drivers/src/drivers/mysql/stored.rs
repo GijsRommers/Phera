@@ -233,6 +233,15 @@ mod tests {
     }
 
     #[test]
+    fn lengths_follow_converted_values_and_reject_truncated_text() {
+        let rows = stored(&[b"\x0212\x03a\0b\xfb", b"\xfb\x00\x017", b"\xfb\x03ab"]);
+        let lengths = |index| rows.row(index, |cells| cells.lengths().collect::<Vec<_>>());
+        assert_eq!(lengths(0).unwrap().unwrap(), [0, 3, 0]);
+        assert_eq!(lengths(1).unwrap().unwrap(), [0, 0, 0]);
+        assert!(matches!(lengths(2), Some(Err(Malformed))));
+    }
+
+    #[test]
     fn a_row_that_does_not_fit_is_malformed_whatever_is_read_of_it() {
         for bad in [
             &b"\x7f1\x01a\x011"[..],

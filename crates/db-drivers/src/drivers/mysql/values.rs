@@ -304,6 +304,31 @@ impl Cells<'_> {
         self.nulls[bit / 8] & 1 << (bit % 8) != 0
     }
 
+    /// Lengths exposed by mysqli for the remaining cells. Plain strings
+    /// retain their packet length, including embedded NULs. Converted
+    /// columns can instead produce numbers or a different string (BIT).
+    pub fn lengths(&mut self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::from_fn(|| {
+            let cell = self.cells.next()?;
+            if self.null() {
+                return Some(0);
+            }
+            let length = match cell.read {
+                Read::Bytes => self.read.text().map(<[u8]>::len),
+                _ => cell
+                    .value(&mut self.read)
+                    .map(|value| value.as_str_bytes().map_or(0, <[u8]>::len)),
+            };
+            match length {
+                Ok(length) => Some(length),
+                Err(_) => {
+                    self.stop();
+                    None
+                }
+            }
+        })
+    }
+
     /// Goes past a cell without making its value.
     fn pass(&mut self) {
         let Some(cell) = self.cells.next() else {
