@@ -24,6 +24,7 @@ use crate::classes::class::ClassOrigin;
 use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
+use crate::fast_tier::dynamic_calls;
 use crate::fast_tier::stack::{
     Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags, WINDOW,
 };
@@ -2107,59 +2108,37 @@ pub(crate) fn new_obj0_fast<'a, const DUE: bool>(
     }
 }
 
-/// Begin `new Class(...)` (`Op::BeginNew`) by resolving the plain class and
-/// pushing an empty `PendingNew` slot onto `scratch.pending_news`.
+/// Begins `new Class(...)` (`Op::BeginNew`): finds the plain class and pushes
+/// a [`PendingNew`] without arguments.
+///
+/// With `op.a` set, the arguments make or free objects themselves: the object
+/// is made now, as in PHP, so that it has the id PHP gives it. It waits in the
+/// heap for its constructor.
 #[inline(never)]
-pub(crate) fn begin_new_fast(
-    code: &CodeTable,
-    classes: &ClassTable,
-    scope: NewScope<'_, '_>,
-    heap: &[Option<Value>],
-    pending_news: &mut Vec<PendingNew>,
-    symbol: SymbolId,
-) -> bool {
-    let Some(class_idx) = resolve_plain_new_class_index(code, classes, scope, heap, symbol) else {
-        return false;
-    };
-    let class = classes.class(class_idx);
-    if let Some(ctor) = &class.constructor
-        && (ctor.visibility != Visibility::Public
-            || ctor.is_abstract
-            || !matches!(ctor.body, MethodBody::User(_)))
-    {
-        return false;
-    }
-    pending_news.push(PendingNew::of(class_idx));
-    true
-}
-
-/// [`begin_new_fast`] for arguments that make or free objects themselves
-/// (`Op::BeginOuterNew`): the object is made now, as in PHP, so that it has
-/// the id PHP gives it. It waits in the heap, without its arguments.
-#[inline(never)]
-pub(crate) fn begin_outer_new<const DUE: bool>(
+pub(crate) fn begin_new<const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     scope: NewScope<'_, '_>,
-    fast_stack: &mut FastStack<DUE>,
-    symbol: SymbolId,
+    (heap, free_heap): (&mut Vec<Option<Value>>, &mut FreeSlots<DUE>),
+    pending_news: &mut Vec<PendingNew>,
+    op: FastOp,
 ) -> bool {
-    let Some(class) = resolve_plain_new_class_index(code, classes, scope, &fast_stack.heap, symbol)
-    else {
+    let symbol = SymbolId(op.imm as u32);
+    let Some(class) = resolve_plain_new_class_index(code, classes, scope, heap, symbol) else {
         return false;
     };
-    let Some(object) = allocate_plain_template(classes, class) else {
-        return false;
-    };
-    let made = fast_stack.alloc_heap(Value::Object(object));
-    fast_stack.scratch.pending_news.push(PendingNew {
-        made,
-        ..PendingNew::of(class)
-    });
+    let mut pending = PendingNew::of(class);
+    if op.a != 0 {
+        let Some(object) = allocate_plain_template(classes, class) else {
+            return false;
+        };
+        pending.made = dynamic_calls::put(heap, free_heap, Value::Object(object));
+    }
+    pending_news.push(pending);
     true
 }
 
-/// The object that `begin_outer_new` made in heap slot `made`, if it did.
+/// The object that [`begin_new`] made in heap slot `made`, if it did.
 #[inline(always)]
 fn take_made<const DUE: bool>(
     fast_stack: &mut FastStack<DUE>,
@@ -2176,11 +2155,10 @@ fn take_made<const DUE: bool>(
 
 /// Finish `new Class(args...)` (`Op::FinishNew`), using `PromotedCtor` for
 /// zero-frame direct-slot initialization whenever applicable or pushing a
-/// Tier-2 constructor frame otherwise. `MADE` for an object that
-/// [`begin_outer_new`] has made.
+/// Tier-2 constructor frame otherwise.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn finish_new_fast<'a, const DUE: bool, const MADE: bool>(
+pub(crate) fn finish_new_fast<'a, const DUE: bool>(
     code: &CodeTable,
     classes: &mut ClassTable,
     fast_table: &'a [FastEntry],
@@ -2212,10 +2190,9 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool, const MADE: bool>(
         if count != 0 {
             return NewResult::Bail;
         }
-        let object = if MADE {
-            take_made(fast_stack, made)
-        } else {
-            allocate_plain_template(classes, class_idx)
+        let object = match made {
+            PendingNew::NOT_MADE => allocate_plain_template(classes, class_idx),
+            _ => take_made(fast_stack, made),
         };
         let Some(object) = object else {
             return NewResult::Bail;
@@ -2263,10 +2240,9 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool, const MADE: bool>(
             let mut slots = [const { None }; 4];
             if populate_promoted_inline(&mut slots, promoted, pending, values) {
                 release_new_arguments(fast_stack, classes);
-                let empty = if MADE {
-                    take_made(fast_stack, made)
-                } else {
-                    classes.try_take_recycled(class_idx)
+                let empty = match made {
+                    PendingNew::NOT_MADE => classes.try_take_recycled(class_idx),
+                    _ => take_made(fast_stack, made),
                 };
                 let object = if let Some(empty) = empty {
                     let ok = empty.init_recycled_inline(covers_inline, slots);
@@ -2295,7 +2271,7 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool, const MADE: bool>(
             && populate_promoted_properties(&mut properties, promoted, pending, values)
         {
             release_new_arguments(fast_stack, classes);
-            let object = if MADE && let Some(object) = take_made(fast_stack, made) {
+            let object = if let Some(object) = take_made(fast_stack, made) {
                 object.update(|empty| *empty = properties);
                 object
             } else {
@@ -2367,7 +2343,7 @@ pub(crate) fn finish_new_fast<'a, const DUE: bool, const MADE: bool>(
         has_heap |= passed.0 == TAG_HEAP;
     }
     release_new_arguments(fast_stack, classes);
-    let obj_slot = if !MADE {
+    let obj_slot = if made == PendingNew::NOT_MADE {
         let Some(object) = allocate_plain_template(classes, class_idx) else {
             return NewResult::Bail;
         };

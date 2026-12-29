@@ -5254,7 +5254,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         && let Some(cell) = cells.get(sym.index())
                     {
                         let cached = cell.get();
-                        if cached != 0 && cached < oop::NEW_CLASS_SELF {
+                        if cached != 0 && cached < oop::NEW_CLASS_SELF && op.a == 0 {
                             scratch
                                 .pending_news
                                 .push(crate::fast_tier::stack::PendingNew::of(
@@ -5271,35 +5271,17 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                         oop: tables,
                         this_slot: cur_this_slot,
                     };
-                    if !oop::begin_new_fast(
+                    if !oop::begin_new(
                         code,
                         classes,
                         scope,
-                        heap,
+                        (heap, free_heap),
                         &mut scratch.pending_news,
-                        sym,
+                        *op,
                     ) {
                         break 'frame_loop;
                     }
                     ip += 1;
-                }
-                Op::BeginOuterNew => {
-                    let scope = oop::NewScope {
-                        function: cur_fn.index,
-                        oop: cur_oop!(),
-                        this_slot: cur_this_slot,
-                    };
-                    if !oop::begin_outer_new(
-                        code,
-                        classes,
-                        scope,
-                        fast_stack,
-                        SymbolId(op.imm as u32),
-                    ) {
-                        break 'frame_loop;
-                    }
-                    ip += 1;
-                    continue 'frame_loop;
                 }
                 Op::SendNew => {
                     let src = op.a as usize;
@@ -5357,11 +5339,7 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     ip += 1;
                 }
                 Op::FinishNew => {
-                    let finish = match op.b != 0 {
-                        true => oop::finish_new_fast::<DUE, true>,
-                        false => oop::finish_new_fast::<DUE, false>,
-                    };
-                    match finish(
+                    match oop::finish_new_fast(
                         code,
                         classes,
                         fast_table,

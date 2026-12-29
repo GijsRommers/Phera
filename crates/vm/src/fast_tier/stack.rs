@@ -166,9 +166,10 @@ impl FastFrame {
 #[derive(Clone, Copy)]
 pub(crate) struct PendingNew {
     pub(crate) class: crate::classes::ClassIndex,
-    /// The heap slot of the object, when it was made before the arguments
-    /// ([`Op::BeginOuterNew`](crate::fast_tier::Op::BeginOuterNew)), or
-    /// [`PendingNew::NOT_MADE`].
+    /// The heap slot of the object, when [`begin_new`] made it before the
+    /// arguments, or [`PendingNew::NOT_MADE`].
+    ///
+    /// [`begin_new`]: crate::fast_tier::oop::begin_new
     pub(crate) made: u32,
     pub(crate) arg_count: u8,
     pub(crate) arg_tags: [u8; 4],

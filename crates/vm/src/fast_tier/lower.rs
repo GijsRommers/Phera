@@ -789,9 +789,6 @@ fn lower_body(
     let mut direct_callees: Vec<FunctionIndex> = Vec::new();
     let mut patch_jumps: Vec<(usize, usize, JumpPatch)> = Vec::new();
     let mut new_depth: usize = 0;
-    // One bit for each open `new`, the innermost lowest: whether its object
-    // is made before the arguments.
-    let mut made_first: u8 = 0;
     // How many registers above the frame the arguments of a `new` need.
     let mut sent_above: usize = 0;
     let mut argument_registers: Vec<u8> = function
@@ -1798,13 +1795,8 @@ fn lower_body(
                 {
                     new_depth += 1;
                     let first = !arguments_keep_ids(function, &instructions[i + 1..end]);
-                    made_first = made_first << 1 | u8::from(first);
-                    let begin = if first {
-                        Op::BeginOuterNew
-                    } else {
-                        Op::BeginNew
-                    };
-                    ops.push(FastOp::new(begin, 0, 0, 0, class.0 as i32));
+                    let class = class.0 as i32;
+                    ops.push(FastOp::new(Op::BeginNew, u8::from(first), 0, 0, class));
                     bc_ip.push(i as u32);
                 } else {
                     ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
@@ -1840,8 +1832,6 @@ fn lower_body(
             }
             I::Call { dst, .. } if new_depth > 0 => {
                 new_depth -= 1;
-                let made = made_first & 1;
-                made_first >>= 1;
                 if new_depth == 0
                     && let Some(&I::AssignTake { local, src }) = instructions.get(i + 1)
                     && !is_target[i + 1]
@@ -1849,12 +1839,12 @@ fn lower_body(
                     && dst.index() >= locals
                     && temp_dead_after(instructions, &is_target, i + 1, dst, function)
                 {
-                    ops.push(FastOp::new(Op::FinishNew, local.0 as u8, made, 1, 0));
+                    ops.push(FastOp::new(Op::FinishNew, local.0 as u8, 0, 1, 0));
                     bc_ip.push(i as u32);
                     i += 2;
                     continue;
                 }
-                ops.push(FastOp::new(Op::FinishNew, dst.0 as u8, made, 0, 0));
+                ops.push(FastOp::new(Op::FinishNew, dst.0 as u8, 0, 0, 0));
                 bc_ip.push(i as u32);
             }
             I::AssignOpPath {
