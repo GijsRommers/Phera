@@ -15,7 +15,7 @@ use phera_extension_api::{
 
 use crate::codec::{Substitute, boundaries, decode, encode};
 use crate::encoding::{ByteOrder, Encoding, Family};
-use crate::text::{bounds, char_offset, encode_result, mb_strlen_utf8, text_value};
+use crate::text::{bounds, char_offset, encode_result, mb_strlen_utf8, substring, text_value};
 use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
@@ -193,8 +193,11 @@ fn mb_strimwidth(ctx: &mut dyn NativeEnv, a: &[Value]) -> NativeResult {
     let mut width = args::int(a, 2).unwrap_or(0);
     if width < 0 {
         ctx.deprecated(NEGATIVE_WIDTH.into());
-        // A negative width counts back from the end of the string.
-        width += width_of(&points) as i64 - width_of(&points[..start]) as i64;
+        // A negative width counts back from the end of the string. PHP cuts
+        // off what comes before `$start` first, and in that substring invalid
+        // bytes are already substituted: "none" makes them take no columns.
+        let skipped = substring(ctx, args::bytes(a, 0), 0, Some(start as i64), encoding);
+        width += width_of(&points) as i64 - width_of(&decode(&skipped, encoding)) as i64;
     }
     if width < 0 {
         return Err(NativeError::value_error(WIDTH_RANGE));

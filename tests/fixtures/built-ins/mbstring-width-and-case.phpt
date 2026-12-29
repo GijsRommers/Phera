@@ -34,6 +34,14 @@ try {
 } catch (ValueError $error) {
     echo $error->getMessage(), "\n";
 }
+foreach ([0x3F, 0x65E5, 'none', 'long', 'entity'] as $substitute) {
+    mb_substitute_character($substitute);
+    // What is skipped before a negative width is measured after substitution.
+    echo bin2hex(@mb_strimwidth("a\xFFb\xC3 cdef日本 gh", 5, -3, '.')), ' ';
+    echo bin2hex(@mb_strimwidth("a\xFFb\xC3 cdef日本 gh", -6, -2, '')), ' ';
+    echo mb_convert_encoding("\u{80}\u{178}\u{FFF}\u{1F600}", 'ASCII', 'UTF-8'), ' ';
+    echo bin2hex(mb_strtoupper("\xFF", 'ISO-8859-1')), "\n";
+}
 --EXPECTF--
 [0,true,"","","","","","","","","","","","","","mb_strimwidth(): Argument #2 ($start) is out of range","mb_strimwidth(): Argument #2 ($start) is out of range","","mb_strimwidth(): Argument #2 ($start) is out of range"]
 [18,true,"706c61696e204153434949206f276e65696c","506c61696e204153434949206f276e65696c","706c61696e204153434949206f276e65696c","504c41494e204153434949204f274e45494c","706c61696e206173636969206f276e65696c","506c61696e204173636969204f276e65696c","706c61696e206173636969206f276e65696c","504c41494e204153434949204f274e45494c","706c61696e206173636969206f276e65696c","506c61696e204173636969204f276e65696c","706c61696e206173636969206f276e65696c","706c61696e","706c61692e2e2e","61696e20e697a5","6569","706c61696e204153434949206f276e65696c","6c61ff"]
@@ -78,3 +86,8 @@ bool(false)
 int(1)
 bool(true)
 mb_ord(): Argument #1 ($string) must not be empty
+63646566e697a52e 66e697a5e69cac20 ???? 3f
+636465662e 66e697a5 ???? 3f
+63646566e697a5e69cac202e 66e697a5e69cac206768  
+636465662e 66e697a5 U+80U+178U+FFFU+1F600 552b313738
+636465662e 66e697a5 &#x80;&#x178;&#xFFF;&#x1F600; 2623783137383b
