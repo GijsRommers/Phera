@@ -23,6 +23,7 @@ use crate::{
     },
     classes::Invocation,
     closures::PendingCapture,
+    exception_unwind::left_iterators,
     finally::SavedFinally,
     iterators::Iterators,
 };
@@ -184,7 +185,49 @@ impl Activation {
         take(&mut values, &mut self.registers, base..locals);
         take(&mut values, &mut self.registers, 0..base);
         take(&mut values, &mut self.registers, named..sends);
-        let mut sent = top;
+        self.leave_calls(calls, this.as_ref(), &mut values);
+        self.leave_temporaries(window, sends, &mut values);
+        values.reverse();
+        values
+    }
+
+    /// Releases the temporaries below `sends`, where the arguments of the
+    /// unfinished calls start, and the running loops, by number.
+    fn leave_temporaries(&mut self, window: Window, sends: usize, values: &mut Vec<Value>) {
+        let base = self.frame.base();
+        let end = base + window.registers as usize;
+        // The compiler gives a loop the number of the temporary it takes the
+        // place of, which need not be in the window.
+        for number in window.locals..=u16::MAX {
+            let index = base + number as usize;
+            if index >= end && self.iterators.is_empty() {
+                break;
+            }
+            if index < end.min(sends) {
+                values.extend(self.registers.take_defined(index));
+            }
+            if let Some(running) = self.iterators.remove(&number) {
+                values.extend(walked_object(&running));
+            }
+        }
+    }
+
+    /// What the temporaries and the running loops hold, by number. For a
+    /// generator without unfinished calls.
+    pub(super) fn leave_loops(&mut self, window: Window) -> Vec<Value> {
+        let mut values = Vec::new();
+        self.leave_temporaries(window, self.registers.len(), &mut values);
+        values
+    }
+
+    /// Releases the calls that were being prepared, the innermost first.
+    fn leave_calls(
+        &mut self,
+        calls: Vec<(PreparedCall, Option<CallDetails>)>,
+        this: Option<&Shared<phera_value::Object>>,
+        values: &mut Vec<Value>,
+    ) {
+        let mut sent = self.registers.len();
         for (call, details) in calls {
             let (start, first) = (call.start(), call.base());
             // PHP runs no destructor for an object it did not construct.
@@ -205,32 +248,80 @@ impl Activation {
                 if context.invocation == Invocation::Constructor {
                     receiver.mark_destructed();
                 }
-                let own = this
-                    .as_ref()
-                    .is_some_and(|this| Shared::ptr_eq(this, &receiver));
+                let own = this.is_some_and(|this| Shared::ptr_eq(this, &receiver));
                 (!own).then_some(Value::Object(receiver))
             });
-            take(&mut values, &mut self.registers, first..sent);
+            take(values, &mut self.registers, first..sent);
             // The arguments that a variadic parameter collects by name came
             // after all others.
             let collected = values.split_off(values.len().saturating_sub(named.extra.len()));
-            take(&mut values, &mut self.registers, start..first);
+            take(values, &mut self.registers, start..first);
             values.extend(receiver);
             values.extend(collected);
             sent = start;
         }
-        // The compiler gives a loop the number of the temporary it takes the
-        // place of, which need not be in the window.
-        for number in window.locals..=u16::MAX {
-            let index = base + number as usize;
-            if index >= end && self.iterators.is_empty() {
-                break;
+    }
+
+    /// What an abandoned generator lets go of on its way from the `yield` to
+    /// a `finally` block, the first one to release last: its unfinished calls,
+    /// and the temporaries and the loops inside the `try`.
+    ///
+    /// ```php
+    /// try { foreach (rows() as $row) yield $row; } finally { echo 'done'; }   // rows(), 'done'
+    /// ```
+    pub(super) fn leave_try(
+        &mut self,
+        window: Window,
+        function: &phera_bytecode::Function,
+        handler: usize,
+        target: phera_bytecode::Target,
+    ) -> Vec<Value> {
+        let base = self.frame.base();
+        let Some(handler) = function.handlers.get(handler) else {
+            return Vec::new();
+        };
+        let loops = match self.iterators.is_empty() {
+            true => Vec::new(),
+            false => left_iterators(&function.instructions, target.index()),
+        };
+        let calls = match &mut self.rest {
+            Some(rest) => {
+                rest.captures.clear();
+                std::mem::take(&mut rest.calls)
             }
-            if index < end.min(sends) {
-                values.extend(self.registers.take_defined(index));
+            None => Vec::new(),
+        };
+        let mut values = Vec::new();
+        if !calls.is_empty() {
+            let temporaries = base + window.locals as usize..base + window.registers as usize;
+            self.leave_receivers(&calls, temporaries);
+            let this = self.receiver().cloned();
+            self.leave_calls(calls, this.as_ref(), &mut values);
+        }
+        let cleanup = &handler.cleanup;
+        if loops.is_empty() {
+            let held = cleanup.iter().map(|register| base + register.index());
+            values.extend(held.filter_map(|index| self.registers.take_defined(index)));
+            values.reverse();
+            return values;
+        }
+        let mut numbers: Vec<u16> = cleanup.iter().map(|register| register.0).collect();
+        numbers.extend(loops.iter().map(|iterator| iterator.0));
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            if cleanup.iter().any(|register| register.0 == number) {
+                values.extend(self.registers.take_defined(base + number as usize));
             }
-            if let Some(running) = self.iterators.remove(&number) {
+            if loops.iter().any(|iterator| iterator.0 == number)
+                && let Some(running) = self.iterators.remove(&number)
+            {
                 values.extend(walked_object(&running));
+                if let Walked::Reference { walk, subject, .. } = running.walked
+                    && let Some(Some(subject)) = self.registers.stored_at(base + subject.index())
+                {
+                    crate::iteration::end_walk(walk, subject);
+                }
             }
         }
         values.reverse();
