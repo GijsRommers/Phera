@@ -148,9 +148,7 @@ impl Machine<'_> {
         let [PathStep::Property(_), below @ ..] = body.steps.as_slice() else {
             return None;
         };
-        let cell = self
-            .prop_sites_of(position.frame.function)
-            .get(path.index())?;
+        let cell = self.prop_site(position.frame.function, path)?;
         let (object, site) = self.writable_site(position, (path, cell), body)?;
         let mut room = NO_KEYS;
         let keys = self.write_keys(position, below, &mut room)?;

@@ -49,14 +49,18 @@ pub(super) struct Running<'a> {
     pub(super) code: &'a CodeTable,
     pub(super) facts: &'a FunctionFacts,
     pub(super) frame: Frame,
-    /// The function's property sites, one for each path.
-    pub(super) sites: &'a [PropSiteCell],
     pub(super) statics: &'a ClassStates,
     /// Whether the request has lazy objects.
     pub(super) lazy: bool,
 }
 
 impl Running<'_> {
+    /// The property site of the function's path `path`.
+    #[inline(always)]
+    fn prop_site(&self, path: PathId) -> Option<&PropSiteCell> {
+        self.code.unit_cache(self.facts).prop_site(self.facts, path)
+    }
+
     /// The object that a path from `base` starts at.
     #[inline(always)]
     fn object<'s, const FIXED: bool>(
@@ -137,7 +141,7 @@ impl Running<'_> {
     ) -> Option<(&'s Shared<Object>, PropSite)> {
         let object = self.object(slots, base)?;
         let scope = self.scope()?;
-        let site = self.sites.get(path.index())?.get();
+        let site = self.prop_site(path)?.get();
         (site.holds_for(object, matches!(base, PathBase::This { .. }))
             && site.scope_flags & (PropSite::SCOPE_MASK | access) == scope | access
             && !(self.lazy && object.lazy().is_some()))
@@ -161,7 +165,7 @@ impl Running<'_> {
     /// names for the running scope.
     #[inline(always)]
     pub(super) fn static_site(&self, path: PathId) -> Option<PropSite> {
-        let site = self.sites.get(path.index())?.get();
+        let site = self.prop_site(path)?.get();
         let scope = self.scope()?;
         (self.statics.serves(site) && site.scope_flags == scope | PropSite::PROP_READABLE)
             .then_some(site)
@@ -197,12 +201,11 @@ impl<'a> Machine<'a> {
     /// What the steps need of the frame at `position`, whose function has
     /// `facts`.
     #[inline(always)]
-    pub(super) fn running(&mut self, position: &Position, facts: &'a FunctionFacts) -> Running<'a> {
+    pub(super) fn running(&self, position: &Position, facts: &'a FunctionFacts) -> Running<'a> {
         Running {
             code: self.code,
             facts,
             frame: position.frame,
-            sites: self.prop_sites_of(position.frame.function),
             statics: self.class_states,
             lazy: self.classes.has_lazy_objects,
         }
@@ -234,7 +237,8 @@ impl<'a> Machine<'a> {
         position: &Position,
         facts: &FunctionFacts,
     ) -> Step {
-        let paths = &self.code.function_of(facts).paths;
+        let table = self.code;
+        let paths = |path| table.path(facts, path);
         let slots = self.registers.frame_mut(position.frame.base());
         let code = &facts.instructions[..];
         match one_element_step::<GUARDED, _>(instruction, paths, code, slots, position.ip) {

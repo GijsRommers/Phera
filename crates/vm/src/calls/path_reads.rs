@@ -22,12 +22,13 @@
 use phera_value::Shared;
 use std::cell::RefCell;
 
-use phera_bytecode::{FetchMode, Instruction, Path, PathBase, PathId, Reg, Step};
+use phera_bytecode::{FetchMode, Instruction, PathBase, PathId, Reg, Step};
 use phera_value::{KeyRef, Value};
 
 use crate::calls::access_steps::{Named, Running};
 use crate::calls::registers::Tail;
 use crate::fast::{ScalarStep, duplicate, null_test, read_result, store};
+use crate::flat_paths::PathView;
 use crate::unit_caches::PropSite;
 
 /// Runs a `Fetch` in `mode` to `dst`, of the element at `steps` below a
@@ -75,7 +76,7 @@ pub(super) fn property_element_step<const GUARDED: bool, const FIXED: bool>(
 #[inline]
 pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
     instruction: &Instruction,
-    body: &Path,
+    body: PathView<'_>,
     running: &Running<'_>,
     mut slots: Tail<'_, FIXED>,
     ip: usize,
@@ -91,7 +92,7 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
         false => None,
     };
     let result = |found: Option<&Value>| read_result(found, test, instructions, ip);
-    let read = match (body.base, body.steps.as_slice()) {
+    let read = match (body.base, body.steps) {
         (PathBase::Register(root), steps @ [Step::Index(_), ..]) => {
             walk(slots, steps, slots.stored(root), quiet, result)
         }

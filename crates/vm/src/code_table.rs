@@ -1834,7 +1834,7 @@ impl LoadParts {
             )
         };
         let candidates = crate::worker_code::FastCandidates::scan(unit);
-        let mut first_site = 0;
+        let (mut first_site, mut first_path) = (0, 0);
         for (offset, ((facts, _), body)) in facts
             .iter_mut()
             .zip(std::iter::once(&unit.main).chain(&unit.functions))
@@ -1846,6 +1846,8 @@ impl LoadParts {
             }
             facts.first_site = first_site;
             first_site += body.method_sites.len() as u32;
+            facts.first_path = first_path;
+            first_path += body.paths.len() as u32;
         }
         LoadParts {
             source: Arc::downgrade(unit),

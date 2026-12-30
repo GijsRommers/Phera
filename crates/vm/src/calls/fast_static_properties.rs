@@ -76,15 +76,16 @@ impl Machine<'_> {
     ) -> Option<Step> {
         let position = *position;
         let function = position.frame.function;
-        let body = self.code.function(function).paths.get(path.index())?;
-        let site = self.prop_sites_of(function).get(path.index())?.get();
-        if let Some(slot) = self.site_slot(site, position, body)
+        let facts = self.code.facts(function);
+        let view = self.code.path(facts, path)?;
+        let site = self.prop_site(function, path)?.get();
+        if let Some(slot) = self.site_slot(site, position, view.base)
             && let Some(cell) = self.class_states.value(slot)
             && let Some(next) = static_read_step::<GUARDED, _>(
                 cell,
-                &body.steps,
+                view.steps,
                 (destination, mode),
-                self.code.instructions(function),
+                &facts.instructions[..],
                 self.registers.frame_mut(position.frame.base()),
                 position.ip,
             )
@@ -95,20 +96,16 @@ impl Machine<'_> {
         if mode == FetchMode::Destructure {
             return None;
         }
+        let body = self.code.function_of(facts).paths.get(path.index())?;
         self.fill_static_site(position, path, body);
         Some(self.fetch_static_path::<GUARDED>(position, destination, body, mode))
     }
 
-    /// The slot of the static property that `site`, of the path `body`,
+    /// The slot of the static property that `site`, of a path from `base`,
     /// stands for in this call. A `static::$name` asks the called class when
     /// it is read in a closure, or when some class declares it again.
     #[inline(always)]
-    fn site_slot(
-        &self,
-        site: PropSite,
-        position: Position,
-        body: &phera_bytecode::Path,
-    ) -> Option<StaticSlot> {
+    fn site_slot(&self, site: PropSite, position: Position, base: PathBase) -> Option<StaticSlot> {
         let scope = self.caller_scope_index(position);
         if site.class != PropSite::CLOSURE_STATIC {
             if site.scope_flags != PropSite::scope_bits(scope) | PropSite::PROP_READABLE {
@@ -133,7 +130,7 @@ impl Machine<'_> {
                 return None;
             }
         }
-        let PathBase::NamedStaticProperty { name, .. } = body.base else {
+        let PathBase::NamedStaticProperty { name, .. } = base else {
             return None;
         };
         let called = self.classes.class(self.current_context()?.called_index()?);
@@ -159,7 +156,7 @@ impl Machine<'_> {
             return;
         };
         let function = position.frame.function;
-        let Some(cell) = self.prop_sites_of(function).get(path.index()) else {
+        let Some(cell) = self.prop_site(function, path) else {
             return;
         };
         let known = cell.get();

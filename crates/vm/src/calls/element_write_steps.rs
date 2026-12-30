@@ -20,7 +20,7 @@
 
 use phera_value::Shared;
 
-use phera_bytecode::{BinaryOp, IncDec, Instruction, Path, PathBase, PathId, Reg, Step, TypeMask};
+use phera_bytecode::{BinaryOp, IncDec, Instruction, PathBase, PathId, Reg, Step, TypeMask};
 use phera_value::{KeyRef, PhpArray, Value};
 
 use crate::calls::access_steps::{Named, Running};
@@ -29,6 +29,7 @@ use crate::calls::fast_properties::assign_through_site;
 use crate::calls::registers::Tail;
 use crate::element_writes::{Keys, NO_KEYS, in_array, write_element};
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, holds_plain, store};
+use crate::flat_paths::PathView;
 use crate::types::own_type;
 use crate::unit_caches::PropSite;
 
@@ -52,12 +53,7 @@ pub(super) fn element_write_step<const GUARDED: bool, const FIXED: bool>(
     else {
         return (ScalarStep::Fallback, ip);
     };
-    let Some(body) = running
-        .code
-        .function_of(running.facts)
-        .paths
-        .get(path.index())
-    else {
+    let Some(body) = running.code.path(running.facts, path) else {
         return (ScalarStep::Fallback, ip);
     };
     let place = Place {
@@ -69,9 +65,7 @@ pub(super) fn element_write_step<const GUARDED: bool, const FIXED: bool>(
         Instruction::AssignPath { src, .. } if body.steps.is_empty() => {
             (assign_static::<GUARDED, _>(slots, &place, src), ip)
         }
-        Instruction::AssignPath { src, .. }
-            if let [Step::DynamicProperty(name)] = body.steps.as_slice() =>
-        {
+        Instruction::AssignPath { src, .. } if let [Step::DynamicProperty(name)] = body.steps => {
             (assign_named::<GUARDED, _>(slots, &place, *name, src), ip)
         }
         Instruction::AssignPath { src, .. } => (assign::<GUARDED, _>(slots, &place, src, None), ip),
@@ -94,7 +88,7 @@ pub(super) fn element_write_step<const GUARDED: bool, const FIXED: bool>(
 struct Place<'a> {
     running: &'a Running<'a>,
     path: PathId,
-    body: &'a Path,
+    body: PathView<'a>,
 }
 
 impl Place<'_> {
@@ -107,7 +101,7 @@ impl Place<'_> {
         slots: &mut Tail<'_, FIXED>,
         change: impl FnOnce(&mut Value, &Keys<'_>) -> Option<T>,
     ) -> Option<T> {
-        match (self.body.base, self.body.steps.as_slice()) {
+        match (self.body.base, self.body.steps) {
             (PathBase::Register(root), steps @ [Step::Index(_) | Step::Append, ..]) => {
                 in_local(slots, root, steps, change)
             }
@@ -156,8 +150,7 @@ fn in_static<T, const FIXED: bool>(
     place: &Place<'_>,
     change: impl FnOnce(&mut Value, TypeMask) -> Option<T>,
 ) -> Option<T> {
-    let (PathBase::NamedStaticProperty { scratch, .. }, []) =
-        (place.body.base, place.body.steps.as_slice())
+    let (PathBase::NamedStaticProperty { scratch, .. }, []) = (place.body.base, place.body.steps)
     else {
         return None;
     };
@@ -330,9 +323,9 @@ pub(super) enum OneElement {
 /// frame but its registers and code. Any other answer than `Written` leaves
 /// the place as PHP code sees it; `ip` is the next instruction.
 #[inline(always)]
-pub(super) fn one_element_step<const GUARDED: bool, const FIXED: bool>(
+pub(super) fn one_element_step<'v, const GUARDED: bool, const FIXED: bool>(
     instruction: &Instruction,
-    paths: &[Path],
+    view: impl Fn(PathId) -> Option<PathView<'v>>,
     code: &[Instruction],
     slots: Tail<'_, FIXED>,
     ip: usize,
@@ -345,15 +338,14 @@ pub(super) fn one_element_step<const GUARDED: bool, const FIXED: bool>(
     else {
         return OneElement::Other;
     };
-    let Some(Path {
+    let Some(PathView {
         base: PathBase::Register(root),
         steps,
-    }) = paths.get(path.index())
+    }) = view(path)
     else {
         return OneElement::Other;
     };
-    let root = *root;
-    let written = match (slots.stored(root), steps.as_slice()) {
+    let written = match (slots.stored(root), steps) {
         (Some(Value::Array(_)), [Step::Index(key)]) => {
             one_element::<GUARDED, _>(instruction, Element { root, key: *key }, code, slots, ip)
         }
@@ -578,7 +570,7 @@ fn update<const GUARDED: bool, const FIXED: bool>(
     };
     let code = &place.running.facts.instructions[..];
     let (next, wanted) = Wanted::after(code, ip, destination, held.stored().is_some());
-    let result = match place.body.steps.as_slice() {
+    let result = match place.body.steps {
         [] => in_static(slots, place, |value, types| {
             change(value, Accepts::only(types), wanted)
         }),
