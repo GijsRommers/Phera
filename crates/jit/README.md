@@ -193,8 +193,22 @@ integer add, subtract or multiply can inline its callee. The actual
 send registers determine argument order and duplication. Other sends
 use ordinary VM argument handling. Cross-file forwards resolve the live
 declaration on every entry, including calls made before the first include.
-The original PHP return remains in the VM. Hybrid builds omit this
-projection and retain their live site checks.
+The original PHP return remains in the VM.
+
+Both strict and hybrid builds also use open-world predictions. Class
+layouts suggest a slot number. Native storage types and PHPDoc can
+select a floating-point tag test. The live property cache must still
+match the current class, scope, readability and slot. The generated
+arithmetic checks the actual tags and exits on a mismatch. A stale
+annotation can cost a fast path but cannot change a PHP value.
+
+A predicted method can inline only a complete, pure integer forward.
+The live receiver and scope must match the dispatch record and its
+target must own the exact pinned bytecode. The expression uses no
+receiver state. The binder can omit a repeated parameter mask scan
+when every operand comes from an integer parameter and the callee has
+a fixed, by-value integer signature. Overflow resumes at the call.
+No analyzer or PHPDoc lookup runs during a request.
 
 Strict packages leave a single literal load after class declarations in
 the VM. The build still emits and validates these entries, so the build
