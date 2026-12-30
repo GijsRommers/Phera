@@ -8,10 +8,10 @@ use phera_ext_dom::tree::{Arena, Kind};
 use phera_ext_dom::xml::{self, EntityResolver};
 use phera_extension_api::Value;
 
-use super::{Emission, Handler, Parser};
+use super::{Events, Handler, Parser};
 
 impl Parser {
-    pub(super) fn doctype(&mut self, text: &str, events: &mut Vec<Emission>) -> Result<(), i64> {
+    pub(super) fn doctype(&mut self, text: &str, events: &mut Events) -> Result<(), i64> {
         let input = format!("<!DOCTYPE {text}><phera/>");
         let parsed = xml::parse(input.as_bytes(), xml::Options::default());
         let Some(doc) = parsed.document else {
@@ -37,19 +37,23 @@ impl Parser {
                 continue;
             };
             if node.kind == Kind::Notation || details.notation.is_some() {
-                let mut args = vec![
+                let handler = if node.kind == Kind::Notation {
+                    Handler::Notation
+                } else {
+                    Handler::Unparsed
+                };
+                if !events.wants(handler) {
+                    continue;
+                }
+                let args = [
                     self.encode(&node.name.local),
                     Value::Bool(false),
                     self.optional(details.system_id.as_deref()),
                     self.optional(details.public_id.as_deref()),
                 ];
-                let handler = if node.kind == Kind::Notation {
-                    Handler::Notation
-                } else {
-                    args.push(self.optional(details.notation.as_deref()));
-                    Handler::Unparsed
-                };
-                events.push(self.emission(handler, args, self.cursor));
+                let notation = (handler == Handler::Unparsed)
+                    .then(|| self.optional(details.notation.as_deref()));
+                events.emit(handler, args.into_iter().chain(notation), self.cursor);
             } else if node.kind == Kind::Entity && details.system_id.is_some() {
                 self.external
                     .insert(node.name.local.clone(), details.as_ref().clone());

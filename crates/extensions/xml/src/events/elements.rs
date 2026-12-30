@@ -4,10 +4,13 @@
 //! xml_parse(xml_parser_create_ns(null, '|'), '<a:r xmlns:a="urn:feed"/>', true);
 //! ```
 
+use std::borrow::Cow;
+
 use phera_extension_api::{ArrayKey, PhpArray, Value};
 use quick_xml::events::BytesStart;
 
-use super::{Emission, Handler, Open, Parser, Position};
+use super::{Events, Handler, Open, Parser, Position};
+use crate::options::Codec;
 use phera_ext_dom::xml;
 
 impl Parser {
@@ -15,7 +18,7 @@ impl Parser {
         &mut self,
         tag: &BytesStart<'_>,
         position: Position,
-        events: &mut Vec<Emission>,
+        events: &mut Events,
     ) -> Result<(), i64> {
         if self.elements.is_empty() {
             if self.root {
@@ -59,15 +62,14 @@ impl Parser {
             {
                 let previous = self.namespaces.insert(prefix.to_owned(), value.clone());
                 namespaces.push((prefix.to_owned(), previous));
-                let data = vec![
-                    if prefix.is_empty() {
+                if events.wants(Handler::Namespace) {
+                    let prefix = if prefix.is_empty() {
                         Value::Bool(false)
                     } else {
                         self.encode(prefix)
-                    },
-                    self.encode(&value),
-                ];
-                events.push(self.emission(Handler::Namespace, data, position));
+                    };
+                    events.emit(Handler::Namespace, [prefix, self.encode(&value)], position);
+                }
             } else {
                 attributes.push((name, value));
             }
@@ -83,38 +85,38 @@ impl Parser {
                 }
             }
         }
-        let name = self.scoped(&qualified, false);
-        let mut values = PhpArray::new();
-        for (key, value) in attributes {
-            let name = self.scoped(&key, true);
-            values.insert(
-                ArrayKey::str(self.options.target.encode(&name)),
-                self.encode(&value),
+        if events.wants(Handler::Start) {
+            let mut values = PhpArray::new();
+            for (key, value) in attributes {
+                let name = self.scoped(&key, true);
+                values.insert(
+                    ArrayKey::str(self.options.target.encode(&name)),
+                    self.encode(&value),
+                );
+            }
+            events.emit(
+                Handler::Start,
+                [self.element_name(&qualified), Value::from(values)],
+                position,
             );
         }
-        events.push(self.emission(
-            Handler::Start,
-            vec![self.encode(&name), Value::from(values)],
-            position,
-        ));
         self.elements.push(Open {
             qualified,
-            scoped: name,
             namespaces,
         });
         Ok(())
     }
 
-    pub(super) fn close(&mut self, qualified: &str, events: &mut Vec<Emission>) -> Result<(), i64> {
+    pub(super) fn close(&mut self, qualified: &str, events: &mut Events) -> Result<(), i64> {
         let element = self.elements.pop().ok_or(76i64)?;
         if element.qualified != qualified {
             return Err(76);
         }
-        events.push(self.emission(
-            Handler::End,
-            vec![self.encode(&element.scoped)],
-            self.cursor,
-        ));
+        if events.wants(Handler::End) {
+            // The namespace is still in scope, but the caller can have changed
+            // case folding or the tag offset since the start event.
+            events.emit(Handler::End, [self.element_name(qualified)], self.cursor);
+        }
         for (prefix, previous) in element.namespaces.into_iter().rev() {
             if let Some(previous) = previous {
                 self.namespaces.insert(prefix, previous);
@@ -125,23 +127,33 @@ impl Parser {
         Ok(())
     }
 
-    fn scoped(&self, name: &str, attribute: bool) -> String {
-        let mut rendered = name.to_owned();
+    fn element_name(&self, qualified: &str) -> Value {
+        let name = self.scoped(qualified, false);
+        let offset = self.options.skip_tag_start;
+        if offset == 0 {
+            return self.encode(&name);
+        }
+        // PHP counts bytes in the target encoding, even inside a UTF-8 character.
+        let bytes = match self.options.target {
+            Codec::Utf8 => Cow::Borrowed(name.as_bytes()),
+            codec => Cow::Owned(codec.encode(&name)),
+        };
+        Value::from(bytes.get(offset..).unwrap_or_default())
+    }
+
+    fn scoped<'a>(&self, name: &'a str, attribute: bool) -> Cow<'a, str> {
+        let mut rendered = Cow::Borrowed(name);
         if let Some(separator) = &self.namespace_separator {
             let (prefix, local) = name.split_once(':').unwrap_or(("", name));
             if !(attribute && prefix.is_empty())
                 && let Some(uri) = self.namespaces.get(prefix).filter(|uri| !uri.is_empty())
             {
-                rendered = format!("{uri}{separator}{local}");
+                rendered = Cow::Owned(format!("{uri}{separator}{local}"));
             }
         }
         if self.options.case_fold {
-            rendered.make_ascii_uppercase();
+            rendered.to_mut().make_ascii_uppercase();
         }
-        if attribute {
-            rendered
-        } else {
-            rendered.chars().skip(self.options.skip_tag_start).collect()
-        }
+        rendered
     }
 }
