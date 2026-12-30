@@ -21,6 +21,10 @@
 //! closure can assign to (`$fib = function ($n) use (&$fib) { ... }`). Only
 //! then is the closure kept beside the frames (`FastStack::closures`).
 //!
+//! `$user->grade($a * 2)`, whose argument is worked out between the
+//! `InitMethodCall` and the `Call`, is the same op, with the object in the
+//! place of the closure (`MethodCall`).
+//!
 //! A call of a variable that anything can change, such as one of a script
 //! outside its functions, makes a copy of it first in the interpreter. The op
 //! makes none: that is only there again when the interpreter gets the frames.
@@ -36,12 +40,13 @@ use crate::calls::prepared_call::CallKind;
 use crate::classes::{ClassIndex, ClassTable};
 use crate::closures::{ClosureEntry, ClosureState};
 use crate::code_table::{CodeTable, FunctionIndex};
-use crate::fast_tier::oop::{OopTables, Window};
-use crate::fast_tier::stack::{Entered, FastFrame, FreeSlots};
+use crate::fast_tier::oop::{self, FrameOop, OopTables, StaticEntry, Window};
+use crate::fast_tier::stack::{Entered, FastFrame, FastStack, FreeSlots};
 use crate::fast_tier::{
-    FastEntry, FastFunction, TAG_BOOL, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+    FastEntry, FastFunction, MethodCall, Op, TAG_BOOL, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL,
+    TAG_UNINIT,
 };
-use crate::unit_caches::StaticSlot;
+use crate::unit_caches::{SiteRecord, StaticSlot};
 
 /// The most registers above the arguments that a call can fill: parameters
 /// without an argument, and what the closure captured.
@@ -93,6 +98,14 @@ pub(crate) fn resolve<'a, const DUE: bool>(
     window: Window<'_, DUE>,
     (callee, count, first): (u8, usize, usize),
 ) -> Option<DynamicCall> {
+    if let Some(call) = (callee as usize).checked_sub(first) {
+        let Some(FastEntry::Compiled(running)) = table.get(callers.running.index()) else {
+            return None;
+        };
+        let tables = tables.of(code, running, &mut { OopTables::UNKNOWN });
+        let call = *running.method_calls.get(call)?;
+        return enter_method((code, classes), tables, (running, call), window);
+    }
     let Window { t, v, heap, .. } = &window;
     if t[callee as usize] != TAG_HEAP {
         return None;
@@ -136,6 +149,84 @@ pub(crate) fn resolve<'a, const DUE: bool>(
         closures.push(object);
     }
     Some(call)
+}
+
+/// [`resolve`] for the `InitMethodCall` of `call`, in the function `running`.
+/// What it found the last time holds for another object of that class.
+///
+/// A receiver that the frame takes leaves its register here. The call can
+/// still turn out to be one for the interpreter: see [`give_back`].
+#[inline(never)]
+fn enter_method<const DUE: bool>(
+    (code, classes): (&CodeTable, &ClassTable),
+    tables: &FrameOop<'_>,
+    (running, call): (&FastFunction, MethodCall),
+    window: Window<'_, DUE>,
+) -> Option<DynamicCall> {
+    let MethodCall {
+        init,
+        receiver: register,
+        taken,
+    } = call;
+    if window.t[register as usize] != TAG_HEAP {
+        return None;
+    }
+    let slot = window.v[register as usize];
+    let Some(Some(Value::Object(object))) = window.heap.get(slot as usize) else {
+        return None;
+    };
+    if (classes.has_lazy_objects && object.lazy().is_some())
+        || (taken && window.free_heap.keeps_slot(window.heap, slot))
+    {
+        return None;
+    }
+    let key = StaticSlot::key(running.index, init as usize);
+    let known = &tables.cache.static_slots()[StaticSlot::place(key)];
+    let class = SiteRecord::address(&object.class);
+    let found = known.get();
+    let function = if found.key == key && found.class == class {
+        found.function
+    } else {
+        let caller = (running.index, tables.scope_index);
+        let function = oop::method_of(code, classes, caller, init as usize, object)?;
+        known.set(StaticSlot {
+            key,
+            function,
+            entry: StaticEntry::Instance,
+            class,
+        });
+        function
+    };
+    let entered = if taken {
+        window.t[register as usize] = TAG_UNINIT;
+        Entered::owning_this(CallKind::Method)
+    } else {
+        Entered::METHOD
+    };
+    Some(DynamicCall::plain(function, slot as u32, entered))
+}
+
+/// Puts the receiver back that [`enter_method`] took from its register, when
+/// Tier 2 stops at the call in `running` after all. The register still has
+/// the number of its slot, and nothing else empties it before the call.
+#[cold]
+pub(crate) fn give_back<const DUE: bool>(
+    fast_stack: &mut FastStack<DUE>,
+    running: &FastFunction,
+    base: usize,
+    at: usize,
+) {
+    if let Some(op) = running.ops.get(at)
+        && op.op == Op::CallDynamic
+        && let Some(call) = op.b.checked_sub(running.reg_count)
+        && let Some(call) = running.method_calls.get(call as usize)
+        && call.taken
+    {
+        let tag = &mut fast_stack.tags[base + call.receiver as usize];
+        if *tag == TAG_UNINIT {
+            *tag = TAG_HEAP;
+        }
+    }
 }
 
 /// [`resolve`] for `'name'` of a function, or `[$object, 'name']` of a method

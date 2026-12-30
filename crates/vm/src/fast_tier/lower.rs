@@ -24,8 +24,9 @@ use crate::fast_tier::inline;
 use crate::fast_tier::named_calls::{self, BoundNames, NamedCall};
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
-    CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, Op, STATIC_READ, STATIC_WRITE, StaticCall,
-    TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_INT, TAG_NULL, TAG_UNINIT,
+    CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, MethodCall, NEW_CLASS_CONST, NEW_CONCAT,
+    NEW_COUNT, Op, STATIC_READ, STATIC_WRITE, StaticCall, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_INT,
+    TAG_NULL, TAG_UNINIT,
 };
 
 const MAX_FAST_REGS: usize = 255;
@@ -48,13 +49,28 @@ pub(crate) fn classify_fast_candidate(
 ) -> crate::function_facts::FastCandidate {
     use crate::function_facts::FastCandidate;
 
-    match classify(function, self_local, Extras::NONE) {
-        FastCandidate::None if may_run_late(function) => {
-            match classify(function, self_local, Extras::ANY) {
-                FastCandidate::None => FastCandidate::None,
-                _ => FastCandidate::Late,
-            }
-        }
+    // A loop that only counts besides its arithmetic is faster in native code,
+    // which gets what Tier 2 does not take.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    let counts = !function.instructions.iter().copied().any(counts)
+        || function.instructions.iter().copied().any(is_not_native)
+        || !phera_jit::entry_candidate(function);
+    #[cfg(not(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    let counts = true;
+    let with = |extras: Extras<'_>| classify(function, self_local, Extras { counts, ..extras });
+    match with(Extras::NONE) {
+        FastCandidate::None if may_run_late(function) => match with(Extras::ANY) {
+            FastCandidate::None => FastCandidate::None,
+            _ => FastCandidate::Late,
+        },
         found => found,
     }
 }
@@ -73,6 +89,8 @@ fn may_run_late(function: &Function) -> bool {
 #[derive(Clone, Copy)]
 struct Extras<'a> {
     foreach: bool,
+    /// `count($list)`.
+    counts: bool,
     calls: CallsByName<'a>,
 }
 
@@ -88,10 +106,12 @@ enum CallsByName<'a> {
 impl Extras<'_> {
     const NONE: Self = Self {
         foreach: false,
+        counts: true,
         calls: CallsByName::None,
     };
     const ANY: Self = Self {
         foreach: true,
+        counts: true,
         calls: CallsByName::Any,
     };
 }
@@ -369,7 +389,10 @@ fn match_static_call(
             I::Call { .. } => {
                 // The callee is read at the call.
                 if let Some(callee) = called_value(insts[start])
-                    && written(insts, start + 1..k, callee)
+                    && insts[start + 1..k].iter().any(|&inst| {
+                        inst_overwrites_reg(inst, callee)
+                            && !releases_receiver(function, inst, insts[start])
+                    })
                 {
                     return None;
                 }
@@ -387,13 +410,14 @@ fn match_static_call(
             } => sent += 1,
             I::NameArgument { .. } if matches!(insts[start], I::InitCall { .. }) => {}
             I::SendPath { path }
-                if matches!(insts[start], I::InitCall { .. })
+                if matches!(insts[start], I::InitCall { .. } | I::InitMethodCall { .. })
                     && lower_sent_path(function, 0, path).is_some() =>
             {
                 sent += 1
             }
             I::SendTake { src, .. } if written(insts, start + 1..k, src) => sent += 1,
             I::Clear { reg } if written(insts, start + 1..k, reg) => {}
+            _ if releases_receiver(function, inst, insts[start]) => {}
             _ if repeatable_result(function, inst)
                 .is_some_and(|dst| dst.index() >= function.locals.len()) => {}
             _ => return None,
@@ -432,14 +456,29 @@ fn match_copied_callee(
     (released && !used).then_some(end)
 }
 
+/// Whether `inst`, between `init` and its `Call`, empties the temporary that
+/// `init` has the receiver in: `$this->scale($x * 2)`. The callee's frame takes
+/// the object then.
+fn releases_receiver(function: &Function, inst: I, init: I) -> bool {
+    matches!(
+        (inst, init),
+        (I::Clear { reg }, I::InitMethodCall { receiver, .. })
+            if reg == receiver && reg.index() >= function.locals.len()
+    )
+}
+
 /// The register of the value that a call calls: `$f($x)`, and
-/// `call_user_func($f, $x)`, which makes the same call.
+/// `call_user_func($f, $x)`, which makes the same call. For `$user->name($x)`
+/// the one with the object.
 fn called_value(init: I) -> Option<Reg> {
     match init {
         I::InitDynamicCall { callee }
         | I::InitUserCallback {
             callback: callee,
             arguments: CallbackArguments::Positional,
+        }
+        | I::InitMethodCall {
+            receiver: callee, ..
         } => Some(callee),
         _ => None,
     }
@@ -515,7 +554,6 @@ fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
         | I::LoadNull { dst }
         | I::LoadConst { dst, .. }
         | I::Move { dst, .. }
-        | I::Binary { dst, .. }
         | I::BinaryInt { dst, .. }
         | I::Unary { dst, .. }
         | I::Cast { dst, .. }
@@ -525,6 +563,7 @@ fn repeatable_result(function: &Function, inst: I) -> Option<Reg> {
         | I::FetchProp { dst, .. }
         | I::FetchNamedClassConstant { dst, .. }
         | I::FetchThis { dst } => dst,
+        I::Binary { dst, .. } => dst,
         _ => return None,
     };
     is_supported_in_loop(function, inst).then_some(dst)
@@ -540,7 +579,7 @@ fn supported_span(
     limit: usize,
 ) -> Option<usize> {
     let inst = *insts.get(i)?;
-    match inst {
+    let end = match inst {
         I::IterStart { .. } | I::IterNext { .. } | I::IterNextKeyed { .. } | I::IterEnd { .. } => {
             (extras.foreach && foreach_registers(function) > 0 && walks_value(function, insts, i))
                 .then_some(i + 1)
@@ -556,6 +595,7 @@ fn supported_span(
         }
         I::InitStaticCall { .. }
         | I::InitDynamicCall { .. }
+        | I::InitMethodCall { .. }
         | I::InitUserCallback {
             arguments: CallbackArguments::Positional,
             ..
@@ -569,7 +609,8 @@ fn supported_span(
         },
         I::New { .. } => match_new_span(function, insts, i, limit),
         _ => is_supported_in_loop(function, inst).then_some(i + 1),
-    }
+    }?;
+    (extras.counts || !insts[i..end].iter().copied().any(counts)).then_some(end)
 }
 
 /// Whether the instruction at `i` belongs to a `foreach` that Tier 2 runs: not
@@ -619,6 +660,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::LoadConst { .. }
         | I::AssignConst { .. }
         | I::NewArray { .. }
+        | I::ArrayPush { .. }
         | I::Move { .. }
         | I::Assign { .. }
         | I::AssignTake { .. }
@@ -641,6 +683,10 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::Return { .. }
         | I::ReturnNull => true,
         I::FetchProp { mode, .. } => mode != FetchMode::Destructure,
+        I::Binary {
+            op: BinaryOp::Concat,
+            ..
+        } => true,
         I::Binary { op, .. } => lower_binary(op, 0, 0, 0, false).is_some(),
         I::BinaryInt { op, .. } => lower_binary_int(op, 0, 0, 0, false).is_some(),
         I::AssignOp { op, local, src } | I::AssignOpTake { op, local, src } => {
@@ -650,7 +696,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         I::Unary { op, .. } => matches!(op, UnaryOp::Negate | UnaryOp::Not | UnaryOp::BitwiseNot),
         I::Cast { to, .. } => matches!(to, CastKind::Int | CastKind::Float | CastKind::Bool),
         I::BuiltinUnary {
-            op: BuiltinUnary::Strlen,
+            op: BuiltinUnary::Strlen | BuiltinUnary::Count | BuiltinUnary::Sizeof,
             ..
         } => true,
         I::BinaryBranch { op, .. } | I::BinaryBranchIf { op, .. } => cmp_code(op).is_some(),
@@ -688,6 +734,40 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         I::CallDirect { count, .. } => count <= 16,
         _ => false,
     }
+}
+
+/// Whether `inst` counts an array, which native code does too.
+fn counts(inst: I) -> bool {
+    matches!(
+        inst,
+        I::BuiltinUnary {
+            op: BuiltinUnary::Count | BuiltinUnary::Sizeof,
+            ..
+        }
+    )
+}
+
+/// Whether native code runs no loop with `inst`, except when a method is as
+/// simple as a getter.
+#[cfg(all(
+    feature = "runtime-jit",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn is_not_native(inst: I) -> bool {
+    matches!(
+        inst,
+        I::CallMethod { .. }
+            | I::InitMethodCall { .. }
+            | I::InitStaticCall { .. }
+            | I::InitDynamicCall { .. }
+            | I::New { .. }
+            | I::NewArray { .. }
+            | I::Binary {
+                op: BinaryOp::Concat,
+                ..
+            }
+    )
 }
 
 /// Whether `path` is a static property itself, and names it in the code.
@@ -745,6 +825,7 @@ fn lower_at_depth(
     if require_candidate && facts.fast_candidate == crate::function_facts::FastCandidate::Late {
         let extras = Extras {
             foreach: true,
+            counts: true,
             calls: CallsByName::Bound(&named),
         };
         // What it calls by name in its loops are no functions for Tier 2.
@@ -813,6 +894,7 @@ fn lower_body(
         .map(|argument| argument.register().0 as u8)
         .collect();
     let mut static_calls: Vec<StaticCall> = Vec::new();
+    let mut method_calls: Vec<MethodCall> = Vec::new();
     let mut open_static: Option<OpenStaticCall> = None;
     // The call by name whose arguments are being lowered, and its first op.
     let mut open_named: Option<(&NamedCall, usize)> = None;
@@ -1123,6 +1205,7 @@ fn lower_body(
                     first_op: ops.len(),
                     registers: SmallVec::new(),
                     taken: 0,
+                    method: None,
                 });
                 i += 2;
                 continue;
@@ -1145,6 +1228,10 @@ fn lower_body(
                 ));
                 bc_ip.push(i as u32);
             }
+            // The call empties it.
+            I::Clear { .. }
+                if let Some(open) = &open_static
+                    && releases_receiver(function, inst, instructions[open.init]) => {}
             I::Clear { reg } if only_held_this(function, &is_target, i, reg) => {}
             I::Clear { reg } => {
                 ops.push(FastOp::new(Op::Clear, reg.0 as u8, 0, 0, 0));
@@ -1161,6 +1248,21 @@ fn lower_body(
                     ops.push(FastOp::new(Op::Clear, reg.0 as u8, 0, 0, 0));
                     bc_ip.push(i as u32);
                 }
+            }
+            I::Binary {
+                op: BinaryOp::Concat,
+                dst,
+                lhs,
+                rhs,
+            } => {
+                // `$a = $a . $b` can grow the text where it is.
+                let (to, right) = (dst.0 as u8, rhs.0 as u8);
+                ops.push(if dst == lhs {
+                    FastOp::new(Op::StrAppend, to, right, 0, 0)
+                } else {
+                    FastOp::new(Op::NewValue, to, right, NEW_CONCAT, i32::from(lhs.0))
+                });
+                bc_ip.push(i as u32);
             }
             I::Binary { op, dst, lhs, rhs } => {
                 let flt = inst_float[i];
@@ -1232,6 +1334,15 @@ fn lower_body(
                 src,
             } => {
                 ops.push(FastOp::new(Op::StrLen, dst.0 as u8, src.0 as u8, 0, 0));
+                bc_ip.push(i as u32);
+            }
+            I::BuiltinUnary {
+                op: BuiltinUnary::Count | BuiltinUnary::Sizeof,
+                dst,
+                src,
+            } => {
+                let (dst, src) = (dst.0 as u8, src.0 as u8);
+                ops.push(FastOp::new(Op::NewValue, dst, src, NEW_COUNT, 0));
                 bc_ip.push(i as u32);
             }
             I::IncDecLocal { mode, dst, local } => {
@@ -1439,7 +1550,13 @@ fn lower_body(
                 bc_ip.push(i as u32);
             }
             I::FetchNamedClassConstant { dst, .. } => {
-                ops.push(FastOp::new(Op::ClassConst, dst.0 as u8, 0, 0, i as i32));
+                ops.push(FastOp::new(
+                    Op::NewValue,
+                    dst.0 as u8,
+                    0,
+                    NEW_CLASS_CONST,
+                    i as i32,
+                ));
                 bc_ip.push(i as u32);
             }
             I::AssignPath { path, src } if is_static_property(function, path) => {
@@ -1622,6 +1739,7 @@ fn lower_body(
             }
             I::InitStaticCall { .. }
             | I::InitDynamicCall { .. }
+            | I::InitMethodCall { .. }
             | I::InitUserCallback {
                 arguments: CallbackArguments::Positional,
                 ..
@@ -1638,6 +1756,13 @@ fn lower_body(
                         first_op: ops.len(),
                         registers: SmallVec::new(),
                         taken: 0,
+                        method: matches!(inst, I::InitMethodCall { .. }).then(|| MethodCall {
+                            init: i as u32,
+                            receiver: callee.unwrap_or(0),
+                            taken: instructions[i + 1..end]
+                                .iter()
+                                .any(|&between| releases_receiver(function, between, inst)),
+                        }),
                     });
                 } else {
                     ops.push(FastOp::new(Op::Deopt, 0, 0, 0, 0));
@@ -1749,6 +1874,13 @@ fn lower_body(
                     open.registers.push(src.0 as u8);
                 }
             }
+            I::SendPath { path } if let Some(open) = &mut open_static => {
+                let above = (frame_registers + open.registers.len()) as u8;
+                ops.push(lower_sent_path(function, above, path)?);
+                bc_ip.push(i as u32);
+                open.taken |= 1 << open.registers.len();
+                open.registers.push(above);
+            }
             I::SendConst { constant } if let Some(open) = &mut open_static => {
                 let above = (frame_registers + open.registers.len()) as u8;
                 ops.push(lower_load_const(above, constant.0, unit, &mut f64_consts));
@@ -1761,13 +1893,23 @@ fn lower_body(
                 bc_ip.resize(ops.len() + 1, open.init as u32);
                 let first_argument = argument_registers.len() as u32;
                 argument_registers.extend_from_slice(&open.registers);
+                let (op, callee) = match (open.callee, open.method) {
+                    (None, _) => (Op::CallStatic, 0),
+                    (Some(callee), None) => (Op::CallDynamic, callee),
+                    // See `MethodCall`. A number too high for it is rare
+                    // enough to leave the call to the interpreter.
+                    (_, Some(method)) => {
+                        method_calls.push(method);
+                        match u8::try_from(frame_registers + method_calls.len() - 1) {
+                            Ok(number) => (Op::CallDynamic, number),
+                            Err(_) => (Op::Deopt, 0),
+                        }
+                    }
+                };
                 ops.push(FastOp::new(
-                    match open.callee {
-                        Some(_) => Op::CallDynamic,
-                        None => Op::CallStatic,
-                    },
+                    op,
                     assigned.unwrap_or(dst).0 as u8,
-                    open.callee.unwrap_or(0),
+                    callee,
                     open.copy,
                     static_calls.len() as i32,
                 ));
@@ -1894,7 +2036,7 @@ fn lower_body(
                 }
                 bc_ip.push(i as u32);
             }
-            I::AppendLocal { local, src } => {
+            I::AppendLocal { local, src } | I::ArrayPush { array: local, src } => {
                 ops.push(FastOp::new(Op::ArrPush, local.0 as u8, src.0 as u8, 0, 0));
                 bc_ip.push(i as u32);
             }
@@ -2180,6 +2322,7 @@ fn lower_body(
             unit: facts.unit_first,
             argument_registers: argument_registers.into_boxed_slice(),
             static_calls: static_calls.into_boxed_slice(),
+            method_calls: method_calls.into_boxed_slice(),
             bound_names,
         },
         direct_callees,
@@ -2215,6 +2358,8 @@ struct OpenStaticCall {
     /// leaves its register.
     registers: SmallVec<[u8; MAX_ARGUMENTS]>,
     taken: u16,
+    /// For the call of a method.
+    method: Option<MethodCall>,
 }
 
 /// One bit per tag of a value that is not in the heap.
