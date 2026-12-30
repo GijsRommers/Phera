@@ -17,9 +17,11 @@ same rules as opcache uses a compiled file (`crates/runtime/src/prefix.rs`):
 - What the script itself asked the filesystem (`file_exists`, `realpath`, a
   relative include's missing candidates) is checked before every fork,
   whatever the settings.
-- When such a check fails with `validate_timestamps=0`, the request runs from
-  the top and the worker keeps its resolved paths: an edited file must keep
-  its first code.
+- When a check fails, the request runs from the top. The worker's code cache
+  then looks at each file by the same settings, and keeps its resolved paths:
+  a new `flag` file must not make an edited file show before its interval
+  ends (with `validate_timestamps=0`: ever), as in PHP. A request that ran an
+  edited file's first code keeps no checkpoint, and the next one tries again.
 - Without timestamps but with `opcache.revalidate_path=1` there is no
   checkpoint: only an ordinary include can look a path up again.
 

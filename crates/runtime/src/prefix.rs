@@ -65,13 +65,11 @@ impl WorkerPrefix {
         {
             return Some((unit, vm));
         }
-        // Code that is never checked again stays what the worker loaded.
-        let frozen = !ready.policy.validate_timestamps;
+        // The request runs the files again. The code cache checks each by the
+        // same settings, so an edit does not show earlier because something
+        // else ended the checkpoint.
         entry.ready = None;
         entry.tried = None;
-        if !frozen {
-            worker.code.invalidate_paths();
-        }
         worker.server_storage.borrow_mut().clear();
         None
     }
@@ -94,15 +92,26 @@ impl WorkerPrefix {
         worker: &WebWorker,
         policy: IncludeCachePolicy,
     ) {
-        let Some(ready) = Ready::new(snapshot, paths, &worker.code, policy) else {
-            if policy.validate_timestamps {
-                worker.code.invalidate_paths();
-            }
+        let mut slot = self.0.borrow_mut();
+        let entry = slot.as_mut().filter(|e| e.script == script);
+        let ready = Ready::new(snapshot, paths, &worker.code, policy);
+        // An edited file: until the interval ends, the worker runs the code
+        // from before the edit. A later request can keep a checkpoint.
+        let edited = policy.validate_timestamps
+            && ready.as_ref().is_some_and(|ready| !ready.files_unchanged());
+        let ready = ready.filter(|ready| {
+            !edited
+                && (!policy.validate_timestamps || ready.directories_unchanged())
+                && ready.valid()
+        });
+        if ready.is_none() {
             worker.server_storage.borrow_mut().clear();
-            return;
-        };
-        if let Some(entry) = self.0.borrow_mut().as_mut().filter(|e| e.script == script) {
-            entry.ready = Some(ready);
+        }
+        if let Some(entry) = entry {
+            if edited {
+                entry.tried = None;
+            }
+            entry.ready = ready;
         }
     }
 }
@@ -148,16 +157,14 @@ impl Ready {
         if seen.len() != revisions.len() {
             return None;
         }
-        let ready = Self {
+        Some(Self {
             snapshot: Rc::new(snapshot),
             files,
             directories: directories.into_iter().collect(),
             cwd,
             policy,
             checked: Cell::new(Instant::now()),
-        };
-        let unchanged = !policy.validate_timestamps || ready.files_unchanged();
-        (unchanged && ready.valid()).then_some(ready)
+        })
     }
 
     fn valid(&self) -> bool {
@@ -176,22 +183,24 @@ impl Ready {
         if elapsed < self.policy.revalidate_freq && !self.policy.revalidate_path {
             return true;
         }
-        let unchanged = self.files_unchanged();
+        let unchanged = self.directories_unchanged() && self.files_unchanged();
         if unchanged {
             self.checked.set(now);
         }
         unchanged
     }
 
-    fn files_unchanged(&self) -> bool {
-        // Check the spelling too. Retargeting a directory symlink can change
-        // __FILE__ even when the new target is a hard link to the same inode.
+    /// Checks the spelling too. Retargeting a directory symlink can change
+    /// `__FILE__` even when the new target is a hard link to the same inode.
+    fn directories_unchanged(&self) -> bool {
         self.directories
             .iter()
             .all(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
-            && self
-                .files
-                .iter()
-                .all(|(path, stamp)| stamp.unchanged_file(path))
+    }
+
+    fn files_unchanged(&self) -> bool {
+        self.files
+            .iter()
+            .all(|(path, stamp)| stamp.unchanged_file(path))
     }
 }

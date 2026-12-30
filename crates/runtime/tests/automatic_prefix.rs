@@ -161,6 +161,34 @@ async fn a_checkpoint_checks_its_files_once_per_interval() {
     assert_eq!(answer(&worker, root, 3).await, "23");
 }
 
+/// An answer of the filesystem that changes ends the checkpoint, and not the
+/// interval in which an edited file keeps its first code. The worker keeps a
+/// new checkpoint once it runs the edited file.
+#[tokio::test]
+async fn an_edit_shows_at_the_end_of_its_interval_when_a_checkpoint_ends_earlier() {
+    let (dir, worker) = site_with(
+        "$flag = file_exists(__DIR__.'/flag'); usleep(1); echo $config['v'],$flag ? 'on' : 'off',$_GET['q'];",
+        &[("opcache.revalidate_freq", "2")],
+    );
+    let root = dir.path();
+    let started = std::time::Instant::now();
+    assert_eq!(answer(&worker, root, 1).await, "1off1");
+    drop(checkpoint(&worker, root));
+    std::fs::write(root.join("config.php"), "<?php $config=['v'=>2];").unwrap();
+    std::fs::write(root.join("flag"), "").unwrap();
+    for (request, expected) in [(2, "1on2"), (3, "1on3")] {
+        let got = answer(&worker, root, request).await;
+        if started.elapsed() < std::time::Duration::from_millis(1800) {
+            assert_eq!(got, expected);
+            assert!(worker.fork_snapshot(&root.join("index.php")).is_none());
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    assert_eq!(answer(&worker, root, 4).await, "2on4");
+    drop(checkpoint(&worker, root));
+    assert_eq!(answer(&worker, root, 5).await, "2on5");
+}
+
 #[tokio::test]
 async fn effects_and_handler_registration_run_once_per_request() {
     let (dir, worker) = site(
