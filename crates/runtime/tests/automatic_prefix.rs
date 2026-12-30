@@ -941,3 +941,28 @@ async fn a_shared_class_keeps_the_parent_it_was_linked_with() {
     }
     drop(checkpoint(&worker, root));
 }
+
+/// Functions read each request's own superglobals, also between requests
+/// that change theirs while others wait.
+#[tokio::test]
+async fn functions_of_a_fork_read_their_own_superglobals() {
+    let (dir, worker) = site(
+        r#"
+        function own() { return $_SERVER['HTTP_X_ID'] . $_GET['q'] . ($_COOKIE['n'] ?? '-') . ($GLOBALS['mine'] ?? '-'); }
+        function has($key) { return array_key_exists($key, $_POST) . isset($_REQUEST[$key]) . count($_POST); }
+        function change($n) { $_SERVER['HTTP_X_ID'] = "s$n"; $_GET = ['q' => "g$n"]; unset($_COOKIE['n']); $GLOBALS['mine'] = "m$n"; }
+        $before = own() . has('p');
+        change($_GET['q']);
+        usleep(1000);
+        echo $before, ':', own(), ':', $config['v'];
+    "#,
+    );
+    let root = dir.path();
+    let verify = async |n| {
+        let got = answer(&worker, root, n).await;
+        assert_eq!(got, format!("{n}{n}{n}-111:s{n}g{n}-m{n}:1"));
+    };
+    verify(1).await;
+    drop(checkpoint(&worker, root));
+    futures_util::future::join_all((2..34).map(verify)).await;
+}

@@ -6,6 +6,7 @@
 //! $value = $options[$group][$key] ?? null;    // Fetch, Quiet
 //! return $this->instances[$id];               // Fetch, Read
 //! return self::$instance;                     // Fetch, Read
+//! $method = $_SERVER['REQUEST_METHOD'];       // Fetch, Read
 //! return $this->$name;                        // Fetch, Read
 //! return $this->{$name}[$key] ?? null;        // Fetch, Quiet
 //! if (isset($this->bindings[$id])) { ... }    // Fetch, Isset
@@ -165,6 +166,38 @@ pub(super) fn static_read_step<const GUARDED: bool, const FIXED: bool>(
             steps => walk(slots, steps, Some(&*value), quiet, result)?,
         }
     };
+    if let Some(value) = value
+        && matches!(store::<GUARDED, _>(slots, dst, value), ScalarStep::Fallback)
+    {
+        return None;
+    }
+    Some(next)
+}
+
+/// Copies to `dst` what a `Fetch` in `mode` reads of the global `root`, or of
+/// the element at `steps` below it, and answers where the loop goes on.
+/// `None` has done nothing.
+#[inline(always)]
+pub(super) fn global_read_step<const GUARDED: bool, const FIXED: bool>(
+    root: &Value,
+    steps: &[Step],
+    (dst, mode): (Reg, FetchMode),
+    instructions: &[Instruction],
+    mut slots: Tail<'_, FIXED>,
+    ip: usize,
+) -> Option<usize> {
+    let slots = &mut slots;
+    if root.is_reference() || mode == FetchMode::Destructure {
+        return None;
+    }
+    let quiet = matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty);
+    let test = match quiet {
+        true => null_test(instructions, ip, dst, slots),
+        false => None,
+    };
+    let (value, next) = walk(slots, steps, Some(root), quiet, |found| {
+        read_result(found, test, instructions, ip)
+    })?;
     if let Some(value) = value
         && matches!(store::<GUARDED, _>(slots, dst, value), ScalarStep::Fallback)
     {
