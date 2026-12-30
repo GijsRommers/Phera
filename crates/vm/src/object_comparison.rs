@@ -14,7 +14,6 @@ use phera_value::{Diagnostics, Object, ObjectComparison, ObjectOperands, OpError
 
 use crate::Vm;
 use crate::classes::{Class, class::ClassOrigin, property_facts::PropertyFacts};
-use crate::fast::owns_heap_values;
 
 fn hooks(object: &Object) -> Option<&ClassHooks> {
     object
@@ -78,7 +77,7 @@ pub(crate) fn quiet_order(
         {
             return None;
         }
-        declared_order(left, right, diagnostics)?
+        property_order(left, right, diagnostics)?
     };
     Some(crate::string_comparison::comparison_value(operator, order))
 }
@@ -86,35 +85,65 @@ pub(crate) fn quiet_order(
 /// Borrow matching declared slots in PHP order. Check the entire layout even
 /// after a difference: the general walker compares table sizes first. Never
 /// materialize deferred values or enter PHP while either table is borrowed.
-fn declared_order(left: &Object, right: &Object, diagnostics: &mut dyn Diagnostics) -> Option<i8> {
+fn property_order(left: &Object, right: &Object, diagnostics: &mut dyn Diagnostics) -> Option<i8> {
     // Lazy ghosts and proxies carry their state in the native payload.
     if left.native.try_borrow().ok()?.is_some() || right.native.try_borrow().ok()?.is_some() {
         return None;
     }
     left.with_properties(|a| {
         right.with_properties(|b| {
-            let layout = a.layout()?;
-            if !Rc::ptr_eq(layout, b.layout()?) || a.others().is_some() || b.others().is_some() {
-                return None;
-            }
+            let slots = match (a.layout(), b.layout()) {
+                (Some(x), Some(y)) if Rc::ptr_eq(x, y) => x.len(),
+                (None, None) => 0,
+                _ => return None,
+            };
+            // Dynamic properties follow the declared slots. Their insertion
+            // order may differ, so walk the left table and look up each key.
+            let dynamic = match (a.others(), b.others()) {
+                (None, None) => None,
+                (Some(x), Some(y)) if x.len() == y.len() => Some((x, y)),
+                _ => return None,
+            };
             let mut order = 0;
-            for slot in 0..layout.len() {
-                let x = a.slot_entry_fast(slot)?;
-                let y = b.slot_entry_fast(slot)?;
-                if owns_heap_values(x) || owns_heap_values(y) {
-                    return None;
-                }
-                let (x, y) = (x.as_ref()?, y.as_ref()?);
+            for slot in 0..slots {
+                let x = a.slot_entry_fast(slot)?.as_ref()?;
+                let y = b.slot_entry_fast(slot)?.as_ref()?;
                 if order == 0 {
-                    order = match (x, y) {
-                        (Value::Int(x), Value::Int(y)) => x.cmp(y) as i8,
-                        _ => phera_value::compare(x, y, diagnostics).ok()?,
-                    };
+                    order = scalar_order(x, y, diagnostics)?;
+                }
+            }
+            if order == 0
+                && let Some((x, y)) = dynamic
+            {
+                for (key, value) in x.iter() {
+                    order = scalar_order(value, y.get(&key)?, diagnostics)?;
+                    if order != 0 {
+                        break;
+                    }
                 }
             }
             Some(order)
         })?
     })?
+}
+
+fn scalar_order(x: &Value, y: &Value, diagnostics: &mut dyn Diagnostics) -> Option<i8> {
+    let scalar = |v: &Value| {
+        matches!(
+            v,
+            Value::Null
+                | Value::Boolean(_)
+                | Value::Int(_)
+                | Value::Double(_)
+                | Value::String(_)
+                | Value::InternedStr(_)
+        )
+    };
+    match (x, y) {
+        (Value::Int(x), Value::Int(y)) => Some(x.cmp(y) as i8),
+        _ if scalar(x) && scalar(y) => phera_value::compare(x, y, diagnostics).ok(),
+        _ => None,
+    }
 }
 
 /// Shared object dispatch for VM operators and the iterative container walker.

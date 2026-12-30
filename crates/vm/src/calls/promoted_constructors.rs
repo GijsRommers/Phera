@@ -23,7 +23,6 @@ use std::rc::Rc;
 
 use phera_bytecode::{Instruction, Reg};
 use phera_value::{Properties, Value};
-use smallvec::SmallVec;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::classes::class::{PromotedCtor, PromotedDefault, PromotedField};
@@ -63,6 +62,7 @@ impl Machine<'_> {
     /// A full positional call can fill the object's inline slots as it reads
     /// each send. Only borrow locals and constants here, so a later mismatch
     /// leaves every register intact for the general sequence.
+    #[inline]
     fn positional_slots(
         &self,
         position: Position,
@@ -79,13 +79,24 @@ impl Machine<'_> {
         let Instruction::Call { dst, .. } = *code.get(ip)? else {
             return None;
         };
+        // A named call can have the same instruction count. Decline before
+        // copying any earlier arguments or checking their types.
+        let sends = &code[position.ip..ip];
+        if !sends.iter().all(|send| {
+            matches!(
+                send,
+                Instruction::SendLocal { .. } | Instruction::SendConst { .. }
+            )
+        }) {
+            return None;
+        }
         let mut slots = [const { None }; 4];
-        for (index, field) in promoted.fields.iter().enumerate() {
+        for (index, (field, send)) in promoted.fields.iter().zip(sends).enumerate() {
             // A constructor may skip, reorder or reuse a parameter.
             if usize::from(field.param) != index {
                 return None;
             }
-            let value = match code[position.ip + index] {
+            let value = match *send {
                 Instruction::SendLocal { local } => {
                     let value = self
                         .registers
@@ -118,12 +129,19 @@ impl Machine<'_> {
             return None;
         }
         let base = position.frame.base();
-        let mut taken = SmallVec::new();
-        let (properties, destination, ip) = self
-            .positional_slots(position, class, promoted)
-            .or_else(|| {
-                self.promoted_arguments::<GUARDED>(position, class, promoted, &mut taken)
-            })?;
+        // One consumed register per parameter at most. The constructor
+        // detector currently accepts up to 16 parameters. Refuse an excess
+        // send before emptying any register.
+        let mut taken = [Reg(0); 16];
+        let mut count = 0;
+        let (properties, destination, ip) = match self.positional_slots(position, class, promoted) {
+            Some(call) => call,
+            None => self.promoted_arguments::<GUARDED>(position, class, promoted, |src| {
+                *taken.get_mut(count)? = src;
+                count += 1;
+                Some(())
+            })?,
+        };
         // Releasing what the destination held may run a destructor.
         let destination_slot = self.registers.stored_at(base + destination.index())?;
         if GUARDED && !holds_plain(destination_slot) {
@@ -132,7 +150,7 @@ impl Machine<'_> {
         let object = self
             .classes
             .allocate_with_properties(class.clone(), properties);
-        for register in taken {
+        for register in &taken[..count] {
             drop(self.registers.take_defined(base + register.index()));
         }
         let slots = &mut self.registers.tail_mut(base);
@@ -149,7 +167,7 @@ impl Machine<'_> {
         position: Position,
         class: &Class,
         promoted: &PromotedCtor,
-        taken: &mut SmallVec<[Reg; 4]>,
+        mut take: impl FnMut(Reg) -> Option<()>,
     ) -> Option<(Properties, Reg, usize)> {
         use Instruction as I;
         let table = self.code;
@@ -157,8 +175,14 @@ impl Machine<'_> {
         let base = position.frame.base();
         let code = table.instructions(caller);
         let parameters = usize::from(promoted.param_count);
-        let mut arguments = SmallVec::<[Option<Value>; 4]>::new();
-        arguments.resize_with(parameters, || None);
+        let mut inline = [const { None }; 4];
+        let mut wide;
+        let arguments = if parameters <= inline.len() {
+            &mut inline[..parameters]
+        } else {
+            wide = vec![None; parameters];
+            &mut wide[..]
+        };
         // A load whose register the next send reads.
         let mut loaded: Option<(Reg, Value)> = None;
         let mut positional = 0;
@@ -191,7 +215,7 @@ impl Machine<'_> {
                             return None;
                         };
                         if matches!(instruction, I::SendTake { .. }) {
-                            taken.push(src);
+                            take(src)?;
                         }
                         duplicate(&*stored.try_deref().ok()?)
                     }

@@ -20,7 +20,13 @@ compareRecords($a, $a);
 $a->tail = null;
 $b->extra = 1;
 compareRecords($a, $b);
-unset($b->extra);
+$a->label = 'row';
+$a->extra = '01';
+$b->label = 'row';
+compareRecords($a, $b);
+$b->extra = 2;
+compareRecords($a, $b);
+unset($a->extra, $a->label, $b->extra, $b->label);
 $key = '4';
 $b->key =& $key;
 compareRecords($a, $b);
@@ -34,6 +40,8 @@ try { var_dump($a <=> $b); } catch (Error $e) { echo $e->getMessage(), "\n"; }
 0 100101
 -1 011100
 1 010011
+0 100101
+-1 011100
 0 100101
 -1 011100
 -1 011100
