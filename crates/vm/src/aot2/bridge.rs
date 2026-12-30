@@ -176,7 +176,7 @@ impl Vm {
             }
             Aot2Exit::Exception => {
                 // What the frame had sent for calls that are not made now.
-                self.abandon_calls_unconstructed(place.1);
+                self.abandon_calls(place.1);
                 self.registers.truncate(place.1);
                 if self.aot2_goes_on() {
                     return Some(exit);

@@ -102,7 +102,7 @@ impl Vm {
             };
             // As when an exception leaves the function: an object under
             // construction gets no destructor.
-            self.abandon_calls_unconstructed(frame.start());
+            self.abandon_calls_of(&frame);
             self.mark_failed_constructor(&frame);
             self.closure_captures
                 .retain(|capture| capture.base < frame.base());

@@ -159,7 +159,9 @@ impl Vm {
             Vec::new()
         };
         self.end_reference_loops(iterators.iter().copied());
-        self.abandon_calls_unconstructed(end);
+        if let Some(frame) = self.call_stack.current().copied() {
+            self.abandon_frame_calls(&frame, end, handler.cleanup.iter().copied());
+        }
         self.closure_captures.retain(|capture| capture.base < base);
         self.registers.truncate(end);
         for register in &handler.cleanup {
@@ -221,10 +223,13 @@ impl Vm {
                 .keep_past_locals(frame.start(), extras.take_outliving());
             self.pop_property_guards(guards);
         }
+        // Before the loops, which go with the frame.
+        if let Some(frame) = self.call_stack.current().copied() {
+            self.abandon_calls_of(&frame);
+        }
         if let Some(frame) = self.call_stack.pop() {
             self.closure_captures
                 .retain(|capture| capture.base < frame.base());
-            self.abandon_calls_unconstructed(frame.start());
             self.mark_failed_constructor(&frame);
             self.release_temporaries(&frame);
             self.registers
