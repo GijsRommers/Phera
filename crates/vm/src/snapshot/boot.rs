@@ -619,6 +619,40 @@ mod tests {
         }
     }
 
+    /// A reference that lost its other owners does not make a request copy
+    /// the object again; one that is shared does.
+    #[tokio::test]
+    async fn a_reference_with_one_owner_is_a_plain_value_in_the_snapshot() {
+        let source = r#"<?php
+            class Bag {
+                public $items = [1];
+                public ?int $count = 1;
+                public $d; public $e; public $f;   // more than fit inline
+            }
+            $sorted = new Bag;                              // #1
+            $r = &$sorted->items; $c = &$sorted->count; unset($r, $c);
+            $aliased = new Bag; $alias = &$aliased->items;  // #2
+            $twins = new Bag; $twins->d = &$twins->e;       // #3
+            $emptied = new Bag; $r = &$emptied->items;      // #4
+            unset($emptied->items, $r); $emptied->items = 1;
+            class Two { public $a = 1; public $b = 2; }
+            $inline = new Two; $r = &$inline->a; unset($r); // #5
+            Phera\snapshot();
+            $alias[] = 2; $b = &$sorted->count; $b = 7;
+            echo $sorted->items[0], $sorted->count, $aliased->items[1], $inline->a;
+        "#;
+        let snapshot = snapshot_of(source, |_| {}).await;
+        let plan = snapshot.layout.recycle.clone().unwrap();
+        let kept: Vec<_> = (1..=5).filter(|&id| plan.keeps(id)).collect();
+        assert_eq!(kept, [1, 4, 5]);
+        for _ in 0..3 {
+            let mut vm = snapshot.fork().unwrap();
+            assert_eq!(vm.resume().await, 0);
+            assert_eq!(vm.output, b"1721");
+            vm.recycle();
+        }
+    }
+
     /// The host keeps a value of its own beside the script's, which is
     /// dropped with the VM and must not look like a handle that got away.
     #[tokio::test]
