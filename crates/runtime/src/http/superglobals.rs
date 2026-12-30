@@ -145,9 +145,9 @@ pub(crate) fn define_superglobals(
     script: &Path,
     document_root: &Path,
     environment: &PhpArray,
-    storage: &mut ServerStorage,
+    storage: &RefCell<ServerStorage>,
     form: Option<Form>,
-) -> Vec<TempPath> {
+) -> (Vec<TempPath>, ActiveServer) {
     let mut get = PhpArray::new();
     parse_pairs(
         &mut get,
@@ -180,7 +180,10 @@ pub(crate) fn define_superglobals(
 
     // PHP's default `request_order` is "GP": POST values override GET ones,
     // and cookies are left out.
-    let server = storage.prepare(request, &headers, script, document_root, environment);
+    let (server, active) =
+        storage
+            .borrow_mut()
+            .prepare(request, &headers, script, document_root, environment);
     // Empty superglobals share the pristine thread-local empty array; PHP
     // copy-on-write separates it on the script's first write. The filter
     // extension's `capture_http_inputs` keeps no reference to empty arrays.
@@ -222,7 +225,7 @@ pub(crate) fn define_superglobals(
             Value::from(files)
         },
     );
-    temporary_files
+    (temporary_files, active)
 }
 
 /// One request header as PHP sees it.
@@ -263,16 +266,60 @@ fn header<'a>(headers: &'a [JoinedHeader<'_>], name: &str) -> Option<&'a [u8]> {
         .map(|header| header.value.as_ref())
 }
 
-/// A worker can take the original, unmodified filter input back at
-/// shutdown. While PHP runs, only a weak handle is kept here so that
-/// debug_zval_dump sees the same number of owners. Each in-flight request
-/// owns its own storage and header layout.
+// Keep at most one populated array per worker. Every extra idle copy would
+// change PHP-visible reference counts of the inherited strings and keys.
+const MAX_INPUT_BYTES: usize = 8192;
+const MAX_HEADERS: usize = 64;
+const MAX_SERVER_FIELDS: usize = 512;
+
 #[derive(Default)]
 pub(crate) struct ServerStorage {
-    server: Option<Shared<PhpArray>>,
-    active: WeakValue<PhpArray>,
+    idle: Option<IdleServer>,
+    generation: u64,
+}
+
+struct IdleServer {
+    server: Shared<PhpArray>,
+    layout: Layout,
+}
+
+/// Only a weak handle while PHP runs, so debug_zval_dump sees the same
+/// number of owners. A cancelled request simply drops this handle.
+pub(crate) struct ActiveServer {
+    server: WeakValue<PhpArray>,
+    layout: Layout,
+    generation: u64,
+}
+
+struct Layout {
+    // When all header fields were appended, pop just that suffix on
+    // a layout change. A collision with an inherited key requires a rebuild.
+    suffix: Option<usize>,
     headers: Vec<HeaderName>,
     https: bool,
+}
+
+impl Layout {
+    /// Joined names are unique. A permutation changes PHP iteration order
+    /// but needs neither new keys nor a copy of the environment. If any
+    /// header had overwritten an earlier key, the suffix is not independent.
+    fn arrange(&mut self, https: bool, headers: &[JoinedHeader<'_>]) -> Option<usize> {
+        if self.https != https || self.headers.len() != headers.len() {
+            return None;
+        }
+        let mut remove = 0;
+        for (i, header) in headers.iter().enumerate() {
+            if self.headers[i].sent.eq_ignore_ascii_case(header.name) {
+                continue;
+            }
+            remove = self.suffix?;
+            let offset = self.headers[i + 1..]
+                .iter()
+                .position(|h| h.sent.eq_ignore_ascii_case(header.name))?;
+            self.headers.swap(i, i + 1 + offset);
+        }
+        Some(remove)
+    }
 }
 
 /// A header's name, with its keys in `$_SERVER`: clients send the same
@@ -299,8 +346,23 @@ impl HeaderName {
 }
 
 impl ServerStorage {
-    pub(crate) fn reclaim(&mut self) {
-        self.server = std::mem::take(&mut self.active).upgrade();
+    pub(crate) fn clear(&mut self) {
+        self.idle = None;
+        // An older request may still be running when the worker reloads.
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn reclaim(&mut self, active: ActiveServer) {
+        if active.generation != self.generation {
+            return;
+        }
+        let Some(server) = active.server.upgrade() else {
+            return;
+        };
+        self.idle = Some(IdleServer {
+            server,
+            layout: active.layout,
+        });
     }
 
     fn prepare(
@@ -310,39 +372,73 @@ impl ServerStorage {
         script: &Path,
         document_root: &Path,
         environment: &PhpArray,
-    ) -> Shared<PhpArray> {
-        let mut server = self
-            .server
-            .take()
-            .and_then(|mut server| {
-                (self.https == request.https
-                    && self.headers.len() == headers.len()
-                    && self
-                        .headers
-                        .iter()
-                        .zip(headers)
-                        .all(|(name, h)| name.sent.eq_ignore_ascii_case(h.name))
-                    && Shared::get_mut(&mut server).is_some())
-                .then_some(server)
-            })
-            .unwrap_or_else(|| {
-                self.https = request.https;
-                self.headers.clear();
-                self.headers
-                    .extend(headers.iter().map(|h| HeaderName::new(h.name)));
-                Shared::new(environment.clone())
-            });
+    ) -> (Shared<PhpArray>, ActiveServer) {
+        let reused = self.idle.take().and_then(|mut slot| {
+            let array = Shared::get_mut(&mut slot.server)?;
+            let remove = slot.layout.arrange(request.https, headers)?;
+            for _ in 0..remove {
+                array.pop()?;
+            }
+            Some(slot)
+        });
+        let fresh = reused.is_none();
+        let IdleServer {
+            mut server,
+            mut layout,
+        } = reused.unwrap_or_else(|| IdleServer {
+            server: Shared::new(environment.clone()),
+            layout: Layout {
+                suffix: None,
+                headers: headers.iter().map(|h| HeaderName::new(h.name)).collect(),
+                https: request.https,
+            },
+        });
         // Every field outside the immutable environment is overwritten,
         // including addresses, timestamps, paths and joined header values.
-        fill_server(
+        let before_headers = fill_server(
             Shared::make_mut(&mut server),
             request,
-            self.headers.iter().zip(headers),
+            layout.headers.iter().zip(headers),
             script,
             document_root,
         );
-        self.active = Shared::downgrade(&server);
-        server
+        if fresh {
+            let fields = headers.len()
+                + layout
+                    .headers
+                    .iter()
+                    .filter(|h| h.unprefixed.is_some())
+                    .count();
+            layout.suffix = (server.len() == before_headers + fields).then_some(fields);
+        }
+        // Bound both the array size and the variable-length input we retain.
+        // Environment strings are already owned by the worker.
+        let retain = server.len() <= MAX_SERVER_FIELDS
+            && headers.len() <= MAX_HEADERS
+            && request.target.len()
+                + request.path.len()
+                + request.query.len()
+                + request.method.len()
+                + request.protocol.len()
+                + script.as_os_str().len()
+                + document_root.as_os_str().len()
+                + headers
+                    .iter()
+                    .map(|h| h.name.len() + h.value.len())
+                    .sum::<usize>()
+                <= MAX_INPUT_BYTES;
+        // Keep the layout alive while PHP runs even for oversized requests.
+        // Its header keys contribute to observable string reference counts.
+        let active = ActiveServer {
+            server: if retain {
+                Shared::downgrade(&server)
+            } else {
+                WeakValue::default()
+            },
+            layout,
+            generation: self.generation,
+        };
+        (server, active)
     }
 }
 
@@ -352,7 +448,7 @@ fn fill_server<'a>(
     headers: impl Iterator<Item = (&'a HeaderName, &'a JoinedHeader<'a>)>,
     script: &Path,
     document_root: &Path,
-) {
+) -> usize {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -423,12 +519,14 @@ fn fill_server<'a>(
     let name = host.split(|&byte| byte == b':').next().unwrap_or_default();
     server.insert(Text::ServerName.key(), Value::from(name));
 
+    let before_headers = server.len();
     for (name, header) in headers {
         if let Some(key) = &name.unprefixed {
             server.insert(key.clone(), Value::from(header.value.as_ref()));
         }
         server.insert(name.key.clone(), Value::from(header.value.as_ref()));
     }
+    before_headers
 }
 
 /// The superglobals of a boot run (see `crate::boot`): no request. `$_SERVER`
@@ -479,12 +577,8 @@ pub(crate) fn define_boot_superglobals(
 mod tests {
     use super::*;
 
-    #[test]
-    fn reused_server_inputs_match_fresh_arrays_across_requests() {
-        let mut storage = ServerStorage::default();
-        let mut env = PhpArray::new();
-        env.insert(ArrayKey::str("HTTP_X_TAG"), Value::from("from-env"));
-        let mut request = HttpRequest {
+    fn request() -> HttpRequest {
+        HttpRequest {
             method: "GET".into(),
             target: "/a".into(),
             path: "/a".into(),
@@ -495,44 +589,162 @@ mod tests {
             remote_addr: "127.0.0.1:8080".parse().unwrap(),
             local_addr: "127.0.0.1:80".parse().unwrap(),
             https: false,
-        };
-        let build = |storage: &mut ServerStorage, req: &HttpRequest| {
-            storage.prepare(
-                req,
-                &join_repeated_headers(req),
-                Path::new("/index.php"),
-                Path::new("/"),
-                &env,
-            )
-        };
-        let first = build(&mut storage, &request);
+        }
+    }
+
+    fn build(storage: &mut ServerStorage, req: &HttpRequest) -> (Shared<PhpArray>, ActiveServer) {
+        let mut env = PhpArray::new();
+        env.insert(ArrayKey::str("HTTP_X_TAG"), Value::from("from-env"));
+        storage.prepare(
+            req,
+            &join_repeated_headers(req),
+            Path::new("/index.php"),
+            Path::new("/"),
+            &env,
+        )
+    }
+
+    #[test]
+    fn overlapping_requests_leave_only_one_reusable_server() {
+        let mut storage = ServerStorage::default();
+        let mut req = request();
+        req.headers.push(("Cookie".into(), b"a=1".to_vec()));
+        req.headers.push(("Accept".into(), b"text/plain".to_vec()));
+        let (first, one) = build(&mut storage, &req);
+
+        req.headers.swap(1, 2);
+        let (second, two) = build(&mut storage, &req);
+
+        assert!(!Shared::ptr_eq(&first, &second));
+        storage.reclaim(one);
+        storage.reclaim(two);
+        drop((first, second));
+
+        req.headers.swap(1, 2);
+        req.headers[1].1 = b"a=2".to_vec();
+        req.headers.push(("cookie".into(), b"b=3".to_vec()));
+        let (a, _) = build(&mut storage, &req);
+        assert!(storage.idle.is_none());
+        assert_eq!(
+            a.get(&ArrayKey::str("HTTP_COOKIE")),
+            Some(&Value::from("a=2, b=3"))
+        );
+        req.headers.swap(1, 2);
+        let (b, _) = build(&mut storage, &req);
+        assert!(!Shared::ptr_eq(&a, &b));
+        assert!(storage.idle.is_none());
+    }
+
+    #[test]
+    fn header_order_changes_reuse_the_array_and_preserve_inherited_fields() {
+        let mut storage = ServerStorage::default();
+        let mut req = request();
+        req.headers = vec![
+            ("Accept".into(), b"*/*".to_vec()),
+            ("Content-Type".into(), b"text/plain".to_vec()),
+        ];
+        let (first, active) = build(&mut storage, &req);
+        let allocation = Shared::as_ptr(&first);
+        storage.reclaim(active);
+        drop(first);
+
+        req.headers.reverse();
+        let (second, active) = build(&mut storage, &req);
+        assert_eq!(Shared::as_ptr(&second), allocation);
+        assert_eq!(second.last().unwrap().0, ArrayKey::str("HTTP_ACCEPT"));
+        storage.reclaim(active);
+        drop(second);
+
+        req.headers = vec![
+            ("X-Tag".into(), b"private".to_vec()),
+            ("Host".into(), b"example".to_vec()),
+        ];
+        let (third, active) = build(&mut storage, &req);
+        assert_eq!(
+            third.get(&ArrayKey::str("HTTP_X_TAG")),
+            Some(&Value::from("private"))
+        );
+        assert!(!third.contains_key(&ArrayKey::str("CONTENT_TYPE")));
+        assert!(!third.contains_key(&ArrayKey::str("HTTP_CONTENT_TYPE")));
+        storage.reclaim(active);
+        drop(third);
+
+        assert!(storage.idle.as_ref().unwrap().layout.suffix.is_none());
+        req.headers.reverse();
+        let (reversed, active) = build(&mut storage, &req);
+        assert_eq!(reversed.first().unwrap().0, ArrayKey::str("HTTP_X_TAG"));
+        assert_eq!(reversed.last().unwrap().0, ArrayKey::str("HTTP_HOST"));
+        storage.reclaim(active);
+        drop(reversed);
+        req.headers.clear();
+        let (last, _) = build(&mut storage, &req);
+        assert_eq!(
+            last.get(&ArrayKey::str("HTTP_X_TAG")),
+            Some(&Value::from("from-env"))
+        );
+    }
+
+    #[test]
+    fn storage_is_bounded_and_late_returns_cannot_repopulate_it_after_reload() {
+        let mut storage = ServerStorage::default();
+        let mut req = request();
+        let burst: Vec<_> = (0..10).map(|_| build(&mut storage, &req)).collect();
+        for (server, active) in burst {
+            storage.reclaim(active);
+            drop(server);
+        }
+        assert!(storage.idle.is_some());
+        let (live, active) = build(&mut storage, &req);
+        storage.clear();
+        storage.reclaim(active);
+        drop(live);
+        assert!(storage.idle.is_none());
+
+        req.headers[0].1 = vec![b'x'; MAX_INPUT_BYTES + 1];
+        let (large, active) = build(&mut storage, &req);
+        storage.reclaim(active);
+        assert!(storage.idle.is_none());
+        assert_eq!(
+            large
+                .get(&ArrayKey::str("HTTP_X_TAG"))
+                .unwrap()
+                .as_str_bytes(),
+            Some(req.headers[0].1.as_slice())
+        );
+    }
+
+    #[test]
+    fn reused_server_inputs_match_fresh_arrays_across_requests() {
+        let mut storage = ServerStorage::default();
+        let mut request = request();
+        let (first, active) = build(&mut storage, &request);
         let allocation = Shared::as_ptr(&first);
         assert_eq!(Shared::strong_count(&first), 1);
-        storage.reclaim();
+        storage.reclaim(active);
         drop(first);
         request.headers[0].1 = b"public".to_vec();
         request.target = "/b".into();
-        let second = build(&mut storage, &request);
+        let (second, active) = build(&mut storage, &request);
         assert_eq!(allocation, Shared::as_ptr(&second));
         let tag = ArrayKey::str("HTTP_X_TAG");
         assert_eq!(second.get(&tag), Some(&Value::from("public")));
         request.headers[0].1 = b"third".to_vec();
-        storage.reclaim();
-        let third = build(&mut storage, &request);
+        storage.reclaim(active);
+        let (third, active) = build(&mut storage, &request);
         assert!(!Shared::ptr_eq(&second, &third));
         assert_eq!(second.get(&tag), Some(&Value::from("public")));
         assert_eq!(third.get(&tag), Some(&Value::from("third")));
-        storage.reclaim();
+        storage.reclaim(active);
         drop(third);
         request.https = true;
         request.headers = vec![("Cookie".into(), b"a=1".to_vec())];
-        let tls = build(&mut storage, &request);
+        let (tls, active) = build(&mut storage, &request);
         assert_eq!(tls.get(&tag), Some(&Value::from("from-env")));
-        storage.reclaim();
+        storage.reclaim(active);
         drop(tls);
         request.headers.clear();
         request.https = false;
-        let plain = build(&mut storage, &request);
+        let (plain, _) = build(&mut storage, &request);
         assert!(!plain.contains_key(&ArrayKey::str("HTTPS")));
         assert!(!plain.contains_key(&ArrayKey::str("HTTP_COOKIE")));
     }

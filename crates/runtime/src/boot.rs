@@ -57,6 +57,7 @@ impl WebWorker {
             .runtime
             .boot_script(self, script, document_root, started)
             .await;
+        self.server_storage.borrow_mut().clear();
         self.snapshots.finish_boot(script, state);
         report
     }

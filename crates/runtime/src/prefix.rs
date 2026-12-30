@@ -1,6 +1,6 @@
 //! Automatic checkpoints are local to the worker and its immutable environment.
 //! There is no stale serving or class warmup for these checkpoints.
-use crate::{cache::FileStamp, worker_code_cache::WorkerCodeCache};
+use crate::{WebWorker, cache::FileStamp, worker_code_cache::WorkerCodeCache};
 use phera_bytecode::CompiledUnit;
 use phera_vm::{Snapshot, Vm};
 use std::{
@@ -38,7 +38,7 @@ impl WorkerPrefix {
     pub(crate) fn prepare(
         &self,
         script: &Path,
-        code: &WorkerCodeCache,
+        worker: &WebWorker,
     ) -> Option<(Arc<CompiledUnit>, Box<Vm>)> {
         let mut slot = self.0.borrow_mut();
         if slot.as_ref().is_none_or(|e| e.script != script) {
@@ -58,7 +58,8 @@ impl WorkerPrefix {
         }
         entry.ready = None;
         entry.tried = None;
-        code.invalidate_paths();
+        worker.code.invalidate_paths();
+        worker.server_storage.borrow_mut().clear();
         None
     }
 
@@ -77,10 +78,11 @@ impl WorkerPrefix {
         &self,
         script: &Path,
         (snapshot, paths): (Snapshot, Vec<PathBuf>),
-        cache: &WorkerCodeCache,
+        worker: &WebWorker,
     ) {
-        let Some(ready) = Ready::new(snapshot, paths, cache) else {
-            cache.invalidate_paths();
+        let Some(ready) = Ready::new(snapshot, paths, &worker.code) else {
+            worker.code.invalidate_paths();
+            worker.server_storage.borrow_mut().clear();
             return;
         };
         if let Some(entry) = self.0.borrow_mut().as_mut().filter(|e| e.script == script) {
