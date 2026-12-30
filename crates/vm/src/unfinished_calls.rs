@@ -9,7 +9,7 @@
 //! the frame, the innermost first. Each gives up its arguments, its object or
 //! closure, and then the arguments that a variadic parameter collects by name.
 
-use phera_bytecode::{Function, Instruction, Reg};
+use phera_bytecode::{Function, Instruction, Reg, Symbol};
 use phera_value::{Object, Shared, Value};
 use smallvec::SmallVec;
 
@@ -116,8 +116,8 @@ pub(crate) fn forget(
 enum Unfinished {
     /// The innermost call that has a record.
     Recorded,
-    /// Those arguments of a `CallDirect` that are there, or the operands of
-    /// the instruction that failed.
+    /// Those arguments of a direct call that are there, or the operands of the
+    /// instruction that failed.
     Values(SmallVec<[Reg; 4]>),
 }
 
@@ -133,9 +133,17 @@ enum Unfinished {
 ///
 /// What comes next for a temporary says what it is: an argument is not read
 /// before its call. The operands of the instruction that failed are the first
-/// to go.
-fn unfinished(function: &Function, ip: usize, mut held: SmallVec<[Reg; 8]>) -> Vec<Unfinished> {
+/// to go. The second list has those that nothing reads any more, which PHP
+/// does not have: `$object` once `$object->call(` holds it, or an array that
+/// went into another one.
+fn unfinished(
+    function: &Function,
+    symbols: &[Symbol],
+    ip: usize,
+    mut held: SmallVec<[Reg; 8]>,
+) -> (Vec<Unfinished>, SmallVec<[Reg; 8]>) {
     let mut calls = Vec::new();
+    let mut unread = SmallVec::new();
     // A call that could not be prepared has no record, but its `Call` follows.
     let before = ip
         .checked_sub(1)
@@ -179,26 +187,112 @@ fn unfinished(function: &Function, ip: usize, mut held: SmallVec<[Reg; 8]>) -> V
         }
         let read = reads_of(function, *instruction, &held);
         held.retain(|register| {
-            !read.contains(register) && !inst_overwrites_reg(*instruction, *register)
+            let is_read = read.contains(register);
+            let ends = is_read || inst_overwrites_reg(*instruction, *register);
+            if ends && !is_read {
+                unread.push(*register);
+            }
+            !ends
         });
-        if let Instruction::CallDirect { .. } = instruction
-            && !read.is_empty()
-        {
+        let is_call = match instruction {
+            Instruction::CallDirect { .. } => true,
+            Instruction::CallNativeDirect {
+                function, count, ..
+            } => symbols
+                .get(function.index())
+                .is_some_and(|symbol| !takes_operands(&symbol.name, *count)),
+            _ => false,
+        };
+        if is_call && !read.is_empty() {
             calls.push(Unfinished::Values(read));
         }
     }
-    calls
+    unread.extend(held);
+    (calls, unread)
 }
 
 /// The registers of `held` that `instruction` reads.
 fn reads_of(function: &Function, instruction: Instruction, held: &[Reg]) -> SmallVec<[Reg; 4]> {
     let mut read = SmallVec::new();
-    visit_reads(function, instruction, &mut |register| {
+    let mut note = |register| {
         if held.contains(&register) && !read.contains(&register) {
             read.push(register);
         }
-    });
+    };
+    match instruction {
+        // The fast tier has no use for these.
+        Instruction::SendSpread { src }
+        | Instruction::ReturnReference { src }
+        | Instruction::InitStatic { src, .. }
+        | Instruction::NewDynamic { class: src } => note(src),
+        Instruction::DynamicMethodCall {
+            receiver: first,
+            method: second,
+        }
+        | Instruction::DynamicInstanceOf {
+            source: first,
+            class: second,
+            ..
+        }
+        | Instruction::DynamicInstanceOfBranch {
+            src: first,
+            class: second,
+            ..
+        }
+        | Instruction::DynamicInstanceOfBranchIf {
+            src: first,
+            class: second,
+            ..
+        }
+        | Instruction::FetchDynamicClassConstant {
+            class: first,
+            name: second,
+            ..
+        } => {
+            note(first);
+            note(second);
+        }
+        _ => visit_reads(function, instruction, &mut note),
+    }
     read
+}
+
+/// Whether PHP compiles a call to the built-in function `name` with `count`
+/// arguments to an instruction with operands (`ZEND_FRAMELESS_ICALL`). Those
+/// stay among the temporaries:
+///
+/// ```php
+/// $list = [new A, max(new B, throw new Exception)];       // the array, then B
+/// $list = [new A, max(1, new B, throw new Exception)];    // B, then the array
+/// ```
+fn takes_operands(name: &str, count: u16) -> bool {
+    match count {
+        // `min($a, $b)` and `max($a, $b)`, which have names of their own.
+        2 if name.ends_with(phera_source::TWO_ARGUMENTS) => true,
+        0 | 1 => true,
+        2 => matches!(
+            name,
+            "array_key_exists"
+                | "class_exists"
+                | "dirname"
+                | "implode"
+                | "in_array"
+                | "preg_match"
+                | "property_exists"
+                | "str_contains"
+                | "str_starts_with"
+                | "strpos"
+                | "strstr"
+                | "strtr"
+                | "substr"
+                | "trim"
+        ),
+        3 => matches!(
+            name,
+            "in_array" | "preg_replace" | "str_replace" | "strpos" | "strstr" | "strtr" | "substr"
+        ),
+        _ => false,
+    }
 }
 
 fn prepares_call(instruction: &Instruction) -> bool {
@@ -223,27 +317,39 @@ impl Vm {
         &mut self,
         frame: &Frame,
         from: usize,
-        temporaries: impl Iterator<Item = Reg> + Clone,
+        temporaries: impl Iterator<Item = Reg>,
     ) {
         let base = frame.base();
         let held: SmallVec<[Reg; 8]> = temporaries
-            .clone()
             .filter(|register| {
                 let index = base + register.index();
-                self.registers.frees_any(index, index + 1)
+                self.registers.owns_any(index, index + 1)
             })
             .collect();
-        let calls = match held.is_empty() {
-            true => Vec::new(),
-            false => unfinished(self.code.function(frame.function), frame.ip(), held),
+        // An owner counts even when it is not the last one: another can be in
+        // a register that goes with it, as in `f($x, $x, [$x = null, bad()])`.
+        let (calls, unread) = match held.is_empty() {
+            true => Default::default(),
+            false => unfinished(
+                self.code.function(frame.function),
+                &self.code.unit(frame.function).symbols,
+                frame.ip(),
+                held,
+            ),
         };
         let mut sent = self.registers.len();
         let mut values = Vec::new();
-        let slots = temporaries.map(|register| base + register.index());
+        for register in unread {
+            // The last owner stays, to go with the other temporaries.
+            let index = base + register.index();
+            if !self.registers.frees_any(index, index + 1) {
+                self.registers.clear_arguments(index, 1);
+            }
+        }
         for call in calls {
             match call {
                 Unfinished::Recorded => {
-                    self.leave_recorded_call(from, slots.clone(), &mut sent, &mut values);
+                    self.leave_recorded_call(from, &mut sent, &mut values);
                 }
                 Unfinished::Values(registers) => {
                     let arguments = registers.iter().map(|register| base + register.index());
@@ -251,7 +357,7 @@ impl Vm {
                 }
             }
         }
-        while self.leave_recorded_call(from, slots.clone(), &mut sent, &mut values) {}
+        while self.leave_recorded_call(from, &mut sent, &mut values) {}
         if !values.is_empty() {
             values.reverse();
             self.object_ids.release_later(values);
@@ -271,7 +377,7 @@ impl Vm {
     pub(crate) fn abandon_calls(&mut self, from: usize) {
         let mut sent = self.registers.len();
         let mut values = Vec::new();
-        while self.leave_recorded_call(from, std::iter::empty(), &mut sent, &mut values) {}
+        while self.leave_recorded_call(from, &mut sent, &mut values) {}
         if !values.is_empty() {
             values.reverse();
             self.object_ids.release_later(values);
@@ -279,12 +385,10 @@ impl Vm {
     }
 
     /// Takes the innermost call with a record, when its window is at `from` or
-    /// above. Its arguments end at `sent`. The frame's `temporaries` can hold
-    /// its object too.
+    /// above. Its arguments end at `sent`.
     fn leave_recorded_call(
         &mut self,
         from: usize,
-        temporaries: impl Iterator<Item = usize>,
         sent: &mut usize,
         values: &mut Vec<Value>,
     ) -> bool {
@@ -295,13 +399,13 @@ impl Vm {
             return false;
         };
         let start = call.start();
-        if details.is_none() && !self.registers.frees_any(start, *sent) {
-            // Nothing here has to wait for another release.
-            self.registers.clear_arguments(start, *sent - start);
+        if details.is_none() && !self.registers.owns_any(start, *sent) {
+            // No release here can run PHP code.
+            // The window starts above the registers in use before the first
+            // argument is there.
+            self.registers
+                .clear_arguments(start, sent.saturating_sub(start));
         } else {
-            if let Some(object) = receiver_of(&self.registers, (&call, details.as_ref())) {
-                forget(&mut self.registers, &object, temporaries);
-            }
             let call = (&call, details);
             leave_call(&mut self.registers, call, *sent, None, values);
         }
