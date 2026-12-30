@@ -4,8 +4,8 @@ use phera_extension_api::value::Shared;
 use std::io;
 
 use phera_extension_api::{
-    ArrayKey, ConstantValue, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param,
-    ParamType, PhpArray, Registry, Value, args, value::Resource,
+    ArrayKey, ConstantValue, Context, DependsOn, FunctionEntry, LocalFuture, NativeError,
+    NativeResult, Param, ParamType, PhpArray, Registry, Value, args, value::Resource,
 };
 use rustix::fs::{Dir, Mode, OFlags};
 
@@ -32,7 +32,7 @@ pub fn register(registry: &mut Registry) {
         FunctionEntry::asynchronous("readdir", &[HANDLE], readdir),
         FunctionEntry::asynchronous("rewinddir", &[HANDLE], rewinddir),
         FunctionEntry::asynchronous("closedir", &[HANDLE], closedir),
-        FunctionEntry::sync("getcwd", &[], getcwd),
+        FunctionEntry::sync("getcwd", &[], getcwd).depends_on(DependsOn::Worker),
         FunctionEntry::sync("chdir", &[DIRECTORY], chdir),
     ] {
         registry.function(entry);

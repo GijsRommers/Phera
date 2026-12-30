@@ -2,8 +2,8 @@
 //! `array_key_exists`, `array_first` and their relatives.
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
-    ParamType, PhpArray, PhpString, Registry, Value, args,
+    ArrayKey, Context, DependsOn, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult,
+    Param, ParamType, PhpArray, PhpString, Registry, Value, args,
 };
 
 use super::search;
@@ -71,7 +71,8 @@ const ARRAY_KEYS: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("strict", ParamType::Bool).optional(),
     ],
     array_keys,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_keys(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(collect_keys(context, arguments))

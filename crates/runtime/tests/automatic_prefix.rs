@@ -909,6 +909,49 @@ async fn dynamic_instanceof_uses_linked_classes_without_autoload() {
     }
 }
 
+/// Each of these says at its registration that every request gets the same
+/// from it (`DependsOn`), so the checkpoint can come after the call.
+#[tokio::test]
+async fn a_checkpoint_comes_after_calls_that_depend_on_their_arguments() {
+    let calls = [
+        "getcwd()",
+        "rtrim(' a ')",
+        "in_array('b', ['a', 'b'])",
+        "array_keys(['a' => 1])",
+        "array_merge([1], [2])",
+        "dirname('/a/b')",
+        "basename('/a/b')",
+        "strtr('abc', 'a', 'b')",
+        "strpos('abc', 'c')",
+        "strrpos('abc', 'c')",
+        "substr('abc', 1)",
+        "str_contains('abc', 'b')",
+        "str_starts_with('abc', 'a')",
+        "str_ends_with('abc', 'c')",
+        "trim(' a ')",
+        "ltrim(' a ')",
+        "strlen('abc')",
+        "strtolower('ABC')",
+        "version_compare('8.5', '8.4')",
+        "extension_loaded('pcre')",
+        "array_replace_recursive(['a' => [1]], ['a' => [2]])",
+    ];
+    for call in calls {
+        let name = call.split('(').next().unwrap();
+        let arguments = &call[name.len()..];
+        let (dir, worker) = site(&format!(
+            "$first = {call}; $name = '{name}'; $second = $name{arguments}; require __DIR__.'/after.php';
+             microtime(); echo $first === $second ? 'same' : 'differs', $_GET['q'];"
+        ));
+        let root = dir.path();
+        std::fs::write(root.join("after.php"), "<?php").unwrap();
+        assert_eq!(answer(&worker, root, 1).await, "same1", "{call}");
+        let files = checkpoint(&worker, root).included_files();
+        assert!(files.iter().any(|f| f.ends_with("after.php")), "{call}");
+        assert_eq!(answer(&worker, root, 2).await, "same2", "{call}");
+    }
+}
+
 #[tokio::test]
 async fn a_shared_class_keeps_the_parent_it_was_linked_with() {
     // Linking `Base` raises a deprecation, so each request links it itself.
