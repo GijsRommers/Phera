@@ -8,6 +8,8 @@
 //! The parser handles UTF-8, ISO-8859-1 and US-ASCII. Entity declarations use
 //! the same bounded resolver as DOM. Parsing never reads external entities.
 
+#![forbid(unsafe_code)]
+
 mod bindings;
 mod callbacks;
 mod errors;

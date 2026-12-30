@@ -20,25 +20,94 @@ mod doctype;
 mod elements;
 mod fallback;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+// Dense callback slots, in PHP's handler destruction order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Handler {
     Start,
     End,
     Text,
     Pi,
     Default,
+    Unparsed,
+    Notation,
+    External,
     Namespace,
     NamespaceEnd,
-    Notation,
-    Unparsed,
-    External,
+}
+
+pub type Handlers = [Option<Value>; Handler::NamespaceEnd as usize + 1];
+
+impl Handler {
+    const fn bit(self) -> u16 {
+        1 << self as usize
+    }
+}
+
+/// Handlers cannot change within a parse call. A new chunk can have different
+/// handlers, even when it closes an element opened in an earlier chunk.
+pub struct Events {
+    wanted: u16,
+    pub pending: Vec<Emission>,
+}
+
+impl Events {
+    pub fn new(handlers: &Handlers, structure: bool) -> Self {
+        const { assert!((Handler::NamespaceEnd as usize) < u16::BITS as usize) };
+        let mut wanted = 0;
+        for (index, handler) in handlers.iter().enumerate() {
+            if handler.is_some() {
+                wanted |= 1 << index;
+            }
+        }
+        let fallback = handlers[Handler::Default as usize].is_some();
+        if fallback || structure {
+            wanted |= Handler::Start.bit() | Handler::End.bit() | Handler::Text.bit();
+        }
+        if fallback {
+            wanted |= Handler::Pi.bit();
+        }
+        Self {
+            wanted,
+            pending: Vec::new(),
+        }
+    }
+
+    fn wants(&self, handler: Handler) -> bool {
+        self.wanted & handler.bit() != 0
+    }
+
+    fn emit(
+        &mut self,
+        handler: Handler,
+        data: impl IntoIterator<Item = Value>,
+        position: Position,
+    ) {
+        // Leave the parser slot empty until dispatch. The same allocation then
+        // moves into Context::call, with no object reference held by queued events.
+        let data = data.into_iter();
+        let mut arguments = Vec::with_capacity(data.size_hint().0 + 1);
+        arguments.push(Value::Null);
+        arguments.extend(data);
+        self.pending.push(Emission {
+            handler,
+            arguments,
+            position,
+            fallback: None,
+        });
+    }
 }
 
 pub struct Emission {
     pub handler: Handler,
-    pub data: Vec<Value>,
+    pub arguments: Vec<Value>,
     pub position: Position,
     pub fallback: Option<Value>,
+}
+
+impl Emission {
+    pub fn data(&self) -> &[Value] {
+        &self.arguments[1..]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +145,6 @@ impl Position {
 #[derive(Clone)]
 struct Open {
     qualified: String,
-    scoped: String,
     namespaces: Vec<(String, Option<String>)>,
 }
 
@@ -87,7 +155,6 @@ pub struct Parser {
     pub position: Position,
     cursor: Position,
     consumed: usize,
-    input: Vec<u8>,
     elements: Vec<Open>,
     namespaces: HashMap<String, String>,
     namespace_separator: Option<String>,
@@ -107,7 +174,6 @@ impl Parser {
             position: Position::default(),
             cursor: Position::default(),
             consumed: 0,
-            input: Vec::new(),
             elements: Vec::new(),
             namespaces: HashMap::from([(
                 "xml".to_owned(),
@@ -123,7 +189,7 @@ impl Parser {
         }
     }
 
-    pub fn append(&mut self, bytes: &[u8]) -> bool {
+    pub fn append(&mut self, input: &mut Vec<u8>, bytes: &[u8]) -> bool {
         if self.finished {
             if self.error == 0 {
                 self.error = 5;
@@ -131,32 +197,33 @@ impl Parser {
             return false;
         }
         if matches!(self.options.source, Some(Codec::Latin1)) {
-            self.input.extend(latin1(bytes));
+            input.extend(latin1(bytes));
         } else {
-            self.input.extend_from_slice(bytes);
+            input.extend_from_slice(bytes);
         }
         true
     }
 
     pub fn next(
         &mut self,
+        input: &mut Vec<u8>,
         final_chunk: bool,
-        has_default: bool,
-    ) -> Option<Result<Vec<Emission>, i64>> {
+        events: &mut Events,
+    ) -> Option<Result<(), i64>> {
         if self.finished {
             return None;
         }
         const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
         if self.cursor.offset == 0 {
-            if self.input.starts_with(UTF8_BOM) {
+            if input.starts_with(UTF8_BOM) {
                 self.consumed += UTF8_BOM.len();
                 self.cursor.offset += UTF8_BOM.len();
                 self.bom = true;
-            } else if !final_chunk && UTF8_BOM.starts_with(&self.input) {
+            } else if !final_chunk && UTF8_BOM.starts_with(input) {
                 return None;
             }
         }
-        let remaining = &self.input[self.consumed..];
+        let remaining = &input[self.consumed..];
         if remaining.is_empty() {
             if !final_chunk {
                 return None;
@@ -188,14 +255,15 @@ impl Parser {
             self.error = 9;
             return Some(Err(self.error));
         }
-        let raw = remaining.get(..length).unwrap_or_default().to_vec();
+        let raw = remaining.get(..length).unwrap_or_default();
         let location = self.cursor;
         self.consumed += length;
-        self.cursor = self.cursor.walked(&raw);
+        self.cursor = self.cursor.walked(raw);
         self.position = self.cursor;
+        let detect_encoding = self.options.source.is_none();
         let result = match event {
             _ if matches!(self.options.source, Some(Codec::Ascii)) && !raw.is_ascii() => Err(9),
-            Ok(event) => self.handle(event.into_owned(), &raw, location, has_default),
+            Ok(event) => self.handle(event, raw, location, events),
             Err(error) => Err(match error {
                 quick_xml::Error::IllFormed(
                     quick_xml::errors::IllFormedError::UnclosedReference,
@@ -207,12 +275,18 @@ impl Parser {
         if let Err(error) = result {
             self.error = error;
             self.finished = true;
+        } else if detect_encoding && matches!(self.options.source, Some(Codec::Latin1)) {
+            // The declaration borrowed this buffer. Transcode only its unread tail
+            // once the token and its raw markup have both been consumed.
+            let decoded = latin1(&input[self.consumed..]);
+            input.truncate(self.consumed);
+            input.extend(decoded);
         }
         Some(result)
     }
 
-    pub fn compact(&mut self) {
-        self.input.drain(..self.consumed);
+    pub fn compact(&mut self, input: &mut Vec<u8>) {
+        input.drain(..self.consumed);
         self.consumed = 0;
         self.position = self.cursor;
     }
@@ -222,24 +296,23 @@ impl Parser {
         event: Event<'_>,
         raw: &[u8],
         start: Position,
-        has_default: bool,
-    ) -> Result<Vec<Emission>, i64> {
-        let mut events = Vec::new();
+        events: &mut Events,
+    ) -> Result<(), i64> {
         match event {
             Event::Start(tag) => self.open(
                 &tag,
                 start.walked(&raw[..raw.len().saturating_sub(1)]),
-                &mut events,
+                events,
             )?,
             Event::Empty(tag) => {
                 self.open(
                     &tag,
                     start.walked(&raw[..raw.len().saturating_sub(2)]),
-                    &mut events,
+                    events,
                 )?;
-                self.close(tag.name().as_ref(), &mut events)?;
+                self.close(tag.name().as_ref(), events)?;
             }
-            Event::End(tag) => self.close(tag.name().as_ref(), &mut events)?,
+            Event::End(tag) => self.close(tag.name().as_ref(), events)?,
             Event::Text(text) => {
                 let text = text.into_inner();
                 if self.elements.is_empty() {
@@ -251,7 +324,7 @@ impl Parser {
                         offset: start.offset,
                         ..self.cursor
                     };
-                    self.characters(&text, position, &mut events);
+                    self.characters(&text, position, events);
                 }
             }
             Event::CData(text) => {
@@ -260,39 +333,41 @@ impl Parser {
                 }
                 let text = text.into_inner();
                 let position = start.walked(&raw[..raw.len().saturating_sub(3)]);
-                self.characters(&text, position, &mut events);
+                self.characters(&text, position, events);
             }
             Event::GeneralRef(reference) => {
                 let name = reference.into_inner();
                 if let Some(entry) = self.external.get(name.as_ref()) {
-                    let data = vec![
+                    if !events.wants(Handler::External) {
+                        return Ok(());
+                    }
+                    let data = [
                         self.encode(&name),
                         Value::Bool(false),
                         self.optional(entry.system_id.as_deref()),
                         self.optional(entry.public_id.as_deref()),
                     ];
-                    events.push(self.emission(Handler::External, data, self.cursor));
+                    events.emit(Handler::External, data, self.cursor);
                 } else {
                     let text = self.entities.text(&name).map_err(|error| error.code)?;
-                    self.characters(&text, self.cursor, &mut events);
+                    self.characters(&text, self.cursor, events);
                 }
             }
+            Event::PI(_) if !events.wants(Handler::Pi) => {}
             Event::PI(pi) => {
                 let target = pi.target();
                 let data = pi.content();
-                events.push(self.emission(
+                events.emit(
                     Handler::Pi,
-                    vec![self.encode(target), self.encode(data.trim_start())],
+                    [self.encode(target), self.encode(data.trim_start())],
                     self.cursor,
-                ));
+                );
             }
             Event::Comment(_) => {
                 let comment = std::str::from_utf8(raw).map_err(|_| 9i64)?;
-                events.push(self.emission(
-                    Handler::Default,
-                    vec![self.encode(comment)],
-                    self.cursor,
-                ));
+                if events.wants(Handler::Default) {
+                    events.emit(Handler::Default, [self.encode(comment)], self.cursor);
+                }
             }
             Event::Decl(declaration) => {
                 if self.root || start.offset != usize::from(self.bom) * 3 {
@@ -301,13 +376,7 @@ impl Parser {
                 if self.options.source.is_none()
                     && let Some(Ok(encoding)) = declaration.encoding()
                 {
-                    let codec = Codec::from_label(&encoding).ok_or(32i64)?;
-                    if matches!(codec, Codec::Latin1) {
-                        let decoded = latin1(&self.input[self.consumed..]);
-                        self.input.truncate(self.consumed);
-                        self.input.extend(decoded);
-                    }
-                    self.options.source = Some(codec);
+                    self.options.source = Some(Codec::from_label(&encoding).ok_or(32i64)?);
                 }
             }
             Event::DocType(doctype) => {
@@ -315,33 +384,27 @@ impl Parser {
                     return Err(5);
                 }
                 let text = doctype.into_inner();
-                self.doctype(&text, &mut events)?;
+                self.doctype(&text, events)?;
             }
             Event::Eof => {}
         }
-        if has_default {
-            self.add_fallbacks(raw, &mut events);
+        if events.wants(Handler::Default) {
+            self.add_fallbacks(raw, &mut events.pending);
         }
-        Ok(events)
+        Ok(())
     }
 
-    fn characters(&self, text: &str, pos: Position, events: &mut Vec<Emission>) {
-        if !text.is_empty() {
-            events.push(self.emission(Handler::Text, vec![self.encode(text)], pos));
-        }
-    }
-
-    fn emission(&self, handler: Handler, data: Vec<Value>, position: Position) -> Emission {
-        Emission {
-            handler,
-            data,
-            position,
-            fallback: None,
+    fn characters(&self, text: &str, pos: Position, events: &mut Events) {
+        if events.wants(Handler::Text) && !text.is_empty() {
+            events.emit(Handler::Text, [self.encode(text)], pos);
         }
     }
 
     fn encode(&self, text: &str) -> Value {
-        Value::from(self.options.target.encode(text))
+        match self.options.target {
+            Codec::Utf8 => Value::from(text),
+            codec => Value::from(codec.encode(text)),
+        }
     }
 
     fn optional(&self, text: Option<&str>) -> Value {

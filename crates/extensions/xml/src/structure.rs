@@ -44,7 +44,7 @@ impl Structure {
     }
 
     fn start(&mut self, event: &Emission) {
-        let [name, attributes, ..] = event.data.as_slice() else {
+        let [name, attributes, ..] = event.data() else {
             return;
         };
         let Some(name) = name.to_php_string() else {
@@ -68,7 +68,7 @@ impl Structure {
         };
         if start + 1 == self.values.len() {
             self.values[start].kind = "complete";
-        } else if let Some(name) = event.data.first().and_then(Value::to_php_string) {
+        } else if let Some(name) = event.data().first().and_then(Value::to_php_string) {
             self.values.push(Row {
                 name,
                 kind: "close",
@@ -80,7 +80,7 @@ impl Structure {
     }
 
     fn text(&mut self, event: &Emission) {
-        let Some(text) = event.data.first().and_then(Value::to_php_string) else {
+        let Some(text) = event.data().first().and_then(Value::to_php_string) else {
             return;
         };
         let Some(&start) = self.parents.last() else {

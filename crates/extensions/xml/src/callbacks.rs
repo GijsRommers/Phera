@@ -128,11 +128,6 @@ fn set(state: &State, which: Handler, callback: Option<Value>) -> Result<(), Nat
     if state.parsing.get() {
         return Err(NativeError::error("Cannot change handlers while parsing"));
     }
-    let mut handlers = state.handlers.borrow_mut();
-    if let Some(callback) = callback {
-        handlers.insert(which, callback);
-    } else {
-        handlers.remove(&which);
-    }
+    state.handlers.borrow_mut()[which as usize] = callback;
     Ok(())
 }

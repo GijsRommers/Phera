@@ -27,7 +27,7 @@ impl Parser {
                     })
                     .map(|name| self.encode(&format!("</{name}>"))),
                 Handler::Text if raw.starts_with('&') => Some(self.encode(raw)),
-                Handler::Text => event.data.first().cloned(),
+                Handler::Text => event.data().first().cloned(),
                 Handler::Pi => Some(self.encode(raw)),
                 _ => None,
             };

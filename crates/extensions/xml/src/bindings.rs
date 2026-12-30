@@ -9,7 +9,6 @@
 use phera_extension_api::value::Shared;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use phera_extension_api::{
@@ -17,15 +16,18 @@ use phera_extension_api::{
     value::{Fork, to_bool},
 };
 
-use crate::events::{Handler, Parser, Position};
+use crate::events::{Events, Handler, Handlers, Parser, Position};
 use crate::options::{Codec, OptionName};
 use crate::structure::Structure;
 
 pub const CLASS: &str = "XMLParser";
 
 pub struct State {
-    pub parser: RefCell<Parser>,
-    pub handlers: RefCell<HashMap<Handler, Value>>,
+    parser: RefCell<Parser>,
+    // Keep token bytes separate so the parser can update its state while
+    // borrowing quick-xml events directly from the current chunk.
+    input: RefCell<Vec<u8>>,
+    pub handlers: RefCell<Handlers>,
     pub parsing: Cell<bool>,
 }
 
@@ -36,14 +38,11 @@ pub fn fork(_: &Object, native: &dyn Any, fork: &mut Fork<'_>) -> Result<Box<dyn
     if source.parsing.get() {
         return Err("it is dispatching a callback; fork after parsing returns".into());
     }
-    let handlers = source
-        .handlers
-        .borrow()
-        .iter()
-        .map(|(&handler, value)| (handler, fork.value(value)))
-        .collect();
+    let handlers = source.handlers.borrow();
+    let handlers = std::array::from_fn(|i| handlers[i].as_ref().map(|value| fork.value(value)));
     Ok(Box::new(Rc::new(State {
         parser: RefCell::new(source.parser.borrow().clone()),
+        input: source.input.clone(),
         handlers: RefCell::new(handlers),
         parsing: Cell::new(false),
     })))
@@ -106,6 +105,7 @@ fn create_parser(context: &mut dyn Context, arguments: &[Value], namespaces: boo
     };
     *object.native.borrow_mut() = Some(Box::new(Rc::new(State {
         parser: RefCell::new(Parser::new(codec, separator)),
+        input: RefCell::default(),
         handlers: RefCell::default(),
         parsing: Cell::new(false),
     })));
@@ -182,20 +182,25 @@ async fn execute(
         return Err(NativeError::error("Parser must not be called recursively"));
     }
     let _parsing = Parsing(&state.parsing);
-    if !state.parser.borrow_mut().append(bytes) {
+    let State {
+        parser,
+        input,
+        handlers,
+        ..
+    } = state;
+    if !parser.borrow_mut().append(&mut input.borrow_mut(), bytes) {
         return Ok(Value::Int(0));
     }
+    let mut events = Events::new(&handlers.borrow(), structure.is_some());
     loop {
-        let has_default = state.handlers.borrow().contains_key(&Handler::Default);
-        let events = state.parser.borrow_mut().next(final_chunk, has_default);
-        let Some(events) = events else {
+        // Release both borrows before a callback can inspect or update the parser.
+        let status = parser
+            .borrow_mut()
+            .next(&mut input.borrow_mut(), final_chunk, &mut events);
+        if !matches!(status, Some(Ok(()))) {
             break;
-        };
-        let Ok(events) = events else {
-            state.parser.borrow_mut().compact();
-            return Ok(Value::Int(0));
-        };
-        for event in events {
+        }
+        for event in events.pending.drain(..) {
             if let Some(structure) = &mut structure
                 && structure.observe(&event)
             {
@@ -203,31 +208,30 @@ async fn execute(
                     "xml_parse_into_struct(): Maximum depth exceeded - Results truncated".into(),
                 );
             }
-            let callback = {
-                let handlers = state.handlers.borrow();
-                handlers
-                    .get(&event.handler)
-                    .map(|handler| (handler.clone(), event.data))
-                    .or_else(|| {
-                        let data = event.fallback?;
-                        Some((handlers.get(&Handler::Default)?.clone(), vec![data]))
-                    })
+            let mut arguments = event.arguments;
+            let handler = {
+                let handlers = handlers.borrow();
+                handlers[event.handler as usize].clone().or_else(|| {
+                    let fallback = event.fallback?;
+                    arguments.truncate(1);
+                    arguments.push(fallback);
+                    handlers[Handler::Default as usize].clone()
+                })
             };
-            if let Some((handler, data)) = callback {
-                state.parser.borrow_mut().position = event.position;
-                let mut arguments = Vec::with_capacity(data.len() + 1);
-                arguments.push(Value::Object(object.clone()));
-                arguments.extend(data);
+            if let Some(handler) = handler {
+                parser.borrow_mut().position = event.position;
+                arguments[0] = Value::Object(object.clone());
                 let result = context.call(&handler, arguments).await?;
                 if event.handler == Handler::External && !to_bool(&result) {
-                    state.parser.borrow_mut().error = 21;
+                    parser.borrow_mut().error = 21;
                     return Ok(Value::Int(0));
                 }
             }
         }
     }
-    state.parser.borrow_mut().compact();
-    Ok(Value::Int(i64::from(state.parser.borrow().error == 0)))
+    let mut parser = parser.borrow_mut();
+    parser.compact(&mut input.borrow_mut());
+    Ok(Value::Int(i64::from(parser.error == 0)))
 }
 
 pub fn error_code(_: &mut dyn Context, arguments: &[Value]) -> NativeResult {
