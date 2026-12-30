@@ -370,6 +370,16 @@ impl FunctionFacts {
         self.class = class;
     }
 
+    /// Makes the record of a function that an earlier request loaded what it
+    /// was before that request ran it: a function of file `unit`, of no class
+    /// until its class is declared.
+    pub(crate) fn renew(&mut self, unit: UnitIndex) {
+        debug_assert_eq!(self.bound_groups.get(), 0, "only a snapshot fills it");
+        self.unit = unit;
+        self.class = ClassIndex::INVALID;
+        self.fast_state.set(self.fast_candidate.first_state());
+    }
+
     /// Whether every declared parameter takes a copy of its argument (none
     /// is by reference or variadic), so that no argument can be one a
     /// reference was expected for.
