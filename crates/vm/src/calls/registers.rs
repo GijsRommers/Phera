@@ -212,6 +212,14 @@ impl Registers {
             .get(start..end)
             .is_some_and(|slots| slots.iter().any(crate::fast::frees_on_drop))
     }
+    /// Whether a register from `start` to `end` is an owner of something that
+    /// can run a destructor. Unlike [`Registers::frees_any`] this counts an
+    /// object with other owners: they can be in registers that go with it.
+    pub(crate) fn owns_any(&self, start: usize, end: usize) -> bool {
+        self.slots
+            .get(start..end)
+            .is_some_and(|slots| slots.iter().any(crate::fast::owns_heap_values))
+    }
     /// Release locals in PHP order, then the saved receiver or closure.
     #[inline(always)]
     pub(crate) fn release_returned(&mut self, start: usize, base: usize) {

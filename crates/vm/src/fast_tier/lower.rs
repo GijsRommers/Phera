@@ -3914,7 +3914,7 @@ fn inst_reads_reg(function: &Function, inst: I, reg: Reg) -> bool {
 }
 
 #[inline(always)]
-fn inst_overwrites_reg(inst: I, reg: Reg) -> bool {
+pub(crate) fn inst_overwrites_reg(inst: I, reg: Reg) -> bool {
     match inst {
         I::LoadInt { dst, .. }
         | I::LoadBool { dst, .. }
@@ -3956,7 +3956,7 @@ fn count_reads(function: &Function, inst: I, reads: &mut [u32]) {
     });
 }
 
-fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Reg)) {
+pub(crate) fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Reg)) {
     match inst {
         I::Move { src, .. }
         | I::Assign { src, .. }

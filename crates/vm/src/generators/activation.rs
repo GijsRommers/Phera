@@ -14,18 +14,17 @@ use crate::{
     Vm,
     calls::{
         call_stack::CallStack,
-        call_state::CallTarget,
         execution_loop::Machine,
         frame::{Frame, IteratorState, Walked},
         frame_extras::FrameExtras,
-        prepared_call::{CallDetails, CallKind, PreparedCall, PreparedCallee},
+        prepared_call::{CallDetails, PreparedCall},
         registers::Registers,
     },
-    classes::Invocation,
     closures::PendingCapture,
     exception_unwind::left_iterators,
     finally::SavedFinally,
     iterators::Iterators,
+    unfinished_calls::{forget, leave_call, receiver_of, take},
 };
 
 /// A suspended generator's frame. It stays in its generator: resuming swaps
@@ -80,11 +79,6 @@ fn walked_object(running: &IteratorState) -> Option<Value> {
         _ => return None,
     };
     Some(Value::Object(object.clone()))
-}
-
-/// Moves what is in the registers of `range` to `values`.
-fn take(values: &mut Vec<Value>, registers: &mut Registers, range: std::ops::Range<usize>) {
-    values.extend(range.filter_map(|index| registers.take_defined(index)));
 }
 
 impl Activation {
@@ -229,35 +223,8 @@ impl Activation {
     ) {
         let mut sent = self.registers.len();
         for (call, details) in calls {
-            let (start, first) = (call.start(), call.base());
-            // PHP runs no destructor for an object it did not construct.
-            if (call.kind == CallKind::Constructor || call.callee == PreparedCallee::Constructed)
-                && let Some(Some(Value::Object(object))) = self.registers.stored_at(start)
-            {
-                object.mark_destructed();
-            }
-            let CallDetails { callee, named } = details.unwrap_or_default();
-            // A built-in method and `__call` keep their object here.
-            let context = callee.and_then(|callee| match callee.target {
-                CallTarget::Method { context, .. } => Some(context),
-                CallTarget::Magic(magic) => Some(magic.context.clone()),
-                _ => None,
-            });
-            let receiver = context.and_then(|context| {
-                let receiver = context.receiver?;
-                if context.invocation == Invocation::Constructor {
-                    receiver.mark_destructed();
-                }
-                let own = this.is_some_and(|this| Shared::ptr_eq(this, &receiver));
-                (!own).then_some(Value::Object(receiver))
-            });
-            take(values, &mut self.registers, first..sent);
-            // The arguments that a variadic parameter collects by name came
-            // after all others.
-            let collected = values.split_off(values.len().saturating_sub(named.extra.len()));
-            take(values, &mut self.registers, start..first);
-            values.extend(receiver);
-            values.extend(collected);
+            let start = call.start();
+            leave_call(&mut self.registers, (&call, details), sent, this, values);
             sent = start;
         }
     }
@@ -337,31 +304,14 @@ impl Activation {
         temporaries: std::ops::Range<usize>,
     ) {
         for (call, details) in calls {
-            let described = details
-                .as_ref()
-                .and_then(|details| details.callee.as_ref())
-                .and_then(|callee| match &callee.target {
-                    CallTarget::Method { context, .. } => context.receiver.clone(),
-                    CallTarget::Magic(magic) => magic.context.receiver.clone(),
-                    _ => None,
-                });
-            let receiver = match (described, self.registers.stored_at(call.start())) {
-                (Some(receiver), _) => receiver,
-                (None, Some(Some(Value::Object(receiver)))) if call.kind == CallKind::Method => {
-                    receiver.clone()
-                }
-                _ => continue,
+            let Some(receiver) = receiver_of(&self.registers, (call, details.as_ref())) else {
+                continue;
             };
             let own = self
                 .receiver()
                 .is_some_and(|this| Shared::ptr_eq(this, &receiver));
-            for index in temporaries.clone().chain(own.then_some(call.start())) {
-                if let Some(Some(Value::Object(object))) = self.registers.stored_at(index)
-                    && Shared::ptr_eq(object, &receiver)
-                {
-                    drop(self.registers.take_defined(index));
-                }
-            }
+            let held = temporaries.clone().chain(own.then_some(call.start()));
+            forget(&mut self.registers, &receiver, held);
         }
     }
 
