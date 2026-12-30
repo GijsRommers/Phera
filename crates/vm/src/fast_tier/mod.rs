@@ -227,9 +227,11 @@ pub(crate) enum Op {
     /// [`STATIC_READ`] into `a`, [`STATIC_WRITE`] of `b`, or, as in
     /// `IncDecProp`, a step up or down whose result goes to `a`.
     StaticProp,
-    /// A constant of a class that the code names, into `a`. `imm` is the
-    /// position of its instruction, which has both names.
-    ClassConst,
+    /// A value made outside the loop, into `a`: what `c` says
+    /// ([`NEW_CLASS_CONST`], [`NEW_CONCAT`] or [`NEW_COUNT`]). They share an op
+    /// because every arm of the loop, and every call in it, can cost all the
+    /// others the register that the position is kept in.
+    NewValue,
     FetchThis,
     CallMethod,
     CallStatic,
@@ -262,8 +264,8 @@ pub(crate) enum LeafBody {
 }
 
 /// A static call by name, or a call of a value (`$next($request)`), whose
-/// arguments the loop can work out in its own frame: its `InitStaticCall` or
-/// `InitDynamicCall` up to its `Call` are one [`Op::CallStatic`] or
+/// arguments the loop can work out in its own frame: its `InitStaticCall`,
+/// `InitDynamicCall` or `InitMethodCall` up to its `Call` are one [`Op::CallStatic`] or
 /// [`Op::CallDynamic`]. A call of a function by name (`named_calls`) is an
 /// [`Op::CallFast`], and has only the two positions here.
 #[derive(Clone, Copy, Debug)]
@@ -278,6 +280,27 @@ pub(crate) struct StaticCall {
     /// One bit per argument that leaves its register.
     pub(crate) taken: u16,
 }
+
+/// `$user->grade($a * 2)`, an [`Op::CallDynamic`] whose `b` is the number of
+/// this above the registers of its frame. It is not a part of [`StaticCall`]:
+/// what `run_fast` reads of a call stays as small as it was.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MethodCall {
+    /// The bytecode IP of its `InitMethodCall`.
+    pub(crate) init: u32,
+    /// The register of the object.
+    pub(crate) receiver: u8,
+    /// Whether that is a temporary, which the bytecode empties before the call.
+    pub(crate) taken: bool,
+}
+
+/// In `FastOp::c` of [`Op::NewValue`]: a constant of a class that the code
+/// names. `imm` is the position of its instruction, which has both names.
+pub(crate) const NEW_CLASS_CONST: u8 = 0;
+/// The text in register `imm` with that in `b` after it. Both stay there.
+pub(crate) const NEW_CONCAT: u8 = 1;
+/// How many elements the array in `b` has.
+pub(crate) const NEW_COUNT: u8 = 2;
 
 /// In `FastOp::c` of [`Op::StaticProp`], above the four steps up and down.
 pub(crate) const STATIC_READ: u8 = 4;
@@ -351,6 +374,7 @@ pub(crate) struct FastFunction {
     /// `static_calls`.
     pub(crate) argument_registers: Box<[u8]>,
     pub(crate) static_calls: Box<[StaticCall]>,
+    pub(crate) method_calls: Box<[MethodCall]>,
     /// For how long it is right about the functions it calls by name.
     pub(crate) bound_names: named_calls::BoundNames,
 }

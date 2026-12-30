@@ -12,7 +12,7 @@ use phera_bytecode::{
     ClassBinding, ClassKind, Instruction, MethodSite, SiteArgument, Step as PathStep, SymbolId,
     TypeMask, Visibility,
 };
-use phera_value::{Object, Properties, SlotRead, Value};
+use phera_value::{Object, PhpString, Properties, SlotRead, Value};
 
 use crate::calls::call_stack::CallStack;
 use crate::calls::call_view::CallView;
@@ -28,12 +28,13 @@ use crate::classes::method_table::{MethodKind, PackedMethod};
 use crate::classes::{Class, ClassIndex, ClassTable, MethodBody};
 use crate::code_table::{CodeTable, FunctionIndex, FunctionShape, NameKey};
 use crate::fast_tier::dynamic_calls;
+use crate::fast_tier::exec::scalar_text;
 use crate::fast_tier::stack::{
     Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags, WINDOW,
 };
 use crate::fast_tier::{
-    FastEntry, FastFunction, FastOp, MAX_ARGUMENTS, STATIC_READ, STATIC_WRITE, TAG_BOOL, TAG_CONST,
-    TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+    FastEntry, FastFunction, FastOp, MAX_ARGUMENTS, NEW_CONCAT, NEW_COUNT, STATIC_READ,
+    STATIC_WRITE, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 use crate::function_facts::FunctionLeaf;
 use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
@@ -185,6 +186,17 @@ impl<const DUE: bool> Window<'_, DUE> {
             || DUE && self.t[dst] == TAG_HEAP && self.free_heap.keeps_slot(self.heap, self.v[dst])
     }
 
+    /// The constant or heap value in register `register`, where it is.
+    #[inline(always)]
+    fn lent<'v>(&'v self, register: usize, consts: &'v [Value]) -> Option<&'v Value> {
+        let at = self.v[register] as usize;
+        match self.t[register] {
+            TAG_CONST => consts.get(at),
+            TAG_HEAP => self.heap.get(at)?.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Writes a scalar into register `dst`, releasing the heap value it held.
     #[inline(always)]
     pub(crate) fn write_scalar(&mut self, dst: usize, tag: u8, bit: u64) -> bool {
@@ -205,7 +217,7 @@ impl<const DUE: bool> Window<'_, DUE> {
 
     /// Writes any value into register `dst`.
     #[inline(always)]
-    fn write_value(&mut self, dst: usize, value: Value) -> bool {
+    pub(crate) fn write_value(&mut self, dst: usize, value: Value) -> bool {
         let (tag, bits) = match value {
             Value::Null => (TAG_NULL, 0),
             Value::Boolean(boolean) => (TAG_BOOL, u64::from(boolean.get())),
@@ -534,13 +546,56 @@ pub(crate) struct ClassValues<'a> {
     pub(crate) cases: &'a EnumCases,
 }
 
-/// `Op::ClassConst`: reads a constant of a class that the code names.
+/// `Op::NewValue`. Answers `false`, with nothing changed, for a value that the
+/// interpreter has to make.
+#[inline(never)]
+pub(crate) fn new_value<const DUE: bool>(
+    scope: PropScope<'_, '_>,
+    window: &mut Window<'_, DUE>,
+    op: FastOp,
+) -> bool {
+    match op.c {
+        NEW_CONCAT => concat(scope.oop.consts, window, op),
+        NEW_COUNT => count(scope.oop.consts, window, op),
+        _ => class_const(scope, window, op),
+    }
+}
+
+/// `$dst = $left . $right`, in one new string.
+fn concat<const DUE: bool>(consts: &[Value], window: &mut Window<'_, DUE>, op: FastOp) -> bool {
+    let (mut left_digits, mut right_digits) = ([0; 20], [0; 20]);
+    let text = |register: usize| match window.lent(register, consts)? {
+        Value::InternedStr(text) => Some(text.as_bytes()),
+        Value::String(text) => Some(text.as_bytes()),
+        _ => None,
+    };
+    let (left, right) = (op.imm as usize, op.b as usize);
+    let (Some(left), Some(right)) = (
+        text(left).or_else(|| scalar_text(window.t[left], window.v[left], &mut left_digits)),
+        text(right).or_else(|| scalar_text(window.t[right], window.v[right], &mut right_digits)),
+    ) else {
+        return false;
+    };
+    let joined = PhpString::concat(left, right);
+    window.write_value(op.a as usize, Value::String(joined))
+}
+
+/// `$dst = count($array)`.
+fn count<const DUE: bool>(consts: &[Value], window: &mut Window<'_, DUE>, op: FastOp) -> bool {
+    let Some(Value::Array(array)) = window.lent(op.b as usize, consts) else {
+        return false;
+    };
+    let count = array.len() as u64;
+    window.write_scalar(op.a as usize, TAG_INT, count)
+}
+
+/// Reads a constant of a class that the code names.
 /// Answers `false`, with nothing changed, when the class is not declared yet,
 /// for a constant that has no value yet, that the running class may not see
 /// or that is deprecated, and (with `DUE`) when the old value of the register
 /// would run PHP code.
 #[inline(never)]
-pub(crate) fn class_const_fast<const DUE: bool>(
+fn class_const<const DUE: bool>(
     scope: PropScope<'_, '_>,
     window: &mut Window<'_, DUE>,
     op: FastOp,
@@ -1263,6 +1318,39 @@ fn may_call_fast(packed: PackedMethod, scope: Option<&Rc<Class>>, classes: &Clas
     }
 }
 
+/// The PHP method that the `InitMethodCall` at `init` calls on `object`, if a
+/// frame of Tier 2 can run it.
+#[cold]
+#[inline(never)]
+pub(crate) fn method_of(
+    code: &CodeTable,
+    classes: &ClassTable,
+    (caller, scope_index): (FunctionIndex, Option<ClassIndex>),
+    init: usize,
+    object: &Object,
+) -> Option<FunctionIndex> {
+    let phera_bytecode::Instruction::InitMethodCall { method, .. } =
+        *code.instructions(caller).get(init)?
+    else {
+        return None;
+    };
+    let class = object.class.as_any().downcast_ref::<Class>()?;
+    code.cache(caller)
+        .note_classes(classes, std::iter::once(class.index).chain(scope_index));
+    let key = code.unit_name_key(caller, method);
+    let scope = scope_index.map(|index| classes.class(index));
+    let packed = classes.method_table(class).get(key)?;
+    if packed.is_abstract()
+        || packed.is_static()
+        || !may_call_fast(packed, scope, classes)
+        || shadowed_by_private_fast(scope, key, packed, classes)
+    {
+        return None;
+    }
+    let function = packed.user_function()?;
+    (code.facts(function).shape == FunctionShape::Plain).then_some(function)
+}
+
 #[inline(always)]
 fn shadowed_by_private_fast(
     scope: Option<&Rc<Class>>,
@@ -1612,7 +1700,13 @@ pub(crate) fn method_expression<const DUE: bool>(
         | MethodExpression::EmptyIteration(_) => {
             read_in_place(known, caller, op, window, function, expression)
         }
-        MethodExpression::Integers(_) | MethodExpression::Forward { .. } => false,
+        MethodExpression::Integers(_) => false,
+        // Tier 1 answers these. From the next round on, this tier enters the
+        // method instead of leaving.
+        MethodExpression::Forward { .. } => {
+            SiteRecord::use_frame(code, &caller.site_records[op.imm as usize], function);
+            false
+        }
     }
 }
 
