@@ -2,7 +2,8 @@
 //! index, position-independent text, fixed footer. Checksums diagnose
 //! corruption. The trust boundary is executing the file itself.
 use super::{
-    Application, CURRENT, Entry, Program, Stats, Text, body, compile, key, plan, scalar_leaves,
+    Application, CURRENT, Entry, Inlining, Program, Stats, Text, body, compile, key, plan,
+    scalar_leaves,
 };
 use phera_aot::{AotImage, ImageInput, blake2b_128};
 use std::fs::File;
@@ -175,7 +176,7 @@ fn bind(
         };
         let callee = target
             .as_ref()
-            .map(|(u, n)| body(u, *n).ok_or("invalid sealed target"))
+            .map(|(u, n)| body(u, *n).ok_or("invalid forwarding target"))
             .transpose()?;
         let rewritten = callee.and_then(|t| super::strict::inline(f, t));
         let plan = plan(&unit, f, ip, targets, method.as_ref(), rewritten.as_ref())
@@ -192,7 +193,15 @@ fn bind(
             layout: plan.layout,
             slots,
             target: callee.map(|f| f.instructions.clone()).or(method_guard),
-            inlined: rewritten.is_some(),
+            inlining: match rewritten.as_ref().zip(target.as_ref()) {
+                Some((code, (callee, n)))
+                    if super::guarded::checked_ints(&unit, f, code, callee, *n) =>
+                {
+                    Inlining::ProvenInts
+                }
+                Some(_) => Inlining::CheckSignature,
+                None => Inlining::None,
+            },
         };
         let key = key(&f.instructions, ip);
         if entries.insert(key, entry).is_some() {

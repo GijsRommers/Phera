@@ -76,3 +76,5 @@ for ($i = 0; $i < 48; ++$i) { $s = field($base); $x = callGet($base); }
 $d = new Dynamic;
 $d->value = 'dynamic';
 var_dump(field($d), field(new Hooked), field(new Magic), callGet(new Child));
+
+require __DIR__ . '/guarded.php';
