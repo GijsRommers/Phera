@@ -143,6 +143,12 @@ fn bind(
     let mut entries = super::HashMap::with_capacity(index.len() / ROW);
     let mut previous = None;
     let mut leaves = super::HashMap::new();
+    // A native transition for a single literal load after class declarations
+    // costs more than leaving it with the VM. Keep the emitted image identical
+    // for the control and validate every row, including duplicate keys.
+    let filter = image.mode() == phera_bytecode::facts::BuildMode::Strict
+        && std::env::var_os("PHERA_AOT_DECLARATIONS").is_none();
+    let mut skipped = Vec::new();
     for row in index.as_chunks::<ROW>().0 {
         let number = |at: usize| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
         let (id, ordinal, ip, offset) = (
@@ -188,9 +194,16 @@ fn bind(
             target: callee.map(|f| f.instructions.clone()).or(method_guard),
             inlined: rewritten.is_some(),
         };
-        if entries.insert(key(&f.instructions, ip), entry).is_some() {
+        let key = key(&f.instructions, ip);
+        if entries.insert(key, entry).is_some() {
             return Err("duplicate native entry".into());
         }
+        if filter && ordinal == 0 && ip != 0 && super::literal_return(f, ip).is_some() {
+            skipped.push(key);
+        }
+    }
+    for key in skipped {
+        entries.remove(&key);
     }
     Ok(entries)
 }
