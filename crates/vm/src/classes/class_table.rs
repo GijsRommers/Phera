@@ -904,6 +904,36 @@ impl ClassTable {
             .is_some_and(|inherited| self.declared_beyond(inherited, class))
     }
 
+    /// Whether the class's number and address mean it in every request of the
+    /// worker, for as long as something holds its file. Not those of an
+    /// anonymous class, one of `eval()`'d code, or one whose linking raised a
+    /// diagnostic: the request that declared it gives them back.
+    pub(crate) fn lasts(&self, class: ClassIndex) -> bool {
+        class
+            .0
+            .checked_sub(self.native_count())
+            .is_none_or(|position| self.worker.has_entry(position))
+    }
+
+    /// Those of the `dependencies` of `class` that are no entries of the
+    /// worker but classes of this fork's snapshot. `None` when one is this
+    /// request's alone, which no other request has.
+    pub(crate) fn outside_worker(
+        &self,
+        class: &Rc<Class>,
+        dependencies: &[super::worker_classes::Dependency],
+    ) -> Option<Box<[Rc<Class>]>> {
+        dependencies
+            .iter()
+            .filter_map(|(_, number)| *number)
+            .map(ClassIndex::from_number)
+            .filter(|named| *named != class.index && !self.lasts(*named))
+            .map(|named| {
+                (self.inherited.is_some() && !self.is_own(named)).then(|| self.class(named).clone())
+            })
+            .collect()
+    }
+
     fn declared_beyond(&self, inherited: &[u64], class: ClassIndex) -> bool {
         class
             .0
