@@ -14,6 +14,9 @@ use crate::{
     classes::{Class, ClassIndex},
 };
 
+// Bound the scan just as Methods::short_lookup does for computed calls.
+const SHORT_METHODS: usize = 8;
+
 #[derive(Default, Clone)]
 pub(crate) struct ReflectionCache {
     /// By the class's number, up to the highest one that was reflected.
@@ -26,12 +29,11 @@ pub(crate) struct ReflectionCache {
 struct ReflectedClass {
     info: Option<Rc<ClassInfo>>,
     methods: Option<Members>,
-    /// The reflected function of each method in `methods`, by position,
+    /// The reflected function of each method by linked class position,
     /// made when a `ReflectionMethod` of it is first made
     /// (`FunctionTarget::Member`).
     method_functions: Vec<Option<Rc<FunctionInfo>>>,
-    /// The reflected function of a method asked for by name, by its
-    /// lowercased name (`FunctionTarget::Method`).
+    /// Only large classes need a second index for methods asked for by name.
     named_methods: HashMap<Box<str>, Rc<FunctionInfo>>,
     properties: Option<Members>,
     constants: Option<Members>,
@@ -79,7 +81,24 @@ impl ReflectionCache {
     }
     /// The method reflected before under this name, in any case.
     pub(crate) fn named_method(&self, class: ClassIndex, name: &str) -> Option<&Rc<FunctionInfo>> {
-        let methods = &self.class(class)?.named_methods;
+        self.method_by_bytes(class, name.as_bytes())
+    }
+
+    pub(super) fn method_by_bytes(
+        &self,
+        class: ClassIndex,
+        name: &[u8],
+    ) -> Option<&Rc<FunctionInfo>> {
+        let entry = self.class(class)?;
+        let methods = &entry.named_methods;
+        if methods.is_empty() && entry.method_functions.len() <= SHORT_METHODS {
+            return entry
+                .method_functions
+                .iter()
+                .flatten()
+                .find(|f| f.name.as_bytes().eq_ignore_ascii_case(name));
+        }
+        let name = std::str::from_utf8(name).ok()?;
         if name.bytes().all(|byte| !byte.is_ascii_uppercase()) {
             return methods.get(name);
         }
@@ -211,6 +230,23 @@ impl Vm {
         {
             return Ok(info.clone());
         }
+        // Resolve short method lists once, sharing getMethods()'s column.
+        // Larger lists retain the hash lookup without a linear scan.
+        let linked = self
+            .classes
+            .by_number(class.number())
+            .ok_or_else(|| super::exception("Class does not exist"))?;
+        if linked.methods.len() <= SHORT_METHODS
+            && let Some(index) = linked
+                .methods
+                .values()
+                .position(|m| m.name.eq_ignore_ascii_case(name))
+        {
+            return self.member_function(MethodHandle {
+                class: class.number(),
+                index: index as u32,
+            });
+        }
         let info = Rc::new(self.reflection_function(target)?);
         self.reflected_class_cache_mut(class)
             .named_methods
@@ -221,22 +257,18 @@ impl Vm {
     /// The reflected function of a method of a class's member list, from
     /// the class's column of them (made the first time).
     fn member_function(&mut self, handle: MethodHandle) -> Result<Rc<FunctionInfo>, NativeError> {
-        let class = self
-            .classes
-            .numbered(handle.class)
-            .ok_or_else(|| internal_error!("reflected method class"))?;
+        let class = ClassIndex::from_number(handle.class);
         let index = handle.index as usize;
         if let Some(Some(info)) = self
             .reflection_cache
             .as_deref()
-            .and_then(|cache| cache.class(class.index))
+            .and_then(|cache| cache.class(class))
             .and_then(|entry| entry.method_functions.get(index))
         {
             return Ok(info.clone());
         }
-        let target = self.member_target(handle)?;
-        let info = Rc::new(self.reflection_function(&target)?);
-        let functions = &mut self.reflected_class_cache_mut(class.index).method_functions;
+        let info = Rc::new(self.reflection_function(&FunctionTarget::Member(handle))?);
+        let functions = &mut self.reflected_class_cache_mut(class).method_functions;
         if functions.len() <= index {
             functions.resize(index + 1, None);
         }
@@ -244,24 +276,5 @@ impl Vm {
             *slot = Some(info.clone());
         }
         Ok(info)
-    }
-
-    /// The same method by its class and name, for the paths that look it up.
-    pub(super) fn member_target(
-        &mut self,
-        handle: MethodHandle,
-    ) -> Result<FunctionTarget, NativeError> {
-        let class = self
-            .classes
-            .numbered(handle.class)
-            .ok_or_else(|| internal_error!("reflected method class"))?;
-        let members = self.cached_members(&class, MemberKind::Method);
-        let member = members
-            .get(handle.index as usize)
-            .ok_or_else(|| internal_error!("reflected method"))?;
-        Ok(FunctionTarget::Method {
-            class: member.lookup_class.clone(),
-            name: member.name.clone(),
-        })
     }
 }

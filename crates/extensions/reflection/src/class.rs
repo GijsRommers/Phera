@@ -274,7 +274,14 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
                     .await
                 })
             },
-        ),
+        )
+        .with_quiet(|env, this, _, args| {
+            if !args.is_empty() {
+                return None;
+            }
+            let class = crate::quiet_state::<Rc<ClassInfo>>(this)?.id;
+            env.construct_plain(class, ConstructionArguments::Array(&PhpArray::new()))
+        }),
         MethodEntry::public_async(
             "newInstanceArgs",
             const { &[Param::new("args", ParamType::Array).optional()] },

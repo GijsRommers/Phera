@@ -380,23 +380,21 @@ fn attributes(
 
 /// Calls a reflected function for the method `traced`, which a trace taken
 /// inside the function shows.
-pub(crate) fn call<'a>(
-    context: &'a mut dyn Context,
+pub(crate) async fn call(
+    context: &mut dyn Context,
     traced: (&'static str, Option<Shared<Object>>, Vec<Value>),
     target: FunctionTarget,
     receiver: Option<Shared<Object>>,
     arguments: PhpArray,
-) -> LocalFuture<'a, NativeResult> {
-    Box::pin(async move {
-        let (name, this, shown) = traced;
-        context.push_callback_frame(name, this, shown);
-        let result = match engine(context) {
-            Ok(engine) => engine.reflect_invoke(target, receiver, arguments).await,
-            Err(error) => Err(error),
-        };
-        context.pop_callback_frame();
-        result
-    })
+) -> NativeResult {
+    let (name, this, shown) = traced;
+    context.push_callback_frame(name, this, shown);
+    let result = match engine(context) {
+        Ok(engine) => engine.reflect_invoke(target, receiver, arguments).await,
+        Err(error) => Err(error),
+    };
+    context.pop_callback_frame();
+    result
 }
 
 pub(crate) fn forwarded_arguments(
