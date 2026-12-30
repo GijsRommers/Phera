@@ -144,15 +144,9 @@ impl Compiler<'_> {
         let Some(operator) = builtin_unary(&name) else {
             return Ok(None);
         };
-        let source = if operator == BuiltinUnary::Defined {
-            let Some(name) = defined_literal(argument) else {
-                return Ok(None);
-            };
-            self.literal(name, line)?
-        } else {
-            self.builtin_operand(argument, line)?
+        let Some((source, destination)) = self.unary_operands(operator, argument, line)? else {
+            return Ok(None);
         };
-        let destination = self.allocate_register()?;
         // For these PHP calls a function, on the line of its name. The others
         // are instructions behind their operand.
         let line = match operator {
@@ -168,6 +162,36 @@ impl Compiler<'_> {
             line,
         );
         Ok(Some(destination))
+    }
+
+    /// Both global and guarded unary built-ins read their argument before
+    /// writing the result. Replacing the first private temporary releases it
+    /// in the same order as the post-call clears. A newly seen variable can
+    /// have that same register number, so check for new locals too.
+    pub(super) fn unary_operands(
+        &mut self,
+        operator: BuiltinUnary,
+        argument: &Expression,
+        line: usize,
+    ) -> Result<Option<(Reg, Reg)>, CompileError> {
+        let first = self.next;
+        let locals = self.function.locals.len();
+        let source = if operator == BuiltinUnary::Defined {
+            let Some(name) = defined_literal(argument) else {
+                return Ok(None);
+            };
+            self.literal(name, line)?
+        } else {
+            self.builtin_operand(argument, line)?
+        };
+        let destination =
+            if source.index() == first && first < self.next && self.function.locals.len() == locals
+            {
+                source
+            } else {
+                self.allocate_register()?
+            };
+        Ok(Some((source, destination)))
     }
 
     fn frame_builtin(

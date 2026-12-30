@@ -107,6 +107,46 @@ fn global_and_imported_calls_have_no_guard() {
     }
 }
 
+#[test]
+fn nested_builtins_consume_the_first_private_temporary() {
+    let f = function("<?php function f() { return strlen(strtolower(text())); }");
+    let [
+        Instruction::InitCall { .. },
+        Instruction::Call { dst: value, .. },
+        Instruction::BuiltinUnary {
+            op: BuiltinUnary::StrToLower,
+            src: a,
+            dst: b,
+        },
+        Instruction::BuiltinUnary {
+            op: BuiltinUnary::Strlen,
+            src: c,
+            dst: d,
+        },
+        Instruction::Return { src: result },
+        Instruction::ReturnNull,
+    ] = &*f.instructions
+    else {
+        panic!("{:?}", f.instructions);
+    };
+    assert_eq!([a, b, c, d, result], [value; 5]);
+    assert_eq!(f.registers, 1);
+}
+
+#[test]
+fn unary_results_never_replace_a_local_even_on_its_first_use() {
+    for params in ["", "$x", "&$x"] {
+        let f = function(&format!(
+            "<?php function f({params}) {{ return is_string($x); }}"
+        ));
+        assert!(matches!(
+            f.instructions[0],
+            Instruction::BuiltinUnary { dst, src, .. }
+                if src.index() == 0 && dst.index() >= f.locals.len()
+        ));
+    }
+}
+
 /// Arguments that keep the general call alone: named, spread, two of them
 /// and none.
 #[test]

@@ -61,26 +61,9 @@ impl Compiler<'_> {
             std::slice::from_ref(argument),
             line,
             |this| {
-                let first = this.next;
-                let locals = this.function.locals.len();
-                let source = if operator == BuiltinUnary::Defined {
-                    let name = defined_literal(&argument.value)
+                let (source, destination) =
+                    this.unary_operands(operator, &argument.value, line)?
                         .ok_or_else(|| this.error("defined() without a literal name", line))?;
-                    this.literal(name, line)?
-                } else {
-                    this.builtin_operand(&argument.value, line)?
-                };
-                // Overwriting the first argument temporary releases it in
-                // the same order as the usual post-call clears. A local
-                // first seen here can have that number too.
-                let destination = if source.index() == first
-                    && first < this.next
-                    && this.function.locals.len() == locals
-                {
-                    source
-                } else {
-                    this.allocate_register()?
-                };
                 this.emit(
                     Instruction::NamespacedBuiltin {
                         destination,
