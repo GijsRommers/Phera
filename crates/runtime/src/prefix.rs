@@ -1,14 +1,20 @@
 //! Automatic checkpoints are local to the worker and its immutable environment.
 //! There is no stale serving or class warmup for these checkpoints.
+//!
+//! The included files are checked as often as opcache checks a script:
+//! never with `opcache.validate_timestamps=0`, else once per
+//! `opcache.revalidate_freq`. What the script itself asked the filesystem
+//! (`file_exists`) is asked again before every fork.
 use crate::{WebWorker, cache::FileStamp, worker_code_cache::WorkerCodeCache};
 use phera_bytecode::CompiledUnit;
-use phera_vm::{Snapshot, Vm};
+use phera_vm::{IncludeCachePolicy, Snapshot, Vm};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Instant,
 };
 
 #[derive(Default)]
@@ -25,6 +31,9 @@ struct Ready {
     files: Vec<(PathBuf, FileStamp)>,
     directories: Vec<PathBuf>,
     cwd: PathBuf,
+    policy: IncludeCachePolicy,
+    /// When the files and directories were last found unchanged.
+    checked: Cell<Instant>,
 }
 
 impl WorkerPrefix {
@@ -56,9 +65,13 @@ impl WorkerPrefix {
         {
             return Some((unit, vm));
         }
+        // Code that is never checked again stays what the worker loaded.
+        let frozen = !ready.policy.validate_timestamps;
         entry.ready = None;
         entry.tried = None;
-        worker.code.invalidate_paths();
+        if !frozen {
+            worker.code.invalidate_paths();
+        }
         worker.server_storage.borrow_mut().clear();
         None
     }
@@ -79,9 +92,12 @@ impl WorkerPrefix {
         script: &Path,
         (snapshot, paths): (Snapshot, Vec<PathBuf>),
         worker: &WebWorker,
+        policy: IncludeCachePolicy,
     ) {
-        let Some(ready) = Ready::new(snapshot, paths, &worker.code) else {
-            worker.code.invalidate_paths();
+        let Some(ready) = Ready::new(snapshot, paths, &worker.code, policy) else {
+            if policy.validate_timestamps {
+                worker.code.invalidate_paths();
+            }
             worker.server_storage.borrow_mut().clear();
             return;
         };
@@ -92,7 +108,12 @@ impl WorkerPrefix {
 }
 
 impl Ready {
-    fn new(snapshot: Snapshot, paths: Vec<PathBuf>, cache: &WorkerCodeCache) -> Option<Self> {
+    fn new(
+        snapshot: Snapshot,
+        paths: Vec<PathBuf>,
+        cache: &WorkerCodeCache,
+        policy: IncludeCachePolicy,
+    ) -> Option<Self> {
         let cwd = std::env::current_dir().ok()?;
         let mut revisions = HashMap::new();
         for (file, id) in snapshot.prefix_revisions() {
@@ -132,19 +153,42 @@ impl Ready {
             files,
             directories: directories.into_iter().collect(),
             cwd,
+            policy,
+            checked: Cell::new(Instant::now()),
         };
-        ready.valid().then_some(ready)
+        let unchanged = !policy.validate_timestamps || ready.files_unchanged();
+        (unchanged && ready.valid()).then_some(ready)
     }
 
     fn valid(&self) -> bool {
-        // Check the spelling too. Retargeting a directory symlink can change
-        // __FILE__ even when the new target is a hard link to the same inode.
         std::env::current_dir().ok().as_ref() == Some(&self.cwd)
             && self.snapshot.prefix_dependencies_valid()
-            && self
-                .directories
-                .iter()
-                .all(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
+            && self.files_current()
+    }
+
+    /// Whether the files may be used without another look, or pass one.
+    fn files_current(&self) -> bool {
+        if !self.policy.validate_timestamps {
+            return true;
+        }
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(self.checked.get());
+        if elapsed < self.policy.revalidate_freq && !self.policy.revalidate_path {
+            return true;
+        }
+        let unchanged = self.files_unchanged();
+        if unchanged {
+            self.checked.set(now);
+        }
+        unchanged
+    }
+
+    fn files_unchanged(&self) -> bool {
+        // Check the spelling too. Retargeting a directory symlink can change
+        // __FILE__ even when the new target is a hard link to the same inode.
+        self.directories
+            .iter()
+            .all(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
             && self
                 .files
                 .iter()

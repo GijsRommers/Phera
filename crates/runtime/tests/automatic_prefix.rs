@@ -3,7 +3,12 @@
 use phera_runtime::{HttpRequest, Runtime, WebWorker};
 use std::path::Path;
 
+/// A worker that looks for changed files in every request.
 fn site(code: &str) -> (tempfile::TempDir, WebWorker) {
+    site_with(code, &[("opcache.revalidate_freq", "0")])
+}
+
+fn site_with(code: &str, ini: &[(&str, &str)]) -> (tempfile::TempDir, WebWorker) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(
@@ -19,7 +24,11 @@ fn site(code: &str) -> (tempfile::TempDir, WebWorker) {
     }
     std::fs::write(root.join("boot.php"), bootstrap).unwrap();
     std::fs::write(root.join("config.php"), "<?php $config=['v'=>1];").unwrap();
-    (dir, Runtime::new().web_worker(0))
+    let ini = ini
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    (dir, Runtime::new().with_startup_ini(ini).web_worker(0))
 }
 
 async fn answer(worker: &WebWorker, root: &Path, n: u32) -> String {
@@ -99,6 +108,57 @@ async fn prefix_edits_invalidate_before_the_next_request() {
     assert_eq!(answer(&worker, root, 2).await, "22");
     std::fs::write(root.join("index.php"), "<?php echo 'new';").unwrap();
     assert_eq!(answer(&worker, root, 3).await, "new");
+}
+
+/// With `opcache.validate_timestamps=0` an edited file keeps its first code,
+/// but what the script asks the filesystem is still asked in every request.
+#[tokio::test]
+async fn files_that_are_never_checked_keep_their_code_in_a_checkpoint() {
+    let (dir, worker) = site_with(
+        "echo $config['v'],$flag ? 'on' : 'off',$_GET['q'];",
+        &[("opcache.validate_timestamps", "0")],
+    );
+    let root = dir.path();
+    let boot = std::fs::read_to_string(root.join("boot.php")).unwrap();
+    std::fs::write(
+        root.join("boot.php"),
+        format!("{boot} $flag = file_exists(__DIR__.'/flag');"),
+    )
+    .unwrap();
+    assert_eq!(answer(&worker, root, 1).await, "1off1");
+    drop(checkpoint(&worker, root));
+    std::fs::write(root.join("config.php"), "<?php $config=['v'=>2];").unwrap();
+    std::fs::write(root.join("index.php"), "<?php echo 'new';").unwrap();
+    assert_eq!(answer(&worker, root, 2).await, "1off2");
+    // The changed answer drops the checkpoint. The request then runs from
+    // the top, with the code that the worker first loaded.
+    std::fs::write(root.join("flag"), "").unwrap();
+    assert_eq!(answer(&worker, root, 3).await, "1on3");
+    drop(checkpoint(&worker, root));
+    std::fs::remove_file(root.join("config.php")).unwrap();
+    assert_eq!(answer(&worker, root, 4).await, "1on4");
+    std::fs::remove_file(root.join("flag")).unwrap();
+    assert_eq!(answer(&worker, root, 5).await, "1off5");
+}
+
+/// As opcache, which looks at a script once per `opcache.revalidate_freq`.
+#[tokio::test]
+async fn a_checkpoint_checks_its_files_once_per_interval() {
+    let (dir, worker) = site_with(
+        "echo $config['v'],$_GET['q'];",
+        &[("opcache.revalidate_freq", "2")],
+    );
+    let root = dir.path();
+    assert_eq!(answer(&worker, root, 1).await, "11");
+    let started = std::time::Instant::now();
+    drop(checkpoint(&worker, root));
+    std::fs::write(root.join("config.php"), "<?php $config=['v'=>2];").unwrap();
+    let got = answer(&worker, root, 2).await;
+    if started.elapsed() < std::time::Duration::from_secs(1) {
+        assert_eq!(got, "12");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    assert_eq!(answer(&worker, root, 3).await, "23");
 }
 
 #[tokio::test]
