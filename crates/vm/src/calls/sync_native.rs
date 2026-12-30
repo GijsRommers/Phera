@@ -623,12 +623,13 @@ impl Vm {
         }
     }
 
-    /// `spl_object_id($object)`: the object's id, with nothing else to do
-    /// (a lazy object stays uninitialized). Any other shape goes to the
-    /// general intrinsic.
+    /// `spl_object_id($object)` and `spl_object_hash($object)`: the object's
+    /// id, as a number or as text, with nothing else to do (a lazy object
+    /// stays uninitialized). Any other shape goes to the general intrinsic.
     #[inline(never)]
     fn object_id_call(
         &mut self,
+        function: crate::class_intrinsics::ClassFunction,
         call: crate::calls::prepared_call::PreparedCall,
         destination: Reg,
     ) -> Option<BatchExit> {
@@ -639,15 +640,20 @@ impl Vm {
                 .call_stack
                 .top_named()
                 .is_none_or(crate::calls::prepared_call::NamedArguments::is_empty);
-        let id = match self.registers.stored_at(call.base()) {
-            Some(Some(Value::Object(object))) if plain => object.id,
-            _ => return Some(BatchExit::NativeCall(destination)),
+        let answer = match self.registers.stored_at(call.base()) {
+            Some(argument @ Some(Value::Object(_))) if plain => self
+                .classes
+                .plain_class_answer(function, std::slice::from_ref(argument)),
+            _ => None,
+        };
+        let Some(answer) = answer else {
+            return Some(BatchExit::NativeCall(destination));
         };
         if self.call_stack.pop_call().is_err() {
             return Some(BatchExit::NativeCall(destination));
         }
         self.registers.truncate(call.start());
-        self.set(destination, Value::Int(id.into()));
+        self.set(destination, answer);
         None
     }
 
@@ -690,8 +696,9 @@ impl Vm {
                 }
                 CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(function)) => {
                     Ok(match function {
-                        crate::class_intrinsics::ClassFunction::ObjectId => {
-                            self.object_id_call(call, destination)
+                        crate::class_intrinsics::ClassFunction::ObjectId
+                        | crate::class_intrinsics::ClassFunction::ObjectHash => {
+                            self.object_id_call(function, call, destination)
                         }
                         crate::class_intrinsics::ClassFunction::ClassExists => self
                             .class_query_call(
