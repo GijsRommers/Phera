@@ -149,7 +149,7 @@ impl ClassTable {
                 };
                 // `allow_string` matters only for a class name.
                 let class = self.borrow_for_object(object);
-                Value::Bool(relation_holds(self, query, class, target.as_str_bytes()?)?)
+                Value::Bool(self.loaded_relation(query, class, target.as_str_bytes()?)?)
             }
             _ => return None,
         })
@@ -199,7 +199,7 @@ impl ClassTable {
                 let class = self.loaded_name(name)?;
                 let target = target.as_str_bytes()?;
                 Some(Value::Bool(
-                    allowed && relation_holds(self, query, Some(class), target)?,
+                    allowed && self.loaded_relation(query, Some(class), target)?,
                 ))
             }
             (
@@ -245,6 +245,26 @@ impl ClassTable {
             }
             _ => None,
         }
+    }
+
+    /// A direct parent is always a strict superclass. Only probe it for
+    /// is_subclass_of, keeping is_a's common exact-class check first.
+    /// During linking the ordinary lookup must record name dependencies.
+    #[inline]
+    fn loaded_relation(
+        &self,
+        query: RelationQuery,
+        class: Option<&Class>,
+        target: &[u8],
+    ) -> Option<bool> {
+        if matches!(query, RelationQuery::IsSubclassOf)
+            && let Some(parent) = class.and_then(|class| class.parent.as_deref())
+            && parent.name.as_bytes() == target
+            && !self.next_index().is_valid()
+        {
+            return Some(true);
+        }
+        relation_holds(self, query, class, target)
     }
 
     fn loaded_name(&self, name: &Value) -> Option<&Rc<Class>> {
