@@ -10,6 +10,7 @@ use phera_extension_api::{ArrayKey, PhpArray, Value};
 use quick_xml::events::BytesStart;
 
 use super::{Events, Handler, Open, Parser, Position};
+use crate::options::Codec;
 use phera_ext_dom::xml;
 
 impl Parser {
@@ -95,10 +96,7 @@ impl Parser {
             }
             events.emit(
                 Handler::Start,
-                [
-                    self.encode(&self.scoped(&qualified, false)),
-                    Value::from(values),
-                ],
+                [self.element_name(&qualified), Value::from(values)],
                 position,
             );
         }
@@ -117,8 +115,7 @@ impl Parser {
         if events.wants(Handler::End) {
             // The namespace is still in scope, but the caller can have changed
             // case folding or the tag offset since the start event.
-            let name = self.scoped(qualified, false);
-            events.emit(Handler::End, [self.encode(&name)], self.cursor);
+            events.emit(Handler::End, [self.element_name(qualified)], self.cursor);
         }
         for (prefix, previous) in element.namespaces.into_iter().rev() {
             if let Some(previous) = previous {
@@ -128,6 +125,20 @@ impl Parser {
             }
         }
         Ok(())
+    }
+
+    fn element_name(&self, qualified: &str) -> Value {
+        let name = self.scoped(qualified, false);
+        let offset = self.options.skip_tag_start;
+        if offset == 0 {
+            return self.encode(&name);
+        }
+        // PHP counts bytes in the target encoding, even inside a UTF-8 character.
+        let bytes = match self.options.target {
+            Codec::Utf8 => Cow::Borrowed(name.as_bytes()),
+            codec => Cow::Owned(codec.encode(&name)),
+        };
+        Value::from(bytes.get(offset..).unwrap_or_default())
     }
 
     fn scoped<'a>(&self, name: &'a str, attribute: bool) -> Cow<'a, str> {
@@ -143,10 +154,6 @@ impl Parser {
         if self.options.case_fold {
             rendered.to_mut().make_ascii_uppercase();
         }
-        if attribute || self.options.skip_tag_start == 0 {
-            rendered
-        } else {
-            Cow::Owned(rendered.chars().skip(self.options.skip_tag_start).collect())
-        }
+        rendered
     }
 }
