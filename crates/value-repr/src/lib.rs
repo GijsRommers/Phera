@@ -479,7 +479,9 @@ impl<F: Family> WeakWord<F> {
         Some(TaggedWord::word(self.tag, self.data))
     }
 
-    #[cold]
+    // Both callers know whether they are destroying the payload or freeing
+    // its storage. Specialize the tag dispatch for each phase.
+    #[inline(always)]
     fn dispose(&self, destroy: bool) {
         type Word<F> = TaggedWord<F>;
         match self.tag {
