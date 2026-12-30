@@ -196,6 +196,11 @@ declaration on every entry, including calls made before the first include.
 The original PHP return remains in the VM. Hybrid builds omit this
 projection and retain their live site checks.
 
+Strict packages leave a single literal load after class declarations in
+the VM. The build still emits and validates these entries, so the build
+summary counts them. Set `PHERA_AOT_DECLARATIONS=1` to enable them in
+the same executable for comparison. Hybrid dispatch is unchanged.
+
 ### Packaging and publication
 
 A relocatable object linked with a runtime archive would require shipping
