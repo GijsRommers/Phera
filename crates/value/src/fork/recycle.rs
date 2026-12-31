@@ -240,6 +240,14 @@ impl Edges<'_> {
 }
 
 impl RecyclePlan {
+    /// Whether object `id` stays from one request to the next when no request
+    /// writes to it. For tests: a script cannot tell.
+    pub fn keeps(&self, id: u32) -> bool {
+        self.flags
+            .get(id.wrapping_sub(1) as usize)
+            .is_some_and(|flags| flags & KEEPS != 0)
+    }
+
     /// The plan of a graph that was just frozen; `None` when it has no
     /// object, or objects that cannot be found by their id.
     ///
